@@ -12,7 +12,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.9",
-    "astro": "^7.4.1",
+    "astro": "^7.4.14",
     "typescript": "catalog:dev",
     "wrangler": "catalog:dev"
   }
