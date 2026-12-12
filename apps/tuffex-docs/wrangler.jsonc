@@ -1,15 +1,11 @@
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
-  "name": "tuff-tuffex-docs",
+  "name": "tuffex-docs",
   "compatibility_date": "2026-11-24",
   "routes": [
     {
-      "pattern": "tuff.tagzxia.com/tuffex",
-      "zone_name": "tagzxia.com"
-    },
-    {
-      "pattern": "tuff.tagzxia.com/tuffex/*",
-      "zone_name": "tagzxia.com"
+      "pattern": "tuffex.tagzxia.com",
+      "custom_domain": true
     }
   ],
   "assets": {

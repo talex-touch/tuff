@@ -271,10 +271,13 @@ jobs:
           name: nexus-console-dist
           path: apps/nexus-console/dist
 
-      - name: Install Wrangler dependencies without lifecycle scripts
-        run: pnpm install --frozen-lockfile --ignore-scripts --filter @talex-touch/nexus-api --filter @talex-touch/tuff-web --filter @talex-touch/nexus-console
+      - name: Stage unified Cloudflare assets (tuff-web + nexus-console)
+        run: node apps/nexus-api/scripts/stage-unified-cf-assets.mjs
 
-      - name: Preflight Cloudflare secrets and deploy Workers
+      - name: Install Wrangler dependencies without lifecycle scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter @talex-touch/nexus-api
+
+      - name: Preflight Cloudflare secrets and deploy unified tuff-nexus-api Worker
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -287,5 +290,3 @@ jobs:
           node apps/nexus-api/scripts/deployment-secret-preflight.mjs
 
           pnpm -C apps/nexus-api exec wrangler deploy
-          pnpm -C apps/nexus-console exec wrangler deploy
-          pnpm -C apps/tuff-web exec wrangler deploy

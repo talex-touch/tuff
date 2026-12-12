@@ -11,9 +11,25 @@
   "placement": {
     "mode": "smart"
   },
+  "assets": {
+    "directory": ".dist-cf-unified",
+    "binding": "ASSETS",
+    "html_handling": "drop-trailing-slash",
+    "not_found_handling": "404-page",
+    "run_worker_first": [
+      "/api/*",
+      "/sign-in*",
+      "/sign-up*",
+      "/login*",
+      "/verify*",
+      "/device-auth*",
+      "/dashboard*",
+      "/admin*"
+    ]
+  },
   "routes": [
     {
-      "pattern": "tuff.tagzxia.com/api/*",
+      "pattern": "tuff.tagzxia.com/*",
       "zone_name": "tagzxia.com"
     }
   ],
