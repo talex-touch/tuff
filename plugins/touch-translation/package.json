@@ -46,7 +46,7 @@
     "typescript": "^5.9.3",
     "unocss": "^66.7.5",
     "unplugin-auto-import": "^20.3.0",
-    "unplugin-vue-components": "^30.0.0",
+    "unplugin-vue-components": "^32.1.0",
     "vite": "^7.3.6",
     "vitest": "^3.2.7",
     "vue-tsc": "^3.3.6"
