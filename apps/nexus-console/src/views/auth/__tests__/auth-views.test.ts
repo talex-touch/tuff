@@ -44,12 +44,44 @@ const USER_ACCOUNT = {
   passkeyCount: 1,
 }
 
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>()
+  return {
+    get length() {
+      return store.size
+    },
+    clear() {
+      store.clear()
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null
+    },
+    removeItem(key: string) {
+      store.delete(key)
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value))
+    },
+  }
+}
+
 describe('classic auth views', () => {
   beforeEach(() => {
+    Object.defineProperty(window, 'localStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(window, 'sessionStorage', {
+      value: createMemoryStorage(),
+      configurable: true,
+      writable: true,
+    })
     resetSessionForTest()
     setConsoleLocale('en')
-    window.localStorage.clear()
-    window.sessionStorage.clear()
     vi.stubGlobal('scrollTo', vi.fn())
   })
 
