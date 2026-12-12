@@ -36,7 +36,7 @@ const footerSections = computed(() => {
         { to: toLocalizedWebPath('/store', loc), label: t('nav.store'), external: false },
         { to: toLocalizedDocsPath('/docs/guide/start', loc), label: t('nav.tutorial'), external: false },
         { to: toLocalizedDocsPath('/docs/dev', loc), label: t('nav.developer'), external: false },
-        { to: `/tuffex/${loc}`, label: 'TuffEx UI', external: true },
+        { to: `https://tuffex.tagzxia.com/${loc}`, label: 'TuffEx UI', external: true },
         { to: toLocalizedWebPath('/updates', loc), label: t('nav.download'), external: false },
         { to: toLocalizedWebPath('/pricing', loc), label: t('nav.pricing'), external: false },
       ],

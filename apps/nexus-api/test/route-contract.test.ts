@@ -196,12 +196,12 @@ describe('nexus-api route & architecture contract guard', () => {
     expect(violations).toEqual([])
   })
 
-  it('preserves production Cloudflare bindings, smart placement, 8h cron trigger, and zero leaked secrets in wrangler.jsonc', () => {
+  it('preserves production Cloudflare bindings, smart placement, single 5m cron trigger, and zero leaked secrets in wrangler.jsonc', () => {
     const raw = readFileSync(join(appRoot, 'wrangler.jsonc'), 'utf8')
     const config = JSON.parse(raw)
 
     expect(config.placement?.mode).toBe('smart')
-    expect(config.triggers?.crons).toContain('0 */8 * * *')
+    expect(config.triggers?.crons).toEqual(['*/5 * * * *'])
     expect(config.d1_databases).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -229,8 +229,11 @@ describe('nexus-api route & architecture contract guard', () => {
     )
     expect(config.routes).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ pattern: 'tuff.tagzxia.com/api/*' }),
+        expect.objectContaining({ pattern: 'tuff.tagzxia.com/*' }),
       ]),
+    )
+    expect((config as { assets?: { run_worker_first?: string[] } }).assets?.run_worker_first).toEqual(
+      expect.arrayContaining(['/api/*']),
     )
 
     const vars = config.vars || {}

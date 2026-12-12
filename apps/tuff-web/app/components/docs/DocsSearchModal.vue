@@ -43,6 +43,8 @@ const inputRef = ref<HTMLInputElement | null>(null)
 const indexCache = new Map<SupportedLocale, SearchEntry[]>()
 const entries = ref<SearchEntry[]>([])
 
+const TUFFEX_SITE_ORIGIN = 'https://tuffex.tagzxia.com'
+
 function normalizeEntries(payload: unknown, source: 'docs' | 'tuffex'): SearchEntry[] {
   const list = Array.isArray(payload)
     ? payload
@@ -59,8 +61,10 @@ function normalizeEntries(payload: unknown, source: 'docs' | 'tuffex'): SearchEn
     let path = typeof item.path === 'string' ? item.path.trim() : ''
     if (!title || !path)
       continue
-    if (source === 'tuffex' && !path.startsWith('/tuffex'))
-      path = `/tuffex${path.startsWith('/') ? path : `/${path}`}`
+    if (source === 'tuffex' && !/^https?:\/\//i.test(path)) {
+      const clean = path.replace(/^\/tuffex(?=\/|$)/, '')
+      path = `${TUFFEX_SITE_ORIGIN}${clean.startsWith('/') ? clean : `/${clean}`}`
+    }
     out.push({
       title,
       path,
@@ -91,7 +95,7 @@ async function ensureIndexLoaded(targetLocale: SupportedLocale) {
   try {
     const [docsResult, tuffexResult] = await Promise.allSettled([
       $fetch(`/en/docs/search-index.${targetLocale}.json`).catch(() => loadTuffWebDocsNav(targetLocale)),
-      $fetch(`/tuffex/search-index.${targetLocale}.json`),
+      $fetch(`${TUFFEX_SITE_ORIGIN}/search-index.${targetLocale}.json`),
     ])
 
     const docsEntries = docsResult.status === 'fulfilled'
@@ -162,7 +166,7 @@ function close() {
 
 async function openResult(entry: SearchEntry) {
   close()
-  if (entry.source === 'tuffex' || entry.path.startsWith('/tuffex/')) {
+  if (entry.source === 'tuffex' || /^https?:\/\//i.test(entry.path) || entry.path.startsWith('/tuffex/')) {
     if (hasWindow())
       window.location.assign(entry.path)
     return

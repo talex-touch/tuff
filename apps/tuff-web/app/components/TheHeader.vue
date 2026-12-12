@@ -52,7 +52,7 @@ const links = computed<HeaderNavLink[]>(() => [
   { to: toLocalizedWebPath('/store', headerLocale.value), label: t('nav.store') },
   { to: toLocalizedDocsPath('/docs/guide/start', headerLocale.value), label: t('nav.tutorial') },
   { to: toLocalizedDocsPath('/docs/dev', headerLocale.value), label: t('nav.developer') },
-  { to: `/tuffex/${headerLocale.value}`, label: 'TuffEx', external: true },
+  { to: `https://tuffex.tagzxia.com/${headerLocale.value}`, label: 'TuffEx', external: true },
   { to: toLocalizedWebPath('/updates', headerLocale.value), label: t('nav.download') },
   { to: toLocalizedWebPath('/pricing', headerLocale.value), label: t('nav.pricing') },
 ])

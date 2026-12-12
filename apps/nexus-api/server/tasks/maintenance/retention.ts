@@ -20,14 +20,28 @@ export default defineTask<Record<string, unknown>>({
     }
 
     const startedAt = Date.now()
-    const maintenance = await runTelemetryRetentionMaintenanceIfDue(db)
-    return {
-      result: {
-        ok: true,
-        task: 'retention',
-        durationMs: Date.now() - startedAt,
-        maintenance,
-      },
+    try {
+      const maintenance = await runTelemetryRetentionMaintenanceIfDue(db)
+      return {
+        result: {
+          ok: true,
+          task: 'retention',
+          durationMs: Date.now() - startedAt,
+          maintenance,
+        },
+      }
+    }
+    catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error('[maintenance:retention] Scheduled task failed:', error)
+      return {
+        result: {
+          ok: false,
+          task: 'retention',
+          durationMs: Date.now() - startedAt,
+          error: message,
+        },
+      }
     }
   },
 })

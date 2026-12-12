@@ -330,8 +330,19 @@ function slugToComponentName(slug: string): string {
   return `Tx${pascal}`
 }
 
-export function getCorePrimitiveDocPath(slug: string, locale: 'en' | 'zh' = 'en'): string {
-  return `/tuffex/${locale}/${slug}`
+function normalizeInspectorBasePath(basePath?: string | null): string {
+  const raw = (basePath ?? '').trim()
+  if (!raw || raw === '/')
+    return ''
+  return `/${raw.replace(/^\/+|\/+$/g, '')}`
+}
+
+export function getCorePrimitiveDocPath(
+  slug: string,
+  locale: 'en' | 'zh' = 'en',
+  basePath = '',
+): string {
+  return `${normalizeInspectorBasePath(basePath)}/${locale}/${slug}`
 }
 
 export const TDS_CORE_PRIMITIVES: readonly TdsCorePrimitiveItem[] = TDS_TOKENS.corePrimitives.modules.map((slug) => {

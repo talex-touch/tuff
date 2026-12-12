@@ -119,22 +119,23 @@ describe('tuff-web pure-SSG architecture & contracts', () => {
     expect(zhLocaleSource).toContain('auth: _auth')
   })
 
-  it('configures wrangler.jsonc for Cloudflare Workers Static Assets', () => {
-    const raw = readFileSync(join(APP_ROOT, 'wrangler.jsonc'), 'utf8')
-    const jsonText = raw
-      .replace(/^\s*\/\/.*$/gm, '')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-    const cfg = JSON.parse(jsonText) as {
+  it('configures unified apps/nexus-api/wrangler.jsonc for Cloudflare Workers Static Assets', () => {
+    const raw = readFileSync(join(APP_ROOT, '../nexus-api/wrangler.jsonc'), 'utf8')
+    const cfg = JSON.parse(raw) as {
       name: string
+      routes: Array<{ pattern: string }>
       assets: {
         directory: string
+        binding: string
         html_handling: string
         not_found_handling: string
       }
     }
 
-    expect(cfg.name).toBe('tuff-web')
-    expect(cfg.assets.directory).toBe('.dist-cf')
+    expect(cfg.name).toBe('tuff-nexus-api')
+    expect(cfg.routes.map(r => r.pattern)).toEqual(['tuff.tagzxia.com/*'])
+    expect(cfg.assets.directory).toBe('.dist-cf-unified')
+    expect(cfg.assets.binding).toBe('ASSETS')
     expect(cfg.assets.html_handling).toBe('drop-trailing-slash')
     expect(cfg.assets.not_found_handling).toBe('404-page')
   })
@@ -348,7 +349,9 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
     expect(tuffexConceptIdx).toBeGreaterThanOrEqual(0)
     expect(docsWildcardIdx).toBeGreaterThan(tuffexCompIdx)
     expect(docsWildcardIdx).toBeGreaterThan(tuffexConceptIdx)
-    expect(rules).toContain('/llms.txt /tuffex/llms.txt 308')
+    expect(rules).toContain('/tuffex https://tuffex.tagzxia.com/ 301')
+    expect(rules).toContain('/tuffex/* https://tuffex.tagzxia.com/:splat 301')
+    expect(rules).toContain('/llms.txt https://tuffex.tagzxia.com/llms.txt 308')
     expect(rules).toContain('/docs /en/docs 308')
     expect(rules).toContain('/terms /license 308')
     expect(rules).toContain('/en/sign-in /sign-in 308')

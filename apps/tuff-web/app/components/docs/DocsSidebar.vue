@@ -79,7 +79,7 @@ const sectionTabs = computed(() => [
   },
 ])
 
-const tuffexHref = computed(() => `/tuffex/${docsLocale.value}`)
+const tuffexHref = computed(() => `https://tuffex.tagzxia.com/${docsLocale.value}`)
 </script>
 
 <template>

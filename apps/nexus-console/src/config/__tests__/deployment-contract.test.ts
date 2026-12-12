@@ -4,15 +4,14 @@ import { describe, expect, it } from 'vitest'
 
 const APP_ROOT = resolve(__dirname, '../../..')
 
-function matchesCloudflareWorkerRoute(pattern: string, urlWithoutScheme: string): boolean {
-  // Cloudflare Workers routes match the full URL (host + pathname + query string),
-  // forbid explicit '?' in route patterns, and only support a trailing wildcard '*'.
-  expect(pattern).not.toContain('?')
-  const wildcardIdx = pattern.indexOf('*')
+function matchesRunWorkerFirstRule(rule: string, pathname: string): boolean {
+  expect(rule).not.toContain('?')
+  expect(rule.startsWith('/')).toBe(true)
+  const wildcardIdx = rule.indexOf('*')
   if (wildcardIdx === -1)
-    return urlWithoutScheme === pattern
-  expect(wildcardIdx).toBe(pattern.length - 1)
-  return urlWithoutScheme.startsWith(pattern.slice(0, -1))
+    return pathname === rule
+  expect(wildcardIdx).toBe(rule.length - 1)
+  return pathname.startsWith(rule.slice(0, -1))
 }
 
 describe('Cloudflare Static Assets & Vite bundle contracts', () => {
@@ -33,34 +32,45 @@ describe('Cloudflare Static Assets & Vite bundle contracts', () => {
     expect(allDeps.echarts).toBeUndefined()
   })
 
-  it('configures wrangler.jsonc for Cloudflare Workers SPA static assets', () => {
-    const wrangler = JSON.parse(readFileSync(resolve(APP_ROOT, 'wrangler.jsonc'), 'utf8')) as {
+  it('routes all console SPA paths through unified tuff-nexus-api run_worker_first while keeping /_console/* on edge assets', () => {
+    const wrangler = JSON.parse(readFileSync(resolve(APP_ROOT, '../nexus-api/wrangler.jsonc'), 'utf8')) as {
       name: string
-      assets: { directory: string, not_found_handling: string }
+      assets: {
+        directory: string
+        binding: string
+        html_handling: string
+        not_found_handling: string
+        run_worker_first: string[]
+      }
       routes: Array<{ pattern: string }>
     }
-    expect(wrangler.name).toBe('tuff-nexus-console')
-    expect(wrangler.assets.directory).toBe('dist')
-    expect(wrangler.assets.not_found_handling).toBe('single-page-application')
+    expect(wrangler.name).toBe('tuff-nexus-api')
+    expect(wrangler.routes.map(r => r.pattern)).toEqual(['tuff.tagzxia.com/*'])
+    expect(wrangler.assets.directory).toBe('.dist-cf-unified')
+    expect(wrangler.assets.binding).toBe('ASSETS')
+    expect(wrangler.assets.not_found_handling).toBe('404-page')
 
-    const patterns = wrangler.routes.map(r => r.pattern)
-    expect(patterns).toContain('tuff.tagzxia.com/_console/*')
-    expect(patterns).toContain('tuff.tagzxia.com/sign-in*')
-    expect(patterns).toContain('tuff.tagzxia.com/sign-up*')
-    expect(patterns).toContain('tuff.tagzxia.com/login*')
-    expect(patterns).toContain('tuff.tagzxia.com/verify*')
-    expect(patterns).toContain('tuff.tagzxia.com/device-auth*')
-    expect(patterns).toContain('tuff.tagzxia.com/dashboard*')
-    expect(patterns).toContain('tuff.tagzxia.com/admin*')
-    expect(patterns).not.toContain('tuff.tagzxia.com/team')
-    expect(patterns).not.toContain('tuff.tagzxia.com/team/*')
+    const rules = wrangler.assets.run_worker_first
+    expect(rules).toContain('/api/*')
+    expect(rules).toContain('/sign-in*')
+    expect(rules).toContain('/sign-up*')
+    expect(rules).toContain('/login*')
+    expect(rules).toContain('/verify*')
+    expect(rules).toContain('/device-auth*')
+    expect(rules).toContain('/dashboard*')
+    expect(rules).toContain('/admin*')
+    expect(rules).not.toContain('/_console/*')
+    expect(rules).not.toContain('/team')
+    expect(rules).not.toContain('/team/*')
 
-    const matchedByConsole = (url: string) =>
-      patterns.some(pattern => matchesCloudflareWorkerRoute(pattern, url))
+    const consoleRules = rules.filter(r => r !== '/api/*')
+    const matchedByConsoleWorker = (url: string) => {
+      const pathname = new URL(`https://${url}`).pathname
+      return consoleRules.some(rule => matchesRunWorkerFirstRule(rule, pathname))
+    }
 
     // Bare paths, query-string URLs (OAuth / device-auth / email verify / pricing plan), and subpaths
     for (const consoleUrl of [
-      'tuff.tagzxia.com/_console/index-abc.js',
       'tuff.tagzxia.com/sign-in',
       'tuff.tagzxia.com/sign-in?redirect_url=%2Fdevice-auth%3Fcode%3D570962e36ded&state=GVFqPxCF3q0c7F6hhmjbndUZJ-01vR9Q',
       'tuff.tagzxia.com/sign-in?plan=plus',
@@ -78,12 +88,13 @@ describe('Cloudflare Static Assets & Vite bundle contracts', () => {
       'tuff.tagzxia.com/admin?tab=users',
       'tuff.tagzxia.com/admin/ai',
     ]) {
-      expect(matchedByConsole(consoleUrl), `Expected console route match for ${consoleUrl}`).toBe(true)
+      expect(matchedByConsoleWorker(consoleUrl), `Expected console route match for ${consoleUrl}`).toBe(true)
     }
 
-    // Public web, docs, API, and removed team paths must never be captured by nexus-console
+    // Public web, docs, static console assets, API, and removed team paths must never invoke the console SPA handler
     for (const nonConsoleUrl of [
       'tuff.tagzxia.com/',
+      'tuff.tagzxia.com/_console/index-abc.js',
       'tuff.tagzxia.com/en',
       'tuff.tagzxia.com/zh/sign-in?redirect_url=%2Fdevice-auth',
       'tuff.tagzxia.com/en/docs/guide/start',
@@ -95,7 +106,7 @@ describe('Cloudflare Static Assets & Vite bundle contracts', () => {
       'tuff.tagzxia.com/team',
       'tuff.tagzxia.com/team/join',
     ]) {
-      expect(matchedByConsole(nonConsoleUrl), `Unexpected console route match for ${nonConsoleUrl}`).toBe(false)
+      expect(matchedByConsoleWorker(nonConsoleUrl), `Unexpected console route match for ${nonConsoleUrl}`).toBe(false)
     }
   })
 

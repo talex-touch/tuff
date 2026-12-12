@@ -13,7 +13,7 @@ import TuffLandingSection from './TuffLandingSection.vue'
 const { t, locale } = useI18n()
 
 const INSTALL_COMMAND = 'npm i @talex-touch/tuffex'
-const docsHref = computed(() => `/tuffex/${locale.value === 'zh' ? 'zh' : 'en'}/foundations`)
+const docsHref = computed(() => `https://tuffex.tagzxia.com/${locale.value === 'zh' ? 'zh' : 'en'}/foundations`)
 
 const copy = computed(() => ({
   eyebrow: t('landing.os.designSystem.eyebrow'),
