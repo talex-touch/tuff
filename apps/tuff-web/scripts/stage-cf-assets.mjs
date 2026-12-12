@@ -29,18 +29,19 @@ const LOCALE_SUFFIX_PATTERN = /\.(en|zh)$/i
 
 export const LEGACY_REDIRECTS = [
   // Static exact rules first (Cloudflare evaluates static before dynamic)
-  { from: '/en/docs/dev/components', to: '/tuffex/en', status: 308 },
-  { from: '/zh/docs/dev/components', to: '/tuffex/zh', status: 308 },
-  { from: '/en/docs/dev/concepts', to: '/tuffex/en/concepts', status: 308 },
-  { from: '/zh/docs/dev/concepts', to: '/tuffex/zh/concepts', status: 308 },
-  { from: '/docs/dev/components', to: '/tuffex/en', status: 308 },
-  { from: '/docs/dev/concepts', to: '/tuffex/en/concepts', status: 308 },
-  { from: '/en/docs/dev/getting-started/tuffex-composition', to: '/tuffex/en/composition', status: 308 },
-  { from: '/zh/docs/dev/getting-started/tuffex-composition', to: '/tuffex/zh/composition', status: 308 },
-  { from: '/llms.txt', to: '/tuffex/llms.txt', status: 308 },
+  { from: '/tuffex', to: 'https://tuffex.tagzxia.com/', status: 301 },
+  { from: '/en/docs/dev/components', to: 'https://tuffex.tagzxia.com/en', status: 308 },
+  { from: '/zh/docs/dev/components', to: 'https://tuffex.tagzxia.com/zh', status: 308 },
+  { from: '/en/docs/dev/concepts', to: 'https://tuffex.tagzxia.com/en/concepts', status: 308 },
+  { from: '/zh/docs/dev/concepts', to: 'https://tuffex.tagzxia.com/zh/concepts', status: 308 },
+  { from: '/docs/dev/components', to: 'https://tuffex.tagzxia.com/en', status: 308 },
+  { from: '/docs/dev/concepts', to: 'https://tuffex.tagzxia.com/en/concepts', status: 308 },
+  { from: '/en/docs/dev/getting-started/tuffex-composition', to: 'https://tuffex.tagzxia.com/en/composition', status: 308 },
+  { from: '/zh/docs/dev/getting-started/tuffex-composition', to: 'https://tuffex.tagzxia.com/zh/composition', status: 308 },
+  { from: '/llms.txt', to: 'https://tuffex.tagzxia.com/llms.txt', status: 308 },
   { from: '/docs', to: '/en/docs', status: 308 },
   { from: '/terms', to: '/license', status: 308 },
-  // Legacy locale-prefixed console exact routes -> standalone nexus-console
+  // Legacy locale-prefixed console exact routes -> unified nexus-console SPA
   { from: '/en/sign-in', to: '/sign-in', status: 308 },
   { from: '/zh/sign-in', to: '/sign-in', status: 308 },
   { from: '/en/login', to: '/sign-in', status: 308 },
@@ -61,14 +62,15 @@ export const LEGACY_REDIRECTS = [
   { from: '/en/admin', to: '/admin', status: 308 },
   { from: '/zh/admin', to: '/admin', status: 308 },
   // Dynamic splat rules: TuffEx subpaths MUST precede `/docs/*`
-  { from: '/en/docs/dev/components/*', to: '/tuffex/en/:splat', status: 308 },
-  { from: '/zh/docs/dev/components/*', to: '/tuffex/zh/:splat', status: 308 },
-  { from: '/en/docs/dev/concepts/*', to: '/tuffex/en/concepts/:splat', status: 308 },
-  { from: '/zh/docs/dev/concepts/*', to: '/tuffex/zh/concepts/:splat', status: 308 },
-  { from: '/docs/dev/components/*', to: '/tuffex/en/:splat', status: 308 },
-  { from: '/docs/dev/concepts/*', to: '/tuffex/en/concepts/:splat', status: 308 },
+  { from: '/tuffex/*', to: 'https://tuffex.tagzxia.com/:splat', status: 301 },
+  { from: '/en/docs/dev/components/*', to: 'https://tuffex.tagzxia.com/en/:splat', status: 308 },
+  { from: '/zh/docs/dev/components/*', to: 'https://tuffex.tagzxia.com/zh/:splat', status: 308 },
+  { from: '/en/docs/dev/concepts/*', to: 'https://tuffex.tagzxia.com/en/concepts/:splat', status: 308 },
+  { from: '/zh/docs/dev/concepts/*', to: 'https://tuffex.tagzxia.com/zh/concepts/:splat', status: 308 },
+  { from: '/docs/dev/components/*', to: 'https://tuffex.tagzxia.com/en/:splat', status: 308 },
+  { from: '/docs/dev/concepts/*', to: 'https://tuffex.tagzxia.com/en/concepts/:splat', status: 308 },
   { from: '/docs/*', to: '/en/docs/:splat', status: 308 },
-  // Legacy locale-prefixed console splat routes -> standalone nexus-console
+  // Legacy locale-prefixed console splat routes -> unified nexus-console SPA
   { from: '/en/dashboard/*', to: '/dashboard/:splat', status: 308 },
   { from: '/zh/dashboard/*', to: '/dashboard/:splat', status: 308 },
   { from: '/en/admin/*', to: '/admin/:splat', status: 308 },

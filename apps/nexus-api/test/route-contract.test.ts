@@ -229,8 +229,11 @@ describe('nexus-api route & architecture contract guard', () => {
     )
     expect(config.routes).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ pattern: 'tuff.tagzxia.com/api/*' }),
+        expect.objectContaining({ pattern: 'tuff.tagzxia.com/*' }),
       ]),
+    )
+    expect((config as { assets?: { run_worker_first?: string[] } }).assets?.run_worker_first).toEqual(
+      expect.arrayContaining(['/api/*']),
     )
 
     const vars = config.vars || {}

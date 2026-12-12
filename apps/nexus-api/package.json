@@ -12,7 +12,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "check:api-routes": "node build/check-api-routes.mjs",
-    "check:deployment-secrets": "node scripts/deployment-secret-preflight.mjs"
+    "check:deployment-secrets": "node scripts/deployment-secret-preflight.mjs",
+    "stage:unified-cf": "node scripts/stage-unified-cf-assets.mjs"
   },
   "dependencies": {
     "@langchain/anthropic": "catalog:",

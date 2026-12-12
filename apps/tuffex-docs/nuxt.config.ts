@@ -133,7 +133,7 @@ const tuffexLayer2TsPaths: Record<string, string[]> = Object.fromEntries(
 
 const DEFERRED_CHUNK_PATTERN = /(?:^|\/)components\/content\/demos\/|demo-|Demo\.|demo-icons|tuffex-wc-|vendor-three|vendor-echarts|vendor-mermaid|vendor-react|echarts|mermaid|(?:^|[-_/])react(?:[-_./]|$)|Gallery.*Suite|katex/i
 
-const rawAppBaseUrl = (process.env.NUXT_APP_BASE_URL || '/tuffex/').trim()
+const rawAppBaseUrl = (process.env.NUXT_APP_BASE_URL || '/').trim()
 const normalizedAppBaseUrl = rawAppBaseUrl === '/' ? '/' : `/${rawAppBaseUrl.replace(/^\/+|\/+$/g, '')}/`
 const canonicalSiteOrigin = (
   process.env.NUXT_PUBLIC_SITE_URL

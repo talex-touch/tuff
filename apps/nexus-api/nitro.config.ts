@@ -33,11 +33,16 @@ export default defineNitroConfig({
     tasks: true,
   },
 
+  // Cloudflare Workers Free plan caps accounts at 5 cron triggers total.
+  // Consolidate all four idempotent tasks onto the single 8-hour schedule while
+  // `asr-result-cleanup.ts` middleware continues handling near-real-time ASR cleanup on traffic.
   scheduledTasks: {
-    '0 */8 * * *': ['exchange:refresh'],
-    '*/5 * * * *': ['maintenance:asr'],
-    '11 */6 * * *': ['maintenance:retention'],
-    '37 4 * * *': ['maintenance:privacy-deletions'],
+    '0 */8 * * *': [
+      'exchange:refresh',
+      'maintenance:asr',
+      'maintenance:retention',
+      'maintenance:privacy-deletions',
+    ],
   },
 
   imports: {

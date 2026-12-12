@@ -100,19 +100,18 @@ jobs:
           pnpm -C apps/tuffex-docs exec vue-tsc --noEmit -p .nuxt/tsconfig.app.json
           pnpm -C apps/tuffex-docs exec tsc --noEmit -p .nuxt/tsconfig.server.json
 
-      - name: Generate and stage Cloudflare static assets (tuff.tagzxia.com/tuffex + tuffex.tagzxia.com)
-        run: |
-          pnpm -C apps/tuffex-docs run generate
-          pnpm -C apps/tuffex-docs run generate:domain
+      - name: Generate and stage Cloudflare static assets (tuffex.tagzxia.com)
+        run: pnpm -C apps/tuffex-docs run generate
 
       - name: Verify staged Cloudflare asset contract
         run: |
           test -f apps/tuffex-docs/.dist-cf/_headers
-          test -f apps/tuffex-docs/.dist-cf/tuffex/404.html
-          test -f apps/tuffex-docs/.dist-cf/tuffex/llms.txt
-          test -f apps/tuffex-docs/.dist-cf/tuffex/search-index.en.json
-          test -f apps/tuffex-docs/.dist-cf/tuffex/search-index.zh.json
-          test -f apps/tuffex-docs/.dist-cf/tuffex/sitemap.xml
+          test -f apps/tuffex-docs/.dist-cf/404.html
+          test -f apps/tuffex-docs/.dist-cf/v1.html
+          test -f apps/tuffex-docs/.dist-cf/llms.txt
+          test -f apps/tuffex-docs/.dist-cf/search-index.en.json
+          test -f apps/tuffex-docs/.dist-cf/search-index.zh.json
+          test -f apps/tuffex-docs/.dist-cf/sitemap.xml
           if find apps/tuffex-docs/.dist-cf \( -name '_payload.json' -o -name '*.wasm' \) | grep -q .; then
             echo "Unexpected _payload.json or .wasm artifact in apps/tuffex-docs/.dist-cf"
             exit 1
@@ -124,16 +123,6 @@ jobs:
         with:
           name: tuffex-docs-dist-cf
           path: apps/tuffex-docs/.dist-cf
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 3
-
-      - name: Upload staged Cloudflare domain assets
-        if: ${{ github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy_cloudflare == true)) }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: tuffex-docs-dist-cf-domain
-          path: apps/tuffex-docs/.dist-cf-domain
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3
@@ -165,12 +154,6 @@ jobs:
           name: tuffex-docs-dist-cf
           path: apps/tuffex-docs/.dist-cf
 
-      - name: Download staged Cloudflare domain assets
-        uses: actions/download-artifact@v8
-        with:
-          name: tuffex-docs-dist-cf-domain
-          path: apps/tuffex-docs/.dist-cf-domain
-
       - name: Install Wrangler dependencies without lifecycle scripts
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @talex-touch/tuffex-docs
 
@@ -184,4 +167,3 @@ jobs:
             exit 0
           fi
           pnpm -C apps/tuffex-docs exec wrangler deploy
-          pnpm -C apps/tuffex-docs exec wrangler deploy --config wrangler.domain.jsonc
