@@ -41,6 +41,9 @@ onMounted(() => {
         <NuxtLink to="/zh" class="tuffex-entry__link">
           简体中文文档
         </NuxtLink>
+        <NuxtLink to="/v1" class="tuffex-entry__link">
+          TuffEx 1.0 Preview
+        </NuxtLink>
       </div>
     </div>
   </main>

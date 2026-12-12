@@ -94,6 +94,7 @@ describe('tuffex-docs phase 1 scaffold', () => {
     const routes = createTuffexPrerenderRoutes(appRoot)
     expect(routes).toContain('/')
     expect(routes).toContain('/__not-found')
+    expect(routes).toContain('/v1')
     expect(routes).toContain('/en')
     expect(routes).toContain('/zh')
     expect(routes).toContain('/en/button')

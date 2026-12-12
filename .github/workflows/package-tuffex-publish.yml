@@ -8,6 +8,11 @@ on:
     paths:
       - "packages/tuffex/**"
       - "packages/tuffex-core/**"
+      - "packages/tuffex-fx/**"
+      - "packages/tuffex-ai/**"
+      - "packages/tuffex-charts/**"
+      - "packages/tuffex-editors/**"
+      - "packages/tuffex-terminal/**"
       - "packages/tuffex-react/**"
       - "packages/tuffex-wc/**"
       - "pnpm-lock.yaml"
@@ -273,9 +278,85 @@ jobs:
         if: steps.version_check.outputs.should_publish == 'true'
         run: node scripts/publish-package.mjs --filter "@talex-touch/tuffex-react" --skip-git-check --skip-build --skip-tests
 
+  publish-verticals:
+    name: Publish - ${{ matrix.pkg }}
+    needs: [publish-core, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      # Required for npm OIDC trusted publishing; see package-tuff-cli-publish.yml.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg:
+          - tuffex-fx
+          - tuffex-ai
+          - tuffex-charts
+          - tuffex-editors
+          - tuffex-terminal
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check version bump
+        id: version_check
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/check-package-publish-bump.mjs --package-dir "packages/${{ matrix.pkg }}"
+
+      - name: Skip publish (version unchanged and already on npm)
+        if: steps.version_check.outputs.should_publish != 'true'
+        run: echo "${{ matrix.pkg }} version unchanged and already published. Skipping publish."
+
+      - name: Build tuffex-core and tuffex dependencies
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: |
+          pnpm -C "packages/tuffex-core" run build
+          pnpm -C "packages/tuffex" run build
+
+      - name: Run ${{ matrix.pkg }} tests
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/${{ matrix.pkg }}" test
+
+      - name: Lint ${{ matrix.pkg }} package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/${{ matrix.pkg }}" lint
+
+      - name: Type-check ${{ matrix.pkg }} package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/${{ matrix.pkg }}" typecheck
+
+      - name: Build ${{ matrix.pkg }} package
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: pnpm -C "packages/${{ matrix.pkg }}" run build
+
+      # Trusted publishing (OIDC) only; see the note in publish-core.
+      - name: Publish to npm
+        if: steps.version_check.outputs.should_publish == 'true'
+        run: node scripts/publish-package.mjs --filter "@talex-touch/${{ matrix.pkg }}" --skip-git-check --skip-build --skip-tests
+
   publish-wc:
     name: Publish - tuffex-wc
-    needs: [publish-core, publish]
+    needs: [publish-core, publish, publish-verticals]
     runs-on: ubuntu-latest
     # Same budget as the tuffex job: a dependency wait plus the post-publish readback.
     timeout-minutes: 75
@@ -314,9 +395,16 @@ jobs:
         if: steps.version_check.outputs.should_publish != 'true'
         run: echo "Tuffex WC version unchanged and already published. Skipping publish."
 
-      - name: Build tuffex-core dependency
+      - name: Build TuffEx core, base, and vertical dependencies
         if: steps.version_check.outputs.should_publish == 'true'
-        run: pnpm -C "packages/tuffex-core" run build
+        run: |
+          pnpm -C "packages/tuffex-core" run build
+          pnpm -C "packages/tuffex" run build
+          pnpm -C "packages/tuffex-fx" run build
+          pnpm -C "packages/tuffex-ai" run build
+          pnpm -C "packages/tuffex-charts" run build
+          pnpm -C "packages/tuffex-editors" run build
+          pnpm -C "packages/tuffex-terminal" run build
 
       - name: Run tuffex-wc tests
         if: steps.version_check.outputs.should_publish == 'true'

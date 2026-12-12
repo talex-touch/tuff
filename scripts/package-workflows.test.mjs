@@ -249,6 +249,11 @@ const PUBLISH_WORKFLOWS = [
     paths: [
       'packages/tuffex/**',
       'packages/tuffex-core/**',
+      'packages/tuffex-fx/**',
+      'packages/tuffex-ai/**',
+      'packages/tuffex-charts/**',
+      'packages/tuffex-editors/**',
+      'packages/tuffex-terminal/**',
       'packages/tuffex-react/**',
       'packages/tuffex-wc/**',
       'scripts/check-package-publish-bump.mjs',
@@ -458,8 +463,17 @@ describe('package publish workflow contracts', () => {
       job: 'publish-wc',
       packageName: '@talex-touch/tuffex-wc',
       packageDir: 'packages/tuffex-wc',
-      expectedNeeds: ['publish-core', 'publish'],
-      expectedWaits: ['@talex-touch/utils', '@talex-touch/tuffex-core', '@talex-touch/tuffex'],
+      expectedNeeds: ['publish-core', 'publish', 'publish-verticals'],
+      expectedWaits: [
+        '@talex-touch/utils',
+        '@talex-touch/tuffex-core',
+        '@talex-touch/tuffex',
+        '@talex-touch/tuffex-fx',
+        '@talex-touch/tuffex-ai',
+        '@talex-touch/tuffex-charts',
+        '@talex-touch/tuffex-editors',
+        '@talex-touch/tuffex-terminal',
+      ],
     },
   ])('publishes $packageName in dependency order after full package checks', ({
     job,
@@ -489,6 +503,45 @@ describe('package publish workflow contracts', () => {
     ])).toEqual([])
     expect(configuredPackage?.path).toBe(packageDir)
     expect(configuredPackage?.waitForPackages).toEqual(expect.arrayContaining(expectedWaits))
+  })
+
+  it('publishes all 5 TuffEx vertical packages after core and base and before wc', () => {
+    const workflow = readWorkflow('package-tuffex-publish.yml')
+    const verticalsJob = workflow.jobs?.['publish-verticals']
+    const rawNeeds = verticalsJob?.needs
+    const jobNeeds = Array.isArray(rawNeeds) ? rawNeeds : [rawNeeds].filter(Boolean)
+    const matrixPackages = verticalsJob?.strategy?.matrix?.pkg ?? []
+    const expectedVerticals = [
+      { slug: 'tuffex-fx', waitsForUtils: true },
+      { slug: 'tuffex-ai', waitsForUtils: true },
+      { slug: 'tuffex-charts', waitsForUtils: true },
+      { slug: 'tuffex-editors', waitsForUtils: true },
+      { slug: 'tuffex-terminal', waitsForUtils: false },
+    ]
+    /* eslint-disable no-template-curly-in-string */
+    const publishCommand = 'scripts/publish-package.mjs --filter "@talex-touch/${{ matrix.pkg }}"'
+
+    expect(jobNeeds).toEqual(expect.arrayContaining(['publish-core', 'publish']))
+    expect(matrixPackages).toEqual(expect.arrayContaining(expectedVerticals.map(entry => entry.slug)))
+    expect(missingPrePublishCommands(workflow, 'publish-verticals', publishCommand, [
+      'scripts/check-package-publish-bump.mjs --package-dir "packages/${{ matrix.pkg }}"',
+      'pnpm -C "packages/tuffex-core" run build',
+      'pnpm -C "packages/tuffex" run build',
+      'pnpm -C "packages/${{ matrix.pkg }}" test',
+      'pnpm -C "packages/${{ matrix.pkg }}" lint',
+      'pnpm -C "packages/${{ matrix.pkg }}" typecheck',
+      'pnpm -C "packages/${{ matrix.pkg }}" run build',
+    ])).toEqual([])
+    /* eslint-enable no-template-curly-in-string */
+
+    for (const { slug, waitsForUtils } of expectedVerticals) {
+      const configuredPackage = publishPackages.find(packageInfo => packageInfo.name === `@talex-touch/${slug}`)
+      const expectedWaits = waitsForUtils
+        ? ['@talex-touch/utils', '@talex-touch/tuffex-core', '@talex-touch/tuffex']
+        : ['@talex-touch/tuffex-core', '@talex-touch/tuffex']
+      expect(configuredPackage?.path).toBe(`packages/${slug}`)
+      expect(configuredPackage?.waitForPackages).toEqual(expect.arrayContaining(expectedWaits))
+    }
   })
 
   it('rejects a publish workflow whose real build gate is missing', () => {

@@ -87,6 +87,7 @@ export function createTuffexPrerenderRoutes(appRoot: string): string[] {
   const routes = new Set<string>([
     '/',
     NOT_FOUND_PRERENDER_ROUTE,
+    '/v1',
     '/en',
     '/zh',
   ])
