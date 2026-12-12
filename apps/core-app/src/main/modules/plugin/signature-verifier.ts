@@ -16,6 +16,7 @@ import {
   serializePluginSigningPayload
 } from '@talex-touch/utils/plugin'
 import fse from 'fs-extra'
+import pluginAttestation202612PublicKey from '../../../../resources/keys/plugin-attestation-2026-12-public.pem?raw'
 import pluginAttestationPublicKey from '../../../../resources/keys/plugin-attestation-public.pem?raw'
 
 export interface PluginPackageTrustMetadata {
@@ -40,13 +41,20 @@ export interface PluginPackageTrustOptions {
  * Uses SHA-256 hash of file content compared against expected signature
  */
 const SHA256_RE = /^[a-f0-9]{64}$/
-const BUILTIN_PLUGIN_TRUST_ROOTS: readonly PluginTrustRootV1[] = [
+export const BUILTIN_PLUGIN_TRUST_ROOTS: readonly PluginTrustRootV1[] = [
   {
     algorithm: PLUGIN_SIGNING_ALGORITHM,
     keyId: 'nexus-plugin-attestation-2026-01',
     publicKeyPem: pluginAttestationPublicKey,
     validFrom: '2026-07-20T00:00:00.000Z',
     validUntil: '2028-07-20T00:00:00.000Z'
+  },
+  {
+    algorithm: PLUGIN_SIGNING_ALGORITHM,
+    keyId: 'nexus-plugin-attestation-2026-12',
+    publicKeyPem: pluginAttestation202612PublicKey,
+    validFrom: '2026-12-12T00:00:00.000Z',
+    validUntil: '2028-12-12T00:00:00.000Z'
   }
 ]
 

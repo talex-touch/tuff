@@ -7,7 +7,7 @@ import type {
 import type { KeyObject } from 'node:crypto'
 import type { PluginPackageTrustMetadata } from './signature-verifier'
 import { Buffer } from 'node:buffer'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,7 +22,7 @@ import {
   serializePluginSigningPayload
 } from '@talex-touch/utils/plugin'
 import { afterEach, describe, expect, it } from 'vitest'
-import { verifyPluginPackageTrust } from './signature-verifier'
+import { BUILTIN_PLUGIN_TRUST_ROOTS, verifyPluginPackageTrust } from './signature-verifier'
 
 const NOW = Date.parse('2026-07-19T12:00:00.000Z')
 const ISSUED_AT = '2026-07-01T12:00:00.000Z'
@@ -399,6 +399,17 @@ describe('verifyPluginPackageTrust', () => {
     } finally {
       if (previous === undefined) delete process.env.TUFF_PLUGIN_TRUST_ROOTS_JSON
       else process.env.TUFF_PLUGIN_TRUST_ROOTS_JSON = previous
+    }
+  })
+
+  it('embeds valid Ed25519 built-in trust roots for both 2026-01 and rotated 2026-12 keys', () => {
+    const keyIds = BUILTIN_PLUGIN_TRUST_ROOTS.map((root) => root.keyId)
+    expect(keyIds).toContain('nexus-plugin-attestation-2026-01')
+    expect(keyIds).toContain('nexus-plugin-attestation-2026-12')
+
+    for (const root of BUILTIN_PLUGIN_TRUST_ROOTS) {
+      const key = createPublicKey(root.publicKeyPem)
+      expect(key.asymmetricKeyType).toBe('ed25519')
     }
   })
 })
