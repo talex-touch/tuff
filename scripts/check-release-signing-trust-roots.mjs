@@ -1,11 +1,15 @@
 import crypto from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_RELEASE_SIGNATURE_PUBLIC_KEY } from '../apps/nexus/server/utils/releaseSigningPublicKey.mjs'
+import { DEFAULT_RELEASE_SIGNATURE_PUBLIC_KEY } from '../apps/nexus-api/server/utils/releaseSigningPublicKey.mjs'
 
 export const RELEASE_SIGNING_TRUST_ROOT_PATHS = Object.freeze([
   'apps/core-app/resources/keys/release-signing-public.pem',
+])
+
+export const LEGACY_RELEASE_SIGNING_TRUST_ROOT_PATHS = Object.freeze([
   'apps/nexus/resources/keys/release-signing-public.pem',
   'apps/nexus/server/keys/release-signing-public.pem',
 ])
@@ -21,10 +25,15 @@ export function publicKeyFingerprint(publicKey) {
 export async function checkReleaseSigningTrustRoots({
   cwd = process.cwd(),
   paths = RELEASE_SIGNING_TRUST_ROOT_PATHS,
+  optionalLegacyPaths = LEGACY_RELEASE_SIGNING_TRUST_ROOT_PATHS,
   embeddedPublicKey = DEFAULT_RELEASE_SIGNATURE_PUBLIC_KEY,
 } = {}) {
+  const activeLegacyPaths = optionalLegacyPaths.filter(relativePath =>
+    existsSync(resolve(cwd, relativePath)),
+  )
+  const resolvedPaths = [...paths, ...activeLegacyPaths]
   const sources = await Promise.all(
-    paths.map(async relativePath => ({
+    resolvedPaths.map(async relativePath => ({
       source: relativePath,
       fingerprint: publicKeyFingerprint(
         await readFile(resolve(cwd, relativePath), 'utf8'),
@@ -32,7 +41,7 @@ export async function checkReleaseSigningTrustRoots({
     })),
   )
   sources.push({
-    source: 'apps/nexus/server/utils/releaseSigningPublicKey.mjs',
+    source: 'apps/nexus-api/server/utils/releaseSigningPublicKey.mjs',
     fingerprint: publicKeyFingerprint(embeddedPublicKey),
   })
 

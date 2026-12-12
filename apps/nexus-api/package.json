@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "eslint .",
-    "check:api-routes": "node build/check-api-routes.mjs"
+    "check:api-routes": "node build/check-api-routes.mjs",
+    "check:deployment-secrets": "node scripts/deployment-secret-preflight.mjs"
   },
   "dependencies": {
     "@langchain/anthropic": "catalog:",

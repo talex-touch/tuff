@@ -35,6 +35,9 @@ export default defineNitroConfig({
 
   scheduledTasks: {
     '0 */8 * * *': ['exchange:refresh'],
+    '*/5 * * * *': ['maintenance:asr'],
+    '11 */6 * * *': ['maintenance:retention'],
+    '37 4 * * *': ['maintenance:privacy-deletions'],
   },
 
   imports: {
