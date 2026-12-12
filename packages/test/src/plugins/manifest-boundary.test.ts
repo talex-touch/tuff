@@ -48,7 +48,7 @@ interface LoadedPluginPackage {
   packageJson: PluginPackageJson
 }
 const pluginsRoot = new URL('../../../../plugins/', import.meta.url)
-const pluginDocsRoot = new URL('../../../../apps/nexus/content/docs/guide/features/plugins/', import.meta.url)
+const pluginDocsRoot = new URL('../../../../apps/tuff-web/content/docs/guide/features/plugins/', import.meta.url)
 
 const EXPECTED_PLUGIN_DOC_GAPS = new Set([
   'clipboard-history',

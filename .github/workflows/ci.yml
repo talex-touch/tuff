@@ -31,7 +31,10 @@ jobs:
       # validating it at all. paths-filter is also PR-shaped here — it resolves the base through the
       # API and this job has no checkout, so it cannot diff a push (#723).
       release_acceptance: ${{ github.event_name == 'push' && 'true' || steps.filter_not_allowed.outputs.release_acceptance }}
-      nexus: ${{ github.event_name == 'push' && 'true' || steps.filter_not_allowed.outputs.nexus }}
+      # Legacy apps/nexus build gate only runs when apps/nexus/** itself is modified in a PR;
+      # production Razor apps (nexus-api, nexus-console, tuff-web) are gated by nexus-razor-ci.yml
+      # and App suites (nexus) below.
+      nexus: ${{ github.event_name == 'pull_request' && steps.filter_not_allowed.outputs.nexus || 'false' }}
     steps:
       - name: Check Not Allowed File Changes
         if: ${{ github.event_name == 'pull_request' }}
@@ -49,14 +52,6 @@ jobs:
               - '.github/workflows/ci.yml'
             nexus:
               - 'apps/nexus/**'
-              - 'packages/tuffex/**'
-              - 'packages/tuffex-core/**'
-              - 'packages/tuffex-fx/**'
-              - 'packages/tuffex-ai/**'
-              - 'packages/tuffex-charts/**'
-              - 'packages/tuffex-editors/**'
-              - 'packages/tuffex-terminal/**'
-              - '.github/workflows/ci.yml'
 
       # A contribution policy, so it only makes sense on the incoming change, not on the branch.
       - name: Fail on foreign lockfile changes
@@ -566,12 +561,23 @@ jobs:
         if: ${{ matrix.app == 'core-app' }}
         run: pnpm -C apps/core-app exec electron-vite build -c electron.vite.ci-main.config.ts
 
-      - name: Run ${{ matrix.app }} suite
+      - name: Run core-app suite
+        if: ${{ matrix.app == 'core-app' }}
         run: >-
-          pnpm -C "apps/${{ matrix.app }}" exec vitest run
+          pnpm -C "apps/core-app" exec vitest run
           --reporter=default
           --reporter=junit
-          --outputFile.junit=../../test-reports/${{ matrix.app }}.junit.xml
+          --outputFile.junit=../../test-reports/core-app.junit.xml
+
+      # Preserves the branch-protection check name `App suites (nexus)` while running
+      # the live production Razor suites (nexus-api, nexus-console, tuff-web) instead of
+      # legacy apps/nexus.
+      - name: Run Nexus Razor suites (nexus-api, nexus-console, tuff-web)
+        if: ${{ matrix.app == 'nexus' }}
+        run: |
+          pnpm -C "apps/nexus-api" exec vitest run --reporter=default --reporter=junit --outputFile.junit=../../test-reports/nexus-api.junit.xml
+          pnpm -C "apps/nexus-console" exec vitest run --reporter=default --reporter=junit --outputFile.junit=../../test-reports/nexus-console.junit.xml
+          pnpm -C "apps/tuff-web" exec vitest run --reporter=default --reporter=junit --outputFile.junit=../../test-reports/tuff-web.junit.xml
 
       # if: always() — the report is only interesting when the suite failed, and the
       # step above now fails the job, so the upload must not be gated on success.
@@ -580,7 +586,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: test-report-${{ matrix.app }}
-          path: test-reports/${{ matrix.app }}.junit.xml
+          path: test-reports/*.junit.xml
           retention-days: 7
           if-no-files-found: warn
 
