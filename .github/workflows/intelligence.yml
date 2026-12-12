@@ -7,7 +7,7 @@ on:
       - scripts/intelligence/**
       - packages/tuff-intelligence/**
       - apps/core-app/src/main/modules/ai/**
-      - apps/nexus/server/utils/**
+      - apps/nexus-api/server/utils/**
       - docs/plan-prd/TODO.md
       - docs/plan-prd/01-project/CHANGES.md
       - .github/workflows/intelligence.yml
@@ -20,7 +20,7 @@ on:
       - scripts/intelligence/**
       - packages/tuff-intelligence/**
       - apps/core-app/src/main/modules/ai/**
-      - apps/nexus/server/utils/**
+      - apps/nexus-api/server/utils/**
       - docs/plan-prd/TODO.md
       - docs/plan-prd/01-project/CHANGES.md
       - .github/workflows/intelligence.yml

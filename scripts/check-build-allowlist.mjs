@@ -39,7 +39,6 @@ const REVIEWED = {
   '@sentry/cli': 'Pulled in by @sentry/bundler-plugin-core. postinstall downloads the CLI binary.',
   '@talex-touch/tuff-native':
     'Workspace native addon (OCR, screenshot, Everything). gypfile: true, so pnpm treats it as a build target.',
-  'better-sqlite3': 'apps/nexus devDependency. install compiles the SQLite binding.',
   'bufferutil': 'apps/core-app optionalDependency. install compiles the ws speedup.',
   'electron': 'Root and apps/core-app. postinstall downloads the Electron binary.',
   'electron-winstaller':
@@ -53,7 +52,6 @@ const REVIEWED = {
   'protobufjs': 'Pulled in by @google/genai. postinstall.',
   'sharp': 'apps/core-app dependency. install fetches/builds libvips.',
   'uiohook-napi': 'apps/core-app optionalDependency. install compiles the input-monitoring addon.',
-  'unrs-resolver': 'Pulled in by eslint-plugin-import-x. postinstall installs the native resolver.',
   'utf-8-validate': 'apps/core-app optionalDependency. install compiles the ws speedup.',
   'vue-demi': 'Pulled in by @floating-ui/vue. postinstall picks the Vue 2/3 shim.',
   'workerd': 'Pulled in by wrangler/miniflare for the nexus Cloudflare target. postinstall downloads the runtime.',

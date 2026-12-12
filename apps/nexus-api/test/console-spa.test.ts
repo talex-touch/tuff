@@ -63,7 +63,8 @@ describe('unified Console SPA middleware', () => {
     }
   })
 
-  it('serves /_console/index.html with no-store and security headers on GET and HEAD', async () => {
+  it('serves /_console canonical asset with no-store and security headers on GET and HEAD', async () => {
+    expect(CONSOLE_SPA_SHELL_ASSET_PATH).toBe('/_console')
     const fetchMock = createMockAssetsFetcher()
     const event = createTestEvent({
       url: '/sign-in?redirect_url=%2Fdashboard',

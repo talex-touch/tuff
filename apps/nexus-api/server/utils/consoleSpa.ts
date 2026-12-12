@@ -6,7 +6,7 @@ export interface StaticAssetsFetcher {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }
 
-export const CONSOLE_SPA_SHELL_ASSET_PATH = '/_console/index.html'
+export const CONSOLE_SPA_SHELL_ASSET_PATH = '/_console'
 
 export const CONSOLE_SPA_ROUTE_PREFIXES = [
   '/sign-in',

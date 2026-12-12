@@ -4,10 +4,6 @@ const LEGACY_KEYWORD_EXCEPTIONS = [
     patterns: [/legacy:\s*false/g],
   },
   {
-    file: 'apps/nexus/app/i18n.config.ts',
-    patterns: [/legacy:\s*false/g],
-  },
-  {
     file: 'plugins/touch-image/src/main.ts',
     patterns: [/legacy:\s*false/g],
   },

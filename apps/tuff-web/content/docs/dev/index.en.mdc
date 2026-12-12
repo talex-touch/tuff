@@ -16,7 +16,7 @@
 - **[Extensions](./extensions/unplugin-export-plugin.en.mdc)** — advanced patterns for complex integrations.
 - **[Plugin Packages vs Content Packages](./getting-started/plugin-workflow.en.mdc#plugin-packages-vs-content-packages)** — separate `.tpex`, CloudShare content packages, and CloudSync private sync.
 - **[Core App startup and runtime env](./reference/runtime-startup-env.en.mdc)** — startup gates, dev.source fallback, env inventory, cleanup candidates.
-- **[Examples](./reference/examples.en.mdc)** — entry point backed by `apps/nexus/examples/`.
+- **[Examples](./reference/examples.en.mdc)** — entry point backed by `apps/tuff-web/examples/`.
 - **[Code Snippets](./reference/snippets.en.mdc)** — copy-paste examples for common tasks.
 
 ## Runtime Behavior

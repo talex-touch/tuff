@@ -147,7 +147,10 @@ export const publishPackages = [
 
 export const ignoredPackages = [
   'apps/core-app',
-  'apps/nexus',
+  'apps/nexus-api',
+  'apps/nexus-console',
+  'apps/tuff-web',
+  'apps/tuffex-docs',
   'packages/test',
   'packages/tuff-business',
   'packages/tuff-cli-core',

@@ -49,10 +49,10 @@ describe('the paths filter stays pull-request shaped', () => {
   })
 
   it('gives the downstream gates a full run on a push instead of an empty one', () => {
-    // The outputs feed `if:` conditions on the nexus and release-acceptance jobs. Unset, they are
-    // empty strings and those jobs silently skip — which would validate the default branch less
+    // The output feeds the `if:` condition on the release-acceptance job. Unset, it is an
+    // empty string and that job silently skips — which would validate the default branch less
     // than a PR, the opposite of the point.
-    for (const output of ['release_acceptance', 'nexus']) {
+    for (const output of ['release_acceptance']) {
       expect(WORKFLOW).toMatch(
         new RegExp(`${output}: \\$\\{\\{ github\\.event_name == 'push' && 'true' \\|\\|`)
       )

@@ -9,10 +9,7 @@ export const RELEASE_SIGNING_TRUST_ROOT_PATHS = Object.freeze([
   'apps/core-app/resources/keys/release-signing-public.pem',
 ])
 
-export const LEGACY_RELEASE_SIGNING_TRUST_ROOT_PATHS = Object.freeze([
-  'apps/nexus/resources/keys/release-signing-public.pem',
-  'apps/nexus/server/keys/release-signing-public.pem',
-])
+export const LEGACY_RELEASE_SIGNING_TRUST_ROOT_PATHS = Object.freeze([])
 
 export function publicKeyFingerprint(publicKey) {
   const der = crypto.createPublicKey(publicKey).export({

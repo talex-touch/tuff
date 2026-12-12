@@ -31,10 +31,6 @@ jobs:
       # validating it at all. paths-filter is also PR-shaped here — it resolves the base through the
       # API and this job has no checkout, so it cannot diff a push (#723).
       release_acceptance: ${{ github.event_name == 'push' && 'true' || steps.filter_not_allowed.outputs.release_acceptance }}
-      # Legacy apps/nexus build gate only runs when apps/nexus/** itself is modified in a PR;
-      # production Razor apps (nexus-api, nexus-console, tuff-web) are gated by nexus-razor-ci.yml
-      # and App suites (nexus) below.
-      nexus: ${{ github.event_name == 'pull_request' && steps.filter_not_allowed.outputs.nexus || 'false' }}
     steps:
       - name: Check Not Allowed File Changes
         if: ${{ github.event_name == 'pull_request' }}
@@ -50,8 +46,6 @@ jobs:
               - 'scripts/**'
               - 'vitest.release-acceptance.config.mjs'
               - '.github/workflows/ci.yml'
-            nexus:
-              - 'apps/nexus/**'
 
       # A contribution policy, so it only makes sense on the incoming change, not on the branch.
       - name: Fail on foreign lockfile changes
@@ -391,112 +385,6 @@ jobs:
       - name: Run release-acceptance tests
         run: pnpm test:release-acceptance
 
-  # apps/nexus is the production Cloudflare deployment, and its build and check:* gates ran
-  # nowhere (#552). Its `test` and `typecheck` are covered now — by job_app_tests since #924
-  # and by typecheck:all since #553 — but a PR could break the Nuxt build or the API route
-  # tree and nothing would notice.
-  #
-  # Path-filtered because the build is the expensive part: it builds tuffex first and asks for
-  # an 8GB heap, so it should not sit on every unrelated pull request.
-  #
-  # Non-PR / external-input Nexus checks are deliberately absent from this job:
-  #   check:deployment-secrets  → exit 64, wants CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN.
-  #     Run weekly by nexus-deployment-secret-watch.yml. It reads live Cloudflare state,
-  #     and the drift it catches — a Secret deleted in the dashboard — arrives with no commit
-  #     for a PR gate to run on, so a schedule is the only place it can work.
-  #   check:runtime-evidence (and :deployed / :template) → exit 1, wants an output/playwright
-  #     directory of Wrangler/Playwright smoke JSON + HAR sidecars from a prior runtime run.
-  #     Its pure validator contract is unit-tested in apps/nexus/build/check-runtime-evidence.test.ts
-  #     under job_app_tests (nexus).
-  #   audit:contrast → requires a live localhost:3200 dev server + headless Chrome CDP; its pure
-  #     colour/luminance parser self-test (`audit:contrast:self-test`) runs below.
-  # All four static `check:*` scripts (api-routes, mdc-fences, icon-collections, doc-parity),
-  # `audit:contrast:self-test`, `build`, and `build:analyze-worker` run here. Component demo registry
-  # checks moved with the component docs to `.github/workflows/tuffex-docs-ci.yml`.
-  job_nexus:
-    name: Nexus (build + checks)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    needs: job1
-    if: ${{ needs.job1.outputs.nexus == 'true' }}
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Setup PNPM
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # All three verified passing on a clean tree before being wired: the route-tree check exits 0
-      # with "server/api route tree verified", the fence check exits 0 silently, and the icon check
-      # exits 0 with "ok — installed: carbon, cib, logos, twemoji".
-      - name: Verify server API route tree
-        run: pnpm -C apps/nexus check:api-routes
-
-      - name: Verify MDC fences
-        run: pnpm -C apps/nexus check:mdc-fences
-
-      # #1768 shipped blank icons for two days: eight of nine shortcuts aliased onto
-      # `@iconify-json/ri`, which this app does not install, and UnoCSS emits nothing for a
-      # collection it cannot resolve. The aliases were fixed and this script was written to block a
-      # relapse — but it was never invoked by anything, so it blocked nothing (#1776).
-      #
-      # Also verified it can fail, since a gate that only ever passes is what let #1768 land: a
-      # planted `class="i-ri-refresh-line"` under app/components/ exits 1 and names the file.
-      - name: Verify icon collections are installed
-        run: pnpm -C apps/nexus check:icon-collections
-
-      # The third gate #1776 found defined-but-uninvoked. It stayed unwired on purpose: it would
-      # have failed the build on a gap it could not fix, since the English copies of division-box,
-      # flow-transfer and intelligence were short 15 headings between them. Those chapters are
-      # written now and the check exits 0 across all 162 pairs, so the reason to leave it out is
-      # gone. Blocking, not continue-on-error — an advisory parity check is the same defect in a
-      # quieter form.
-      #
-      # Verified it can fail before wiring, twice: demoting one `###` to bold reports
-      # "zh has 21 headings, en has 20", and changing a `##` to `###` reports
-      # "heading 10 is h2 in zh but h3 in en".
-      - name: Verify zh/en doc parity
-        run: pnpm -C apps/nexus check:doc-parity
-
-      # Pure Node self-test for the WCAG contrast parser (rgb() vs CSS Color 4 color(srgb ...)).
-      # The full `audit:contrast` sweep requires a live localhost:3200 dev server and Chrome CDP,
-      # so only the deterministic self-test runs on PR CI.
-      - name: Verify contrast audit parser self-test
-        run: pnpm -C apps/nexus audit:contrast:self-test
-
-      - name: Build tuffex for legacy apps/nexus suite
-        run: pnpm run tuffex:build:all
-
-      - name: Run legacy apps/nexus vitest suite
-        run: pnpm -C "apps/nexus" exec vitest run
-
-      # Blocking. It was briefly continue-on-error because wiring it up is what discovered
-      # the build was broken — nitro could not resolve @panva/hkdf from next-auth against a
-      # root node_modules path that only existed under shamefully-hoist (#1151, #1099
-      # fallout). That is fixed by declaring the package, so this goes back to being a gate:
-      # apps/nexus is the production Cloudflare deployment and a PR must not be able to
-      # break its build silently, which is the state #552 found it in.
-      - name: Build
-        run: pnpm -C apps/nexus build
-
-      # Enforce the Nexus Worker gzip, dist runtime, shared entry CSS, docs SSR body,
-      # static delivery (_routes.json, _headers, _redirects, 404.html), and route-family
-      # initial JS/CSS budgets on every Nexus PR so regressions cannot slip in silently.
-      - name: Verify worker bundle and route budgets
-        run: pnpm -C apps/nexus build:analyze-worker
-
-
   job_app_tests:
     name: App suites (${{ matrix.app }})
     runs-on: ubuntu-latest
@@ -539,10 +427,8 @@ jobs:
       # way to see the count was to download the artifact and parse it. Now that
       # the step blocks, the report is for reading *which* test failed without
       # scraping a 6000-line log.
-      # apps/nexus imports @talex-touch/tuffex/utils, whose exports map resolves
-      # only into dist/ — without a build those tests fail on module resolution
-      # rather than on anything they actually assert. core-app's OpenUI primitives import
-      # per-component style.css files, which resolve into dist/ the same way.
+      # Razor frontend apps and core-app's OpenUI primitives import @talex-touch/tuffex
+      # dist/ exports and per-component style.css files, so build tuffex first.
       - name: Build tuffex
         if: ${{ matrix.app == 'nexus' || matrix.app == 'core-app' }}
         run: pnpm run tuffex:build:all

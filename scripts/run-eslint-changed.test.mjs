@@ -33,7 +33,7 @@ const WORKSPACES = [
   'packages/unplugin-export-plugin',
   'packages/tuffex',
   'apps/core-app',
-  'apps/nexus',
+  'apps/tuff-web',
 ]
 
 describe('groupByWorkspace', () => {
@@ -77,11 +77,11 @@ describe('groupByWorkspace', () => {
 
   it('groups several files per workspace', () => {
     const { groups } = groupByWorkspace(
-      ['apps/nexus/app/a.vue', 'apps/nexus/app/b.ts', 'apps/core-app/src/c.ts'],
+      ['apps/tuff-web/app/a.vue', 'apps/tuff-web/app/b.ts', 'apps/core-app/src/c.ts'],
       WORKSPACES,
     )
 
-    assert.deepEqual(groups.get('apps/nexus'), ['app/a.vue', 'app/b.ts'])
+    assert.deepEqual(groups.get('apps/tuff-web'), ['app/a.vue', 'app/b.ts'])
     assert.deepEqual(groups.get('apps/core-app'), ['src/c.ts'])
   })
 })
@@ -116,11 +116,11 @@ describe('file collection', () => {
 
   it('does not lint a file twice when both probes report it', () => {
     const files = selectLintableFiles(
-      ['apps/nexus/app/a.ts'],
-      ['apps/nexus/app/a.ts'],
+      ['apps/tuff-web/app/a.ts'],
+      ['apps/tuff-web/app/a.ts'],
     )
 
-    assert.deepEqual(files, ['apps/nexus/app/a.ts'])
+    assert.deepEqual(files, ['apps/tuff-web/app/a.ts'])
   })
 
   it('applies the extension filter to untracked files as well', () => {
@@ -170,7 +170,7 @@ describe('eslint argv', () => {
   })
 
   it('appends every file after the flags', () => {
-    const args = buildWorkspaceArgs('apps/nexus', ['a.ts', 'b.vue'])
+    const args = buildWorkspaceArgs('apps/tuff-web', ['a.ts', 'b.vue'])
 
     assert.deepEqual(args.slice(-2), ['a.ts', 'b.vue'])
   })
