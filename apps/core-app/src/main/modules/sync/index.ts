@@ -995,7 +995,7 @@ function mergeLocalPatch(
   merged: Record<string, unknown>
   patched: boolean
 } {
-  if (!dirtyStorages.has(qualifiedName)) {
+  if (!dirtyStorages.has(qualifiedName) && !pendingBlobStorages.has(qualifiedName)) {
     return { merged: remoteData, patched: false }
   }
   const lastSnapshot = lastSyncedSnapshots.get(qualifiedName)
@@ -1101,7 +1101,7 @@ async function applyPulledStorageItems(
         if (item.deleted_at) {
           const remoteDeletedAt = Date.parse(item.deleted_at)
           if (
-            dirtyStorages.has(qualifiedName) &&
+            (dirtyStorages.has(qualifiedName) || pendingBlobStorages.has(qualifiedName)) &&
             Number.isFinite(remoteDeletedAt) &&
             localUpdatedAt > remoteDeletedAt
           ) {
@@ -1114,6 +1114,7 @@ async function applyPulledStorageItems(
           )
           remoteApplyInFlight.delete(qualifiedName)
           dirtyStorages.delete(qualifiedName)
+          pendingBlobStorages.delete(qualifiedName)
           appliedCount += 1
           setQueueDepthByBuffers()
           continue
@@ -1128,7 +1129,12 @@ async function applyPulledStorageItems(
           })
           continue
         }
-        if (dirtyStorages.has(qualifiedName) && localUpdatedAt > remote.updatedAt) continue
+        if (
+          (dirtyStorages.has(qualifiedName) || pendingBlobStorages.has(qualifiedName)) &&
+          localUpdatedAt > remote.updatedAt
+        ) {
+          continue
+        }
 
         remoteApplyInFlight.add(qualifiedName)
         await applyConversationSyncSnapshot(remote)
@@ -1152,6 +1158,9 @@ async function applyPulledStorageItems(
     }
 
     if (isPluginStorageQualifiedName(qualifiedName)) {
+      if (pendingBlobStorages.has(qualifiedName)) {
+        continue
+      }
       if (item.deleted_at) {
         if (await applyPluginStorageDeletion(qualifiedName)) appliedCount += 1
         continue
@@ -1197,11 +1206,12 @@ async function applyPulledStorageItems(
       if (!result.success) {
         throw Object.assign(new Error('Storage write failed'), { code: 'SYNC_APPLY_FAILED' })
       }
-      lastSyncedSnapshots.set(qualifiedName, cloneValue(merged))
+      lastSyncedSnapshots.set(qualifiedName, cloneValue(patched ? remoteData : merged))
       if (patched || payload.requiresMigrationRewrite) {
         markB64MigrationPayloadForRepush(qualifiedName)
       } else {
         dirtyStorages.delete(qualifiedName)
+        pendingBlobStorages.delete(qualifiedName)
         setQueueDepthByBuffers()
       }
       appliedCount += 1
@@ -1238,7 +1248,7 @@ function resolvePluginDeleteCandidates(
 
   for (const marker of scope) {
     const normalized = marker.trim()
-    if (!isPluginScopeMarker(normalized)) {
+    if (!isPluginStorageQualifiedName(normalized)) {
       continue
     }
 
@@ -1713,6 +1723,7 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       const snapshots = await collectStorageSnapshots(scope)
       const items: SyncItemInput[] = []
       const processed = new Set<string>()
+      const deferredInPass = new Set<string>()
       const currentPluginQualifiedNames = new Set<string>()
       const processedPluginHashes = new Map<string, string>()
       const processedConversationDirtyAt = new Map<string, number>()
@@ -1734,6 +1745,7 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         const isLarge = snapshot.payloadSize > LARGE_PAYLOAD_THRESHOLD_BYTES
         if (isLarge && !forceAll && reason !== 'blob-batch') {
           pendingBlobStorages.add(snapshot.qualifiedName)
+          deferredInPass.add(snapshot.qualifiedName)
           dirtyStorages.delete(snapshot.qualifiedName)
           continue
         }
@@ -1860,6 +1872,19 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         for (const marker of scopeMarkers) {
           dirtyStorages.delete(marker)
           pendingBlobStorages.delete(marker)
+        }
+        for (const key of processed) {
+          dirtyStorages.delete(key)
+          pendingBlobStorages.delete(key)
+        }
+        for (const key of scope) {
+          if (deferredInPass.has(key) || isPluginScopeMarker(key)) {
+            continue
+          }
+          if (isPluginStorageQualifiedName(key) && !currentPluginQualifiedNames.has(key)) {
+            dirtyStorages.delete(key)
+            pendingBlobStorages.delete(key)
+          }
         }
         setSyncStatus('idle')
         scheduleBlobBatchPush()

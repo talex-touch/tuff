@@ -53,20 +53,21 @@ export async function upsertDeviceAttestation(
   await ensureDeviceAttestSchema(db)
 
   const now = new Date().toISOString()
-  await db.prepare(`
+  const row = await db.prepare(`
     INSERT INTO ${DEVICE_ATTEST_TABLE} (user_id, device_id, machine_code_hash, fingerprint_hash, created_at, updated_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
     ON CONFLICT(user_id, device_id) DO UPDATE SET
       machine_code_hash = excluded.machine_code_hash,
       fingerprint_hash = COALESCE(excluded.fingerprint_hash, ${DEVICE_ATTEST_TABLE}.fingerprint_hash),
       updated_at = excluded.updated_at
-  `).bind(userId, deviceId, machineCodeHash, fingerprintHash ?? null, now, now).run()
+    RETURNING fingerprint_hash
+  `).bind(userId, deviceId, machineCodeHash, fingerprintHash ?? null, now, now).first<{ fingerprint_hash: string | null }>()
 
   return {
     userId,
     deviceId,
     machineCodeHash,
-    fingerprintHash: fingerprintHash ?? null,
+    fingerprintHash: row?.fingerprint_hash ?? fingerprintHash ?? null,
     updatedAt: now,
   }
 }

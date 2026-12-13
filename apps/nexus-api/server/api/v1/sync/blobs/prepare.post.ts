@@ -1,7 +1,8 @@
-import { defineEventHandler, getHeader, readBody } from 'h3'
+import { defineEventHandler, getHeader } from 'h3'
 import { requireAppAuth } from '../../../../utils/auth'
 import { resolveBoundAppDeviceId } from '../../../../utils/syncDeviceAuth'
 import { createSyncError } from '../../../../utils/syncErrors'
+import { MAX_SYNC_CONTROL_JSON_BYTES, readBoundedJsonBody } from '../../../../utils/syncRequestLimits'
 import { findExistingSyncBlob, getSyncSession, reconcileSyncBlobsV1, validateQuota } from '../../../../utils/syncStoreV1'
 
 interface PrepareBlobResponse {
@@ -24,7 +25,7 @@ export default defineEventHandler(async (event) => {
 
   await getSyncSession(event, userId, deviceId, syncToken)
 
-  const body = await readBody<Record<string, unknown>>(event)
+  const body = await readBoundedJsonBody<Record<string, unknown>>(event, MAX_SYNC_CONTROL_JSON_BYTES)
   const itemId = readString(body?.item_id)
   const logicalVersion = readString(body?.logical_version)
   const sha256 = readString(body?.sha256)?.toLowerCase() ?? null
@@ -58,7 +59,11 @@ export default defineEventHandler(async (event) => {
     }
     return response
   }
-  await reconcileSyncBlobsV1(event, userId)
+  try {
+    await reconcileSyncBlobsV1(event, userId)
+  } catch {
+    // Cleanup is best-effort; quota enforcement below remains mandatory.
+  }
 
   const quotaCheck = await validateQuota(event, userId, {
     storageDelta: normalizedSizeBytes,

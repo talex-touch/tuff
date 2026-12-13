@@ -1,7 +1,8 @@
-import { defineEventHandler, getHeader, readBody } from 'h3'
+import { defineEventHandler, getHeader } from 'h3'
 import { requireAppAuth } from '../../../../utils/auth'
 import { resolveBoundAppDeviceId } from '../../../../utils/syncDeviceAuth'
 import { createSyncError } from '../../../../utils/syncErrors'
+import { MAX_SYNC_CHUNKED_MANIFEST_BYTES, readBoundedJsonBody } from '../../../../utils/syncRequestLimits'
 import {
   getSyncSession,
   MAX_CHUNKED_BLOB_BYTES,
@@ -21,7 +22,7 @@ export default defineEventHandler(async (event) => {
     throw createSyncError('SYNC_INVALID_PAYLOAD', 400, 'Missing sync session identity')
   await getSyncSession(event, userId, deviceId, syncToken)
 
-  const body = await readBody<Record<string, unknown>>(event)
+  const body = await readBoundedJsonBody<Record<string, unknown>>(event, MAX_SYNC_CHUNKED_MANIFEST_BYTES)
   const itemId = typeof body?.item_id === 'string' ? body.item_id.trim() : ''
   const logicalVersion = typeof body?.logical_version === 'string' ? body.logical_version.trim() : ''
   const sha256 = typeof body?.sha256 === 'string' ? body.sha256.trim().toLowerCase() : ''
@@ -62,7 +63,11 @@ export default defineEventHandler(async (event) => {
     throw createSyncError('SYNC_INVALID_PAYLOAD', 400, 'Invalid chunked Blob preparation payload')
   }
 
-  await reconcileSyncBlobsV1(event, userId)
+  try {
+    await reconcileSyncBlobsV1(event, userId)
+  } catch {
+    // Cleanup is best-effort; quota enforcement inside prepareSyncBlobChunks remains mandatory.
+  }
 
   const result = await prepareSyncBlobChunks(event, userId, {
     itemId,

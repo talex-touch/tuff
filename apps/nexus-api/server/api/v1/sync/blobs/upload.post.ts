@@ -1,9 +1,10 @@
-import { defineEventHandler, getHeader, readFormData } from 'h3'
+import { defineEventHandler, getHeader } from 'h3'
 import { randomUUID } from 'node:crypto'
 import type { paths } from '../../../../../types/sync-api'
 import { requireAppAuth } from '../../../../utils/auth'
 import { resolveBoundAppDeviceId } from '../../../../utils/syncDeviceAuth'
 import { createSyncError } from '../../../../utils/syncErrors'
+import { MAX_SYNC_BLOB_UPLOAD_BYTES, readBoundedFormData } from '../../../../utils/syncRequestLimits'
 import {
   getSyncSession,
   uploadSyncBlob,
@@ -52,7 +53,7 @@ export default defineEventHandler(async (event) => {
 
   await getSyncSession(event, userId, deviceId, syncToken)
 
-  const formData = await readFormData(event)
+  const formData = await readBoundedFormData(event, MAX_SYNC_BLOB_UPLOAD_BYTES)
   const file = formData.get('file')
   if (!file || !isFile(file))
     throw createSyncError('SYNC_INVALID_PAYLOAD', 400, 'No file provided')

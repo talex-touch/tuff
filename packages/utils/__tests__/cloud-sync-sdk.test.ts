@@ -389,4 +389,51 @@ describe('CloudSyncSDK', () => {
     expect(issueCalls).toBe(2)
     expect(recoverCalls).toBe(2)
   })
+
+  it('aborts a pending 401 refresh wait without cancelling a shared refresh for other callers', async () => {
+    let resolveRefresh!: (token: string | null) => void
+    let markRefreshStarted!: () => void
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve
+    })
+    const sharedRefresh = new Promise<string | null>((resolve) => {
+      resolveRefresh = resolve
+    })
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers as HeadersInit)
+      if (headers.get('authorization') === 'Bearer fresh') {
+        return createJsonResponse({ keyrings: [] }, 200)
+      }
+      return createJsonResponse({ errorCode: 'UNAUTHORIZED' }, 401)
+    })
+
+    const controller = new AbortController()
+    const abortedSdk = new CloudSyncSDK({
+      baseUrl: 'https://example.com',
+      getAuthToken: () => 'stale',
+      getDeviceId: () => 'device-a',
+      refreshAuthToken: () => {
+        markRefreshStarted()
+        return sharedRefresh
+      },
+      signal: controller.signal,
+      fetch: fetchMock as any,
+    })
+    const survivorSdk = new CloudSyncSDK({
+      baseUrl: 'https://example.com',
+      getAuthToken: () => 'stale',
+      getDeviceId: () => 'device-b',
+      refreshAuthToken: () => sharedRefresh,
+      fetch: fetchMock as any,
+    })
+
+    const abortedCall = abortedSdk.listKeyrings()
+    const survivorCall = survivorSdk.listKeyrings()
+    await refreshStarted
+    controller.abort(new Error('cancelled-by-caller'))
+    await expect(abortedCall).rejects.toThrow('cancelled-by-caller')
+
+    resolveRefresh('fresh')
+    await expect(survivorCall).resolves.toEqual([])
+  })
 })

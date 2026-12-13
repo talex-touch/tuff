@@ -73,11 +73,19 @@ describe('handshakeSyncSession', () => {
     const counting = countingD1(d1)
 
     const first = await store.handshakeSyncSession(eventFor(counting.db), 'user-1', 'device-b')
-    seedChanges('user-1', 0)
+    d1.sqlite.prepare(`
+      INSERT INTO sync_items_v1 (user_id, item_id, type, schema_version, payload_enc, updated_at)
+      VALUES (?, ?, 'note', 1, 'x', '2026-10-01T00:00:01.000Z')
+    `).run('user-1', 'item-3')
+    d1.sqlite.prepare(`
+      INSERT INTO sync_oplog_v1 (user_id, device_id, op_seq, op_hash, item_id, op_type, updated_at)
+      VALUES (?, 'device-a', 4, 'hash-3', 'item-3', 'upsert', '2026-10-01T00:00:01.000Z')
+    `).run('user-1')
     const again = await store.handshakeSyncSession(eventFor(counting.db), 'user-1', 'device-b')
 
     expect(counting.roundTrips()).toBe(3) // the schema record, then one statement each
-    expect([first.serverCursor, again.serverCursor]).toEqual([3, 3])
+    expect([first.serverCursor, again.serverCursor]).toEqual([3, 4])
+    expect(session('user-1', 'device-b')).toMatchObject({ last_cursor: 4 })
     expect(again.syncToken).not.toBe(first.syncToken)
     expect(await store.getSyncSession(eventFor(), 'user-1', 'device-b', again.syncToken)).toMatchObject({ syncToken: again.syncToken })
     expect((await store.handshakeSyncSession(eventFor(), 'user-2', 'device-b')).serverCursor).toBe(0)

@@ -601,13 +601,12 @@ export function planTeamQuota(
       },
       write: db.prepare(`
         UPDATE ${TEAM_QUOTA_TABLE}
-        SET ai_requests_used = ?1, ai_tokens_used = ?2,
-            week_start_date = ?3, updated_at = ?4,
-            plan = ?5, ai_requests_limit = ?6, ai_tokens_limit = ?7, seats_limit = ?8
-        WHERE organization_id = ?9;
+        SET ai_requests_used = CASE WHEN week_start_date = ?1 THEN ai_requests_used ELSE 0 END,
+            ai_tokens_used = CASE WHEN week_start_date = ?1 THEN ai_tokens_used ELSE 0 END,
+            week_start_date = ?1, updated_at = ?2,
+            plan = ?3, ai_requests_limit = ?4, ai_tokens_limit = ?5, seats_limit = ?6
+        WHERE organization_id = ?7;
       `).bind(
-        nextRequestsUsed,
-        nextTokensUsed,
         nextWeekStartDate,
         updatedAt,
         plan,

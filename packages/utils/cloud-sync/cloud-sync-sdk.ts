@@ -447,6 +447,67 @@ export class CloudSyncSDK {
     }
   }
 
+  private async readErrorPayload(response: Response): Promise<{
+    data?: { errorCode?: unknown }
+    errorCode?: unknown
+    statusMessage?: unknown
+    message?: unknown
+  } | null> {
+    return await response.json().catch(async () => {
+      await response.body?.cancel().catch(() => {})
+      return null
+    }) as {
+      data?: { errorCode?: unknown }
+      errorCode?: unknown
+      statusMessage?: unknown
+      message?: unknown
+    } | null
+  }
+
+  private async awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal)
+      return await promise
+    if (signal.aborted)
+      throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      promise.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        },
+      )
+    })
+  }
+
+  private throwHttpError(
+    status: number,
+    payload: {
+      data?: { errorCode?: unknown }
+      errorCode?: unknown
+      statusMessage?: unknown
+      message?: unknown
+    } | null,
+  ): never {
+    const code = payload?.data?.errorCode ?? payload?.errorCode
+    const errorCode = typeof code === 'string' ? code : undefined
+    const message = payload?.statusMessage ?? payload?.message
+    throw new CloudSyncError(
+      typeof message === 'string' ? message : errorCode ?? `Cloud sync HTTP ${status}`,
+      status,
+      errorCode,
+      payload,
+    )
+  }
+
   private async send(path: string, init: RequestInit): Promise<Response> {
     const fetchFn = this.fetchFn ?? globalThis.fetch
     if (!fetchFn)
@@ -457,31 +518,28 @@ export class CloudSyncSDK {
     const signal = this.signal && deadline ? AbortSignal.any([this.signal, deadline]) : this.signal ?? deadline
     const send = () => fetchFn(`${this.baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
     let response = await send()
-    if (response.status === 401 && this.refreshAuthToken && !signal?.aborted) {
-      const token = await this.refreshAuthToken(headers.get('authorization') ?? '')
-      if (token && !signal?.aborted) {
-        await response.body?.cancel().catch(() => {})
-        headers.set('authorization', token.startsWith('Bearer ') ? token : `Bearer ${token}`)
-        response = await send()
-      }
+    if (signal?.aborted) {
+      await response.body?.cancel().catch(() => {})
+      throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+    }
+    if (response.status === 401 && this.refreshAuthToken) {
+      const rejectedStatus = response.status
+      const rejectedPayload = await this.readErrorPayload(response)
+      const token = await this.awaitWithSignal(
+        Promise.resolve(this.refreshAuthToken(headers.get('authorization') ?? '')),
+        signal,
+      )
+      if (!token)
+        this.throwHttpError(rejectedStatus, rejectedPayload)
+      if (signal?.aborted)
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+      headers.set('authorization', token.startsWith('Bearer ') ? token : `Bearer ${token}`)
+      response = await send()
     }
     if (response.ok)
       return response
-    const payload = await response.json().catch(() => null) as {
-      data?: { errorCode?: unknown }
-      errorCode?: unknown
-      statusMessage?: unknown
-      message?: unknown
-    } | null
-    const code = payload?.data?.errorCode ?? payload?.errorCode
-    const errorCode = typeof code === 'string' ? code : undefined
-    const message = payload?.statusMessage ?? payload?.message
-    throw new CloudSyncError(
-      typeof message === 'string' ? message : errorCode ?? `Cloud sync HTTP ${response.status}`,
-      response.status,
-      errorCode,
-      payload,
-    )
+    const payload = await this.readErrorPayload(response)
+    this.throwHttpError(response.status, payload)
   }
 
   private async request<T>(path: string, { json, ...init }: RequestInit & { json?: unknown }): Promise<T> {

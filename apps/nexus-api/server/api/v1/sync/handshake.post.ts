@@ -23,7 +23,7 @@ export default defineEventHandler(async (event) => {
 
   await touchDevice(event, userId, deviceId, readDeviceMetadata(event))
 
-  const quota = await getOrInitQuota(event, userId)
+  let quota = await getOrInitQuota(event, userId)
   const inactive = await revokeInactiveDevicesAndCountActive(event, userId, {
     inactiveBefore: new Date(Date.now() - DEVICE_INACTIVE_MS).toISOString(),
     keepDeviceId: deviceId
@@ -47,7 +47,11 @@ export default defineEventHandler(async (event) => {
 
   const session = await handshakeSyncSession(event, userId, deviceId)
   try {
-    await reconcileSyncBlobsV1(event, userId)
+    const gc = await reconcileSyncBlobsV1(event, userId)
+    if (gc.deleted > 0 || gc.deletedChunks > 0) {
+      quota = await getOrInitQuota(event, userId)
+      quota.usage.used_devices = finalDeviceCount
+    }
   } catch {
     // Reconciliation is best-effort and must not prevent a device from syncing.
   }

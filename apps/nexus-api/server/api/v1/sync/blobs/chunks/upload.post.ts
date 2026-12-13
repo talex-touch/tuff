@@ -1,7 +1,8 @@
-import { defineEventHandler, getHeader, readFormData } from 'h3'
+import { defineEventHandler, getHeader } from 'h3'
 import { requireAppAuth } from '../../../../../utils/auth'
 import { resolveBoundAppDeviceId } from '../../../../../utils/syncDeviceAuth'
 import { createSyncError } from '../../../../../utils/syncErrors'
+import { MAX_SYNC_CHUNK_UPLOAD_BYTES, readBoundedFormData } from '../../../../../utils/syncRequestLimits'
 import { getSyncSession, uploadSyncBlobChunk, type SyncBlobChunkDescriptor } from '../../../../../utils/syncStoreV1'
 
 const isFile = (value: unknown): value is File => typeof File !== 'undefined' && value instanceof File
@@ -14,7 +15,7 @@ export default defineEventHandler(async (event) => {
     throw createSyncError('SYNC_INVALID_PAYLOAD', 400, 'Missing sync session identity')
   await getSyncSession(event, userId, deviceId, syncToken)
 
-  const formData = await readFormData(event)
+  const formData = await readBoundedFormData(event, MAX_SYNC_CHUNK_UPLOAD_BYTES)
   const file = formData.get('file')
   const sessionId = formData.get('session_id')
   const rawIndex = formData.get('index')

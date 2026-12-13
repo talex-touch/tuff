@@ -307,6 +307,7 @@ class MockD1Database {
     if (sql.includes('INSERT OR IGNORE INTO sync_oplog_v1')) {
       const [rowsJson, userId, deviceId] = args
       let changes = 0
+      const inserted: Array<{ op_seq: number }> = []
       for (const row of decodeSyncWriteRows(rowsJson)) {
         const itemKey = `${String(userId)}:${row.itemId}`
         const existingItem = this.items.get(itemKey)
@@ -329,9 +330,10 @@ class MockD1Database {
           updated_at: row.updatedAt,
           payload_size: row.payloadSize,
         })
+        inserted.push({ op_seq: row.opSeq })
         changes += 1
       }
-      return { meta: { changes } }
+      return { results: inserted, meta: { changes } }
     }
 
     if (sql.includes('INSERT INTO sync_items_v1') && sql.includes('JOIN sync_oplog_v1')) {

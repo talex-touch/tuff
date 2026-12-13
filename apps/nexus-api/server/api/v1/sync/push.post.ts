@@ -40,7 +40,8 @@ export default defineEventHandler(async (event) => {
     const result = await pushSyncItemsV1(event, userId, deviceId, items, { quota })
     if ('errorCode' in result && result.errorCode) {
       const statusCode = result.errorCode.startsWith('QUOTA_') ? 403 : 400
-      const statusMessage = result.errorCode.startsWith('QUOTA_') ? 'Quota exceeded' : 'Invalid payload'
+      const statusMessage = result.errorMessage
+        ?? (result.errorCode.startsWith('QUOTA_') ? 'Quota exceeded' : 'Invalid payload')
       throw createSyncError(result.errorCode, statusCode, statusMessage)
     }
 
