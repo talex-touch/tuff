@@ -306,14 +306,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/store/docs',
-    name: '$I18n:router.storeDocs',
-    component: withRouteComponentPerf('/store/docs', () => import('../views/base/Store.vue')),
-    meta: {
-      index: 2,
-      keepAlive: true,
-      keepAliveKey: STORE_ROUTE_CACHE_KEY,
-      underSidebarBleed: true
-    }
+    redirect: '/store'
   },
   {
     path: '/store/cli',

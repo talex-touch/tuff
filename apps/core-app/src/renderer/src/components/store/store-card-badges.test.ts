@@ -87,17 +87,14 @@ describe('store-card-badges', () => {
       text: '不兼容',
       status: 'danger'
     })
-    expect(
-      resolveCardStatusBadge({ installTask: { stage: 'awaiting-confirmation' } as never }, t)
-    ).toMatchObject({
-      text: '等待确认',
-      status: 'warning'
-    })
-
-    // Actionable states return null so StoreInstallButton renders.
+    // Active and actionable states return null so StoreInstallButton renders at uniform pill size.
     expect(resolveCardStatusBadge({ isInstalled: false, isCompatible: true }, t)).toBeNull()
     expect(
       resolveCardStatusBadge({ isInstalled: true, hasUpgrade: true, isCompatible: true }, t)
+    ).toBeNull()
+    expect(resolveCardStatusBadge({ installTask: { stage: 'queued' } as never }, t)).toBeNull()
+    expect(
+      resolveCardStatusBadge({ installTask: { stage: 'awaiting-confirmation' } as never }, t)
     ).toBeNull()
     expect(
       resolveCardStatusBadge({ installTask: { stage: 'downloading', progress: 42 } as never }, t)

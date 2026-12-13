@@ -683,12 +683,28 @@ function handleQuickInstallSubmit(): void {
   margin-top: 6px;
   display: flex;
   align-items: center;
+
+  :deep(.tx-status-badge) {
+    height: 28px;
+    min-width: 78px;
+    padding-inline: 10px;
+    border-radius: 999px;
+    justify-content: center;
+  }
 }
 
 .store-shelf-trailing-action {
   flex-shrink: 0;
   display: flex;
   align-items: center;
+
+  :deep(.tx-status-badge) {
+    height: 28px;
+    min-width: 78px;
+    padding-inline: 10px;
+    border-radius: 999px;
+    justify-content: center;
+  }
 }
 
 /* ==================== See All / Filtered View ==================== */

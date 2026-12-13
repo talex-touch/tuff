@@ -8,6 +8,7 @@ const props = defineProps<{
   modelValue: ITouchPlugin | null
   plugins: ITouchPlugin[]
   shrink?: boolean
+  hideHeader?: boolean
 }>()
 
 defineEmits<{
@@ -19,25 +20,26 @@ const value = computed(() => props.modelValue)
 </script>
 
 <template>
-  <div class="mb-12 min-h-16">
-    <p class="my-4 flex justify-between items-center text-xs opacity-70">
-      <span class="PluginList-Name flex items-center gap-2">
-        <i v-if="shrink" class="i-ri-check-line text-base text-[var(--tx-color-primary)]" />
-        <i v-else class="i-ri-puzzle-line text-base text-[var(--tx-color-primary)]" />
+  <section class="PluginListModule">
+    <header v-if="!hideHeader" class="PluginListModule-Header">
+      <span class="PluginListModule-Title">
+        <span
+          class="PluginListModule-Dot"
+          :class="shrink ? 'is-running' : 'is-stopped'"
+          aria-hidden="true"
+        />
         <slot name="name" />
       </span>
-      <span class="text-[var(--tx-text-color-secondary)]">
+      <span class="PluginListModule-Count">
         {{ plugins.length }}
       </span>
+    </header>
+
+    <p v-if="plugins.length === 0" class="PluginListModule-Empty">
+      {{ t('plugin.emptyState.listEmpty') }}
     </p>
 
-    <p
-      :class="{ visible: Object.values(plugins).length > 0 }"
-      class="PluginList-Empty"
-      v-text="t('plugin.emptyState.listEmpty')"
-    />
-
-    <transition-group name="list" tag="div">
+    <div v-else class="PluginListModule-List">
       <PluginItem
         v-for="plugin in plugins"
         :key="plugin.name"
@@ -46,36 +48,69 @@ const value = computed(() => props.modelValue)
         :is-target="value?.name === plugin.name"
         @click="$emit('update:modelValue', plugin)"
       />
-    </transition-group>
-  </div>
+    </div>
+  </section>
 </template>
 
 <style lang="scss" scoped>
-.list-move,
-.list-enter-active,
-.list-leave-active {
-  transition: all 0.5s cubic-bezier(0.785, 0.135, 0.15, 0.86);
-}
+.PluginListModule {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 
-.list-enter-from,
-.list-leave-to {
-  margin-bottom: -53px;
-  opacity: 0;
-  transform: translateX(30px);
-}
-
-.PluginList-Empty {
-  margin: 0;
-  margin-bottom: 18px;
-  text-align: center;
-  opacity: 0.75;
-  font-size: 14px;
-  transition: 0.5s cubic-bezier(0.785, 0.135, 0.15, 0.86);
-
-  &.visible {
-    margin-bottom: -35px;
-    opacity: 0;
-    transform: translateY(20px);
+  & + & {
+    margin-top: 14px;
   }
+}
+
+.PluginListModule-Header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tx-text-color-secondary);
+}
+
+.PluginListModule-Title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.PluginListModule-Dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+
+  &.is-running {
+    background: var(--tx-color-success);
+  }
+
+  &.is-stopped {
+    background: var(--tx-text-color-placeholder);
+  }
+}
+
+.PluginListModule-Count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tx-text-color-placeholder);
+}
+
+.PluginListModule-List {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.PluginListModule-Empty {
+  margin: 0;
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--tx-text-color-placeholder);
 }
 </style>

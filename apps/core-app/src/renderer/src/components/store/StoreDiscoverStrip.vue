@@ -438,6 +438,14 @@ function handleOpen(plugin: StorePluginListItem, event: MouseEvent | KeyboardEve
   flex-shrink: 0;
 }
 
+.StoreDiscover-HeroStatus {
+  height: 28px;
+  min-width: 78px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  justify-content: center;
+}
+
 .StoreDiscover-HeroDetailPill {
   height: 28px;
   padding: 0 12px;

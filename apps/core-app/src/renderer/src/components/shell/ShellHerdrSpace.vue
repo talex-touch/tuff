@@ -652,6 +652,18 @@ const infoRows = computed(() => {
                 {{ connectionLabel }}
               </span>
             </div>
+            <p
+              v-if="herdr.isFallback.value"
+              class="ShellHerdrSpace-InfoFallback"
+              role="status"
+              data-testid="herdr-info-fallback-hint"
+            >
+              <span
+                class="i-ri-information-line ShellHerdrSpace-InfoFallbackIcon"
+                aria-hidden="true"
+              />
+              <span>{{ t('herdr.sidebar.fallbackHint') }}</span>
+            </p>
             <p class="ShellHerdrSpace-InfoDesc">{{ t('herdr.space.description') }}</p>
             <dl class="ShellHerdrSpace-InfoMeta">
               <div class="ShellHerdrSpace-InfoRow">
@@ -694,25 +706,14 @@ const infoRows = computed(() => {
           </div>
 
           <p
-            v-else-if="herdr.isFallback.value && projectGroups.length === 0"
-            class="ShellHerdrSpace-Hint"
-            role="status"
-            aria-live="polite"
-            data-testid="herdr-fallback-hint"
-          >
-            <span class="i-ri-information-line ShellHerdrSpace-HintIcon" aria-hidden="true" />
-            <span>{{ t('herdr.sidebar.fallbackHint') }}</span>
-          </p>
-
-          <p
-            v-else-if="projectGroups.length === 0"
+            v-else-if="projectGroups.length === 0 && !herdr.isFallback.value"
             class="ShellHerdrSpace-Hint"
             data-testid="herdr-empty-hint"
           >
             {{ t('herdr.sidebar.empty') }}
           </p>
 
-          <ul v-else class="ShellHerdrSpace-List">
+          <ul v-else-if="projectGroups.length > 0" class="ShellHerdrSpace-List">
             <li
               v-for="group in projectGroups"
               :key="group.key"
@@ -1749,6 +1750,25 @@ const infoRows = computed(() => {
     background: var(--tx-fill-color);
     color: var(--tx-text-color-regular);
   }
+}
+
+.ShellHerdrSpace-InfoFallback {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--shell-warning-soft);
+  color: var(--shell-warning);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.ShellHerdrSpace-InfoFallbackIcon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  font-size: 13px;
 }
 
 .ShellHerdrSpace-InfoDesc {

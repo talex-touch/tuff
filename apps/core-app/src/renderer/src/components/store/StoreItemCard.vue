@@ -339,6 +339,14 @@ function handleInstall(): void {
   flex-shrink: 0;
 }
 
+.StoreItemCard-StatusBadge {
+  height: 28px;
+  min-width: 78px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  justify-content: center;
+}
+
 .StoreItemCard-Description {
   margin: 0;
   color: var(--tx-text-color-regular);
