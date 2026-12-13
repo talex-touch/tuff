@@ -1,0 +1,21 @@
+[
+  "credits/summary.get.ts",
+  "subscription/status.get.ts",
+  "v1/devices/attest.post.ts",
+  "v1/keys/issue-device.post.ts",
+  "v1/keys/list.get.ts",
+  "v1/keys/recover-device.post.ts",
+  "v1/keys/register.post.ts",
+  "v1/keys/rotate.post.ts",
+  "v1/quotas/index.get.ts",
+  "v1/quotas/validate.post.ts",
+  "v1/sync/blobs/[blob_id]/download.get.ts",
+  "v1/sync/blobs/chunks/commit.post.ts",
+  "v1/sync/blobs/chunks/upload.post.ts",
+  "v1/sync/blobs/prepare-chunked.post.ts",
+  "v1/sync/blobs/prepare.post.ts",
+  "v1/sync/blobs/upload.post.ts",
+  "v1/sync/handshake.post.ts",
+  "v1/sync/pull.get.ts",
+  "v1/sync/push.post.ts"
+]

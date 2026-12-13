@@ -1,10 +1,30 @@
 import type { SyncItemInput, SyncItemOutput } from '@talex-touch/utils/types/cloud-sync'
 import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { decryptSyncPayload, type DecryptedSyncPayload } from './sync-payload-crypto'
 
 export const STORAGE_ITEM_PREFIX = 'storage::'
 export const STORAGE_ITEM_TYPE = 'storage.snapshot'
 export const STORAGE_SCHEMA_VERSION = 1
+
+const DEVICE_LOCAL_SETTINGS = ['auth', 'security', 'sync', 'dev'] as const
+
+export function syncableAppSettings(settings: object): Record<string, unknown> {
+  const shared: Record<string, unknown> = { ...settings }
+  for (const key of DEVICE_LOCAL_SETTINGS) delete shared[key]
+  return shared
+}
+
+export function restoreLocalAppSettings(
+  remote: Record<string, unknown>,
+  local: Record<string, unknown>
+): Record<string, unknown> {
+  const merged = syncableAppSettings(remote)
+  for (const key of DEVICE_LOCAL_SETTINGS) {
+    if (Object.hasOwn(local, key)) merged[key] = local[key]
+  }
+  return merged
+}
 
 export interface StorageSyncSnapshot {
   qualifiedName: string
@@ -27,6 +47,8 @@ export interface StorageSyncSnapshot {
 export interface SyncPayloadBlobClient {
   downloadBlob: (blobId: string) => Promise<{
     data: ArrayBuffer
+    sha256?: string | null
+    sizeBytes?: number | null
   }>
 }
 
@@ -51,7 +73,16 @@ export async function resolveEncryptedPayloadText(
   }
 
   const blob = await client.downloadBlob(blobId)
-  const payloadEnc = Buffer.from(new Uint8Array(blob.data)).toString('utf-8')
+  const bytes = Buffer.from(blob.data)
+  if (
+    (blob.sizeBytes != null && blob.sizeBytes !== bytes.byteLength) ||
+    (blob.sha256 && createHash('sha256').update(bytes).digest('hex') !== blob.sha256.toLowerCase())
+  ) {
+    throw Object.assign(new Error('Sync blob integrity check failed'), {
+      code: 'SYNC_BLOB_INTEGRITY'
+    })
+  }
+  const payloadEnc = bytes.toString('utf-8')
   return decryptPayload(payloadEnc)
 }
 

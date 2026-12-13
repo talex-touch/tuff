@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import coreAppRoutes from '../build/core-app-routes.json'
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const apiRoot = join(appRoot, 'server/api')
@@ -73,18 +74,19 @@ describe('nexus-api route & architecture contract guard', () => {
       'login-history',
     ]
 
-    const offending = apiRoutes.filter(route =>
+    const offending = apiRoutes.filter(route => !coreAppRoutes.includes(route) && (
       forbiddenPrefixes.some(prefix => route.startsWith(prefix))
       || /^admin\/users\/[^/]+\/(?:credits|subscription)\./.test(route)
       || /\.test\.ts$/.test(route)
-      || /(?:^|\/)__tests__(?:\/|$)/.test(route),
-    )
+      || /(?:^|\/)__tests__(?:\/|$)/.test(route)
+    ))
 
     expect(offending).toEqual([])
   })
 
   it('exposes all critical CI, core-app, console, and Module A/C/D routes', () => {
     const requiredRoutes = [
+      ...coreAppRoutes,
       // Clean H3 Auth & Device Flow
       'auth/session.get.ts',
       'auth/csrf.get.ts',
@@ -186,7 +188,7 @@ describe('nexus-api route & architecture contract guard', () => {
     const serverFiles = walkFiles(serverRoot).filter(f => /\.[cm]?ts$/.test(f))
     // Keep Nuxt/Vue/legacy-auth and truly retired feature modules forbidden, while allowing the
     // required billing, security, governance-event, and admin-audit stores restored for cutover parity.
-    const badImportPattern = /(?:from|import)\s+['"](?:#imports|nuxt|vue|@nuxt\/content|@sidebase\/nuxt-auth|next-auth|.*(?:uploadGovernance|notificationDispatcher|teamContext|teamInviteValidation|syncStoreV1|syncErrors|deviceAttestStore|browserNotificationInboxStore|browserPushSubscriptionStore))['"]/
+    const badImportPattern = /(?:from|import)\s+['"](?:#imports|nuxt|vue|@nuxt\/content|@sidebase\/nuxt-auth|next-auth|.*(?:notificationDispatcher|teamInviteValidation|browserNotificationInboxStore|browserPushSubscriptionStore))['"]/
     const violations: string[] = []
     for (const file of serverFiles) {
       const content = readFileSync(file, 'utf8')

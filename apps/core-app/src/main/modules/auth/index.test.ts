@@ -850,6 +850,46 @@ describe('forced auth credential persistence', () => {
     ])
   })
 
+  it('refreshes CloudSync access once and rejects calls across credential changes', async () => {
+    const auth = await importAuthModule()
+    auth.__test__.setState({
+      appRootPath: '/tmp/tuff',
+      authToken: 'old',
+      authRefreshToken: 'refresh',
+      authAccessTokenExpiresAt: Date.now() + 3600000
+    })
+    networkRequestMock.mockResolvedValueOnce({
+      status: 200,
+      data: { appToken: 'renewed', ttlSeconds: 3600 }
+    })
+    const session = auth.getCloudSyncAuth(runtimeBaseUrlState.baseUrl)
+    await expect(session.refreshAuthToken('Bearer old')).resolves.toBe('renewed')
+    await expect(session.refreshAuthToken('Bearer old')).resolves.toBe('renewed')
+    expect(networkRequestMock).toHaveBeenCalledTimes(1)
+    await auth.__test__.setAuthToken('another-login')
+    expect(session.signal.aborted).toBe(true)
+    await expect(session.getAuthToken()).rejects.toMatchObject({ code: 'AUTH_MISSING' })
+    await expect(session.refreshAuthToken('Bearer renewed')).resolves.toBeNull()
+  })
+
+  it('only caches confirmed attestation for the current device and login', async () => {
+    const auth = await importAuthModule()
+    auth.__test__.setState({ appRootPath: '/tmp/tuff', authToken: 'one' })
+    getSecureStoreValueStrictMock.mockResolvedValue('stable-seed')
+    const deviceId = auth.getDeviceId()
+    networkRequestMock
+      .mockResolvedValueOnce({ status: 404 })
+      .mockResolvedValue({ status: 200, data: JSON.stringify({ ok: true, device_id: deviceId }) })
+    await expect(auth.__test__.attestCurrentDevice()).resolves.toBe(false)
+    expect(appSettingState.security.machineCodeHash).toBe('')
+    await expect(auth.__test__.attestCurrentDevice()).resolves.toBe(true)
+    await expect(auth.__test__.attestCurrentDevice()).resolves.toBe(true)
+    expect(networkRequestMock).toHaveBeenCalledTimes(2)
+    await auth.__test__.setAuthToken('two')
+    await expect(auth.__test__.attestCurrentDevice()).resolves.toBe(true)
+    expect(networkRequestMock).toHaveBeenCalledTimes(3)
+  })
+
   it('refreshes once after a business 401 and retries with the renewed access token', async () => {
     networkRequestMock.mockReset()
     networkRequestMock

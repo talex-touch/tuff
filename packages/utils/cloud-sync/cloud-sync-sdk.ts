@@ -34,6 +34,9 @@ export interface CloudSyncSDKOptions {
    */
   apiBaseUrl?: string
   getAuthToken: () => string | Promise<string>
+  refreshAuthToken?: (rejectedAuthorization: string) => Promise<string | null>
+  signal?: AbortSignal
+  timeoutMs?: number
   getDeviceId: () => string | Promise<string>
   fetch?: typeof fetch
   now?: () => number
@@ -61,6 +64,9 @@ export class CloudSyncError extends Error {
 export class CloudSyncSDK {
   private baseUrl: string
   private getAuthToken: () => Promise<string>
+  private refreshAuthToken?: CloudSyncSDKOptions['refreshAuthToken']
+  private signal?: AbortSignal
+  private timeoutMs?: number
   private getDeviceId: () => Promise<string>
   private fetchFn: typeof fetch | null
   private now: () => number
@@ -75,6 +81,9 @@ export class CloudSyncSDK {
     const baseUrl = options.baseUrl ?? options.serviceBaseUrl ?? options.apiBaseUrl ?? getTuffBaseUrl()
     this.baseUrl = normalizeBaseUrl(baseUrl)
     this.getAuthToken = async () => options.getAuthToken()
+    this.refreshAuthToken = options.refreshAuthToken
+    this.signal = options.signal
+    this.timeoutMs = options.timeoutMs
     this.getDeviceId = async () => options.getDeviceId()
     this.fetchFn = options.fetch ?? (globalThis as any).fetch ?? null
     this.now = options.now ?? (() => Date.now())
@@ -95,6 +104,8 @@ export class CloudSyncSDK {
         method: 'POST',
         headers,
       })
+      if (typeof response?.sync_token !== 'string' || !response.sync_token.trim())
+        throw new CloudSyncError('Missing sync token in handshake', 502, 'SYNC_INVALID_RESPONSE')
       this.updateSyncToken(response.sync_token, response.sync_token_expires_at)
       try {
         this.onHandshake?.(response)
@@ -330,59 +341,39 @@ export class CloudSyncSDK {
     sizeBytes: number | null
   }> {
     const path = `/api/v1/sync/blobs/${encodeURIComponent(blobId)}/download`
-    const hadToken = Boolean(this.syncTokenCache.token)
-    const syncToken = await this.ensureSession()
-
-    try {
-      const headers = await this.buildHeaders()
-      const result = await this.requestBinary(path, { method: 'GET', headers, syncToken })
-      const sizeBytes = Number(result.headers.get('content-length'))
-      return {
-        data: result.data,
-        contentType: result.headers.get('content-type') ?? 'application/octet-stream',
-        sha256: result.headers.get('x-content-sha256'),
-        sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : null,
-      }
-    }
-    catch (error) {
-      if (
-        hadToken
-        && error instanceof CloudSyncError
-        && (error.errorCode === 'SYNC_INVALID_TOKEN' || error.errorCode === 'SYNC_TOKEN_EXPIRED')
-      ) {
-        const refreshed = await this.handshake()
-        const headers = await this.buildHeaders()
-        const result = await this.requestBinary(path, { method: 'GET', headers, syncToken: refreshed.sync_token })
-        const sizeBytes = Number(result.headers.get('content-length'))
-        return {
-          data: result.data,
-          contentType: result.headers.get('content-type') ?? 'application/octet-stream',
-          sha256: result.headers.get('x-content-sha256'),
-          sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : null,
-        }
-      }
-      throw error
+    const response = await this.withSession(headers => this.send(path, { method: 'GET', headers }))
+    const data = await response.arrayBuffer()
+    const length = response.headers.get('content-length')
+    const sizeBytes = length === null ? null : Number(length)
+    return {
+      data,
+      contentType: response.headers.get('content-type') ?? 'application/octet-stream',
+      sha256: response.headers.get('x-content-sha256'),
+      sizeBytes: sizeBytes !== null && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : null,
     }
   }
 
-  private async requestWithSyncToken<T>(path: string, init: RequestInit & { json?: any }): Promise<T> {
-    const hadToken = Boolean(this.syncTokenCache.token)
+  private requestWithSyncToken<T>(path: string, init: RequestInit & { json?: unknown }): Promise<T> {
+    return this.withSession(headers => this.request<T>(path, { ...init, headers }))
+  }
+
+  private async withSession<T>(send: (headers: Headers) => Promise<T>): Promise<T> {
+    const attempt = async (token: string) =>
+      send(new Headers(await this.buildHeaders({ 'x-sync-token': token })))
     const syncToken = await this.ensureSession()
     try {
-      const headers = this.mergeHeaders(await this.buildHeaders(), init.headers)
-      return await this.request<T>(path, { ...init, headers, syncToken })
+      return await attempt(syncToken)
     }
     catch (error) {
-      if (
-        hadToken
-        && error instanceof CloudSyncError
-        && (error.errorCode === 'SYNC_INVALID_TOKEN' || error.errorCode === 'SYNC_TOKEN_EXPIRED')
-      ) {
-        const refreshed = await this.handshake()
-        const headers = this.mergeHeaders(await this.buildHeaders(), init.headers)
-        return this.request<T>(path, { ...init, headers, syncToken: refreshed.sync_token })
+      if (!(error instanceof CloudSyncError)
+        || (error.errorCode !== 'SYNC_INVALID_TOKEN' && error.errorCode !== 'SYNC_TOKEN_EXPIRED')) {
+        throw error
       }
-      throw error
+      if (this.syncTokenCache.token === syncToken) {
+        delete this.syncTokenCache.token
+        delete this.syncTokenCache.expiresAt
+      }
+      return attempt(await this.ensureSession())
     }
   }
 
@@ -412,7 +403,7 @@ export class CloudSyncSDK {
             : ''
         : ''
     const detail = `${typeof error.message === 'string' ? error.message : ''} ${payloadMessage}`
-    return /mf2a|step[-\s]?up|required/i.test(detail)
+    return /mf2a|step[-\s]?up/i.test(detail)
   }
 
   private async ensureSession(): Promise<string> {
@@ -434,9 +425,7 @@ export class CloudSyncSDK {
     if (!expiresAt)
       return false
     const timestamp = Date.parse(expiresAt)
-    if (!Number.isFinite(timestamp))
-      return false
-    return timestamp <= this.now()
+    return !Number.isFinite(timestamp) || timestamp <= this.now()
   }
 
   private createFormData(): FormData {
@@ -458,72 +447,53 @@ export class CloudSyncSDK {
     }
   }
 
-  private mergeHeaders(base: Record<string, string>, extra?: HeadersInit) {
-    const headers = new Headers(base)
-    if (extra) {
-      const extraHeaders = new Headers(extra)
-      extraHeaders.forEach((value, key) => {
-        headers.set(key, value)
-      })
-    }
-    return headers
-  }
-
-  private async requestBinary(
-    path: string,
-    init: RequestInit & { syncToken?: string },
-  ): Promise<{ data: ArrayBuffer, headers: Headers }> {
-    const fetchFn = this.fetchFn ?? (globalThis as any).fetch
+  private async send(path: string, init: RequestInit): Promise<Response> {
+    const fetchFn = this.fetchFn ?? globalThis.fetch
     if (!fetchFn)
       throw new Error('[CloudSyncSDK] Fetch API not available. Provide fetch in options.')
 
-    const headers = new Headers(init.headers ?? {})
-    if (init.syncToken)
-      headers.set('x-sync-token', init.syncToken)
-
-    const url = `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`
-    const response = await fetchFn(url, { ...init, headers })
-
-    if (!response.ok) {
-      const contentType = response.headers.get('content-type') ?? ''
-      const payload = contentType.includes('application/json')
-        ? await response.json().catch(() => null)
-        : await response.text().catch(() => null)
-
-      const errorCode = payload?.errorCode as SyncErrorCode | undefined
-      const message = errorCode ?? response.statusText ?? 'Cloud sync request failed'
-      throw new CloudSyncError(message, response.status, errorCode, payload)
+    const headers = new Headers(init.headers)
+    const deadline = this.timeoutMs ? AbortSignal.timeout(this.timeoutMs) : undefined
+    const signal = this.signal && deadline ? AbortSignal.any([this.signal, deadline]) : this.signal ?? deadline
+    const send = () => fetchFn(`${this.baseUrl}${path}`, { ...init, headers, signal, redirect: 'error' })
+    let response = await send()
+    if (response.status === 401 && this.refreshAuthToken && !signal?.aborted) {
+      const token = await this.refreshAuthToken(headers.get('authorization') ?? '')
+      if (token && !signal?.aborted) {
+        await response.body?.cancel().catch(() => {})
+        headers.set('authorization', token.startsWith('Bearer ') ? token : `Bearer ${token}`)
+        response = await send()
+      }
     }
-
-    return { data: await response.arrayBuffer(), headers: response.headers }
+    if (response.ok)
+      return response
+    const payload = await response.json().catch(() => null) as {
+      data?: { errorCode?: unknown }
+      errorCode?: unknown
+      statusMessage?: unknown
+      message?: unknown
+    } | null
+    const code = payload?.data?.errorCode ?? payload?.errorCode
+    const errorCode = typeof code === 'string' ? code : undefined
+    const message = payload?.statusMessage ?? payload?.message
+    throw new CloudSyncError(
+      typeof message === 'string' ? message : errorCode ?? `Cloud sync HTTP ${response.status}`,
+      response.status,
+      errorCode,
+      payload,
+    )
   }
 
-  private async request<T>(path: string, init: RequestInit & { json?: any, syncToken?: string }): Promise<T> {
-    const fetchFn = this.fetchFn ?? (globalThis as any).fetch
-    if (!fetchFn)
-      throw new Error('[CloudSyncSDK] Fetch API not available. Provide fetch in options.')
-
-    const headers = new Headers(init.headers ?? {})
-    if (init.syncToken)
-      headers.set('x-sync-token', init.syncToken)
-    if (init.json !== undefined) {
+  private async request<T>(path: string, { json, ...init }: RequestInit & { json?: unknown }): Promise<T> {
+    const headers = new Headers(init.headers)
+    if (json !== undefined) {
       headers.set('content-type', 'application/json')
-      init.body = JSON.stringify(init.json)
+      init.body = JSON.stringify(json)
     }
-
-    const url = `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`
-    const response = await fetchFn(url, { ...init, headers })
-    const contentType = response.headers.get('content-type') ?? ''
-    const payload = contentType.includes('application/json')
-      ? await response.json().catch(() => null)
-      : await response.text().catch(() => null)
-
-    if (!response.ok) {
-      const errorCode = payload?.errorCode as SyncErrorCode | undefined
-      const message = errorCode ?? response.statusText ?? 'Cloud sync request failed'
-      throw new CloudSyncError(message, response.status, errorCode, payload)
-    }
-
+    const response = await this.send(path, { ...init, headers })
+    const payload = await response.json().catch(() => null)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      throw new CloudSyncError('Invalid sync response', 502, 'SYNC_INVALID_RESPONSE')
     return payload as T
   }
 }
