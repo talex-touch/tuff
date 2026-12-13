@@ -1067,6 +1067,29 @@ describe('UpdateServiceModule facade', () => {
     }
   })
 
+  it('ignores stale lifecycle conflicts when finishing a check with no update', async () => {
+    const service = await createService()
+    const internal = service as unknown as {
+      finishCheckWithoutUpdate: (checking: unknown) => Promise<void>
+    }
+
+    try {
+      mocks.lifecycleRepository.transition.mockRejectedValueOnce(
+        new UpdateLifecycleConflictError('Update lifecycle phase changed before transition')
+      )
+
+      await expect(
+        internal.finishCheckWithoutUpdate({
+          attemptId: 'stale-check-attempt',
+          revision: 1,
+          phase: 'checking'
+        })
+      ).resolves.toBeUndefined()
+    } finally {
+      await service.onDestroy()
+    }
+  })
+
   it('reports human-readable public error messages without falling back to generic redacted error', async () => {
     const service = await createService()
     const internal = service as unknown as {

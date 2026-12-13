@@ -3,11 +3,13 @@ import type {
   PluginInstallSourceResponse
 } from '@talex-touch/utils/transport/events/types'
 import type { StorePluginListItem } from './useStoreData'
+import { PluginStatus } from '@talex-touch/utils'
 import { formatNpmPluginSource, parseNpmPluginSource } from '@talex-touch/utils/plugin'
 import { PluginProviderType } from '@talex-touch/utils/plugin/providers/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createPluginSdk } from '@talex-touch/utils/transport/sdk/domains/plugin'
 import { useI18n } from 'vue-i18n'
+import { toast } from 'vue-sonner'
 import { getAuthBaseUrl } from '~/modules/auth/auth-env'
 import { useInstallManager } from '~/modules/install/install-manager'
 import { forTouchTip } from '~/modules/mention/dialog-mention'
@@ -271,6 +273,94 @@ export function useStoreInstall() {
     }
   }
 
+  function resolveInstalledPluginName(
+    result: PluginInstallSourceResponse,
+    plugin?: StorePluginListItem
+  ): string | null {
+    const manifestName =
+      result?.manifest &&
+      typeof result.manifest === 'object' &&
+      'name' in result.manifest &&
+      typeof (result.manifest as { name?: unknown }).name === 'string'
+        ? (result.manifest as { name: string }).name.trim()
+        : ''
+    if (manifestName) return manifestName
+
+    const candidates = [plugin?.manifest?.name, plugin?.manifest?.id, plugin?.name, plugin?.id]
+    for (const candidate of candidates) {
+      const normalized = readTrimmedString(candidate)
+      if (normalized) return normalized
+    }
+    return null
+  }
+
+  async function isPluginCurrentlyEnabled(pluginName: string): Promise<boolean> {
+    if (!pluginName || typeof pluginSdk.get !== 'function') {
+      return false
+    }
+    try {
+      const info = await pluginSdk.get({ name: pluginName })
+      const status = (info as { status?: number } | null)?.status
+      return status === PluginStatus.ENABLED || status === PluginStatus.ACTIVE
+    } catch {
+      return false
+    }
+  }
+
+  async function promptInstallComplete(params: {
+    displayName: string
+    targetPluginName: string | null
+    isUpgrade: boolean
+  }): Promise<void> {
+    const { displayName, targetPluginName, isUpgrade } = params
+    const successTitle = isUpgrade
+      ? t('store.upgradeDialog.successTitle')
+      : t('store.installation.successTitle')
+
+    const alreadyEnabled = targetPluginName
+      ? await isPluginCurrentlyEnabled(targetPluginName)
+      : false
+
+    if (targetPluginName && !alreadyEnabled && typeof pluginSdk.enable === 'function') {
+      const promptMessage = isUpgrade
+        ? t('store.upgradeDialog.enablePromptMessage', { name: displayName })
+        : t('store.installation.enablePromptMessage', { name: displayName })
+
+      await forTouchTip(successTitle, promptMessage, [
+        {
+          content: t('store.installation.enableNow'),
+          type: 'success',
+          onClick: async () => {
+            try {
+              const res = await pluginSdk.enable({ name: targetPluginName })
+              if (res && typeof res === 'object' && 'success' in res && res.success === false) {
+                toast.error(t('store.installation.enableFailed', { name: displayName }))
+              }
+            } catch (enableError) {
+              storeInstallLog.error('Failed to enable plugin after install:', enableError)
+              toast.error(t('store.installation.enableFailed', { name: displayName }))
+            }
+            return true
+          }
+        },
+        {
+          content: t('store.installation.enableLater'),
+          type: 'default',
+          onClick: async () => true
+        }
+      ])
+      return
+    }
+
+    const successMessage = isUpgrade
+      ? t('store.upgradeDialog.successMessage', { name: displayName })
+      : t('store.installation.successMessage', { name: displayName })
+
+    await forTouchTip(successTitle, successMessage, [
+      { content: t('common.confirm'), type: 'info', onClick: async () => true }
+    ])
+  }
+
   async function handleInstall(
     plugin: StorePluginListItem,
     options?: InstallOptions
@@ -294,16 +384,11 @@ export function useStoreInstall() {
       const result: PluginInstallSourceResponse = await pluginSdk.installFromSource(payload)
 
       if (result?.status === 'success') {
-        const successTitle = options?.isUpgrade
-          ? t('store.upgradeDialog.successTitle')
-          : t('store.installation.successTitle')
-        const successMessage = options?.isUpgrade
-          ? t('store.upgradeDialog.successMessage', { name: plugin.name })
-          : t('store.installation.successMessage', { name: plugin.name })
-
-        await forTouchTip(successTitle, successMessage, [
-          { content: t('common.confirm'), type: 'info', onClick: async () => true }
-        ])
+        await promptInstallComplete({
+          displayName: plugin.name,
+          targetPluginName: resolveInstalledPluginName(result, plugin),
+          isUpgrade: Boolean(options?.isUpgrade)
+        })
       } else {
         const reason = result?.message || 'INSTALL_FAILED'
         throw new Error(reason)
@@ -366,11 +451,12 @@ export function useStoreInstall() {
       })
 
       if (result?.status === 'success') {
-        await forTouchTip(
-          t('store.installation.successTitle'),
-          t('store.installation.successMessage', { name: trimmed }),
-          [{ content: t('common.confirm'), type: 'info', onClick: async () => true }]
-        )
+        const targetPluginName = resolveInstalledPluginName(result)
+        await promptInstallComplete({
+          displayName: targetPluginName || trimmed,
+          targetPluginName,
+          isUpgrade: false
+        })
         return true
       }
 

@@ -99,7 +99,7 @@ const installFilter = defineModel<'all' | 'not-installed' | 'installed'>('instal
 })
 const sourceFilter = defineModel<string>('sourceFilter', { default: '' })
 const sortBy = defineModel<StoreSortKey>('sortBy', { default: 'default' })
-const tabs = defineModel<'store' | 'installed' | 'publisher' | 'docs' | 'cli'>('tabs', {
+const tabs = defineModel<'store' | 'installed' | 'publisher' | 'cli'>('tabs', {
   default: 'store'
 })
 
@@ -157,7 +157,6 @@ function resolveProviderTypeLabel(type: StoreProviderType): string {
         <TxRadio value="store" :label="t('store.market')" />
         <TxRadio value="installed" :label="t('store.installed')" />
         <TxRadio v-if="showPublisherTab" value="publisher" :label="t('store.publisher.tab')" />
-        <TxRadio value="docs" :label="t('store.docs')" />
         <TxRadio v-if="showCliTab" value="cli" :label="t('store.cli')" />
       </TxRadioGroup>
 

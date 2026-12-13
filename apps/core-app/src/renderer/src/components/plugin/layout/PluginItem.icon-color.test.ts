@@ -33,10 +33,20 @@ vi.mock('@talex-touch/tuffex/icon', () => ({
   }
 }))
 
-vi.mock('~/components/plugin/action/PluginStatus.vue', () => ({
-  default: {
-    name: 'PluginStatus',
-    template: '<span />'
+vi.mock('@talex-touch/tuffex/switch', () => ({
+  TxSwitch: {
+    name: 'TxSwitch',
+    props: ['modelValue', 'loading', 'size', 'ariaLabel'],
+    template: '<button type="button" class="tx-switch-stub" />'
+  }
+}))
+
+vi.mock('~/modules/sdk/plugin-sdk', () => ({
+  pluginSDK: {
+    enable: vi.fn().mockResolvedValue(true),
+    disable: vi.fn().mockResolvedValue(true),
+    reload: vi.fn().mockResolvedValue(true),
+    reconnectDevServer: vi.fn().mockResolvedValue(true)
   }
 }))
 

@@ -23,7 +23,6 @@ import { createRendererLogger } from '~/utils/renderer-log'
 import PluginInstalled from '~/views/base/Plugin.vue'
 import StoreCliBeta from '~/views/base/store/StoreCliBeta.vue'
 import StoreDetailOverlay from '~/views/base/store/StoreDetailOverlay.vue'
-import StoreDocs from '~/views/base/store/StoreDocs.vue'
 import StoreSourceEditor from '~/views/base/store/StoreSourceEditor.vue'
 import {
   buildStoreDetailRouteLocation,
@@ -36,13 +35,12 @@ const route = useRoute()
 const platformSdk = usePlatformSdk()
 const storeLog = createRendererLogger('Store')
 
-type StoreTab = 'store' | 'installed' | 'publisher' | 'docs' | 'cli'
+type StoreTab = 'store' | 'installed' | 'publisher' | 'cli'
 const TUFF_CLI_CAPABILITY_ID = 'platform.tuff-cli'
 
 function resolveTabByPath(path: string): StoreTab {
   if (path === '/store/installed') return 'installed'
   if (path === '/store/publisher') return 'publisher'
-  if (path === '/store/docs') return 'docs'
   if (path === '/store/cli') return 'cli'
   return 'store'
 }
@@ -50,7 +48,6 @@ function resolveTabByPath(path: string): StoreTab {
 function resolvePathByTab(tab: StoreTab): string {
   if (tab === 'installed') return '/store/installed'
   if (tab === 'publisher') return '/store/publisher'
-  if (tab === 'docs') return '/store/docs'
   if (tab === 'cli') return '/store/cli'
   return '/store'
 }
@@ -390,47 +387,48 @@ onBeforeUnmount(() => {
         @search="handleSearch"
       />
 
-      <StoreGridView
-        v-show="tabs === 'store'"
-        :plugins="displayedPlugins"
-        :all-plugins="storePlugins"
-        :loading="loading"
-        :show-discover="isUnfilteredOverview"
-        :group-by-category="isUnfilteredOverview"
-        :quick-installing="quickInstalling"
-        :active-collection-title="activeCollectionTitle"
-        :show-back-button="showSeeAllBackButton"
-        @install="onInstall"
-        @open-detail="openPluginDetail"
-        @select-category="handleSelectCategory"
-        @see-all="handleSeeAll"
-        @back-to-discover="handleBackToDiscover"
-        @quick-install="onQuickInstall"
-      />
+      <div class="store-tab-stage">
+        <Transition name="store-pane-fade">
+          <div v-show="tabs === 'store'" class="store-tab-pane">
+            <StoreGridView
+              :plugins="displayedPlugins"
+              :all-plugins="storePlugins"
+              :loading="loading"
+              :show-discover="isUnfilteredOverview"
+              :group-by-category="isUnfilteredOverview"
+              :quick-installing="quickInstalling"
+              :active-collection-title="activeCollectionTitle"
+              :show-back-button="showSeeAllBackButton"
+              @install="onInstall"
+              @open-detail="openPluginDetail"
+              @select-category="handleSelectCategory"
+              @see-all="handleSeeAll"
+              @back-to-discover="handleBackToDiscover"
+              @quick-install="onQuickInstall"
+            />
+          </div>
+        </Transition>
 
-      <Transition name="store-tabs">
-        <div
-          v-if="tabs === 'publisher' && showPublisherTab"
-          key="publisher"
-          class="store-safe-pane flex-1 min-h-0"
-        >
-          <StorePublisher class="h-full" />
-        </div>
-        <div v-else-if="tabs === 'docs'" key="docs" class="store-safe-pane flex-1 min-h-0">
-          <StoreDocs class="h-full" />
-        </div>
-        <div v-else-if="tabs === 'cli'" key="cli" class="store-safe-pane flex-1 min-h-0">
-          <StoreCliBeta class="h-full" />
-        </div>
-        <div
-          v-else-if="tabs === 'installed'"
-          key="installed"
-          class="store-safe-pane flex-1 min-h-0"
-        >
-          <PluginInstalled class="h-full" />
-        </div>
-        <div v-else key="store-spacer" class="store-tab-spacer" aria-hidden="true" />
-      </Transition>
+        <Transition name="store-pane-fade">
+          <div
+            v-if="tabs === 'publisher' && showPublisherTab"
+            key="publisher"
+            class="store-tab-pane store-safe-pane"
+          >
+            <StorePublisher class="h-full" />
+          </div>
+          <div v-else-if="tabs === 'cli'" key="cli" class="store-tab-pane store-safe-pane">
+            <StoreCliBeta class="h-full" />
+          </div>
+          <div
+            v-else-if="tabs === 'installed'"
+            key="installed"
+            class="store-tab-pane store-safe-pane"
+          >
+            <PluginInstalled class="h-full" />
+          </div>
+        </Transition>
+      </div>
     </div>
 
     <!-- Full-Page macOS App Store Push/Pop Detail View -->
@@ -485,18 +483,27 @@ onBeforeUnmount(() => {
   }
 }
 
-.store-tab-spacer {
-  display: none;
+.store-tab-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.store-tab-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .store-safe-pane {
-  display: flex;
-  flex-direction: column;
-  margin-left: var(--shell-sidebar-safe-left, 0px);
+  left: var(--shell-sidebar-safe-left, 0px);
   padding-top: 52px;
   box-sizing: border-box;
-  overflow: hidden;
-  transition: margin-left 0.2s cubic-bezier(0.32, 0.72, 0, 1);
+  transition: left 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 :global(.AppShell.is-resizing) .store-safe-pane {
@@ -535,28 +542,25 @@ onBeforeUnmount(() => {
   opacity: 0.96;
 }
 
-.store-tabs-enter-active,
-.store-tabs-leave-active {
-  transition:
-    opacity 0.18s ease,
-    transform 0.18s ease,
-    filter 0.18s ease;
-  will-change: transform, opacity;
+.store-pane-fade-enter-active {
+  transition: opacity 0.14s ease-out;
 
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
 }
 
-.store-tabs-enter-from {
-  opacity: 0;
-  transform: translateX(10px);
-  filter: blur(2px);
+.store-pane-fade-leave-active {
+  transition: opacity 0.1s ease-in;
+  pointer-events: none;
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 }
 
-.store-tabs-leave-to {
+.store-pane-fade-enter-from,
+.store-pane-fade-leave-to {
   opacity: 0;
-  transform: translateX(-10px);
-  filter: blur(2px);
 }
 </style>

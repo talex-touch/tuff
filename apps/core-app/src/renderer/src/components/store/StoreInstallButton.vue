@@ -1,19 +1,10 @@
 <script setup lang="ts" name="StoreInstallButton">
 /**
- * StoreInstallButton - Reusable plugin installation button component
+ * StoreInstallButton - Reusable plugin installation button component.
  *
- * Displays different states based on installation progress and whether
- * the plugin is already installed locally.
- *
- * @example
- * ```vue
- * <StoreInstallButton
- *   :plugin-name="plugin.name"
- *   :is-installed="isInstalled"
- *   :install-task="installTask"
- *   @install="handleInstall"
- * />
- * ```
+ * Keeps consistent pill dimensions across actionable and in-flight stages
+ * (install, upgrade, queued, downloading, verifying, installing) so market rows
+ * and cards never jump width or height while tasks transition.
  */
 import type { PluginInstallProgressEvent } from '@talex-touch/utils/plugin'
 import { TxButton } from '@talex-touch/tuffex/button'
@@ -33,7 +24,7 @@ interface Props {
   storeVersion?: string
   /** Current installation task progress (if any) */
   installTask?: PluginInstallProgressEvent | null
-  /** Whether to show in mini mode (smaller button) */
+  /** Whether to show in mini mode (compact pill button) */
   mini?: boolean
   /** Whether the catalog manifest SDK can run on this host version */
   isCompatible?: boolean
@@ -79,6 +70,8 @@ const isActiveStage = computed(() =>
   installStage.value ? ACTIVE_STAGES.has(installStage.value) : false
 )
 
+const isDownloadingStage = computed(() => installStage.value === 'downloading')
+
 /** Download progress percentage (0-100) */
 const progressValue = computed(() => {
   if (typeof props.installTask?.progress === 'number') {
@@ -87,7 +80,7 @@ const progressValue = computed(() => {
   return null
 })
 
-/** Progress value rendered by TxButton's full-width background layer */
+/** Progress value rendered by TxButton's full-width background progress layer */
 const buttonProgress = computed(() => {
   if (
     (installStage.value === 'downloading' || installStage.value === 'verifying') &&
@@ -113,7 +106,21 @@ const buttonStatus = computed<'' | 'success' | 'warning' | 'error'>(() => {
 })
 
 /** Whether to show spinning loader */
-const showSpinner = computed(() => installStage.value === 'installing')
+const showSpinner = computed(
+  () =>
+    installStage.value === 'installing' ||
+    (installStage.value === 'downloading' && progressValue.value === null)
+)
+
+/** Button tone type */
+const buttonType = computed<'primary' | 'warning' | undefined>(() => {
+  if (installStage.value === 'awaiting-confirmation') return 'warning'
+  if (isActiveStage.value) return 'primary'
+  if (!props.isBundledManaged && props.isCompatible && (!props.isInstalled || props.hasUpgrade)) {
+    return 'primary'
+  }
+  return undefined
+})
 
 /** Button icon based on current state */
 const buttonIcon = computed(() => {
@@ -121,12 +128,9 @@ const buttonIcon = computed(() => {
   if (!props.isCompatible && !installStage.value) {
     return 'i-ri-error-warning-line'
   }
-  // Has upgrade available - show upload/upgrade icon
   if (props.isInstalled && props.hasUpgrade && !installStage.value) {
     return 'i-ri-arrow-up-circle-line'
   }
-
-  // Already installed and up to date - show double checkmark
   if (props.isInstalled && !installStage.value) {
     return 'i-ri-check-double-line'
   }
@@ -149,12 +153,9 @@ const buttonLabel = computed(() => {
   if (!props.isCompatible && !installStage.value) {
     return t('store.incompatible')
   }
-  // Has upgrade available
   if (props.isInstalled && props.hasUpgrade && !installStage.value) {
     return t('store.upgrade')
   }
-
-  // Already installed and up to date
   if (props.isInstalled && !installStage.value) {
     return t('store.installed')
   }
@@ -163,7 +164,8 @@ const buttonLabel = computed(() => {
     case 'queued':
       return t('store.installation.status.queued')
     case 'downloading':
-      return t('store.installation.status.downloading')
+      // Show pure percentage without redundant "Downloading" text.
+      return progressValue.value !== null ? `${progressValue.value}%` : '0%'
     case 'verifying':
       return t('store.installation.status.verifying')
     case 'awaiting-confirmation':
@@ -181,20 +183,24 @@ const buttonLabel = computed(() => {
   }
 })
 
+const buttonTitle = computed(() => {
+  if (props.isBundledManaged) return t('store.clientManagedHint')
+  if (!props.isCompatible) return t('store.incompatible')
+  if (isDownloadingStage.value) {
+    return `${t('store.installation.status.downloading')} ${buttonLabel.value}`
+  }
+  return undefined
+})
+
 /** Whether install button should be disabled */
 const isDisabled = computed(() => {
   if (props.isBundledManaged) return true
   if (!props.isCompatible) return true
-  // Disabled during active installation
   if (isActiveStage.value) return true
-  // Disabled if installed AND no upgrade available
   if (props.isInstalled && !props.hasUpgrade) return true
   return false
 })
 
-/**
- * Handles install button click
- */
 function handleClick(event: MouseEvent): void {
   event.stopPropagation()
   if (!isDisabled.value) {
@@ -206,28 +212,78 @@ function handleClick(event: MouseEvent): void {
 <template>
   <TxButton
     variant="flat"
-    :type="
-      !isBundledManaged && isCompatible && (!isInstalled || hasUpgrade) ? 'primary' : undefined
-    "
+    class="StoreInstallButton"
+    :type="buttonType"
     :size="mini ? 'sm' : undefined"
-    :title="
-      isBundledManaged
-        ? t('store.clientManagedHint')
-        : !isCompatible
-          ? t('store.incompatible')
-          : undefined
-    "
+    :title="buttonTitle"
     :disabled="isDisabled"
     :loading="showSpinner"
     :progress="buttonProgress"
+    :show-progress="false"
     :status="buttonStatus"
     :icon="buttonStatus ? undefined : buttonIcon"
     :class="{
+      'is-mini': mini,
+      'is-active-stage': isActiveStage,
+      'is-downloading': isDownloadingStage,
+      'is-queued': installStage === 'queued',
       'upgrade-available':
         !isBundledManaged && isCompatible && hasUpgrade && isInstalled && !isActiveStage
     }"
     @click="handleClick"
   >
-    <span>{{ buttonLabel }}</span>
+    <span class="StoreInstallButton-Label" :class="{ 'is-percent': isDownloadingStage }">
+      {{ buttonLabel }}
+    </span>
   </TxButton>
 </template>
+
+<style scoped lang="scss">
+.StoreInstallButton {
+  &.is-mini {
+    min-width: 78px;
+    height: 28px;
+    min-height: 28px;
+    padding-inline: 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    line-height: 1;
+  }
+
+  &.is-queued,
+  &.is-downloading {
+    opacity: 1;
+  }
+
+  &.is-queued {
+    --tx-button-disabled-opacity: 0.86;
+  }
+
+  &.is-downloading {
+    --tx-button-disabled-opacity: 1;
+    border-color: color-mix(in srgb, var(--tx-color-primary) 42%, transparent);
+    background: color-mix(in srgb, var(--tx-color-primary) 10%, var(--tx-bg-color-overlay));
+    color: var(--tx-color-primary);
+
+    :deep(.tx-button__progress-fill) {
+      background: color-mix(in srgb, var(--tx-color-primary) 24%, transparent);
+      transition: transform 0.2s ease-out;
+    }
+
+    :deep(.tx-button__inner) {
+      gap: 5px;
+    }
+  }
+}
+
+.StoreInstallButton-Label {
+  white-space: nowrap;
+
+  &.is-percent {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    min-width: 3ch;
+    text-align: center;
+  }
+}
+</style>

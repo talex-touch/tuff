@@ -16,7 +16,7 @@ function createStoreTestRouter() {
       { path: '/store', name: '$I18n:router.pluginStore', component: Stub },
       { path: '/store/installed', name: '$I18n:router.installedPlugins', component: Stub },
       { path: '/store/publisher', name: '$I18n:router.storePublisher', component: Stub },
-      { path: '/store/docs', name: '$I18n:router.storeDocs', component: Stub },
+      { path: '/store/docs', redirect: '/store' },
       { path: '/store/cli', name: '$I18n:router.storeCli', component: Stub },
       { path: '/store/:id(.+)', name: STORE_DETAIL_ROUTE_NAME, component: Stub }
     ]
@@ -57,7 +57,6 @@ describe('store detail route matching for plain and multi-segment plugin IDs', (
     ['/store', '$I18n:router.pluginStore'],
     ['/store/installed', '$I18n:router.installedPlugins'],
     ['/store/publisher', '$I18n:router.storePublisher'],
-    ['/store/docs', '$I18n:router.storeDocs'],
     ['/store/cli', '$I18n:router.storeCli']
   ])('keeps static store tab route %s higher priority than detail wildcard', async (path, name) => {
     const router = createStoreTestRouter()

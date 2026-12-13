@@ -1,8 +1,11 @@
 <script lang="ts" name="Plugin" setup>
 import type { ITouchPlugin } from '@talex-touch/utils'
+import { PluginStatus as EPluginStatus } from '@talex-touch/utils'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
+import { TxTooltip } from '@talex-touch/tuffex/tooltip'
 import { useAppSdk } from '@talex-touch/utils/renderer'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import FlipDialog from '~/components/base/dialog/FlipDialog.vue'
@@ -10,12 +13,14 @@ import PluginEmptyState from '~/components/plugin/layout/PluginEmptyState.vue'
 import PluginListModule from '~/components/plugin/layout/PluginListModule.vue'
 import PluginInfo from '~/components/plugin/PluginInfo.vue'
 import TuffAsideTemplate from '~/components/tuff/template/TuffAsideTemplate.vue'
-import { appSetting } from '~/modules/storage/app-storage'
 import { usePluginSelection } from '~/modules/hooks/usePluginSelection'
 import { useStartupInfo } from '~/modules/hooks/useStartupInfo'
 import { describePluginLoadError } from '~/modules/plugin/plugin-issue-display'
+import { appSetting } from '~/modules/storage/app-storage'
 import { createRendererLogger } from '~/utils/renderer-log'
 import PluginNew from './plugin/PluginNew.vue'
+
+type InstalledFilter = 'all' | 'running' | 'stopped' | 'issues'
 
 const { t, locale } = useI18n()
 const appSdk = useAppSdk()
@@ -32,18 +37,30 @@ const visiblePlugins = computed(() => {
 const drawerVisible = ref(false)
 const drawerSource = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
-const selectedPlugin = ref<ITouchPlugin | null>(null)
+const activeFilter = ref<InstalledFilter>('all')
 
 const loadingStates = ref({
   openFolder: false
 })
+
+function isPluginRunning(plugin: ITouchPlugin): boolean {
+  return plugin.status === EPluginStatus.ENABLED || plugin.status === EPluginStatus.ACTIVE
+}
+
+function hasPluginIssues(plugin: ITouchPlugin): boolean {
+  return (
+    (plugin.issues?.length ?? 0) > 0 ||
+    plugin.status === EPluginStatus.LOAD_FAILED ||
+    plugin.status === EPluginStatus.CRASHED ||
+    plugin.loadState === 'load_failed'
+  )
+}
 
 function matchesPluginSearch(plugin: ITouchPlugin, query: string): boolean {
   const normalizedQuery = query.trim().toLowerCase()
   if (!normalizedQuery) return true
 
   const candidates = [
-    // The list shows the display name when the manifest has one; the id still finds it too.
     plugin.displayName,
     plugin.name,
     plugin.desc,
@@ -56,28 +73,84 @@ function matchesPluginSearch(plugin: ITouchPlugin, query: string): boolean {
   return candidates.some((value) => value?.toLowerCase().includes(normalizedQuery))
 }
 
-// Running plugins (status 3 or 4)
-const runningPlugins = computed(() =>
-  visiblePlugins.value.filter((plugin) => plugin.status === 3 || plugin.status === 4)
+const runningPlugins = computed(() => visiblePlugins.value.filter(isPluginRunning))
+const stoppedPlugins = computed(() => visiblePlugins.value.filter((p) => !isPluginRunning(p)))
+const issuePlugins = computed(() => visiblePlugins.value.filter(hasPluginIssues))
+
+const filterTabs = computed<
+  Array<{ key: InstalledFilter; label: string; count: number; warn?: boolean }>
+>(() => {
+  const tabs: Array<{ key: InstalledFilter; label: string; count: number; warn?: boolean }> = [
+    { key: 'all', label: t('plugin.all'), count: visiblePlugins.value.length },
+    { key: 'running', label: t('plugin.running'), count: runningPlugins.value.length },
+    { key: 'stopped', label: t('plugin.stopped'), count: stoppedPlugins.value.length }
+  ]
+  if (issuePlugins.value.length > 0) {
+    tabs.push({
+      key: 'issues',
+      label: t('plugin.hasIssues'),
+      count: issuePlugins.value.length,
+      warn: true
+    })
+  }
+  return tabs
+})
+
+watch(
+  () => issuePlugins.value.length,
+  (count) => {
+    if (count === 0 && activeFilter.value === 'issues') {
+      activeFilter.value = 'all'
+    }
+  }
 )
 
-// Filtered plugins based on search query
-const filteredRunningPlugins = computed(() => {
-  if (!searchQuery.value.trim()) return runningPlugins.value
-  return runningPlugins.value.filter((plugin) => matchesPluginSearch(plugin, searchQuery.value))
+const filteredRunningPlugins = computed(() =>
+  runningPlugins.value.filter((plugin) => matchesPluginSearch(plugin, searchQuery.value))
+)
+
+const filteredStoppedPlugins = computed(() =>
+  stoppedPlugins.value.filter((plugin) => matchesPluginSearch(plugin, searchQuery.value))
+)
+
+const filteredScopedPlugins = computed(() => {
+  const source =
+    activeFilter.value === 'running'
+      ? runningPlugins.value
+      : activeFilter.value === 'stopped'
+        ? stoppedPlugins.value
+        : issuePlugins.value
+  return source.filter((plugin) => matchesPluginSearch(plugin, searchQuery.value))
 })
 
-const filteredAllPlugins = computed(() => {
-  if (!searchQuery.value.trim()) return visiblePlugins.value
-  return visiblePlugins.value.filter((plugin) => matchesPluginSearch(plugin, searchQuery.value))
+const hasAnyFilteredResults = computed(() => {
+  if (activeFilter.value === 'all') {
+    return filteredRunningPlugins.value.length > 0 || filteredStoppedPlugins.value.length > 0
+  }
+  return filteredScopedPlugins.value.length > 0
 })
 
-function handleSelectPlugin(plugin: ITouchPlugin | null) {
-  selectedPlugin.value = plugin
-  if (plugin) selectPlugin(plugin.name)
+// Auto-select the first available plugin when nothing is selected yet so the detail pane
+// opens directly to useful plugin information instead of an empty canvas.
+watch(
+  visiblePlugins,
+  (list) => {
+    if (curSelect.value || list.length === 0) return
+    const first = list.find(isPluginRunning) ?? list[0]
+    if (first) {
+      selectPlugin(first.name)
+    }
+  },
+  { immediate: true }
+)
+
+function handleSelectPlugin(plugin: ITouchPlugin | null): void {
+  if (plugin) {
+    selectPlugin(plugin.name)
+  }
 }
 
-function openNewPluginDrawer(event: MouseEvent) {
+function openNewPluginDrawer(event: MouseEvent): void {
   if (event.currentTarget instanceof HTMLElement) {
     drawerSource.value = event.currentTarget
   }
@@ -107,50 +180,96 @@ async function handleOpenPluginFolder(): Promise<void> {
 <template>
   <TuffAsideTemplate
     v-model="searchQuery"
-    class="plugin-shell flex-1"
+    class="PluginView-Shell flex-1"
     search-id="plugin-search"
     :search-placeholder="t('plugin.searchPlaceholder')"
     :main-edge-blur="false"
   >
-    <!-- Plugin List -->
-    <PluginListModule
-      v-model="selectedPlugin"
-      :shrink="true"
-      :plugins="filteredRunningPlugins"
-      @update:model-value="handleSelectPlugin"
-    >
-      <template #name>{{ t('plugin.running') }}</template>
-    </PluginListModule>
-
-    <PluginListModule
-      v-model="selectedPlugin"
-      :shrink="false"
-      :plugins="filteredAllPlugins"
-      @update:model-value="handleSelectPlugin"
-    >
-      <template #name>{{ t('plugin.all') }}</template>
-    </PluginListModule>
-
-    <!-- Footer with actions -->
-    <template #footer>
-      <div class="flex gap-2">
-        <TxButton variant="flat" class="action-btn add-btn flex-1" @click="openNewPluginDrawer">
-          <i class="i-ri-add-line" />
-          <span>{{ t('plugin.add') }}</span>
-        </TxButton>
-        <TxButton
-          variant="flat"
-          class="action-btn folder-btn"
-          :aria-label="t('plugin.openFolder')"
-          :loading="loadingStates.openFolder"
-          @click="handleOpenPluginFolder"
+    <!-- Compact Status Filter Strip -->
+    <template #filter>
+      <div class="PluginView-Filters" role="tablist" :aria-label="t('plugin.all')">
+        <button
+          v-for="tab in filterTabs"
+          :key="tab.key"
+          type="button"
+          role="tab"
+          :aria-selected="activeFilter === tab.key"
+          class="PluginView-FilterChip"
+          :class="{ 'is-active': activeFilter === tab.key, 'is-warn': tab.warn }"
+          @click="activeFilter = tab.key"
         >
-          <i v-if="!loadingStates.openFolder" class="i-ri-folder-open-line" />
-        </TxButton>
+          <span>{{ tab.label }}</span>
+          <span class="PluginView-FilterCount">{{ tab.count }}</span>
+        </button>
       </div>
     </template>
 
-    <!-- Main Content -->
+    <!-- Non-overlapping Plugin Lists -->
+    <template v-if="hasAnyFilteredResults">
+      <template v-if="activeFilter === 'all'">
+        <PluginListModule
+          v-if="filteredRunningPlugins.length > 0"
+          :model-value="curSelect"
+          :shrink="true"
+          :plugins="filteredRunningPlugins"
+          @update:model-value="handleSelectPlugin"
+        >
+          <template #name>{{ t('plugin.running') }}</template>
+        </PluginListModule>
+
+        <PluginListModule
+          v-if="filteredStoppedPlugins.length > 0"
+          :model-value="curSelect"
+          :shrink="false"
+          :plugins="filteredStoppedPlugins"
+          @update:model-value="handleSelectPlugin"
+        >
+          <template #name>{{ t('plugin.stopped') }}</template>
+        </PluginListModule>
+      </template>
+
+      <PluginListModule
+        v-else
+        :model-value="curSelect"
+        :shrink="activeFilter === 'running'"
+        :hide-header="true"
+        :plugins="filteredScopedPlugins"
+        @update:model-value="handleSelectPlugin"
+      />
+    </template>
+
+    <div v-else class="PluginView-EmptyList">
+      <TxEmptyState preset="search-empty" size="xs" :title="t('plugin.filterEmpty')" />
+    </div>
+
+    <!-- Footer Actions -->
+    <template #footer>
+      <div class="PluginView-Footer">
+        <TxButton
+          variant="primary"
+          size="sm"
+          class="PluginView-AddBtn"
+          @click="openNewPluginDrawer"
+        >
+          <i class="i-ri-add-line" aria-hidden="true" />
+          <span>{{ t('plugin.add') }}</span>
+        </TxButton>
+        <TxTooltip :content="t('plugin.openFolder')" :anchor="{ placement: 'top' }">
+          <TxButton
+            variant="flat"
+            size="sm"
+            class="PluginView-FolderBtn"
+            :aria-label="t('plugin.openFolder')"
+            :loading="loadingStates.openFolder"
+            @click="handleOpenPluginFolder"
+          >
+            <i v-if="!loadingStates.openFolder" class="i-ri-folder-open-line" aria-hidden="true" />
+          </TxButton>
+        </TxTooltip>
+      </div>
+    </template>
+
+    <!-- Main Detail Content -->
     <template #main>
       <div v-if="curSelect" :key="curSelect.name" class="h-full min-h-0 flex flex-col">
         <PluginInfo :plugin="curSelect" />
@@ -162,7 +281,7 @@ async function handleOpenPluginFolder(): Promise<void> {
   <!-- New Plugin Drawer -->
   <FlipDialog v-model="drawerVisible" :reference="drawerSource" :closable="false" size="lg">
     <template #default="{ close }">
-      <div class="PluginDrawer">
+      <div class="PluginView-Drawer">
         <PluginNew @close="close" />
       </div>
     </template>
@@ -170,40 +289,77 @@ async function handleOpenPluginFolder(): Promise<void> {
 </template>
 
 <style lang="scss" scoped>
-.plugin-shell {
+.PluginView-Shell {
   height: 100%;
 }
 
-.action-btn :deep(.tx-button) {
-  @apply h-9 flex items-center justify-center gap-2 font-medium rounded-lg transition-transform duration-200 ease-out px-3;
+.PluginView-Filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
-.action-btn :deep(.tx-button) i {
-  @apply text-base;
+.PluginView-FilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tx-text-color-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+
+  &:hover:not(.is-active) {
+    color: var(--tx-text-color-primary);
+    background: var(--tx-fill-color-lighter);
+  }
+
+  &.is-active {
+    background: var(--tx-fill-color);
+    color: var(--tx-text-color-primary);
+    box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
+  }
+
+  &.is-warn:not(.is-active) {
+    color: var(--tx-color-warning);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--tx-color-primary);
+    outline-offset: 1px;
+  }
 }
 
-.action-btn :deep(.tx-button:disabled) {
-  @apply opacity-60 cursor-not-allowed;
-  transform: none !important;
+.PluginView-FilterCount {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
 }
 
-.add-btn :deep(.tx-button) {
-  @apply bg-[var(--tx-color-primary)] text-white;
+.PluginView-EmptyList {
+  padding: 28px 12px;
 }
 
-.add-btn :deep(.tx-button:hover:not(:disabled)) {
-  @apply bg-[var(--tx-color-primary-light-3)] -translate-y-px;
+.PluginView-Footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.folder-btn :deep(.tx-button) {
-  @apply bg-[var(--tx-fill-color)] text-[var(--tx-text-color-primary)] border border-[var(--tx-border-color)] px-3;
+.PluginView-AddBtn {
+  flex: 1;
 }
 
-.folder-btn :deep(.tx-button:hover:not(:disabled)) {
-  @apply bg-[var(--tx-fill-color-light)] border-[var(--tx-color-primary-light-5)] text-[var(--tx-color-primary)];
+.PluginView-FolderBtn {
+  flex-shrink: 0;
 }
 
-.PluginDrawer {
+.PluginView-Drawer {
   width: 100%;
   height: 100%;
   overflow: hidden;

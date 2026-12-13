@@ -183,22 +183,6 @@ export function resolveCardStatusBadge(
   }
 
   const stage = input.installTask?.stage ?? null
-  if (stage === 'awaiting-confirmation') {
-    return {
-      key: 'status:awaiting-confirmation',
-      text: t('store.installation.status.awaitingConfirm'),
-      status: 'warning',
-      icon: 'i-ri-shield-keyhole-line'
-    }
-  }
-  if (stage === 'queued') {
-    return {
-      key: 'status:queued',
-      text: t('store.installation.status.queued'),
-      status: 'info',
-      icon: 'i-ri-time-line'
-    }
-  }
   if (stage === 'completed') {
     return {
       key: 'status:completed',
@@ -208,7 +192,8 @@ export function resolveCardStatusBadge(
     }
   }
   if (stage) {
-    // Active downloading / verifying / installing or retryable failed / cancelled keep StoreInstallButton.
+    // Active stages (queued / downloading / verifying / awaiting-confirmation / installing)
+    // and retryable failed / cancelled states render via StoreInstallButton for consistent button sizing.
     return null
   }
 

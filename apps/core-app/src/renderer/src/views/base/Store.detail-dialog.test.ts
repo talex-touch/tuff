@@ -124,7 +124,7 @@ async function mountStore() {
       { path: '/store', name: '$I18n:router.pluginStore', component: StoreView },
       { path: '/store/installed', name: '$I18n:router.installedPlugins', component: StoreView },
       { path: '/store/publisher', name: '$I18n:router.storePublisher', component: StoreView },
-      { path: '/store/docs', name: '$I18n:router.storeDocs', component: StoreView },
+      { path: '/store/docs', redirect: '/store' },
       { path: '/store/cli', name: '$I18n:router.storeCli', component: StoreView },
       { path: '/store/:id(.+)', name: STORE_DETAIL_ROUTE_NAME, component: StoreView }
     ]
@@ -141,7 +141,6 @@ async function mountStore() {
         StorePluginMetaHeader: true,
         StoreInstallButton: true,
         PluginInstalled: true,
-        StoreDocs: true,
         StoreCliBeta: true,
         StoreIcon: true,
         TxPopover: { template: '<div><slot name="reference" /></div>' },

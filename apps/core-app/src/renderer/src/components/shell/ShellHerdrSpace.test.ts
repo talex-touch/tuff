@@ -622,6 +622,9 @@ describe('ShellHerdrSpace', () => {
 
     const wrapper = mount(ShellHerdrSpace)
     expect(wrapper.find('[data-testid="herdr-fallback-hint"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="herdr-info-fallback-hint"]').text()).toContain(
+      'herdr.sidebar.fallbackHint'
+    )
     const row = wrapper.get('[data-testid="herdr-project-row"]')
     expect(row.get('[data-testid="herdr-group-local-pty-badge"]').text()).toContain(
       'herdr.space.connection.fallback'

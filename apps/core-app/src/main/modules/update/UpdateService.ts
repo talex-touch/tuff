@@ -955,12 +955,21 @@ export class UpdateServiceModule extends BaseModule<TalexEvents> {
     if (!checking?.attemptId || checking.phase !== 'checking' || !this.updateAttemptRepository) {
       return
     }
-    await this.updateAttemptRepository.transition({
-      attemptId: checking.attemptId,
-      expectedRevision: checking.revision,
-      expectedPhase: 'checking',
-      to: 'idle'
-    })
+    try {
+      await this.updateAttemptRepository.transition({
+        attemptId: checking.attemptId,
+        expectedRevision: checking.revision,
+        expectedPhase: 'checking',
+        to: 'idle'
+      })
+    } catch (transitionError) {
+      if (!(transitionError instanceof UpdateLifecycleConflictError)) {
+        throw transitionError
+      }
+      updateLog.debug('Skipped stale update lifecycle idle transition', {
+        meta: { attemptId: checking.attemptId, revision: checking.revision }
+      })
+    }
   }
 
   private async failLifecycle(

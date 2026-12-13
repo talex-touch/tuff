@@ -4,10 +4,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockState = vi.hoisted(() => ({
   installFromSource: vi.fn(),
+  enablePlugin: vi.fn(),
+  getPlugin: vi.fn(),
   forTouchTip: vi.fn(),
   getTaskByPluginId: vi.fn(),
   isActiveStage: vi.fn(),
-  getPluginVersionStatus: vi.fn()
+  getPluginVersionStatus: vi.fn(),
+  toastError: vi.fn()
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -23,8 +26,16 @@ vi.mock('@talex-touch/utils/transport', () => ({
 
 vi.mock('@talex-touch/utils/transport/sdk/domains/plugin', () => ({
   createPluginSdk: () => ({
-    installFromSource: mockState.installFromSource
+    installFromSource: mockState.installFromSource,
+    enable: mockState.enablePlugin,
+    get: mockState.getPlugin
   })
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: {
+    error: mockState.toastError
+  }
 }))
 
 vi.mock('~/modules/auth/auth-env', () => ({
@@ -109,6 +120,8 @@ describe('useStoreInstall', () => {
       compatibilityWarning: undefined
     })
     mockState.installFromSource.mockResolvedValue({ status: 'success' })
+    mockState.enablePlugin.mockResolvedValue({ success: true })
+    mockState.getPlugin.mockResolvedValue(null)
     mockState.forTouchTip.mockResolvedValue(undefined)
   })
 
@@ -300,6 +313,75 @@ describe('useStoreInstall', () => {
         })
       })
     )
+  })
+
+  it('asks whether to enable a newly installed plugin and enables it on confirmation', async () => {
+    mockState.installFromSource.mockResolvedValue({
+      status: 'success',
+      manifest: { name: 'touch-music' }
+    })
+    mockState.getPlugin.mockResolvedValue({ name: 'touch-music', status: 2 })
+    mockState.forTouchTip.mockImplementationOnce(
+      async (
+        _title: string,
+        _message: string,
+        actions: Array<{ content: string; onClick: () => Promise<boolean> }>
+      ) => {
+        expect(actions).toHaveLength(2)
+        expect(actions[0]?.content).toBe('store.installation.enableNow')
+        expect(actions[1]?.content).toBe('store.installation.enableLater')
+        await actions[0]?.onClick()
+      }
+    )
+
+    const { useStoreInstall } = await import('./useStoreInstall')
+    const { handleInstall } = useStoreInstall()
+
+    await handleInstall(createNpmPlugin({ name: 'touch-music' }))
+
+    expect(mockState.enablePlugin).toHaveBeenCalledWith({ name: 'touch-music' })
+  })
+
+  it('asks whether to enable an updated plugin when it is not yet enabled after upgrade', async () => {
+    mockState.installFromSource.mockResolvedValue({
+      status: 'success',
+      manifest: { name: 'touch-browser-open' }
+    })
+    mockState.getPlugin.mockResolvedValue({ name: 'touch-browser-open', status: 2 })
+    mockState.forTouchTip
+      // First dialog: confirm upgrade
+      .mockImplementationOnce(
+        async (
+          _title: string,
+          _message: string,
+          actions: Array<{ onClick: () => Promise<boolean> }>
+        ) => {
+          await actions[0]?.onClick()
+        }
+      )
+      // Second dialog: post-upgrade enable prompt
+      .mockImplementationOnce(
+        async (
+          title: string,
+          message: string,
+          actions: Array<{ content: string; onClick: () => Promise<boolean> }>
+        ) => {
+          expect(title).toBe('store.upgradeDialog.successTitle')
+          expect(message).toContain('store.upgradeDialog.enablePromptMessage')
+          expect(actions).toHaveLength(2)
+          await actions[0]?.onClick()
+        }
+      )
+
+    const { useStoreInstall } = await import('./useStoreInstall')
+    const { handleInstall } = useStoreInstall()
+
+    await handleInstall(createNpmPlugin({ name: 'touch-browser-open' }), {
+      isUpgrade: true,
+      autoReEnable: true
+    })
+
+    expect(mockState.enablePlugin).toHaveBeenCalledWith({ name: 'touch-browser-open' })
   })
 })
 
