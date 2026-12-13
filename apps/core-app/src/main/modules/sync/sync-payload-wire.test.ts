@@ -7,6 +7,8 @@ import {
   buildSyncItemFromSnapshot,
   extractQualifiedName,
   resolveEncryptedPayloadText,
+  restoreLocalAppSettings,
+  syncableAppSettings,
   type StorageSyncSnapshot
 } from './sync-payload-wire'
 import type { SyncPayloadCryptoStore } from './sync-payload-crypto'
@@ -44,6 +46,25 @@ function buildOutput(overrides: Partial<SyncItemOutput>): SyncItemOutput {
 }
 
 describe('sync payload wire format', () => {
+  it('keeps identity, credentials, runtime origin and sync progress local for legacy snapshots', () => {
+    const local = {
+      auth: { deviceId: 'local' },
+      security: { machineCodeHash: 'local' },
+      dev: { runtimeServer: 'production' },
+      sync: { cursor: 8, opSeq: 42 },
+      language: 'en'
+    }
+    expect(syncableAppSettings(local)).toEqual({ language: 'en' })
+    const remote = {
+      auth: { deviceId: 'other' },
+      security: {},
+      dev: { runtimeServer: 'local' },
+      sync: { cursor: 100 },
+      language: 'zh'
+    }
+    expect(restoreLocalAppSettings(remote, local)).toEqual({ ...local, language: 'zh' })
+  })
+
   it('builds small sync items with enc:v1 payloads and non-business metadata', async () => {
     const crypto = new SyncPayloadCrypto(createMemoryStore())
     const rawText = JSON.stringify({ secret: 'plain-business-value' })
@@ -97,10 +118,7 @@ describe('sync payload wire format', () => {
       buildOutput({ payload_ref: item.payload_ref }),
       {
         downloadBlob: async () => ({
-          data: Buffer.from(blobText, 'utf-8').buffer.slice(
-            Buffer.from(blobText, 'utf-8').byteOffset,
-            Buffer.from(blobText, 'utf-8').byteOffset + Buffer.from(blobText, 'utf-8').byteLength
-          )
+          data: new TextEncoder().encode(blobText).buffer
         })
       },
       (payloadEnc) => crypto.decrypt(payloadEnc)
@@ -110,6 +128,15 @@ describe('sync payload wire format', () => {
       rawText,
       requiresMigrationRewrite: false
     })
+  })
+
+  it('rejects truncated or corrupt downloads before decryption', async () => {
+    for (const headers of [{ sizeBytes: 10 }, { sha256: '0'.repeat(64) }]) {
+      const result = resolveEncryptedPayloadText(buildOutput({ payload_ref: 'blob:abc' }), {
+        downloadBlob: async () => ({ data: new ArrayBuffer(3), ...headers })
+      })
+      await expect(result).rejects.toMatchObject({ code: 'SYNC_BLOB_INTEGRITY' })
+    }
   })
 
   it('marks b64 payloads as migration fallback reads', async () => {

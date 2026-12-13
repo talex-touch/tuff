@@ -47,7 +47,8 @@ export default defineEventHandler((event) => {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Origin': requestOrigin && allowedOrigin && requestOrigin === allowedOrigin ? allowedOrigin : '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, X-CSRF-Token, X-Device-Id, X-Device-Name, X-Device-Platform, X-Login-Token, X-Idempotency-Key',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, X-CSRF-Token, X-Device-Id, X-Device-Name, X-Device-Platform, X-Login-Token, X-Idempotency-Key, X-Sync-Token',
+    'Access-Control-Expose-Headers': 'X-Content-Sha256',
     'Access-Control-Max-Age': '86400',
   }
   if (requestOrigin && allowedOrigin && requestOrigin === allowedOrigin) {

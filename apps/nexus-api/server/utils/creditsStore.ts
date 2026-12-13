@@ -914,8 +914,13 @@ export async function getCreditSummary(event: H3Event, userId: string) {
 
   const basePersonalQuota = resolveCreditAmount(PERSONAL_QUOTA_BY_PLAN[plan] ?? DEFAULT_PERSONAL_QUOTA)
   const expectedPersonalQuota = personalQuotaFromBoost(basePersonalQuota, month, plan, deriveBoostContext(boostFacts))
+  const teamPlan = activeCreditTeam.hasTeamPool
+    ? (activeCreditTeam.activeTeam.ownerUserId === userId
+        ? plan
+        : await resolvePlanForScope(event, 'team', activeCreditTeam.teamId))
+    : plan
   const expectedTeamQuota = activeCreditTeam.hasTeamPool
-    ? await resolveTeamQuotaByPlan(event, activeCreditTeam.teamId, plan)
+    ? await resolveTeamQuotaByPlan(event, activeCreditTeam.teamId, teamPlan)
     : DEFAULT_TEAM_QUOTA
 
   const needsUserEnsure = !userBalance || Number(userBalance.quota ?? 0) < expectedPersonalQuota

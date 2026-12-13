@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import coreAppRoutes from './core-app-routes.json' with { type: 'json' }
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const appRoot = join(currentDir, '..')
@@ -84,12 +85,15 @@ function walkFiles(dir) {
 
 const files = walkFiles(apiRoot).map(file => relative(apiRoot, file).replace(/\\/g, '/')).sort()
 const forbiddenFiles = files.filter(file => forbiddenFilePatterns.some(pattern => pattern.test(file)))
-const forbiddenRoutes = files.filter(file =>
+const missingRoutes = coreAppRoutes.filter(route => !files.includes(route))
+const forbiddenRoutes = files.filter(file => !coreAppRoutes.includes(file) && (
   forbiddenRoutePrefixes.some(prefix => file.startsWith(prefix))
-  || forbiddenRoutePatterns.some(pattern => pattern.test(file)),
-)
+  || forbiddenRoutePatterns.some(pattern => pattern.test(file))
+))
 
-if (forbiddenFiles.length > 0 || forbiddenRoutes.length > 0) {
+if (missingRoutes.length || forbiddenFiles.length || forbiddenRoutes.length) {
+  if (missingRoutes.length)
+    console.error('[nexus-api] Missing CoreApp routes:', missingRoutes)
   if (forbiddenFiles.length) {
     console.error('[nexus-api] Test/dev files found under server/api:')
     for (const file of forbiddenFiles)

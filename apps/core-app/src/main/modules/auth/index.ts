@@ -363,6 +363,27 @@ export function getAuthToken(): string | null {
   return authToken
 }
 
+export function getCloudSyncAuth(baseUrl: string) {
+  const signal = authRequestIdentityController.signal
+  const isCurrent = () => !signal.aborted && resolveAuthBaseUrl() === baseUrl
+  return {
+    signal,
+    async getAuthToken() {
+      const token = isCurrent() && (await ensureFreshAccessToken('cloud-sync'))
+      if (!token || !isCurrent()) {
+        throw Object.assign(new Error('AUTH_MISSING'), { code: 'AUTH_MISSING' })
+      }
+      return token
+    },
+    async refreshAuthToken(rejectedAuthorization: string) {
+      if (!isCurrent() || !authToken || isAuthTokenBaseUrlStale()) return null
+      if (normalizeBearerToken(authToken) !== rejectedAuthorization) return authToken
+      const refreshed = await refreshAccessToken('cloud-sync-unauthorized')
+      return refreshed.kind === 'success' && isCurrent() ? refreshed.token : null
+    }
+  }
+}
+
 export function getSanitizedAuthSessionState(): {
   readonly isLoaded: boolean
   readonly isSignedIn: boolean
@@ -2544,13 +2565,21 @@ async function resolveFingerprintHash(): Promise<string> {
   return typeof hash === 'string' ? hash : ''
 }
 
+let attestedDevice: {
+  signal: AbortSignal
+  baseUrl: string
+  deviceId: string
+  hash: string
+} | null = null
+
 async function attestCurrentDevice(): Promise<boolean> {
   if (getRuntimeServerMode() === 'local') {
     return true
   }
 
-  const token = await ensureFreshAccessToken('device-attestation')
-  if (!token) {
+  const signal = authRequestIdentityController.signal
+  const baseUrl = resolveAuthBaseUrl()
+  if (!authToken && !authRefreshToken) {
     return false
   }
 
@@ -2568,11 +2597,13 @@ async function attestCurrentDevice(): Promise<boolean> {
     `${MACHINE_CODE_VERSION}|${seed}|${fingerprint}|${fingerprintHash || ''}`
   )
 
-  const lastHash =
-    typeof appSettings.security.machineCodeHash === 'string'
-      ? appSettings.security.machineCodeHash.trim()
-      : ''
-  if (lastHash && lastHash === machineCodeHash) {
+  if (signal.aborted || baseUrl !== resolveAuthBaseUrl()) return false
+  if (
+    attestedDevice?.signal === signal &&
+    attestedDevice.baseUrl === baseUrl &&
+    attestedDevice.deviceId === deviceId &&
+    attestedDevice.hash === machineCodeHash
+  ) {
     return true
   }
 
@@ -2583,28 +2614,28 @@ async function attestCurrentDevice(): Promise<boolean> {
     payload.fingerprint_hash = fingerprintHash
   }
 
-  const url = new URL('/api/v1/devices/attest', resolveAuthBaseUrl()).toString()
-  const response = await getNetworkService().requestNoRedirect<string>({
-    method: 'POST',
-    url,
-    headers: {
-      Authorization: normalizeBearerToken(token),
-      'content-type': 'application/json',
-      'x-device-id': deviceId
+  const response = await performNexusRequestWithAuth(
+    {
+      method: 'POST',
+      path: '/api/v1/devices/attest',
+      headers: { 'content-type': 'application/json', 'x-device-id': deviceId },
+      body: payload
     },
-    body: payload,
-    responseType: 'text',
-    timeoutMs: AUTH_PROFILE_REQUEST_TIMEOUT_MS,
-    retryPolicy: AUTH_NETWORK_NO_RETRY_POLICY
-  })
-
-  if (!response.ok) {
-    throw new Error(`Attest failed: ${response.status} ${response.statusText}`)
+    { signal, trustedBaseUrl: baseUrl, timeoutMs: AUTH_PROFILE_REQUEST_TIMEOUT_MS }
+  )
+  if (!response || response.status === 404) return false
+  if (response.status !== 200) {
+    throw new Error(`Attest failed: ${response.status}`)
   }
+  const result = JSON.parse(response.body) as { ok?: boolean; device_id?: string }
+  if (!result?.ok || result.device_id !== deviceId || signal.aborted) return false
 
-  appSettings.security.machineCodeHash = machineCodeHash
-  appSettings.security.machineCodeAttestedAt = new Date().toISOString()
-  saveMainConfig(StorageList.APP_SETTING, appSettings)
+  const current = getMainConfig(StorageList.APP_SETTING) as AppSetting
+  ensureSecuritySettings(current)
+  current.security.machineCodeHash = machineCodeHash
+  current.security.machineCodeAttestedAt = new Date().toISOString()
+  saveMainConfig(StorageList.APP_SETTING, current)
+  attestedDevice = { signal, baseUrl, deviceId, hash: machineCodeHash }
   return true
 }
 
@@ -2778,6 +2809,7 @@ function setAuthModuleTestState(nextState: AuthModuleTestState): void {
 }
 
 export const __test__ = {
+  attestCurrentDevice,
   loadAuthToken,
   setAuthToken,
   refreshAccessToken,

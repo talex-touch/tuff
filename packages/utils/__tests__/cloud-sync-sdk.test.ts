@@ -20,6 +20,88 @@ const createBinaryResponse = (payload: Uint8Array, status = 200, headers?: Recor
 )
 
 describe('CloudSyncSDK', () => {
+  it('renews the bearer once on 401 and replays multipart data without rotating sync tokens', async () => {
+    const refreshAuthToken = vi.fn(async () => 'renewed')
+    const calls: string[] = []
+    const sdk = new CloudSyncSDK({
+      getAuthToken: () => 'old',
+      refreshAuthToken,
+      getDeviceId: () => 'device',
+      syncTokenCache: { token: 'sync' },
+      fetch: async (_input, init) => {
+        const headers = new Headers(init?.headers)
+        calls.push(headers.get('authorization')!)
+        expect(headers.get('x-sync-token')).toBe('sync')
+        expect((init?.body as FormData).get('file')).toBeInstanceOf(Blob)
+        return new Response(null, { status: 401 })
+      },
+    })
+    await expect(sdk.uploadBlob(new Blob(['file']))).rejects.toMatchObject({ status: 401 })
+    expect(refreshAuthToken).toHaveBeenCalledExactlyOnceWith('Bearer old')
+    expect(calls).toEqual(['Bearer old', 'Bearer renewed'])
+  })
+
+  it('shares one refresh across late JSON and binary token failures', async () => {
+    let releaseDownload!: () => void
+    const pending = new Promise<void>((resolve) => { releaseDownload = resolve })
+    const handshake = vi.fn(() => createJsonResponse({ sync_token: 'fresh' }))
+    const sdk = new CloudSyncSDK({
+      getAuthToken: () => 'auth',
+      getDeviceId: () => 'device',
+      syncTokenCache: { token: 'old' },
+      fetch: async (input, init) => {
+        const download = String(input).endsWith('/download')
+        if (String(input).endsWith('/handshake'))
+          return handshake()
+        if (new Headers(init?.headers).get('x-sync-token') === 'old') {
+          if (download)
+            await pending
+          return createJsonResponse({ data: { errorCode: 'SYNC_TOKEN_EXPIRED' } }, 400)
+        }
+        return download ? new Response('data') : createJsonResponse({ next_cursor: 3 })
+      },
+    })
+    const download = sdk.downloadBlob('blob-1')
+    await expect(sdk.pull()).resolves.toMatchObject({ next_cursor: 3 })
+    releaseDownload()
+    await expect(download).resolves.toMatchObject({ sizeBytes: null })
+    expect(handshake).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([401, 404])('does not rotate sync tokens on HTTP %i', async (status) => {
+    const fetchMock = vi.fn(async () => new Response('Unavailable', { status }))
+    const sdk = new CloudSyncSDK({
+      getAuthToken: () => 'auth',
+      getDeviceId: () => 'device',
+      syncTokenCache: { token: 'old' },
+      fetch: fetchMock,
+    })
+    await expect(sdk.pull()).rejects.toMatchObject({ status })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('bounds recovery even if a newly issued token is rejected', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => String(url).endsWith('/handshake')
+      ? createJsonResponse({ sync_token: 'new' })
+      : createJsonResponse({ data: { errorCode: 'SYNC_INVALID_TOKEN' } }, 400))
+    const sdk = new CloudSyncSDK({
+      getAuthToken: () => 'auth',
+      getDeviceId: () => 'device',
+      fetch: fetchMock,
+    })
+    await expect(sdk.push([])).rejects.toMatchObject({ errorCode: 'SYNC_INVALID_TOKEN' })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('rejects a successful HTML fallback before caching a session', async () => {
+    const sdk = new CloudSyncSDK({
+      getAuthToken: () => 'auth',
+      getDeviceId: () => 'device',
+      fetch: async () => new Response('<html>'),
+    })
+    await expect(sdk.handshake()).rejects.toMatchObject({ errorCode: 'SYNC_INVALID_RESPONSE' })
+  })
+
   it('handshakes and attaches sync token for push', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
@@ -253,7 +335,7 @@ describe('CloudSyncSDK', () => {
         const headers = new Headers(init?.headers as HeadersInit)
         const loginToken = headers.get('x-login-token')
         if (!loginToken) {
-          return createJsonResponse({ errorCode: 'DEVICE_NOT_AUTHORIZED', message: 'MF2A required' }, 403)
+          return createJsonResponse({ data: { errorCode: 'DEVICE_NOT_AUTHORIZED' }, statusMessage: 'MF2A required' }, 403)
         }
         expect(loginToken).toBe('step-up-token')
         return createJsonResponse({ keyring_id: 'k4' })
@@ -306,5 +388,52 @@ describe('CloudSyncSDK', () => {
     expect(onStepUpRequired).toHaveBeenCalledTimes(2)
     expect(issueCalls).toBe(2)
     expect(recoverCalls).toBe(2)
+  })
+
+  it('aborts a pending 401 refresh wait without cancelling a shared refresh for other callers', async () => {
+    let resolveRefresh!: (token: string | null) => void
+    let markRefreshStarted!: () => void
+    const refreshStarted = new Promise<void>((resolve) => {
+      markRefreshStarted = resolve
+    })
+    const sharedRefresh = new Promise<string | null>((resolve) => {
+      resolveRefresh = resolve
+    })
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers as HeadersInit)
+      if (headers.get('authorization') === 'Bearer fresh') {
+        return createJsonResponse({ keyrings: [] }, 200)
+      }
+      return createJsonResponse({ errorCode: 'UNAUTHORIZED' }, 401)
+    })
+
+    const controller = new AbortController()
+    const abortedSdk = new CloudSyncSDK({
+      baseUrl: 'https://example.com',
+      getAuthToken: () => 'stale',
+      getDeviceId: () => 'device-a',
+      refreshAuthToken: () => {
+        markRefreshStarted()
+        return sharedRefresh
+      },
+      signal: controller.signal,
+      fetch: fetchMock as any,
+    })
+    const survivorSdk = new CloudSyncSDK({
+      baseUrl: 'https://example.com',
+      getAuthToken: () => 'stale',
+      getDeviceId: () => 'device-b',
+      refreshAuthToken: () => sharedRefresh,
+      fetch: fetchMock as any,
+    })
+
+    const abortedCall = abortedSdk.listKeyrings()
+    const survivorCall = survivorSdk.listKeyrings()
+    await refreshStarted
+    controller.abort(new Error('cancelled-by-caller'))
+    await expect(abortedCall).rejects.toThrow('cancelled-by-caller')
+
+    resolveRefresh('fresh')
+    await expect(survivorCall).resolves.toEqual([])
   })
 })

@@ -20,7 +20,7 @@ import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { touchEventBus, TalexEvents as TouchEvents } from '../../core/eventbus/touch-event'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import { BaseModule } from '../abstract-base-module'
-import { getAuthToken, getDeviceId, subscribeAuthState } from '../auth'
+import { getAuthToken, getCloudSyncAuth, getDeviceId, subscribeAuthState } from '../auth'
 import {
   applyConversationSyncDeletion,
   applyConversationSyncSnapshot,
@@ -45,10 +45,6 @@ import {
   subscribeMainConfig
 } from '../storage'
 import {
-  omitMainOwnedAuthSettings,
-  preserveMainOwnedAuthSettings
-} from '../storage/main-storage-registry'
-import {
   encryptSyncPayload,
   getSyncPayloadKeyRegistration,
   markSyncPayloadKeyRegistered,
@@ -61,8 +57,10 @@ import {
   extractContentHash,
   extractQualifiedName,
   resolveEncryptedPayloadText,
+  restoreLocalAppSettings,
   STORAGE_ITEM_PREFIX,
-  STORAGE_ITEM_TYPE
+  STORAGE_ITEM_TYPE,
+  syncableAppSettings
 } from './sync-payload-wire'
 
 const syncLog = getLogger('sync')
@@ -107,6 +105,7 @@ const pollingService = PollingService.getInstance()
 const textEncoder = new TextEncoder()
 const dirtyStorages = new Set<string>()
 const pendingBlobStorages = new Set<string>()
+const storageMutationVersion = new Map<string, number>()
 const knownPluginQualifiedNames = new Set<string>()
 const storageWatchers = new Map<string, () => void>()
 const remoteApplyInFlight = new Set<string>()
@@ -116,6 +115,8 @@ const lastSyncedPluginHashes = new Map<string, string>()
 let started = false
 let sdk: CloudSyncSDK | null = null
 let sdkBaseUrl = ''
+let sdkController: AbortController | null = null
+let sdkSignal: AbortSignal | null = null
 let pullPromise: Promise<boolean> | null = null
 let pushPromise: Promise<boolean> | null = null
 let pushTimer: ReturnType<typeof setTimeout> | null = null
@@ -138,6 +139,7 @@ export const __syncMigrationTestHooks = {
     if (!isSyncTestEnvironment()) return
     dirtyStorages.clear()
     pendingBlobStorages.clear()
+    storageMutationVersion.clear()
     clearPushTimers()
     setQueueDepthByBuffers()
   },
@@ -402,20 +404,21 @@ async function resolveDeviceId(): Promise<string | null> {
 
 function resolveSdk(): CloudSyncSDK {
   const baseUrl = resolveAuthBaseUrl()
-  if (sdk && sdkBaseUrl === baseUrl) {
+  if (sdk && sdkBaseUrl === baseUrl && !sdkSignal?.aborted) {
     return sdk
   }
 
+  sdkController?.abort()
+  sdkController = new AbortController()
+  const auth = getCloudSyncAuth(baseUrl)
+  sdkSignal = AbortSignal.any([auth.signal, sdkController.signal])
   sdkBaseUrl = baseUrl
   sdk = new CloudSyncSDK({
     baseUrl,
-    getAuthToken: async () => {
-      const token = await resolveAuthToken()
-      if (!token) {
-        throw new Error('AUTH_MISSING')
-      }
-      return token
-    },
+    getAuthToken: auth.getAuthToken,
+    refreshAuthToken: auth.refreshAuthToken,
+    signal: sdkSignal,
+    timeoutMs: NORMAL_PULL_TIMEOUT_MS,
     getDeviceId: async () => {
       const deviceId = await resolveDeviceId()
       if (!deviceId) {
@@ -441,7 +444,7 @@ async function ensureSyncPayloadKeyRegistered(client: CloudSyncSDK): Promise<voi
     return syncPayloadKeyRegistrationPromise
   }
 
-  syncPayloadKeyRegistrationPromise = (async () => {
+  const operation = (async () => {
     try {
       const registration = await getSyncPayloadKeyRegistration()
       if (!registration) {
@@ -459,10 +462,11 @@ async function ensureSyncPayloadKeyRegistered(client: CloudSyncSDK): Promise<voi
     }
   })()
 
+  syncPayloadKeyRegistrationPromise = operation
   try {
-    await syncPayloadKeyRegistrationPromise
+    await operation
   } finally {
-    syncPayloadKeyRegistrationPromise = null
+    if (syncPayloadKeyRegistrationPromise === operation) syncPayloadKeyRegistrationPromise = null
   }
 }
 
@@ -530,7 +534,7 @@ function scheduleBlobBatchPush(): void {
   }
   blobBatchTimer = setTimeout(() => {
     blobBatchTimer = null
-    void performPush('blob-batch', true)
+    void performPush('blob-batch')
   }, LARGE_BLOB_BATCH_MS)
 }
 
@@ -775,8 +779,7 @@ async function collectStorageSnapshots(
     const raw = getMainStorageConfig(qualifiedName)
     if (!raw || typeof raw !== 'object') continue
 
-    const syncPayload =
-      qualifiedName === StorageList.APP_SETTING ? omitMainOwnedAuthSettings(raw) : raw
+    const syncPayload = qualifiedName === StorageList.APP_SETTING ? syncableAppSettings(raw) : raw
     const rawText = JSON.stringify(syncPayload)
     const encrypted = await encryptSyncPayload(rawText)
     snapshots.push({
@@ -994,7 +997,7 @@ function mergeLocalPatch(
   merged: Record<string, unknown>
   patched: boolean
 } {
-  if (!dirtyStorages.has(qualifiedName)) {
+  if (!dirtyStorages.has(qualifiedName) && !pendingBlobStorages.has(qualifiedName)) {
     return { merged: remoteData, patched: false }
   }
   const lastSnapshot = lastSyncedSnapshots.get(qualifiedName)
@@ -1100,7 +1103,7 @@ async function applyPulledStorageItems(
         if (item.deleted_at) {
           const remoteDeletedAt = Date.parse(item.deleted_at)
           if (
-            dirtyStorages.has(qualifiedName) &&
+            (dirtyStorages.has(qualifiedName) || pendingBlobStorages.has(qualifiedName)) &&
             Number.isFinite(remoteDeletedAt) &&
             localUpdatedAt > remoteDeletedAt
           ) {
@@ -1113,6 +1116,7 @@ async function applyPulledStorageItems(
           )
           remoteApplyInFlight.delete(qualifiedName)
           dirtyStorages.delete(qualifiedName)
+          pendingBlobStorages.delete(qualifiedName)
           appliedCount += 1
           setQueueDepthByBuffers()
           continue
@@ -1127,7 +1131,12 @@ async function applyPulledStorageItems(
           })
           continue
         }
-        if (dirtyStorages.has(qualifiedName) && localUpdatedAt > remote.updatedAt) continue
+        if (
+          (dirtyStorages.has(qualifiedName) || pendingBlobStorages.has(qualifiedName)) &&
+          localUpdatedAt > remote.updatedAt
+        ) {
+          continue
+        }
 
         remoteApplyInFlight.add(qualifiedName)
         await applyConversationSyncSnapshot(remote)
@@ -1145,11 +1154,15 @@ async function applyPulledStorageItems(
           error,
           meta: { qualifiedName }
         })
+        throw error
       }
       continue
     }
 
     if (isPluginStorageQualifiedName(qualifiedName)) {
+      if (pendingBlobStorages.has(qualifiedName)) {
+        continue
+      }
       if (item.deleted_at) {
         if (await applyPluginStorageDeletion(qualifiedName)) appliedCount += 1
         continue
@@ -1183,23 +1196,25 @@ async function applyPulledStorageItems(
       const parsed = JSON.parse(payload.rawText) as Record<string, unknown>
       const remoteData =
         qualifiedName === StorageList.APP_SETTING
-          ? (preserveMainOwnedAuthSettings(
+          ? restoreLocalAppSettings(
               parsed,
-              getMainStorageConfig(StorageList.APP_SETTING)
-            ) as Record<string, unknown>)
+              getMainConfig(StorageList.APP_SETTING) as unknown as Record<string, unknown>
+            )
           : parsed
       const { merged, patched } = mergeLocalPatch(qualifiedName, remoteData)
       remoteApplyInFlight.add(qualifiedName)
       const result = saveConfig(qualifiedName, merged, false, true, undefined, undefined)
       remoteApplyInFlight.delete(qualifiedName)
-      if (result.success) {
-        lastSyncedSnapshots.set(qualifiedName, cloneValue(merged))
-        if (patched || payload.requiresMigrationRewrite) {
-          markB64MigrationPayloadForRepush(qualifiedName)
-        } else {
-          dirtyStorages.delete(qualifiedName)
-          setQueueDepthByBuffers()
-        }
+      if (!result.success) {
+        throw Object.assign(new Error('Storage write failed'), { code: 'SYNC_APPLY_FAILED' })
+      }
+      lastSyncedSnapshots.set(qualifiedName, cloneValue(patched ? remoteData : merged))
+      if (patched || payload.requiresMigrationRewrite) {
+        markB64MigrationPayloadForRepush(qualifiedName)
+      } else {
+        dirtyStorages.delete(qualifiedName)
+        pendingBlobStorages.delete(qualifiedName)
+        setQueueDepthByBuffers()
       }
       appliedCount += 1
     } catch (error) {
@@ -1208,6 +1223,7 @@ async function applyPulledStorageItems(
         error,
         meta: { qualifiedName }
       })
+      throw error
     }
   }
 
@@ -1232,14 +1248,19 @@ function resolvePluginDeleteCandidates(
     }
   }
 
+  const manager = getPluginManager()
   for (const marker of scope) {
     const normalized = marker.trim()
-    if (!isPluginScopeMarker(normalized)) {
+    if (!isPluginStorageQualifiedName(normalized)) {
       continue
     }
 
     if (normalized === PLUGIN_SYNC_ALL_SCOPE) {
       for (const known of knownPluginQualifiedNames) {
+        const parsedKnown = parsePluginStorageQualifiedName(known)
+        if (!parsedKnown || !manager?.getPluginByName(parsedKnown.pluginName)) {
+          continue
+        }
         if (!currentPluginQualifiedNames.has(known)) {
           deleted.add(known)
         }
@@ -1249,6 +1270,9 @@ function resolvePluginDeleteCandidates(
 
     const parsedMarker = parsePluginStorageQualifiedName(normalized)
     if (!parsedMarker) {
+      continue
+    }
+    if (!manager?.getPluginByName(parsedMarker.pluginName)) {
       continue
     }
     if (parsedMarker.fileName) {
@@ -1313,6 +1337,7 @@ function markStorageDirty(qualifiedName: string): void {
     return
   }
   dirtyStorages.add(normalized)
+  storageMutationVersion.set(normalized, (storageMutationVersion.get(normalized) ?? 0) + 1)
   setQueueDepthByBuffers()
   scheduleDebouncedPush()
 }
@@ -1436,7 +1461,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutCode: string): P
 
   return new Promise<T>((resolve, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(timeoutCode))
+      reject(Object.assign(new Error(timeoutCode), { code: timeoutCode }))
     }, ms)
 
     promise
@@ -1491,7 +1516,9 @@ function resolveErrorInfo(error: unknown): {
   blockedReason: SyncBlockedReason
 } {
   if (error instanceof CloudSyncError) {
-    const code = normalizeSyncErrorCode(error.errorCode)
+    const code = normalizeSyncErrorCode(
+      error.errorCode ?? (error.status === 401 ? 'AUTH_MISSING' : `SYNC_HTTP_${error.status}`)
+    )
     const blockedReason = resolveBlockedReasonFromCode(code)
     return {
       code,
@@ -1551,13 +1578,21 @@ function scheduleRetry(stage: 'pull' | 'push', failCount: number): void {
       void performPull('polling')
       return
     }
-    void performPush('debounce')
+    void performPush(pendingBlobStorages.size ? 'blob-batch' : 'debounce')
   }, waitMs)
 }
 
 function reportSyncError(stage: 'pull' | 'push', error: unknown): void {
   const info = resolveErrorInfo(error)
   const blockedReason = info.blockedReason
+  const dataRisk = /(APPLY|CORRUPT|DECRYPT|INTEGRITY)/.test(info.code)
+  const retryable =
+    !blockedReason &&
+    !dataRisk &&
+    (!(error instanceof CloudSyncError) ||
+      error.status === 408 ||
+      error.status === 429 ||
+      error.status >= 500)
   const status: SyncRuntimeStatus = blockedReason ? 'paused' : 'error'
   let code = info.code
   let message = info.message
@@ -1568,13 +1603,12 @@ function reportSyncError(stage: 'pull' | 'push', error: unknown): void {
       meta: { stage, code, blockedReason }
     })
   } else {
-    const dataRisk = /(APPLY|CORRUPT|DECRYPT|INTEGRITY)/.test(code)
     const report = operationalErrorService.report({
       domain: 'sync',
       operation: stage,
       error,
       code,
-      retryable: !dataRisk,
+      retryable,
       userImpact: dataRisk ? 'data-risk' : 'degraded',
       publicMessage: message
     })
@@ -1583,7 +1617,7 @@ function reportSyncError(stage: 'pull' | 'push', error: unknown): void {
   }
 
   const failures = markSyncError({ code, message, blockedReason, status })
-  scheduleRetry(stage, failures)
+  if (retryable) scheduleRetry(stage, failures)
 }
 
 type AutoPullReason = 'startup' | 'login' | 'online' | 'polling' | 'manual' | 'after-conflict'
@@ -1599,8 +1633,8 @@ async function performPull(reason: AutoPullReason): Promise<boolean> {
     return pullPromise
   }
 
-  pullPromise = (async () => {
-    if (!(await canRunSync())) {
+  const operation = (async () => {
+    if (!(await canRunSync()) || !started) {
       return false
     }
     registerStorageWatchers()
@@ -1622,7 +1656,9 @@ async function performPull(reason: AutoPullReason): Promise<boolean> {
           timeoutMs,
           'PULL_TIMEOUT'
         )
+        if (client !== sdk || sdkSignal?.aborted) return false
         await applyPulledStorageItems(response.items, client)
+        if (client !== sdk || sdkSignal?.aborted) return false
         mergeKnownPluginQualifiedNamesFromPull(response.items)
         cursor = response.next_cursor
 
@@ -1638,14 +1674,17 @@ async function performPull(reason: AutoPullReason): Promise<boolean> {
       setNextPullAt(new Date(Date.now() + AUTO_PULL_INTERVAL_MINUTES * 60 * 1000).toISOString())
       return true
     } catch (error) {
-      reportSyncError('pull', error)
+      if (client === sdk && !sdkSignal?.aborted) reportSyncError('pull', error)
       return false
-    } finally {
-      pullPromise = null
     }
   })()
 
-  return pullPromise
+  pullPromise = operation
+  try {
+    return await operation
+  } finally {
+    if (pullPromise === operation) pullPromise = null
+  }
 }
 
 async function performPush(reason: AutoPushReason, forceAll = false): Promise<boolean> {
@@ -1657,8 +1696,8 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
     return pushPromise
   }
 
-  pushPromise = (async () => {
-    if (!(await canRunSync())) {
+  const operation = (async () => {
+    if (!(await canRunSync()) || !started) {
       return false
     }
 
@@ -1667,12 +1706,9 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
     setSyncStatus('syncing')
     clearRetryTimer()
 
-    const scope = new Set<string>()
+    const scope = new Set<string>(reason === 'blob-batch' || forceAll ? pendingBlobStorages : [])
     if (forceAll) {
       for (const key of SYNC_STORAGE_KEYS) {
-        scope.add(key)
-      }
-      for (const key of pendingBlobStorages) {
         scope.add(key)
       }
       scope.add(PLUGIN_SYNC_ALL_SCOPE)
@@ -1692,12 +1728,27 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
     const scopeMarkers = Array.from(scope).filter(
       (name) => isPluginScopeMarker(name) || name === CONVERSATION_SYNC_ALL_SCOPE
     )
+    const capturedVersions = new Map<string, number>()
+    for (const key of scope) {
+      capturedVersions.set(key, storageMutationVersion.get(key) ?? 0)
+    }
+    const isUnchangedSinceCapture = (key: string): boolean =>
+      (storageMutationVersion.get(key) ?? 0) === (capturedVersions.get(key) ?? 0)
 
     try {
       await ensureSyncPayloadKeyRegistered(client)
       const snapshots = await collectStorageSnapshots(scope)
+      for (const snapshot of snapshots) {
+        if (!capturedVersions.has(snapshot.qualifiedName)) {
+          capturedVersions.set(
+            snapshot.qualifiedName,
+            storageMutationVersion.get(snapshot.qualifiedName) ?? 0
+          )
+        }
+      }
       const items: SyncItemInput[] = []
       const processed = new Set<string>()
+      const deferredInPass = new Set<string>()
       const currentPluginQualifiedNames = new Set<string>()
       const processedPluginHashes = new Map<string, string>()
       const processedConversationDirtyAt = new Map<string, number>()
@@ -1719,6 +1770,7 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         const isLarge = snapshot.payloadSize > LARGE_PAYLOAD_THRESHOLD_BYTES
         if (isLarge && !forceAll && reason !== 'blob-batch') {
           pendingBlobStorages.add(snapshot.qualifiedName)
+          deferredInPass.add(snapshot.qualifiedName)
           dirtyStorages.delete(snapshot.qualifiedName)
           continue
         }
@@ -1793,7 +1845,6 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
           }
           if (!blobId) throw new Error('Blob upload did not return a blob id')
           items.push(buildBlobSyncItem(snapshot, opSeq, updatedAt, blobId))
-          pendingBlobStorages.delete(snapshot.qualifiedName)
         } else {
           items.push(buildSyncItemFromSnapshot(snapshot, opSeq, updatedAt))
         }
@@ -1843,9 +1894,36 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       }
 
       if (!items.length) {
+        const manager = getPluginManager()
         for (const marker of scopeMarkers) {
-          dirtyStorages.delete(marker)
-          pendingBlobStorages.delete(marker)
+          if (isUnchangedSinceCapture(marker)) {
+            dirtyStorages.delete(marker)
+            pendingBlobStorages.delete(marker)
+          }
+        }
+        for (const key of processed) {
+          if (isUnchangedSinceCapture(key)) {
+            dirtyStorages.delete(key)
+            pendingBlobStorages.delete(key)
+          }
+        }
+        for (const key of scope) {
+          if (
+            deferredInPass.has(key) ||
+            isPluginScopeMarker(key) ||
+            !isUnchangedSinceCapture(key)
+          ) {
+            continue
+          }
+          const parsed = parsePluginStorageQualifiedName(key)
+          if (
+            parsed?.fileName &&
+            manager?.getPluginByName(parsed.pluginName) &&
+            !currentPluginQualifiedNames.has(key)
+          ) {
+            dirtyStorages.delete(key)
+            pendingBlobStorages.delete(key)
+          }
         }
         setSyncStatus('idle')
         scheduleBlobBatchPush()
@@ -1853,16 +1931,21 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         return false
       }
 
+      if (client !== sdk || sdkSignal?.aborted) return false
       updateSyncPreferenceState({ opSeq: lastAllocatedOpSeq })
       const result = await client.push(items)
+      if (client !== sdk || sdkSignal?.aborted) return false
       markSyncPushSuccess()
       clearSyncError()
-      setSyncCursor(Math.max(getSyncPreferenceState().cursor, result.ack_cursor))
       setSyncStatus('idle')
 
       const conflictedItemIds = new Set(result.conflicts.map((conflict) => conflict.item_id))
       for (const key of processed) {
         if (conflictedItemIds.has(`${STORAGE_ITEM_PREFIX}${key}`)) continue
+        const unchanged = isUnchangedSinceCapture(key)
+        if (unchanged) {
+          pendingBlobStorages.delete(key)
+        }
 
         const conversationId = parseConversationQualifiedName(key)
         const expectedDirtyAt = conversationId
@@ -1871,12 +1954,14 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         if (conversationId && expectedDirtyAt !== undefined) {
           await clearConversationSyncState(conversationId, expectedDirtyAt)
           const remainingState = await getConversationSyncState(conversationId)
-          if (remainingState) dirtyStorages.add(key)
+          if (remainingState || !unchanged) dirtyStorages.add(key)
           else dirtyStorages.delete(key)
           continue
         }
 
-        dirtyStorages.delete(key)
+        if (unchanged) {
+          dirtyStorages.delete(key)
+        }
         if (isSyncStorageKey(key)) {
           const data = getMainStorageConfig(key)
           if (data && typeof data === 'object') {
@@ -1889,8 +1974,10 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         }
       }
       for (const marker of scopeMarkers) {
-        dirtyStorages.delete(marker)
-        pendingBlobStorages.delete(marker)
+        if (isUnchangedSinceCapture(marker)) {
+          dirtyStorages.delete(marker)
+          pendingBlobStorages.delete(marker)
+        }
       }
       for (const qualifiedName of currentPluginQualifiedNames) {
         knownPluginQualifiedNames.add(qualifiedName)
@@ -1908,14 +1995,17 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       scheduleBlobBatchPush()
       return true
     } catch (error) {
-      reportSyncError('push', error)
+      if (client === sdk && !sdkSignal?.aborted) reportSyncError('push', error)
       return false
-    } finally {
-      pushPromise = null
     }
   })()
 
-  return pushPromise
+  pushPromise = operation
+  try {
+    return await operation
+  } finally {
+    if (pushPromise === operation) pushPromise = null
+  }
 }
 
 async function runStartupSync(): Promise<void> {
@@ -1935,8 +2025,9 @@ async function triggerManualSync(reason: 'user' | 'focus' | 'online'): Promise<v
     return
   }
 
-  await performPull(reason === 'online' ? 'online' : 'manual')
-  await performPush('manual', reason === 'user')
+  if (await performPull(reason === 'online' ? 'online' : 'manual')) {
+    await performPush('manual', reason === 'user')
+  }
 }
 
 async function startAutoSync(): Promise<void> {
@@ -1994,6 +2085,13 @@ function stopAutoSync(reason = 'stop'): void {
   }
 
   started = false
+  sdkController?.abort()
+  sdkController = null
+  sdk = null
+  sdkBaseUrl = ''
+  pushPromise = null
+  pullPromise = null
+  syncPayloadKeyRegistrationPromise = null
   clearPushTimers()
   clearRetryTimer()
   dirtyStorages.clear()

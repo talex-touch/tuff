@@ -1345,6 +1345,82 @@ export interface RecoveryRateLimitDecision {
  * per device before per user, so one noisy device cannot lock the account out of every other
  * device it owns.
  */
+export interface RecoveryRateLimitReservation extends RecoveryRateLimitDecision {
+  reservationId?: string
+}
+
+/**
+ * Atomically reserves one recovery attempt slot before verifying a recovery code.
+ * Inserts a provisional `failed` (`reason = 'in_flight'`) audit row only if both device and user
+ * failure counts in the window are strictly below their limits, preventing concurrent requests from
+ * racing past the guessing bound. Call `finalizeRecoveryAttempt` after verification completes.
+ */
+export async function reserveRecoveryAttempt(event: H3Event, payload: {
+  userId: string
+  deviceId?: string | null
+}): Promise<RecoveryRateLimitReservation> {
+  const db = requireDatabase(event)
+  await ensureAuthSchema(db)
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const since = new Date(now.getTime() - RECOVERY_RATE_LIMIT_WINDOW_MS).toISOString()
+  const reservationId = crypto.randomUUID()
+  const deviceId = payload.deviceId ?? null
+  const ip = getRequestIp(event)
+  const userAgent = getUserAgent(event)
+
+  const inserted = await db.prepare(`
+    INSERT INTO ${DEVICE_AUTH_AUDIT_TABLE} (
+      id, action, status, user_id, device_id, device_code, user_code,
+      client_type, actor_user_id, reason, ip, user_agent, metadata, created_at
+    )
+    SELECT ?1, 'recover', 'failed', ?2, ?3, NULL, NULL, NULL, NULL, 'in_flight', ?4, ?5, NULL, ?6
+    WHERE (
+      ?3 IS NULL OR (
+        SELECT COUNT(*)
+        FROM ${DEVICE_AUTH_AUDIT_TABLE}
+        WHERE action = 'recover' AND status = 'failed' AND device_id = ?3 AND created_at >= ?7
+      ) < ?8
+    )
+    AND (
+      SELECT COUNT(*)
+      FROM ${DEVICE_AUTH_AUDIT_TABLE}
+      WHERE action = 'recover' AND status = 'failed' AND user_id = ?2 AND created_at >= ?7
+    ) < ?9
+    RETURNING id
+  `).bind(
+    reservationId,
+    payload.userId,
+    deviceId,
+    ip,
+    userAgent,
+    nowIso,
+    since,
+    RECOVERY_RATE_LIMIT_MAX_BY_DEVICE,
+    RECOVERY_RATE_LIMIT_MAX_BY_USER,
+  ).first<{ id: string }>()
+
+  if (inserted?.id) {
+    return { allowed: true, reservationId: inserted.id }
+  }
+
+  return { allowed: false, scope: deviceId ? 'device' : 'user', retryAfterMs: RECOVERY_RATE_LIMIT_WINDOW_MS }
+}
+
+export async function finalizeRecoveryAttempt(
+  event: H3Event,
+  reservationId: string,
+  status: 'success' | 'failed',
+): Promise<void> {
+  const db = requireDatabase(event)
+  await ensureAuthSchema(db)
+  await db.prepare(`
+    UPDATE ${DEVICE_AUTH_AUDIT_TABLE}
+    SET status = ?1, reason = NULL
+    WHERE id = ?2 AND action = 'recover'
+  `).bind(status, reservationId).run()
+}
+
 export async function evaluateRecoveryRateLimit(event: H3Event, payload: {
   userId: string
   deviceId?: string | null
@@ -2637,49 +2713,32 @@ export async function revokeOldestDevices(
     return []
   }
 
-  const totalRow = await db.prepare(`
-    SELECT COUNT(*) as total
-    FROM ${DEVICES_TABLE}
-    WHERE user_id = ? AND revoked_at IS NULL
-  `).bind(userId).first<{ total: number }>()
-  const total = Number(totalRow?.total ?? 0)
-  if (total <= limit) {
-    return []
-  }
-
-  const toRevoke = total - limit
-  const params: Array<string | number> = [userId]
   const keepDeviceId = options.keepDeviceId ?? null
-  const keepCondition = keepDeviceId ? ' AND id != ?' : ''
-  if (keepDeviceId) {
-    params.push(keepDeviceId)
-  }
-
-  const candidates = await db.prepare(`
-    SELECT id, device_name, platform, last_seen_at
-    FROM ${DEVICES_TABLE}
-    WHERE user_id = ? AND revoked_at IS NULL${keepCondition}
-    ORDER BY COALESCE(last_seen_at, created_at) ASC, created_at ASC
-    LIMIT ?
-  `).bind(...params, toRevoke).all<Record<string, any>>()
-
-  const summaries = (candidates.results ?? [])
-    .map(row => mapEvictedDeviceSummary(row))
-    .filter((item): item is EvictedDeviceSummary => Boolean(item))
-
-  const ids = summaries.map(item => item.id)
-  if (!ids.length) {
-    return []
-  }
-
   const now = new Date().toISOString()
-  await db.prepare(`
+  const evicted = await db.prepare(`
     UPDATE ${DEVICES_TABLE}
     SET revoked_at = ?1, token_version = token_version + 1
-    WHERE user_id = ?2 AND id IN (SELECT value FROM json_each(?3))
-  `).bind(now, userId, JSON.stringify(ids)).run()
+    WHERE user_id = ?2
+      AND revoked_at IS NULL
+      AND id IN (
+        SELECT id
+        FROM ${DEVICES_TABLE}
+        WHERE user_id = ?2
+          AND revoked_at IS NULL
+          AND (?3 IS NULL OR id != ?3)
+        ORDER BY COALESCE(last_seen_at, created_at) ASC, created_at ASC
+        LIMIT MAX(0, (
+          SELECT COUNT(*)
+          FROM ${DEVICES_TABLE}
+          WHERE user_id = ?2 AND revoked_at IS NULL
+        ) - ?4)
+      )
+    RETURNING id, device_name, platform, last_seen_at
+  `).bind(now, userId, keepDeviceId, limit).all<Record<string, any>>()
 
-  return summaries
+  return (evicted.results ?? [])
+    .map(row => mapEvictedDeviceSummary(row))
+    .filter((item): item is EvictedDeviceSummary => Boolean(item))
 }
 
 /**
