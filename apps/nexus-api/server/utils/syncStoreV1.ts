@@ -1,4 +1,4 @@
-import type { D1Database, D1PreparedStatement, R2Bucket } from '@cloudflare/workers-types'
+import type { D1Database, D1PreparedStatement, D1Result, R2Bucket } from '@cloudflare/workers-types'
 import type { H3Event } from 'h3'
 import { Buffer } from 'node:buffer'
 import { createHash, randomUUID } from 'node:crypto'
@@ -281,6 +281,12 @@ const SYNC_SCHEMA_V1 = defineD1Schema('sync-v1', {
       ],
     },
   ],
+  backfills: [
+    `UPDATE ${SYNC_ITEMS_TABLE}
+     SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at)
+     WHERE strftime('%Y-%m-%dT%H:%M:%fZ', updated_at) IS NOT NULL
+       AND updated_at <> strftime('%Y-%m-%dT%H:%M:%fZ', updated_at)`,
+  ],
 })
 
 async function ensureSyncSchemaV1(db: D1Database) {
@@ -296,11 +302,17 @@ function canonicalizeTimestamp(value?: string | null): string | null {
   const parsed = Date.parse(trimmed)
   if (!Number.isFinite(parsed))
     return null
-  return new Date(parsed).toISOString()
-}
-
-function normalizeUpdatedAt(value?: string | null) {
-  return canonicalizeTimestamp(value) ?? new Date().toISOString()
+  // Match SQLite's `strftime('%Y-%m-%dT%H:%M:%fZ', ...)` millisecond rounding when >3 fractional
+  // digits are present (JS `Date.parse` truncates sub-millisecond digits, SQLite rounds them).
+  const subMsMatch = /\.(\d{3})(\d+)(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(trimmed)
+  let ms = parsed
+  if (subMsMatch) {
+    const extraDigits = subMsMatch[2]!
+    const half = Number(`0.${extraDigits}`)
+    if (half >= 0.5)
+      ms += 1
+  }
+  return new Date(ms).toISOString()
 }
 
 function isNewerUpdate(candidate: string, existing: string, candidateDeviceId: string, existingDeviceId: string | null) {
@@ -616,7 +628,7 @@ async function preloadSyncPushState(
           SELECT COALESCE(SUM(c.size_bytes), 0)
           FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
           WHERE c.user_id = ?1
-            AND c.status IN ('uploading', 'ready', 'delete_failed', 'deleting')
+            AND (c.status IN ('uploading', 'ready', 'delete_failed') OR c.status LIKE 'deleting%')
             AND NOT EXISTS (
               SELECT 1
               FROM ${SYNC_BLOB_CHUNK_REFS_TABLE} AS r
@@ -880,7 +892,7 @@ function buildSyncQuotaReconcileStatement(
       SELECT COALESCE(SUM(c.size_bytes), 0) AS pending_chunk_bytes
       FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
       WHERE c.user_id = ?1
-        AND c.status IN ('uploading', 'ready', 'delete_failed', 'deleting')
+        AND (c.status IN ('uploading', 'ready', 'delete_failed') OR c.status LIKE 'deleting%')
         AND NOT EXISTS (
           SELECT 1
           FROM ${SYNC_BLOB_CHUNK_REFS_TABLE} AS r
@@ -1072,8 +1084,14 @@ export async function pushSyncItemsV1(
   const writeChunks = serializeJsonChunks(candidates.map(toSyncWriteRow), SYNC_PUSH_MAX_D1_BINDING_BYTES)
   if (!writeChunks)
     return invalidResult('SYNC_INVALID_PAYLOAD', 'Inline payload exceeds D1 binding limit; upload as blob')
+  const requiredBlobIds = Array.from(new Set(
+    candidates
+      .map(c => c.item.op_type === 'upsert' && c.item.payload_ref?.startsWith('blob:') ? c.item.payload_ref.slice(5) : null)
+      .filter((id): id is string => Boolean(id)),
+  ))
   const plannedQueryCount =
     preloaded.queryCount
+    + (requiredBlobIds.length ? 1 : 0)
     + (writeChunks.length * 2)
     + (candidates.length ? writeChunks.length + 1 : 0)
     + 2
@@ -1082,6 +1100,27 @@ export async function pushSyncItemsV1(
 
   const now = new Date().toISOString()
   const statements: D1PreparedStatement[] = []
+  if (requiredBlobIds.length > 0) {
+    // Atomically verify every referenced blob is still attachable before committing any row in
+    // this batch. If GC claimed a blob after preload, the NOT NULL guard aborts the entire D1
+    // transaction so the push is never partially committed.
+    statements.push(db.prepare(`
+      UPDATE ${SYNC_QUOTAS_TABLE}
+      SET updated_at = CASE
+        WHEN (
+          SELECT COUNT(DISTINCT b.blob_id)
+          FROM ${SYNC_BLOBS_TABLE} AS b
+          WHERE b.user_id = ?1
+            AND b.status IN ('staged', 'committed', 'ready')
+            AND b.blob_id IN (SELECT CAST(value AS TEXT) FROM json_each(?2))
+        ) = ?3
+        THEN ?4
+        ELSE NULL
+      END
+      WHERE user_id = ?1
+    `).bind(userId, JSON.stringify(requiredBlobIds), requiredBlobIds.length, now))
+  }
+  const oplogStartIndex = statements.length
   for (const chunk of writeChunks)
     statements.push(buildSyncOplogWriteStatement(db, chunk, userId, deviceId))
   for (const chunk of writeChunks)
@@ -1097,14 +1136,21 @@ export async function pushSyncItemsV1(
     buildSyncCursorStatement(db, userId),
   )
 
-  const results = await db.batch(statements).catch((error: unknown) => {
-    const column = /NOT NULL constraint failed: sync_quotas_v1\.(used_objects|used_storage_bytes)/.exec(String(error))?.[1]
+  let results: D1Result[]
+  try {
+    results = await db.batch(statements)
+  }
+  catch (error: unknown) {
+    const message = String(error)
+    if (/NOT NULL constraint failed: sync_quotas_v1\.updated_at/.test(message))
+      return invalidResult('SYNC_INVALID_PAYLOAD', 'Referenced blob is no longer available; upload again')
+    const column = /NOT NULL constraint failed: sync_quotas_v1\.(used_objects|used_storage_bytes)/.exec(message)?.[1]
     if (column)
       throw createSyncError(column === 'used_objects' ? 'QUOTA_OBJECT_EXCEEDED' : 'QUOTA_STORAGE_EXCEEDED', 403, 'Quota exceeded')
     throw error
-  })
+  }
   const insertedOpSeqs = new Set<number>()
-  for (const oplogResult of results.slice(0, writeChunks.length)) {
+  for (const oplogResult of results.slice(oplogStartIndex, oplogStartIndex + writeChunks.length)) {
     for (const row of readD1ResultRows<{ op_seq: number }>(oplogResult))
       insertedOpSeqs.add(Number(row.op_seq))
   }
@@ -1112,12 +1158,7 @@ export async function pushSyncItemsV1(
   if (missedCandidates.length > 0) {
     const missedOpSeqsJson = JSON.stringify(Array.from(new Set(missedCandidates.map(c => c.item.op_seq))))
     const missedItemIdsJson = JSON.stringify(Array.from(new Set(missedCandidates.map(c => c.item.item_id))))
-    const missedBlobIds = Array.from(new Set(
-      missedCandidates
-        .map(c => c.item.op_type === 'upsert' && c.item.payload_ref?.startsWith('blob:') ? c.item.payload_ref.slice(5) : null)
-        .filter((id): id is string => Boolean(id)),
-    ))
-    const verifyStatements: D1PreparedStatement[] = [
+    const verifyResults = await db.batch([
       db.prepare(`
         SELECT op_seq, op_hash, item_id, op_type, updated_at
         FROM ${SYNC_OPLOG_TABLE}
@@ -1130,28 +1171,13 @@ export async function pushSyncItemsV1(
         WHERE user_id = ?2
           AND item_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1))
       `).bind(missedItemIdsJson, userId),
-    ]
-    if (missedBlobIds.length > 0) {
-      verifyStatements.push(db.prepare(`
-        SELECT blob_id
-        FROM ${SYNC_BLOBS_TABLE}
-        WHERE user_id = ?2 AND status IN ('staged', 'committed', 'ready')
-          AND blob_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1))
-      `).bind(JSON.stringify(missedBlobIds), userId))
-    }
-    const verifyResults = await db.batch(verifyStatements)
+    ])
     const existingOplogBySeq = new Map<number, { op_hash: string, item_id: string, op_type: string, updated_at: string }>()
     for (const row of readD1ResultRows<{ op_seq: number, op_hash: string, item_id: string, op_type: string, updated_at: string }>(verifyResults[0]))
       existingOplogBySeq.set(Number(row.op_seq), row)
     const serverItemsById = new Map<string, { item_id: string, updated_at: string, updated_by_device_id: string | null }>()
     for (const row of readD1ResultRows<{ item_id: string, updated_at: string, updated_by_device_id: string | null }>(verifyResults[1]))
       serverItemsById.set(String(row.item_id), row)
-    const liveBlobIds = new Set<string>(
-      missedBlobIds.length > 0
-        ? readD1ResultRows<{ blob_id: string }>(verifyResults[2]).map(row => String(row.blob_id))
-        : [],
-    )
-    let missingBlobDetected = false
     for (const candidate of missedCandidates) {
       const replay = existingOplogBySeq.get(candidate.item.op_seq)
       if (
@@ -1170,17 +1196,7 @@ export async function pushSyncItemsV1(
           server_updated_at: serverItem.updated_at,
           server_device_id: serverItem.updated_by_device_id ?? null,
         })
-        continue
       }
-      if (candidate.item.op_type === 'upsert' && candidate.item.payload_ref?.startsWith('blob:')) {
-        const blobId = candidate.item.payload_ref.slice(5)
-        if (!liveBlobIds.has(blobId)) {
-          missingBlobDetected = true
-        }
-      }
-    }
-    if (missingBlobDetected) {
-      return invalidResult('SYNC_INVALID_PAYLOAD', 'Referenced blob is no longer available; upload again')
     }
   }
   const cursorRows = readD1ResultRows<{ cursor: number }>(results.at(-1))
@@ -1206,6 +1222,7 @@ export async function pushSyncItemsV1(
 }
 const SYNC_BLOB_STAGED_TTL_MS = 24 * 60 * 60 * 1000
 const SYNC_BLOB_VERSION_RETENTION_MS = 24 * 60 * 60 * 1000
+const SYNC_BLOB_DELETE_LEASE_MS = 5 * 60 * 1000
 const SYNC_BLOB_GC_LIMIT = 64
 async function reconcileStaleSyncBlobChunks(
   event: H3Event,
@@ -1216,6 +1233,8 @@ async function reconcileStaleSyncBlobChunks(
   const db = requireDatabase(event)
   const bucket = getSyncBlobBucket(event)
   if (!bucket) throw new Error('R2 bucket is not available.')
+  const now = new Date()
+  const abandonedBefore = new Date(now.getTime() - SYNC_BLOB_DELETE_LEASE_MS).toISOString()
   const staleSessions = `
     SELECT session_id
     FROM ${SYNC_BLOB_UPLOAD_SESSIONS_TABLE}
@@ -1228,8 +1247,11 @@ async function reconcileStaleSyncBlobChunks(
     db.prepare(`
       SELECT c.chunk_id, c.object_key
       FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
-      WHERE c.user_id = ? AND c.created_at < ?
-        AND c.status IN ('ready', 'delete_failed', 'uploading')
+      WHERE c.user_id = ?1 AND c.created_at < ?2
+        AND (
+          c.status IN ('ready', 'delete_failed', 'uploading')
+          OR (c.status LIKE 'deleting:%' AND substr(c.status, 10) < ?3)
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ${SYNC_BLOB_CHUNK_REFS_TABLE} AS r
           WHERE r.user_id = c.user_id AND r.chunk_id = c.chunk_id
@@ -1239,16 +1261,20 @@ async function reconcileStaleSyncBlobChunks(
           WHERE r.user_id = c.user_id AND r.chunk_id = c.chunk_id
         )
       ORDER BY c.created_at ASC
-      LIMIT ?
-    `).bind(userId, staleBefore, limit),
+      LIMIT ?4
+    `).bind(userId, staleBefore, abandonedBefore, limit),
   ])
   let deletedChunks = 0
   for (const chunk of readD1ResultRows<{ chunk_id: string, object_key: string }>(chunks)) {
+    const claimStatus = `deleting:${new Date().toISOString()}`
     const claimed = await db.prepare(`
       UPDATE ${SYNC_BLOB_CHUNKS_TABLE}
-      SET status = 'deleting'
+      SET status = ?3
       WHERE user_id = ?1 AND chunk_id = ?2
-        AND status IN ('ready', 'delete_failed', 'uploading')
+        AND (
+          status IN ('ready', 'delete_failed', 'uploading')
+          OR (status LIKE 'deleting:%' AND substr(status, 10) < ?4)
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ${SYNC_BLOB_CHUNK_REFS_TABLE} AS r
           WHERE r.user_id = ?1 AND r.chunk_id = ?2
@@ -1258,7 +1284,7 @@ async function reconcileStaleSyncBlobChunks(
           WHERE r.user_id = ?1 AND r.chunk_id = ?2
         )
       RETURNING chunk_id
-    `).bind(userId, chunk.chunk_id).first<{ chunk_id: string }>()
+    `).bind(userId, chunk.chunk_id, claimStatus, abandonedBefore).first<{ chunk_id: string }>()
     if (!claimed)
       continue
     try {
@@ -1272,19 +1298,19 @@ async function reconcileStaleSyncBlobChunks(
         governanceResourceId: `sync-blob-chunk:${chunk.chunk_id}`,
         actorId: userId,
       })
+      await db.batch([
+        db.prepare(`DELETE FROM ${SYNC_BLOB_CHUNKS_TABLE} WHERE user_id = ?1 AND chunk_id = ?2 AND status = ?3`).bind(userId, chunk.chunk_id, claimStatus),
+        buildSyncQuotaReconcileStatement(db, userId, new Date().toISOString(), false),
+      ])
     }
     catch (error) {
       await db.prepare(`
         UPDATE ${SYNC_BLOB_CHUNKS_TABLE}
         SET status = 'delete_failed'
-        WHERE user_id = ?1 AND chunk_id = ?2 AND status = 'deleting'
-      `).bind(userId, chunk.chunk_id).run().catch(() => {})
+        WHERE user_id = ?1 AND chunk_id = ?2 AND status = ?3
+      `).bind(userId, chunk.chunk_id, claimStatus).run().catch(() => {})
       throw error
     }
-    await db.batch([
-      db.prepare(`DELETE FROM ${SYNC_BLOB_CHUNKS_TABLE} WHERE user_id = ?1 AND chunk_id = ?2 AND status = 'deleting'`).bind(userId, chunk.chunk_id),
-      buildSyncQuotaReconcileStatement(db, userId, new Date().toISOString(), false),
-    ])
     deletedChunks += 1
   }
   return deletedChunks
@@ -1717,7 +1743,7 @@ export async function prepareSyncBlobChunks(
         SELECT COALESCE(SUM(c.size_bytes), 0) AS total
         FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
         WHERE c.user_id = ?1
-          AND c.status IN ('uploading', 'ready')
+          AND c.status IN ('uploading', 'ready', 'delete_failed')
           AND c.sha256 IN (SELECT CAST(value AS TEXT) FROM json_each(?2))
           AND NOT EXISTS (
             SELECT 1
@@ -1809,7 +1835,7 @@ export async function uploadSyncBlobChunk(
   `).bind(userId, chunk.sha256, chunk.sizeBytes).first<{ chunk_id: string, object_key: string, status: string }>()
   let chunkId = existing?.status === 'ready' ? existing.chunk_id : undefined
   if (!chunkId) {
-    if (existing?.status === 'deleting' || existing?.status === 'uploading') {
+    if (existing?.status === 'uploading' || existing?.status?.startsWith('deleting')) {
       throw createSyncError('SYNC_INVALID_PAYLOAD', 409, 'Upload chunk is temporarily busy; retry')
     }
     // Ensure quota row exists and check limit before atomically reserving pending chunk storage in D1.
@@ -1899,34 +1925,57 @@ export async function uploadSyncBlobChunk(
         `).bind(userId, chunkId).run()
       }
       catch (error) {
+        let shouldReleaseRow = !wroteR2
         if (wroteR2) {
-          await deleteStorageObject({
-            event,
-            bucket,
-            memoryStorage: syncBlobMemoryStorage,
-            externalStorage: null,
-            key: objectKey,
-            resourceType: 'sync-blob-chunk',
-            governanceResourceId: `sync-blob-chunk:${chunkId}`,
-            actorId: userId,
-          }).catch(() => {})
+          try {
+            await deleteStorageObject({
+              event,
+              bucket,
+              memoryStorage: syncBlobMemoryStorage,
+              externalStorage: null,
+              key: objectKey,
+              resourceType: 'sync-blob-chunk',
+              governanceResourceId: `sync-blob-chunk:${chunkId}`,
+              actorId: userId,
+            })
+            shouldReleaseRow = true
+          }
+          catch {
+            // Keep the chunk row charged as `delete_failed` so future GC sweeps can retry
+            // removing the orphaned R2 object rather than leaking uncharged storage.
+            await db.prepare(`
+              UPDATE ${SYNC_BLOB_CHUNKS_TABLE}
+              SET status = 'delete_failed'
+              WHERE user_id = ?1 AND chunk_id = ?2 AND status = 'uploading'
+            `).bind(userId, chunkId).run().catch(() => {})
+          }
         }
-        await db.batch([
-          db.prepare(`
-            DELETE FROM ${SYNC_BLOB_CHUNKS_TABLE}
-            WHERE user_id = ?1 AND chunk_id = ?2 AND status = 'uploading'
-          `).bind(userId, chunkId),
-          buildSyncQuotaReconcileStatement(db, userId, new Date().toISOString(), false),
-        ]).catch(() => {})
+        if (shouldReleaseRow) {
+          await db.batch([
+            db.prepare(`
+              DELETE FROM ${SYNC_BLOB_CHUNKS_TABLE}
+              WHERE user_id = ?1 AND chunk_id = ?2 AND status = 'uploading'
+            `).bind(userId, chunkId),
+            buildSyncQuotaReconcileStatement(db, userId, new Date().toISOString(), false),
+          ]).catch(() => {})
+        }
         throw error
       }
     }
   }
-  await db.prepare(`
+  const linked = await db.prepare(`
     UPDATE ${SYNC_BLOB_UPLOAD_REFS_TABLE}
-    SET chunk_id = ?
-    WHERE user_id = ? AND session_id = ? AND chunk_index = ? AND sha256 = ? AND size_bytes = ?
-  `).bind(chunkId, userId, sessionId, chunk.index, chunk.sha256, chunk.sizeBytes).run()
+    SET chunk_id = ?1
+    WHERE user_id = ?2 AND session_id = ?3 AND chunk_index = ?4 AND sha256 = ?5 AND size_bytes = ?6
+      AND EXISTS (
+        SELECT 1 FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
+        WHERE c.user_id = ?2 AND c.chunk_id = ?1 AND c.status = 'ready'
+      )
+    RETURNING chunk_id
+  `).bind(chunkId, userId, sessionId, chunk.index, chunk.sha256, chunk.sizeBytes).first<{ chunk_id: string }>()
+  if (!linked) {
+    throw createSyncError('SYNC_INVALID_PAYLOAD', 409, 'Upload chunk or session is no longer ready; retry')
+  }
   return { chunkId, sha256: chunk.sha256, sizeBytes: chunk.sizeBytes }
 }
 
@@ -2004,7 +2053,7 @@ export async function commitSyncBlobChunks(
     FROM ${SYNC_BLOB_CHUNKS_TABLE} AS c
     WHERE c.user_id = ?1
       AND c.chunk_id IN (SELECT CAST(value AS TEXT) FROM json_each(?2))
-      AND c.status IN ('uploading', 'ready', 'delete_failed', 'deleting')
+      AND (c.status IN ('uploading', 'ready', 'delete_failed') OR c.status LIKE 'deleting%')
       AND NOT EXISTS (
         SELECT 1
         FROM ${SYNC_BLOB_CHUNK_REFS_TABLE} AS r
@@ -2092,8 +2141,19 @@ export async function commitSyncBlobChunks(
         ) THEN ?9 || '#' || ?4 ELSE ?9 END
       FROM ${SYNC_QUOTAS_TABLE}
       WHERE user_id = ?1 AND ?5 <= item_limit
+        AND EXISTS (
+          SELECT 1 FROM ${SYNC_BLOB_UPLOAD_SESSIONS_TABLE} AS s
+          WHERE s.user_id = ?1 AND s.session_id = ?10
+        )
+        AND (
+          SELECT COUNT(*)
+          FROM ${SYNC_BLOB_UPLOAD_REFS_TABLE} AS r
+          JOIN ${SYNC_BLOB_CHUNKS_TABLE} AS c
+            ON c.user_id = r.user_id AND c.chunk_id = r.chunk_id AND c.status = 'ready'
+          WHERE r.user_id = ?1 AND r.session_id = ?10
+        ) = ?11
       RETURNING blob_id
-    `).bind(userId, blobId, `chunks:${blobId}`, payloadSha256, totalBytes, 'text/plain;charset=utf-8', commitNow, session.item_id, session.logical_version),
+    `).bind(userId, blobId, `chunks:${blobId}`, payloadSha256, totalBytes, 'text/plain;charset=utf-8', commitNow, session.item_id, session.logical_version, sessionId, readyRefs.length),
     db.prepare(`
       INSERT INTO ${SYNC_BLOB_CHUNK_REFS_TABLE} (user_id, blob_id, chunk_index, chunk_id)
       SELECT

@@ -12,6 +12,30 @@ function rejectTooLarge(): never {
   throw createSyncError('SYNC_INVALID_PAYLOAD', 413, 'Request payload exceeds maximum allowed size')
 }
 
+function toBoundedBytes(value: unknown, maxBytes: number): Uint8Array | null {
+  if (value === undefined || value === null)
+    return null
+  let bytes: Uint8Array
+  if (value instanceof Uint8Array) {
+    bytes = value
+  }
+  else if (value instanceof ArrayBuffer) {
+    bytes = new Uint8Array(value)
+  }
+  else if (ArrayBuffer.isView(value)) {
+    bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  }
+  else if (typeof value === 'string') {
+    bytes = Buffer.from(value, 'utf8')
+  }
+  else {
+    bytes = Buffer.from(JSON.stringify(value), 'utf8')
+  }
+  if (bytes.byteLength > maxBytes)
+    rejectTooLarge()
+  return bytes
+}
+
 async function readWebStreamBounded(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array> {
   const reader = stream.getReader()
   const chunks: Uint8Array[] = []
@@ -62,23 +86,23 @@ export async function readBoundedRawBody(event: H3Event, maxBytes: number): Prom
       rejectTooLarge()
   }
 
-  const cachedBody = (event as { _requestBody?: unknown })._requestBody
-  if (cachedBody !== undefined) {
-    const bytes = cachedBody instanceof Uint8Array
-      ? cachedBody
-      : typeof cachedBody === 'string'
-        ? Buffer.from(cachedBody, 'utf8')
-        : Buffer.from(JSON.stringify(cachedBody), 'utf8')
-    if (bytes.byteLength > maxBytes)
-      rejectTooLarge()
-    return bytes
+  const cachedBytes = toBoundedBytes((event as { _requestBody?: unknown })._requestBody, maxBytes)
+  if (cachedBytes !== null)
+    return cachedBytes
+
+  // Nitro's cloudflare-module preset passes the Worker request payload via node-mock-http's
+  // `event.node.req.body` (a Buffer) without implementing `Readable.asyncIterator`.
+  const nodeReq = event.node?.req as (typeof event.node.req & { body?: unknown }) | undefined
+  if (nodeReq && 'body' in nodeReq && nodeReq.body !== undefined) {
+    const mockBytes = toBoundedBytes(nodeReq.body, maxBytes)
+    if (mockBytes !== null)
+      return mockBytes
   }
 
   const webRequest = (event as { web?: { request?: Request } }).web?.request
   if (webRequest?.body)
     return readWebStreamBounded(webRequest.body, maxBytes)
 
-  const nodeReq = event.node?.req
   if (nodeReq && Symbol.asyncIterator in nodeReq)
     return readNodeStreamBounded(nodeReq as AsyncIterable<Uint8Array | string>, maxBytes)
 

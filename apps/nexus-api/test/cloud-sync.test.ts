@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import credits from '../server/api/credits/summary.get'
@@ -203,9 +204,20 @@ describe('CoreApp cloud API', () => {
       chunkSize: 1024 * 1024, chunks: [{ index: 0, sha256: digest(chunkB), sizeBytes: chunkB.length }],
     })).rejects.toMatchObject({ statusCode: 403, data: { errorCode: 'QUOTA_STORAGE_EXCEEDED' } })
 
-    // Oversized JSON body to prepare-chunked is rejected with 413 before parsing.
-    await expect(prepareChunked(event({ padding: 'z'.repeat(300 * 1024) }, token))).rejects.toMatchObject({
+    // Oversized JSON body to prepare-chunked is rejected with 413 even when Content-Length is absent.
+    const oversizedNoLength = event({ padding: 'z'.repeat(300 * 1024) }, token)
+    delete oversizedNoLength.node.req.headers['content-length']
+    await expect(prepareChunked(oversizedNoLength)).rejects.toMatchObject({
       statusCode: 413,
+      data: { errorCode: 'SYNC_INVALID_PAYLOAD' },
+    })
+
+    // Nitro cloudflare-module style `node.req.body` Buffer is read cleanly without asyncIterator.
+    const cfMockEvent = event(undefined, token)
+    cfMockEvent.node.req.method = 'POST'
+    ;(cfMockEvent.node.req as unknown as { body: Buffer }).body = Buffer.from(JSON.stringify({}), 'utf8')
+    await expect(prepareChunked(cfMockEvent)).rejects.toMatchObject({
+      statusCode: 400,
       data: { errorCode: 'SYNC_INVALID_PAYLOAD' },
     })
   })

@@ -105,6 +105,7 @@ const pollingService = PollingService.getInstance()
 const textEncoder = new TextEncoder()
 const dirtyStorages = new Set<string>()
 const pendingBlobStorages = new Set<string>()
+const storageMutationVersion = new Map<string, number>()
 const knownPluginQualifiedNames = new Set<string>()
 const storageWatchers = new Map<string, () => void>()
 const remoteApplyInFlight = new Set<string>()
@@ -138,6 +139,7 @@ export const __syncMigrationTestHooks = {
     if (!isSyncTestEnvironment()) return
     dirtyStorages.clear()
     pendingBlobStorages.clear()
+    storageMutationVersion.clear()
     clearPushTimers()
     setQueueDepthByBuffers()
   },
@@ -1246,6 +1248,7 @@ function resolvePluginDeleteCandidates(
     }
   }
 
+  const manager = getPluginManager()
   for (const marker of scope) {
     const normalized = marker.trim()
     if (!isPluginStorageQualifiedName(normalized)) {
@@ -1254,6 +1257,10 @@ function resolvePluginDeleteCandidates(
 
     if (normalized === PLUGIN_SYNC_ALL_SCOPE) {
       for (const known of knownPluginQualifiedNames) {
+        const parsedKnown = parsePluginStorageQualifiedName(known)
+        if (!parsedKnown || !manager?.getPluginByName(parsedKnown.pluginName)) {
+          continue
+        }
         if (!currentPluginQualifiedNames.has(known)) {
           deleted.add(known)
         }
@@ -1263,6 +1270,9 @@ function resolvePluginDeleteCandidates(
 
     const parsedMarker = parsePluginStorageQualifiedName(normalized)
     if (!parsedMarker) {
+      continue
+    }
+    if (!manager?.getPluginByName(parsedMarker.pluginName)) {
       continue
     }
     if (parsedMarker.fileName) {
@@ -1327,6 +1337,7 @@ function markStorageDirty(qualifiedName: string): void {
     return
   }
   dirtyStorages.add(normalized)
+  storageMutationVersion.set(normalized, (storageMutationVersion.get(normalized) ?? 0) + 1)
   setQueueDepthByBuffers()
   scheduleDebouncedPush()
 }
@@ -1717,10 +1728,24 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
     const scopeMarkers = Array.from(scope).filter(
       (name) => isPluginScopeMarker(name) || name === CONVERSATION_SYNC_ALL_SCOPE
     )
+    const capturedVersions = new Map<string, number>()
+    for (const key of scope) {
+      capturedVersions.set(key, storageMutationVersion.get(key) ?? 0)
+    }
+    const isUnchangedSinceCapture = (key: string): boolean =>
+      (storageMutationVersion.get(key) ?? 0) === (capturedVersions.get(key) ?? 0)
 
     try {
       await ensureSyncPayloadKeyRegistered(client)
       const snapshots = await collectStorageSnapshots(scope)
+      for (const snapshot of snapshots) {
+        if (!capturedVersions.has(snapshot.qualifiedName)) {
+          capturedVersions.set(
+            snapshot.qualifiedName,
+            storageMutationVersion.get(snapshot.qualifiedName) ?? 0
+          )
+        }
+      }
       const items: SyncItemInput[] = []
       const processed = new Set<string>()
       const deferredInPass = new Set<string>()
@@ -1869,19 +1894,33 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       }
 
       if (!items.length) {
+        const manager = getPluginManager()
         for (const marker of scopeMarkers) {
-          dirtyStorages.delete(marker)
-          pendingBlobStorages.delete(marker)
+          if (isUnchangedSinceCapture(marker)) {
+            dirtyStorages.delete(marker)
+            pendingBlobStorages.delete(marker)
+          }
         }
         for (const key of processed) {
-          dirtyStorages.delete(key)
-          pendingBlobStorages.delete(key)
+          if (isUnchangedSinceCapture(key)) {
+            dirtyStorages.delete(key)
+            pendingBlobStorages.delete(key)
+          }
         }
         for (const key of scope) {
-          if (deferredInPass.has(key) || isPluginScopeMarker(key)) {
+          if (
+            deferredInPass.has(key) ||
+            isPluginScopeMarker(key) ||
+            !isUnchangedSinceCapture(key)
+          ) {
             continue
           }
-          if (isPluginStorageQualifiedName(key) && !currentPluginQualifiedNames.has(key)) {
+          const parsed = parsePluginStorageQualifiedName(key)
+          if (
+            parsed?.fileName &&
+            manager?.getPluginByName(parsed.pluginName) &&
+            !currentPluginQualifiedNames.has(key)
+          ) {
             dirtyStorages.delete(key)
             pendingBlobStorages.delete(key)
           }
@@ -1903,7 +1942,10 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       const conflictedItemIds = new Set(result.conflicts.map((conflict) => conflict.item_id))
       for (const key of processed) {
         if (conflictedItemIds.has(`${STORAGE_ITEM_PREFIX}${key}`)) continue
-        pendingBlobStorages.delete(key)
+        const unchanged = isUnchangedSinceCapture(key)
+        if (unchanged) {
+          pendingBlobStorages.delete(key)
+        }
 
         const conversationId = parseConversationQualifiedName(key)
         const expectedDirtyAt = conversationId
@@ -1912,12 +1954,14 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         if (conversationId && expectedDirtyAt !== undefined) {
           await clearConversationSyncState(conversationId, expectedDirtyAt)
           const remainingState = await getConversationSyncState(conversationId)
-          if (remainingState) dirtyStorages.add(key)
+          if (remainingState || !unchanged) dirtyStorages.add(key)
           else dirtyStorages.delete(key)
           continue
         }
 
-        dirtyStorages.delete(key)
+        if (unchanged) {
+          dirtyStorages.delete(key)
+        }
         if (isSyncStorageKey(key)) {
           const data = getMainStorageConfig(key)
           if (data && typeof data === 'object') {
@@ -1930,8 +1974,10 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
         }
       }
       for (const marker of scopeMarkers) {
-        dirtyStorages.delete(marker)
-        pendingBlobStorages.delete(marker)
+        if (isUnchangedSinceCapture(marker)) {
+          dirtyStorages.delete(marker)
+          pendingBlobStorages.delete(marker)
+        }
       }
       for (const qualifiedName of currentPluginQualifiedNames) {
         knownPluginQualifiedNames.add(qualifiedName)

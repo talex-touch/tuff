@@ -467,8 +467,12 @@ export class CloudSyncSDK {
   private async awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal)
       return await promise
-    if (signal.aborted)
+    if (signal.aborted) {
+      // Observe the supplied promise so an already-started shared refresh cannot trigger
+      // unhandledRejection when this caller exits early due to cancellation.
+      promise.catch(() => {})
       throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+    }
 
     return await new Promise<T>((resolve, reject) => {
       const onAbort = () => {
@@ -525,6 +529,8 @@ export class CloudSyncSDK {
     if (response.status === 401 && this.refreshAuthToken) {
       const rejectedStatus = response.status
       const rejectedPayload = await this.readErrorPayload(response)
+      if (signal?.aborted)
+        throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
       const token = await this.awaitWithSignal(
         Promise.resolve(this.refreshAuthToken(headers.get('authorization') ?? '')),
         signal,

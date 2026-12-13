@@ -46,14 +46,22 @@ export default defineEventHandler(async (event) => {
   quota.usage.used_devices = finalDeviceCount
 
   const session = await handshakeSyncSession(event, userId, deviceId)
+  let shouldRefreshQuota = false
   try {
     const gc = await reconcileSyncBlobsV1(event, userId)
-    if (gc.deleted > 0 || gc.deletedChunks > 0) {
+    shouldRefreshQuota = gc.deleted > 0 || gc.deletedChunks > 0
+  } catch {
+    // Reconciliation is best-effort and must not prevent a device from syncing,
+    // but partial cleanup may already have updated stored quota before throwing.
+    shouldRefreshQuota = true
+  }
+  if (shouldRefreshQuota) {
+    try {
       quota = await getOrInitQuota(event, userId)
       quota.usage.used_devices = finalDeviceCount
+    } catch {
+      // Keep the pre-cleanup quota fallback if refresh itself fails.
     }
-  } catch {
-    // Reconciliation is best-effort and must not prevent a device from syncing.
   }
 
   const response: HandshakeResponse = {
