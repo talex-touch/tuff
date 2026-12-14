@@ -311,6 +311,7 @@ export function createFileProviderServices(
     isSearchSplitEnabled: () => persistenceRouter.isSearchSplitEnabled(),
     ensurePortReady: (reason) => persistenceRouter.ensurePortReady(reason),
     getPort: () => persistenceRouter.requirePort(),
+    acquireReadyPort: (reason) => persistenceRouter.acquireReadyPort(reason),
     execSearchIndexWrite: (statements, mode) =>
       persistenceRouter.execSearchIndexWrite(statements, mode),
     logDebug: (message, meta) => deps.logDebug(message, meta)

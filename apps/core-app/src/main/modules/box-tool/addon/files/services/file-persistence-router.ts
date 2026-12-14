@@ -55,6 +55,7 @@ export interface FilePersistenceRouterDeps {
  */
 export class FilePersistenceRouter {
   private port: FilePersistencePort | null = null
+  private portGeneration = 0
   private portReady: Promise<boolean> | null = null
   private readonly execSearchIndexWriteImpl: SearchIndexWriteExecutor
   private readonly schedulePrimaryDbWriteImpl: NonNullable<
@@ -85,6 +86,7 @@ export class FilePersistenceRouter {
   }
 
   public setPort(port: FilePersistencePort | null): void {
+    this.portGeneration += 1
     this.port = port
     this.portReady = null
   }
@@ -113,27 +115,40 @@ export class FilePersistenceRouter {
     await this.port.drain(timeoutMs)
   }
 
-  private createPortReady(): Promise<boolean> {
-    return this.requirePort()
+  private createPortReady(port: FilePersistencePort, generation: number): Promise<boolean> {
+    const readyPromise = port
       .waitUntilReady()
-      .then(() => true)
+      .then(() => this.port === port && this.portGeneration === generation)
       .catch((error) => {
         this.deps.logError('File persistence port readiness failed', error)
-        this.portReady = null
+        if (this.portReady === readyPromise && this.portGeneration === generation) {
+          this.portReady = null
+        }
         return false
       })
+    return readyPromise
   }
 
-  public async ensurePortReady(reason: string): Promise<boolean> {
-    if (!this.port) {
+  /**
+   * Acquires the current `FilePersistencePort` only after its own generation's
+   * readiness resolves without intervening port replacement or detachment.
+   *
+   * Callers that mutate row IDs MUST use the returned port instance directly so
+   * a stale wait resolved for a replaced port can never authorize writes against
+   * a newer port.
+   */
+  public async acquireReadyPort(reason: string): Promise<FilePersistencePort | null> {
+    const port = this.port
+    if (!port) {
       this.deps.logWarn('File persistence port operation skipped: port unavailable', undefined, {
         reason
       })
-      return false
+      return null
     }
-    this.portReady ??= this.createPortReady()
+    const generation = this.portGeneration
+    this.portReady ??= this.createPortReady(port, generation)
     const ready = await this.portReady
-    if (!ready) {
+    if (!ready || this.port !== port || this.portGeneration !== generation) {
       this.deps.logWarn(
         'File persistence port operation skipped: readiness unavailable',
         undefined,
@@ -141,8 +156,13 @@ export class FilePersistenceRouter {
           reason
         }
       )
+      return null
     }
-    return ready
+    return port
+  }
+
+  public async ensurePortReady(reason: string): Promise<boolean> {
+    return (await this.acquireReadyPort(reason)) !== null
   }
 
   public async execSearchIndexWrite(

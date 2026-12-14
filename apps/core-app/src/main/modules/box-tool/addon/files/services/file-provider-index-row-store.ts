@@ -20,6 +20,11 @@ export interface FileProviderIndexRowStoreDeps {
   /** Resolves `false` when the worker-owned persistence port is not ready. */
   ensurePortReady: (reason: string) => Promise<boolean>
   getPort: () => FilePersistencePort
+  /**
+   * Generation-checked port acquisition that returns the exact ready port
+   * instance (or `null` if unavailable or replaced while awaiting readiness).
+   */
+  acquireReadyPort?: (reason: string) => Promise<FilePersistencePort | null>
   execSearchIndexWrite?: (
     statements: Array<{ sql: string; args: unknown[] }>,
     mode?: 'single' | 'transaction'
@@ -34,6 +39,20 @@ export interface FileProviderIndexRowStoreDeps {
  */
 export class FileProviderIndexRowStore {
   constructor(private readonly deps: FileProviderIndexRowStoreDeps) {}
+
+  private async resolveReadyPort(reason: string): Promise<FilePersistencePort> {
+    if (this.deps.acquireReadyPort) {
+      const port = await this.deps.acquireReadyPort(reason)
+      if (!port) {
+        throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
+      }
+      return port
+    }
+    if (!(await this.deps.ensurePortReady(reason))) {
+      throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
+    }
+    return this.deps.getPort()
+  }
 
   async persistIncrementalRecords(records: FileInsertRecord[]): Promise<FileRecord[]> {
     const dbUtils = this.deps.getDbUtils()
@@ -66,10 +85,8 @@ export class FileProviderIndexRowStore {
       // here — the planner only routes paths without an existing row to
       // insert, and a same-path race writes an identical isDir/type shape.
       // displayName is untouched by both conflict sets.
-      if (!(await this.deps.ensurePortReady('file-index.incremental.insert'))) {
-        throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
-      }
-      const persisted = (await this.deps.getPort().upsertFiles(
+      const port = await this.resolveReadyPort('file-index.incremental.insert')
+      const persisted = (await port.upsertFiles(
         acceptedRecords.map((record) => ({
           path: record.path,
           name: record.name,
@@ -132,11 +149,9 @@ export class FileProviderIndexRowStore {
    */
   async updateFileMetadataChunk(records: FileUpdateRecord[]): Promise<void> {
     if (records.length === 0) return
-    if (!(await this.deps.ensurePortReady('file-index.file-update.chunk'))) {
-      throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
-    }
+    const port = await this.resolveReadyPort('file-index.file-update.chunk')
     const lastIndexedAt = new Date()
-    await this.deps.getPort().updateFileMetadata(
+    await port.updateFileMetadata(
       records.map((file) => ({
         id: file.id,
         name: file.name,

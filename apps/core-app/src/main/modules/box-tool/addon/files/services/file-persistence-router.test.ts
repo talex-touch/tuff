@@ -4,6 +4,17 @@ import {
   FilePersistenceRouter,
   type FilePersistenceDatabaseManager
 } from './file-persistence-router'
+import { FileProviderIndexRowStore } from './file-provider-index-row-store'
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 function createPort(overrides: Partial<FilePersistencePort> = {}): FilePersistencePort {
   return {
@@ -231,5 +242,105 @@ describe('FilePersistenceRouter', () => {
     expect(getDb).not.toHaveBeenCalled()
     expect(await router.readExistingRowsByPaths(null, ['/tmp/a.txt'])).toEqual([])
     expect(await router.readRowsByIds(dbUtils, [])).toEqual([])
+  })
+
+  it('rejects stale readiness across port replacement and never writes Port A row IDs to Port B', async () => {
+    const portADeferred = createDeferred<void>()
+    const portA = createPort({
+      waitUntilReady: vi.fn(() => portADeferred.promise),
+      updateFileMetadata: vi.fn(async () => ({ requested: 1, updated: 1, missingFileIds: [] }))
+    })
+    const portB = createPort({
+      waitUntilReady: vi.fn(async () => undefined),
+      updateFileMetadata: vi.fn(async () => ({ requested: 1, updated: 1, missingFileIds: [] }))
+    })
+
+    const router = new FilePersistenceRouter({
+      getDatabaseManager: () => null,
+      logWarn: vi.fn(),
+      logError: vi.fn()
+    })
+    router.setPort(portA)
+
+    const rowStore = new FileProviderIndexRowStore({
+      sourceId: 'file-provider',
+      getDbUtils: () => null,
+      isSearchSplitEnabled: () => true,
+      ensurePortReady: (reason) => router.ensurePortReady(reason),
+      getPort: () => router.requirePort(),
+      acquireReadyPort: (reason) => router.acquireReadyPort(reason),
+      logDebug: vi.fn()
+    })
+
+    const writePromise = rowStore.updateFileMetadataChunk([
+      {
+        id: 77,
+        path: '/tmp/report.txt',
+        name: 'report.txt',
+        extension: '.txt',
+        size: 128,
+        ctime: new Date(1000),
+        mtime: new Date(2000),
+        isDir: false,
+        type: 'file'
+      }
+    ])
+    const readyPromise = router.ensurePortReady('concurrent-check')
+
+    // Replace port A with port B while port A readiness is still pending.
+    router.setPort(portB)
+    portADeferred.resolve()
+
+    await expect(readyPromise).resolves.toBe(false)
+    await expect(writePromise).rejects.toThrow('FILE_PERSISTENCE_PORT_UNAVAILABLE')
+    expect(portB.waitUntilReady).not.toHaveBeenCalled()
+    expect(portB.updateFileMetadata).not.toHaveBeenCalled()
+    expect(portA.updateFileMetadata).not.toHaveBeenCalled()
+
+    // A fresh operation after replacement validates port B cleanly.
+    const freshPort = await router.acquireReadyPort('fresh-after-replace')
+    expect(freshPort).toBe(portB)
+    expect(portB.waitUntilReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates pending readiness on port detach and ignores late rejections from replaced ports', async () => {
+    const portADeferred = createDeferred<void>()
+    const portA = createPort({
+      waitUntilReady: vi.fn(() => portADeferred.promise)
+    })
+    const portB = createPort({
+      waitUntilReady: vi.fn(async () => undefined)
+    })
+
+    const router = new FilePersistenceRouter({
+      getDatabaseManager: () => null,
+      logWarn: vi.fn(),
+      logError: vi.fn()
+    })
+
+    // Detach while pending: resolves false/null instead of authorizing writes.
+    const detachDeferred = createDeferred<void>()
+    const detachedPort = createPort({
+      waitUntilReady: vi.fn(() => detachDeferred.promise)
+    })
+    router.setPort(detachedPort)
+    const detachAcquire = router.acquireReadyPort('before-detach')
+    router.setPort(null)
+    detachDeferred.resolve()
+    await expect(detachAcquire).resolves.toBeNull()
+
+    // Late rejection from replaced port A must not clear port B's cached readiness promise.
+    router.setPort(portA)
+    const portAAcquire = router.acquireReadyPort('port-a-pending')
+    router.setPort(portB)
+    await expect(router.acquireReadyPort('port-b-first')).resolves.toBe(portB)
+    expect(portB.waitUntilReady).toHaveBeenCalledTimes(1)
+
+    portADeferred.reject(new Error('stale port A failure'))
+    await expect(portAAcquire).resolves.toBeNull()
+
+    // Port B's cached readiness remains intact (waitUntilReady is not re-invoked).
+    await expect(router.acquireReadyPort('port-b-cached')).resolves.toBe(portB)
+    expect(portB.waitUntilReady).toHaveBeenCalledTimes(1)
   })
 })
