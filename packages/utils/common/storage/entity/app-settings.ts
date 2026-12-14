@@ -7,6 +7,160 @@ export const VOICE_POLISH_STRENGTHS = ['natural', 'structured', 'deep'] as const
 export type VoicePolishStrength = typeof VOICE_POLISH_STRENGTHS[number]
 export const DEFAULT_VOICE_POLISH_STRENGTH: VoicePolishStrength = 'deep'
 
+export const BROWSER_DARK_MODES = ['off', 'auto', 'force'] as const
+export type BrowserDarkMode = typeof BROWSER_DARK_MODES[number]
+export const DEFAULT_BROWSER_DARK_MODE: BrowserDarkMode = 'auto'
+
+export const MAX_BROWSER_HOST_LIST_ENTRIES = 500
+export const MAX_BROWSER_ADBLOCK_CUSTOM_RULES = 500
+export const MAX_BROWSER_ADBLOCK_RULE_LENGTH = 512
+
+export interface BrowserAdblockSettings {
+  enabled: boolean
+  disabledHosts: string[]
+  customRules: string[]
+}
+
+export interface BrowserDarkModeSettings {
+  mode: BrowserDarkMode
+  excludedHosts: string[]
+}
+
+export interface BrowserWorkspaceSettings {
+  adblock: BrowserAdblockSettings
+  darkMode: BrowserDarkModeSettings
+}
+
+export const DEFAULT_BROWSER_WORKSPACE_SETTINGS: {
+  readonly adblock: Readonly<{
+    enabled: boolean
+    disabledHosts: readonly string[]
+    customRules: readonly string[]
+  }>
+  readonly darkMode: Readonly<{
+    mode: BrowserDarkMode
+    excludedHosts: readonly string[]
+  }>
+} = Object.freeze({
+  adblock: Object.freeze({
+    enabled: true,
+    disabledHosts: Object.freeze([] as string[]),
+    customRules: Object.freeze([] as string[]),
+  }),
+  darkMode: Object.freeze({
+    mode: DEFAULT_BROWSER_DARK_MODE,
+    excludedHosts: Object.freeze([] as string[]),
+  }),
+})
+
+export function normalizeBrowserDarkMode(value: unknown): BrowserDarkMode {
+  return value === 'off' || value === 'auto' || value === 'force'
+    ? value
+    : DEFAULT_BROWSER_DARK_MODE
+}
+
+function hasControlOrWhitespace(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7F)
+      return true
+  }
+  return false
+}
+
+export function normalizeBrowserHost(value: unknown): string | null {
+  if (typeof value !== 'string')
+    return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 2048 || hasControlOrWhitespace(trimmed))
+    return null
+
+  const hasScheme = trimmed.includes('://')
+  if (hasScheme && !/^https?:\/\//i.test(trimmed))
+    return null
+  if (!hasScheme && (trimmed.includes('/') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('@')))
+    return null
+
+  try {
+    const parsed = new URL(hasScheme ? trimmed : `https://${trimmed}`)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      return null
+    if (parsed.username || parsed.password)
+      return null
+    if (!hasScheme && (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== ''))
+      return null
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+    if (!host || host.length > 253)
+      return null
+    return host
+  }
+  catch {
+    return null
+  }
+}
+
+export function normalizeBrowserHostList(
+  value: unknown,
+  maxEntries: number = MAX_BROWSER_HOST_LIST_ENTRIES,
+): string[] {
+  if (!Array.isArray(value) || maxEntries <= 0)
+    return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    const host = normalizeBrowserHost(item)
+    if (!host || seen.has(host))
+      continue
+    seen.add(host)
+    result.push(host)
+    if (result.length >= maxEntries)
+      break
+  }
+  return result
+}
+
+export function normalizeBrowserAdblockCustomRules(
+  value: unknown,
+  maxRules: number = MAX_BROWSER_ADBLOCK_CUSTOM_RULES,
+): string[] {
+  if (!Array.isArray(value) || maxRules <= 0)
+    return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string')
+      continue
+    const rule = item.replace(/[\r\n]+/g, '').trim()
+    if (!rule || rule.length > MAX_BROWSER_ADBLOCK_RULE_LENGTH || seen.has(rule))
+      continue
+    seen.add(rule)
+    result.push(rule)
+    if (result.length >= maxRules)
+      break
+  }
+  return result
+}
+
+export function normalizeBrowserWorkspaceSettings(value: unknown): BrowserWorkspaceSettings {
+  const source = isSettingRecord(value) ? value : {}
+  const adblock = isSettingRecord(source.adblock) ? source.adblock : {}
+  const darkMode = isSettingRecord(source.darkMode) ? source.darkMode : {}
+
+  return {
+    adblock: {
+      enabled: typeof adblock.enabled === 'boolean'
+        ? adblock.enabled
+        : DEFAULT_BROWSER_WORKSPACE_SETTINGS.adblock.enabled,
+      disabledHosts: normalizeBrowserHostList(adblock.disabledHosts),
+      customRules: normalizeBrowserAdblockCustomRules(adblock.customRules),
+    },
+    darkMode: {
+      mode: normalizeBrowserDarkMode(darkMode.mode),
+      excludedHosts: normalizeBrowserHostList(darkMode.excludedHosts),
+    },
+  }
+}
+
 export function normalizeVoicePolishStrength(value: unknown): VoicePolishStrength {
   return value === 'natural' || value === 'structured' || value === 'deep'
     ? value
@@ -419,6 +573,17 @@ const _appSettingOriginData = {
     browserWorkspace: true,
     herdrRuntime: true,
     secretVault: false,
+  },
+  browserWorkspace: {
+    adblock: {
+      enabled: true,
+      disabledHosts: [] as string[],
+      customRules: [] as string[],
+    },
+    darkMode: {
+      mode: DEFAULT_BROWSER_DARK_MODE as BrowserDarkMode,
+      excludedHosts: [] as string[],
+    },
   },
   omniPanel: {
     enableShortcut: false,

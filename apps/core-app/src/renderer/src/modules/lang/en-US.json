@@ -1819,7 +1819,28 @@
       "unknown": "Error code: {code}"
     },
     "retry": "Retry",
-    "egoIndicator": "Ego browser agent ready"
+    "egoIndicator": "Ego browser agent ready",
+    "protection": {
+      "title": "Site protection",
+      "triggerLabel": "Site protection and appearance",
+      "triggerLabelWithCount": "Site protection ({count} blocked on this tab)",
+      "close": "Close site protection",
+      "adblockTitle": "Ad & tracker blocker",
+      "adblockDisabled": "Turned off globally",
+      "adblockPausedSite": "Paused on this site",
+      "blockedOnPage": "{count} blocked on this tab",
+      "adblockReady": "Active · {count} rules ready",
+      "adblockSiteToggle": "Block on {host}",
+      "totalBlocked": "Session total: {count} blocked",
+      "darkModeTitle": "Smart dark mode",
+      "darkModeDescOff": "Show pages with their original colors",
+      "darkModeDescAuto": "Follow Tuff dark theme and skip natively dark sites",
+      "darkModeDescForce": "Always apply smart dark styling to web pages",
+      "darkModeOff": "Off",
+      "darkModeAuto": "Auto",
+      "darkModeForce": "Force",
+      "darkModeSiteToggle": "Dark mode on {host}"
+    }
   },
   "accountMenu": {
     "title": "Account and Chrome connection",

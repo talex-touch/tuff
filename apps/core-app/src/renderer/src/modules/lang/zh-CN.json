@@ -1819,7 +1819,28 @@
       "unknown": "错误代码：{code}"
     },
     "retry": "重试",
-    "egoIndicator": "Ego 智能代操作助手就绪"
+    "egoIndicator": "Ego 智能代操作助手就绪",
+    "protection": {
+      "title": "站点防护",
+      "triggerLabel": "站点防护与外观",
+      "triggerLabelWithCount": "站点防护（当前标签页已拦截 {count} 项）",
+      "close": "关闭站点防护",
+      "adblockTitle": "广告与追踪拦截",
+      "adblockDisabled": "已全局关闭",
+      "adblockPausedSite": "已在此站点暂停",
+      "blockedOnPage": "当前标签页已拦截 {count} 项",
+      "adblockReady": "已开启 · {count} 条内置规则",
+      "adblockSiteToggle": "在 {host} 启用拦截",
+      "totalBlocked": "本次会话累计拦截 {count} 项",
+      "darkModeTitle": "智能深色模式",
+      "darkModeDescOff": "保持网页原始配色",
+      "darkModeDescAuto": "跟随 Tuff 深色主题，自动跳过原生深色站点",
+      "darkModeDescForce": "始终为网页应用智能深色样式",
+      "darkModeOff": "关闭",
+      "darkModeAuto": "自动",
+      "darkModeForce": "强制",
+      "darkModeSiteToggle": "在 {host} 启用深色"
+    }
   },
   "accountMenu": {
     "title": "账号与 Chrome 连接",

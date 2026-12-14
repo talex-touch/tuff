@@ -8,11 +8,19 @@ import type {
 import type { BrowserGuestContextMenuOptions } from './context-menu'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { SideBrowserManager } from './side-browser-manager'
+import { BrowserAdblockService } from './adblock-service'
+import { BrowserDarkModeService } from './dark-mode-service'
+import { SIDE_BROWSER_PROTECTION_ID, SideBrowserManager } from './side-browser-manager'
+
+let sideGuestIdCounter = 500
 
 function createFakeView() {
   let destroyed = false
+  let currentUrl = ''
+  let cssSeq = 0
+  const id = sideGuestIdCounter++
   const wc = Object.assign(new EventEmitter(), {
+    id,
     navigationHistory: {
       canGoBack: () => false,
       canGoForward: () => false,
@@ -20,8 +28,14 @@ function createFakeView() {
       goForward: vi.fn()
     },
     isDestroyed: () => destroyed,
+    getURL: () => currentUrl,
     setWindowOpenHandler: vi.fn(),
-    loadURL: vi.fn(async () => {}),
+    loadURL: vi.fn(async (url: string) => {
+      currentUrl = url
+    }),
+    insertCSS: vi.fn(async () => `side-css-${id}-${++cssSeq}`),
+    removeInsertedCSS: vi.fn(async () => {}),
+    executeJavaScript: vi.fn(async () => false),
     reload: vi.fn(),
     stop: vi.fn(),
     capturePage: vi.fn(async () => ({
@@ -30,6 +44,7 @@ function createFakeView() {
     })),
     close: vi.fn(() => {
       destroyed = true
+      wc.emit('destroyed')
     })
   })
   const view = {
@@ -40,7 +55,13 @@ function createFakeView() {
   return view
 }
 
-function createHarness(contextMenu?: BrowserGuestContextMenuOptions) {
+function createHarness(
+  contextMenu?: BrowserGuestContextMenuOptions,
+  extra?: {
+    adblock?: BrowserAdblockService
+    darkMode?: BrowserDarkModeService
+  }
+) {
   const createdViews: ReturnType<typeof createFakeView>[] = []
   const childViews = new Set<unknown>()
   const states: BrowserSideState[] = []
@@ -62,7 +83,9 @@ function createHarness(contextMenu?: BrowserGuestContextMenuOptions) {
       return view as unknown as WebContentsView
     },
     notify: (state) => states.push(state),
-    contextMenu
+    contextMenu,
+    adblock: extra?.adblock,
+    darkMode: extra?.darkMode
   })
   return { manager, owner, createdViews, childViews, states }
 }
@@ -183,6 +206,44 @@ describe('SideBrowserManager', () => {
     manager.close()
     expect(wc.listenerCount('context-menu')).toBe(0)
 
+    manager.dispose()
+  })
+
+  it('wires adblock and smart dark mode to the side browser guest and cleans up on close()', async () => {
+    const adblock = new BrowserAdblockService({ builtInRules: ['||doubleclick.net^'] })
+    const darkMode = new BrowserDarkModeService({
+      mode: 'force',
+      isHostDark: () => true,
+      detectNativeDark: async () => false
+    })
+    const { manager, createdViews } = createHarness(undefined, { adblock, darkMode })
+
+    manager.navigate('https://example.com/article')
+    const wc = createdViews[0]!.webContents
+    wc.emit('dom-ready')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(adblock.getTrackedGuestCount()).toBe(1)
+    expect(darkMode.getTrackedGuestCount()).toBe(1)
+    expect(wc.insertCSS).toHaveBeenCalledTimes(1)
+    expect(
+      adblock.shouldBlockRequest({
+        url: 'https://ad.doubleclick.net/side.js',
+        resourceType: 'script',
+        webContentsId: wc.id
+      })
+    ).toBe(true)
+    expect(adblock.getTabBlockedCount(SIDE_BROWSER_PROTECTION_ID)).toBe(1)
+
+    manager.close()
+    await Promise.resolve()
+    expect(adblock.getTrackedGuestCount()).toBe(0)
+    expect(adblock.getTabBlockedCount(SIDE_BROWSER_PROTECTION_ID)).toBe(0)
+    expect(darkMode.getTrackedGuestCount()).toBe(0)
+
+    darkMode.dispose()
+    adblock.dispose()
     manager.dispose()
   })
 })

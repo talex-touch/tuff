@@ -1,7 +1,7 @@
 # PRD: Tuff 2.5.2 现代浏览器工作区（Modern Browser Workspace）
 
-> 更新时间：2026-11-29
-> 状态：Beta / **Default ON**（自 `73e6a1b8c` 起默认开启；Phase 1 与 Phase 2 全部代码能力已实现，含 PR `#2334` `69baf6bc4` 快捷键及主/侧栏访客视图网页选区 CoreBox AI 解释/翻译右键菜单；Phase 3 按用户决策**已搁置/延后**；余真实打包 Electron 生命周期与实机交互验收待空闲窗口执行）
+> 更新时间：2026-12-15
+> 状态：Beta / **Default ON**（自 `73e6a1b8c` 起默认开启；Phase 1、Phase 2 与 Phase 3 全部代码能力已实现，含 PR `#2334` `69baf6bc4` 快捷键及选区 CoreBox AI 右键菜单，以及 Phase 3 主进程广告/追踪拦截、智能深色模式注入与工具栏防护面板；单元测试与类型契约已通过，真实打包 Electron 实机运行验收待空闲窗口执行）
 > 目标版本：2.5.2  
 > 关联调研报告：`../../engineering/reports/electron-browser-feasibility-survey-2026-10-17.md`  
 > 关联执行清单：`../TODO.md`  
@@ -17,7 +17,7 @@
 * **坚持走 `WebContentsView` + Vue 3 自研现代外壳**：彻底抛弃 Chrome 传统的顶栏和标签页设计，使用 TuffEx 和 UnoCSS 构建高颜值界面。
 * **规避全量 Chrome Web Store 扩展与 DRM 授权包袱**：
   * 不把支持海量 Chrome 商店插件作为目标；
-  * 选区 AI 解释/翻译通过主进程原生右键菜单复用宿主 CoreBox AI 通道提供；广告拦截与智能暗黑注入（Phase 3）按用户决策已搁置延后。
+  * 选区 AI 解释/翻译通过主进程原生右键菜单复用宿主 CoreBox AI 通道提供；广告/追踪拦截与智能深色模式注入（Phase 3）在主进程与独立浏览会话内轻量实现，零启动网络开销且受 `betaFeatures.browserWorkspace` 门禁严格约束。
 * **Beta 门禁与可关闭零回归原则**：
   * **默认开启（自 `73e6a1b8c` 生效）**：`packages/utils/common/storage/entity/app-settings.ts:419` 已将 `betaFeatures.browserWorkspace` 设为 `true`，`apps/core-app/src/main/modules/storage/index.ts` 通过一次性 `browser-workspace-default-on` 迁移自动为存量默认关闭配置切至开启（历史 `v2.4.15-beta.9` 发布说明 `notes/update_2.4.15-beta.9.{zh,en}.md` 保留只读原文，已在 `notes/update_2.4.15-beta.15.{zh,en}.md` 中明示默认开启勘误）；
   * **用户手动关闭状态**：顶栏不渲染 `BrowserTabStrip`，侧边栏不暴露 `/browser` 入口，路由拦截重定向回主页，应用展示与交互保持原有传统启动器与项目面板形态；
@@ -74,12 +74,12 @@ export interface AppSetting {
 │ │ • 独立 persist:tuff-browser 默认拒绝 Session 隔离    │ │
 │ │ • 选区原生右键菜单 → CoreBox AI 解释 / 翻译          │ │
 │ │ • LRU 挂起 + 键盘导航快捷键 + ⌘K CoreBox 联动       │ │
-│ │ • Phase 3 (adblock-rust / 智能暗黑)：已搁置/延后     │ │
+│ │ • 广告/追踪拦截（EasyList 规则）+ 智能深色模式注入     │ │
 │ └────────────────────────────────────────────────────┘ │
 └────────────────────────────────────────────────────────┘
 ```
 
-### 阶段规划与当前落地状态（2026-11-29）
+### 阶段规划与当前落地状态（2026-12-15）
 * **Phase 1（已入 `origin/master`）**：
   * 主进程 `browserModule`、`BrowserWorkspaceManager` 与 `SideBrowserManager` 管理 `WebContentsView` 视口布局、独立 `persist:tuff-browser` 默认拒绝会话与生命周期。
   * 渲染层 `BrowserPage.vue` 与顶栏 `BrowserTabStrip` 实现标签切换、按 Space 隔离工作区标签（PR `#2312`）、Home/Herdr 舞台操作整合（PR `#2317`）、历史与书签抽屉及 Chrome Cookie 同步。
@@ -91,9 +91,20 @@ export interface AppSetting {
     * 宿主接入与生命周期清理：`apps/core-app/src/main/modules/browser/workspace-manager.ts`、`side-browser-manager.ts` 与 `index.ts` 为主浏览器与侧栏浏览器访客 `webContents` 统一挂载 `context-menu` 监听，在视图销毁、挂起或释放时自动清理监听器，并对销毁态及异常回调 fail-closed。
     * 单元测试证据：`apps/core-app/src/main/modules/browser/context-menu.test.ts`（四象限覆盖：正常选区解释/翻译投递、空/空白选区无 AI 项、`n-1`/`n`/`n+1` 与代理对截断边界、销毁态与 fail-closed 异常隔离）以及 `workspace-manager.test.ts`、`side-browser-manager.test.ts` 监听器挂载/释放集成用例。
   * **待完成验收**：真实打包 Electron 端到端生命周期与右键交互验收（当前用户交互式 `pnpm core:dev` 实例在运行，待无交互开发实例冲突时执行）。
-* **Phase 3（增强能力 — 已搁置 / 延后 Shelved / Deferred，0 代码）**：
-  * `@talex-touch/tuff-native` 接入 Brave `adblock-rust` 主进程去广告网络钩子：**按用户明确决策搁置延后**，不纳入 2.5.2 交付范围。
-  * 智能暗色模式注入：**按用户明确决策搁置延后**，不纳入 2.5.2 交付范围。
+* **Phase 3（增强能力 — 已实现，2026-12-15；真实打包 Electron 实机运行验收待执行）**：
+  * **主进程广告与追踪拦截（`apps/core-app/src/main/modules/browser/adblock-service.ts`）**：
+    * 与 `secureBrowserSession`（`apps/core-app/src/main/modules/browser/policy.ts`）在同一 `persist:tuff-browser` 会话 `webRequest.onBeforeRequest` 钩子内顺序组合：`isAllowedGuestNavigationUrl` 导航安全策略始终优先执行，仅对非 `mainFrame` 子资源执行广告/追踪拦截，绝不覆盖或削弱原有会话安全策略。
+    * 内置零启动网络请求、线性时间无 ReDoS 风险的 EasyList 兼容规则匹配器（支持域名锚点 `||domain^` 索引、通配符 `*`、分隔符 `^`、起止锚点 `|...|`、路径子串、例外规则 `@@`、资源类型过滤 `$script,image,stylesheet,subdocument,xmlhttprequest,media,font,ping,websocket,object,other` 及反向 `~type`、`$third-party`/`$first-party` eTLD+1 判定与 `$domain=` 作用域），内置精选广告/追踪规则并支持有界用户自定义规则（上限 500 条、单条 512 字符）。
+    * 支持全局开关（`enabled`）、按站点放行名单（`disabledHosts`）、按标签页（及侧栏 `side`）实时拦截计数（`blockedByTab`、`totalBlocked`）、销毁时幂等卸载监听，且当 `betaFeatures.browserWorkspace` 关闭时不编译规则、零运行开销。
+  * **智能深色模式注入（`apps/core-app/src/main/modules/browser/dark-mode-service.ts`）**：
+    * 面向主浏览器与侧栏浏览器 `WebContentsView` 访客提供 `'off' | 'auto' | 'force'` 三档模式，其中 `'auto'` 订阅 Electron `nativeTheme` 跟随 Tuff 深色主题，并通过只读页面探测脚本跳过已声明原生深色 `color-scheme` 或深色背景的网站，防止双重反色。
+    * 通过 `webContents.insertCSS` / `webContents.removeInsertedCSS` 按 `webContents.id` 追踪 CSS key，保护 `img`、`video`、`picture`、`canvas`、`svg`、`[style*="background-image"]` 及嵌套媒体不被双重反色，支持按站点排除名单（`excludedHosts`），并在 `dom-ready`/导航后重放及异步竞态取消、视图关闭/挂起/销毁时彻底清理（零泄漏）。
+  * **类型化传输与渲染层防护控件**：
+    * 在 `packages/utils/common/storage/entity/app-settings.ts` 扩展 `browserWorkspace` 配置及严格归一化函数，在 `packages/utils/transport/sdk/domains/browser.ts` 新增 `browser:protection:*` 通道及 `protectionChanged` 推送事件，主进程由 `apps/core-app/src/main/modules/browser/protection-controller.ts` 与 `handlers.ts`（统一复用 `assertBrowserOwner` 主框架校验）协调持久化与合并推送。
+    * 渲染层通过 `apps/core-app/src/renderer/src/modules/browser-workspace/useBrowserProtection.ts` 与 `apps/core-app/src/renderer/src/views/base/browser/BrowserProtectionPopover.vue` 在 `BrowserPage.vue` 工具栏提供盾牌图标、当前标签页实时拦截计数徽章、全局/单站拦截开关及三档智能深色模式与单站排除控件（使用 TuffEx `TxPopover` / `TxSwitch` / `TxButton` 与语义 Token，打开时同步挂起原生访客视口，补齐 `en-US` 与 `zh-CN` 国际化文案）。
+  * **验证证据与待完成项**：
+    * 单元与契约测试已通过：`adblock-service.test.ts`、`dark-mode-service.test.ts`、`handlers.test.ts`、`workspace-manager.test.ts`、`side-browser-manager.test.ts`、`useBrowserProtection.test.ts`、`BrowserProtectionPopover.test.ts`、`BrowserPage.test.ts`，以及 `typecheck:node`、`typecheck:web` 与受影响文件 `eslint --max-warnings=0`。
+    * 待完成项：真实打包 Electron 运行时的广告拦截网络表现、智能深色页面视觉效果与会话生命周期实机验收。
 
 ---
 
