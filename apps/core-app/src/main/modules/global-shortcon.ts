@@ -1099,6 +1099,20 @@ export class ShortcutModule extends BaseModule {
     return result
   }
 
+  /** Every plugin-registered renderer shortcut owned by `pluginName`, sorted by accelerator. */
+  getPluginRendererShortcuts(pluginName: string): ShortcutWithStatus[] {
+    const statusMap = this.shortcutStatusMap
+    const result: ShortcutWithStatus[] = []
+
+    for (const shortcut of this.storage?.getAllShortcuts() ?? []) {
+      if (shortcut.type !== ShortcutType.RENDERER) continue
+      if (shortcut.meta?.author !== pluginName) continue
+      result.push({ ...shortcut, status: statusMap.get(shortcut.id) })
+    }
+
+    return result.sort((a, b) => a.accelerator.localeCompare(b.accelerator))
+  }
+
   /**
    * Updates the accelerator for a given shortcut ID.
    */

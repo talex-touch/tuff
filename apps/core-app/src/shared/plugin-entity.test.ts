@@ -98,6 +98,31 @@ describe('plugin entity IPC snapshot boundary', () => {
     expect(resolvePluginEntityRunnableFeature(read!)).toEqual(featureItem('write'))
   })
 
+  it('preserves valid feature and plugin shortcuts across IPC serialization', () => {
+    const entity = snapshot({
+      features: [
+        {
+          id: 'write',
+          name: 'Write',
+          desc: 'Write a note',
+          shortcut: { accelerator: 'Alt+V', state: 'active' },
+          item: featureItem('write')
+        }
+      ],
+      shortcuts: [
+        {
+          id: 'notes.quick-capture',
+          label: 'Quick capture',
+          accelerator: 'CommandOrControl+Shift+N',
+          state: 'conflict'
+        }
+      ]
+    })
+    const row = JSON.parse(JSON.stringify(entityItem(entity))) as TuffItem
+
+    expect(readPluginEntitySnapshot(row)).toEqual(entity)
+  })
+
   it('does not interpret a feature result as an installed plugin even if its metadata contains a snapshot', () => {
     expect(readPluginEntitySnapshot(entityItem(snapshot(), 'feature'))).toBeNull()
   })
@@ -112,7 +137,29 @@ describe('plugin entity IPC snapshot boundary', () => {
     ['foreign action', { ...snapshot(), primaryAction: 'open' }],
     ['prototype action', { ...snapshot(), primaryAction: 'constructor' }],
     ['non-array features', { ...snapshot(), features: {} }],
-    ['null feature entry', { ...snapshot(), features: [null] }]
+    ['null feature entry', { ...snapshot(), features: [null] }],
+    [
+      'empty feature shortcut accelerator',
+      {
+        ...snapshot(),
+        features: [{ id: 'write', name: 'Write', desc: '', shortcut: { accelerator: '   ' } }]
+      }
+    ],
+    [
+      'unknown shortcut state',
+      {
+        ...snapshot(),
+        features: [
+          {
+            id: 'write',
+            name: 'Write',
+            desc: '',
+            shortcut: { accelerator: 'Alt+V', state: 'unknown' }
+          }
+        ]
+      }
+    ],
+    ['non-array plugin shortcuts', { ...snapshot(), shortcuts: {} }]
   ])(
     'rejects %s rather than exposing malformed data to the pane or Enter handler',
     (_name, candidate) => {

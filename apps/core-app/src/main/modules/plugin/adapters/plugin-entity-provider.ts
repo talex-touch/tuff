@@ -18,7 +18,9 @@ import type { ProviderContext } from '../../box-tool/search-engine/types'
 import type {
   PluginEntityActionId,
   PluginEntityFeature,
+  PluginEntityFeatureShortcut,
   PluginEntityProblem,
+  PluginEntityShortcut,
   PluginEntitySnapshot,
   PluginEntityState
 } from '../../../../shared/plugin-entity'
@@ -42,6 +44,7 @@ import {
 import { getRegisteredMainRuntime } from '../../../core/runtime-accessor'
 import { t } from '../../../utils/i18n-helper'
 import { getAppDestinationNavigationService } from '../../app-destination/app-destination-navigation'
+import { shortcutModule } from '../../global-shortcon'
 import type { IPluginManagerWithInternals } from '../plugin-module'
 import { pluginModule } from '../plugin-module'
 import { setPluginEnabledAndBroadcast } from '../services/plugin-api-transport-service'
@@ -145,19 +148,56 @@ function toRunnableFeatureItem(plugin: ITouchPlugin, feature: IPluginFeature): T
   return { ...item, meta: { ...item.meta, extension } }
 }
 
+function toFeatureShortcut(
+  binding: ReturnType<typeof shortcutModule.getFeatureShortcuts>[string] | undefined
+): PluginEntityFeatureShortcut | undefined {
+  if (!binding || binding.meta?.enabled === false) return undefined
+  const accelerator = typeof binding.accelerator === 'string' ? binding.accelerator.trim() : ''
+  if (!accelerator) return undefined
+  return {
+    accelerator,
+    ...(binding.status?.state ? { state: binding.status.state } : {})
+  }
+}
+
+function resolvePluginRendererShortcuts(pluginName: string): PluginEntityShortcut[] | undefined {
+  const list = shortcutModule?.getPluginRendererShortcuts?.(pluginName) ?? []
+  const resolved: PluginEntityShortcut[] = []
+  for (const shortcut of list) {
+    if (shortcut.meta?.enabled === false) continue
+    const accelerator = typeof shortcut.accelerator === 'string' ? shortcut.accelerator.trim() : ''
+    if (!accelerator) continue
+    const meta = shortcut.meta as { description?: string; shortcutId?: string } | undefined
+    const label = meta?.description?.trim() || meta?.shortcutId?.trim() || shortcut.id
+    resolved.push({
+      id: shortcut.id,
+      label,
+      accelerator,
+      ...(shortcut.status?.state ? { state: shortcut.status.state } : {})
+    })
+  }
+  return resolved.length > 0 ? resolved : undefined
+}
+
 export function buildPluginEntitySnapshot(plugin: ITouchPlugin): PluginEntitySnapshot {
   const state = resolvePluginEntityState(plugin)
   const runnable = state === 'enabled'
+  const featureShortcuts = shortcutModule?.getFeatureShortcuts?.(plugin.name) ?? {}
   const features: PluginEntityFeature[] = plugin
     .getFeatures()
     .filter((feature) => pluginFeaturesAdapter.isFeatureVisible(plugin, feature))
-    .map((feature) => ({
-      id: feature.id,
-      name: feature.name,
-      desc: feature.desc,
-      icon: toCoreBoxIcon(feature.icon),
-      item: runnable ? toRunnableFeatureItem(plugin, feature) : undefined
-    }))
+    .map((feature) => {
+      const shortcut = toFeatureShortcut(featureShortcuts[feature.id])
+      return {
+        id: feature.id,
+        name: feature.name,
+        desc: feature.desc,
+        icon: toCoreBoxIcon(feature.icon),
+        ...(shortcut ? { shortcut } : {}),
+        item: runnable ? toRunnableFeatureItem(plugin, feature) : undefined
+      }
+    })
+  const shortcuts = resolvePluginRendererShortcuts(plugin.name)
 
   return {
     name: plugin.name,
@@ -169,7 +209,8 @@ export function buildPluginEntitySnapshot(plugin: ITouchPlugin): PluginEntitySna
     problem: resolveProblem(plugin),
     dev: Boolean(plugin.dev?.enable),
     hasReadme: Boolean(plugin.readme?.trim()),
-    features
+    features,
+    ...(shortcuts ? { shortcuts } : {})
   }
 }
 

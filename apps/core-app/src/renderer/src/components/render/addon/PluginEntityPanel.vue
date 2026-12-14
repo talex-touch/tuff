@@ -1,7 +1,11 @@
 <script setup lang="ts" name="PluginEntityPanel">
 import type { StatusTone } from '@talex-touch/tuffex/status-badge'
 import type { TuffItem } from '@talex-touch/utils'
-import type { PluginEntityState } from '../../../../../shared/plugin-entity'
+import type {
+  PluginEntityFeatureShortcut,
+  PluginEntityShortcutState,
+  PluginEntityState
+} from '../../../../../shared/plugin-entity'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxCardItem } from '@talex-touch/tuffex/card-item'
@@ -21,6 +25,7 @@ import DefaultIcon from '~/assets/svg/EmptyAppPlaceholder.svg'
 import { resolveI18nText } from '~/modules/lang/resolve-i18n-text'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { describePluginIssue } from '~/modules/plugin/plugin-issue-display'
+import { acceleratorLabel } from '../../../../../shared/accelerator-label'
 import { readPluginEntitySnapshot } from '../../../../../shared/plugin-entity'
 import {
   normalizeCoreBoxIcon,
@@ -56,7 +61,9 @@ const STATE_BADGE_TONE: Readonly<Record<PluginEntityState, StatusTone>> = {
 }
 
 const { t, locale } = useI18n()
-const isMac = getCurrentRendererPlatformState().isMac
+const platformState = getCurrentRendererPlatformState()
+const isMac = platformState.isMac
+const shortcutPlatform = platformState.platform ?? (isMac ? 'darwin' : 'linux')
 const transport = isElectronRenderer() ? useTuffTransport() : null
 
 const entity = computed(() => readPluginEntitySnapshot(props.item))
@@ -158,6 +165,27 @@ watch(
 
 function featureTitle(name: string): string {
   return resolveI18nText(name, t)
+}
+
+function formatShortcut(accelerator: string): string {
+  return acceleratorLabel(accelerator, shortcutPlatform)
+}
+
+function shortcutStateClass(state?: PluginEntityShortcutState): string {
+  if (state === 'conflict') return 'is-conflict'
+  if (state === 'unavailable' || state === 'disabled') return 'is-muted'
+  return ''
+}
+
+function shortcutTooltip(shortcut: PluginEntityFeatureShortcut): string {
+  const key = formatShortcut(shortcut.accelerator)
+  if (shortcut.state === 'conflict') {
+    return t('corebox.pluginEntity.shortcutConflict', { key })
+  }
+  if (shortcut.state === 'unavailable' || shortcut.state === 'disabled') {
+    return t('corebox.pluginEntity.shortcutUnavailable', { key })
+  }
+  return t('corebox.pluginEntity.shortcutHint', { key })
 }
 
 function handleFeatureClick(featureItem: TuffItem | undefined): void {
@@ -284,21 +312,63 @@ function handleTabsMouseDown(event: MouseEvent): void {
                           :size="24"
                         />
                       </template>
-                      <template v-if="feature.item" #right>
-                        <TxButton
-                          size="sm"
-                          variant="ghost"
-                          icon="i-ri-play-line"
-                          @mousedown.prevent
-                          @click.stop="emit('runFeature', feature.item)"
-                        >
-                          {{ t('corebox.pluginEntity.actions.run') }}
-                        </TxButton>
+                      <template v-if="feature.shortcut || feature.item" #right>
+                        <div class="PluginEntityPanel-FeatureRight">
+                          <kbd
+                            v-if="feature.shortcut"
+                            class="PluginEntityPanel-Shortcut"
+                            :class="shortcutStateClass(feature.shortcut.state)"
+                            :title="shortcutTooltip(feature.shortcut)"
+                            :aria-label="shortcutTooltip(feature.shortcut)"
+                            :data-shortcut-state="feature.shortcut.state ?? 'active'"
+                          >
+                            {{ formatShortcut(feature.shortcut.accelerator) }}
+                          </kbd>
+                          <TxButton
+                            v-if="feature.item"
+                            size="sm"
+                            variant="ghost"
+                            icon="i-ri-play-line"
+                            @mousedown.prevent
+                            @click.stop="emit('runFeature', feature.item)"
+                          >
+                            {{ t('corebox.pluginEntity.actions.run') }}
+                          </TxButton>
+                        </div>
                       </template>
                     </TxCardItem>
                   </li>
                 </ul>
               </template>
+              <section
+                v-if="entity.shortcuts?.length"
+                class="PluginEntityPanel-ShortcutsSection"
+                :aria-label="t('corebox.pluginEntity.shortcutsTitle')"
+              >
+                <h4 class="PluginEntityPanel-SectionHeading">
+                  <span class="i-ri-keyboard-line" aria-hidden="true" />
+                  <span>{{ t('corebox.pluginEntity.shortcutsTitle') }}</span>
+                </h4>
+                <ul class="PluginEntityPanel-ShortcutList">
+                  <li
+                    v-for="shortcut in entity.shortcuts"
+                    :key="shortcut.id"
+                    class="PluginEntityPanel-ShortcutRow"
+                    :data-plugin-entity-shortcut="shortcut.id"
+                  >
+                    <span class="PluginEntityPanel-ShortcutLabel">{{ shortcut.label }}</span>
+                    <kbd
+                      class="PluginEntityPanel-Shortcut"
+                      :class="shortcutStateClass(shortcut.state)"
+                      :title="shortcutTooltip(shortcut)"
+                      :aria-label="shortcutTooltip(shortcut)"
+                      :data-shortcut-state="shortcut.state ?? 'active'"
+                    >
+                      {{ formatShortcut(shortcut.accelerator) }}
+                    </kbd>
+                  </li>
+                </ul>
+              </section>
             </div>
           </TxScroll>
         </TxTabItem>
@@ -477,6 +547,91 @@ function handleTabsMouseDown(event: MouseEvent): void {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.PluginEntityPanel-FeatureRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.PluginEntityPanel-Shortcut {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 2px 7px;
+  border: 1px solid var(--shell-border-strong, var(--tx-border-color));
+  border-radius: 6px;
+  background-color: var(--shell-surface, var(--tx-fill-color-light));
+  color: var(--shell-text-regular, var(--tx-text-color-regular));
+  font-family: var(--shell-font-mono, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  user-select: none;
+
+  &.is-conflict {
+    border-color: var(--shell-danger-border, var(--tx-color-danger));
+    background-color: var(--shell-danger-soft, var(--tx-color-danger-light-9));
+    color: var(--shell-danger, var(--tx-color-danger));
+  }
+
+  &.is-muted {
+    border-color: var(--shell-border, var(--tx-border-color-lighter));
+    color: var(--shell-text-muted, var(--tx-text-color-secondary));
+    text-decoration: line-through;
+  }
+}
+
+.PluginEntityPanel-ShortcutsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--shell-border, var(--tx-border-color-lighter));
+}
+
+.PluginEntityPanel-SectionHeading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--shell-text-secondary, var(--tx-text-color-secondary));
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.PluginEntityPanel-ShortcutList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.PluginEntityPanel-ShortcutRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background-color: var(--shell-surface, var(--tx-fill-color-lighter));
+}
+
+.PluginEntityPanel-ShortcutLabel {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--shell-text-regular, var(--tx-text-color-regular));
+  font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .PluginEntityPanel-Readme {
