@@ -99,13 +99,14 @@ const showCard = computed(() => hasLocalAttempts.value || hasReleaseNotes.value)
 const visibleEntries = computed(() =>
   expanded.value ? entries.value : entries.value.slice(0, COLLAPSED_ROWS)
 )
+const fallbackReleases = computed(() => orderedReleaseNotes.value.slice(0, HISTORY_LIMIT))
 const visibleFallbackReleases = computed(() =>
-  expanded.value ? orderedReleaseNotes.value : orderedReleaseNotes.value.slice(0, COLLAPSED_ROWS)
+  expanded.value ? fallbackReleases.value : fallbackReleases.value.slice(0, COLLAPSED_ROWS)
 )
 const canExpand = computed(() =>
   hasLocalAttempts.value
     ? entries.value.length > COLLAPSED_ROWS
-    : orderedReleaseNotes.value.length > COLLAPSED_ROWS
+    : fallbackReleases.value.length > COLLAPSED_ROWS
 )
 
 const filteredReleaseNotes = computed(() => {

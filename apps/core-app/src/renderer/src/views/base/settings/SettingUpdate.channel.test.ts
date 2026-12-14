@@ -1081,5 +1081,34 @@ describe('SettingUpdate', () => {
         'Beta summary'
       )
     })
+
+    it('caps expanded fallback release rows to 20 while keeping the full catalog in the changelog modal', async () => {
+      mocks.getUpdateHistory.mockResolvedValue([])
+      const entries = Array.from({ length: 25 }, (_, i) => ({
+        version: `2.4.${i + 1}`,
+        tag: `v2.4.${i + 1}`,
+        channel: 'RELEASE' as const,
+        summary: { zh: [`摘要 ${i + 1}`], en: [`Summary ${i + 1}`] }
+      }))
+      mocks.getBundledReleaseNotes.mockResolvedValue({
+        schemaVersion: 1,
+        generatedForVersion: '2.4.25',
+        entries
+      })
+
+      const wrapper = await mountPage()
+      expect(historyRows(wrapper)).toHaveLength(5)
+
+      const toggleBtn = wrapper
+        .findAll('button')
+        .find((button) => button.text() === `${K}.history.showMore`)!
+      await toggleBtn.trigger('click')
+      expect(historyRows(wrapper)).toHaveLength(20)
+
+      await wrapper.get('[data-testid="update-history-open-changelog"]').trigger('click')
+      expect(
+        wrapper.get('[data-testid="update-changelog-dialog"]').findAll('.tx-collapse-item-stub')
+      ).toHaveLength(25)
+    })
   })
 })

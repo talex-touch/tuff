@@ -1400,6 +1400,7 @@
     "personalUsed": "个人已用",
     "personalQuota": "个人总额",
     "teamRemaining": "团队池剩余",
+    "teamUsed": "团队池已用",
     "loginTitle": "需要登录",
     "errorTitle": "积分信息不可用",
     "errorSessionExpired": "登录状态已失效，请重新登录后刷新。",

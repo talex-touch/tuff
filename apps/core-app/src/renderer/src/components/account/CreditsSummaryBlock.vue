@@ -254,7 +254,7 @@ onUnmounted(() => {
         <TxProgressBar
           v-if="credits.teamQuota.value > 0"
           :percentage="teamUsedPercent"
-          :aria-label="t('creditsSummary.teamRemaining')"
+          :aria-label="t('creditsSummary.teamUsed')"
           height="4px"
         />
       </div>

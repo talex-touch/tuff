@@ -1400,6 +1400,7 @@
     "personalUsed": "Personal used",
     "personalQuota": "Personal total",
     "teamRemaining": "Team pool remaining",
+    "teamUsed": "Team pool used",
     "loginTitle": "Sign-in required",
     "errorTitle": "Credits unavailable",
     "errorSessionExpired": "Your session has expired. Sign in again, then refresh.",

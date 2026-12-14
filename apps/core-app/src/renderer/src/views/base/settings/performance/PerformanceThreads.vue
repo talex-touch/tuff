@@ -6,10 +6,9 @@ import type {
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxDataTable } from '@talex-touch/tuffex/data-table'
 import { TxTag } from '@talex-touch/tuffex/tag'
-import { computed } from 'vue'
+import { computed, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingChip from '~/components/settings/SettingChip.vue'
-import TuffGroupBlock from '~/components/tuff/TuffGroupBlock.vue'
 import { formatElu, formatMemory, formatPercent, formatUptimeShort } from './format'
 
 const props = defineProps<{ report: PerformanceResourceReport }>()
@@ -26,6 +25,8 @@ const columns = computed<DataTableColumn<PerformanceWorkerSample>[]>(() => [
 
 const threadKinds = ['chromium', 'io', 'v8', 'libuv', 'node', 'tokio', 'actor']
 const budget = computed(() => props.report.nativeRuntimes)
+const compositionExpanded = ref(false)
+const compositionPanelId = `perf-thread-composition-${useId()}`
 </script>
 
 <template>
@@ -137,20 +138,42 @@ const budget = computed(() => props.report.nativeRuntimes)
       </div>
     </article>
 
-    <TuffGroupBlock
-      :name="t('settingPerformance.threadComposition')"
-      :description="t('settingPerformance.compositionNote')"
-      default-icon="i-carbon-information"
-      active-icon="i-carbon-information"
-      :default-expand="false"
-      memory-name="perf-thread-composition"
-    >
-      <ul class="PerfComposition-List">
-        <li v-for="kind in threadKinds" :key="kind" class="PerfComposition-Item">
-          {{ t(`settingPerformance.threadKinds.${kind}`) }}
-        </li>
-      </ul>
-    </TuffGroupBlock>
+    <article class="PerfCard PerfDisclosure">
+      <button
+        type="button"
+        class="PerfDisclosure-Trigger"
+        data-testid="performance-thread-composition-toggle"
+        :aria-expanded="compositionExpanded"
+        :aria-controls="compositionPanelId"
+        @click="compositionExpanded = !compositionExpanded"
+      >
+        <span class="PerfDisclosure-Main">
+          <span class="PerfCard-HeadIcon i-carbon-information" aria-hidden="true" />
+          <span class="PerfDisclosure-Text">
+            <span class="PerfCard-Title">{{ t('settingPerformance.threadComposition') }}</span>
+            <span class="PerfCard-Desc">{{ t('settingPerformance.compositionNote') }}</span>
+          </span>
+        </span>
+        <span
+          class="PerfDisclosure-Chevron i-carbon-chevron-down"
+          :class="{ 'is-expanded': compositionExpanded }"
+          aria-hidden="true"
+        />
+      </button>
+
+      <div
+        v-show="compositionExpanded"
+        :id="compositionPanelId"
+        class="PerfDisclosure-Body"
+        data-testid="performance-thread-composition-panel"
+      >
+        <ul class="PerfComposition-List">
+          <li v-for="kind in threadKinds" :key="kind" class="PerfComposition-Item">
+            {{ t(`settingPerformance.threadKinds.${kind}`) }}
+          </li>
+        </ul>
+      </div>
+    </article>
   </section>
 </template>
 
@@ -329,6 +352,59 @@ const budget = computed(() => props.report.nativeRuntimes)
   margin: 0;
   color: var(--shell-text-muted);
   font-size: var(--shell-fs-sm);
+}
+
+.PerfDisclosure-Trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  background: var(--shell-surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+
+  &:hover {
+    background: var(--shell-surface-2);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring);
+    outline-offset: -2px;
+  }
+}
+
+.PerfDisclosure-Main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.PerfDisclosure-Text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.PerfDisclosure-Chevron {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: var(--shell-text-secondary);
+  transition: transform 0.2s ease;
+
+  &.is-expanded {
+    transform: rotate(180deg);
+  }
+}
+
+.PerfDisclosure-Body {
+  border-top: 1px solid var(--shell-border);
 }
 
 .PerfComposition-List {

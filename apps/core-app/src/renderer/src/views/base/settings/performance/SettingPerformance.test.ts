@@ -113,14 +113,6 @@ vi.mock('@talex-touch/tuffex/tag', () => ({
   }
 }))
 
-vi.mock('~/components/tuff/TuffGroupBlock.vue', () => ({
-  default: {
-    props: ['name', 'description', 'defaultExpand'],
-    template:
-      '<section class="tuff-group-stub" :data-name="name" :data-default-expand="String(defaultExpand)"><slot /></section>'
-  }
-}))
-
 vi.mock('~/components/settings/SettingChip.vue', () => ({
   default: {
     template: '<span class="setting-chip-stub"><slot /></span>'
@@ -233,7 +225,11 @@ describe('SettingPerformance', () => {
     expect(wrapper.text()).toContain('5.4%')
     expect(wrapper.text()).toContain('274.0')
     expect(wrapper.findAll('.tx-spark-chart-stub')).toHaveLength(3)
-    expect(wrapper.find('.tuff-group-stub').attributes('data-default-expand')).toBe('false')
+    const disclosureBtn = wrapper.get('[data-testid="performance-thread-composition-toggle"]')
+    expect(disclosureBtn.element.tagName).toBe('BUTTON')
+    expect(disclosureBtn.attributes('aria-expanded')).toBe('false')
+    await disclosureBtn.trigger('click')
+    expect(disclosureBtn.attributes('aria-expanded')).toBe('true')
     expect(wrapper.text()).toContain('settingPerformance.runtimeNames.libsql')
 
     await wrapper.get('[data-testid="performance-pause-toggle"]').trigger('click')

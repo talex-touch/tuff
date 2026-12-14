@@ -149,8 +149,8 @@ describe('credits summary block', () => {
     mounted.push(wrapper)
 
     const text = wrapper.text()
-    // Built with the platform formatter, so the assertion does not depend on the runtime locale.
-    const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+    // Match the mocked i18n locale (`en-US`) so assertions do not depend on the host locale.
+    const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
     expect(text).toContain(amount.format(780))
     expect(text).toContain(amount.format(120))
     expect(text).toContain(amount.format(900))
@@ -170,11 +170,13 @@ describe('credits summary block', () => {
     const wrapper = mount(CreditsSummaryBlock, { global: { stubs } })
     mounted.push(wrapper)
 
-    const amount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+    const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
     expect(wrapper.text()).toContain('Tuff Labs')
     expect(wrapper.text()).toContain(amount.format(3_974_326))
     expect(wrapper.text()).toContain(amount.format(4_000_000))
-    expect(wrapper.findAll('[role="progressbar"]')).toHaveLength(2)
+    const bars = wrapper.findAll('[role="progressbar"]')
+    expect(bars).toHaveLength(2)
+    expect(bars[1]!.attributes('aria-label')).toBe('creditsSummary.teamUsed')
   })
 
   it('renders signed-out state and error retry cleanly', async () => {
