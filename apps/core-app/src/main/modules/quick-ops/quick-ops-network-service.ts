@@ -721,6 +721,16 @@ export function resolvePortProcessProbe(
   })
 }
 
+async function runPortProcessProbe(
+  plan: QuickOpsPortProcessProbePlan
+): Promise<QuickOpsPortProcessInfo | null> {
+  const { stdout } = await execFileAsync(plan.command, plan.args, {
+    timeout: plan.timeoutMs,
+    ...(plan.windowsHide ? { windowsHide: true } : {})
+  })
+  return plan.parse(stdout)
+}
+
 export async function getPortProcessInfoResult(
   port: number,
   options?: { platform?: NodeJS.Platform }
@@ -739,14 +749,10 @@ export async function getPortProcessInfoResult(
   }
 
   try {
-    const { stdout } = await execFileAsync(plan.value.command, plan.value.args, {
-      timeout: plan.value.timeoutMs,
-      ...(plan.value.windowsHide ? { windowsHide: true } : {})
-    })
     return {
       status: 'supported',
       platform: plan.platform,
-      value: plan.value.parse(stdout)
+      value: await runPortProcessProbe(plan.value)
     }
   } catch (error) {
     return {
@@ -768,11 +774,7 @@ export async function getPortProcessInfo(
   const plan = resolvePortProcessProbe(port, options?.platform)
   if (plan.status !== 'supported') return null
 
-  const { stdout } = await execFileAsync(plan.value.command, plan.value.args, {
-    timeout: plan.value.timeoutMs,
-    ...(plan.value.windowsHide ? { windowsHide: true } : {})
-  })
-  return plan.value.parse(stdout)
+  return await runPortProcessProbe(plan.value)
 }
 
 export function parseLsofPortProcessInfo(output: string): QuickOpsPortProcessInfo | null {

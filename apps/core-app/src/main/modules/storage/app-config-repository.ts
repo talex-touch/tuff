@@ -107,19 +107,21 @@ export function resolveAppConfigBackend(env: NodeJS.ProcessEnv = process.env): A
 /**
  * Resolves whether legacy JSON file dual-write mirroring is enabled for SQLite config saves.
  *
- * Defaults to `false` now that SQLite (`app_config_entries`) is the default source of truth.
- * Explicit `TALEX_CONFIG_LEGACY_MIRROR` overrides emit a structured deprecation warning so
- * callers still relying on the rollback window can be audited before the bridge is removed.
+ * Keeps default mirroring enabled (`true`) while pre-ready startup consent readers
+ * (such as `sentry-service.ts` reading `sentry-config.json` before SQLite hydration)
+ * and the documented SQLite->legacy rollback contract (`state-management.md`) still
+ * rely on up-to-date legacy JSON files. Explicit `TALEX_CONFIG_LEGACY_MIRROR` overrides
+ * emit a structured deprecation warning so callers can be audited before retirement.
  */
 export function resolveAppConfigLegacyMirrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const rawValue = env.TALEX_CONFIG_LEGACY_MIRROR
   if (rawValue === undefined || rawValue.trim().length === 0) {
-    return false
+    return true
   }
 
-  const enabled = parseBooleanFlag(rawValue, false)
+  const enabled = parseBooleanFlag(rawValue, true)
   configRepositoryLog.warn(
-    'DEPRECATED: TALEX_CONFIG_LEGACY_MIRROR is deprecated and disabled by default; legacy dual-write mirror will be removed in a future release',
+    'DEPRECATED: TALEX_CONFIG_LEGACY_MIRROR is deprecated and scheduled for removal once pre-ready config readers and rollback mirroring retire',
     {
       meta: {
         deprecationCode: APP_CONFIG_LEGACY_MIRROR_DEPRECATION_CODE,

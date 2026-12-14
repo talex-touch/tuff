@@ -68,8 +68,9 @@ describe('AuxCompatMigrationBridge & legacy env deprecation gating', () => {
     )
   })
 
-  it('skips ATTACH and hot-table copy when TUFF_DB_AUX_LEGACY_COPY=0 is explicitly set', async () => {
+  it('skips ATTACH and hot-table copy when TUFF_DB_AUX_LEGACY_COPY=0 on an unmarked profile', async () => {
     const bridge = new AuxCompatMigrationBridge()
+    const markerSpy = vi.spyOn(bridge, 'hasMigrationMarker').mockResolvedValue(false)
     const auxClient = {
       execute: vi.fn()
     } as unknown as Client
@@ -85,6 +86,7 @@ describe('AuxCompatMigrationBridge & legacy env deprecation gating', () => {
       log
     })
 
+    expect(markerSpy).toHaveBeenCalledWith(primaryDb)
     expect(result).toEqual({ phase: 'skipped-disabled', copiedTables: 0 })
     expect(auxClient.execute).not.toHaveBeenCalled()
     expect(log.warn).toHaveBeenCalledWith(
@@ -95,6 +97,29 @@ describe('AuxCompatMigrationBridge & legacy env deprecation gating', () => {
         })
       })
     )
+  })
+
+  it('returns skipped-marker before legacyCopyEnabled=false when the profile is already migrated', async () => {
+    const bridge = new AuxCompatMigrationBridge()
+    vi.spyOn(bridge, 'hasMigrationMarker').mockResolvedValue(true)
+
+    const auxClient = {
+      execute: vi.fn()
+    } as unknown as Client
+    const primaryDb = {} as LibSQLDatabase<typeof schema>
+    const log = { info: vi.fn(), warn: vi.fn() }
+
+    const result = await bridge.migrateHotTablesToAux({
+      auxClient,
+      primaryDb,
+      mainDbPath: '/tmp/database.db',
+      auxDbPath: '/tmp/database-aux.db',
+      env: { TUFF_DB_AUX_LEGACY_COPY: '0' },
+      log
+    })
+
+    expect(result).toEqual({ phase: 'skipped-marker', copiedTables: 0 })
+    expect(auxClient.execute).not.toHaveBeenCalled()
   })
 
   it('skips ATTACH and hot-table copy when the migration completion marker is already present', async () => {

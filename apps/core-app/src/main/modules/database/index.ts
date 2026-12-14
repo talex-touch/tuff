@@ -63,6 +63,7 @@ import {
   DB_AUX_DISABLED_DEPRECATION_CODE,
   reportAuxCompatDeprecations,
   resolveAuxCompatPolicy,
+  type AuxCompatMigrationResult,
   type AuxCompatPolicy
 } from './aux-compat-bridge'
 
@@ -827,8 +828,8 @@ export class DatabaseModule extends BaseModule {
     }
   }
 
-  private async migrateHotTablesToAux(): Promise<void> {
-    await this.auxCompatBridge.migrateHotTablesToAux({
+  private async migrateHotTablesToAux(): Promise<AuxCompatMigrationResult> {
+    return await this.auxCompatBridge.migrateHotTablesToAux({
       auxClient: this.auxClient,
       primaryDb: this.db,
       mainDbPath: this.mainDbPath,
@@ -1032,18 +1033,36 @@ export class DatabaseModule extends BaseModule {
       // Serialize the copy, marker write, and auxInitialized flip behind the primary write lane so
       // no concurrent fallback-to-primary aux write can land on database.db after its table was
       // copied and become orphaned once routing switches to database-aux.db.
+      let migrationResult: AuxCompatMigrationResult = {
+        phase: 'skipped-unavailable',
+        copiedTables: 0
+      }
       await scheduleDbWrite(
         'database.aux.migrate',
         async () => {
           if (this.destroying || !this.auxClient || !this.db) return
-          await this.migrateHotTablesToAux()
+          migrationResult = await this.migrateHotTablesToAux()
           if (this.destroying) return
+          if (migrationResult.phase !== 'completed' && migrationResult.phase !== 'skipped-marker') {
+            return
+          }
           this.auxDb = auxDb
           this.auxInitialized = true
         },
         { lane: 'primary', priority: 'critical' }
       )
-      if (this.destroying || !this.auxInitialized) return
+      if (this.destroying) return
+      if (!this.auxInitialized) {
+        dbLog.warn('Aux database migration not active; retaining primary DB routing', {
+          meta: { phase: migrationResult.phase, path: this.auxDbPath }
+        })
+        setDbBusyRecovery('aux', null)
+        this.auxDb = null
+        this.clientRegistry.closeOwner('aux', this.auxClient)
+        this.auxClient = null
+        this.auxDbPath = ''
+        return
+      }
       dbLog.info('Aux database initialized', {
         meta: { path: this.auxDbPath }
       })

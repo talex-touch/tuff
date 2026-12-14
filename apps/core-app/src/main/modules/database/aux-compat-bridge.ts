@@ -225,17 +225,21 @@ export class AuxCompatMigrationBridge {
 
     const policy = resolveAuxCompatPolicy(options.env)
     reportAuxCompatDeprecations(log, policy)
-    if (!policy.legacyCopyEnabled) {
-      log.info(
-        'Aux legacy hot-table copy bridge disabled by TUFF_DB_AUX_LEGACY_COPY; skipping copy'
-      )
-      return { phase: 'skipped-disabled', copiedTables: 0 }
-    }
 
+    // Always check the completion marker BEFORE honoring legacyCopyEnabled=false:
+    // an already-migrated profile can safely activate database-aux.db without copying,
+    // whereas an unmarked profile with copying disabled must NOT activate an unmigrated aux DB.
     const marked = await this.hasMigrationMarker(primaryDb)
     if (marked) {
       log.info('Aux hot tables migration marker detected; skipping data copy')
       return { phase: 'skipped-marker', copiedTables: 0 }
+    }
+
+    if (!policy.legacyCopyEnabled) {
+      log.warn(
+        'Aux legacy hot-table copy bridge disabled by TUFF_DB_AUX_LEGACY_COPY for unmigrated profile; retaining primary routing'
+      )
+      return { phase: 'skipped-disabled', copiedTables: 0 }
     }
 
     const escapedMainPath = escapeSqlPath(mainDbPath)

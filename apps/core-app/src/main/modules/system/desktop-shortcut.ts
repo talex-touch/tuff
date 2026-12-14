@@ -76,6 +76,18 @@ export function resolvePlatformShortcutCommand(
   })
 }
 
+async function executeResolvedShortcutCommand(
+  spec: DesktopShortcutCommandSpec,
+  onStageChange?: (stage: 'xdotool' | 'exec') => void
+): Promise<void> {
+  if (spec.requiresXdotool) {
+    onStageChange?.('xdotool')
+    await ensureXdotoolAvailable()
+  }
+  onStageChange?.('exec')
+  await execFileAsync(spec.command, spec.args)
+}
+
 export async function sendPlatformShortcutResult(
   shortcut: DesktopShortcut,
   options?: SendPlatformShortcutOptions
@@ -85,10 +97,14 @@ export async function sendPlatformShortcutResult(
     return resolved
   }
 
-  if (resolved.value.requiresXdotool) {
-    try {
-      await ensureXdotoolAvailable()
-    } catch (error) {
+  let stage: 'xdotool' | 'exec' = resolved.value.requiresXdotool ? 'xdotool' : 'exec'
+  try {
+    await executeResolvedShortcutCommand(resolved.value, (nextStage) => {
+      stage = nextStage
+    })
+    return resolved
+  } catch (error) {
+    if (stage === 'xdotool') {
       return {
         status: 'degraded',
         platform: resolved.platform,
@@ -99,12 +115,6 @@ export async function sendPlatformShortcutResult(
             : 'Install xdotool and ensure it is available in PATH.'
       }
     }
-  }
-
-  try {
-    await execFileAsync(resolved.value.command, resolved.value.args)
-    return resolved
-  } catch (error) {
     return {
       status: 'degraded',
       platform: resolved.platform,
@@ -127,9 +137,5 @@ export async function sendPlatformShortcut(
     })
   }
 
-  if (resolved.value.requiresXdotool) {
-    await ensureXdotoolAvailable()
-  }
-
-  await execFileAsync(resolved.value.command, resolved.value.args)
+  await executeResolvedShortcutCommand(resolved.value)
 }
