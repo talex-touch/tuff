@@ -503,4 +503,25 @@ describe('SearchIndexReadWorkerClient — utilityProcess kernel bridge', () => {
     await clientB.close()
     await harness.kernelClient.shutdown()
   })
+
+  it('does not send READER_RETIRE when closing an untouched lane against an already-ready shared kernel', async () => {
+    const harness = createWiredReaderKernelHarness()
+    await harness.kernelClient.ensureStarted()
+    const invokeSpy = vi.spyOn(harness.kernelClient, 'invokeTask')
+
+    const untouched = new SearchIndexReadWorkerClient('/tmp/untouched.sqlite', {
+      kernelClient: harness.kernelClient,
+      lane: 'fast'
+    })
+
+    await untouched.close()
+    expect(invokeSpy).not.toHaveBeenCalledWith(
+      SEARCH_KERNEL_TASKS.READER_RETIRE,
+      expect.anything(),
+      expect.anything()
+    )
+    expect(harness.children[0].readerWorkers).toHaveLength(0)
+
+    await harness.kernelClient.shutdown()
+  })
 })

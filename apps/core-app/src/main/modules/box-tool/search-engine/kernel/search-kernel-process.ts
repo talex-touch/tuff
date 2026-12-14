@@ -115,7 +115,14 @@ export function createSearchKernelRuntime(
   const startedAt = now()
   let state: SearchKernelProcessState = 'ready'
   let disposed = false
+  let exitScheduled = false
   let shutdownPromise: Promise<SearchKernelShutdownResult> | null = null
+
+  const scheduleExitOnce = (code: number): void => {
+    if (exitScheduled) return
+    exitScheduled = true
+    scheduleExit(() => exitProcess(code))
+  }
 
   const handlers = new Map<string, SearchKernelTaskHandler>()
   const cleanupHooks: Array<() => void | Promise<void>> = []
@@ -439,8 +446,9 @@ export function createSearchKernelRuntime(
               ok: true,
               result
             })
-            // Exit only after the shutdown ack has been queued on parentPort.
-            scheduleExit(() => exitProcess(0))
+            // Exit only after the shutdown ack has been queued on parentPort, scheduled once
+            // even if duplicate kernel.shutdown requests arrive while draining.
+            scheduleExitOnce(0)
           })
           .catch((error) => {
             postErrorResponse(
@@ -448,7 +456,7 @@ export function createSearchKernelRuntime(
               'kernel.shutdown',
               serializeSearchKernelError(error, SEARCH_KERNEL_ERROR_CODES.TASK_FAILED, false)
             )
-            scheduleExit(() => exitProcess(1))
+            scheduleExitOnce(1)
           })
       }
     }

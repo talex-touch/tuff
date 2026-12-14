@@ -692,4 +692,67 @@ describe('createSearchKernelRuntime', () => {
     })
     expect(exitSpy).toHaveBeenCalledWith(0)
   })
+
+  it('acks duplicate kernel.shutdown requests while scheduling process exit exactly once', async () => {
+    const port = createMockParentPort()
+    const exitSpy = vi.fn()
+    const scheduleCallbacks: Array<() => void> = []
+    let releaseTask!: () => void
+
+    const runtime = createSearchKernelRuntime({
+      port,
+      pid: 5152,
+      registerDefaultWorkerHandlers: false,
+      handlers: {
+        'slow.op': () =>
+          new Promise<string>((resolve) => {
+            releaseTask = () => resolve('done')
+          })
+      },
+      exit: exitSpy,
+      scheduleExit: (cb) => {
+        scheduleCallbacks.push(cb)
+      }
+    })
+
+    port.emitMessage({
+      kind: 'request',
+      protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+      requestId: 'slow-1',
+      op: 'kernel.task',
+      taskType: 'slow.op'
+    })
+
+    // First shutdown begins draining; duplicate shutdown arrives before drain finishes.
+    port.emitMessage({
+      kind: 'request',
+      protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+      requestId: 'shut-1',
+      op: 'kernel.shutdown'
+    })
+    port.emitMessage({
+      kind: 'request',
+      protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+      requestId: 'shut-2',
+      op: 'kernel.shutdown'
+    })
+
+    releaseTask()
+    await flushMicrotasks(12)
+
+    const shutdownResponses = port.posted.filter(
+      (msg) =>
+        isSearchKernelResponse(msg) &&
+        msg.op === 'kernel.shutdown' &&
+        (msg.requestId === 'shut-1' || msg.requestId === 'shut-2')
+    )
+    expect(shutdownResponses).toHaveLength(2)
+    expect(shutdownResponses.every((res) => isSearchKernelResponse(res) && res.ok)).toBe(true)
+    expect(scheduleCallbacks).toHaveLength(1)
+    expect(runtime.getState()).toBe('stopped')
+
+    scheduleCallbacks[0]()
+    expect(exitSpy).toHaveBeenCalledTimes(1)
+    expect(exitSpy).toHaveBeenCalledWith(0)
+  })
 })

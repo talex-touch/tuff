@@ -1,0 +1,976 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ISearchProvider, TuffQuery, TuffSearchResult } from '@talex-touch/utils'
+import { TuffSearchResultBuilder } from '@talex-touch/utils'
+import type { IndexedSourceDelta, IndexedSourceRecordBatch } from '@talex-touch/utils/search'
+import type { ProviderContext } from '../types'
+import {
+  TuffHelperError,
+  type DaemonStatsResult,
+  type FileSearchResult
+} from './tuff-helper-protocol'
+import {
+  TUFF_HELPER_SEARCH_DAEMON_ENV,
+  TuffHelperRuntime,
+  createDisabledTuffHelperDiagnosticsSnapshot,
+  createSearchCoreHelperRuntime,
+  isTuffHelperSearchDaemonEnabled,
+  type TuffHelperClientLike
+} from './tuff-helper-runtime'
+
+const tempDirs: string[] = []
+const activeRuntimes: TuffHelperRuntime[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+function makeShortSocketPath(prefix: string): string {
+  const dir = makeTempDir(prefix)
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\${prefix}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+  }
+  return path.join(dir, 'h.sock')
+}
+
+function trackRuntime(runtime: TuffHelperRuntime): TuffHelperRuntime {
+  activeRuntimes.push(runtime)
+  return runtime
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 2_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true
+    await new Promise((resolve) => setTimeout(resolve, 15))
+  }
+  return !isPidAlive(pid)
+}
+
+/**
+ * Pure-Node mock `tuff-helper` daemon speaking the exact 4-byte BE length-prefixed JSON-RPC wire
+ * protocol over Unix domain socket / Windows named pipe, implementing file + catalog + content +
+ * vector + ping + stats + shutdown for deterministic end-to-end runtime tests.
+ */
+function createStatefulMockHelperBinary(dir: string): string {
+  const scriptPath = path.join(dir, 'mock-tuff-helper-runtime.sh')
+  const jsPath = path.join(dir, 'mock-tuff-helper-runtime.cjs')
+  fs.writeFileSync(
+    jsPath,
+    `'use strict'
+const fs = require('node:fs')
+const net = require('node:net')
+const path = require('node:path')
+const args = process.argv.slice(2)
+const sockIdx = args.indexOf('--socket')
+const socketPath = sockIdx >= 0 ? args[sockIdx + 1] : ''
+if (!socketPath) process.exit(2)
+try { fs.unlinkSync(socketPath) } catch {}
+
+const files = new Map()
+const catalog = new Map()
+const sockets = new Set()
+const startedAt = Date.now()
+
+function handleRpc(req) {
+  const params = req.params || {}
+  switch (req.method) {
+    case 'ping':
+      return {
+        ok: true,
+        result: {
+          pong: true,
+          pid: process.pid,
+          uptimeMs: Math.max(1, Date.now() - startedAt),
+          protocolVersion: 1,
+          backend: 'mock-stateful-node'
+        }
+      }
+    case 'stats':
+      return {
+        ok: true,
+        result: {
+          pid: process.pid,
+          uptimeMs: Math.max(1, Date.now() - startedAt),
+          protocolVersion: 1,
+          backend: 'mock-stateful-node',
+          file: {
+            fileCount: files.size,
+            dirCount: 0,
+            activeCount: files.size,
+            tombstoneCount: 0,
+            arenaBytes: 0,
+            lastScanMs: 1,
+            backend: 'mock-stateful-node',
+            walPendingOps: 0,
+            walBytes: 0
+          },
+          catalog: { totalItems: catalog.size, sources: 1 },
+          vector: { totalVectors: 1, dimension: 2, slabBytes: 16 },
+          content: { totalDocs: 1, totalChunks: 1, totalTerms: 2 },
+          embedding: {
+            available: false,
+            configured: false,
+            running: false,
+            ready: false,
+            helperPath: null,
+            modelDirectory: null,
+            modelKey: '',
+            dimension: 0,
+            textOnly: true,
+            restartCount: 0,
+            lastError: null
+          }
+        }
+      }
+    case 'file.applyDelta': {
+      for (const entry of params.upserts || []) {
+        const fullPath = path.join(entry.dir, entry.name)
+        files.set(fullPath, {
+          path: fullPath,
+          name: entry.name,
+          dir: entry.dir,
+          isDir: Boolean(entry.isDir),
+          mtimeMs: typeof entry.mtimeSec === 'number' ? entry.mtimeSec * 1000 : 1000
+        })
+      }
+      for (const removed of params.removedPaths || []) {
+        files.delete(removed)
+      }
+      return {
+        ok: true,
+        result: {
+          fileCount: files.size,
+          dirCount: 0,
+          activeCount: files.size,
+          tombstoneCount: 0,
+          arenaBytes: 0,
+          lastScanMs: 1,
+          backend: 'mock-stateful-node',
+          walPendingOps: 0,
+          walBytes: 0
+        }
+      }
+    }
+    case 'file.search': {
+      const q = String(params.query || '').toLowerCase()
+      if (q === 'trigger-rpc-error') {
+        return { ok: false, error: { code: 'ERR_SYNTHETIC', message: 'synthetic file error' } }
+      }
+      const items = []
+      for (const entry of files.values()) {
+        if (entry.name.toLowerCase().includes(q) || entry.path.toLowerCase().includes(q)) {
+          items.push({
+            path: entry.path,
+            name: entry.name,
+            extension: path.extname(entry.name).replace(/^\\./, '') || '',
+            isDir: Boolean(entry.isDir),
+            mtimeSec: Math.floor(entry.mtimeMs / 1000),
+            mtimeMs: entry.mtimeMs,
+            size: 128,
+            score: 95,
+            matchKind: 'substring',
+            matchedRanges: [[0, q.length]]
+          })
+        }
+      }
+      return {
+        ok: true,
+        result: {
+          items: items.slice(0, params.limit || 50),
+          stalePaths: [],
+          totalIndexed: files.size,
+          bitmapRejected: 0,
+          evaluatedCandidates: files.size,
+          durationMs: 1
+        }
+      }
+    }
+    case 'catalog.upsert': {
+      for (const item of params.items || []) {
+        catalog.set(item.source + '::' + item.id, item)
+      }
+      return { ok: true, result: { totalItems: catalog.size, affected: (params.items || []).length } }
+    }
+    case 'catalog.remove': {
+      let affected = 0
+      const ids = params.ids || []
+      const source = params.source
+      for (const [key, item] of Array.from(catalog.entries())) {
+        if (ids.length > 0) {
+          if (ids.includes(item.id) && (!source || item.source === source)) {
+            catalog.delete(key)
+            affected += 1
+          }
+        } else if (source && item.source === source) {
+          catalog.delete(key)
+          affected += 1
+        }
+      }
+      return { ok: true, result: { totalItems: catalog.size, affected } }
+    }
+    case 'catalog.search': {
+      const q = String(params.query || '').toLowerCase()
+      const sources = Array.isArray(params.sources) ? params.sources : null
+      let sourceTotal = 0
+      const items = []
+      for (const item of catalog.values()) {
+        if (sources && !sources.includes(item.source)) continue
+        sourceTotal += 1
+        const haystack = [item.title, item.subtitle || '', ...(item.aliases || []), ...(item.keywords || [])]
+          .join(' ')
+          .toLowerCase()
+        if (haystack.includes(q)) {
+          items.push({
+            id: item.id,
+            source: item.source,
+            title: item.title,
+            subtitle: item.subtitle,
+            category: item.category,
+            pinned: false,
+            score: 92,
+            matchKind: 'prefix',
+            matchedRanges: [[0, q.length]],
+            payload: item.payload
+          })
+        }
+      }
+      return {
+        ok: true,
+        result: {
+          items: items.slice(0, params.limit || 50),
+          totalIndexed: sourceTotal,
+          durationMs: 1
+        }
+      }
+    }
+    case 'content.search':
+      return {
+        ok: true,
+        result: {
+          items: [
+            {
+              docId: 'doc-1',
+              path: '/docs/readme.md',
+              chunkIndex: 0,
+              snippet: 'matched ' + String(params.query || ''),
+              matchedTerms: [String(params.query || '')],
+              score: 88
+            }
+          ],
+          totalDocs: 1,
+          totalChunks: 1,
+          durationMs: 1
+        }
+      }
+    case 'vector.search':
+      return {
+        ok: true,
+        result: {
+          items: [{ id: 'vec-1', source: 'file-provider', score: 0.97 }],
+          totalScanned: 1,
+          durationMs: 1
+        }
+      }
+    case 'shutdown':
+      return { ok: true, result: { shuttingDown: true } }
+    default:
+      return { ok: false, error: { code: 'ERR_METHOD_NOT_FOUND', message: req.method } }
+  }
+}
+
+const server = net.createServer((sock) => {
+  sockets.add(sock)
+  sock.on('close', () => sockets.delete(sock))
+  let buf = Buffer.alloc(0)
+  sock.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk])
+    while (buf.length >= 4) {
+      const len = buf.readUInt32BE(0)
+      if (buf.length < 4 + len) break
+      const req = JSON.parse(buf.subarray(4, 4 + len).toString('utf8'))
+      buf = buf.subarray(4 + len)
+      const outcome = handleRpc(req)
+      const resp = outcome.ok
+        ? { id: req.id, ok: true, result: outcome.result }
+        : { id: req.id, ok: false, error: outcome.error }
+      const body = Buffer.from(JSON.stringify(resp), 'utf8')
+      const frame = Buffer.alloc(4 + body.length)
+      frame.writeUInt32BE(body.length, 0)
+      body.copy(frame, 4)
+      sock.write(frame)
+      if (req.method === 'shutdown') {
+        shutdown()
+      }
+    }
+  })
+})
+
+function shutdown() {
+  for (const s of sockets) s.destroy()
+  server.close(() => {
+    try { fs.unlinkSync(socketPath) } catch {}
+    process.exit(0)
+  })
+}
+
+process.on('SIGTERM', shutdown)
+server.listen(socketPath, () => {
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(socketPath, 0o600) } catch {}
+  }
+  process.stdout.write(JSON.stringify({
+    ready: true,
+    pid: process.pid,
+    socket: socketPath,
+    protocolVersion: 1,
+    backend: 'mock-stateful-node'
+  }) + '\\n')
+})
+`,
+    'utf8'
+  )
+  fs.writeFileSync(scriptPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, 'utf8')
+  fs.chmodSync(scriptPath, 0o755)
+  return scriptPath
+}
+
+function makeFileIndexStats(count = 0) {
+  return {
+    fileCount: count,
+    dirCount: 0,
+    activeCount: count,
+    tombstoneCount: 0,
+    arenaBytes: 0,
+    lastScanMs: 1,
+    backend: 'fake',
+    walPendingOps: 0,
+    walBytes: 0
+  }
+}
+
+function makeEmptyFileSearchResult(totalIndexed = 0): FileSearchResult {
+  return {
+    items: [],
+    stalePaths: [],
+    totalIndexed,
+    bitmapRejected: 0,
+    evaluatedCandidates: 0,
+    durationMs: 1
+  }
+}
+
+function createFakeClient(overrides: Partial<TuffHelperClientLike> = {}): TuffHelperClientLike {
+  const defaultStats: DaemonStatsResult = {
+    pid: 4242,
+    uptimeMs: 100,
+    protocolVersion: 1,
+    backend: 'fake',
+    file: makeFileIndexStats(1),
+    catalog: { totalItems: 1, sources: 1 },
+    vector: { totalVectors: 0, dimension: 0, slabBytes: 0 },
+    content: { totalDocs: 0, totalChunks: 0, totalTerms: 0 },
+    embedding: {
+      available: false,
+      configured: false,
+      running: false,
+      ready: false,
+      helperPath: null,
+      modelDirectory: null,
+      modelKey: '',
+      dimension: 0,
+      textOnly: true,
+      restartCount: 0,
+      lastError: null
+    }
+  }
+  return {
+    getState: () => 'ready',
+    getChildPid: () => 4242,
+    getSocketPath: () => '/tmp/fake.sock',
+    getLastFailureReason: () => null,
+    getCrashStats: () => ({
+      crashesInWindow: 0,
+      maxRestartAttempts: 5,
+      restartWindowMs: 30_000,
+      backoffUntilMs: 0,
+      degraded: false
+    }),
+    shouldFallbackToInProcess: () => false,
+    getAvailability: () => ({ available: true, binaryPath: '/fake/tuff-helper' }),
+    resetBackoff: vi.fn(),
+    start: vi.fn(async () => ({
+      ready: true as const,
+      pid: 4242,
+      socket: '/tmp/fake.sock',
+      protocolVersion: 1,
+      backend: 'fake'
+    })),
+    stop: vi.fn(async () => {}),
+    ping: vi.fn(async () => ({
+      pong: true,
+      pid: 4242,
+      uptimeMs: 100,
+      protocolVersion: 1,
+      backend: 'fake'
+    })),
+    stats: vi.fn(async () => defaultStats),
+    searchFiles: vi.fn(async () => makeEmptyFileSearchResult(0)),
+    indexRoots: vi.fn(async () => makeFileIndexStats(0)),
+    applyFileDelta: vi.fn(async () => makeFileIndexStats(1)),
+    reconcileSubtrees: vi.fn(async () => ({
+      stats: makeFileIndexStats(1),
+      scannedCount: 1,
+      mutatedCount: 1,
+      newRecentFilePaths: [],
+      settleCandidatePaths: []
+    })),
+    upsertCatalog: vi.fn(async () => ({ totalItems: 1, affected: 1 })),
+    removeCatalog: vi.fn(async () => ({ totalItems: 0, affected: 1 })),
+    searchCatalog: vi.fn(async () => ({ items: [], totalIndexed: 0, durationMs: 1 })),
+    upsertVectors: vi.fn(async () => ({ totalVectors: 1, affected: 1, dimension: 2 })),
+    removeVectors: vi.fn(async () => ({ totalVectors: 0, affected: 1, dimension: 2 })),
+    searchVectors: vi.fn(async () => ({ items: [], totalScanned: 0, durationMs: 1 })),
+    ingestFileContent: vi.fn(async () => ({
+      docId: 'doc-1',
+      path: '/a.txt',
+      mimeType: 'text/plain',
+      bytesRead: 10,
+      charCount: 10,
+      chunkCount: 1,
+      truncated: false,
+      embeddedChunks: 0,
+      durationMs: 1
+    })),
+    searchContent: vi.fn(async () => ({ items: [], totalDocs: 0, totalChunks: 0, durationMs: 1 })),
+    ...overrides
+  }
+}
+
+function makeFakeProvider(
+  id: string,
+  type: ISearchProvider<ProviderContext>['type'],
+  fallbackItems: string[],
+  extra: Partial<
+    ISearchProvider<ProviderContext> & { hasSearchFilters?: (q: TuffQuery) => boolean }
+  > = {}
+): {
+  provider: ISearchProvider<ProviderContext>
+  onSearchSpy: ReturnType<typeof vi.fn>
+} {
+  const onSearchSpy = vi.fn(async (query: TuffQuery): Promise<TuffSearchResult> => {
+    return new TuffSearchResultBuilder(query)
+      .setItems(
+        fallbackItems.map((title) => ({
+          id: `fallback:${id}:${title}`,
+          kind: type === 'file' ? 'file' : 'app',
+          source: { id, name: id, type },
+          render: { mode: 'default', basic: { title } }
+        }))
+      )
+      .setDuration(2)
+      .build()
+  })
+
+  const provider = {
+    id,
+    name: id,
+    type,
+    onSearch: onSearchSpy,
+    ...extra
+  } as ISearchProvider<ProviderContext>
+
+  return { provider, onSearchSpy }
+}
+
+afterEach(async () => {
+  vi.useRealTimers()
+  while (activeRuntimes.length > 0) {
+    const runtime = activeRuntimes.pop()
+    await runtime?.stop().catch(() => undefined)
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+describe('isTuffHelperSearchDaemonEnabled & disabled diagnostics', () => {
+  it('defaults off, activates strictly on TUFF_HELPER_SEARCH_DAEMON_ENABLED=1, and honors TUFF_DISABLE_HELPER=1 kill switch', () => {
+    expect(isTuffHelperSearchDaemonEnabled({})).toBe(false)
+    expect(isTuffHelperSearchDaemonEnabled({ [TUFF_HELPER_SEARCH_DAEMON_ENV]: '0' })).toBe(false)
+    expect(isTuffHelperSearchDaemonEnabled({ [TUFF_HELPER_SEARCH_DAEMON_ENV]: 'true' })).toBe(false)
+    expect(isTuffHelperSearchDaemonEnabled({ [TUFF_HELPER_SEARCH_DAEMON_ENV]: '1' })).toBe(true)
+    expect(isTuffHelperSearchDaemonEnabled({ [TUFF_HELPER_SEARCH_DAEMON_ENV]: ' 1 ' })).toBe(true)
+    expect(
+      isTuffHelperSearchDaemonEnabled({
+        [TUFF_HELPER_SEARCH_DAEMON_ENV]: '1',
+        TUFF_DISABLE_HELPER: '1'
+      })
+    ).toBe(false)
+
+    expect(createDisabledTuffHelperDiagnosticsSnapshot({})).toMatchObject({
+      enabled: false,
+      state: 'disabled',
+      availabilityReason: 'feature-flag-disabled',
+      fallbackToInProcess: true
+    })
+    expect(createDisabledTuffHelperDiagnosticsSnapshot({ TUFF_DISABLE_HELPER: '1' })).toMatchObject(
+      {
+        enabled: false,
+        state: 'disabled',
+        availabilityReason: 'disabled-by-env',
+        fallbackToInProcess: true
+      }
+    )
+  })
+
+  it('keeps disabled runtime strictly lazy with zero client instantiation, zero hooks, and passthrough provider arrays', async () => {
+    const createClient = vi.fn(() => createFakeClient())
+    const registerBeforeQuit = vi.fn(() => () => {})
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        env: {},
+        createClient,
+        registerBeforeQuit
+      })
+    )
+
+    expect(runtime.isEnabled()).toBe(false)
+    expect(runtime.shouldFallbackToInProcess()).toBe(true)
+    expect(runtime.getClient()).toBeNull()
+    expect(await runtime.ensureReady()).toBeNull()
+
+    const fallback = vi.fn(() => 'node-fallback')
+    const outcome = await runtime.runWithFallback(
+      'file.search',
+      async () => 'helper-value',
+      fallback
+    )
+    expect(outcome).toEqual({
+      value: 'node-fallback',
+      executor: 'fallback',
+      fallbackReason: 'feature-flag-disabled'
+    })
+    expect(fallback).toHaveBeenCalledTimes(1)
+
+    const { provider } = makeFakeProvider('file-provider', 'file', ['local.txt'])
+    const providers = [provider]
+    expect(runtime.wrapProvidersForDelegation(providers, { text: 'local' })).toBe(providers)
+
+    expect(
+      await runtime.mirrorIndexedBatch({
+        sourceId: 'file-provider',
+        records: [],
+        done: true
+      })
+    ).toBe(false)
+    expect(
+      await runtime.mirrorIndexedDelta({
+        sourceId: 'file-provider',
+        action: 'delete',
+        path: '/a.txt'
+      })
+    ).toBe(false)
+    expect(await runtime.mirrorClearSource('app-provider')).toBe(false)
+
+    const probe = await runtime.probeHealth()
+    expect(probe.healthy).toBe(false)
+    expect(probe.diagnostics.state).toBe('disabled')
+    expect(probe.diagnostics.fallbackCount).toBe(2)
+    expect(createClient).not.toHaveBeenCalled()
+    expect(registerBeforeQuit).not.toHaveBeenCalled()
+  })
+})
+
+describe('TuffHelperRuntime fail-closed fallback, crash budget, aborts, and bounded shutdown', () => {
+  it('falls back fail-closed when binary is missing without spawning a process', async () => {
+    const missingPath = path.join(makeTempDir('tuff-missing-bin-'), 'nonexistent-tuff-helper')
+    const dataDir = makeTempDir('tuff-missing-data-')
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        env: { [TUFF_HELPER_SEARCH_DAEMON_ENV]: '1' },
+        binaryPath: missingPath,
+        dataDir,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    expect(runtime.isEnabled()).toBe(true)
+    expect(runtime.shouldFallbackToInProcess()).toBe(true)
+
+    const diag = runtime.getDiagnosticsSnapshot()
+    expect(diag.enabled).toBe(true)
+    expect(diag.available).toBe(false)
+    expect(diag.state).toBe('unavailable')
+    expect(diag.fallbackToInProcess).toBe(true)
+    expect(diag.availabilityReason).toMatch(/ENOENT|binary-missing/i)
+
+    const outcome = await runtime.searchFilesWithFallback({ query: 'report' }, () =>
+      makeEmptyFileSearchResult(4)
+    )
+    expect(outcome.executor).toBe('fallback')
+    expect(outcome.value.totalIndexed).toBe(4)
+    expect(outcome.fallbackReason).toMatch(/ENOENT|binary-missing/i)
+  })
+
+  it('fails closed immediately when helper crash budget is exhausted (degraded state) and surfaces crash telemetry', async () => {
+    const searchFilesSpy = vi.fn()
+    const fakeClient = createFakeClient({
+      getState: () => 'degraded',
+      getChildPid: () => null,
+      getLastFailureReason: () => 'exit-code-137',
+      shouldFallbackToInProcess: () => true,
+      getCrashStats: () => ({
+        crashesInWindow: 5,
+        maxRestartAttempts: 5,
+        restartWindowMs: 30_000,
+        backoffUntilMs: 99_999,
+        degraded: true
+      }),
+      searchFiles: searchFilesSpy
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    const outcome = await runtime.searchFilesWithFallback({ query: 'budget' }, () =>
+      makeEmptyFileSearchResult(2)
+    )
+
+    expect(searchFilesSpy).not.toHaveBeenCalled()
+    expect(outcome.executor).toBe('fallback')
+    expect(outcome.fallbackReason).toBe('crash-budget-exhausted:exit-code-137')
+
+    const diag = runtime.getDiagnosticsSnapshot()
+    expect(diag.state).toBe('degraded')
+    expect(diag.degraded).toBe(true)
+    expect(diag.crashesInWindow).toBe(5)
+    expect(diag.maxRestartAttempts).toBe(5)
+    expect(diag.backoffUntilMs).toBe(99_999)
+    expect(diag.fallbackCount).toBe(1)
+    expect(diag.lastError).toBe('exit-code-137')
+  })
+
+  it('propagates caller AbortSignal instead of masking cancellation with fallback', async () => {
+    const fallbackSpy = vi.fn(() => makeEmptyFileSearchResult(1))
+    const controller = new AbortController()
+    const fakeClient = createFakeClient({
+      searchFiles: vi.fn(async () => {
+        controller.abort()
+        throw new TuffHelperError('HELPER_ABORTED', 'caller aborted')
+      })
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    await expect(
+      runtime.searchFilesWithFallback({ query: 'cancel-me' }, fallbackSpy, {
+        signal: controller.signal
+      })
+    ).rejects.toMatchObject({ code: 'HELPER_ABORTED' })
+    expect(fallbackSpy).not.toHaveBeenCalled()
+  })
+
+  it('enforces bounded shutdown timeout, disarms before-quit, and avoids client creation after stop', async () => {
+    vi.useFakeTimers()
+    const disarmSpy = vi.fn()
+    const registerBeforeQuit = vi.fn(() => disarmSpy)
+    const hangingStop = vi.fn(() => new Promise<void>(() => undefined))
+    const createClient = vi.fn(() =>
+      createFakeClient({
+        stop: hangingStop
+      })
+    )
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        shutdownTimeoutMs: 120,
+        createClient,
+        registerBeforeQuit
+      })
+    )
+
+    await runtime.ensureReady()
+    expect(registerBeforeQuit).toHaveBeenCalledTimes(1)
+
+    const stopPromise = runtime.stop()
+    // Duplicate concurrent stop shares the same bounded shutdown promise.
+    const stopPromise2 = runtime.stop()
+    await vi.advanceTimersByTimeAsync(120)
+    await Promise.all([stopPromise, stopPromise2])
+
+    expect(hangingStop).toHaveBeenCalledTimes(1)
+    expect(disarmSpy).toHaveBeenCalledTimes(1)
+    expect(runtime.isDisposed()).toBe(true)
+    expect(runtime.isEnabled()).toBe(false)
+    expect(runtime.getDiagnosticsSnapshot()).toMatchObject({
+      state: 'stopped',
+      fallbackToInProcess: true
+    })
+
+    // Fresh runtime stopped before ever instantiating a client must stay lazy on diagnostics reads.
+    const neverStartedCreate = vi.fn(() => createFakeClient())
+    const neverStarted = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: neverStartedCreate,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+    await neverStarted.stop()
+    const afterStopDiag = neverStarted.getDiagnosticsSnapshot()
+    expect(afterStopDiag.state).toBe('stopped')
+    expect(afterStopDiag.fallbackToInProcess).toBe(true)
+    expect(neverStartedCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('TuffHelperRuntime end-to-end with stateful mock UDS helper binary', () => {
+  const itUnix = process.platform === 'win32' ? it.skip : it
+
+  itUnix(
+    'lazily starts daemon, mirrors batches/deltas, delegates queries with parity fallback, probes health, and shuts down cleanly without orphans',
+    async () => {
+      const binDir = makeTempDir('tuff-helper-rt-bin-')
+      const dataDir = makeTempDir('tuff-helper-rt-data-')
+      const binaryPath = createStatefulMockHelperBinary(binDir)
+      const socketPath = makeShortSocketPath('tuff-rt-')
+      let beforeQuitListener: (() => void) | null = null
+      const unregisterSpy = vi.fn(() => {
+        beforeQuitListener = null
+      })
+
+      const runtime = trackRuntime(
+        createSearchCoreHelperRuntime(path.join(dataDir, 'search-index.db'), {
+          env: { [TUFF_HELPER_SEARCH_DAEMON_ENV]: '1' },
+          binaryPath,
+          socketPath,
+          shutdownTimeoutMs: 2_000,
+          registerBeforeQuit: (listener) => {
+            beforeQuitListener = listener
+            return unregisterSpy
+          }
+        })
+      )
+
+      // Lazy: before any RPC, daemon is idle and not spawned.
+      const beforeDiag = runtime.getDiagnosticsSnapshot()
+      expect(beforeDiag.enabled).toBe(true)
+      expect(beforeDiag.available).toBe(true)
+      expect(beforeDiag.state).toBe('idle')
+      expect(beforeDiag.pid).toBeNull()
+      expect(beforeQuitListener).toBeNull()
+
+      // 1. Lazy startup + live health probe
+      const banner = await runtime.ensureReady()
+      expect(banner?.ready).toBe(true)
+      const childPid = banner!.pid
+      expect(isPidAlive(childPid)).toBe(true)
+      expect(beforeQuitListener).toBeTypeOf('function')
+
+      const health = await runtime.probeHealth()
+      expect(health.healthy).toBe(true)
+      expect(health.ping?.pong).toBe(true)
+      expect(health.stats?.backend).toBe('mock-stateful-node')
+      expect(health.diagnostics.pid).toBe(childPid)
+      expect(health.diagnostics.lastStats?.pid).toBe(childPid)
+
+      // 2. Parity fallback when helper file index is still cold/empty (`requireIndexed: true`)
+      const coldFallback: FileSearchResult = {
+        items: [
+          {
+            path: '/local/fallback.md',
+            name: 'fallback.md',
+            extension: 'md',
+            isDir: false,
+            mtimeSec: 1_700_000_000,
+            mtimeMs: 1_700_000_000_000,
+            score: 80,
+            matchKind: 'substring',
+            matchedRanges: [[0, 4]]
+          }
+        ],
+        stalePaths: [],
+        totalIndexed: 1,
+        bitmapRejected: 0,
+        evaluatedCandidates: 1,
+        durationMs: 2
+      }
+      const coldOutcome = await runtime.searchFilesWithFallback(
+        { query: 'report' },
+        () => coldFallback,
+        { requireIndexed: true }
+      )
+      expect(coldOutcome.executor).toBe('fallback')
+      expect(coldOutcome.fallbackReason).toBe('helper-file-index-empty')
+      expect(coldOutcome.value).toBe(coldFallback)
+
+      // 3. Mirror file batch + app catalog batch + delta into helper
+      const fileBatch: IndexedSourceRecordBatch = {
+        sourceId: 'file-provider',
+        done: true,
+        records: [
+          {
+            sourceId: 'file-provider',
+            recordId: 'file:/docs/quarterly-report.pdf',
+            stableKey: '/docs/quarterly-report.pdf',
+            kind: 'file',
+            title: 'quarterly-report.pdf',
+            path: '/docs/quarterly-report.pdf',
+            mtime: 1_700_000_000_000
+          }
+        ]
+      }
+      expect(await runtime.mirrorIndexedBatch(fileBatch)).toBe(true)
+
+      const appBatch: IndexedSourceRecordBatch = {
+        sourceId: 'app-provider',
+        done: true,
+        records: [
+          {
+            sourceId: 'app-provider',
+            recordId: 'app:safari',
+            stableKey: '/Applications/Safari.app',
+            kind: 'app',
+            title: 'Safari',
+            subtitle: 'Web Browser',
+            path: '/Applications/Safari.app',
+            keywords: ['browser', 'internet']
+          }
+        ]
+      }
+      expect(await runtime.mirrorIndexedBatch(appBatch)).toBe(true)
+
+      const addDelta: IndexedSourceDelta = {
+        sourceId: 'file-provider',
+        action: 'add',
+        path: '/docs/budget-notes.md',
+        record: {
+          sourceId: 'file-provider',
+          recordId: 'file:/docs/budget-notes.md',
+          stableKey: '/docs/budget-notes.md',
+          kind: 'file',
+          title: 'budget-notes.md',
+          path: '/docs/budget-notes.md'
+        }
+      }
+      expect(await runtime.mirrorIndexedDelta(addDelta)).toBe(true)
+
+      // 4. Provider delegation exercises real helper RPC and falls back cleanly on RPC error / filter
+      const fileProv = makeFakeProvider('file-provider', 'file', ['fallback-file'], {
+        hasSearchFilters: (q) => q.text.includes('ext:')
+      })
+      const appProv = makeFakeProvider('app-provider', 'application', ['FallbackApp'])
+      const pluginProv = makeFakeProvider('plugin-provider', 'plugin', ['PluginResult'])
+
+      const delegated = runtime.wrapProvidersForDelegation(
+        [fileProv.provider, appProv.provider, pluginProv.provider],
+        { text: 'quarterly' }
+      )
+      expect(delegated).not.toBe([fileProv.provider, appProv.provider, pluginProv.provider])
+      // Unmirrored plugin provider stays unwrapped.
+      expect(delegated[2]).toBe(pluginProv.provider)
+
+      const fileRes = await delegated[0].onSearch(
+        { text: 'quarterly' },
+        new AbortController().signal
+      )
+      expect(fileRes.items).toHaveLength(1)
+      expect(fileRes.items[0].render?.basic?.title).toBe('quarterly-report.pdf')
+      expect(fileRes.items[0].meta?.file?.path).toBe('/docs/quarterly-report.pdf')
+      expect(fileProv.onSearchSpy).not.toHaveBeenCalled()
+
+      const appDelegated = runtime.wrapProvidersForDelegation([appProv.provider], {
+        text: 'safari'
+      })
+      const appRes = await appDelegated[0].onSearch(
+        { text: 'safari' },
+        new AbortController().signal
+      )
+      expect(appRes.items).toHaveLength(1)
+      expect(appRes.items[0].render?.basic?.title).toBe('Safari')
+      expect(appRes.items[0].meta?.app?.path).toBe('/Applications/Safari.app')
+      expect(appProv.onSearchSpy).not.toHaveBeenCalled()
+
+      // File query with search filters is NOT delegated to helper.
+      const filtered = runtime.wrapProvidersForDelegation([fileProv.provider], {
+        text: 'ext:pdf quarterly'
+      })
+      expect(filtered[0]).toBe(fileProv.provider)
+
+      // Synthetic RPC error triggers automatic fail-closed fallback to underlying provider.
+      const errorDelegated = runtime.wrapProvidersForDelegation([fileProv.provider], {
+        text: 'trigger-rpc-error'
+      })
+      const fallbackRes = await errorDelegated[0].onSearch(
+        { text: 'trigger-rpc-error' },
+        new AbortController().signal
+      )
+      expect(fallbackRes.items[0].render?.basic?.title).toBe('fallback-file')
+      expect(fileProv.onSearchSpy).toHaveBeenCalledTimes(1)
+
+      // 5. Content & vector delegation helpers work end-to-end
+      const contentOutcome = await runtime.searchContentWithFallback({ query: 'hello' }, () => ({
+        items: [],
+        totalDocs: 0,
+        totalChunks: 0,
+        durationMs: 0
+      }))
+      expect(contentOutcome.executor).toBe('tuff-helper')
+      expect(contentOutcome.value.items[0].path).toBe('/docs/readme.md')
+
+      const vectorOutcome = await runtime.searchVectorsWithFallback(
+        { vector: [0.1, 0.2] },
+        () => ({ items: [], totalScanned: 0, durationMs: 0 }),
+        { requireIndexed: true }
+      )
+      expect(vectorOutcome.executor).toBe('tuff-helper')
+      expect(vectorOutcome.value.items[0].id).toBe('vec-1')
+
+      // 6. Clear source removes mirrored source from delegation and catalog
+      expect(await runtime.mirrorClearSource('app-provider')).toBe(true)
+      const diagMid = runtime.getDiagnosticsSnapshot()
+      expect(diagMid.mirroredBatches).toBe(2)
+      expect(diagMid.mirroredDeltas).toBe(1)
+      expect(diagMid.mirroredSources).toEqual(['file-provider'])
+      expect(diagMid.delegatedSuccesses).toBeGreaterThanOrEqual(4)
+      expect(diagMid.fallbackCount).toBeGreaterThanOrEqual(2)
+
+      // 7. Graceful shutdown via stop() terminates child cleanly with zero orphans
+      await runtime.stop()
+      expect(unregisterSpy).toHaveBeenCalledTimes(1)
+      expect(await waitForPidExit(childPid, 2_000)).toBe(true)
+      expect(runtime.getDiagnosticsSnapshot().state).toBe('stopped')
+    }
+  )
+})
