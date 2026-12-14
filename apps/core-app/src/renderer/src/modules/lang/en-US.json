@@ -8184,6 +8184,13 @@
       "advancedTitle": "Advanced",
       "history": {
         "title": "Update history",
+        "changelogTitle": "Release changelog",
+        "viewChangelog": "Changelog",
+        "viewNotes": "Notes",
+        "currentVersion": "Current",
+        "filterAll": "All",
+        "versionCount": "{count} releases",
+        "changelogEmpty": "No release notes match this filter.",
         "outcome": {
           "updated": "Updated",
           "rolledBack": "Rolled back",

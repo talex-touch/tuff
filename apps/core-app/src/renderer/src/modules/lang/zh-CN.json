@@ -8184,6 +8184,13 @@
       "advancedTitle": "高级",
       "history": {
         "title": "更新历史",
+        "changelogTitle": "版本更新日志",
+        "viewChangelog": "查看日志",
+        "viewNotes": "更新内容",
+        "currentVersion": "当前版本",
+        "filterAll": "全部",
+        "versionCount": "共 {count} 个版本",
+        "changelogEmpty": "当前筛选下暂无更新日志。",
         "outcome": {
           "updated": "已更新",
           "rolledBack": "已回滚",
