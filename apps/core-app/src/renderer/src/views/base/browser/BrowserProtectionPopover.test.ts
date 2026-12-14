@@ -230,4 +230,51 @@ describe('BrowserProtectionPopover', () => {
     expect(wrapper.find('[data-testid="browser-protection-panel"]').exists()).toBe(false)
     expect(wrapper.emitted('overlay-change')?.at(-1)).toEqual([false])
   })
+
+  it('shows loading state and disables mutations until the initial protection snapshot arrives', async () => {
+    let resolveState!: (value: BrowserProtectionState) => void
+    sendMock.mockImplementationOnce(
+      () =>
+        new Promise<BrowserProtectionState>((resolve) => {
+          resolveState = resolve
+        })
+    )
+
+    const wrapper = mount(BrowserProtectionPopover, {
+      props: {
+        active: true,
+        tabId: 'tab-1',
+        currentHost: 'example.com'
+      }
+    })
+    await nextTick()
+
+    await wrapper.get('[data-testid="browser-protection-trigger"]').trigger('click')
+    expect(wrapper.get('[data-testid="browser-protection-adblock-summary"]').text()).toBe(
+      'browser.protection.loading'
+    )
+    expect(
+      wrapper.get('[data-testid="browser-adblock-global-switch"]').attributes('disabled')
+    ).toBeDefined()
+    expect(
+      wrapper.get('[data-testid="browser-dark-mode-auto"]').attributes('disabled')
+    ).toBeDefined()
+    expect(wrapper.get('[data-testid="browser-dark-mode-auto"]').attributes('aria-checked')).toBe(
+      'false'
+    )
+
+    // Mutations while unloaded are ignored.
+    await wrapper.get('[data-testid="browser-dark-mode-force"]').trigger('click')
+    expect(sendMock).toHaveBeenCalledTimes(1)
+
+    // Once snapshot resolves, controls unlock cleanly.
+    resolveState(structuredClone(protectionState))
+    await flushPromises()
+    expect(
+      wrapper.get('[data-testid="browser-adblock-global-switch"]').attributes('disabled')
+    ).toBeUndefined()
+    expect(wrapper.get('[data-testid="browser-dark-mode-auto"]').attributes('aria-checked')).toBe(
+      'true'
+    )
+  })
 })

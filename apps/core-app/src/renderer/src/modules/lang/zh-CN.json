@@ -1825,6 +1825,8 @@
       "triggerLabel": "站点防护与外观",
       "triggerLabelWithCount": "站点防护（当前标签页已拦截 {count} 项）",
       "close": "关闭站点防护",
+      "loading": "正在加载防护状态…",
+      "unavailable": "防护状态暂不可用",
       "adblockTitle": "广告与追踪拦截",
       "adblockDisabled": "已全局关闭",
       "adblockPausedSite": "已在此站点暂停",

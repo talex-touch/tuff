@@ -1825,6 +1825,8 @@
       "triggerLabel": "Site protection and appearance",
       "triggerLabelWithCount": "Site protection ({count} blocked on this tab)",
       "close": "Close site protection",
+      "loading": "Loading protection state...",
+      "unavailable": "Protection status unavailable",
       "adblockTitle": "Ad & tracker blocker",
       "adblockDisabled": "Turned off globally",
       "adblockPausedSite": "Paused on this site",

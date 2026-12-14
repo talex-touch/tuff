@@ -201,24 +201,67 @@ describe('BrowserDarkModeService', () => {
     await flushMicrotasks()
     expect(service.getInsertedCssKey(20)).toBe('css-key-20-1')
 
-    // Cross-document navigation clears old Chromium CSS key; subsequent dom-ready re-injects.
-    guest.emitter.emit('did-start-navigation', {}, 'https://two.example/', false, true)
+    // Aborted navigation (did-start-navigation without committed did-navigate) preserves CSS key.
+    guest.emitter.emit('did-start-navigation', {}, 'https://aborted.example/', false, true)
+    expect(service.getInsertedCssKey(20)).toBe('css-key-20-1')
+    service.setMode('off')
+    await flushMicrotasks()
+    expect(guest.removeInsertedCSS).toHaveBeenCalledWith('css-key-20-1')
     expect(service.getInsertedCssKey(20)).toBeNull()
 
-    guest.setUrl('https://two.example/')
-    guest.emitter.emit('dom-ready')
+    // Re-enable force mode, then commit cross-document navigation (`did-navigate`).
+    service.setMode('force')
     await flushMicrotasks()
     expect(service.getInsertedCssKey(20)).toBe('css-key-20-2')
+
+    guest.setUrl('https://two.example/')
+    guest.emitter.emit('did-navigate')
+    await flushMicrotasks()
+    expect(service.getInsertedCssKey(20)).toBe('css-key-20-3')
 
     // Detaching cleans up CSS and listeners completely.
     detach()
     await flushMicrotasks()
-    expect(guest.removeInsertedCSS).toHaveBeenCalledWith('css-key-20-2')
+    expect(guest.removeInsertedCSS).toHaveBeenCalledWith('css-key-20-3')
     expect(service.getTrackedGuestCount()).toBe(0)
     expect(guest.emitter.listenerCount('dom-ready')).toBe(0)
     expect(guest.emitter.listenerCount('did-navigate')).toBe(0)
-    expect(guest.emitter.listenerCount('did-start-navigation')).toBe(0)
     expect(guest.emitter.listenerCount('destroyed')).toBe(0)
+
+    service.dispose()
+  })
+
+  it('re-probes natively dark pages when transitioning from force to auto and respects excluded hosts on long URLs (>2048 chars)', async () => {
+    const detectNativeDark = vi.fn(async () => true)
+    const service = new BrowserDarkModeService({
+      mode: 'force',
+      isHostDark: () => true,
+      detectNativeDark
+    })
+
+    const darkGuest = createFakeGuest(40, 'https://native-dark.example/')
+    service.attachGuest(darkGuest)
+    await flushMicrotasks()
+    expect(darkGuest.insertCSS).toHaveBeenCalledTimes(1)
+    expect(service.getInsertedCssKey(40)).toBe('css-key-40-1')
+
+    // Switching force -> auto must remove forced CSS before probing, then leave natively dark site un-inverted.
+    service.setMode('auto')
+    await flushMicrotasks()
+    expect(darkGuest.removeInsertedCSS).toHaveBeenCalledWith('css-key-40-1')
+    expect(detectNativeDark).toHaveBeenCalledTimes(1)
+    expect(darkGuest.insertCSS).toHaveBeenCalledTimes(1)
+    expect(service.getInsertedCssKey(40)).toBeNull()
+
+    // Long URL (> 2048 chars, within policy.ts 8192 limit) still honors per-host exclusion.
+    const longUrl = `https://excluded.example.com/${'a'.repeat(2400)}`
+    const longUrlGuest = createFakeGuest(41, longUrl)
+    service.setExcludedHosts(['excluded.example.com'])
+    service.setMode('force')
+    service.attachGuest(longUrlGuest)
+    await flushMicrotasks()
+    expect(longUrlGuest.insertCSS).not.toHaveBeenCalled()
+    expect(service.getInsertedCssKey(41)).toBeNull()
 
     service.dispose()
   })
@@ -245,18 +288,26 @@ describe('BrowserDarkModeService', () => {
     await flushMicrotasks()
     expect(guest.insertCSS).not.toHaveBeenCalled()
     expect(nonHttpGuest.insertCSS).not.toHaveBeenCalled()
+    // Zero guest listeners attached while browserWorkspace beta feature is disabled.
+    expect(guest.emitter.listenerCount('dom-ready')).toBe(0)
+    expect(guest.emitter.listenerCount('did-navigate')).toBe(0)
+    expect(guest.emitter.listenerCount('destroyed')).toBe(0)
 
-    // Enabling feature subscribes to host theme and applies to HTTP(S) guests only.
+    // Enabling feature subscribes to host theme, attaches guest listeners, and applies to HTTP(S) guests only.
     service.setFeatureEnabled(true)
     await flushMicrotasks()
     expect(subscribeHostDark).toHaveBeenCalledTimes(1)
+    expect(guest.emitter.listenerCount('dom-ready')).toBe(1)
     expect(guest.insertCSS).toHaveBeenCalledTimes(1)
     expect(nonHttpGuest.insertCSS).not.toHaveBeenCalled()
 
-    // Disabling feature unsubscribes host theme and removes injected CSS.
+    // Disabling feature unsubscribes host theme, detaches guest listeners, and removes injected CSS.
     service.setFeatureEnabled(false)
     await flushMicrotasks()
     expect(unsubscribeHost).toHaveBeenCalledTimes(1)
+    expect(guest.emitter.listenerCount('dom-ready')).toBe(0)
+    expect(guest.emitter.listenerCount('did-navigate')).toBe(0)
+    expect(guest.emitter.listenerCount('destroyed')).toBe(0)
     expect(guest.removeInsertedCSS).toHaveBeenCalledWith('css-key-30-1')
 
     // Guest destruction removes tracking without calling removeInsertedCSS on destroyed webContents.

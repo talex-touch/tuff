@@ -522,11 +522,18 @@ describe('BrowserAdblockService', () => {
     expect(normalizedRules).not.toContain(oversized)
 
     expect(normalizeBrowserHost('HTTPS://Docs.Example.COM./guide')).toBe('docs.example.com')
+    expect(normalizeBrowserHost(`https://LongPath.Example.COM/${'x'.repeat(2400)}`)).toBe(
+      'longpath.example.com'
+    )
     expect(normalizeBrowserHost('Example.COM')).toBe('example.com')
     expect(normalizeBrowserHost('javascript:alert(1)')).toBeNull()
     expect(normalizeBrowserHost('file:///etc/passwd')).toBeNull()
     expect(normalizeBrowserHost('bad host')).toBeNull()
     expect(normalizeBrowserHost('example.com/path')).toBeNull()
+
+    expect(getRegistrableDomain('example.co.il')).toBe('example.co.il')
+    expect(getRegistrableDomain('sub.another.co.il')).toBe('another.co.il')
+    expect(getRegistrableDomain('example.co.il')).not.toBe(getRegistrableDomain('another.co.il'))
 
     expect(normalizeBrowserHostList(['Example.com', 'https://example.com/', 'bad host'])).toEqual([
       'example.com'

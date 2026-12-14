@@ -60,8 +60,11 @@ interface TrackedDarkModeGuest {
   id: number
   webContents: DarkModeGuestWebContents
   cssKey: string | null
+  appliedMode: 'auto' | 'force' | null
   generation: number
   disposed: boolean
+  listenersAttached: boolean
+  attachListeners: () => void
   cleanupListeners: () => void
 }
 
@@ -257,6 +260,12 @@ export class BrowserDarkModeService {
   }
 
   getTrackedGuestCount(): number {
+    for (const [id, entry] of this.guests) {
+      if (entry.disposed || entry.webContents.isDestroyed()) {
+        entry.cleanupListeners()
+        this.guests.delete(id)
+      }
+    }
     return this.guests.size
   }
 
@@ -269,9 +278,20 @@ export class BrowserDarkModeService {
     this.featureEnabled = enabled
     if (enabled) {
       this.ensureHostSubscription()
+      for (const [id, entry] of this.guests) {
+        if (entry.disposed || entry.webContents.isDestroyed()) {
+          entry.cleanupListeners()
+          this.guests.delete(id)
+          continue
+        }
+        entry.attachListeners()
+      }
       void this.syncAllGuests()
     } else {
       this.teardownHostSubscription()
+      for (const entry of this.guests.values()) {
+        entry.cleanupListeners()
+      }
       void this.removeCssFromAllGuests()
     }
   }
@@ -321,19 +341,11 @@ export class BrowserDarkModeService {
       void this.syncGuest(entry)
     }
     const onDidNavigate = () => {
+      // Cross-document navigation committed: Chromium replaced the document so the old CSS key
+      // no longer applies. (Aborted navigations never emit `did-navigate`, preserving the key.)
+      entry.cssKey = null
+      entry.appliedMode = null
       void this.syncGuest(entry)
-    }
-    const onDidStartNavigation = (
-      _event: unknown,
-      _url: string,
-      isInPlace: boolean,
-      isMainFrame: boolean
-    ) => {
-      if (isMainFrame && !isInPlace) {
-        // Cross-document navigation replaces the page; invalidate pending probes and old CSS key.
-        entry.generation++
-        entry.cssKey = null
-      }
     }
     const onDestroyed = () => {
       this.detachGuest(entry, false)
@@ -343,20 +355,29 @@ export class BrowserDarkModeService {
       id: webContents.id,
       webContents,
       cssKey: null,
+      appliedMode: null,
       generation: 0,
       disposed: false,
+      listenersAttached: false,
+      attachListeners: () => {
+        if (entry.listenersAttached || entry.disposed || webContents.isDestroyed()) return
+        entry.listenersAttached = true
+        webContents.on('dom-ready', onDomReady)
+        webContents.on('did-navigate', onDidNavigate)
+        webContents.on('destroyed', onDestroyed)
+      },
       cleanupListeners: () => {
+        if (!entry.listenersAttached) return
+        entry.listenersAttached = false
         detachEventListener(webContents, 'dom-ready', onDomReady)
         detachEventListener(webContents, 'did-navigate', onDidNavigate)
-        detachEventListener(webContents, 'did-start-navigation', onDidStartNavigation)
         detachEventListener(webContents, 'destroyed', onDestroyed)
       }
     }
 
-    webContents.on('dom-ready', onDomReady)
-    webContents.on('did-navigate', onDidNavigate)
-    webContents.on('did-start-navigation', onDidStartNavigation)
-    webContents.on('destroyed', onDestroyed)
+    if (this.featureEnabled) {
+      entry.attachListeners()
+    }
 
     this.guests.set(entry.id, entry)
 
@@ -387,6 +408,7 @@ export class BrowserDarkModeService {
     entry.generation++
     const key = entry.cssKey
     entry.cssKey = null
+    entry.appliedMode = null
     if (!key || entry.webContents.isDestroyed()) return
     try {
       await entry.webContents.removeInsertedCSS(key)
@@ -418,9 +440,20 @@ export class BrowserDarkModeService {
         return
       }
 
-      // If we already injected our stylesheet, keep it without re-probing (our own filter
-      // would otherwise alter computed styles if probed directly).
-      if (entry.cssKey) return
+      // If we already injected our stylesheet in 'auto' mode, keep it without re-probing.
+      // When transitioning from 'force' -> 'auto', remove the forced stylesheet first so
+      // native-dark detection inspects the page's real un-inverted styles.
+      if (entry.cssKey) {
+        if (entry.appliedMode === 'auto') return
+        await this.clearKeyIfCurrent(entry, generation)
+        if (
+          this.disposed ||
+          entry.disposed ||
+          entry.generation !== generation ||
+          entry.webContents.isDestroyed()
+        )
+          return
+      }
 
       const isNativelyDark = await this.detectNativeDarkFn(entry.webContents)
       if (
@@ -433,7 +466,10 @@ export class BrowserDarkModeService {
       if (isNativelyDark) return
     }
 
-    if (entry.cssKey) return
+    if (entry.cssKey) {
+      entry.appliedMode = this.mode
+      return
+    }
 
     try {
       const key = await entry.webContents.insertCSS(SMART_DARK_MODE_CSS)
@@ -449,6 +485,7 @@ export class BrowserDarkModeService {
         return
       }
       entry.cssKey = key
+      entry.appliedMode = this.mode
     } catch {
       // Guest may have navigated or closed while inserting CSS.
     }
@@ -458,6 +495,7 @@ export class BrowserDarkModeService {
     const key = entry.cssKey
     if (!key) return
     entry.cssKey = null
+    entry.appliedMode = null
     if (entry.webContents.isDestroyed()) return
     try {
       await entry.webContents.removeInsertedCSS(key)
@@ -478,6 +516,7 @@ export class BrowserDarkModeService {
 
     const key = entry.cssKey
     entry.cssKey = null
+    entry.appliedMode = null
     if (removeCss && key && !entry.webContents.isDestroyed()) {
       void entry.webContents.removeInsertedCSS(key).catch(() => {})
     }

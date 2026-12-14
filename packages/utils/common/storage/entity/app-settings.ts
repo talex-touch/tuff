@@ -72,22 +72,56 @@ export function normalizeBrowserHost(value: unknown): string | null {
   if (typeof value !== 'string')
     return null
   const trimmed = value.trim()
-  if (!trimmed || trimmed.length > 2048 || hasControlOrWhitespace(trimmed))
+  if (!trimmed)
     return null
 
   const hasScheme = trimmed.includes('://')
-  if (hasScheme && !/^https?:\/\//i.test(trimmed))
+  if (hasScheme) {
+    if (!/^https?:\/\//i.test(trimmed))
+      return null
+    // Extract only the scheme + authority slice so valid long URL paths/queries (e.g. > 2048 chars
+    // up to policy.ts's 8192-char guest URL limit) still resolve their hostname cleanly.
+    const schemeEnd = trimmed.indexOf('://')
+    const authorityStart = schemeEnd + 3
+    let authorityEnd = trimmed.length
+    for (let i = authorityStart; i < trimmed.length; i++) {
+      const ch = trimmed.charCodeAt(i)
+      if (ch === 47 || ch === 63 || ch === 35) { // '/', '?', '#'
+        authorityEnd = i
+        break
+      }
+    }
+    const originSlice = trimmed.slice(0, authorityEnd)
+    if (originSlice.length > 2048 || hasControlOrWhitespace(originSlice))
+      return null
+    try {
+      const parsed = new URL(originSlice)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+        return null
+      if (parsed.username || parsed.password)
+        return null
+      const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+      if (!host || host.length > 253)
+        return null
+      return host
+    }
+    catch {
+      return null
+    }
+  }
+
+  if (trimmed.length > 2048 || hasControlOrWhitespace(trimmed))
     return null
-  if (!hasScheme && (trimmed.includes('/') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('@')))
+  if (trimmed.includes('/') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('@'))
     return null
 
   try {
-    const parsed = new URL(hasScheme ? trimmed : `https://${trimmed}`)
+    const parsed = new URL(`https://${trimmed}`)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
       return null
     if (parsed.username || parsed.password)
       return null
-    if (!hasScheme && (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== ''))
+    if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '')
       return null
     const host = parsed.hostname.toLowerCase().replace(/\.+$/, '')
     if (!host || host.length > 253)

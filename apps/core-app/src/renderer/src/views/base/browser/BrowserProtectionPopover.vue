@@ -37,12 +37,16 @@ const open = ref(false)
 const panel = ref<HTMLElement | null>(null)
 const triggerButton = ref<HTMLButtonElement | null>(null)
 
+const hasState = computed(() => state.value !== null)
+const controlsDisabled = computed(() => !active.value || pending.value || !hasState.value)
 const normalizedHost = computed(() => (props.currentHost ?? '').trim().toLowerCase())
-const adblockEnabled = computed(() => state.value?.adblock.enabled ?? true)
+const adblockEnabled = computed(() => state.value?.adblock.enabled ?? false)
 const adblockSiteDisabled = computed(() =>
   isHostInProtectionList(normalizedHost.value, state.value?.adblock.disabledHosts)
 )
-const adblockActiveOnPage = computed(() => adblockEnabled.value && !adblockSiteDisabled.value)
+const adblockActiveOnPage = computed(
+  () => hasState.value && adblockEnabled.value && !adblockSiteDisabled.value
+)
 const blockedCount = computed(() => {
   if (!props.tabId) return 0
   return state.value?.adblock.blockedByTab[props.tabId] ?? 0
@@ -53,7 +57,7 @@ const formattedBlockedCount = computed(() =>
 const totalBlocked = computed(() => state.value?.adblock.totalBlocked ?? 0)
 const ruleCount = computed(() => state.value?.adblock.ruleCount ?? 0)
 
-const darkMode = computed<BrowserDarkModeMode>(() => state.value?.darkMode.mode ?? 'auto')
+const darkMode = computed<BrowserDarkModeMode | null>(() => state.value?.darkMode.mode ?? null)
 const darkModeSiteExcluded = computed(() =>
   isHostInProtectionList(normalizedHost.value, state.value?.darkMode.excludedHosts)
 )
@@ -64,6 +68,9 @@ const darkModeOptions: Array<{ value: BrowserDarkModeMode; labelKey: string }> =
 ]
 
 const adblockSummary = computed(() => {
+  if (!hasState.value) {
+    return error.value ? t('browser.protection.unavailable') : t('browser.protection.loading')
+  }
   if (!adblockEnabled.value) return t('browser.protection.adblockDisabled')
   if (normalizedHost.value && adblockSiteDisabled.value)
     return t('browser.protection.adblockPausedSite')
@@ -73,6 +80,9 @@ const adblockSummary = computed(() => {
 })
 
 const darkModeSummary = computed(() => {
+  if (!hasState.value || darkMode.value === null) {
+    return error.value ? t('browser.protection.unavailable') : t('browser.protection.loading')
+  }
   if (darkMode.value === 'off') return t('browser.protection.darkModeDescOff')
   if (darkMode.value === 'force') return t('browser.protection.darkModeDescForce')
   return t('browser.protection.darkModeDescAuto')
@@ -117,22 +127,22 @@ function onDarkModeKeydown(event: KeyboardEvent, index: number): void {
 }
 
 async function onToggleGlobalAdblock(nextValue: boolean): Promise<void> {
-  if (!active.value || pending.value) return
+  if (controlsDisabled.value) return
   await setAdblockEnabled(nextValue)
 }
 
 async function onToggleSiteAdblock(enabledForSite: boolean): Promise<void> {
-  if (!active.value || pending.value || !normalizedHost.value) return
+  if (controlsDisabled.value || !normalizedHost.value) return
   await toggleAdblockHost(normalizedHost.value, !enabledForSite)
 }
 
 async function selectDarkMode(mode: BrowserDarkModeMode): Promise<void> {
-  if (!active.value || pending.value || darkMode.value === mode) return
+  if (controlsDisabled.value || darkMode.value === mode) return
   await setDarkMode(mode)
 }
 
 async function onToggleSiteDarkMode(enabledForSite: boolean): Promise<void> {
-  if (!active.value || pending.value || !normalizedHost.value) return
+  if (controlsDisabled.value || !normalizedHost.value) return
   await toggleDarkModeHost(normalizedHost.value, !enabledForSite)
 }
 
@@ -277,7 +287,7 @@ onBeforeUnmount(() => {
             <TxSwitch
               size="small"
               :model-value="adblockEnabled"
-              :disabled="!active || pending"
+              :disabled="controlsDisabled"
               :aria-label="t('browser.protection.adblockTitle')"
               data-testid="browser-adblock-global-switch"
               @update:model-value="onToggleGlobalAdblock"
@@ -285,7 +295,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            v-if="normalizedHost && adblockEnabled"
+            v-if="hasState && normalizedHost && adblockEnabled"
             class="flex items-center justify-between gap-3 rounded-lg bg-[var(--tx-fill-color-lighter)] px-2.5 py-2"
           >
             <span class="min-w-0 flex-1 truncate text-xs text-[var(--tx-text-color-regular)]">
@@ -294,7 +304,7 @@ onBeforeUnmount(() => {
             <TxSwitch
               size="small"
               :model-value="!adblockSiteDisabled"
-              :disabled="!active || pending"
+              :disabled="controlsDisabled"
               :aria-label="t('browser.protection.adblockSiteToggle', { host: normalizedHost })"
               data-testid="browser-adblock-site-switch"
               @update:model-value="onToggleSiteAdblock"
@@ -334,11 +344,11 @@ onBeforeUnmount(() => {
               :key="option.value"
               type="button"
               role="radio"
-              :aria-checked="darkMode === option.value"
-              :disabled="!active || pending"
+              :aria-checked="hasState && darkMode === option.value"
+              :disabled="controlsDisabled"
               class="rounded-md px-2 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tx-color-primary)]"
               :class="
-                darkMode === option.value
+                hasState && darkMode === option.value
                   ? 'bg-[var(--tx-bg-color)] text-[var(--tx-text-color-primary)] shadow-xs'
                   : 'text-[var(--tx-text-color-secondary)] hover:text-[var(--tx-text-color-primary)]'
               "
@@ -351,7 +361,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            v-if="normalizedHost && darkMode !== 'off'"
+            v-if="hasState && normalizedHost && darkMode !== 'off'"
             class="flex items-center justify-between gap-3 rounded-lg bg-[var(--tx-fill-color-lighter)] px-2.5 py-2"
           >
             <span class="min-w-0 flex-1 truncate text-xs text-[var(--tx-text-color-regular)]">
@@ -360,7 +370,7 @@ onBeforeUnmount(() => {
             <TxSwitch
               size="small"
               :model-value="!darkModeSiteExcluded"
-              :disabled="!active || pending"
+              :disabled="controlsDisabled"
               :aria-label="t('browser.protection.darkModeSiteToggle', { host: normalizedHost })"
               data-testid="browser-dark-mode-site-switch"
               @update:model-value="onToggleSiteDarkMode"
