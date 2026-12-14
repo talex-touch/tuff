@@ -15,7 +15,7 @@
 
 目标：后台配置收敛成三步——先添加供应商；在场景里为每个功能选供应商；供应商有模型时，再从该供应商的模型里选。
 
-现状（Provider Registry 后台与原 `apps/nexus/server/utils/providerSceneSeed.ts`，`#2457` 后现位于 `apps/nexus-api/server/utils/providerSceneSeed.ts`）：
+现状（历史记录：Provider Registry 后台与原 `apps/nexus/server/utils/providerSceneSeed.ts`；旧单体 `apps/nexus` 已于 `#2457` 删除，现役场景注册与路由由 `apps/nexus-api/server/utils/sceneRegistryStore.ts` 与 `providerRegistryStore.ts` 承接）：
 
 - **添加供应商**：调用方式由 `vendor`（6 选 1，没有 Anthropic）、`metadata.adapterKey` 和 metadata 里的 `intelligenceType` 共同决定；能力要逐项手动声明，选到没有适配器支持的能力会被服务端拒绝。API Key 只能在新建时填，编辑页换不了；`authRef` 按名称生成，同名供应商的 Key 会互相覆盖。「拉取模型」会把模型列表整份替换成上游返回的全部模型。
 - **场景**：后台叫「能力路由」，分两种：桌面端写死 ID 的产品场景，和按能力自动生成的 `nexus.intelligence.<能力>`。后者由种子在缺失时创建，只绑定当时已启用的系统供应商，之后新加的供应商不会自动绑进去。能力名要在供应商、场景、绑定三处写得完全一致，运行时叫 `text.chat`，表里却是 `chat.completion`。
