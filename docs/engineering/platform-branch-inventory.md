@@ -54,22 +54,29 @@
 
 `packages/utils/electron/env-tool.ts` 已在保留向后兼容的 `withOSAdapter<R, T>()` 之外，新增类型化三态结果契约 `withOSAdapterResult<R, T>(options)`（输出 `OSAdapterStatus = 'supported' | 'degraded' | 'unsupported'`、`OSAdapterResult<T>` 联合类型，以及 `reasonCode` / `recovery`、可选 `onBeforeExecute` 和纯单测 `platform` 覆盖），并从 `packages/utils/electron/index.ts` 重新导出。
 
-### 2026-12-06 实测复盘（`apps/core-app/src/main` 非测试文件，共扫描 1,131 个文件 / 132 个含 `process.platform`）
+### 2026-12-15 实测复盘（`apps/core-app/src/main` 非测试文件，共扫描 1,205 个文件 / 143 个含 `process.platform`）
 
 | 用途 | 次数 | 说明 |
 |---|--:|---|
-| 比较（`===` / `!==`） | **302** | 条件分支判定（含原生/后端边界与待迁移策略分支） |
+| 比较（`===` / `!==`） | **301** | 条件分支判定（含原生/后端边界与剩余策略分支） |
 | `switch (process.platform)` | **2** | 显式 switch 分支 |
-| 数据传递 / 参数转发 | **121** | telemetry、平台元数据与参数透传（如 `platform: process.platform`） |
-| 模板字符串 / 日志 / 类型注解 | **5** | 日志与类型表达，非运行期分支 |
-| **合计** | **430** | |
+| 数据传递 / 参数转发 | **125** | telemetry、平台元数据与参数透传（如 `platform: process.platform`） |
+| 模板字符串 / 日志 / 类型注解 | **2** | 日志与类型表达，非运行期分支 |
+| **合计** | **430** | （较 2026-12-06 新增 74 个非测试文件后，总量仍持平 430；本次 4 个 B 类文件共消除 20 处 `process.platform`，其中 12 处比较分支归零） |
+
+> 历史对照（2026-12-06）：1,131 非测试文件 / 132 个含 `process.platform`，合计 430 处（302 比较 + 2 switch + 121 数据传递 + 5 模板/日志/类型注解），`withOSAdapterResult` 采用 2 个文件。
 
 - **`withOSAdapter`（5 个文件）**：`core/startup-version-guard.ts`、`modules/box-tool/addon/apps/app-launch-adapter.ts`、`modules/box-tool/addon/apps/app-scanner.ts`、`modules/system/active-app.ts`、`modules/system/wallpaper-adapter.ts`。
-- **`withOSAdapterResult`（2 个文件）**：
-  - `modules/system/platform-permission-service.ts`：三路权限判定（`checkAccessibility`、`checkNotifications`、`checkMicrophone`、`checkScreenRecording`、`checkAdminPrivileges`、`checkFileAccess`、`checkFullDiskAccess`、`checkFileAccessRoots`、`requestPermission`、`openSystemSettings`、`resolveDefaultFileAccessPath`）已收敛至 `withOSAdapterResult` / `osAdapterUnsupported`，非测试代码 `process.platform` 出现次数从 **26**（含历史 25 处清单与 1 处默认值传递）降至 **5**（保留 macOS TCC/mdutil、Windows 管理员检查、默认值读取与参数转发等真实原生边界）。
+- **`withOSAdapterResult`（6 个文件）**：
+  - `modules/system/platform-permission-service.ts`：三路权限判定（`checkAccessibility`、`checkNotifications`、`checkMicrophone`、`checkScreenRecording`、`checkAdminPrivileges`、`checkFileAccess`、`checkFullDiskAccess`、`checkFileAccessRoots`、`requestPermission`、`openSystemSettings`、`resolveDefaultFileAccessPath`）已收敛至 `withOSAdapterResult` / `osAdapterUnsupported`，非测试代码 `process.platform` 出现次数从 **26** 降至 **5**（保留 macOS TCC/mdutil、Windows 管理员检查、默认值读取与参数转发等真实原生边界）。
   - `modules/box-tool/addon/apps/services/app-index-evidence-service.ts`：`getPlatformEvidenceKeys()` 已通过 `withOSAdapterResult` 统一 darwin/win32/linux 与未知平台降级键列表（从 `app-provider.ts` 拆出）；`app-provider.ts` 现余 **12** 处（`isMac` 字段 + macOS mdls/Windows 扫描边界）。
+  - `modules/system/desktop-shortcut.ts`：`resolvePlatformShortcutCommand()` / `sendPlatformShortcutResult()` / `sendPlatformShortcut()` 已收敛至 `withOSAdapterResult`（显式 `supported` / `degraded` / `unsupported` + `reasonCode` / `recovery` + 未知平台 fail-closed），`process.platform` 从 **4** 降至 **0**（新增纯单测 `desktop-shortcut.test.ts`）。
+  - `modules/quick-ops/quick-ops-system-service.ts`：电池探测 `resolveBatteryStatusProbe()` / `readBatteryStatusResult()` / `createBatteryStatusInfo()` 已收敛至 `withOSAdapterResult`，策略比较分支从 **3** 降至 **0**，文件总计从 **5** 降至 **2**（仅保留 `createDiagnosticsInfo` / `createSystemInfo` 的 E 类元数据透传；新增 `quick-ops-system-service.test.ts`）。
+  - `modules/quick-ops/quick-ops-network-service.ts`：系统代理探测 `resolveSystemProxyProbe()` / `readSystemProxyResult()` 与端口进程探测 `resolvePortProcessProbe()` / `getPortProcessInfoResult()` 已收敛至 `withOSAdapterResult`（未知平台 fail-closed 返回 `unsupported` / `degraded`，非法端口返回 `degraded`），`process.platform` 从 **8** 降至 **0**（新增 `quick-ops-network-service.test.ts`）。
+  - `modules/clipboard/clipboard-autopaste-automation.ts`：新增 `resolveClipboardAutoPastePolicy()` 并在 `simulatePasteCommand()` 中先于能力探测执行 `withOSAdapterResult` 策略守卫（`darwin` / `win32` / `linux` / 能力降级 / 未知平台 fail-closed），`process.platform` 从 **6** 降至 **1**（仅保留 `getPlatform()` 默认诊断元数据回退；补齐 `clipboard-autopaste-automation.test.ts` 平台矩阵单测）。
 
 ### 后续 B 类迁移优先级
 
 - 保持 A 类显式原生边界不动（`everything-provider.ts`、`addon/apps/{darwin,win,linux}.ts`、`native-capabilities/*`）。
-- 下一步优先评估 `modules/system/desktop-shortcut.ts`、`modules/quick-ops/quick-ops-system-service.ts`、`modules/quick-ops/quick-ops-network-service.ts` 等三路能力策略分支向 `withOSAdapterResult` 收敛；`plugin-module.ts`（当前 29 处中 16 处为数据传递）与 `screenshot-service.ts`（8 处全为数据传递）继续按 E 类/平台元数据透传处理，不强行改写为策略分支。
+- 上述清单中的核心 B 类三路策略文件（`platform-permission-service.ts`、`desktop-shortcut.ts`、`quick-ops-system-service.ts`、`quick-ops-network-service.ts`、`clipboard-autopaste-automation.ts`）已完成 `withOSAdapterResult` 收敛；后续可按需评估 `modules/box-tool/addon/system/system-actions-provider.ts`（12 处比较）、`modules/flow-bus/native-share.ts`（7 处比较）与 `modules/tray/tray-manager.ts`（14 处比较）等三路交互动作。
+- `plugin-module.ts`（当前 29 处中 16 处为数据传递）与 `native-capabilities/screenshot-service.ts`（8 处全为数据传递）继续按 E 类/平台元数据透传处理，不强行改写为策略分支。

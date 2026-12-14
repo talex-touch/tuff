@@ -247,10 +247,10 @@ onMounted(() => {
   cursor: pointer;
   user-select: none;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--tx-border-color-lighter);
+  border-bottom: 1px solid var(--shell-border, var(--tx-border-color-lighter));
   --fake-color: var(--tx-fill-color-dark);
   --fake-inner-opacity: 0.5;
-  --fake-radius: 12px 12px 0 0;
+  --fake-radius: var(--shell-radius-card, 12px) var(--shell-radius-card, 12px) 0 0;
   transition:
     background-color 0.25s ease,
     border-color 0.25s ease;
@@ -309,10 +309,10 @@ onMounted(() => {
   position: relative;
   margin-bottom: 0.7rem;
   width: 100%;
-  border-radius: 12px;
+  border-radius: var(--shell-radius-card, 12px);
   overflow: hidden;
   --fake-radius: 0 !important;
-  border: 1px solid var(--tx-border-color-lighter);
+  border: 1px solid var(--shell-border, var(--tx-border-color-lighter));
   transition: border-color 0.25s ease;
 
   &.expand {

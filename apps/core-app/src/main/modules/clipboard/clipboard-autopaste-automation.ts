@@ -10,6 +10,13 @@ import type { IClipboardItem } from './clipboard-history-persistence'
 import type { LogOptions } from '../../utils/logger'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import {
+  osAdapterDegraded,
+  osAdapterUnsupported,
+  withOSAdapterResult,
+  type OSAdapterHandlerResult,
+  type OSAdapterResult
+} from '@talex-touch/utils/electron'
 import { clipboard } from 'electron'
 import { t } from '../../utils/i18n-helper'
 import { notificationModule } from '../notification'
@@ -27,6 +34,87 @@ import { buildApplyPayloadFromCopyAndPaste } from './clipboard-request-normalize
 import { withClipboardCaptureSuppressed } from './clipboard-capture-suppression'
 import { restoreClipboard, snapshotClipboard } from './clipboard-snapshot'
 
+export const CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE =
+  'CLIPBOARD_AUTOPASTE_UNSUPPORTED_PLATFORM'
+export const CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE =
+  'CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED'
+export const CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE = 'CLIPBOARD_AUTOPASTE_DEGRADED'
+
+export interface ClipboardAutoPastePlatformPolicy {
+  method: 'applescript-keystroke' | 'powershell-sendkeys' | 'xdotool-key'
+  requiresCapabilityCheck: boolean
+  defaultDelayMs: number
+}
+
+export interface ResolveClipboardAutoPastePolicyOptions {
+  platform?: NodeJS.Platform
+  capabilitySupportLevel?: 'supported' | 'best_effort' | 'unsupported'
+  capabilityIssueCode?: string
+  capabilityReason?: string
+  capabilityRecovery?: string
+}
+
+export function resolveClipboardAutoPastePolicy(
+  options?: ResolveClipboardAutoPastePolicyOptions
+): OSAdapterResult<ClipboardAutoPastePlatformPolicy> {
+  const capabilityLevel = options?.capabilitySupportLevel
+  const resolvePlatformOutcome = (
+    policy: ClipboardAutoPastePlatformPolicy,
+    defaultRecovery: string
+  ): OSAdapterHandlerResult<ClipboardAutoPastePlatformPolicy> => {
+    if (capabilityLevel === 'unsupported') {
+      return osAdapterUnsupported(
+        options?.capabilityIssueCode || CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE,
+        options?.capabilityReason || options?.capabilityRecovery || defaultRecovery
+      )
+    }
+    if (capabilityLevel === 'best_effort') {
+      return osAdapterDegraded(
+        options?.capabilityIssueCode || CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE,
+        {
+          value: policy,
+          recovery: options?.capabilityReason || options?.capabilityRecovery || defaultRecovery
+        }
+      )
+    }
+    return policy
+  }
+
+  return withOSAdapterResult<void, ClipboardAutoPastePlatformPolicy>({
+    platform: options?.platform,
+    darwin: () =>
+      resolvePlatformOutcome(
+        {
+          method: 'applescript-keystroke',
+          requiresCapabilityCheck: true,
+          defaultDelayMs: 150
+        },
+        'Grant macOS Accessibility and Automation permissions for System Events to enable auto-paste.'
+      ),
+    win32: () =>
+      resolvePlatformOutcome(
+        {
+          method: 'powershell-sendkeys',
+          requiresCapabilityCheck: true,
+          defaultDelayMs: 150
+        },
+        'Ensure Windows PowerShell is available and not blocked by execution policy to enable auto-paste.'
+      ),
+    linux: () =>
+      resolvePlatformOutcome(
+        {
+          method: 'xdotool-key',
+          requiresCapabilityCheck: true,
+          defaultDelayMs: 150
+        },
+        'Install xdotool in PATH on Linux to enable auto-paste.'
+      ),
+    unsupportedReasonCode: CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE,
+    unsupportedRecovery:
+      'Clipboard auto-paste is only supported on macOS, Windows, and Linux; copy-only mode remains available.'
+  })
+}
+
 export interface ClipboardAutopasteAutomationOptions {
   hasDatabase: () => boolean
   getItemById: (id: number) => Promise<IClipboardItem | null>
@@ -35,6 +123,7 @@ export interface ClipboardAutopasteAutomationOptions {
   primeFiles?: (files: string[]) => void
   markText?: (text: string) => void
   onWrite?: () => void
+  platform?: NodeJS.Platform
   logWarn: (message: string, data?: LogOptions) => void
   logError: (message: string, data?: LogOptions) => void
   logDebug: (message: string, data?: LogOptions) => void
@@ -62,6 +151,10 @@ function wait(ms: number): Promise<void> {
 
 export class ClipboardAutopasteAutomation {
   constructor(private readonly options: ClipboardAutopasteAutomationOptions) {}
+
+  private getPlatform(): NodeJS.Platform {
+    return this.options.platform ?? process.platform
+  }
 
   public toActionFailureResult(
     error: unknown,
@@ -103,7 +196,7 @@ export class ClipboardAutopasteAutomation {
         ),
         'Clipboard apply failed',
         {
-          platform: process.platform,
+          platform: this.getPlatform(),
           itemId: request?.id,
           pluginName: context.plugin?.name ?? null,
           autoPaste: request?.autoPaste !== false
@@ -117,7 +210,7 @@ export class ClipboardAutopasteAutomation {
       item = await this.options.getItemById(request.id)
     } catch (error) {
       return this.toActionFailureResult(error, 'Clipboard apply lookup failed', {
-        platform: process.platform,
+        platform: this.getPlatform(),
         itemId: request?.id,
         pluginName: context.plugin?.name ?? null,
         autoPaste: request?.autoPaste !== false
@@ -132,7 +225,7 @@ export class ClipboardAutopasteAutomation {
         ),
         'Clipboard apply failed',
         {
-          platform: process.platform,
+          platform: this.getPlatform(),
           itemId: request?.id,
           pluginName: context.plugin?.name ?? null,
           autoPaste: request?.autoPaste !== false
@@ -213,7 +306,7 @@ export class ClipboardAutopasteAutomation {
         return this.toActionFailureResult(
           error,
           'Voice text auto-paste failed',
-          { platform: process.platform },
+          { platform: this.getPlatform() },
           autoPasteFailedMessage()
         )
       }
@@ -377,16 +470,57 @@ export class ClipboardAutopasteAutomation {
   }
 
   private async simulatePasteCommand(): Promise<void> {
+    const platformPolicy = resolveClipboardAutoPastePolicy({ platform: this.options.platform })
     try {
-      const autoPasteCapability = await getAutoPasteCapabilityPatch()
-      if (autoPasteCapability.supportLevel === 'unsupported') {
-        throw new Error(
-          autoPasteCapability.reason ||
-            `Auto paste is not supported on platform: ${process.platform}`
+      if (platformPolicy.status === 'unsupported') {
+        throw Object.assign(
+          new Error(
+            platformPolicy.recovery ||
+              `Auto paste is not supported on platform: ${platformPolicy.platform}`
+          ),
+          {
+            code: platformPolicy.reasonCode,
+            recovery: platformPolicy.recovery
+          }
         )
       }
 
-      await sendPlatformShortcut('paste')
+      const autoPasteCapability = await getAutoPasteCapabilityPatch()
+      const effectivePolicy = resolveClipboardAutoPastePolicy({
+        platform: this.options.platform,
+        capabilitySupportLevel: autoPasteCapability.supportLevel,
+        capabilityIssueCode: autoPasteCapability.issueCode,
+        capabilityReason: autoPasteCapability.reason,
+        capabilityRecovery: autoPasteCapability.recovery
+      })
+      if (effectivePolicy.status === 'unsupported') {
+        throw Object.assign(
+          new Error(
+            effectivePolicy.recovery ||
+              `Auto paste is not supported on platform: ${effectivePolicy.platform}`
+          ),
+          {
+            code: effectivePolicy.reasonCode,
+            recovery: effectivePolicy.recovery
+          }
+        )
+      }
+
+      if (effectivePolicy.status === 'degraded') {
+        this.options.logDebug('Simulating paste command under degraded platform capability', {
+          meta: {
+            platform: effectivePolicy.platform,
+            reasonCode: effectivePolicy.reasonCode,
+            recovery: effectivePolicy.recovery
+          }
+        })
+      }
+
+      if (this.options.platform) {
+        await sendPlatformShortcut('paste', { platform: this.options.platform })
+      } else {
+        await sendPlatformShortcut('paste')
+      }
     } catch (error) {
       const failure = normalizeClipboardActionError(error, autoPasteFailedMessage())
       this.options.logError('Failed to simulate paste command', {
@@ -394,7 +528,7 @@ export class ClipboardAutopasteAutomation {
         meta: {
           code: failure.code,
           message: failure.message,
-          platform: process.platform
+          platform: platformPolicy.platform
         }
       })
       throw new ClipboardActionRuntimeError(failure.code, failure.message, failure.originalError)

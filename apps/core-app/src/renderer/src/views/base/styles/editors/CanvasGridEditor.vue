@@ -375,8 +375,8 @@ function setItemVisibility(itemId: string, visible: boolean): void {
 }
 
 .CanvasGridEditor-CanvasWrap {
-  border: 1px solid var(--tx-border-color-lighter);
-  border-radius: 12px;
+  border: 1px solid var(--shell-border, var(--tx-border-color-lighter));
+  border-radius: var(--shell-radius-card, 12px);
   background: color-mix(in srgb, var(--tx-bg-color) 90%, transparent);
   padding: 12px;
   min-height: 0;
@@ -405,7 +405,7 @@ function setItemVisibility(itemId: string, visible: boolean): void {
 
 .CanvasGridEditor-Item {
   user-select: none;
-  border-radius: 10px;
+  border-radius: var(--shell-radius-md, 10px);
   border: 1px solid var(--tx-border-color);
   background: color-mix(in srgb, var(--tx-color-primary-light-9) 35%, var(--tx-bg-color));
   padding: 6px 8px;
@@ -441,8 +441,8 @@ function setItemVisibility(itemId: string, visible: boolean): void {
 }
 
 .CanvasGridEditor-Panel {
-  border: 1px solid var(--tx-border-color-lighter);
-  border-radius: 12px;
+  border: 1px solid var(--shell-border, var(--tx-border-color-lighter));
+  border-radius: var(--shell-radius-card, 12px);
   background: var(--tx-bg-color-overlay);
   padding: 12px;
   display: flex;
