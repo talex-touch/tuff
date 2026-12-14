@@ -350,20 +350,23 @@ export function createPluginWatcherLifecycle(
 
   const start = async (): Promise<void> => {
     if (disposed) return
+    if (!quitListenerRegistered) {
+      deps.registerBeforeAppQuit(onBeforeAppQuit)
+      quitListenerRegistered = true
+    }
     try {
       const exists = await deps.pathExists(deps.pluginPath)
       if (disposed) return
       if (!exists) {
+        if (quitListenerRegistered) {
+          quitListenerRegistered = false
+          deps.unregisterBeforeAppQuit(onBeforeAppQuit)
+        }
         deps.log.warn('Plugin directory does not exist, skip initialization.', deps.pluginPath)
         return
       }
 
       deps.log.info('Initializing plugin module with root:', deps.pluginPath)
-
-      if (!quitListenerRegistered) {
-        deps.registerBeforeAppQuit(onBeforeAppQuit)
-        quitListenerRegistered = true
-      }
 
       deps.startDevWatcher()
       deps.startPeriodicResync()

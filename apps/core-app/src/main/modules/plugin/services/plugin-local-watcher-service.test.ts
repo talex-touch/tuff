@@ -226,4 +226,65 @@ describe('plugin-local-watcher-service', () => {
     expect(stopPeriodicResync).toHaveBeenCalledTimes(1)
     expect(stopWatching).toHaveBeenCalledTimes(1)
   })
+
+  it('aborts startup when BEFORE_APP_QUIT fires during pathExists before watchers start', async () => {
+    let releasePathExists!: (exists: boolean) => void
+    const pathExists = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          releasePathExists = resolve
+        })
+    )
+    const startDevWatcher = vi.fn()
+    const stopDevWatcher = vi.fn()
+    const startPeriodicResync = vi.fn()
+    const stopPeriodicResync = vi.fn()
+    const scanPlugins = vi.fn(async () => ['early-plugin'])
+    const loadPlugin = vi.fn(async () => true)
+    const startWatching = vi.fn()
+    const stopWatching = vi.fn(async () => undefined)
+    const quitListeners = new Set<() => void>()
+
+    const lifecycle = createPluginWatcherLifecycle({
+      pluginPath: '/plugins',
+      pathExists,
+      startDevWatcher,
+      stopDevWatcher,
+      startPeriodicResync,
+      stopPeriodicResync,
+      scanPlugins,
+      loadPlugin,
+      initialLoadPromises: [],
+      startWatching,
+      stopWatching,
+      registerBeforeAppQuit: (listener) => {
+        quitListeners.add(listener)
+      },
+      unregisterBeforeAppQuit: (listener) => {
+        quitListeners.delete(listener)
+      },
+      pluginTag: (name) => `[${name}]`,
+      log: silentLog,
+      onInitError: vi.fn()
+    })
+
+    const startPromise = lifecycle.start()
+    expect(quitListeners.size).toBe(1)
+
+    // Fire BEFORE_APP_QUIT while pathExists is still pending.
+    for (const listener of [...quitListeners]) listener()
+    expect(quitListeners.size).toBe(0)
+
+    releasePathExists(true)
+    await startPromise
+
+    expect(startDevWatcher).not.toHaveBeenCalled()
+    expect(startPeriodicResync).not.toHaveBeenCalled()
+    expect(scanPlugins).not.toHaveBeenCalled()
+    expect(loadPlugin).not.toHaveBeenCalled()
+    expect(startWatching).not.toHaveBeenCalled()
+    expect(stopDevWatcher).toHaveBeenCalledTimes(1)
+    expect(stopPeriodicResync).toHaveBeenCalledTimes(1)
+    expect(stopWatching).toHaveBeenCalledTimes(1)
+  })
 })
