@@ -266,3 +266,134 @@ export function createLocalPluginWatcherCallbacks(deps: LocalPluginWatcherCallba
     }
   }
 }
+
+export interface PluginWatcherLifecycleDeps {
+  pluginPath: string
+  pathExists: (targetPath: string) => Promise<boolean>
+  startDevWatcher: () => void
+  stopDevWatcher: () => void
+  startPeriodicResync: () => void
+  stopPeriodicResync: () => void
+  scanPlugins: () => Promise<string[]>
+  loadPlugin: (pluginName: string) => Promise<boolean>
+  initialLoadPromises: Promise<boolean>[]
+  startWatching: () => void
+  stopWatching: () => Promise<void> | void
+  registerBeforeAppQuit: (listener: () => void) => void
+  unregisterBeforeAppQuit: (listener: () => void) => void
+  pluginTag: (name: string) => string
+  log: LocalPluginWatcherLogger
+  onInitError: (error: unknown) => void
+}
+
+export interface PluginWatcherLifecycle {
+  start: () => Promise<void>
+  dispose: () => Promise<void>
+  isDisposed: () => boolean
+}
+
+/**
+ * Coordinates plugin watcher startup and idempotent teardown across both `PluginModule.onDestroy()`
+ * and `TalexEvents.BEFORE_APP_QUIT`, preventing watcher/interval leaks if disposal occurs before
+ * or during the initial async directory scan.
+ */
+export function createPluginWatcherLifecycle(
+  deps: PluginWatcherLifecycleDeps
+): PluginWatcherLifecycle {
+  let disposed = false
+  let quitListenerRegistered = false
+  let disposePromise: Promise<void> | null = null
+
+  const onBeforeAppQuit = (): void => {
+    void dispose()
+  }
+
+  const dispose = (): Promise<void> => {
+    disposed = true
+    if (disposePromise) {
+      return disposePromise
+    }
+
+    if (quitListenerRegistered) {
+      quitListenerRegistered = false
+      deps.unregisterBeforeAppQuit(onBeforeAppQuit)
+    }
+
+    disposePromise = (async () => {
+      const errors: unknown[] = []
+      try {
+        deps.stopDevWatcher()
+      } catch (error) {
+        errors.push(error)
+      }
+      try {
+        deps.stopPeriodicResync()
+      } catch (error) {
+        errors.push(error)
+      }
+      try {
+        await deps.stopWatching()
+      } catch (error) {
+        errors.push(error)
+      }
+      deps.log.info('Watchers closed.')
+      if (errors.length === 1) {
+        throw errors[0]
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, 'PLUGIN_WATCHER_TEARDOWN_FAILED')
+      }
+    })()
+
+    return disposePromise
+  }
+
+  const start = async (): Promise<void> => {
+    if (disposed) return
+    try {
+      const exists = await deps.pathExists(deps.pluginPath)
+      if (disposed) return
+      if (!exists) {
+        deps.log.warn('Plugin directory does not exist, skip initialization.', deps.pluginPath)
+        return
+      }
+
+      deps.log.info('Initializing plugin module with root:', deps.pluginPath)
+
+      if (!quitListenerRegistered) {
+        deps.registerBeforeAppQuit(onBeforeAppQuit)
+        quitListenerRegistered = true
+      }
+
+      deps.startDevWatcher()
+      deps.startPeriodicResync()
+
+      const initialPlugins = await deps.scanPlugins()
+      if (disposed) return
+
+      if (initialPlugins.length === 0) {
+        deps.log.info('No external plugins installed yet.')
+      } else {
+        deps.log.info(
+          `Discovered ${initialPlugins.length} plugin(s) on startup:`,
+          initialPlugins.map(deps.pluginTag).join(' ')
+        )
+        for (const pluginName of initialPlugins) {
+          if (disposed) return
+          deps.initialLoadPromises.push(deps.loadPlugin(pluginName))
+        }
+      }
+
+      if (disposed) return
+      deps.startWatching()
+    } catch (error) {
+      deps.onInitError(error)
+    }
+  }
+
+  return {
+    start,
+    dispose,
+    isDisposed: () => disposed
+  }
+}

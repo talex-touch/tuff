@@ -121,6 +121,7 @@ import {
 import { PluginIssueSnapshotService } from './services/plugin-issue-snapshot-service'
 import {
   createLocalPluginWatcherCallbacks,
+  createPluginWatcherLifecycle,
   restorePersistedEnabledPlugins
 } from './services/plugin-local-watcher-service'
 import { createPluginHostCapabilityBundle } from './services/plugin-host-capability-registry-service'
@@ -152,6 +153,7 @@ export type IPluginManagerWithInternals = IPluginManager & {
   pendingPermissionPlugins?: Map<string, { pluginName: string; autoRetry: boolean }>
   emitIssueDelta?: (plugin: ITouchPlugin) => boolean
   emitIssueReset?: (plugin: ITouchPlugin) => void
+  disposeWatchers?: () => Promise<void>
 }
 
 /**
@@ -1079,43 +1081,22 @@ function createPluginModuleInternal(
       log: watcherLogger
     })
 
-  const __init__ = (): void => {
-    void (async () => {
-      const exists = await fse.pathExists(pluginPath)
-      if (!exists) {
-        logWarn('Plugin directory does not exist, skip initialization.', pluginPath)
-        return
-      }
-
-      logModuleInfo('Initializing plugin module with root:', pluginPath)
-
-      __initDevWatcher()
-
+  const watcherLifecycle = createPluginWatcherLifecycle({
+    pluginPath,
+    pathExists: (targetPath) => fse.pathExists(targetPath),
+    startDevWatcher: __initDevWatcher,
+    stopDevWatcher: () => devWatcherInstance.stop(),
+    startPeriodicResync: () => {
       issueSnapshotService.startPeriodicResync({
         isBusy: () => loadingPlugins.size > 0 || reloadingPlugins.size > 0,
         getPlugins: () => plugins.values()
       })
-
-      touchEventBus.on(TalexEvents.BEFORE_APP_QUIT, () => {
-        void localProvider.stopWatching()
-        devWatcherInstance.stop()
-        issueSnapshotService.stopPeriodicResync()
-        logModuleInfo('Watchers closed.')
-      })
-
-      const initialPlugins = await localProvider.scan()
-      if (initialPlugins.length === 0) {
-        logModuleInfo('No external plugins installed yet.')
-      } else {
-        logModuleInfo(
-          `Discovered ${initialPlugins.length} plugin(s) on startup:`,
-          initialPlugins.map(pluginTag).join(' ')
-        )
-        for (const pluginName of initialPlugins) {
-          initialLoadPromises.push(loadPlugin(pluginName))
-        }
-      }
-
+    },
+    stopPeriodicResync: () => issueSnapshotService.stopPeriodicResync(),
+    scanPlugins: () => localProvider.scan(),
+    loadPlugin,
+    initialLoadPromises,
+    startWatching: () => {
       localProvider.startWatching(
         createLocalPluginWatcherCallbacks({
           pluginPath,
@@ -1132,12 +1113,25 @@ function createPluginModuleInternal(
           log: watcherLogger
         })
       )
-    })().catch((err) => {
+    },
+    stopWatching: () => localProvider.stopWatching(),
+    registerBeforeAppQuit: (listener) => {
+      touchEventBus.on(TalexEvents.BEFORE_APP_QUIT, listener)
+    },
+    unregisterBeforeAppQuit: (listener) => {
+      touchEventBus.off(TalexEvents.BEFORE_APP_QUIT, listener)
+    },
+    pluginTag,
+    log: watcherLogger,
+    onInitError: (err) => {
       pluginLog.error('Failed to initialize plugin module watchers', { error: err })
-    })
-  }
+    }
+  })
 
-  __init__()
+  ;(managerInstance as IPluginManagerWithInternals).disposeWatchers = () =>
+    watcherLifecycle.dispose()
+
+  void watcherLifecycle.start()
 
   return managerInstance
 }
@@ -1417,6 +1411,13 @@ export class PluginModule extends BaseModule {
     runCleanup(networkStatusCleanup)
     for (const disposer of this.transportDisposers) runCleanup(disposer)
     this.transportDisposers = []
+
+    const managerWithInternals = this.pluginManager as IPluginManagerWithInternals | undefined
+    try {
+      await managerWithInternals?.disposeWatchers?.()
+    } catch (error) {
+      cleanupErrors.push(error)
+    }
 
     const disableResults = await Promise.allSettled(
       [...(this.pluginManager?.plugins.values() ?? [])].map(async (plugin) => {

@@ -5,6 +5,7 @@ import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import { describe, expect, it, vi } from 'vitest'
 import {
   createLocalPluginWatcherCallbacks,
+  createPluginWatcherLifecycle,
   restorePersistedEnabledPlugins
 } from './plugin-local-watcher-service'
 
@@ -110,5 +111,119 @@ describe('plugin-local-watcher-service', () => {
     await callbacks.onReady()
     await callbacks.onReady()
     expect(loadPersistedState).toHaveBeenCalledTimes(1)
+  })
+
+  it('disposes watchers and resync idempotently, unregisters BEFORE_APP_QUIT, and awaits stopWatching', async () => {
+    let stopResolved = false
+    let releaseStop!: () => void
+    const stopWatching = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStop = () => {
+            stopResolved = true
+            resolve()
+          }
+        })
+    )
+    const startDevWatcher = vi.fn()
+    const stopDevWatcher = vi.fn()
+    const startPeriodicResync = vi.fn()
+    const stopPeriodicResync = vi.fn()
+    const startWatching = vi.fn()
+    const loadPlugin = vi.fn(async () => true)
+    const quitListeners = new Set<() => void>()
+
+    const lifecycle = createPluginWatcherLifecycle({
+      pluginPath: '/plugins',
+      pathExists: async () => true,
+      startDevWatcher,
+      stopDevWatcher,
+      startPeriodicResync,
+      stopPeriodicResync,
+      scanPlugins: async () => ['alpha'],
+      loadPlugin,
+      initialLoadPromises: [],
+      startWatching,
+      stopWatching,
+      registerBeforeAppQuit: (listener) => {
+        quitListeners.add(listener)
+      },
+      unregisterBeforeAppQuit: (listener) => {
+        quitListeners.delete(listener)
+      },
+      pluginTag: (name) => `[${name}]`,
+      log: silentLog,
+      onInitError: vi.fn()
+    })
+
+    await lifecycle.start()
+    expect(startDevWatcher).toHaveBeenCalledTimes(1)
+    expect(startPeriodicResync).toHaveBeenCalledTimes(1)
+    expect(loadPlugin).toHaveBeenCalledWith('alpha')
+    expect(startWatching).toHaveBeenCalledTimes(1)
+    expect(quitListeners.size).toBe(1)
+
+    // Calling dispose twice shares one awaited teardown and unregisters the quit listener.
+    const firstDispose = lifecycle.dispose()
+    const secondDispose = lifecycle.dispose()
+    expect(quitListeners.size).toBe(0)
+    expect(stopResolved).toBe(false)
+    releaseStop()
+    await Promise.all([firstDispose, secondDispose])
+
+    expect(stopResolved).toBe(true)
+    expect(stopDevWatcher).toHaveBeenCalledTimes(1)
+    expect(stopPeriodicResync).toHaveBeenCalledTimes(1)
+    expect(stopWatching).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents watcher startup and plugin loading when disposed during async scan', async () => {
+    let releaseScan!: (plugins: string[]) => void
+    const scanPlugins = vi.fn(
+      () =>
+        new Promise<string[]>((resolve) => {
+          releaseScan = resolve
+        })
+    )
+    const startDevWatcher = vi.fn()
+    const stopDevWatcher = vi.fn()
+    const startPeriodicResync = vi.fn()
+    const stopPeriodicResync = vi.fn()
+    const startWatching = vi.fn()
+    const stopWatching = vi.fn(async () => undefined)
+    const loadPlugin = vi.fn(async () => true)
+
+    const lifecycle = createPluginWatcherLifecycle({
+      pluginPath: '/plugins',
+      pathExists: async () => true,
+      startDevWatcher,
+      stopDevWatcher,
+      startPeriodicResync,
+      stopPeriodicResync,
+      scanPlugins,
+      loadPlugin,
+      initialLoadPromises: [],
+      startWatching,
+      stopWatching,
+      registerBeforeAppQuit: vi.fn(),
+      unregisterBeforeAppQuit: vi.fn(),
+      pluginTag: (name) => `[${name}]`,
+      log: silentLog,
+      onInitError: vi.fn()
+    })
+
+    const startPromise = lifecycle.start()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    await lifecycle.dispose()
+    releaseScan(['late-plugin'])
+    await startPromise
+
+    expect(loadPlugin).not.toHaveBeenCalled()
+    expect(startWatching).not.toHaveBeenCalled()
+    expect(stopDevWatcher).toHaveBeenCalledTimes(1)
+    expect(stopPeriodicResync).toHaveBeenCalledTimes(1)
+    expect(stopWatching).toHaveBeenCalledTimes(1)
   })
 })
