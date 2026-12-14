@@ -1,6 +1,6 @@
 # Tuff AI Stable TODO
 
-> 更新时间：2026-12-07
+> 更新时间：2026-12-15
 > 范围：Roadmap R2 / AI 2.5.0 Stable。主验收矩阵以 `04-implementation/Evidence-Matrix-AI-Stable-2026-06-18.md` 为准；全局执行顺序服从 [`TODO.md`](./TODO.md)，本文件不单独抢占稳定化窗口。
 
 ## 当前口径
@@ -15,7 +15,7 @@
 
 目标：后台配置收敛成三步——先添加供应商；在场景里为每个功能选供应商；供应商有模型时，再从该供应商的模型里选。
 
-现状（Provider Registry 后台与 `apps/nexus/server/utils/providerSceneSeed.ts`）：
+现状（Provider Registry 后台与原 `apps/nexus/server/utils/providerSceneSeed.ts`，`#2457` 后现位于 `apps/nexus-api/server/utils/providerSceneSeed.ts`）：
 
 - **添加供应商**：调用方式由 `vendor`（6 选 1，没有 Anthropic）、`metadata.adapterKey` 和 metadata 里的 `intelligenceType` 共同决定；能力要逐项手动声明，选到没有适配器支持的能力会被服务端拒绝。API Key 只能在新建时填，编辑页换不了；`authRef` 按名称生成，同名供应商的 Key 会互相覆盖。「拉取模型」会把模型列表整份替换成上游返回的全部模型。
 - **场景**：后台叫「能力路由」，分两种：桌面端写死 ID 的产品场景，和按能力自动生成的 `nexus.intelligence.<能力>`。后者由种子在缺失时创建，只绑定当时已启用的系统供应商，之后新加的供应商不会自动绑进去。能力名要在供应商、场景、绑定三处写得完全一致，运行时叫 `text.chat`，表里却是 `chat.completion`。
@@ -47,7 +47,7 @@
 4. 明确本地处理与可能触发的系统下载/提示，不因“原生”标签弱化隐私和网络行为说明。
 5. 先完成真实 Mac smoke 与目标系统版本矩阵，再进入默认启用或发布验收。
 
-## 2026-10 ~ 11 AI 运行时与 UI 增量落地
+## 2026-10 ~ 12 AI 运行时与 UI 增量落地
 
 > 注：本节补录 2026-10-10 以后已合入主线的非 Stable-manifest 运行时能力，不改变上方 `R2 AI Stable` 的 `--requireCurrentVersion` 当前版本重采要求（manifest baseline 仍为 `2.4.12-beta.8`，相对当前 CoreApp 版本仍需重采，版本号以 `apps/core-app/package.json` 为准）。
 
@@ -63,7 +63,8 @@
   - **仍开放**：`v2.4.15-beta.16+` 打包实机语音录制/历史重试/TTL 清理验收、百炼 DashScope 异步 `vocabulary_id` 同步后续支持（当前已透传 `providerOptions` 并文档化其异步约束），以及 Nexus `speechCatalogStore.ts` 为 Windows / Linux 补齐 `sherpa-onnx` 自动下发条目（当前仅发布 `darwin-arm64`；`darwin-x64` 已于 2026-12-03 随 macOS Intel 退役移除范围）。
 - **2026-11-29 ~ 12-03 Wave 2 智能体能力落地与 Stable 门禁核对（PR `#2374` / `#2377` / `#2389` / `#2400`）**：
   - **已入 `origin/master` & Wave 0/1 加固**：有界 Working 轨迹面板（`#2374`）、A2A Host（`#2377`/`#2389`）、Secret Vault Broker Phase 1（`0059_secret_vault`，`#2389`）、`LocalKnowledgeEngine` 本地嵌入混合检索（`#2377`）、ContextHygiene Memory P2 作用域隔离（`0058`，`#2389`）及 `intelligence-uikit` UX 工作流同步（`#2400`）已入主线；Wave 0/1 已落地 `A2AClient` 同源/SSRF/流读边界、Tool Gateway 凭据路径拒绝与 `pi-cli-provider` / `chatLangChain` 契约加固。
-  - **R2 Stable 严格门禁现状（2026-12-07 `v2.4.15-beta.19` 复核，仍 FAIL）**：`COREAPP_VISIBLE_EXPERIENCE_SURFACES` 已收口为 **11 个现役 surface**（2 个已退役 Assistant surface 已从校验器移除，仅保留在 2026-06-18 历史 manifest 中）；`visible:experience:verify --requireCurrentVersion`（见下方完整严格命令）在干净检出下存在 **5 项失败**——`baselineVersion=2.4.12-beta.8` vs `2.4.15-beta.19`、`0905547c2` 删除的 `startup-packaged-{hot,cold}-runs-2026-06-21` 两份单次运行报告缺失，以及 manifest 引用的 2 份未入库本地 OCR 产物 `raw/packaged-ai-ask-ocr-forced-feature-updated-plugin-after-wait{-probe.json,.png}` 缺失（仅在留有未跟踪 `raw/` 的本机工作区表现 3 项失败）。`2026-12-07` 已在官方签名 `/Applications/Tuff.app`（`2.4.15-beta.19`）实跑通过 `app-index-workbench`（4/4）、`browser-login-recovery`（`browser-open-failure` `ok=true`）与 `workflow-use-model-review-queue`（4/4），剩余 Ollama 依赖项（`corebox-ai-ask` `AI-STABLE-01/02/08`、`omnipanel-writing-tools`）、Nexus `provider-registry-observability` 与 `#337` 版本绑定语义决策（精确匹配滚动 beta vs 绑定最新稳定版）待后续在配齐本地 Ollama 环境后整批重采闭环。
+  - **R2 Stable 严格门禁现状（2026-12-07 `v2.4.15-beta.19` 复核，2026-12-15 决策同步，仍 FAIL）**：`COREAPP_VISIBLE_EXPERIENCE_SURFACES` 已收口为 **11 个现役 surface**（2 个已退役 Assistant surface 已从校验器移除，仅保留在 2026-06-18 历史 manifest 中）；`visible:experience:verify --requireCurrentVersion`（见下方完整严格命令）在干净检出下存在 **5 项失败**——`baselineVersion=2.4.12-beta.8` vs 当前 `apps/core-app/package.json`（已推进至 `2.4.17-beta.2`）、`0905547c2` 删除的 `startup-packaged-{hot,cold}-runs-2026-06-21` 两份单次运行报告缺失，以及 manifest 引用的 2 份未入库本地 OCR 产物 `raw/packaged-ai-ask-ocr-forced-feature-updated-plugin-after-wait{-probe.json,.png}` 缺失（仅在留有未跟踪 `raw/` 的本机工作区表现 3 项失败）。`2026-12-07` 已在官方签名 `/Applications/Tuff.app`（`2.4.15-beta.19`）实跑通过 `app-index-workbench`（4/4）、`browser-login-recovery`（`browser-open-failure` `ok=true`）与 `workflow-use-model-review-queue`（4/4）。**`2026-12-15` 用户决策已明确**：`#337` AI visible-experience strict gate **继续跟踪滚动 beta（保持 `--requireCurrentVersion` 校验，不退回只绑定旧稳定版）**，待配齐本地 Ollama 环境后按最新滚动 beta（当前 `2.4.17-beta.2`）整批重采闭环（含 `corebox-ai-ask` `AI-STABLE-01/02/08`、`omnipanel-writing-tools` 与 Nexus `provider-registry-observability`）。
+- **2026-12-15 Browser Workspace 2.5.2 决策同步**：此前暂缓的 Browser Workspace Phase 3（`adblock-rust`、智能暗色模式）已按用户决策**恢复推进**（同步记录于 [`TODO.md`](./TODO.md)）；本条不改变 R2 AI Stable 与全局执行顺序。
 - **2026-12-06 PR `#2419`（macOS 原生窗口 / MCP 可观测 / ContextHygiene P3 / AI Wave B）**：
   - **MCP 断连端到端 UI 呈现实闭环（`#971`）**：`ToolRegistry`（读取 `result.error.detail` 保留 `MCP_*` 错误码）-> `PiAgentRuntimeHost`/worker/protocol -> `HomeMessageRow.vue`（`mcp-tool-failure.ts`）、`HomePreviewActivity.vue` 与中英文 i18n，端到端向用户暴露断连原因与可操作修复动作。
   - **ContextHygiene P2/P3 记忆治理与 `#970` 重试观测**：落地 P2/P3 TTL 与使用频率衰减、显式 `supersedes` 与 `conflictKey` 持久化（不含 `topic:*` 误替换、排除 URL 误提取、拒绝已 tombstone ID 覆盖活记忆及 `shouldSupersede: false` 保留显式取代），并在 `tuff-intelligence-runtime.ts` 补齐 `#970` 工具重试日志可观测性；同步补齐 `intelligence-wave-b.regression.test.ts`（SSE 断线、鉴权与渠道矩阵集成回归，严守“调度器决定执行器”不变量）。

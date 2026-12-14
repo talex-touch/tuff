@@ -1,7 +1,7 @@
 # Nexus Performance TODO
 
-> 更新时间：2026-12-06
-> 范围：`apps/nexus` 文档站、生态站、Dashboard、Provider Registry、Data Governance 与公开控制台性能收口。全局执行顺序服从 [`TODO.md`](./TODO.md)。
+> 更新时间：2026-12-15
+> 范围：现役 Nexus Razor 架构（`apps/nexus-api`、`apps/nexus-console`、`apps/tuff-web`、`apps/tuffex-docs`；原单体 `apps/nexus` 已于 PR `#2457` 物理删除，下方 2026-06~11 性能收口条目保留为历史档案）。全局执行顺序服从 [`TODO.md`](./TODO.md)。
 
 ## Goal
 
@@ -138,7 +138,7 @@
 | production chunk / payload / CSS | guarded | docs/store/dashboard/landing/public-info/auth source boundary、docs 全量正文 SSG + `hasRenderedDocsBody()` 守卫、client Content SQLite zero-runtime guard、静态 route files、初始 JS/CSS budget、worker/dist budget、Worker sourcemap retention、PWA precache trim、remote font artifact guard、local static HAR/screenshot smoke 与 local Wrangler runtime smoke 已有守卫；仍需 deployed Cloudflare Pages preview HAR 作为最终结论。 |
 | 首页 warnings | guarded | `Invalid scope`、async lifecycle `onBeforeUnmount` 与 ScrollTo `autoKill` 配置已修复；desktop/mobile local Wrangler 加载、滚动、截图 smoke warning/error `0`。WebGL `ReadPixels` 在当前干净 Chrome 样本中未复现。 |
 
-## 2026-10 ~ 11 进度同步（Admin Console 与发布基础设施）
+## 2026-10 ~ 12 进度同步（Admin Console、Razor 2-Worker 整合与发布基础设施）
 
 - **Admin Console 迁移实查校正与退役 AI 运行时清理**：
   - **已入 `origin/master`**：代码库实查确认全部 **13/13 个活跃**管理页（`analytics`、`audits`、`emergency`、`governance`、`images`、`intelligence-audits`、`intelligence-overview`、`provider-registry`、`reviews`、`risk`、`subscriptions`、`updates`、`users`）均已使用 `<AdminPageShell>`（原“13/16 ... 余 `index`、`codes`、`credits` 3 页”口径误将 3 个重定向桩计作未迁移页；`index.vue` → `/admin/analytics` 与 `credits.vue` → `/admin/users` 已在主线为路由级重定向）；退役后台 AI Agent 运行时（`/api/admin/intelligence-agent/*`、`intelligence-lab/*` 及分析页 AI 面板，`14cbc855c`）已彻底移除。
@@ -148,14 +148,20 @@
 - **CI 门禁补齐与数据原子性加固（已入 `origin/master`）**：
   - **`#1776` CI 门禁回填（PR `#2331` `a10c80009`）**：在 `.github/workflows/ci.yml` `job_nexus` 重新接入曾静默丢失的 `check:demo-registry`（+ `check-demo-registry-orphans.mjs --self-test`）与确定性 `audit:contrast:self-test`。
   - **`#1788` 遥测 / 隐私删除 / 积分原子幂等生命周期（PR `#2332` `8b18bcb15`，`Refs #1788`）**：补齐 CoreApp outbox 确定性 `X-Idempotency-Key` + 2xx ACK 校验、Nexus 单 `db.batch()` 遥测/治理/严格回执与并发冲突回滚、单 `db.batch()` 账户删除/脱敏导出与 30 天终结器（`privacy-deletions` + `maintenance-worker`）、以及 Credits 原子调账与 `400`/`402`/`409`/`503` 错误映射；**仍待**完成受控 Preview / 生产 soak 证据方可关闭 `#1788`。
-- **多渠道支付抽象实查现状（仍待产品/商业拍板）**：当前仓库仅存在 56 行未使用骨架（`apps/nexus/server/utils/billing/{types,registry,index}.ts`），0 个支付 provider、0 条 `/api/billing/*` 或 `/api/payments/*` 路由、0 调用方；线上仅运行激活码与内部积分账本，受阻于 [`Pricing-SoT-2026-06-18.md`](./04-implementation/Pricing-SoT-2026-06-18.md) §4 商业与支付渠道决策。
+- **多渠道支付抽象已正式退役/删除（2026-12-15 决策）**：原 56 行未使用骨架（`apps/nexus/server/utils/billing/{types,registry,index}.ts`）已随 PR `#2457`（`faf2980f1`）物理删除旧 `apps/nexus` 时一并移除，`apps/tuff-web` 残留的 Clerk Pricing Table 死 i18n 键（`pricing.missingTable` / `pricing.loading`）亦已清除；不再规划或接入 Stripe / Alipay / WeChat Pay / Paddle / Clerk Pricing Table 等第三方支付/结账通道，线上维持**激活码 / 订阅权限分层**（`subscriptionStore.ts`、`/api/subscription/*`）与**内部 AI 积分账本**（`creditsStore.ts`、`creditPricingStore.ts`、`/api/credits/*`），详见 [`Pricing-SoT-2026-06-18.md`](./04-implementation/Pricing-SoT-2026-06-18.md) §4。
 - **代码侧构建/预算门禁与本地 preview 阻断已清零（2026-11-23）**：下方 `2026-10-24` 记录的 `build:analyze-worker` 体积与 route-level 初始资产预算回归已通过 PR `#2230` 与 PR `#2255`（`a5532b389`）收口并接入 `.github/workflows/ci.yml` `job_nexus` 阻断门禁；线上探针暴露的全部代码侧阻断（hydration mismatch、route `_nuxt`/docs 请求扇出、bfcache 与 collector 解析/探针问题）已通过 PR `#2265`（`5c3e67a33`）修复并在本地 `wrangler pages dev` + Playwright 复验通过，未放宽任何门禁阈值。当前仅剩外部 `--require-deployed-preview` Cloudflare Pages 真实 preview 部署及操作员 `--auth-state` / `--provider-callback-evidence` 采集项保持开放。
 - **2026-11-28 ~ 12-03 Nexus Razor 拆包与生产割接阻断同步（PR `#2345`/`#2362`/`#2369`/`#2371`/`#2389`）**：
   - **已入 `origin/master`**：TuffEx 组件文档已拆分为独立 Nuxt SSG 站点 `apps/tuffex-docs`（`/tuffex/*`，PR `#2345`，TuffEx 推进至 `0.9.15` / 多框架 `0.3.2`）；Nexus 拆分为 `apps/nexus-api`（Nitro/H3 API）、`apps/tuff-web`（Nuxt 4 Pure SSG）与 `apps/nexus-console`（Vite+Vue3 SPA）（PR `#2362` `632be3500`），同步落地 AI 供应商抽屉配置与协议自适应探测（PR `#2369` `22331ec8f`）、带查询参数控制台路由修复（PR `#2371` `107b49946`）及 Nexus 中文 `t()` 回退清零与守卫（PR `#2389` `aefeeb583`；余 `governance.vue` i18n 债务待清）。
   - **2026-12-05 ~ 12-06 Nexus Razor 生产推进与线上验证同步（PR `#2414` + 生产三 Worker 发布）**：
     1. **路由齐平已收口（176 条现役路由）**：复查 `apps/nexus`（323 条）与 `apps/nexus-api`（176 条）差额，确认其余差额均为 `check-api-routes.mjs` 显式退役前缀；PR `#2414` 补齐 6 条非退役生产路由（`admin-bootstrap` 别名、`admin/exchange/history`、`admin/maintenance/retention`、`admin/users/[id]/deletion`、`internal/maintenance/[task]`）及 Cookie 同源 CSRF、`nexus-console` CSRF 403 重试与 `tuff-web` 多语言重定向/站点地图对齐。
     2. **生产三 Worker 已更新至最新主线并完成线上实测（2026-12-06）**：`tuff-nexus-api`、`tuff-nexus-console`、`tuff-web` 均已承接 `https://tuff.tagzxia.com` 生产流量并更新至 `#2413`+`#2414` 安全加固版本（替代 12-02 旧版部署）；线上实测 `/`、`/en`、`/zh`、`/sign-in`、`/dashboard`、`/admin`、`/api/auth/{providers,csrf}`、`/api/releases`、`/api/store/plugins`、`/_tuff-web/*`、`/_console/*` 均返回 `200`，新增管理端接口均正确鉴权拦截（`401`），`/api/internal/maintenance/retention` 无密钥 fail-closed `404`，管理端恶意 Origin CORS 预检返回 `403`；同时发现并修复 `tuff-web` 的 `/docs/* -> /en/docs/:splat 308` 导致 `/docs/llms.txt` 与 `/docs/search-index.{en,zh}.json` 线上 `404` 的真实缺陷。
-    3. **剩余生产运维项**：`.github/workflows/nexus-razor-ci.yml` 继续保持手动 `workflow_dispatch` + `CUTOVER` 门禁；`tuff-nexus-api` 当前已配 11 项生产密钥（`AUTH_SECRET`、`APP_AUTH_JWT_SECRET`、`ADMINSECRET`/`ADMIN_SECRET`、GitHub/LinuxDo OAuth、插件签名与 Provider 加密密钥等），如启用邮件登录、实时汇率刷新、独立下载签名轮换或内部维护端点，需补配 `RESEND_API_KEY`、`EXCHANGE_RATE_API_KEY`、`RELEASE_DOWNLOAD_SIGNING_SECRET` 与 `MAINTENANCE_SECRET`（后两者未配时分别有 HKDF 回退与 fail-closed `404` 保护）；旧 `tuff` Pages 项目未擅自删除。
+    3. **历史运维记录（2026-12-06，已由下方 2026-12-12 ~ 12-15 整合收口替代）**：当时 `tuff-nexus-api` 已配 11 项生产密钥，余 4 项可选密钥待补。
+  - **2026-12-12 ~ 12-15 Nexus 生产整合与路由恢复（PR `#2453` / `#2456` / `#2457` / `#2460`）**：
+    1. **Cloudflare 6 → 2 Worker 整合（PR `#2456` `d24f05033`，前置 `#2453` `b0ecca9af`）**：将原有 6 个 Cloudflare Workers 收口为 **2 个现役生产 Worker**——`tuff-nexus-api`（承载 `tuff.tagzxia.com/*` API 与合并后的静态资产 `.dist-cf-unified`，单条 8h 合并维护 cron + 5m ASR cron，满足 Cloudflare Free 5-cron 上限）与 `tuffex-docs`（承载独立 TuffEx 文档站 `tuffex.tagzxia.com`）。
+    2. **旧 `apps/nexus` 单体物理删除（PR `#2457` `faf2980f1`）**：彻底移除历史 `apps/nexus/` 单体目录（含原 56 行未使用支付骨架）、仓库根 `wrangler.toml`、旧 `nexus-dev-supervisor.mjs` 与 `patch-nuxt-content-serialize.mjs`；`tuff-nexus-api` 直接拉取并提供 `/_console` 资产。
+    3. **CloudSync 与 CoreApp 19 条路由恢复及端到端加固（PR `#2460` `646cce608`）**：在 `apps/nexus-api` 恢复全部 19 条 CoreApp 依赖路由（现役路由 **`176 -> 195`** 条，由 `apps/nexus-api/build/core-app-routes.json` 与 `check-api-routes.mjs` 守卫）：`/api/credits/summary`、`/api/subscription/status`、`/api/v1/devices/attest`、5 条 `/api/v1/keys/{issue-device,list,recover-device,register,rotate}`、2 条 `/api/v1/quotas/{index,validate}`、3 条 `/api/v1/sync/{handshake,pull,push}` 及 6 条 `/api/v1/sync/blobs/{prepare,prepare-chunked,upload,chunks/upload,chunks/commit,[blob_id]/download}`；同步加固并发控制、配额记账、Nitro CF 请求体适配/预缓冲上限与原子批量守卫。
+    4. **生产密钥全部补齐（11 → 15 项）**：`tuff-nexus-api` 原 4 项可选生产密钥（`RESEND_API_KEY`、`EXCHANGE_RATE_API_KEY`、`RELEASE_DOWNLOAD_SIGNING_SECRET`、`MAINTENANCE_SECRET`）均已配齐上线，生产密钥总数达到 **15** 项。
+    5. **Nexus 多渠道支付退役 & TuffEx 文档链完成**：确认放弃/删除 Nexus 多渠道支付（见上条与 `Pricing-SoT-2026-06-18.md` §4）；`apps/tuffex-docs` 同步完成 `tuffex@0.9.15` 6 包拆分、模板自定义 CSS 清零（PR `#2446` / `#2448`）及垂直发布链、统一 Nuxt 扫描器与隔离 `v1` 预览（PR `#2454` `43012093b`）。
 
 ## 2026-10-24 本轮剩余
 
@@ -173,7 +179,9 @@
 
 ## 下批建议顺序
 
-1. 跑 deployed Cloudflare Pages preview HAR：先用 `cd apps/nexus && node scripts/collect-deployed-preview-evidence.mjs` dry-run 核对采集计划，再用 `--base-url https://<cloudflare-pages-preview-host>`、必要的 `--auth-state output/playwright/<storage-state>.json` 与真实 OAuth 回调摘要 `--provider-callback-evidence output/playwright/<provider-callback-evidence>.json` 采集 docs / store / dashboard / landing / `/new` / auth callback smoke，生成 `output/playwright/nexus-cloudflare-pages-preview-runtime-smoke-YYYY-MM-DD.{json,md}` 与 HAR sidecars，然后跑 `cd apps/nexus && node build/check-runtime-evidence.mjs --require-deployed-preview` 作为 production 结论最终证据。
+> 注（2026-12-15）：原单体 `apps/nexus` 已于 PR `#2457` 物理删除，Cloudflare 已整合为 2 个 Worker（`tuff-nexus-api` + `tuffex-docs`，PR `#2456`）；下方条目保留为原 `#324` 外部验收记录，后续实测或收口应基于现役 Razor 2-Worker 架构（`https://tuff.tagzxia.com` 与 `https://tuffex.tagzxia.com`）执行，不再执行已删除的 `apps/nexus` 本地脚本。
+
+1. 原 `apps/nexus` deployed Cloudflare Pages preview HAR 方案已随 `#2456`/`#2457` 退役；若继续追踪 `#324`，需基于 `tuff-nexus-api` + `tuff-web` + `nexus-console` 的统一线上生产/预览域名重新界定 HAR、bfcache、OAuth 与 authenticated dashboard 采证边界（或直接归档关闭旧单体议题）。
 2. Back/forward cache 与 authenticated dashboard 二轮实测。
 3. 真实 OAuth provider callback smoke。
 

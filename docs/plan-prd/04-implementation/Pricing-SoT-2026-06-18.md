@@ -1,8 +1,9 @@
 # Pricing SoT
 
-> 更新时间：2026-06-18
+> 更新时间：2026-12-15
 > 2026-09-11 修订：§3.1 记录 Nexus 服务端内部 credit 记账口径（单价、月度赠额、预留/结算）。§1/§2 的公开口径不变。
 > 2026-10-24 修订：§2 写明层级顺序 `FREE < PLUS < PRO < TEAM < ENTERPRISE`，Pro 包含 Plus 全部能力；此前代码里 PLUS 排在 PRO 之上，已随之更正。公开口径不变。
+> 2026-12-15 修订：§4 正式记录 **Nexus 多渠道支付已退役/放弃**（不再接入 Stripe / Alipay / WeChat Pay / Paddle / Clerk Pricing Table 等第三方支付/结账通道）；线上保持**激活码 / 订阅分层 + 内部 AI 积分账本（§3.1）**。原 `apps/nexus/server/utils/billing/*` 56 行未使用骨架已随 PR `#2457`（`faf2980f1`）连同旧 `apps/nexus` 物理删除，`tuff-web` 残留的 Clerk Pricing Table 死 i18n 键已一并清除。
 > 定位：当前公开定价、套餐分层与待决策项的单一口径。本文是 pricing 决策入口。
 
 ## 1. 当前公开口径
@@ -13,7 +14,7 @@
 
 ## 2. 套餐分层状态
 
-层级从低到高排列，每一层包含前面各层的全部能力。各层的周 AI 额度、团队席位与能力开关在 Nexus `server/utils/planCatalog.ts`，SDK 的 `DEFAULT_PLAN_QUOTAS` 与它同步。
+层级从低到高排列，每一层包含前面各层的全部能力。各层的周 AI 额度、团队席位与能力开关在 Nexus `apps/nexus-api/server/utils/planCatalog.ts`，SDK 的 `DEFAULT_PLAN_QUOTAS` 与它同步。
 
 | 层级 | 当前状态 | 可表达内容 | 禁止表达 |
 | --- | --- | --- | --- |
@@ -58,11 +59,17 @@
 | Team seat | 暂不公开 | seat 单价、owner/member 差异、最低席位数 |
 | AI credits 对外报价 | 暂不公开（内部记账口径见 §3.1，已定） | 免费额度是否随 GA 调整、超额购买、provider 成本换算 |
 | Pioneer 保价 | 暂不公开 | 是否永久、是否限核心能力、是否限团队规模 |
-| Checkout provider | 暂不承诺 | Clerk Pricing Table / Stripe / Paddle / 内部授权码的最终选择 |
+| Nexus 多渠道支付 / Checkout provider | **已正式退役/放弃（2026-12-15 拍板）** | 不再接入 Stripe / Alipay / WeChat Pay / Paddle / Clerk Pricing Table 第三方支付或结账通道；线上保持激活码 / 订阅分层 + 内部 AI 积分账本（§3.1） |
+
+### 4.1 2026-12-15 决策：退役 Nexus 多渠道支付
+
+- **决定**：Nexus 多渠道支付能力正式放弃并清理，不再作为商业或工程阻塞项推进。
+- **现行线上模型**：仅保留**激活码 / 订阅权限分层**（`subscriptionStore.ts`、`planCatalog.ts`、`/api/subscription/*`）与**内部 AI 积分记账 / 配额账本**（`creditsStore.ts`、`creditPricingStore.ts`、`/api/credits/*`、§3.1），不建设 `/api/billing/*`、`/api/payments/*` 或第三方支付回调通道。
+- **清理状态**：旧 56 行未使用骨架 `apps/nexus/server/utils/billing/{types,registry,index}.ts` 已随 PR `#2457` 删除旧 `apps/nexus` 时物理移除；`apps/tuff-web` 残留的 `pricing.missingTable`（`NUXT_PUBLIC_CLERK_PRICING_TABLE_ID`）与 `pricing.loading` 死文案键已清理；`apps/nexus-api`、`apps/nexus-console`、`apps/tuff-web` 与 `packages/` 不再包含第三方支付/结账桩代码。
 
 ## 5. UI / 文案规则
 
-- Pricing 页面缺配置时，只能显示 Pioneer 免费阶段或 pricing table 未配置提示。
+- Pricing 页面仅展示 Pioneer 免费阶段、权限分层占位与等候名单入口，不再保留第三方 Pricing Table 或支付结账占位。
 - 禁止返回 mock payment URL、伪成功购买结果或固定假价格。
 - `FREE / PLUS / PRO / TEAM / ENTERPRISE` 只能作为权限层级、feature gate 或未来占位展示。
 - 任何新增价格、credits 单价、团队席位价，必须同步 `README`、`TODO`、Roadmap、Quality Baseline、Nexus pricing UI 与 CHANGES。
@@ -70,6 +77,6 @@
 ## 6. 下一步
 
 1. 确认 GA 前 Pioneer 权益边界。
-2. 制定 Pro / Team 首版候选价格和 credits 配额。
-3. 选择正式 checkout / billing provider。
-4. 如需推进订阅/credits/团队计费，基于本文新建当前 PRD，不恢复旧订阅方案。
+2. 制定 Pro / Team 首版候选价格和 credits 配额（若未来推出付费层，仍优先沿用激活码/外部授权分发，不恢复 Nexus 内置多渠道支付）。
+3. ~~选择正式 checkout / billing provider~~（2026-12-15 已退役：不再接入 Nexus 多渠道支付）。
+4. 如需推进订阅/credits/团队计费扩展，基于本文新建当前 PRD，不恢复旧支付/订阅方案。
