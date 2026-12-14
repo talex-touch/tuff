@@ -1,5 +1,4 @@
 import type { MaybePromise, ModuleInitContext, ModuleKey } from '@talex-touch/utils'
-import type { FlowDispatchOptions, FlowPayload } from '@talex-touch/utils/types/flow'
 import type {
   IPluginManager,
   ITouchPlugin,
@@ -9,26 +8,19 @@ import type {
   PluginInstallRequest,
   PluginInstallSummary
 } from '@talex-touch/utils/plugin/providers'
-import type {
-  ITuffTransportMain,
-  PluginActivationIdentity
-} from '@talex-touch/utils/transport/main'
+import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import type {
   PluginApiUninstallRequest,
   PluginApiUninstallResponse,
   PluginInstallSourceResponse
 } from '@talex-touch/utils/transport/events/types'
 import type { PluginWithSource } from '../../service/store-api.service'
-import { lookup } from 'node:dns/promises'
-import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import fsp from 'node:fs/promises'
 import * as util from 'node:util'
-import { app, BrowserWindow, dialog, shell, type SaveDialogOptions } from 'electron'
+import { app } from 'electron'
 import fse from 'fs-extra'
 import { sleep } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
-import { spawnSafe } from '@talex-touch/utils/common/utils/safe-shell'
 import { parseManifestPermissions } from '@talex-touch/utils/permission'
 import { PluginStatus } from '@talex-touch/utils/plugin'
 import {
@@ -53,7 +45,6 @@ import {
   triggerUpdateCheck
 } from '../../service/store-api.service'
 import { performStoreHttpRequest } from '../../service/store-http.service'
-import { discoverNativeBrowsers } from '../../utils/browser-inventory'
 import { createLogger } from '../../utils/logger'
 import { tempFileService } from '../../service/temp-file.service'
 import type { PluginDataDispositionCoordinator } from './plugin-data-disposition'
@@ -68,120 +59,21 @@ import {
   type PluginSecretCleanupService,
   type PluginSecretVaultBindingAdapter
 } from './services/plugin-secret-cleanup-service'
-import { openValidatedExternalUrl } from '../../utils/external-url-policy'
-import { onLocaleChange, t } from '../../utils/i18n-helper'
 import { BaseModule } from '../abstract-base-module'
-import { flowBus } from '../flow-bus/flow-bus'
 import { getNetworkService } from '../network'
 import { databaseModule } from '../database'
 import { getPermissionModule } from '../permission'
 import {
-  getPluginAiOrchestratorPort,
-  getPluginCloudAuthPort,
-  getPluginIntelligenceContextPort,
-  getPluginVoicePort
-} from './plugin-ports'
-import {
   clearPluginLocalizationEntries,
-  getHostLocale,
   registerPluginLocalizationChannels
 } from './plugin-localization-channels'
 import { DevServerHealthMonitor } from './dev-server-monitor'
 import { shouldInstallPluginRuntimeServiceByDefault } from './plugin-runtime-rollout'
-import { getClipboardHostService } from '../clipboard/clipboard-host-service'
-import { createPluginBusinessCapabilities } from './host/plugin-business-capabilities'
 import {
   createPluginPreferencesAndUiBundle,
   type PluginPreferencesAndUiBundle
 } from './plugin-preferences'
-import type {
-  PluginBusinessCapabilities,
-  PluginBusinessClipboardHostService,
-  PluginBusinessNetworkService
-} from './host/plugin-business-capabilities'
-import {
-  createFixedPluginBrowserDataService,
-  createPluginBrowserDataCapabilities,
-  createPluginBrowserDataSqliteQuery,
-  type PluginBrowserDataSourceId
-} from './host/plugin-browser-data-capabilities'
-import {
-  createFixedPluginBrowserOpenService,
-  createPluginBrowserOpenCapabilities,
-  createPluginBrowserOpenProcess
-} from './host/plugin-browser-open-capabilities'
-import {
-  createPluginHostNexusService,
-  createPluginRequestReplyCapabilities
-} from './host/plugin-host-request-reply'
-import { createPluginVoiceCapabilities } from './host/plugin-voice-capabilities'
-import { createPluginLanguageCapabilities } from './host/plugin-host-language-capabilities'
-import { createPluginRecommendationCapabilities } from './host/plugin-host-recommend-capabilities'
-import { getPluginRecommendationApi } from '../box-tool/search-engine/recommendation/plugin-recommendation-api'
-import type {
-  PluginVoiceHostService,
-  PluginVoiceStreamEvent
-} from './host/plugin-voice-capabilities'
-import type { VoiceAsrStreamEvent } from '@talex-touch/utils/transport/sdk/domains/voice'
-import { createPluginIntelligenceCapabilities } from './host/plugin-intelligence-capabilities'
-import { createPluginIntelligenceHostService } from './host/plugin-intelligence-host-service'
-import { createPluginIntelligenceContextCapabilities } from './host/plugin-intelligence-context-capabilities'
-import { createPluginIntelligenceContextHostService } from './host/plugin-intelligence-context-host-service'
-import { createPluginIntelligenceContextStreamCapabilities } from './host/plugin-intelligence-context-stream-capabilities'
-import { createPluginIntelligenceContextStreamHostService } from './host/plugin-intelligence-context-stream-host-service'
-import {
-  createFixedPluginSnipasteDiscovery,
-  createFixedPluginSnipasteExecutor,
-  createPluginSnipasteProcess,
-  createPluginSnipasteProcessCapability
-} from './host/plugin-process-capabilities'
-import {
-  createFixedPluginSystemActionConfirmation,
-  createFixedPluginSystemActionExecutor,
-  createPluginSystemActionCapabilities,
-  createPluginSystemActionProcess
-} from './host/plugin-system-capabilities'
-import {
-  createFixedPluginWindowManagerService,
-  createPluginWindowManagerCapabilities,
-  createPluginWindowManagerProcess
-} from './host/plugin-window-manager-capabilities'
-import {
-  createFixedPluginWindowPresetExecutor,
-  createPluginWindowPresetCapabilities,
-  createPluginWindowPresetProcess
-} from './host/plugin-window-preset-capabilities'
-import {
-  createFixedPluginWorkspaceScriptHost,
-  createPluginWorkspaceScriptCapabilities,
-  createPluginWorkspaceScriptProcess,
-  resolvePluginWorkspacePackageManagerPath
-} from './host/plugin-workspace-script-capabilities'
-import {
-  createFixedPluginHostsService,
-  createPluginHostsCapabilities,
-  type TrustedPluginHostsService
-} from './host/plugin-hosts-capabilities'
-import {
-  createFixedPluginVscodeProjectsService,
-  createPluginVscodeProjectsCapabilities,
-  type PluginVscodeProjectIdentityProof,
-  type PluginVscodeProjectKind
-} from './host/plugin-vscode-projects-capabilities'
-import {
-  createDefaultPluginOrcaService,
-  createPluginOrcaCapabilities,
-  type TrustedPluginOrcaService
-} from './host/plugin-orca-capabilities'
-import {
-  createFixedPluginAiSessionsService,
-  createPluginAiSessionsCapabilities,
-  type PluginAiSessionSourceEntry,
-  type TrustedPluginAiSessionsService
-} from './host/plugin-ai-sessions-capabilities'
-import { createPluginImageToolsCapabilities } from './host/plugin-image-tools-capabilities'
-import { createWorkerPluginImageToolsRenderer } from './host/plugin-image-tools-worker-client'
-import { createLocalAiSessionMetadataReader } from './host/plugin-local-ai-session-metadata'
+import type { PluginBusinessCapabilities } from './host/plugin-business-capabilities'
 import { ElectronPluginRuntimeProcessFactory } from './host/plugin-runtime-electron-process'
 import {
   PluginRuntimeService,
@@ -220,50 +112,22 @@ import { PluginSqliteResourceOwnerRegistry } from './runtime/plugin-sqlite-resou
 import { registerPluginWindowTransportHandlers } from './services/plugin-window-transport-service'
 import { buildPluginManagerRuntime } from './services/plugin-manager-orchestrator'
 import {
-  abortablePluginImageOperation,
   buildPluginFileTree,
-  escapeAppleScriptString,
-  getIssueFingerprint,
-  hasDeclaredPluginPermission,
-  invokeQuickOpsHostOperation,
   isRecord,
-  normalizeIssue,
-  normalizePluginIssues,
   precompilePluginWidgets,
-  quotePosixShellArgument,
-  quotePowerShellLiteral,
   resolveInstallPermissionReasons,
-  waitForFixedChildOutcome,
-  waitForFixedChildProcess,
-  waitForFixedChildSpawn,
   warnUnusedWidgets
 } from './services/plugin-host-support-service'
-import { getAppDestinationNavigationService } from '../app-destination/app-destination-navigation'
+import { PluginIssueSnapshotService } from './services/plugin-issue-snapshot-service'
+import {
+  createLocalPluginWatcherCallbacks,
+  restorePersistedEnabledPlugins
+} from './services/plugin-local-watcher-service'
+import { createPluginHostCapabilityBundle } from './services/plugin-host-capability-registry-service'
 
 const pluginLog = getLogger('plugin-system')
-
-/**
- * Keeps the plugin voice stream to the four events its contract declares.
- *
- * The core stream can also carry `level` frames, but only for callers that ask for them.
- * Plugins never do, and forwarding one anyway would widen a published surface by accident —
- * so the boundary drops anything the contract does not name instead of relaxing the type.
- */
-async function* narrowVoiceStreamForPlugins(
-  source: AsyncIterable<VoiceAsrStreamEvent>
-): AsyncIterable<PluginVoiceStreamEvent> {
-  for await (const event of source) {
-    if (event.type === 'partial' || event.type === 'final' || event.type === 'end') {
-      yield event
-    }
-  }
-}
 const pluginModuleLog = createLogger('PluginSystem')
 const pluginIpcLog = pluginModuleLog.child('IPC')
-const ISSUE_FULL_RESYNC_INTERVAL_MS = 45 * 60 * 1000
-const NEXUS_SUCCESS_STATUSES = Object.freeze(
-  Array.from({ length: 100 }, (_value, index) => index + 200)
-)
 
 type PluginLifecycleChannel = {
   broadcastPlugin: (pluginName: string, eventName: string, arg?: unknown) => void
@@ -316,9 +180,8 @@ function createPluginModuleInternal(
   const unloadingPlugins = new Set<string>()
   const pendingPermissionPlugins = new Map<string, { pluginName: string; autoRetry: boolean }>()
   const pluginNameIndex: Map<string, string> = new Map()
-  const issueSnapshots = new Map<string, Map<string, string>>()
+  const issueSnapshotService = new PluginIssueSnapshotService(transport)
   let pluginDataDispositionCoordinator: PluginDataDispositionCoordinator | null = null
-  let issueFullResyncTimer: NodeJS.Timeout | null = null
   const dbUtils = createDbUtils(databaseModule.getDb())
   const initialLoadPromises: Promise<boolean>[] = []
 
@@ -381,79 +244,18 @@ function createPluginModuleInternal(
     permissionModule.clearDeclaredPermissions(pluginId)
   }
 
-  const createIssueSnapshot = (plugin: ITouchPlugin): Map<string, string> => {
-    normalizePluginIssues(plugin)
-    const snapshot = new Map<string, string>()
-    plugin.issues.forEach((issue) => {
-      const normalized = normalizeIssue(issue)
-      snapshot.set(normalized.id as string, getIssueFingerprint(normalized))
-    })
-    return snapshot
-  }
-
   const rememberIssueSnapshot = (plugin: ITouchPlugin): void => {
-    issueSnapshots.set(plugin.name, createIssueSnapshot(plugin))
+    issueSnapshotService.remember(plugin)
   }
 
   const clearIssueSnapshot = (pluginName: string): void => {
-    issueSnapshots.delete(pluginName)
+    issueSnapshotService.clear(pluginName)
   }
 
-  const emitIssueDelta = (plugin: ITouchPlugin): boolean => {
-    const previous = issueSnapshots.get(plugin.name) ?? new Map<string, string>()
-    const next = createIssueSnapshot(plugin)
-    issueSnapshots.set(plugin.name, next)
-
-    let hasChanges = false
-
-    plugin.issues.forEach((issue) => {
-      const normalized = normalizeIssue(issue)
-      const id = normalized.id as string
-      const fingerprint = next.get(id)
-      const previousFingerprint = previous.get(id)
-
-      if (!previousFingerprint) {
-        hasChanges = true
-        transport.broadcast(PluginEvents.push.stateChanged, {
-          type: 'issue-created',
-          name: plugin.name,
-          issue: normalized
-        })
-        return
-      }
-
-      if (previousFingerprint !== fingerprint) {
-        hasChanges = true
-        transport.broadcast(PluginEvents.push.stateChanged, {
-          type: 'issue-updated',
-          name: plugin.name,
-          issue: normalized
-        })
-      }
-    })
-
-    previous.forEach((_fingerprint, issueId) => {
-      if (!next.has(issueId)) {
-        hasChanges = true
-        transport.broadcast(PluginEvents.push.stateChanged, {
-          type: 'issue-deleted',
-          name: plugin.name,
-          issueId
-        })
-      }
-    })
-
-    return hasChanges
-  }
+  const emitIssueDelta = (plugin: ITouchPlugin): boolean => issueSnapshotService.emitDelta(plugin)
 
   const emitIssueReset = (plugin: ITouchPlugin): void => {
-    const snapshot = createIssueSnapshot(plugin)
-    issueSnapshots.set(plugin.name, snapshot)
-    transport.broadcast(PluginEvents.push.stateChanged, {
-      type: 'issues-reset',
-      name: plugin.name,
-      issues: plugin.issues.map((issue) => normalizeIssue(issue))
-    })
+    issueSnapshotService.emitReset(plugin)
   }
 
   const installer = new PluginInstaller()
@@ -1260,51 +1062,22 @@ function createPluginModuleInternal(
     devWatcherInstance.start()
   }
 
-  const loadPersistedState = async (): Promise<void> => {
-    logModuleInfo('Attempting to load persisted plugin states...')
-    try {
-      const data = await dbUtils.getPluginData('internal:plugin-module', 'enabled_plugins')
-      if (data && data.value) {
-        const enabled = JSON.parse(data.value) as string[]
-        enabledPlugins.clear()
-        enabled.forEach((p) => enabledPlugins.add(p))
-        logModuleInfo(
-          `Loaded ${enabled.length} enabled plugin(s) from database:`,
-          enabled.map(pluginTag).join(' ')
-        )
-
-        for (const pluginName of enabledPlugins) {
-          const plugin = plugins.get(pluginName)
-          logDebug(
-            'Checking auto-enable for',
-            pluginTag(pluginName),
-            '| found:',
-            !!plugin,
-            '| status:',
-            plugin ? PluginStatus[plugin.status] : 'N/A'
-          )
-          if (plugin && plugin.status === PluginStatus.DISABLED) {
-            try {
-              logDebug('Auto-enabling plugin', pluginTag(pluginName))
-
-              // Go through manager-level enable flow to enforce permission gating.
-              await enablePlugin(pluginName)
-
-              logDebug('Auto-enable complete', pluginTag(pluginName))
-            } catch (e) {
-              logError('Failed to auto-enable plugin', pluginTag(pluginName), e)
-            }
-          }
-        }
-      } else {
-        logDebug('No persisted plugin state found in database.')
-      }
-    } catch (error) {
-      logError('Failed to load persisted plugin state:', error)
-    }
+  const watcherLogger = {
+    info: logModuleInfo,
+    debug: logDebug,
+    warn: logWarn,
+    error: logError
   }
 
-  let readyFired = false
+  const loadPersistedState = (): Promise<void> =>
+    restorePersistedEnabledPlugins({
+      dbUtils,
+      plugins,
+      enabledPlugins,
+      enablePlugin,
+      pluginTag,
+      log: watcherLogger
+    })
 
   const __init__ = (): void => {
     void (async () => {
@@ -1318,25 +1091,15 @@ function createPluginModuleInternal(
 
       __initDevWatcher()
 
-      if (!issueFullResyncTimer) {
-        issueFullResyncTimer = setInterval(() => {
-          if (loadingPlugins.size > 0 || reloadingPlugins.size > 0) return
-
-          for (const plugin of plugins.values()) {
-            if (plugin.meta?.internal) continue
-            emitIssueReset(plugin)
-          }
-        }, ISSUE_FULL_RESYNC_INTERVAL_MS)
-        issueFullResyncTimer.unref?.()
-      }
+      issueSnapshotService.startPeriodicResync({
+        isBusy: () => loadingPlugins.size > 0 || reloadingPlugins.size > 0,
+        getPlugins: () => plugins.values()
+      })
 
       touchEventBus.on(TalexEvents.BEFORE_APP_QUIT, () => {
         void localProvider.stopWatching()
         devWatcherInstance.stop()
-        if (issueFullResyncTimer) {
-          clearInterval(issueFullResyncTimer)
-          issueFullResyncTimer = null
-        }
+        issueSnapshotService.stopPeriodicResync()
         logModuleInfo('Watchers closed.')
       })
 
@@ -1353,158 +1116,22 @@ function createPluginModuleInternal(
         }
       }
 
-      localProvider.startWatching({
-        onFileChange: async (_path) => {
-          const baseName = path.basename(_path)
-          if (baseName.indexOf('.') === 0) return
-
-          const pluginName = path.basename(path.dirname(_path))
-
-          if (loadingPlugins.has(pluginName)) {
-            logDebug(
-              'File change received while plugin is still loading, ignoring.',
-              pluginTag(pluginName),
-              'file:',
-              baseName
-            )
-            return
-          }
-
-          if (reloadingPlugins.has(pluginName)) {
-            logDebug(
-              'File change received while plugin is reloading, ignoring.',
-              pluginTag(pluginName),
-              'file:',
-              baseName
-            )
-            return
-          }
-
-          if (!hasPlugin(pluginName)) {
-            logDebug('File changed for unknown plugin, triggering load.', pluginTag(pluginName))
-            await loadPlugin(pluginName)
-            return
-          }
-          let plugin = plugins.get(pluginName) as TouchPlugin
-
-          if (plugin.status === PluginStatus.LOAD_FAILED) {
-            logWarn(
-              'File change detected but plugin previously failed to load; skipping auto reload.',
-              pluginTag(pluginName)
-            )
-            return
-          }
-
-          if (plugin.dev.enable) {
-            logDebug(
-              'Ignore disk change because plugin is running in dev mode.',
-              pluginTag(pluginName)
-            )
-            return
-          }
-
-          logDebug(
-            'Detected file change, reloading plugin',
-            pluginTag(pluginName),
-            'file:',
-            baseName
-          )
-
-          if (
-            baseName === 'manifest.json' ||
-            baseName === 'preload.js' ||
-            baseName === 'index.html' ||
-            baseName === 'index.js'
-          ) {
-            const _enabled =
-              plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ACTIVE
-
-            if (!(await plugin.disable())) {
-              logWarn('Plugin reload blocked by incomplete teardown:', pluginTag(pluginName))
-              return
-            }
-            if (!(await unloadPlugin(pluginName))) return
-
-            await loadPlugin(pluginName)
-
-            plugin = plugins.get(pluginName) as TouchPlugin
-
-            transport.broadcast(PluginEvents.push.reload, {
-              source: 'disk',
-              plugin: (plugin as TouchPlugin).toJSONObject()
-            })
-
-            logDebug('plugin reload event sent', pluginTag(pluginName), 'wasEnabled:', _enabled)
-
-            if (_enabled) {
-              await plugin.enable()
-            }
-          } else if (baseName === 'README.md') {
-            plugin.readme = fse.readFileSync(_path, 'utf-8')
-
-            transport.broadcast(PluginEvents.push.reloadReadme, {
-              source: 'disk',
-              plugin: pluginName,
-              readme: plugin.readme
-            })
-            transport.broadcast(PluginEvents.push.stateChanged, {
-              type: 'readme-updated',
-              name: pluginName,
-              readme: plugin.readme
-            })
-          } else {
-            logWarn(
-              'File change detected but ignored (not a tracked file):',
-              pluginTag(pluginName),
-              baseName
-            )
-          }
-        },
-        onDirectoryAdd: async (_path) => {
-          if (!fse.existsSync(`${_path}/manifest.json`)) return
-          const pluginName = path.basename(_path)
-
-          if (pluginName.includes('.') || pluginName.includes('\\') || pluginName.includes('/')) {
-            logWarn('Detected new directory with invalid plugin name, ignoring.', pluginName)
-            return
-          }
-
-          logModuleInfo('Plugin directory added', pluginTag(pluginName))
-
-          if (hasPlugin(pluginName)) {
-            logDebug('Reload existing plugin after directory add', pluginTag(pluginName))
-            transport.broadcast(PluginEvents.push.reload, {
-              source: 'disk',
-              plugin: pluginName
-            })
-            return
-          }
-
-          initialLoadPromises.push(loadPlugin(pluginName))
-        },
-        onDirectoryRemove: async (_path) => {
-          const pluginName = path.basename(_path)
-          logWarn('Plugin directory removed', pluginTag(pluginName))
-
-          if (!hasPlugin(pluginName)) return
-          await unloadPlugin(pluginName)
-        },
-        onReady: async () => {
-          if (readyFired) {
-            logDebug('File watcher ready event already processed, skipping duplicate')
-            return
-          }
-          readyFired = true
-          logModuleInfo('File watcher ready for changes.', pluginPath)
-          logDebug(`Waiting for ${initialLoadPromises.length} initial plugin load operation(s)...`)
-          await Promise.allSettled(initialLoadPromises)
-          logModuleInfo('All initial plugins loaded.')
-          await loadPersistedState()
-        },
-        onError: (error) => {
-          logError('Watcher error occurred:', error)
-        }
-      })
+      localProvider.startWatching(
+        createLocalPluginWatcherCallbacks({
+          pluginPath,
+          transport,
+          plugins,
+          loadingPlugins,
+          reloadingPlugins,
+          initialLoadPromises,
+          hasPlugin,
+          loadPlugin,
+          unloadPlugin,
+          loadPersistedState,
+          pluginTag,
+          log: watcherLogger
+        })
+      )
     })().catch((err) => {
       pluginLog.error('Failed to initialize plugin module watchers', { error: err })
     })
@@ -1563,9 +1190,6 @@ export class PluginModule extends BaseModule {
   }
   private runtimeService: PluginRuntimeService | null = null
   private secureStoreRootPath = ''
-  private hostsService: TrustedPluginHostsService | null = null
-  private orcaService: TrustedPluginOrcaService | null = null
-  private aiSessionsService: TrustedPluginAiSessionsService | null = null
   private uninstallAuthorityInvalidators = new Set<(pluginName: string) => void | Promise<void>>()
 
   registerUninstallAuthorityInvalidator(
@@ -1661,1043 +1285,31 @@ export class PluginModule extends BaseModule {
       getTransport: () => this.transport,
       mainWindowId: ioRuntime.mainWindowId
     })
-    this.pluginBusinessCapabilities = createPluginBusinessCapabilities({
-      resolvePlugin: resolveTouchPlugin,
-      resolveHostGeneration: (activation) => this.runtimeService?.resolveHostGeneration(activation),
-      hasPermission: (pluginName, permissionId, sdkapi) => {
-        try {
-          const plugin = this.pluginManager?.getPluginByName(pluginName)
-          if (!plugin || !hasDeclaredPluginPermission(plugin, permissionId)) return false
-          return (
-            getPermissionModule()?.getStore().hasPermission(pluginName, permissionId, sdkapi) ===
-            true
-          )
-        } catch {
-          return false
-        }
-      },
-      sqliteOwners: this.pluginSqliteResources,
+    const capabilityBundle = createPluginHostCapabilityBundle({
+      app: ctx.app,
+      transport: ioRuntime.transport,
+      mainWindowId: ioRuntime.mainWindowId,
       secureStoreRootPath: this.secureStoreRootPath,
-      secureStore: this.preferencesAndUi.secureStore,
-      ...this.preferencesAndUi.capabilities,
-      clipboard: Object.freeze<PluginBusinessClipboardHostService>({
-        read: async (request, context, signal) => {
-          const service = getClipboardHostService()
-          if (!service) throw new Error('PLUGIN_BUSINESS_CLIPBOARD_UNAVAILABLE')
-          return await service.read(request, context, signal)
-        },
-        write: async (request, context, signal) => {
-          const service = getClipboardHostService()
-          if (!service) throw new Error('PLUGIN_BUSINESS_CLIPBOARD_UNAVAILABLE')
-          await service.write(request, context, signal)
-        },
-        copyAndPaste: async (request, context, signal) => {
-          const service = getClipboardHostService()
-          if (!service) throw new Error('PLUGIN_BUSINESS_CLIPBOARD_UNAVAILABLE')
-          return await service.copyAndPaste(request, context, signal)
-        }
-      }),
-      openUrl: async (url) =>
-        await openValidatedExternalUrl(url, {
-          opener: async (target) => await shell.openExternal(target)
-        }),
-      network: Object.freeze<PluginBusinessNetworkService>({
-        requestPinned: async (options, policy) =>
-          await getNetworkService().requestPinnedNoRedirect(options, policy),
-        resolveAddresses: async (hostname) =>
-          (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address)
-      })
+      hostsBackupDirectory,
+      pluginSqliteResources: this.pluginSqliteResources,
+      preferencesAndUi: this.preferencesAndUi,
+      getPluginManager: () => this.pluginManager,
+      getRuntimeService: () => this.runtimeService
     })
-    const pluginModule = this
-    const nexusService = createPluginHostNexusService({
-      getBaseUrl: () => getPluginCloudAuthPort().getRuntimeNexusBaseUrl(),
-      getCredential: () => getPluginCloudAuthPort().getAuthToken(),
-      resolveAddresses: async (hostname) =>
-        (await lookup(hostname, { all: true, verbatim: true })).map((entry) => entry.address),
-      requestPinned: async (request) =>
-        await getNetworkService().requestPinnedNoRedirect(
-          {
-            method: request.method,
-            url: request.url,
-            headers: { ...request.headers },
-            ...(Object.hasOwn(request, 'body') ? { body: request.body } : {}),
-            responseType: 'json',
-            timeoutMs: 30_000,
-            retryPolicy: { maxRetries: 0 },
-            validateStatus: [...NEXUS_SUCCESS_STATUSES],
-            signal: request.signal
-          },
-          {
-            resolvedAddresses: request.resolvedAddresses,
-            maxResponseBytes: request.maxResponseBytes
-          }
-        )
-    })
-    const requestReplyCapabilities = createPluginRequestReplyCapabilities({
-      resolveCurrentActivation: (pluginName) =>
-        ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-      resolveHostGeneration: (activation) =>
-        this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-      authorizeCapability: authorizePluginCapability,
-      watchPermissionRevoked: watchPluginPermissionRevoked,
-      authState: () => getPluginCloudAuthPort().getSanitizedAuthSessionState(),
-      nexus: nexusService,
-      quickOps: Object.freeze({
-        invoke: async (operation, payload, signal) =>
-          await invokeQuickOpsHostOperation(ioRuntime.transport, operation, payload, signal)
-      }),
-      flow: Object.freeze({
-        dispatch: async (senderId, payload, options, signal) =>
-          await flowBus.dispatch(
-            senderId,
-            payload as FlowPayload,
-            options as FlowDispatchOptions,
-            signal
-          )
-      }),
-      preferences: this.preferencesAndUi.requestReplyPreferences
-    })
-    const voiceCapabilities = createPluginVoiceCapabilities({
-      resolveCurrentActivation: (pluginName) =>
-        ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-      resolveHostGeneration: (activation) =>
-        this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-      service: Object.freeze<PluginVoiceHostService>({
-        dictate: async (payload, signal, caller) => {
-          if (signal.aborted) throw new Error('PLUGIN_VOICE_CANCELLED')
-          const result = await getPluginVoicePort().dictate(payload, undefined, signal, caller)
-          if (signal.aborted) throw new Error('PLUGIN_VOICE_CANCELLED')
-          return result
-        },
-        speak: async (payload, signal, caller) => {
-          if (signal.aborted) throw new Error('PLUGIN_VOICE_CANCELLED')
-          const result = await getPluginVoicePort().speak(payload, signal, caller)
-          if (signal.aborted) throw new Error('PLUGIN_VOICE_CANCELLED')
-          return result
-        },
-        stream: (payload, signal, caller) => {
-          if (signal.aborted) throw new Error('PLUGIN_VOICE_CANCELLED')
-          return narrowVoiceStreamForPlugins(
-            getPluginVoicePort().streamDictation(
-              {
-                ...(payload.language ? { language: payload.language } : {})
-              },
-              signal,
-              { caller }
-            )
-          )
-        }
-      })
-    })
-    const recommendationCapabilities = createPluginRecommendationCapabilities({
-      resolveCurrentActivation: (pluginName) =>
-        ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-      resolveHostGeneration: (activation) => this.runtimeService?.resolveHostGeneration(activation),
-      api: {
-        registerPluginProvider: (pluginName, provider) => {
-          const engine = getPluginRecommendationApi()
-          if (!engine) {
-            throw new Error('RecommendationEngine is not available')
-          }
-          return engine.registerPluginProvider(pluginName, provider)
-        },
-        unregisterPluginProvider: (pluginName, providerId) =>
-          getPluginRecommendationApi()?.unregisterPluginProvider(pluginName, providerId) ?? false
-      }
-    })
-    const languageCapabilities = createPluginLanguageCapabilities({
-      resolveCurrentActivation: (pluginName) =>
-        ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-      resolveHostGeneration: (activation) => this.runtimeService?.resolveHostGeneration(activation),
-      resolveSdkApi: (pluginName) =>
-        (pluginModule.pluginManager?.getPluginByName(pluginName) as ITouchPlugin | undefined)
-          ?.sdkapi,
-      service: { getLanguage: getHostLocale, onLanguageChange: onLocaleChange }
-    })
-    const intelligenceHostService = createPluginIntelligenceHostService()
-    const createIntelligenceCapability = (activation: PluginActivationIdentity) =>
-      createPluginIntelligenceCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        service: intelligenceHostService
-      })
-    const intelligenceContextHostService = createPluginIntelligenceContextHostService({
-      invoke: (request, actor, hostOptions) =>
-        getPluginIntelligenceContextPort().invoke(request, actor, hostOptions)
-    })
-    const intelligenceContextStreamHostService = createPluginIntelligenceContextStreamHostService({
-      stream: (request, actor, hostOptions) =>
-        getPluginIntelligenceContextPort().stream(request, actor, hostOptions)
-    })
-    const createIntelligenceContextCapability = (activation: PluginActivationIdentity) => {
-      const invokeCapabilities = createPluginIntelligenceContextCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        service: intelligenceContextHostService
-      })
-      const streamCapabilities = createPluginIntelligenceContextStreamCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        service: intelligenceContextStreamHostService
-      })
-      return Object.freeze({
-        definitions: Object.freeze([
-          ...invokeCapabilities.definitions,
-          ...streamCapabilities.definitions
-        ])
-      })
-    }
-    function authorizePluginCapability(pluginName: string, permissionId: string): boolean {
-      try {
-        const permissionModule = getPermissionModule()
-        const store = permissionModule?.getStore()
-        const plugin = pluginModule.pluginManager?.getPluginByName(pluginName) as
-          | ITouchPlugin
-          | undefined
-        if (
-          !store ||
-          !plugin ||
-          typeof plugin.sdkapi !== 'number' ||
-          !hasDeclaredPluginPermission(plugin, permissionId)
-        ) {
-          return false
-        }
-        return store.hasPermission(pluginName, permissionId, plugin.sdkapi) === true
-      } catch {
-        return false
-      }
-    }
-    function watchPluginPermissionRevoked(
-      pluginName: string,
-      permissionId: string,
-      onRevoke: () => void
-    ): () => void {
-      const listener = (event: unknown): void => {
-        if (!isRecord(event) || event.pluginId !== pluginName) return
-        const permissionIds = Array.isArray(event.permissionIds)
-          ? event.permissionIds.filter((value): value is string => typeof value === 'string')
-          : []
-        if (event.all === true || permissionIds.includes(permissionId)) onRevoke()
-      }
-      touchEventBus.on(TalexEvents.PERMISSION_REVOKED, listener)
-      return () => touchEventBus.off(TalexEvents.PERMISSION_REVOKED, listener)
-    }
-    const snipasteDiscovery = createFixedPluginSnipasteDiscovery({
-      platform: process.platform,
-      homeDirectory: app.getPath('home'),
-      fileSystem: Object.freeze({
-        async kind(target: string) {
-          try {
-            const stats = await fse.lstat(target)
-            if (stats.isSymbolicLink()) return 'symlink' as const
-            if (stats.isFile()) return 'file' as const
-            if (stats.isDirectory()) return 'directory' as const
-            return 'other' as const
-          } catch {
-            return 'missing' as const
-          }
-        },
-        realpath: (target: string) => fse.realpath(target)
-      })
-    })
-    const snipasteExecutor = createFixedPluginSnipasteExecutor({
-      platform: process.platform,
-      environment: process.env,
-      spawn: (executable, args, options) =>
-        createPluginSnipasteProcess(
-          spawnSafe(executable, [...args], {
-            cwd: options.cwd,
-            detached: options.detached,
-            env: { ...options.env },
-            shell: options.shell,
-            stdio: options.stdio,
-            windowsHide: options.windowsHide
-          })
-        )
-    })
-    const createSnipasteProcessCapability = (activation: PluginActivationIdentity) =>
-      createPluginSnipasteProcessCapability({
-        activation,
-        platform: process.platform,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        discovery: snipasteDiscovery,
-        executor: snipasteExecutor
-      })
-    const systemActionExecutor = createFixedPluginSystemActionExecutor({
-      platform: process.platform,
-      spawn: (executable, args, options) =>
-        createPluginSystemActionProcess(
-          spawnSafe(executable, [...args], {
-            windowsHide: options.windowsHide,
-            stdio: options.stdio
-          })
-        )
-    })
-    const systemActionConfirmation = createFixedPluginSystemActionConfirmation({
-      translate: t,
-      showMessageBox: async (options) => {
-        const parentWindow = BrowserWindow.fromId(ioRuntime.mainWindowId)
-        if (!parentWindow || parentWindow.isDestroyed()) return { response: 0 }
-        const result = await dialog.showMessageBox(parentWindow, {
-          type: options.type,
-          title: options.title,
-          message: options.message,
-          detail: options.detail,
-          buttons: [...options.buttons],
-          defaultId: options.defaultId,
-          cancelId: options.cancelId,
-          noLink: options.noLink,
-          signal: options.signal
-        })
-        if (parentWindow.isDestroyed()) return { response: 0 }
-        return { response: result.response }
-      }
-    })
-    const systemActionWindow = Object.freeze({
-      showMainWindow: async (
-        activation: PluginActivationIdentity,
-        hostGeneration: number,
-        signal: AbortSignal
-      ): Promise<void> => {
-        const assertCurrent = (): void => {
-          if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-          const current = ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(activation.name)
-          if (
-            !current ||
-            current.name !== activation.name ||
-            current.pluginInstanceId !== activation.pluginInstanceId ||
-            current.activationGeneration !== activation.activationGeneration ||
-            current.key !== activation.key ||
-            this.runtimeService?.resolve(activation)?.owner.hostGeneration !== hostGeneration
-          ) {
-            throw new Error('PLUGIN_SYSTEM_ACTION_STALE')
-          }
-        }
-        assertCurrent()
-        // The external plugin action ID stays `open-main-window`; only the reveal sequence
-        // moves behind the shared destination service so the plugin cannot supply a route.
-        // The guard re-validates the activation generation immediately before each native
-        // mutation, so a rotation during `restore` still stops the following `show`/`focus`.
-        const result = getAppDestinationNavigationService(ctx.app).open('main-window', {
-          beforeEffect: assertCurrent
-        })
-        if (result.status === 'unavailable') {
-          throw new Error('PLUGIN_SYSTEM_ACTION_MAIN_WINDOW_UNAVAILABLE')
-        }
-        assertCurrent()
-      }
-    })
-    const createSystemActionCapability = (
-      activation: PluginActivationIdentity,
-      allowedTiers?: readonly ('basic' | 'advanced')[]
-    ) =>
-      createPluginSystemActionCapabilities({
-        activation,
-        platform: process.platform,
-        allowedTiers,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        authorizeTier: (pluginName, tier) =>
-          authorizePluginCapability(
-            pluginName,
-            tier === 'advanced' ? 'system.actions.advanced' : 'system.actions.basic'
-          ),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        executor: systemActionExecutor,
-        confirmation: systemActionConfirmation,
-        window: systemActionWindow
-      })
-    const browserDataService = createFixedPluginBrowserDataService({
-      platform: process.platform,
-      homeDirectory: app.getPath('home'),
-      appDataDirectory:
-        process.platform === 'win32'
-          ? (process.env.LOCALAPPDATA ?? path.join(app.getPath('home'), 'AppData', 'Local'))
-          : app.getPath('appData'),
-      tempDirectory: path.join(app.getPath('temp'), 'talex-touch', 'plugin-browser-data'),
-      query: createPluginBrowserDataSqliteQuery()
-    })
-    const createBrowserDataCapability = (activation: PluginActivationIdentity) =>
-      createPluginBrowserDataCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        resolveEnabledSources: (pluginName) => {
-          const plugin = this.pluginManager?.getPluginByName(pluginName)
-          if (!(plugin instanceof TouchPlugin)) return Object.freeze([])
-          const providers: readonly [PluginBrowserDataSourceId, string][] = [
-            ['bookmarks', 'touch-browser-data.browser-bookmarks'],
-            ['history', 'touch-browser-data.browser-history']
-          ]
-          return Object.freeze(
-            providers
-              .filter(([, providerId]) => plugin.isSearchProviderEnabledForHost(providerId))
-              .map(([source]) => source)
-          )
-        },
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        authorizeIndex: (pluginName) => authorizePluginCapability(pluginName, 'fs.index'),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        watchIndexPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.index', onRevoke),
-        service: browserDataService
-      })
-    const browserOpenService = createFixedPluginBrowserOpenService({
-      platform: process.platform,
-      homeDirectory: app.getPath('home'),
-      windowsDirectory:
-        process.platform === 'win32'
-          ? (process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows')
-          : '/Windows',
-      environment: process.env,
-      ...(process.platform === 'darwin' || process.platform === 'win32'
-        ? {
-            discoverBrowsers: (signal: AbortSignal) =>
-              discoverNativeBrowsers({ platform: process.platform, environment: process.env }).then(
-                (candidates) => (signal.aborted ? Object.freeze([]) : candidates)
-              )
-          }
-        : {}),
-      inspect: async (candidatePath, kind, signal) => {
-        if (signal.aborted) return null
-        try {
-          const before = await fse.lstat(candidatePath)
-          if (before.isSymbolicLink()) return null
-          if (kind === 'file' ? !before.isFile() : !before.isDirectory()) return null
-          const canonicalPath = path.normalize(await fse.realpath(candidatePath))
-          if (canonicalPath !== path.normalize(candidatePath)) return null
-          const after = await fse.stat(canonicalPath)
-          if (signal.aborted) return null
-          if (kind === 'file' ? !after.isFile() : !after.isDirectory()) return null
-          if (before.dev !== after.dev || before.ino !== after.ino) return null
-          return {
-            canonicalPath,
-            kind,
-            dev: String(after.dev),
-            ino: String(after.ino)
-          }
-        } catch {
-          return null
-        }
-      },
-      spawn: (executable, args, options) =>
-        createPluginBrowserOpenProcess(
-          spawnSafe(executable, [...args], {
-            cwd: options.cwd,
-            detached: options.detached,
-            env: { ...options.env },
-            shell: options.shell,
-            stdio: [...options.stdio],
-            windowsHide: options.windowsHide
-          })
-        )
-    })
-    const createBrowserOpenCapability = (activation: PluginActivationIdentity) =>
-      createPluginBrowserOpenCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolveHostGeneration(activation),
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        authorizeNetwork: (pluginName) => authorizePluginCapability(pluginName, 'network.internet'),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        watchNetworkPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'network.internet', onRevoke),
-        service: browserOpenService
-      })
-    const windowManagerService = createFixedPluginWindowManagerService({
-      platform: process.platform,
-      windowsDirectory: process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows',
-      spawn: (executable, args, options) =>
-        createPluginWindowManagerProcess(
-          spawnSafe(executable, [...args], {
-            cwd: options.cwd,
-            env: { ...options.env },
-            shell: options.shell,
-            stdio: [...options.stdio],
-            windowsHide: options.windowsHide
-          })
-        )
-    })
-    const createWindowManagerCapability = (activation: PluginActivationIdentity) =>
-      createPluginWindowManagerCapabilities({
-        activation,
-        platform: process.platform,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        service: windowManagerService
-      })
-    const windowPresetExecutor = createFixedPluginWindowPresetExecutor({
-      platform: process.platform,
-      windowsDirectory: process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows',
-      spawn: (executable, args, options) =>
-        createPluginWindowPresetProcess(
-          spawnSafe(executable, [...args], {
-            cwd: options.cwd,
-            env: { ...options.env },
-            shell: options.shell,
-            stdio: [...options.stdio],
-            windowsHide: options.windowsHide
-          })
-        )
-    })
-    const createWindowPresetCapability = (activation: PluginActivationIdentity) =>
-      createPluginWindowPresetCapabilities({
-        activation,
-        platform: process.platform,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        executor: windowPresetExecutor
-      })
-    const workspaceScriptHost = createFixedPluginWorkspaceScriptHost({
-      platform: process.platform,
-      environment: process.env,
-      resolvePackageManager: resolvePluginWorkspacePackageManagerPath,
-      selectWorkspace: async (signal) => {
-        const parentWindow = BrowserWindow.fromId(ioRuntime.mainWindowId)
-        if (!parentWindow || parentWindow.isDestroyed() || signal.aborted) return null
-        const selection = dialog.showOpenDialog(parentWindow, {
-          title: 'Select Workspace',
-          buttonLabel: 'Select',
-          properties: ['openDirectory', 'noResolveAliases']
-        })
-        void selection.catch(() => undefined)
-        return await new Promise<string | null>((resolve, reject) => {
-          let settled = false
-          const finish = (value: string | null, error?: unknown): void => {
-            if (settled) return
-            settled = true
-            signal.removeEventListener('abort', onAbort)
-            if (error !== undefined) reject(error)
-            else resolve(value)
-          }
-          const onAbort = (): void => finish(null)
-          signal.addEventListener('abort', onAbort, { once: true })
-          if (signal.aborted) {
-            finish(null)
-            return
-          }
-          void selection.then(
-            (result) => {
-              if (signal.aborted || parentWindow.isDestroyed() || result.canceled) {
-                finish(null)
-                return
-              }
-              finish(typeof result.filePaths[0] === 'string' ? result.filePaths[0] : null)
-            },
-            (error) => finish(null, error)
-          )
-        })
-      },
-      confirmRun: async (input, signal) => {
-        const parentWindow = BrowserWindow.fromId(ioRuntime.mainWindowId)
-        if (!parentWindow || parentWindow.isDestroyed() || signal.aborted) return false
-        const result = await dialog.showMessageBox(parentWindow, {
-          type: 'warning',
-          title: 'Run Workspace Script',
-          message: `Run "${input.scriptName}"?`,
-          detail: `Workspace: ${input.workspaceName}\nThe package script is project-owned code and may perform arbitrary actions.`,
-          buttons: ['Cancel', 'Run'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          signal
-        })
-        return !parentWindow.isDestroyed() && !signal.aborted && result.response === 1
-      },
-      spawn: (executable, args, options) =>
-        createPluginWorkspaceScriptProcess(
-          spawnSafe(executable, [...args], {
-            cwd: options.cwd,
-            detached: options.detached,
-            env: { ...options.env },
-            shell: options.shell,
-            stdio: [...options.stdio],
-            windowsHide: options.windowsHide,
-            windowsVerbatimArguments: options.windowsVerbatimArguments
-          })
-        )
-    })
-    const createWorkspaceScriptCapability = (activation: PluginActivationIdentity) =>
-      createPluginWorkspaceScriptCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (activation) =>
-          this.runtimeService?.resolve(activation)?.owner.hostGeneration,
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        host: workspaceScriptHost
-      })
-    this.hostsService = createFixedPluginHostsService({
-      platform: process.platform,
-      ...(process.platform === 'win32'
-        ? { windowsDirectory: process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows' }
-        : {}),
-      backupDirectory: hostsBackupDirectory,
-      confirmMutation: async (request, signal) => {
-        const parentWindow = BrowserWindow.fromId(ioRuntime.mainWindowId)
-        if (!parentWindow || parentWindow.isDestroyed() || signal.aborted) return false
-        const result = await dialog.showMessageBox(parentWindow, {
-          type: 'warning',
-          title: 'Confirm Hosts Update',
-          message:
-            request.operation === 'remove'
-              ? `Remove ${request.hostname}?`
-              : `Update ${request.hostname}?`,
-          detail:
-            request.operation === 'remove'
-              ? 'This removes the managed hostname from the system Hosts file.'
-              : `Addresses: ${request.addresses?.join(', ') ?? ''}`,
-          buttons: ['Cancel', 'Apply'],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-          signal
-        })
-        return !parentWindow.isDestroyed() && !signal.aborted && result.response === 1
-      },
-      replaceFile: async (request, signal) => {
-        if (
-          signal.aborted ||
-          !/^[a-f0-9]{64}$/.test(request.expectedRevision) ||
-          !/^[a-f0-9]{64}$/.test(request.replacementRevision)
-        ) {
-          throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-        }
-        const relativeStage = path.relative(hostsBackupDirectory, request.stagedPath)
-        if (!relativeStage || relativeStage.startsWith('..') || path.isAbsolute(relativeStage)) {
-          throw new Error('PLUGIN_HOSTS_STAGE_INVALID')
-        }
-        const mode = (request.mode & 0o777).toString(8).padStart(4, '0')
-        if (process.platform === 'darwin') {
-          if (request.targetPath !== '/private/etc/hosts')
-            throw new Error('PLUGIN_HOSTS_TARGET_INVALID')
-          const privilegedTemp = `/private/etc/.tuff-hosts-${randomUUID()}`
-          const command = [
-            `trap ${quotePosixShellArgument(`/bin/rm -f ${quotePosixShellArgument(privilegedTemp)}`)} EXIT`,
-            `exec 3<${quotePosixShellArgument(request.stagedPath)}`,
-            'umask 077',
-            `/bin/cat <&3 > ${quotePosixShellArgument(privilegedTemp)}`,
-            `staged=$(/usr/bin/shasum -a 256 ${quotePosixShellArgument(privilegedTemp)} | /usr/bin/awk '{print $1}')`,
-            `[ "$staged" = ${quotePosixShellArgument(request.replacementRevision)} ]`,
-            `/usr/sbin/chown root:wheel ${quotePosixShellArgument(privilegedTemp)}`,
-            `/bin/chmod ${mode} ${quotePosixShellArgument(privilegedTemp)}`,
-            `current=$(/usr/bin/shasum -a 256 ${quotePosixShellArgument(request.targetPath)} | /usr/bin/awk '{print $1}')`,
-            `if [ "$current" != ${quotePosixShellArgument(request.expectedRevision)} ]; then printf revision-conflict; exit 0; fi`,
-            `/bin/mv -f ${quotePosixShellArgument(privilegedTemp)} ${quotePosixShellArgument(request.targetPath)}`,
-            'printf committed'
-          ].join(' && ')
-          const script = `do shell script "${escapeAppleScriptString(command)}" with administrator privileges`
-          const child = spawnSafe('/usr/bin/osascript', ['-e', script], {
-            shell: false,
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: true
-          })
-          const outcome = await waitForFixedChildOutcome(child, signal, 'PLUGIN_HOSTS_WRITE_FAILED')
-          if (outcome === 'revision-conflict') throw new Error('revision-conflict')
-          return 'committed'
-        }
-        if (process.platform === 'linux') {
-          if (request.targetPath !== '/etc/hosts') throw new Error('PLUGIN_HOSTS_TARGET_INVALID')
-          const pkexec = (await fse.pathExists('/usr/bin/pkexec'))
-            ? '/usr/bin/pkexec'
-            : '/bin/pkexec'
-          if (!(await fse.pathExists(pkexec))) throw new Error('PLUGIN_HOSTS_ELEVATION_UNAVAILABLE')
-          const sha256sum = (await fse.pathExists('/usr/bin/sha256sum'))
-            ? '/usr/bin/sha256sum'
-            : '/bin/sha256sum'
-          const privilegedTemp = `/etc/.tuff-hosts-${randomUUID()}`
-          const command = [
-            `trap ${quotePosixShellArgument(`/bin/rm -f ${quotePosixShellArgument(privilegedTemp)}`)} EXIT`,
-            `exec 3<${quotePosixShellArgument(request.stagedPath)}`,
-            'umask 077',
-            `/bin/cat <&3 > ${quotePosixShellArgument(privilegedTemp)}`,
-            `staged=$(${quotePosixShellArgument(sha256sum)} ${quotePosixShellArgument(privilegedTemp)} | /usr/bin/cut -d ' ' -f 1)`,
-            `[ "$staged" = ${quotePosixShellArgument(request.replacementRevision)} ]`,
-            `/bin/chown root:root ${quotePosixShellArgument(privilegedTemp)}`,
-            `/bin/chmod ${mode} ${quotePosixShellArgument(privilegedTemp)}`,
-            `current=$(${quotePosixShellArgument(sha256sum)} ${quotePosixShellArgument(request.targetPath)} | /usr/bin/cut -d ' ' -f 1)`,
-            `if [ "$current" != ${quotePosixShellArgument(request.expectedRevision)} ]; then printf revision-conflict; exit 0; fi`,
-            `/bin/mv -f ${quotePosixShellArgument(privilegedTemp)} ${quotePosixShellArgument(request.targetPath)}`,
-            'printf committed'
-          ].join(' && ')
-          const child = spawnSafe(pkexec, ['/bin/sh', '-c', command], {
-            shell: false,
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: true
-          })
-          const outcome = await waitForFixedChildOutcome(child, signal, 'PLUGIN_HOSTS_WRITE_FAILED')
-          if (outcome === 'revision-conflict') throw new Error('revision-conflict')
-          return 'committed'
-        }
-        if (process.platform === 'win32') {
-          const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR ?? 'C:\\Windows'
-          const powershellPath = path.win32.join(
-            windowsRoot,
-            'System32',
-            'WindowsPowerShell',
-            'v1.0',
-            'powershell.exe'
-          )
-          const expectedTarget = path.win32.join(windowsRoot, 'System32', 'drivers', 'etc', 'hosts')
-          if (
-            !(await fse.pathExists(powershellPath)) ||
-            path.win32.normalize(request.targetPath).toLowerCase() !== expectedTarget.toLowerCase()
-          ) {
-            throw new Error('PLUGIN_HOSTS_TARGET_INVALID')
-          }
-          const privilegedTemp = `${expectedTarget}.tuff-${randomUUID()}`
-          const innerScript = [
-            `$ErrorActionPreference='Stop'`,
-            `$source=[System.IO.File]::Open(${quotePowerShellLiteral(request.stagedPath)},[System.IO.FileMode]::Open,[System.IO.FileAccess]::Read,[System.IO.FileShare]::None)`,
-            `$destination=[System.IO.File]::Open(${quotePowerShellLiteral(privilegedTemp)},[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None)`,
-            `try { $source.CopyTo($destination); $destination.Flush($true) } finally { $destination.Dispose(); $source.Dispose() }`,
-            `$staged=(Get-FileHash -Algorithm SHA256 -LiteralPath ${quotePowerShellLiteral(privilegedTemp)}).Hash.ToLowerInvariant()`,
-            `if ($staged -ne ${quotePowerShellLiteral(request.replacementRevision)}) { Remove-Item -LiteralPath ${quotePowerShellLiteral(privilegedTemp)} -Force; exit 74 }`,
-            `$current=(Get-FileHash -Algorithm SHA256 -LiteralPath ${quotePowerShellLiteral(expectedTarget)}).Hash.ToLowerInvariant()`,
-            `if ($current -ne ${quotePowerShellLiteral(request.expectedRevision)}) { Remove-Item -LiteralPath ${quotePowerShellLiteral(privilegedTemp)} -Force; exit 73 }`,
-            `Move-Item -LiteralPath ${quotePowerShellLiteral(privilegedTemp)} -Destination ${quotePowerShellLiteral(expectedTarget)} -Force`
-          ].join('; ')
-          const innerEncoded = Buffer.from(innerScript, 'utf16le').toString('base64')
-          const elevate = `$p=Start-Process -FilePath ${quotePowerShellLiteral(powershellPath)} -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',${quotePowerShellLiteral(innerEncoded)}); if ($p.ExitCode -eq 73) { Write-Output 'revision-conflict'; exit 0 }; if ($p.ExitCode -eq 0) { Write-Output 'committed'; exit 0 }; exit $p.ExitCode`
-          const encoded = Buffer.from(elevate, 'utf16le').toString('base64')
-          const child = spawnSafe(
-            powershellPath,
-            ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-            {
-              shell: false,
-              stdio: ['ignore', 'pipe', 'ignore'],
-              windowsHide: true
-            }
-          )
-          const outcome = await waitForFixedChildOutcome(child, signal, 'PLUGIN_HOSTS_WRITE_FAILED')
-          if (outcome === 'revision-conflict') throw new Error('revision-conflict')
-          return 'committed'
-        }
-        throw new Error('PLUGIN_HOSTS_PLATFORM_UNSUPPORTED')
-      }
-    })
-    const createHostsCapability = (activation: PluginActivationIdentity) =>
-      createPluginHostsCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (value) => this.runtimeService?.resolve(value)?.owner.hostGeneration,
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        authorizeWrite: (pluginName) => authorizePluginCapability(pluginName, 'fs.write'),
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        watchWritePermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.write', onRevoke),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        service: this.hostsService!
-      })
-    const openVscodePath = async (
-      target: string,
-      kind: PluginVscodeProjectKind,
-      signal: AbortSignal,
-      proof: PluginVscodeProjectIdentityProof
-    ): Promise<void> => {
-      if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-      let executable: string
-      let args: string[]
-      if (process.platform === 'darwin') {
-        executable = '/usr/bin/open'
-        args = [
-          '-a',
-          proof.channel === 'insiders' ? 'Visual Studio Code - Insiders' : 'Visual Studio Code',
-          '--args',
-          '--',
-          target
-        ]
-      } else if (process.platform === 'win32') {
-        const directory =
-          proof.channel === 'insiders' ? 'Microsoft VS Code Insiders' : 'Microsoft VS Code'
-        const binary = proof.channel === 'insiders' ? 'Code - Insiders.exe' : 'Code.exe'
-        const candidates = [
-          process.env.LOCALAPPDATA
-            ? path.win32.join(process.env.LOCALAPPDATA, 'Programs', directory, binary)
-            : '',
-          process.env.ProgramFiles
-            ? path.win32.join(process.env.ProgramFiles, directory, binary)
-            : ''
-        ]
-        const resolved = (
-          await Promise.all(
-            candidates.map(async (candidate) =>
-              candidate && (await fse.pathExists(candidate)) ? candidate : null
-            )
-          )
-        ).find((candidate): candidate is string => Boolean(candidate))
-        if (!resolved) throw new Error('PLUGIN_VSCODE_PROJECT_OPEN_FAILED')
-        executable = resolved
-        args = ['--', target]
-      } else if (process.platform === 'linux') {
-        const binary = proof.channel === 'insiders' ? 'code-insiders' : 'code'
-        const candidates = [`/usr/bin/${binary}`, `/usr/local/bin/${binary}`]
-        const resolved = (
-          await Promise.all(
-            candidates.map(async (candidate) =>
-              (await fse.pathExists(candidate)) ? candidate : null
-            )
-          )
-        ).find((candidate): candidate is string => Boolean(candidate))
-        if (!resolved) throw new Error('PLUGIN_VSCODE_PROJECT_OPEN_FAILED')
-        executable = resolved
-        args = ['--', target]
-      } else {
-        throw new Error('PLUGIN_VSCODE_PROJECT_OPEN_FAILED')
-      }
-      if (signal.aborted || !authorizePluginCapability('touch-vscode-projects', 'system.shell')) {
-        throw new Error('PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED')
-      }
-      const targetStats = await fse.lstat(target)
-      const canonicalTarget = await fse.realpath(target)
-      const afterStats = await fse.stat(canonicalTarget)
-      if (
-        targetStats.isSymbolicLink() ||
-        kind !== proof.kind ||
-        proof.canonicalPath !== canonicalTarget ||
-        String(afterStats.dev) !== proof.dev ||
-        String(afterStats.ino) !== proof.ino ||
-        String(afterStats.birthtimeMs) !== proof.birthtimeMs ||
-        (kind === 'folder' && !afterStats.isDirectory()) ||
-        (kind !== 'folder' && !afterStats.isFile())
-      ) {
-        throw new Error('PLUGIN_VSCODE_PROJECT_REPLACED')
-      }
-      if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-      const child = spawnSafe(executable, args, {
-        shell: false,
-        stdio: 'ignore',
-        windowsHide: true
-      })
-      await (process.platform === 'win32' ? waitForFixedChildSpawn : waitForFixedChildProcess)(
-        child,
-        signal,
-        'PLUGIN_VSCODE_PROJECT_OPEN_FAILED'
-      )
-    }
-    const createVscodeProjectsCapability = (activation: PluginActivationIdentity) => {
-      const service = createFixedPluginVscodeProjectsService({
-        platform: process.platform,
-        homeDirectory: app.getPath('home'),
-        appDataDirectory: process.platform === 'win32' ? app.getPath('appData') : undefined,
-        environment: process.env,
-        openPath: openVscodePath
-      })
-      return createPluginVscodeProjectsCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (value) => this.runtimeService?.resolve(value)?.owner.hostGeneration,
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        authorizeIndex: (pluginName) => authorizePluginCapability(pluginName, 'fs.index'),
-        authorizeShell: (pluginName) => authorizePluginCapability(pluginName, 'system.shell'),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        watchIndexPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.index', onRevoke),
-        watchShellPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.shell', onRevoke),
-        service
-      })
-    }
-    this.orcaService = createDefaultPluginOrcaService(process.platform)
-    const createOrcaCapability = (activation: PluginActivationIdentity) =>
-      createPluginOrcaCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (value) => this.runtimeService?.resolve(value)?.owner.hostGeneration,
-        authorizeApplications: (pluginName) =>
-          authorizePluginCapability(pluginName, 'system.applications'),
-        watchApplicationsPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'system.applications', onRevoke),
-        service: this.orcaService!
-      })
-    const localAiSessionMetadata = createLocalAiSessionMetadataReader({
-      homeDirectory: app.getPath('home')
-    })
-    this.aiSessionsService = createFixedPluginAiSessionsService({
-      listMetadata: async (signal) => {
-        if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-        const [runs, localSnapshot] = await Promise.all([
-          getPluginAiOrchestratorPort().listOrchestratorRuns({ limit: 200 }),
-          localAiSessionMetadata(signal)
-        ])
-        const bySession = new Map<string, PluginAiSessionSourceEntry>()
-        const counts = new Map<string, number>()
-        for (const run of runs) {
-          if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-          const key = run.sessionId
-          counts.set(key, (counts.get(key) ?? 0) + 1)
-          const project = path.basename(run.cwd).replace(/[\\/]/g, '').slice(0, 96) || '未命名项目'
-          const state =
-            run.status === 'completed'
-              ? 'completed'
-              : run.status === 'failed'
-                ? 'failed'
-                : run.status === 'cancelled' || run.status === 'interrupted'
-                  ? 'cancelled'
-                  : 'active'
-          const current = bySession.get(key)
-          if (!current || run.updatedAt > Date.parse(current.updatedAt)) {
-            bySession.set(key, {
-              platform: run.runtimeProvider === 'pi-core' ? 'trellis' : 'other',
-              project,
-              updatedAt: new Date(run.updatedAt).toISOString(),
-              state,
-              turnCount: 0,
-              sourceId: key
-            })
-          }
-        }
-        const tuffEntries = [...bySession.entries()].map(([key, entry]) =>
-          Object.freeze({ ...entry, turnCount: counts.get(key) ?? 0 })
-        )
-        return Object.freeze({
-          entries: Object.freeze([...localSnapshot.entries, ...tuffEntries]),
-          incomplete: localSnapshot.incomplete || runs.length >= 200
-        })
-      }
-    })
-    const createAiSessionsCapability = (activation: PluginActivationIdentity) =>
-      createPluginAiSessionsCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (value) => this.runtimeService?.resolve(value)?.owner.hostGeneration,
-        authorizeIntelligence: (pluginName) =>
-          authorizePluginCapability(pluginName, 'intelligence.basic'),
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        watchIntelligencePermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'intelligence.basic', onRevoke),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        service: this.aiSessionsService!
-      })
-    const imageToolsFilesystem = Object.freeze({
-      lstat: (filePath: string) => fsp.lstat(filePath),
-      realpath: (filePath: string) => fsp.realpath(filePath),
-      open: (filePath: string, flags: number, mode?: number) => fsp.open(filePath, flags, mode),
-      rename: (oldPath: string, newPath: string) => fsp.rename(oldPath, newPath),
-      unlink: (filePath: string) => fsp.unlink(filePath)
-    })
-    const imageToolsNativeSaveDialog = Object.freeze({
-      async save(
-        request: Readonly<{ defaultName: string; format: 'png' | 'webp' | 'jpeg' | 'ico' }>,
-        signal: AbortSignal
-      ): Promise<Readonly<{ cancelled: boolean; filePath?: string }>> {
-        if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-        const extensions = request.format === 'jpeg' ? ['jpg', 'jpeg'] : [request.format]
-        const options: SaveDialogOptions = {
-          defaultPath: path.join(app.getPath('pictures'), request.defaultName),
-          filters: [{ name: request.format.toUpperCase(), extensions }],
-          properties: ['createDirectory', 'showOverwriteConfirmation']
-        }
-        const owner = BrowserWindow.fromId(ioRuntime.mainWindowId)
-        if (!owner || owner.isDestroyed()) return Object.freeze({ cancelled: true })
-        const result = await abortablePluginImageOperation(
-          dialog.showSaveDialog(owner, options),
-          signal
-        )
-        if (signal.aborted) throw new Error('PLUGIN_HOST_CAPABILITY_CANCELLED')
-        if (result.canceled || !result.filePath) return Object.freeze({ cancelled: true })
-        return Object.freeze({ cancelled: false, filePath: result.filePath })
-      }
-    })
-    const imageToolsRenderer = createWorkerPluginImageToolsRenderer()
-    const createImageToolsCapability = (activation: PluginActivationIdentity) =>
-      createPluginImageToolsCapabilities({
-        activation,
-        resolveCurrentActivation: (pluginName) =>
-          ioRuntime.transport.keyManager?.resolveCurrentIdentity?.(pluginName),
-        resolveHostGeneration: (value) => this.runtimeService?.resolve(value)?.owner.hostGeneration,
-        authorizeRead: (pluginName) => authorizePluginCapability(pluginName, 'fs.read'),
-        authorizeWrite: (pluginName) => authorizePluginCapability(pluginName, 'fs.write'),
-        watchReadPermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.read', onRevoke),
-        watchWritePermissionRevoked: (pluginName, onRevoke) =>
-          watchPluginPermissionRevoked(pluginName, 'fs.write', onRevoke),
-        filesystem: imageToolsFilesystem,
-        nativeSaveDialog: imageToolsNativeSaveDialog,
-        imageRenderer: imageToolsRenderer
-      })
+    this.pluginBusinessCapabilities = capabilityBundle.pluginBusinessCapabilities
     this.runtimeService = new PluginRuntimeService({
       artifactPath: resolvePluginRuntimeArtifactPath(),
       factory: new ElectronPluginRuntimeProcessFactory(),
       keyManager: ioRuntime.transport.keyManager,
-      capabilityDefinitions: Object.freeze([
-        ...this.pluginBusinessCapabilities.definitions,
-        ...requestReplyCapabilities.definitions,
-        ...voiceCapabilities.definitions,
-        ...recommendationCapabilities.definitions,
-        ...languageCapabilities.definitions
-      ]),
-      authorizeCapability: authorizePluginCapability,
-      watchPermissionRevoked: watchPluginPermissionRevoked,
+      capabilityDefinitions: capabilityBundle.runtimeCapabilityDefinitions,
+      authorizeCapability: capabilityBundle.authorizePluginCapability,
+      watchPermissionRevoked: capabilityBundle.watchPluginPermissionRevoked,
       closeResources: async (activation) => {
         await this.pluginBusinessCapabilities?.closeActivation(activation)
       }
     })
     TouchPlugin.setCapabilities({
-      snipasteProcess: (activation) => createSnipasteProcessCapability(activation),
-      systemAction: (activation, allowedTiers) =>
-        createSystemActionCapability(activation, allowedTiers),
-      browserOpen: (activation) => createBrowserOpenCapability(activation),
-      browserData: (activation) => createBrowserDataCapability(activation),
-      intelligence: (activation) => createIntelligenceCapability(activation),
-      intelligenceContext: (activation) => createIntelligenceContextCapability(activation),
-      windowManager: (activation) => createWindowManagerCapability(activation),
-      windowPreset: (activation) => createWindowPresetCapability(activation),
-      workspaceScript: (activation) => createWorkspaceScriptCapability(activation),
-      hosts: (activation) => createHostsCapability(activation),
-      vscodeProjects: (activation) => createVscodeProjectsCapability(activation),
-      orca: (activation) => createOrcaCapability(activation),
-      aiSessions: (activation) => createAiSessionsCapability(activation),
-      imageTools: (activation) => createImageToolsCapability(activation),
+      ...capabilityBundle.touchPluginCapabilityFactories,
       runtimeService: shouldInstallPluginRuntimeServiceByDefault() ? this.runtimeService : null
     })
     this.storageTeardownDisposer?.()
@@ -2834,9 +1446,6 @@ export class PluginModule extends BaseModule {
     const preferencesAndUi = this.preferencesAndUi
     this.preferencesAndUi = null
     await preferencesAndUi?.dispose().catch((error) => cleanupErrors.push(error))
-    this.hostsService = null
-    this.orcaService = null
-    this.aiSessionsService = null
 
     runCleanup(() => TouchPlugin.setCapabilities(null))
     runCleanup(() => TouchPlugin.setTransport(null))
