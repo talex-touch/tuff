@@ -1,10 +1,14 @@
-import type { TxComponentMeta } from './meta.js'
+import type { TxComponentMeta, TxV1VerticalComponentMeta, TxV1VerticalPackageMeta } from './meta.js'
 import { buildTuffexV1Registry, TX_V1_COMPONENT_META, validateTuffexV1Markup } from './registry.js'
 
 export interface TuffexMcpToolDefinition {
   readonly name: string
   readonly description: string
   readonly inputSchema: Record<string, unknown>
+}
+
+export interface TuffexMcpHandlerOptions {
+  readonly verticals?: readonly TxV1VerticalPackageMeta[]
 }
 
 export const TUFFEX_V1_MCP_TOOLS: readonly TuffexMcpToolDefinition[] = Object.freeze([
@@ -16,6 +20,7 @@ export const TUFFEX_V1_MCP_TOOLS: readonly TuffexMcpToolDefinition[] = Object.fr
       properties: {
         category: { type: 'string' },
         surfaceRole: { type: 'string', enum: ['chrome', 'content'] },
+        includeVerticals: { type: 'boolean' },
       },
     },
   },
@@ -57,11 +62,20 @@ export const TUFFEX_V1_MCP_TOOLS: readonly TuffexMcpToolDefinition[] = Object.fr
 export function handleTuffexV1McpToolCall(
   toolName: string,
   args: Record<string, unknown> = {},
+  options: TuffexMcpHandlerOptions = {},
 ): Record<string, unknown> {
+  const verticalComponents: readonly TxV1VerticalComponentMeta[] = options.verticals
+    ? options.verticals.flatMap(pkg => pkg.components)
+    : []
+
   if (toolName === 'tuffex_list_components') {
     const category = typeof args.category === 'string' ? args.category : undefined
     const surfaceRole = args.surfaceRole === 'chrome' || args.surfaceRole === 'content' ? args.surfaceRole : undefined
-    const filtered: TxComponentMeta[] = TX_V1_COMPONENT_META.filter((meta) => {
+    const includeVerticals = args.includeVerticals === true
+    const pool: ReadonlyArray<TxComponentMeta | TxV1VerticalComponentMeta> = includeVerticals
+      ? [...TX_V1_COMPONENT_META, ...verticalComponents]
+      : TX_V1_COMPONENT_META
+    const filtered = pool.filter((meta) => {
       if (category && meta.category !== category)
         return false
       if (surfaceRole && meta.surfaceRole !== surfaceRole)
@@ -76,7 +90,11 @@ export function handleTuffexV1McpToolCall(
 
   if (toolName === 'tuffex_get_component') {
     const raw = typeof args.name === 'string' ? args.name.trim() : ''
-    const found = TX_V1_COMPONENT_META.find(
+    const allPool: ReadonlyArray<TxComponentMeta | TxV1VerticalComponentMeta> = [
+      ...TX_V1_COMPONENT_META,
+      ...verticalComponents,
+    ]
+    const found = allPool.find(
       m => m.name.toLowerCase() === raw.toLowerCase() || m.tagName.toLowerCase() === raw.toLowerCase(),
     )
     if (!found)
@@ -90,7 +108,7 @@ export function handleTuffexV1McpToolCall(
 
   if (toolName === 'tuffex_validate_sfc') {
     const source = typeof args.source === 'string' ? args.source : ''
-    const result = validateTuffexV1Markup(source)
+    const result = validateTuffexV1Markup(source, verticalComponents)
     return {
       valid: result.valid,
       diagnosticCount: result.diagnostics.length,
@@ -100,7 +118,7 @@ export function handleTuffexV1McpToolCall(
 
   if (toolName === 'tuffex_check_surface_isolation') {
     const source = typeof args.source === 'string' ? args.source : ''
-    const result = validateTuffexV1Markup(source)
+    const result = validateTuffexV1Markup(source, verticalComponents)
     const surfaceIssues = result.diagnostics.filter(d => d.rule === 'chrome-only-refraction')
     return {
       isolated: surfaceIssues.length === 0,

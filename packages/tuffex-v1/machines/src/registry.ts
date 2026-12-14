@@ -1,4 +1,4 @@
-import type { TxComponentMeta } from './meta.js'
+import type { TxComponentMeta, TxV1VerticalPackageMeta } from './meta.js'
 import { TX_V1_DISPLAY_EXTRA_META } from './machines-display.js'
 import { TX_V1_FORMS_EXTRA_META } from './machines-forms.js'
 import { TX_V1_OVERLAY_EXTRA_META } from './machines-overlay.js'
@@ -58,6 +58,27 @@ export function buildTuffexV1Registry(): TuffexV1Registry {
   }
 }
 
+export interface TuffexV1FullRegistry extends TuffexV1Registry {
+  readonly verticalPackageCount: number
+  readonly verticalComponentCount: number
+  readonly totalComponentCount: number
+  readonly verticals: readonly TxV1VerticalPackageMeta[]
+}
+
+export function composeTuffexV1FullRegistry(
+  verticals: readonly TxV1VerticalPackageMeta[],
+): TuffexV1FullRegistry {
+  const base = buildTuffexV1Registry()
+  const verticalComponentCount = verticals.reduce((sum, pkg) => sum + pkg.components.length, 0)
+  return {
+    ...base,
+    verticalPackageCount: verticals.length,
+    verticalComponentCount,
+    totalComponentCount: base.count + verticalComponentCount,
+    verticals,
+  }
+}
+
 export interface TuffexMarkupDiagnostic {
   readonly rule:
     | 'no-style-block'
@@ -96,8 +117,25 @@ const ALL_COMPONENT_NAMES = new Set(
  * Detects hand-written <style> blocks, raw hex literals in markup, invalid enum props,
  * and structural chrome/content surface violations (e.g. `surface="refraction"` on a content component).
  */
-export function validateTuffexV1Markup(source: string): TuffexMarkupValidationResult {
+export function validateTuffexV1Markup(
+  source: string,
+  extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole'>[] = [],
+): TuffexMarkupValidationResult {
   const diagnostics: TuffexMarkupDiagnostic[] = []
+  const knownComponents = extraComponents.length > 0
+    ? new Set([
+        ...ALL_COMPONENT_NAMES,
+        ...extraComponents.flatMap(meta => [meta.name, meta.tagName]),
+      ])
+    : ALL_COMPONENT_NAMES
+  const chromeComponents = extraComponents.length > 0
+    ? new Set([
+        ...CHROME_COMPONENTS,
+        ...extraComponents
+          .filter(meta => meta.surfaceRole === 'chrome')
+          .flatMap(meta => [meta.name, meta.tagName]),
+      ])
+    : CHROME_COMPONENTS
 
   if (/<style\b/i.test(source)) {
     diagnostics.push({
@@ -120,7 +158,7 @@ export function validateTuffexV1Markup(source: string): TuffexMarkupValidationRe
   for (const match of source.matchAll(tagPattern)) {
     const tag = match[1]!
     const attrs = match[2] ?? ''
-    if (!ALL_COMPONENT_NAMES.has(tag))
+    if (!knownComponents.has(tag))
       continue
 
     const attrPattern = /\b(size|tone|variant|validation|surface)\s*=\s*["']([^"']+)["']/g
@@ -135,7 +173,7 @@ export function validateTuffexV1Markup(source: string): TuffexMarkupValidationRe
           message: `Invalid ${attrName}="${attrValue}" on <${tag}>. Allowed: ${Array.from(allowed).join(', ')}.`,
         })
       }
-      if (attrName === 'surface' && attrValue === 'refraction' && !CHROME_COMPONENTS.has(tag)) {
+      if (attrName === 'surface' && attrValue === 'refraction' && !chromeComponents.has(tag)) {
         diagnostics.push({
           rule: 'chrome-only-refraction',
           severity: 'warning',

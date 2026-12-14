@@ -1,626 +1,1483 @@
 <script setup lang="ts">
-import { buildTuffexV1Registry, validateTuffexV1Markup } from '@tuffex-v1-machines'
+import type {
+  TxComponentMeta,
+  TxSurfaceMode,
+  TxSurfaceScope,
+  TxTone,
+  TxV1VerticalComponentMeta,
+} from '@talex-touch/tuffex-v1-machines'
+import type { TxV1BorderBeamVariant, TxV1GlassBlur } from '@talex-touch/tuffex-v1-fx'
+import type { TxV1TerminalEntry } from '@talex-touch/tuffex-v1-terminal'
+import {
+  TX_V1_AI_PACKAGE_META,
+  TxV1AiComposer,
+  TxV1ChatMessage,
+  TxV1ThinkingBlock,
+  TxV1ToolCallCard,
+} from '@talex-touch/tuffex-v1-ai'
+import {
+  TX_V1_CHARTS_PACKAGE_META,
+  TxV1BarChart,
+  TxV1SparkChart,
+} from '@talex-touch/tuffex-v1-charts'
+import {
+  TX_V1_EDITORS_PACKAGE_META,
+  TxV1CodeBlock,
+  TxV1MarkdownPreview,
+} from '@talex-touch/tuffex-v1-editors'
+import {
+  TX_V1_FX_PACKAGE_META,
+  TxV1BorderBeam,
+  TxV1GlassPanel,
+  TxV1SurfaceProvider,
+} from '@talex-touch/tuffex-v1-fx'
+import {
+  buildTuffexV1Registry,
+  composeTuffexV1FullRegistry,
+  handleTuffexV1McpToolCall,
+  resolveSurface,
+  TUFFEX_V1_MCP_TOOLS,
+  validateTuffexV1Markup,
+} from '@talex-touch/tuffex-v1-machines'
+import {
+  TX_V1_TERMINAL_PACKAGE_META,
+  TxV1TerminalFrame,
+} from '@talex-touch/tuffex-v1-terminal'
+import {
+  TxAlert,
+  TxBadge,
+  TxButton,
+  TxCard,
+  TxDivider,
+  TxHeading,
+  TxInput,
+  TxPopover,
+  TxSegmentedControl,
+  TxSelect,
+  TxStatCard,
+  TxStatusBadge,
+  TxSwitch,
+  TxTabs,
+  TxText,
+  TxTextarea,
+} from '@talex-touch/tuffex-v1-vue'
 import { computed, ref } from 'vue'
+import '@talex-touch/tuffex-v1-tokens/tokens.css'
+import '@talex-touch/tuffex-v1-styles/style.css'
+import '@talex-touch/tuffex-v1-fx/style.css'
+import '@talex-touch/tuffex-v1-ai/style.css'
+import '@talex-touch/tuffex-v1-charts/style.css'
+import '@talex-touch/tuffex-v1-editors/style.css'
+import '@talex-touch/tuffex-v1-terminal/style.css'
 
 definePageMeta({
   layout: false,
 })
 
 useHead({
-  title: 'TuffEx 1.0 Preview — Architecture, 64 Core Components & Migration Matrix',
+  title: 'TuffEx 1.0 Live Dogfooding — Core 64, L2 Verticals & MCP Guardrails',
   meta: [
     {
       name: 'description',
-      content: 'Isolated TuffEx 1.0 incubation preview featuring the 64-component shared-engine registry, live AI markup guardrail validator, and 0.x to 1.0 migration matrix.',
+      content: 'Live TuffEx 1.0 dogfooding workbench powered by @talex-touch/tuffex-v1-vue, 5 L2 vertical packages (fx, ai, charts, editors, terminal), static registry discovery, and live MCP guardrail tools.',
     },
   ],
 })
 
-const registry = buildTuffexV1Registry()
+const verticalPackages = [
+  TX_V1_FX_PACKAGE_META,
+  TX_V1_AI_PACKAGE_META,
+  TX_V1_CHARTS_PACKAGE_META,
+  TX_V1_EDITORS_PACKAGE_META,
+  TX_V1_TERMINAL_PACKAGE_META,
+] as const
+
+const coreRegistry = buildTuffexV1Registry()
+const fullRegistry = composeTuffexV1FullRegistry(verticalPackages)
+const allVerticalComponents: readonly TxV1VerticalComponentMeta[] = fullRegistry.verticals.flatMap(pkg => pkg.components)
+
+// ---------------------------------------------------------------------------
+// Global surface isolation & theme controls (dogfooding TxV1SurfaceProvider)
+// ---------------------------------------------------------------------------
+const themeMode = ref<'dark' | 'light'>('dark')
+const surfaceMode = ref<TxSurfaceMode>('refraction')
+const surfaceScope = ref<TxSurfaceScope>('chrome')
+const selectedChromePreset = ref('chrome')
+
+const surfaceModeItems = [
+  { value: 'solid', label: 'solid' },
+  { value: 'refraction', label: 'refraction' },
+] as const
+
+const surfaceScopeItems = [
+  { value: 'chrome', label: 'scope: chrome' },
+  { value: 'all', label: 'scope: all' },
+] as const
+
+const themeItems = [
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
+] as const
+
+function setSurfaceMode(next: string): void {
+  if (next === 'solid' || next === 'refraction')
+    surfaceMode.value = next
+}
+
+function setSurfaceScope(next: string): void {
+  if (next === 'chrome' || next === 'all')
+    surfaceScope.value = next
+}
+
+function setThemeMode(next: string): void {
+  if (next === 'dark' || next === 'light')
+    themeMode.value = next
+}
+
+const chromeSelectOptions = [
+  { value: 'chrome', label: 'Chrome overlays only (recommended)' },
+  { value: 'solid', label: 'Solid opaque fallback' },
+  { value: 'refraction', label: 'Refraction via @talex-touch/tuffex-v1-fx' },
+] as const
+
+const surfaceIsolationReport = computed(() => {
+  const providerConfig = { mode: surfaceMode.value, scope: surfaceScope.value }
+  const sampleMarkup = `<TxV1SurfaceProvider mode="${surfaceMode.value}" scope="${surfaceScope.value}"><TxCard /><TxV1GlassPanel role="chrome" /></TxV1SurfaceProvider>`
+  const mcpCheck = handleTuffexV1McpToolCall(
+    'tuffex_check_surface_isolation',
+    { source: sampleMarkup },
+    { verticals: verticalPackages },
+  )
+  return {
+    provider: providerConfig,
+    resolved: {
+      contentCard: resolveSurface(undefined, 'content', providerConfig, 'solid'),
+      contentGlassPanel: resolveSurface(undefined, 'content', providerConfig, 'solid'),
+      chromeGlassPanel: resolveSurface(undefined, 'chrome', providerConfig, 'elevated'),
+      chromeSelect: resolveSurface(undefined, 'chrome', providerConfig, 'elevated'),
+    },
+    mcpCheck,
+  }
+})
+
+const surfaceIsolationJson = computed(() => JSON.stringify(surfaceIsolationReport.value, null, 2))
+
+// ---------------------------------------------------------------------------
+// L2 Verticals Interactive Studio
+// ---------------------------------------------------------------------------
+const activeVerticalTab = ref('fx')
+const verticalTabs = [
+  { value: 'fx', label: 'FX · Refraction' },
+  { value: 'ai', label: 'AI · Agent UI' },
+  { value: 'charts', label: 'Charts · Pure SVG' },
+  { value: 'editors', label: 'Editors · Safe AST' },
+  { value: 'terminal', label: 'Terminal · ANSI' },
+] as const
+
+// FX state
+const beamActive = ref(true)
+const beamVariant = ref<TxV1BorderBeamVariant>('aurora')
+const glassBlur = ref<TxV1GlassBlur>('lg')
+
+// AI state
+interface DemoChatTurn {
+  readonly id: string
+  readonly role: 'user' | 'assistant'
+  readonly author: string
+  readonly text: string
+  readonly timestamp: string
+  readonly status?: 'streaming' | 'complete'
+}
+
+const aiPrompt = ref('')
+const aiStreaming = ref(false)
+const aiMessages = ref<DemoChatTurn[]>([
+  {
+    id: 'msg-1',
+    role: 'user',
+    author: 'Engineer',
+    text: 'Validate whether TxCard stays solid when refraction is enabled for chrome overlays.',
+    timestamp: '07:10',
+  },
+  {
+    id: 'msg-2',
+    role: 'assistant',
+    author: 'TuffEx Guardrail Agent',
+    text: 'Verified via tuffex_check_surface_isolation: content containers (TxCard, TxStatCard, TxV1TerminalFrame) remain opaque solid while floating chrome (TxSelect, TxPopover, TxV1GlassPanel role="chrome") upgrades to refraction.',
+    timestamp: '07:10',
+    status: 'complete',
+  },
+])
+
+function handleAiSubmit(promptText: string): void {
+  const idx = aiMessages.value.length + 1
+  aiMessages.value.push({
+    id: `msg-${idx}`,
+    role: 'user',
+    author: 'You',
+    text: promptText,
+    timestamp: 'now',
+  })
+  const check = validateTuffexV1Markup(promptText, allVerticalComponents)
+  aiMessages.value.push({
+    id: `msg-${idx + 1}`,
+    role: 'assistant',
+    author: 'TuffEx Guardrail Agent',
+    text: check.valid
+      ? `Checked prompt against ${fullRegistry.totalComponentCount} registered TuffEx 1.0 components: 0 guardrail violations found.`
+      : `Detected ${check.diagnostics.length} guardrail diagnostic(s): ${check.diagnostics.map(d => `${d.rule}: ${d.message}`).join(' | ')}`,
+    timestamp: 'now',
+    status: 'complete',
+  })
+  aiPrompt.value = ''
+}
+
+// Charts state
+const sparkData = ref<readonly number[]>([18, 24, 21, 33, 39, 44, 52, 64, 76])
+const sparkShowArea = ref(true)
+const sparkShowDots = ref(true)
+const sparkTone = ref<TxTone>('primary')
+const selectedChartBar = ref<string>('core')
+
+const chartBarData = [
+  { id: 'core', label: 'Core L1', value: coreRegistry.count, tone: 'primary' as TxTone },
+  { id: 'fx', label: 'FX', value: TX_V1_FX_PACKAGE_META.components.length, tone: 'info' as TxTone },
+  { id: 'ai', label: 'AI', value: TX_V1_AI_PACKAGE_META.components.length, tone: 'success' as TxTone },
+  { id: 'charts', label: 'Charts', value: TX_V1_CHARTS_PACKAGE_META.components.length, tone: 'warning' as TxTone },
+  { id: 'editors', label: 'Editors', value: TX_V1_EDITORS_PACKAGE_META.components.length, tone: 'neutral' as TxTone },
+  { id: 'terminal', label: 'Term', value: TX_V1_TERMINAL_PACKAGE_META.components.length, tone: 'danger' as TxTone },
+] as const
+
+function handleBarSelect(payload: { datum: { id?: string } }): void {
+  if (payload.datum.id)
+    selectedChartBar.value = payload.datum.id
+}
+
+// Editors state
+const injectXssDemo = ref(true)
+const sampleCodeSnippet = `import { TxV1SurfaceProvider, TxV1GlassPanel } from '@talex-touch/tuffex-v1-fx'
+import { TxCard, TxButton } from '@talex-touch/tuffex-v1-vue'
+
+// Chrome adopts refraction; content containers stay opaque solid.
+export const surfacePolicy = { mode: 'refraction', scope: 'chrome' } as const`
+
+const markdownDemoSource = computed(() => {
+  const base = [
+    '# TuffEx 1.0 Safe Markdown Preview',
+    '',
+    'Renders strictly via Vue `h()` VNodes with **zero** `v-html` injection.',
+    '',
+    '- Deterministic AST parser in `@talex-touch/tuffex-v1-editors`',
+    '- Strict URL protocol allowlist (`https:`, `http:`, `mailto:`)',
+    '- Safe external link: [TuffEx Registry](/v1/registry.json)',
+  ]
+  if (injectXssDemo.value) {
+    base.push(
+      '',
+      '> Attempted XSS payloads below are rendered inertly as plain text or blocked:',
+      '',
+      '<script>alert("xss")<' + '/script>',
+      '<img src="x" onerror="alert(1)">',
+      'Blocked link: [Click javascript: XSS](javascript:alert(document.cookie))',
+    )
+  }
+  return base.join('\n')
+})
+
+// Terminal state
+const terminalLogs = ref<TxV1TerminalEntry[]>([
+  { id: 't1', level: 'command', timestamp: '07:12:01', text: '\u001B[36m$ nice -n 10 pnpm -C packages/tuffex-v1/parity test\u001B[0m' },
+  { id: 't2', level: 'stdout', timestamp: '07:12:02', text: '\u001B[1;32mPASS\u001B[0m \u001B[2mpackages/tuffex-v1/parity\u001B[0m 64 core components (Vue 3 / React 19 / Shadow DOM WC)' },
+  { id: 't3', level: 'stdout', timestamp: '07:12:02', text: '\u001B[1;32mPASS\u001B[0m L0 -> L1 -> L2 strict DAG: \u001B[35m5 verticals\u001B[0m, 0 cross-vertical imports, 0 cycles' },
+  { id: 't4', level: 'info', timestamp: '07:12:03', text: '\u001B[33mINFO\u001B[0m Stripped OSC 8 escape: \u001B]8;;https://evil.example\u0007untrusted-link\u001B]8;;\u0007 rendered as plain text' },
+])
+const lastCopiedTerminalLog = ref('')
+
+function appendTerminalLog(): void {
+  const n = terminalLogs.value.length + 1
+  terminalLogs.value.push({
+    id: `t-${n}`,
+    level: 'stdout',
+    timestamp: `07:12:${String(10 + n).padStart(2, '0')}`,
+    text: `\u001B[32m✓\u001B[0m Verified static artifact \u001B[1m/v1/registry.json\u001B[0m & \u001B[1m/v1/mcp-tools.json\u001B[0m (check #${n})`,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Live AI Guardrail + Interactive MCP Tool Runner
+// ---------------------------------------------------------------------------
+const markupPresets = [
+  {
+    id: 'valid',
+    label: 'Valid Solid + Chrome',
+    source: `<TxV1SurfaceProvider mode="refraction" scope="chrome">
+  <TxCard surface="solid">
+    <TxHeading :level="2">TuffEx 1.0</TxHeading>
+    <TxButton variant="solid" tone="primary" size="md">Launch</TxButton>
+  </TxCard>
+</TxV1SurfaceProvider>`,
+  },
+  {
+    id: 'surface-violation',
+    label: 'Illegal Card Refraction',
+    source: `<TxCard surface="refraction">
+  <TxHeading :level="2">Content must stay solid</TxHeading>
+</TxCard>`,
+  },
+  {
+    id: 'escape-hatch',
+    label: 'Banned <style> & Hex',
+    source: `<TxButton variant="solid" tone="primary">Save</TxButton>
+<style scoped>
+.btn { color: #ff0000 !important; }
+</style>`,
+  },
+  {
+    id: 'verticals',
+    label: 'L2 Vertical Composition',
+    source: `<TxV1SurfaceProvider mode="refraction" scope="chrome">
+  <TxV1GlassPanel role="chrome" blur="lg">
+    <TxV1TerminalFrame title="Build" status="success" />
+  </TxV1GlassPanel>
+</TxV1SurfaceProvider>`,
+  },
+] as const
+
+const playgroundSource = ref<string>(markupPresets[0].source)
+const validationResult = computed(() => validateTuffexV1Markup(playgroundSource.value, allVerticalComponents))
+
+const mcpToolOptions = TUFFEX_V1_MCP_TOOLS.map(tool => ({
+  value: tool.name,
+  label: tool.name,
+}))
+
+const defaultMcpArgsByTool: Record<string, string> = {
+  tuffex_list_components: JSON.stringify({ includeVerticals: true, category: 'fx' }, null, 2),
+  tuffex_get_component: JSON.stringify({ name: 'TxV1GlassPanel' }, null, 2),
+  tuffex_validate_sfc: JSON.stringify({ source: '<TxCard surface="refraction" />' }, null, 2),
+  tuffex_check_surface_isolation: JSON.stringify({
+    source: '<TxV1SurfaceProvider mode="refraction" scope="chrome"><TxCard surface="solid" /><TxV1GlassPanel role="chrome" /></TxV1SurfaceProvider>',
+  }, null, 2),
+}
+
+const selectedMcpTool = ref<string>(TUFFEX_V1_MCP_TOOLS[0]?.name ?? 'tuffex_list_components')
+const mcpArgsJson = ref<string>(defaultMcpArgsByTool[selectedMcpTool.value] ?? '{}')
+const mcpOutputJson = ref<string>('')
+const mcpParseError = ref<string>('')
+
+function selectMcpTool(name: string): void {
+  selectedMcpTool.value = name
+  mcpArgsJson.value = defaultMcpArgsByTool[name] ?? '{}'
+  runMcpTool()
+}
+
+function runMcpTool(): void {
+  mcpParseError.value = ''
+  try {
+    const parsed = JSON.parse(mcpArgsJson.value) as Record<string, unknown>
+    const result = handleTuffexV1McpToolCall(selectedMcpTool.value, parsed, {
+      verticals: verticalPackages,
+    })
+    mcpOutputJson.value = JSON.stringify(result, null, 2)
+  }
+  catch (err) {
+    mcpParseError.value = err instanceof Error ? err.message : String(err)
+  }
+}
+
+runMcpTool()
+
+// ---------------------------------------------------------------------------
+// Interactive Component Inspector (64 Core + 12 L2 Verticals = 76)
+// ---------------------------------------------------------------------------
+interface UnifiedComponentItem {
+  readonly name: string
+  readonly tagName: string
+  readonly category: string
+  readonly surfaceRole: 'content' | 'chrome'
+  readonly parts: readonly string[]
+  readonly layer: 'L1 Core' | 'L2 Vertical'
+  readonly packageName: string
+  readonly vertical?: string
+  readonly description?: string
+}
+
+const unifiedComponents: readonly UnifiedComponentItem[] = [
+  ...coreRegistry.components.map((c: TxComponentMeta): UnifiedComponentItem => ({
+    name: c.name,
+    tagName: c.tagName,
+    category: c.category,
+    surfaceRole: c.surfaceRole,
+    parts: c.parts,
+    layer: 'L1 Core',
+    packageName: '@talex-touch/tuffex-v1-vue',
+  })),
+  ...allVerticalComponents.map((c: TxV1VerticalComponentMeta): UnifiedComponentItem => ({
+    name: c.name,
+    tagName: c.tagName,
+    category: c.category,
+    surfaceRole: c.surfaceRole,
+    parts: c.parts,
+    layer: 'L2 Vertical',
+    packageName: c.packageName,
+    vertical: c.vertical,
+    description: c.description,
+  })),
+]
 
 const search = ref('')
+const activeLayer = ref<'all' | 'core' | 'verticals'>('all')
 const activeCategory = ref<string>('all')
 const activeSurface = ref<'all' | 'content' | 'chrome'>('all')
-const playgroundSource = ref(`<TxCard surface="solid">
-  <TxHeading size="lg">TuffEx 1.0</TxHeading>
-  <TxButton variant="primary" size="md">Launch</TxButton>
-</TxCard>`)
+const inspectedName = ref<string>('TxV1GlassPanel')
 
 const categories = computed(() => {
-  const unique = new Set(registry.components.map(component => component.category))
+  const unique = new Set(unifiedComponents.map(item => item.category))
   return ['all', ...Array.from(unique).sort()]
 })
 
 const filteredComponents = computed(() => {
   const query = search.value.trim().toLowerCase()
-  return registry.components.filter((component) => {
-    if (activeCategory.value !== 'all' && component.category !== activeCategory.value)
+  return unifiedComponents.filter((item) => {
+    if (activeLayer.value === 'core' && item.layer !== 'L1 Core')
       return false
-    if (activeSurface.value !== 'all' && component.surfaceRole !== activeSurface.value)
+    if (activeLayer.value === 'verticals' && item.layer !== 'L2 Vertical')
+      return false
+    if (activeCategory.value !== 'all' && item.category !== activeCategory.value)
+      return false
+    if (activeSurface.value !== 'all' && item.surfaceRole !== activeSurface.value)
       return false
     if (!query)
       return true
     return (
-      component.name.toLowerCase().includes(query)
-      || component.tagName.toLowerCase().includes(query)
-      || component.category.toLowerCase().includes(query)
-      || component.parts.some(part => part.toLowerCase().includes(query))
+      item.name.toLowerCase().includes(query)
+      || item.tagName.toLowerCase().includes(query)
+      || item.category.toLowerCase().includes(query)
+      || item.packageName.toLowerCase().includes(query)
+      || item.parts.some(part => part.toLowerCase().includes(query))
     )
   })
 })
 
-const validationResult = computed(() => validateTuffexV1Markup(playgroundSource.value))
+const inspectedResponse = computed(() =>
+  handleTuffexV1McpToolCall('tuffex_get_component', { name: inspectedName.value }, { verticals: verticalPackages }),
+)
 
+const inspectedSchemaJson = computed(() => JSON.stringify(inspectedResponse.value, null, 2))
+const inspectedItem = computed(() =>
+  unifiedComponents.find(item => item.name === inspectedName.value) ?? unifiedComponents[0]!,
+)
+
+// ---------------------------------------------------------------------------
+// 0.x -> 1.0 Convergence Matrix
+// ---------------------------------------------------------------------------
 const migrationRows = [
   {
     legacyPkg: '@talex-touch/tuffex-core@0.3.2',
-    v1Target: '@talex-touch/tuffex-v1-tokens + styles + machines',
+    v1Target: '@talex-touch/tuffex-v1-{tokens,styles,machines}',
     status: 'L0 Ready',
-    notes: 'W3C DTCG tokens, 12 pure data-attr CSS layers, 64 headless machines & MCP guardrail engine.',
+    tone: 'success' as TxTone,
+    notes: 'W3C DTCG tokens, 12 pure data-attr CSS layers, 64 headless machines, full registry composer & MCP engine.',
   },
   {
     legacyPkg: '@talex-touch/tuffex@0.9.15',
     v1Target: '@talex-touch/tuffex-v1-vue@1.0.0-alpha.0',
-    status: 'Core 64 Ready',
-    notes: '0.x stays frozen in maintenance; v1 Vue requires subpath export parity before switching consumers.',
+    status: 'L1 Core 64',
+    tone: 'success' as TxTone,
+    notes: '64 Vue 3.5+ components + L1 surface renderer inversion registry (zero L2 imports).',
   },
   {
     legacyPkg: '@talex-touch/tuffex-react@0.3.2',
     v1Target: '@talex-touch/tuffex-v1-react@1.0.0-alpha.0',
-    status: 'Core 64 Ready',
+    status: 'L1 Core 64',
+    tone: 'success' as TxTone,
     notes: 'Pure React 18/19 shell with zero @vue/reactivity runtime dependency.',
   },
   {
     legacyPkg: '@talex-touch/tuffex-wc@0.3.2',
     v1Target: '@talex-touch/tuffex-v1-wc@1.0.0-alpha.0',
-    status: 'Core 64 Ready',
+    status: 'L1 Core 64',
+    tone: 'success' as TxTone,
     notes: 'Native Shadow DOM Custom Elements v1 with adoptedStyleSheets (zero Vue/React runtime).',
   },
   {
     legacyPkg: '@talex-touch/tuffex-fx@0.9.15',
-    v1Target: 'Vertical bridge (pending L2)',
-    status: '0.x Published',
-    notes: 'Now wired into the 0.x npm publish chain ahead of tuffex-wc; FX shaders/refraction migrate in L2.',
+    v1Target: '@talex-touch/tuffex-v1-fx@1.0.0-alpha.0',
+    status: 'L2 Ready',
+    tone: 'primary' as TxTone,
+    notes: 'TxV1SurfaceProvider refraction registration + TxV1BorderBeam + TxV1GlassPanel with chrome/content isolation.',
   },
   {
     legacyPkg: '@talex-touch/tuffex-ai@0.9.15',
-    v1Target: 'Vertical bridge (pending L2)',
-    status: '0.x Published',
-    notes: 'Chat, streaming, reasoning, and tool-call surfaces; scheduled after core 64 consumer adoption.',
+    v1Target: '@talex-touch/tuffex-v1-ai@1.0.0-alpha.0',
+    status: 'L2 Ready',
+    tone: 'primary' as TxTone,
+    notes: 'TxV1ChatMessage, TxV1ToolCallCard, TxV1ThinkingBlock, and TxV1AiComposer (0 heavy deps).',
   },
   {
     legacyPkg: '@talex-touch/tuffex-charts@0.9.15',
-    v1Target: 'Vertical bridge (pending L2)',
-    status: '0.x Published',
-    notes: 'D3/ECharts visualization layer; decoupled from L0 core bundle.',
+    v1Target: '@talex-touch/tuffex-v1-charts@1.0.0-alpha.0',
+    status: 'L2 Ready',
+    tone: 'primary' as TxTone,
+    notes: 'Pure SVG TxV1SparkChart and interactive TxV1BarChart with zero ECharts/D3 coupling.',
   },
   {
     legacyPkg: '@talex-touch/tuffex-editors@0.9.15',
-    v1Target: 'Vertical bridge (pending L2)',
-    status: '0.x Published',
-    notes: 'CodeMirror & Markdown editors; kept in dedicated vertical package.',
+    v1Target: '@talex-touch/tuffex-v1-editors@1.0.0-alpha.0',
+    status: 'L2 Ready',
+    tone: 'primary' as TxTone,
+    notes: 'Tokenized TxV1CodeBlock and zero-v-html XSS-safe TxV1MarkdownPreview.',
   },
   {
     legacyPkg: '@talex-touch/tuffex-terminal@0.9.15',
-    v1Target: 'Vertical bridge (pending L2)',
-    status: '0.x Published',
-    notes: 'xterm.js terminal wrapper; kept in dedicated vertical package.',
+    v1Target: '@talex-touch/tuffex-v1-terminal@1.0.0-alpha.0',
+    status: 'L2 Ready',
+    tone: 'primary' as TxTone,
+    notes: 'TxV1TerminalFrame and safe ANSI SGR TxV1AnsiLine stripping OSC/cursor escapes.',
   },
 ] as const
 </script>
 
 <template>
-  <div class="v1-preview">
-    <header class="v1-header">
-      <div class="v1-header__inner">
-        <div class="v1-brand">
-          <span class="v1-badge">TuffEx 1.0 Incubation</span>
-          <span class="v1-version">schema {{ registry.schemaVersion }} · {{ registry.count }} core components</span>
-        </div>
-        <nav class="v1-nav" aria-label="TuffEx documentation links">
-          <NuxtLink to="/en" class="v1-nav__link">
-            0.x Docs (EN)
-          </NuxtLink>
-          <NuxtLink to="/zh" class="v1-nav__link">
-            0.x 文档 (ZH)
-          </NuxtLink>
-        </nav>
-      </div>
-    </header>
-
-    <main class="v1-main">
-      <section class="v1-hero">
-        <h1 class="v1-hero__title">
-          TuffEx 1.0 Shared-Engine Preview
-        </h1>
-        <p class="v1-hero__desc">
-          Isolated preview workspace for <code>packages/tuffex-v1/*</code>. Runs with zero 0.x CSS coupling so Vue 3,
-          React 19, and Shadow DOM Web Components parity can be inspected safely alongside frozen 0.x docs.
-        </p>
-        <div class="v1-stats">
-          <div class="v1-stat">
-            <span class="v1-stat__value">{{ registry.count }}</span>
-            <span class="v1-stat__label">Core Components (3-Framework Parity)</span>
+  <div class="v1-shell" :data-theme="themeMode">
+    <TxV1SurfaceProvider :mode="surfaceMode" :scope="surfaceScope">
+      <header class="v1-topbar">
+        <div class="v1-container v1-topbar__inner">
+          <div class="v1-topbar__brand">
+            <TxBadge tone="primary" variant="soft" size="sm">
+              TuffEx 1.0 Live Dogfooding
+            </TxBadge>
+            <TxStatusBadge status="online" size="sm" :label="`${fullRegistry.totalComponentCount} components`" />
+            <TxText size="xs" tone="neutral" as="span">
+              schema {{ fullRegistry.schemaVersion }}
+            </TxText>
           </div>
-          <div class="v1-stat">
-            <span class="v1-stat__value">0</span>
-            <span class="v1-stat__label">Runtime Deps in L0 (Tokens / Styles / Machines)</span>
-          </div>
-          <div class="v1-stat">
-            <span class="v1-stat__value">5</span>
-            <span class="v1-stat__label">0.x Vertical Packages in Publish Chain</span>
-          </div>
-        </div>
-      </section>
 
-      <section class="v1-section">
-        <div class="v1-section__head">
-          <h2>0.x → 1.0 Convergence &amp; Vertical Mapping</h2>
-          <p>Exact package boundaries separating active 0.x production consumers from incubating 1.0 packages.</p>
+          <div class="v1-topbar__controls">
+            <TxSegmentedControl
+              :model-value="surfaceMode"
+              :items="surfaceModeItems"
+              size="xs"
+              aria-label="Global surface mode"
+              @update:model-value="setSurfaceMode"
+            />
+            <TxSegmentedControl
+              :model-value="surfaceScope"
+              :items="surfaceScopeItems"
+              size="xs"
+              aria-label="Global surface scope"
+              @update:model-value="setSurfaceScope"
+            />
+            <TxSegmentedControl
+              :model-value="themeMode"
+              :items="themeItems"
+              size="xs"
+              aria-label="Color theme"
+              @update:model-value="setThemeMode"
+            />
+            <nav class="v1-topbar__links" aria-label="TuffEx discovery and docs links">
+              <a href="/v1/registry.json" target="_blank" rel="noopener noreferrer" class="v1-link-pill">
+                /v1/registry.json
+              </a>
+              <a href="/v1/mcp-tools.json" target="_blank" rel="noopener noreferrer" class="v1-link-pill">
+                /v1/mcp-tools.json
+              </a>
+              <NuxtLink to="/en" class="v1-link-pill">
+                0.x Docs
+              </NuxtLink>
+            </nav>
+          </div>
         </div>
-        <div class="v1-table-wrap">
-          <table class="v1-table">
-            <thead>
-              <tr>
-                <th>Active 0.x Package</th>
-                <th>TuffEx 1.0 Target</th>
-                <th>Status</th>
-                <th>Migration Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in migrationRows" :key="row.legacyPkg">
-                <td><code>{{ row.legacyPkg }}</code></td>
-                <td><code>{{ row.v1Target }}</code></td>
-                <td><span class="v1-pill">{{ row.status }}</span></td>
-                <td>{{ row.notes }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      </header>
 
-      <section class="v1-section">
-        <div class="v1-section__head">
-          <h2>Live AI Guardrail &amp; MCP Markup Validator</h2>
-          <p>Backed directly by <code>validateTuffexV1Markup()</code> from <code>@talex-touch/tuffex-v1-machines</code>.</p>
-        </div>
-        <div class="v1-playground">
-          <textarea
-            v-model="playgroundSource"
-            class="v1-textarea"
-            rows="6"
-            spellcheck="false"
-            aria-label="TuffEx 1.0 markup snippet"
-          />
-          <div class="v1-diagnostics">
-            <div class="v1-diagnostics__status" :class="validationResult.valid ? 'is-ok' : 'is-err'">
-              {{ validationResult.valid ? 'Valid TuffEx 1.0 markup' : 'Guardrail violations detected' }}
+      <main class="v1-container v1-main">
+        <!-- Hero + Live Metrics -->
+        <section class="v1-section">
+          <div class="v1-hero">
+            <TxHeading :level="1">
+              TuffEx 1.0 Shared-Engine &amp; L2 Verticals Workbench
+            </TxHeading>
+            <TxText size="md" tone="neutral">
+              This page dogfoods real <code>@talex-touch/tuffex-v1-vue</code> and all 5 independent L2 vertical
+              packages (<code>fx</code>, <code>ai</code>, <code>charts</code>, <code>editors</code>,
+              <code>terminal</code>) with pure W3C DTCG tokens, static SSG discovery JSONs, and in-browser MCP
+              guardrail execution.
+            </TxText>
+          </div>
+
+          <div class="v1-stat-grid">
+            <TxStatCard
+              label="L1 Core Components"
+              :value="fullRegistry.count"
+              delta="Vue 3 · React 19 · WC"
+              tone="primary"
+            />
+            <TxStatCard
+              label="L2 Vertical Packages"
+              :value="fullRegistry.verticalPackageCount"
+              :delta="`${fullRegistry.verticalComponentCount} vertical primitives`"
+              tone="info"
+            />
+            <TxStatCard
+              label="L0 Runtime Deps"
+              :value="0"
+              delta="Pure MIT · Zero CSS-in-JS"
+              tone="success"
+            />
+            <TxStatCard
+              label="Static MCP Tools"
+              :value="TUFFEX_V1_MCP_TOOLS.length"
+              delta="CORS * · Pure SSG"
+              tone="warning"
+            />
+          </div>
+        </section>
+
+        <!-- Section 1: Live Surface Isolation Playground -->
+        <section class="v1-section">
+          <div class="v1-section__head">
+            <TxHeading :level="2">
+              1. Structural Surface Isolation (solid vs refraction · chrome)
+            </TxHeading>
+            <TxText size="sm" tone="neutral">
+              Toggle <code>solid</code> / <code>refraction</code> and <code>scope: chrome</code> / <code>all</code>
+              in the top bar. Watch content containers stay opaque <code>solid</code> under <code>scope="chrome"</code>
+              while floating chrome upgrades via the L1 inversion registry.
+            </TxText>
+          </div>
+
+          <div class="v1-isolation-stage">
+            <div class="v1-isolation-backdrop">
+              <div class="v1-isolation-grid">
+                <TxCard padding="lg">
+                  <div class="v1-row-between">
+                    <TxHeading :level="3">
+                      TxCard (role="content")
+                    </TxHeading>
+                    <TxBadge tone="success" variant="soft" size="xs">
+                      {{ surfaceScope === 'chrome' ? 'solid (isolated)' : surfaceMode }}
+                    </TxBadge>
+                  </div>
+                  <TxText size="sm" tone="neutral">
+                    Primary content surfaces reject global chrome refraction so body text and tables preserve WCAG AA
+                    contrast.
+                  </TxText>
+                  <TxV1GlassPanel role="content" padding="md">
+                    <TxText size="xs">
+                      <code>TxV1GlassPanel role="content"</code> also stays opaque <code>solid</code> under
+                      <code>scope="chrome"</code>.
+                    </TxText>
+                  </TxV1GlassPanel>
+                </TxCard>
+
+                <TxV1GlassPanel role="chrome" :blur="glassBlur" padding="lg">
+                  <div class="v1-row-between">
+                    <TxHeading :level="3">
+                      TxV1GlassPanel (role="chrome")
+                    </TxHeading>
+                    <TxBadge tone="primary" variant="soft" size="xs">
+                      {{ surfaceMode }}
+                    </TxBadge>
+                  </div>
+                  <TxText size="sm" tone="neutral">
+                    Floating chrome surfaces opt into refraction when <code>TxV1SurfaceProvider</code> registers the
+                    <code>@talex-touch/tuffex-v1-fx</code> renderer.
+                  </TxText>
+                  <div class="v1-inline-controls">
+                    <TxSelect
+                      v-model="selectedChromePreset"
+                      :options="chromeSelectOptions"
+                      aria-label="Chrome select preview"
+                    />
+                    <TxPopover trigger-label="Inspect Chrome Popover">
+                      <div class="v1-popover-body">
+                        <strong>Floating Chrome Popover</strong>
+                        <p>Adopts provider mode: <code>{{ surfaceMode }}</code>.</p>
+                      </div>
+                    </TxPopover>
+                  </div>
+                </TxV1GlassPanel>
+              </div>
             </div>
-            <p v-if="validationResult.diagnostics.length === 0" class="v1-diagnostics__empty">
-              0 errors, 0 warnings. Try adding <code>&lt;style&gt;</code>, a hex color like <code>#ff0000</code>, or
-              <code>surface="refraction"</code> on <code>&lt;TxCard&gt;</code> to inspect guardrails.
-            </p>
-            <ul v-else class="v1-diagnostics__list">
-              <li
-                v-for="(diag, index) in validationResult.diagnostics"
-                :key="`${diag.rule}-${index}`"
-                class="v1-diagnostics__item"
-                :class="`is-${diag.severity}`"
+
+            <TxV1CodeBlock
+              :code="surfaceIsolationJson"
+              language="json"
+              filename="tuffex_check_surface_isolation(live)"
+              :show-line-numbers="false"
+            />
+          </div>
+        </section>
+
+        <!-- Section 2: L2 Verticals Interactive Studio -->
+        <section class="v1-section">
+          <div class="v1-section__head">
+            <TxHeading :level="2">
+              2. Five Independent L2 Vertical Packages
+            </TxHeading>
+            <TxText size="sm" tone="neutral">
+              Strict DAG enforced by parity tests: each L2 vertical depends only on L0/L1, never on sibling verticals.
+            </TxText>
+          </div>
+
+          <TxTabs v-model="activeVerticalTab" :items="verticalTabs">
+            <template #panel-fx>
+              <div class="v1-studio-grid">
+                <TxV1BorderBeam :active="beamActive" :variant="beamVariant" tone="primary" padding="lg">
+                  <div class="v1-stack-sm">
+                    <div class="v1-row-between">
+                      <strong>TxV1BorderBeam</strong>
+                      <TxBadge tone="primary" variant="soft" size="xs">
+                        @talex-touch/tuffex-v1-fx
+                      </TxBadge>
+                    </div>
+                    <TxText size="sm" tone="neutral">
+                      Animated aurora or semantic-tone border accent around an opaque solid content container.
+                    </TxText>
+                    <div class="v1-inline-controls">
+                      <label class="v1-switch-label">
+                        <TxSwitch v-model="beamActive" aria-label="Toggle border beam animation" />
+                        <span>Active beam</span>
+                      </label>
+                      <TxButton
+                        size="xs"
+                        :variant="beamVariant === 'aurora' ? 'solid' : 'outline'"
+                        tone="primary"
+                        @click="beamVariant = 'aurora'"
+                      >
+                        aurora
+                      </TxButton>
+                      <TxButton
+                        size="xs"
+                        :variant="beamVariant === 'tone' ? 'solid' : 'outline'"
+                        tone="primary"
+                        @click="beamVariant = 'tone'"
+                      >
+                        tone
+                      </TxButton>
+                    </div>
+                  </div>
+                </TxV1BorderBeam>
+
+                <div class="v1-isolation-backdrop">
+                  <TxV1GlassPanel role="chrome" :blur="glassBlur" padding="lg">
+                    <div class="v1-stack-sm">
+                      <div class="v1-row-between">
+                        <strong>TxV1GlassPanel · blur="{{ glassBlur }}"</strong>
+                        <TxBadge tone="info" variant="soft" size="xs">
+                          role="chrome"
+                        </TxBadge>
+                      </div>
+                      <TxText size="sm" tone="neutral">
+                        Degrades gracefully to elevated solid when <code>@talex-touch/tuffex-v1-fx</code> is not
+                        registered.
+                      </TxText>
+                      <div class="v1-inline-controls">
+                        <TxButton
+                          v-for="blurOpt in (['sm', 'md', 'lg'] as const)"
+                          :key="blurOpt"
+                          size="xs"
+                          :variant="glassBlur === blurOpt ? 'solid' : 'outline'"
+                          tone="primary"
+                          @click="glassBlur = blurOpt"
+                        >
+                          blur: {{ blurOpt }}
+                        </TxButton>
+                      </div>
+                    </div>
+                  </TxV1GlassPanel>
+                </div>
+              </div>
+            </template>
+
+            <template #panel-ai>
+              <div class="v1-stack-md">
+                <TxV1ThinkingBlock
+                  title="Guardrail & DAG Reasoning"
+                  status="done"
+                  :duration-ms="184"
+                  :default-expanded="true"
+                  :steps="[
+                    'Load 64 core components + 5 L2 vertical manifests via composeTuffexV1FullRegistry()',
+                    'Confirm zero cross-vertical imports and zero CSS-in-JS runtime coupling',
+                    'Execute in-browser validation with validateTuffexV1Markup()',
+                  ]"
+                />
+                <TxV1ToolCallCard
+                  name="tuffex_check_surface_isolation"
+                  call-id="call_v1_01"
+                  status="success"
+                  :duration-ms="12"
+                  :input="{ mode: surfaceMode, scope: surfaceScope }"
+                  :output="surfaceIsolationReport"
+                />
+                <div class="v1-stack-sm">
+                  <TxV1ChatMessage
+                    v-for="msg in aiMessages"
+                    :key="msg.id"
+                    :role="msg.role"
+                    :author="msg.author"
+                    :timestamp="msg.timestamp"
+                    :status="aiStreaming && msg.id === aiMessages[aiMessages.length - 1]?.id ? 'streaming' : msg.status"
+                    model="tuffex-v1-local"
+                  >
+                    {{ msg.text }}
+                  </TxV1ChatMessage>
+                </div>
+                <TxV1AiComposer
+                  v-model="aiPrompt"
+                  :streaming="aiStreaming"
+                  placeholder="Type TuffEx markup (e.g. <TxCard surface=&quot;refraction&quot; />) and press Enter…"
+                  :max-length="240"
+                  @submit="handleAiSubmit"
+                  @stop="aiStreaming = false"
+                >
+                  <template #tools>
+                    <label class="v1-switch-label">
+                      <TxSwitch v-model="aiStreaming" aria-label="Simulate streaming state" />
+                      <span>Simulate streaming</span>
+                    </label>
+                  </template>
+                </TxV1AiComposer>
+              </div>
+            </template>
+
+            <template #panel-charts>
+              <div class="v1-studio-grid">
+                <TxCard padding="lg">
+                  <div class="v1-stack-sm">
+                    <div class="v1-row-between">
+                      <strong>TxV1SparkChart (Pure SVG)</strong>
+                      <TxBadge :tone="sparkTone" variant="soft" size="xs">
+                        0 chart libs
+                      </TxBadge>
+                    </div>
+                    <TxV1SparkChart
+                      :data="sparkData"
+                      :show-area="sparkShowArea"
+                      :show-dots="sparkShowDots"
+                      :tone="sparkTone"
+                      :width="320"
+                      :height="72"
+                    />
+                    <div class="v1-inline-controls">
+                      <label class="v1-switch-label">
+                        <TxSwitch v-model="sparkShowArea" aria-label="Toggle area fill" />
+                        <span>Area</span>
+                      </label>
+                      <label class="v1-switch-label">
+                        <TxSwitch v-model="sparkShowDots" aria-label="Toggle data point dots" />
+                        <span>Dots</span>
+                      </label>
+                      <TxButton
+                        v-for="t in (['primary', 'success', 'warning', 'danger'] as const)"
+                        :key="t"
+                        size="xs"
+                        :variant="sparkTone === t ? 'solid' : 'outline'"
+                        :tone="t"
+                        @click="sparkTone = t"
+                      >
+                        {{ t }}
+                      </TxButton>
+                    </div>
+                  </div>
+                </TxCard>
+
+                <div class="v1-stack-sm">
+                  <TxV1BarChart
+                    :data="chartBarData"
+                    aria-label="Component count per TuffEx 1.0 package"
+                    @select="handleBarSelect"
+                  />
+                  <TxText size="xs" tone="neutral">
+                    Click or press Enter on any bar · Selected package: <code>{{ selectedChartBar }}</code>
+                  </TxText>
+                </div>
+              </div>
+            </template>
+
+            <template #panel-editors>
+              <div class="v1-studio-grid">
+                <TxV1CodeBlock
+                  :code="sampleCodeSnippet"
+                  language="ts"
+                  filename="surface-policy.ts"
+                  :highlight-lines="[5]"
+                />
+                <div class="v1-stack-sm">
+                  <div class="v1-row-between">
+                    <strong>TxV1MarkdownPreview (Zero v-html)</strong>
+                    <label class="v1-switch-label">
+                      <TxSwitch v-model="injectXssDemo" aria-label="Toggle XSS payload test" />
+                      <span>Include XSS test</span>
+                    </label>
+                  </div>
+                  <TxV1MarkdownPreview :source="markdownDemoSource" />
+                </div>
+              </div>
+            </template>
+
+            <template #panel-terminal>
+              <div class="v1-stack-sm">
+                <TxV1TerminalFrame
+                  title="TuffEx 1.0 Parity & Hygiene Runner"
+                  cwd="packages/tuffex-v1/parity"
+                  status="success"
+                  :lines="terminalLogs"
+                  :show-line-numbers="true"
+                  @copy="(plain: string) => { lastCopiedTerminalLog = plain }"
+                >
+                  <template #toolbar>
+                    <TxButton size="xs" variant="outline" tone="primary" @click="appendTerminalLog">
+                      Append ANSI line
+                    </TxButton>
+                  </template>
+                  <template #footer>
+                    Pure character-by-character ANSI SGR parser · strips OSC 8/52 and non-SGR CSI cursor codes safely.
+                  </template>
+                </TxV1TerminalFrame>
+                <TxText v-if="lastCopiedTerminalLog" size="xs" tone="success">
+                  Copied {{ lastCopiedTerminalLog.split('\n').length }} ANSI-stripped plain-text lines.
+                </TxText>
+              </div>
+            </template>
+          </TxTabs>
+        </section>
+
+        <!-- Section 3: Live AI Guardrail Validator & MCP Tool Runner -->
+        <section class="v1-section">
+          <div class="v1-section__head">
+            <TxHeading :level="2">
+              3. Live AI Guardrail Validator &amp; In-Browser MCP Tool Runner
+            </TxHeading>
+            <TxText size="sm" tone="neutral">
+              Directly calls <code>validateTuffexV1Markup()</code> and <code>handleTuffexV1McpToolCall()</code> from
+              <code>@talex-touch/tuffex-v1-machines</code> with zero server round-trip. Static discovery schema is
+              published at <a href="/v1/mcp-tools.json" target="_blank" rel="noopener noreferrer"><code>/v1/mcp-tools.json</code></a>.
+            </TxText>
+          </div>
+
+          <div class="v1-studio-grid">
+            <TxCard padding="lg">
+              <div class="v1-stack-sm">
+                <div class="v1-row-between">
+                  <strong>Markup Guardrail Validator</strong>
+                  <TxBadge :tone="validationResult.valid ? 'success' : 'danger'" variant="soft" size="xs">
+                    {{ validationResult.valid ? 'VALID' : `${validationResult.diagnostics.length} ISSUE(S)` }}
+                  </TxBadge>
+                </div>
+
+                <div class="v1-inline-controls">
+                  <TxButton
+                    v-for="preset in markupPresets"
+                    :key="preset.id"
+                    size="xs"
+                    variant="outline"
+                    tone="neutral"
+                    @click="playgroundSource = preset.source"
+                  >
+                    {{ preset.label }}
+                  </TxButton>
+                </div>
+
+                <TxTextarea
+                  v-model="playgroundSource"
+                  :rows="6"
+                  aria-label="TuffEx 1.0 markup guardrail input"
+                />
+
+                <TxAlert
+                  v-if="validationResult.diagnostics.length === 0"
+                  tone="success"
+                  title="0 errors, 0 warnings"
+                  description="Markup obeys TuffEx 1.0 closed token vocabularies, CSS hygiene, and chrome/content surface isolation."
+                />
+                <div v-else class="v1-stack-xs">
+                  <TxAlert
+                    v-for="(diag, index) in validationResult.diagnostics"
+                    :key="`${diag.rule}-${index}`"
+                    :tone="diag.severity === 'error' ? 'danger' : 'warning'"
+                    :title="`[${diag.severity}] ${diag.rule}`"
+                    :description="diag.message"
+                  />
+                </div>
+              </div>
+            </TxCard>
+
+            <TxCard padding="lg">
+              <div class="v1-stack-sm">
+                <div class="v1-row-between">
+                  <strong>Interactive MCP Tool Runner</strong>
+                  <TxBadge tone="info" variant="soft" size="xs">
+                    {{ TUFFEX_V1_MCP_TOOLS.length }} tools
+                  </TxBadge>
+                </div>
+
+                <div class="v1-inline-controls">
+                  <TxSelect
+                    :model-value="selectedMcpTool"
+                    :options="mcpToolOptions"
+                    aria-label="Select MCP tool"
+                    @update:model-value="selectMcpTool"
+                  />
+                  <TxButton size="sm" variant="solid" tone="primary" @click="runMcpTool">
+                    Run Tool
+                  </TxButton>
+                </div>
+
+                <TxTextarea
+                  v-model="mcpArgsJson"
+                  :rows="4"
+                  aria-label="MCP tool JSON arguments"
+                />
+
+                <TxAlert
+                  v-if="mcpParseError"
+                  tone="danger"
+                  title="Invalid JSON arguments"
+                  :description="mcpParseError"
+                />
+
+                <TxV1CodeBlock
+                  :code="mcpOutputJson"
+                  language="json"
+                  :filename="`${selectedMcpTool} → result`"
+                  :show-line-numbers="false"
+                />
+              </div>
+            </TxCard>
+          </div>
+        </section>
+
+        <!-- Section 4: Interactive 76-Component Inspector -->
+        <section class="v1-section">
+          <div class="v1-section__head">
+            <TxHeading :level="2">
+              4. Interactive Component Inspector ({{ filteredComponents.length }} / {{ fullRegistry.totalComponentCount }})
+            </TxHeading>
+            <TxText size="sm" tone="neutral">
+              Combines {{ fullRegistry.count }} L1 core components + {{ fullRegistry.verticalComponentCount }} L2 vertical primitives from
+              <a href="/v1/registry.json" target="_blank" rel="noopener noreferrer"><code>/v1/registry.json</code></a>.
+              Click any card to inspect its live MCP schema.
+            </TxText>
+          </div>
+
+          <div class="v1-stack-sm">
+            <div class="v1-inline-controls">
+              <div class="v1-search-box">
+                <TxInput
+                  v-model="search"
+                  type="search"
+                  placeholder="Search by component name, tag, package, category, or part…"
+                  aria-label="Filter TuffEx 1.0 components"
+                />
+              </div>
+              <TxButton
+                v-for="layerOpt in (['all', 'core', 'verticals'] as const)"
+                :key="layerOpt"
+                size="xs"
+                :variant="activeLayer === layerOpt ? 'solid' : 'outline'"
+                tone="primary"
+                @click="activeLayer = layerOpt"
               >
-                <strong>[{{ diag.severity }} · {{ diag.rule }}]</strong>
-                <span>{{ diag.message }}</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <section class="v1-section">
-        <div class="v1-section__head">
-          <h2>64-Component Core Registry ({{ filteredComponents.length }} / {{ registry.count }})</h2>
-          <p>Live metadata from <code>buildTuffexV1Registry()</code> with structural <code>chrome</code> vs <code>content</code> surface roles.</p>
-        </div>
-
-        <div class="v1-controls">
-          <input
-            v-model="search"
-            type="search"
-            class="v1-search"
-            placeholder="Filter by component name, tag, category, or part…"
-            aria-label="Filter TuffEx 1.0 components"
-          >
-          <div class="v1-filter-row">
-            <button
-              v-for="role in (['all', 'content', 'chrome'] as const)"
-              :key="role"
-              type="button"
-              class="v1-chip"
-              :class="{ 'is-active': activeSurface === role }"
-              @click="activeSurface = role"
-            >
-              surface: {{ role }}
-            </button>
-          </div>
-          <div class="v1-filter-row">
-            <button
-              v-for="cat in categories"
-              :key="cat"
-              type="button"
-              class="v1-chip"
-              :class="{ 'is-active': activeCategory === cat }"
-              @click="activeCategory = cat"
-            >
-              {{ cat }}
-            </button>
-          </div>
-        </div>
-
-        <div class="v1-grid">
-          <article v-for="component in filteredComponents" :key="component.name" class="v1-card">
-            <div class="v1-card__top">
-              <strong>{{ component.name }}</strong>
-              <span class="v1-role" :class="`v1-role--${component.surfaceRole}`">
-                {{ component.surfaceRole }}
-              </span>
+                layer: {{ layerOpt }}
+              </TxButton>
+              <TxButton
+                v-for="role in (['all', 'content', 'chrome'] as const)"
+                :key="role"
+                size="xs"
+                :variant="activeSurface === role ? 'solid' : 'outline'"
+                tone="info"
+                @click="activeSurface = role"
+              >
+                surface: {{ role }}
+              </TxButton>
             </div>
-            <div class="v1-card__meta">
-              <code>&lt;{{ component.tagName }}&gt;</code>
-              <span>{{ component.category }}</span>
+
+            <div class="v1-inline-controls">
+              <TxButton
+                v-for="cat in categories"
+                :key="cat"
+                size="xs"
+                :variant="activeCategory === cat ? 'solid' : 'ghost'"
+                tone="neutral"
+                @click="activeCategory = cat"
+              >
+                {{ cat }}
+              </TxButton>
             </div>
-            <div v-if="component.parts.length" class="v1-card__parts">
-              parts: {{ component.parts.join(', ') }}
+          </div>
+
+          <div class="v1-inspector-layout">
+            <div class="v1-component-grid">
+              <button
+                v-for="item in filteredComponents"
+                :key="item.name"
+                type="button"
+                class="v1-component-tile"
+                :data-selected="inspectedName === item.name ? 'true' : undefined"
+                @click="inspectedName = item.name"
+              >
+                <div class="v1-row-between">
+                  <strong>{{ item.name }}</strong>
+                  <TxBadge
+                    :tone="item.surfaceRole === 'chrome' ? 'primary' : 'success'"
+                    variant="soft"
+                    size="xs"
+                  >
+                    {{ item.surfaceRole }}
+                  </TxBadge>
+                </div>
+                <div class="v1-tile-meta">
+                  <code>&lt;{{ item.tagName }}&gt;</code>
+                  <span>{{ item.layer === 'L2 Vertical' ? `L2 · ${item.vertical}` : item.category }}</span>
+                </div>
+                <div v-if="item.parts.length" class="v1-tile-parts">
+                  parts: {{ item.parts.join(', ') }}
+                </div>
+              </button>
             </div>
-          </article>
-        </div>
-      </section>
-    </main>
+
+            <TxCard padding="lg" class="v1-inspector-detail">
+              <div class="v1-stack-sm">
+                <div class="v1-row-between">
+                  <TxHeading :level="3">
+                    {{ inspectedItem.name }}
+                  </TxHeading>
+                  <TxBadge tone="primary" variant="soft" size="xs">
+                    {{ inspectedItem.layer }}
+                  </TxBadge>
+                </div>
+                <TxText size="xs" tone="neutral">
+                  Package: <code>{{ inspectedItem.packageName }}</code> · Tag: <code>&lt;{{ inspectedItem.tagName }}&gt;</code>
+                </TxText>
+                <TxText v-if="inspectedItem.description" size="sm">
+                  {{ inspectedItem.description }}
+                </TxText>
+                <TxDivider />
+                <TxV1CodeBlock
+                  :code="`import { ${inspectedItem.name} } from '${inspectedItem.packageName}'`"
+                  language="ts"
+                  filename="import-example.ts"
+                  :show-line-numbers="false"
+                />
+                <TxV1CodeBlock
+                  :code="inspectedSchemaJson"
+                  language="json"
+                  :filename="`tuffex_get_component('${inspectedItem.name}')`"
+                  :show-line-numbers="false"
+                />
+              </div>
+            </TxCard>
+          </div>
+        </section>
+
+        <!-- Section 5: Convergence & Vertical Migration Matrix -->
+        <section class="v1-section">
+          <div class="v1-section__head">
+            <TxHeading :level="2">
+              5. 0.x → 1.0 Package Convergence &amp; L2 Vertical Matrix
+            </TxHeading>
+            <TxText size="sm" tone="neutral">
+              All L0 foundations, L1 64-component multi-framework shells, and all 5 L2 vertical packages now coexist cleanly
+              alongside frozen 0.9.x production consumers.
+            </TxText>
+          </div>
+
+          <TxCard padding="none">
+            <div class="v1-table-wrap">
+              <table class="v1-table">
+                <thead>
+                  <tr>
+                    <th>Active 0.x Package</th>
+                    <th>TuffEx 1.0 Package</th>
+                    <th>Status</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in migrationRows" :key="row.legacyPkg">
+                    <td><code>{{ row.legacyPkg }}</code></td>
+                    <td><code>{{ row.v1Target }}</code></td>
+                    <td>
+                      <TxBadge :tone="row.tone" variant="soft" size="xs">
+                        {{ row.status }}
+                      </TxBadge>
+                    </td>
+                    <td>{{ row.notes }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </TxCard>
+        </section>
+      </main>
+    </TxV1SurfaceProvider>
   </div>
 </template>
 
 <style scoped>
-.v1-preview {
+.v1-shell {
   min-height: 100vh;
-  background: #0b0c10;
-  color: #f4f4f5;
-  font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif;
+  background-color: var(--tx-color-surface-recessed);
+  color: var(--tx-color-text-primary);
+  font-family: var(--tx-font-sans);
   line-height: 1.5;
 }
 
-.v1-header {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(11, 12, 16, 0.88);
-  backdrop-filter: blur(12px);
+.v1-container {
+  max-width: 1200px;
+  margin-inline: auto;
+  padding-inline: var(--tx-space-lg);
 }
 
-.v1-header__inner {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 14px 24px;
+.v1-topbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--tx-z-sticky);
+  background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 84%, transparent);
+  backdrop-filter: blur(14px);
+  box-shadow: inset 0 -1px 0 var(--tx-color-border-subtle);
+}
+
+.v1-topbar__inner {
+  padding-block: var(--tx-space-sm);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--tx-space-md);
   flex-wrap: wrap;
 }
 
-.v1-brand {
+.v1-topbar__brand,
+.v1-topbar__controls,
+.v1-topbar__links {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--tx-space-sm);
   flex-wrap: wrap;
 }
 
-.v1-badge {
+.v1-link-pill {
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(167, 139, 250, 0.45);
-  background: rgba(139, 92, 246, 0.18);
-  color: #ddd6fe;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.v1-version {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.62);
-}
-
-.v1-nav {
-  display: flex;
-  gap: 10px;
-}
-
-.v1-nav__link {
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  color: rgba(255, 255, 255, 0.86);
-  font-size: 13px;
+  padding: var(--tx-space-xs) var(--tx-space-sm);
+  border-radius: var(--tx-radius-full);
+  box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-default);
+  color: var(--tx-color-text-regular);
+  font-size: var(--tx-font-size-caption);
   text-decoration: none;
 }
 
-.v1-nav__link:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+.v1-link-pill:hover {
+  background-color: var(--tx-color-surface-subtle);
+  color: var(--tx-color-text-primary);
 }
 
 .v1-main {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 40px 24px 72px;
+  padding-block: var(--tx-space-xl);
   display: flex;
   flex-direction: column;
-  gap: 44px;
+  gap: 40px;
 }
 
-.v1-hero__title {
-  margin: 0;
-  font-size: 32px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.v1-hero__desc {
-  margin: 12px 0 0;
-  max-width: 760px;
-  color: rgba(255, 255, 255, 0.68);
-  font-size: 14px;
-}
-
-.v1-stats {
-  margin-top: 24px;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 14px;
-}
-
-.v1-stat {
-  padding: 16px 18px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
+.v1-hero {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.v1-stat__value {
-  font-size: 26px;
-  font-weight: 700;
-  color: #fff;
-}
-
-.v1-stat__label {
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.6);
+  gap: var(--tx-space-sm);
+  max-width: 820px;
 }
 
 .v1-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--tx-space-md);
 }
 
-.v1-section__head h2 {
+.v1-section__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-xs);
+}
+
+.v1-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--tx-space-md);
+}
+
+.v1-isolation-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-md);
+}
+
+.v1-isolation-backdrop {
+  padding: var(--tx-space-lg);
+  border-radius: var(--tx-radius-xl);
+  background:
+    radial-gradient(circle at 18% 22%, color-mix(in oklch, var(--tx-color-ai-aurora-start) 28%, transparent), transparent 48%),
+    radial-gradient(circle at 82% 78%, color-mix(in oklch, var(--tx-color-ai-aurora-end) 24%, transparent), transparent 52%),
+    var(--tx-color-surface-recessed);
+  box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-subtle);
+}
+
+.v1-isolation-grid,
+.v1-studio-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: var(--tx-space-md);
+  align-items: start;
+}
+
+.v1-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tx-space-sm);
+  flex-wrap: wrap;
+}
+
+.v1-inline-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--tx-space-xs);
+  flex-wrap: wrap;
+}
+
+.v1-switch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tx-space-xs);
+  font-size: var(--tx-font-size-caption);
+  color: var(--tx-color-text-secondary);
+  cursor: pointer;
+}
+
+.v1-stack-xs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-xs);
+}
+
+.v1-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-sm);
+}
+
+.v1-stack-md {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-md);
+}
+
+.v1-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-xs);
+  min-width: 220px;
+  font-size: var(--tx-font-size-body-sm);
+}
+
+.v1-popover-body p {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
+  color: var(--tx-color-text-secondary);
 }
 
-.v1-section__head p {
-  margin: 6px 0 0;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.6);
+.v1-search-box {
+  flex: 1 1 280px;
+  max-width: 420px;
+}
+
+.v1-inspector-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+  gap: var(--tx-space-md);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .v1-inspector-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.v1-component-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: var(--tx-space-sm);
+}
+
+.v1-component-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tx-space-xs);
+  padding: var(--tx-space-sm) var(--tx-space-md);
+  border: 0;
+  border-radius: var(--tx-radius-lg);
+  background-color: var(--tx-color-surface-solid);
+  color: var(--tx-color-text-primary);
+  box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-subtle);
+  text-align: start;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.v1-component-tile:hover {
+  box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-strong);
+}
+
+.v1-component-tile[data-selected='true'] {
+  box-shadow: inset 0 0 0 2px var(--tx-color-primary);
+  background-color: color-mix(in oklch, var(--tx-color-primary) 7%, var(--tx-color-surface-solid));
+}
+
+.v1-tile-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tx-space-xs);
+  font-size: var(--tx-font-size-caption);
+  color: var(--tx-color-text-secondary);
+}
+
+.v1-tile-parts {
+  font-size: 11px;
+  color: var(--tx-color-text-muted);
+  word-break: break-word;
+}
+
+.v1-inspector-detail {
+  position: sticky;
+  top: 72px;
 }
 
 .v1-table-wrap {
   overflow-x: auto;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.02);
 }
 
 .v1-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--tx-font-size-body-sm);
 }
 
 .v1-table th,
 .v1-table td {
-  padding: 12px 14px;
-  text-align: left;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: var(--tx-space-sm) var(--tx-space-md);
+  text-align: start;
+  box-shadow: inset 0 -1px 0 var(--tx-color-border-subtle);
   vertical-align: top;
 }
 
 .v1-table th {
-  color: rgba(255, 255, 255, 0.6);
-  font-weight: 500;
-}
-
-.v1-pill {
-  display: inline-flex;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.32);
-  color: #bae6fd;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.v1-playground {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 16px;
-}
-
-.v1-textarea {
-  width: 100%;
-  padding: 14px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.04);
-  color: #f4f4f5;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
-  resize: vertical;
-}
-
-.v1-diagnostics {
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.v1-diagnostics__status {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.v1-diagnostics__status.is-ok {
-  color: #34d399;
-}
-
-.v1-diagnostics__status.is-err {
-  color: #fca5a5;
-}
-
-.v1-diagnostics__empty {
-  margin: 0;
-  font-size: 13px;
-  color: rgba(255, 255, 255, 0.62);
-}
-
-.v1-diagnostics__list {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.v1-diagnostics__item.is-error {
-  color: #fecaca;
-}
-
-.v1-diagnostics__item.is-warning {
-  color: #fef08a;
-}
-
-.v1-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.v1-search {
-  width: 100%;
-  max-width: 420px;
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.05);
-  color: #fff;
-  font: inherit;
-  font-size: 13px;
-}
-
-.v1-filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.v1-chip {
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(255, 255, 255, 0.78);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.v1-chip.is-active {
-  border-color: rgba(167, 139, 250, 0.7);
-  background: rgba(139, 92, 246, 0.24);
-  color: #fff;
-}
-
-.v1-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 12px;
-}
-
-.v1-card {
-  padding: 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.v1-card__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 14px;
-}
-
-.v1-card__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.v1-card__parts {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.45);
-  word-break: break-word;
-}
-
-.v1-role {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.v1-role--content {
-  background: rgba(52, 211, 153, 0.14);
-  color: #a7f3d0;
-}
-
-.v1-role--chrome {
-  background: rgba(167, 139, 250, 0.2);
-  color: #ddd6fe;
+  color: var(--tx-color-text-secondary);
+  font-weight: var(--tx-font-weight-medium);
 }
 
 code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--tx-font-mono);
   font-size: 0.9em;
 }
 </style>

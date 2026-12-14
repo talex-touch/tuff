@@ -1,0 +1,268 @@
+{
+  "schema": "https://tuffex.tagzxia.com/schemas/v1-mcp-tools.json",
+  "schemaVersion": "1.0.0-alpha.0",
+  "protocol": "mcp-2025-03-26",
+  "transport": "static-ssg-discovery",
+  "serverInfo": {
+    "name": "tuffex-v1-guardrail-mcp",
+    "version": "1.0.0-alpha.0",
+    "license": "MIT",
+    "runtime": "@talex-touch/tuffex-v1-machines"
+  },
+  "endpoints": {
+    "playground": "https://tuffex.tagzxia.com/v1",
+    "registry": "https://tuffex.tagzxia.com/v1/registry.json",
+    "mcpTools": "https://tuffex.tagzxia.com/v1/mcp-tools.json"
+  },
+  "toolCount": 4,
+  "tools": [
+    {
+      "name": "tuffex_list_components",
+      "description": "List TuffEx 1.0 cross-framework components with optional category or surfaceRole filter.",
+      "summary": "List TuffEx 1.0 core components (64) and optionally L2 vertical components (fx, ai, charts, editors, terminal).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "surfaceRole": {
+            "type": "string",
+            "enum": [
+              "chrome",
+              "content"
+            ]
+          },
+          "includeVerticals": {
+            "type": "boolean"
+          }
+        }
+      },
+      "invocation": {
+        "package": "@talex-touch/tuffex-v1-machines",
+        "export": "handleTuffexV1McpToolCall",
+        "signature": "handleTuffexV1McpToolCall('tuffex_list_components', arguments, { verticals })"
+      },
+      "example": {
+        "request": {
+          "name": "tuffex_list_components",
+          "arguments": {
+            "category": "fx",
+            "includeVerticals": true
+          }
+        },
+        "response": {
+          "total": 3,
+          "components": [
+            {
+              "name": "TxV1SurfaceProvider",
+              "tagName": "tx-v1-surface-provider",
+              "vertical": "fx",
+              "packageName": "@talex-touch/tuffex-v1-fx",
+              "category": "fx",
+              "surfaceRole": "chrome",
+              "parts": [
+                "root"
+              ],
+              "description": "Registers the L2 optical refraction renderer with L1 and scopes chrome-only refraction context.",
+              "since": "1.0.0-alpha.0"
+            },
+            {
+              "name": "TxV1BorderBeam",
+              "tagName": "tx-v1-border-beam",
+              "vertical": "fx",
+              "packageName": "@talex-touch/tuffex-v1-fx",
+              "category": "fx",
+              "surfaceRole": "content",
+              "parts": [
+                "root",
+                "beam",
+                "content"
+              ],
+              "description": "Token-driven perimeter highlight frame that keeps its content surface solid under chrome refraction.",
+              "since": "1.0.0-alpha.0"
+            },
+            {
+              "name": "TxV1GlassPanel",
+              "tagName": "tx-v1-glass-panel",
+              "vertical": "fx",
+              "packageName": "@talex-touch/tuffex-v1-fx",
+              "category": "fx",
+              "surfaceRole": "chrome",
+              "parts": [
+                "root",
+                "specular",
+                "content"
+              ],
+              "description": "Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.",
+              "since": "1.0.0-alpha.0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "tuffex_get_component",
+      "description": "Return exact metadata, DOM parts, surfaceRole, and closed enum contract for a TuffEx 1.0 component.",
+      "summary": "Inspect a single TuffEx 1.0 core or L2 vertical component schema, surface role, parts, and allowed tokens.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "invocation": {
+        "package": "@talex-touch/tuffex-v1-machines",
+        "export": "handleTuffexV1McpToolCall",
+        "signature": "handleTuffexV1McpToolCall('tuffex_get_component', arguments, { verticals })"
+      },
+      "example": {
+        "request": {
+          "name": "tuffex_get_component",
+          "arguments": {
+            "name": "TxV1GlassPanel"
+          }
+        },
+        "response": {
+          "found": true,
+          "component": {
+            "name": "TxV1GlassPanel",
+            "tagName": "tx-v1-glass-panel",
+            "vertical": "fx",
+            "packageName": "@talex-touch/tuffex-v1-fx",
+            "category": "fx",
+            "surfaceRole": "chrome",
+            "parts": [
+              "root",
+              "specular",
+              "content"
+            ],
+            "description": "Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.",
+            "since": "1.0.0-alpha.0"
+          },
+          "enums": {
+            "size": [
+              "xs",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "tone": [
+              "neutral",
+              "primary",
+              "success",
+              "warning",
+              "danger",
+              "info"
+            ],
+            "variant": [
+              "solid",
+              "soft",
+              "outline",
+              "ghost"
+            ],
+            "validation": [
+              "default",
+              "error",
+              "warning",
+              "success"
+            ],
+            "surface": [
+              "solid",
+              "elevated",
+              "recessed",
+              "plain",
+              "refraction"
+            ],
+            "space": [
+              "none",
+              "xs",
+              "sm",
+              "md",
+              "lg",
+              "xl"
+            ],
+            "fieldLayout": [
+              "stacked",
+              "horizontal",
+              "control-first",
+              "setting-row"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "tuffex_validate_sfc",
+      "description": "Validate Vue SFC, React TSX, or HTML Web Component markup against TuffEx 1.0 zero-CSS, semantic token, enum, and chrome/content isolation rules.",
+      "summary": "Validate Vue SFC or JSX markup against TuffEx 1.0 closed vocabularies, CSS escape hatches, and chrome/content surface isolation.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "invocation": {
+        "package": "@talex-touch/tuffex-v1-machines",
+        "export": "handleTuffexV1McpToolCall",
+        "signature": "handleTuffexV1McpToolCall('tuffex_validate_sfc', arguments, { verticals })"
+      },
+      "example": {
+        "request": {
+          "name": "tuffex_validate_sfc",
+          "arguments": {
+            "source": "<TxV1SurfaceProvider mode=\"refraction\" scope=\"chrome\"><TxCard surface=\"solid\"><TxButton variant=\"solid\" tone=\"primary\">Save</TxButton></TxCard></TxV1SurfaceProvider>"
+          }
+        },
+        "response": {
+          "valid": true,
+          "diagnosticCount": 0,
+          "diagnostics": []
+        }
+      }
+    },
+    {
+      "name": "tuffex_check_surface_isolation",
+      "description": "Audit whether a markup snippet keeps content containers solid/elevated/recessed and restricts refraction to chrome overlays.",
+      "summary": "Audit whether markup keeps content containers solid/elevated/recessed and restricts refraction to floating chrome overlays.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          }
+        }
+      },
+      "invocation": {
+        "package": "@talex-touch/tuffex-v1-machines",
+        "export": "handleTuffexV1McpToolCall",
+        "signature": "handleTuffexV1McpToolCall('tuffex_check_surface_isolation', arguments, { verticals })"
+      },
+      "example": {
+        "request": {
+          "name": "tuffex_check_surface_isolation",
+          "arguments": {
+            "source": "<TxV1SurfaceProvider mode=\"refraction\" scope=\"chrome\"><TxCard surface=\"solid\" /><TxV1GlassPanel role=\"chrome\" /></TxV1SurfaceProvider>"
+          }
+        },
+        "response": {
+          "isolated": true,
+          "violations": []
+        }
+      }
+    }
+  ]
+}
