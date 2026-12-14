@@ -18,6 +18,7 @@ import {
 import { StorageList } from '@talex-touch/utils'
 import { getNativeOcrSupport } from '@talex-touch/tuff-native'
 import { isSystemTranslationAvailable } from '@talex-touch/tuff-native/translation'
+import { getCoreNativeOcrSupport } from '../ocr/linux-tesseract-ocr'
 import {
   DASHSCOPE_QWEN_ASR_REALTIME_MODELS,
   getVoiceCapabilityRecommendedModels,
@@ -92,7 +93,7 @@ function isNativeOcrAvailable(): boolean {
   }
 
   try {
-    return Boolean(getNativeOcrSupport()?.supported)
+    return Boolean(getCoreNativeOcrSupport({ getNativeSupport: getNativeOcrSupport })?.supported)
   } catch {
     return false
   }

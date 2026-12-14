@@ -6,6 +6,7 @@ const runtimeMocks = vi.hoisted(() => ({
   recognizeImageTextViaRustHelper: vi.fn(),
   closeRustOcrHelper: vi.fn(),
   recognizeImageTextIsolated: vi.fn(),
+  recognizeImageWithLinuxTesseract: vi.fn(),
   appOnce: vi.fn()
 }))
 
@@ -25,6 +26,10 @@ vi.mock('./ocr-process-client', () => ({
   recognizeImageTextIsolated: runtimeMocks.recognizeImageTextIsolated
 }))
 
+vi.mock('./linux-tesseract-ocr', () => ({
+  recognizeImageWithLinuxTesseract: runtimeMocks.recognizeImageWithLinuxTesseract
+}))
+
 import { recognizeOcrSourceIsolated } from './ocr-runtime'
 
 describe('recognizeOcrSourceIsolated', () => {
@@ -33,6 +38,7 @@ describe('recognizeOcrSourceIsolated', () => {
     runtimeMocks.recognizeImageTextViaRustHelper.mockReset()
     runtimeMocks.closeRustOcrHelper.mockReset()
     runtimeMocks.recognizeImageTextIsolated.mockReset()
+    runtimeMocks.recognizeImageWithLinuxTesseract.mockReset()
     runtimeMocks.appOnce.mockReset()
   })
 
@@ -158,5 +164,49 @@ describe('recognizeOcrSourceIsolated', () => {
     expect(result.text).toBe('utility direct')
     expect(runtimeMocks.recognizeImageTextViaRustHelper).not.toHaveBeenCalled()
     expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
+  })
+
+  it('routes Linux OCR to system tesseract when the Rust helper is absent or unsupported', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
+        available: false,
+        helperPath: '/tmp/tuff-native-ocr',
+        reason: 'ENOENT'
+      })
+      runtimeMocks.recognizeImageWithLinuxTesseract.mockResolvedValue({
+        text: 'linux direct tesseract',
+        engine: 'tesseract',
+        language: 'chi_sim',
+        durationMs: 19
+      })
+      const decodeBuffer = vi.fn()
+
+      const result = await recognizeOcrSourceIsolated(
+        {
+          source: { type: 'file', filePath: '/tmp/shot.png' },
+          languageHint: 'zh-Hans',
+          includeLayout: true,
+          decodeBuffer
+        },
+        { timeoutMs: 15_000 }
+      )
+
+      expect(result).toMatchObject({ text: 'linux direct tesseract', engine: 'tesseract' })
+      expect(decodeBuffer).not.toHaveBeenCalled()
+      expect(runtimeMocks.recognizeImageWithLinuxTesseract).toHaveBeenCalledWith(
+        {
+          filePath: '/tmp/shot.png',
+          languageHint: 'zh-Hans',
+          includeLayout: true,
+          maxBlocks: 120
+        },
+        { timeoutMs: 15_000 }
+      )
+      expect(runtimeMocks.recognizeImageTextIsolated).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 })
