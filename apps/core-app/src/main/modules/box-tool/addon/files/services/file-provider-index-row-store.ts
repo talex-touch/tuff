@@ -7,6 +7,7 @@ import {
   searchIndexWriter,
   type FilePersistencePort
 } from '../../../search-engine/search-index-writer'
+import type { ExecWriteResult } from '../../../search-engine/workers/search-index-worker-types'
 import type { FileUpdateRecord } from '../file-provider-index-contracts'
 
 type FileRecord = typeof filesSchema.$inferSelect
@@ -19,6 +20,10 @@ export interface FileProviderIndexRowStoreDeps {
   /** Resolves `false` when the worker-owned persistence port is not ready. */
   ensurePortReady: (reason: string) => Promise<boolean>
   getPort: () => FilePersistencePort
+  execSearchIndexWrite?: (
+    statements: Array<{ sql: string; args: unknown[] }>,
+    mode?: 'single' | 'transaction'
+  ) => Promise<ExecWriteResult[]>
   logDebug: (message: string, meta?: Record<string, unknown>) => void
 }
 
@@ -180,7 +185,10 @@ export class FileProviderIndexRowStore {
     ]
 
     if (this.deps.isSearchSplitEnabled()) {
-      const results = await searchIndexWriter.execWrite(statements, 'transaction')
+      const execWrite =
+        this.deps.execSearchIndexWrite ??
+        ((items, mode) => searchIndexWriter.execWrite(items, mode))
+      const results = await execWrite(statements, 'transaction')
       return Number(results[3]?.rowsAffected ?? results[0]?.rowsAffected ?? 0)
     }
 
