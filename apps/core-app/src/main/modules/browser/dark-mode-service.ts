@@ -61,6 +61,7 @@ interface TrackedDarkModeGuest {
   webContents: DarkModeGuestWebContents
   cssKey: string | null
   appliedMode: 'auto' | 'force' | null
+  pendingRemoval: Promise<void> | null
   generation: number
   disposed: boolean
   listenersAttached: boolean
@@ -356,6 +357,7 @@ export class BrowserDarkModeService {
       webContents,
       cssKey: null,
       appliedMode: null,
+      pendingRemoval: null,
       generation: 0,
       disposed: false,
       listenersAttached: false,
@@ -404,17 +406,42 @@ export class BrowserDarkModeService {
     await Promise.all(entries.map((entry) => this.removeCssFromGuest(entry)))
   }
 
+  private async awaitPendingRemoval(entry: TrackedDarkModeGuest): Promise<void> {
+    while (entry.pendingRemoval) {
+      await entry.pendingRemoval
+    }
+  }
+
+  private async removeCssKey(entry: TrackedDarkModeGuest, key: string): Promise<void> {
+    const previous = entry.pendingRemoval
+    const removal = (async () => {
+      if (previous) {
+        await previous
+      }
+      if (entry.webContents.isDestroyed()) return
+      try {
+        await entry.webContents.removeInsertedCSS(key)
+      } catch {
+        // Page may have navigated or closed mid-removal.
+      }
+    })()
+    entry.pendingRemoval = removal
+    try {
+      await removal
+    } finally {
+      if (entry.pendingRemoval === removal) {
+        entry.pendingRemoval = null
+      }
+    }
+  }
+
   private async removeCssFromGuest(entry: TrackedDarkModeGuest): Promise<void> {
     entry.generation++
     const key = entry.cssKey
     entry.cssKey = null
     entry.appliedMode = null
     if (!key || entry.webContents.isDestroyed()) return
-    try {
-      await entry.webContents.removeInsertedCSS(key)
-    } catch {
-      // Page may have navigated or closed mid-removal.
-    }
+    await this.removeCssKey(entry, key)
   }
 
   private async syncGuest(entry: TrackedDarkModeGuest): Promise<void> {
@@ -455,6 +482,19 @@ export class BrowserDarkModeService {
           return
       }
 
+      // Wait for any in-flight CSS removal started by an earlier overlapping sync (e.g.
+      // applyPersistedSettings calling setMode + setExcludedHosts back-to-back) before probing.
+      if (entry.pendingRemoval) {
+        await this.awaitPendingRemoval(entry)
+        if (
+          this.disposed ||
+          entry.disposed ||
+          entry.generation !== generation ||
+          entry.webContents.isDestroyed()
+        )
+          return
+      }
+
       const isNativelyDark = await this.detectNativeDarkFn(entry.webContents)
       if (
         this.disposed ||
@@ -464,6 +504,17 @@ export class BrowserDarkModeService {
       )
         return
       if (isNativelyDark) return
+    }
+
+    if (entry.pendingRemoval) {
+      await this.awaitPendingRemoval(entry)
+      if (
+        this.disposed ||
+        entry.disposed ||
+        entry.generation !== generation ||
+        entry.webContents.isDestroyed()
+      )
+        return
     }
 
     if (entry.cssKey) {
@@ -497,11 +548,7 @@ export class BrowserDarkModeService {
     entry.cssKey = null
     entry.appliedMode = null
     if (entry.webContents.isDestroyed()) return
-    try {
-      await entry.webContents.removeInsertedCSS(key)
-    } catch {
-      // Ignore cleanup failures after navigation or teardown.
-    }
+    await this.removeCssKey(entry, key)
     if (entry.generation !== generation) return
   }
 

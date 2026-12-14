@@ -1,11 +1,13 @@
 import type { DarkModeGuestWebContents } from './dark-mode-service'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { BrowserAdblockService } from './adblock-service'
 import {
   BrowserDarkModeService,
   NATIVE_DARK_DETECTION_SCRIPT,
   SMART_DARK_MODE_CSS
 } from './dark-mode-service'
+import { BrowserProtectionController } from './protection-controller'
 
 interface FakeDarkModeGuest extends DarkModeGuestWebContents {
   emitter: EventEmitter
@@ -264,6 +266,85 @@ describe('BrowserDarkModeService', () => {
     expect(service.getInsertedCssKey(41)).toBeNull()
 
     service.dispose()
+  })
+
+  it('serializes pending CSS removal before probing when applyPersistedSettings overlaps setMode and setExcludedHosts', async () => {
+    const events: string[] = []
+    let cssPresent = false
+    let releaseRemoval!: () => void
+
+    const guest = createFakeGuest(50, 'https://light.example.com/')
+    guest.insertCSS.mockImplementation(async () => {
+      cssPresent = true
+      const key = `css-key-50-${guest.insertedKeys.length + 1}`
+      guest.insertedKeys.push(key)
+      events.push(`insert:${key}`)
+      return key
+    })
+    guest.removeInsertedCSS.mockImplementation(
+      (key: string) =>
+        new Promise<void>((resolve) => {
+          events.push(`remove-start:${key}`)
+          releaseRemoval = () => {
+            cssPresent = false
+            guest.removedKeys.push(key)
+            events.push(`remove-done:${key}`)
+            resolve()
+          }
+        })
+    )
+
+    const detectNativeDark = vi.fn(async () => {
+      events.push(`probe:css=${String(cssPresent)}`)
+      // Simulate real DOM behavior: if forced inversion CSS is still present, the page looks dark.
+      return cssPresent
+    })
+
+    const adblock = new BrowserAdblockService({ builtInRules: [] })
+    const darkMode = new BrowserDarkModeService({
+      mode: 'force',
+      isHostDark: () => true,
+      detectNativeDark
+    })
+    const controller = new BrowserProtectionController({
+      adblock,
+      darkMode,
+      onPersistSettings: vi.fn(),
+      onChanged: vi.fn()
+    })
+
+    darkMode.attachGuest(guest)
+    await flushMicrotasks()
+    expect(darkMode.getInsertedCssKey(50)).toBe('css-key-50-1')
+
+    // Controller calls setMode('auto') immediately followed by setExcludedHosts([...]).
+    controller.applyPersistedSettings({
+      adblock: { enabled: true, disabledHosts: [], customRules: [] },
+      darkMode: { mode: 'auto', excludedHosts: ['other.example.com'] }
+    })
+    await flushMicrotasks()
+
+    // Probe must NOT run while removal of forced CSS is still pending.
+    expect(detectNativeDark).not.toHaveBeenCalled()
+    expect(events).toEqual(['insert:css-key-50-1', 'remove-start:css-key-50-1'])
+
+    releaseRemoval()
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    // After removal finishes, probe sees un-inverted light page (css=false) and re-applies smart dark CSS.
+    expect(events).toEqual([
+      'insert:css-key-50-1',
+      'remove-start:css-key-50-1',
+      'remove-done:css-key-50-1',
+      'probe:css=false',
+      'insert:css-key-50-2'
+    ])
+    expect(darkMode.getInsertedCssKey(50)).toBe('css-key-50-2')
+
+    controller.dispose()
+    darkMode.dispose()
+    adblock.dispose()
   })
 
   it('cleans up tracked guests on destroyed event and has zero impact when featureEnabled is false', async () => {
