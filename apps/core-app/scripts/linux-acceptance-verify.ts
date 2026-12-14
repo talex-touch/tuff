@@ -599,18 +599,31 @@ export async function runLinuxContractSelfCheck(): Promise<LinuxAcceptanceEviden
         const queryIndex = built.args.indexOf(dashQuery)
         return sepIndex >= 0 && queryIndex > sepIndex
       })
-      const excludedFile = '/home/demo/project/node_modules/pkg/index.js'
-      const allowedFile = '/home/demo/project/Documents/report.md'
+      const nodeModulesFile = '/home/demo/project/node_modules/pkg/index.js'
+      const projectBuildArtifact = '/home/demo/project/build/bundle.js'
+      const allowedFile = '/home/demo/project/src/report.md'
+      const userBuildFile = '/home/demo/Documents/build/report.md'
+      const stubFolders: Record<string, string[]> = {
+        '/home/demo/project': ['package.json', 'build', 'src', 'node_modules'],
+        '/home/demo/Documents': ['build']
+      }
       const directoryFilter = new NativeSearchDirectoryFilter(
         (dirPath) => dirPath,
-        async () => []
+        async (dirPath) => stubFolders[dirPath] ?? []
       )
-      const filteredCandidates = [excludedFile, allowedFile].filter(
-        (entry) => fileFilterService.getSearchExclusionReason({ path: entry }) === null
-      )
+      const filteredCandidates = [
+        nodeModulesFile,
+        projectBuildArtifact,
+        allowedFile,
+        userBuildFile
+      ].filter((entry) => fileFilterService.getSearchExclusionReason({ path: entry }) === null)
       const visibleSearchPaths = await directoryFilter.selectVisible(filteredCandidates, 10)
       const directoryFilterApplied =
-        !visibleSearchPaths.includes(excludedFile) && visibleSearchPaths.includes(allowedFile)
+        !filteredCandidates.includes(nodeModulesFile) &&
+        filteredCandidates.includes(projectBuildArtifact) &&
+        !visibleSearchPaths.includes(projectBuildArtifact) &&
+        visibleSearchPaths.includes(allowedFile) &&
+        visibleSearchPaths.includes(userBuildFile)
 
       // 4. Update handoff contract + real linux-apply-update.sh atomic replace & rollback verification
       const appImageFile = path.join(tempRoot, 'tuff-2.4.18.AppImage')

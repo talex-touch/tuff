@@ -548,13 +548,14 @@ pub mod runtime {
         pub duration_ms: u64,
     }
 
+    pub type LinuxOcrError = (&'static str, String, Option<String>, Option<String>);
+
     pub fn execute_tesseract_ocr(
         image_bytes: &[u8],
         language_hint: Option<&str>,
         include_layout: bool,
         max_blocks: usize,
-    ) -> Result<LinuxOcrExecutionOutput, (&'static str, String, Option<String>, Option<String>)>
-    {
+    ) -> Result<LinuxOcrExecutionOutput, LinuxOcrError> {
         let probe = probe_tesseract_support();
         if !probe.supported {
             let reason = probe
