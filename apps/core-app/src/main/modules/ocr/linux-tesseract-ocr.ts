@@ -787,15 +787,17 @@ export function getCoreNativeOcrSupport(deps: LinuxTesseractDeps = {}): CoreNati
   }
 
   const readNativeSupport = deps.getNativeSupport ?? getNativeOcrSupport
-  let nativeSupport: NativeOcrSupport
+  let nativeSupport: NativeOcrSupport | null = null
   try {
     nativeSupport = readNativeSupport()
   } catch {
-    return {
-      supported: false,
-      platform,
-      reason: 'native-ocr-probe-failed',
-      reasonCode: 'LINUX_OCR_PROBE_FAILED'
+    if (platform !== 'linux') {
+      return {
+        supported: false,
+        platform,
+        reason: 'native-ocr-probe-failed',
+        reasonCode: 'LINUX_OCR_PROBE_FAILED'
+      }
     }
   }
 
@@ -811,11 +813,10 @@ export function getCoreNativeOcrSupport(deps: LinuxTesseractDeps = {}): CoreNati
     }
   }
 
-  if (
-    platform === 'linux' &&
-    (nativeSupport?.reason === 'platform-not-supported' ||
-      nativeSupport?.reason === 'native-module-not-loaded')
-  ) {
+  if (platform === 'linux') {
+    if (nativeSupport?.reason === 'disabled-by-env') {
+      return nativeSupport
+    }
     return probeLinuxTesseractOcrSync(deps)
   }
 

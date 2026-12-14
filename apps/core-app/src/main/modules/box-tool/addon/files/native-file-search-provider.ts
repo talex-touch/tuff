@@ -161,7 +161,7 @@ interface NativeSearchDirectoryVerdict {
  * above it) is cached, so sibling results share one walk and a folder's entries are read at most
  * once per TTL. The search root itself is never judged: it is where the user asked to look.
  */
-class NativeSearchDirectoryFilter {
+export class NativeSearchDirectoryFilter {
   private readonly verdicts = new Map<string, NativeSearchDirectoryVerdict>()
 
   constructor(
@@ -1127,6 +1127,9 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
 
     let stdout = ''
     let executed = false
+    let succeededBackend: LinuxNativeSearchBackend | null = null
+    const dbMissingBackends = new Set<LinuxNativeSearchBackend>()
+    let lastDbMissingMessage: string | undefined
 
     for (const activeBackend of orderedCandidates) {
       if (signal.aborted) return []
@@ -1142,6 +1145,7 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
         })
         stdout = result.stdout
         executed = true
+        succeededBackend = activeBackend
         break
       } catch (error) {
         if (signal.aborted || isAbortError(error)) return []
@@ -1156,23 +1160,12 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
           (activeBackend === 'plocate' || activeBackend === 'locate') &&
           isLocateDatabaseMissingError(error)
         ) {
-          const fallbackBackend =
-            orderedCandidates.find((candidate) => candidate !== activeBackend) ?? null
-          const fallbackSpec = LINUX_FILE_SEARCH_BACKEND_SPECS.find(
-            (spec) => spec.backend === fallbackBackend
-          )
-          this.diagnostics = {
-            ...this.diagnostics,
-            status: 'degraded',
-            activeBackend: fallbackBackend ?? activeBackend,
-            activeCommand: fallbackSpec?.command ?? activeBackend,
-            indexed: fallbackSpec?.indexed ?? false,
-            reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
-            recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
-            lastError: error instanceof Error ? error.message : String(error)
-          }
+          dbMissingBackends.add(activeBackend)
+          lastDbMissingMessage = error instanceof Error ? error.message : String(error)
+          const nextCandidate =
+            orderedCandidates.find((candidate) => !dbMissingBackends.has(candidate)) ?? null
           nativeFileSearchLog.warn(
-            `[${this.id}] ${activeBackend} database missing; ${fallbackBackend ? `falling back to ${fallbackBackend}` : 'no secondary backend available'}`,
+            `[${this.id}] ${activeBackend} database missing; ${nextCandidate ? `falling back to ${nextCandidate}` : 'no secondary backend available'}`,
             {
               meta: {
                 reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
@@ -1180,14 +1173,40 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
               }
             }
           )
-          if (fallbackBackend) {
-            this.backend = fallbackBackend
+          if (nextCandidate) {
             continue
+          }
+          this.diagnostics = {
+            ...this.diagnostics,
+            status: 'degraded',
+            activeBackend,
+            activeCommand: activeBackend,
+            indexed: false,
+            reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
+            recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
+            lastError: lastDbMissingMessage
           }
           return []
         }
 
         throw error
+      }
+    }
+
+    if (executed && succeededBackend && dbMissingBackends.size > 0) {
+      const succeededSpec = LINUX_FILE_SEARCH_BACKEND_SPECS.find(
+        (spec) => spec.backend === succeededBackend
+      )
+      this.backend = succeededBackend
+      this.diagnostics = {
+        ...this.diagnostics,
+        status: 'degraded',
+        activeBackend: succeededBackend,
+        activeCommand: succeededSpec?.command ?? succeededBackend,
+        indexed: succeededSpec?.indexed ?? false,
+        reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
+        recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
+        lastError: lastDbMissingMessage
       }
     }
 
@@ -1208,39 +1227,7 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
     text: string,
     backend: LinuxNativeSearchBackend = this.backend ?? 'locate'
   ): { command: string; args: string[] } | null {
-    // Ask for the candidate pool, not the visible 50: the directory rule drops part of it.
-    const limit = String(NATIVE_SEARCH_CANDIDATE_POOL)
-    switch (backend) {
-      case 'plocate':
-        return { command: 'plocate', args: ['-i', '-l', limit, '--', text] }
-      case 'tracker3':
-        return { command: 'tracker3', args: ['search', '--files', '--limit', limit, '--', text] }
-      case 'tracker':
-        return { command: 'tracker', args: ['search', '--files', '--limit', limit, '--', text] }
-      case 'baloo':
-        return { command: 'baloosearch', args: ['--limit', limit, '--', text] }
-      case 'fd':
-      case 'fdfind': {
-        const roots = getLinuxSearchRoots()
-        if (roots.length === 0) return null
-        return {
-          command: backend,
-          args: [
-            '--absolute-path',
-            '--fixed-strings',
-            '--ignore-case',
-            '--max-results',
-            limit,
-            '--',
-            text,
-            ...roots
-          ]
-        }
-      }
-      case 'locate':
-      default:
-        return { command: 'locate', args: ['-i', '-l', limit, '--', text] }
-    }
+    return buildLinuxFileSearchCommand(text, backend)
   }
 
   private parseOutput(stdout: string): string[] {
@@ -1252,6 +1239,46 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
           .filter((line) => line.startsWith('/'))
       )
     )
+  }
+}
+
+export function buildLinuxFileSearchCommand(
+  text: string,
+  backend: LinuxNativeSearchBackend,
+  searchRoots?: readonly string[]
+): { command: string; args: string[] } | null {
+  // Ask for the candidate pool, not the visible 50: the directory rule drops part of it.
+  const limit = String(NATIVE_SEARCH_CANDIDATE_POOL)
+  switch (backend) {
+    case 'plocate':
+      return { command: 'plocate', args: ['-i', '-l', limit, '--', text] }
+    case 'tracker3':
+      return { command: 'tracker3', args: ['search', '--files', '--limit', limit, '--', text] }
+    case 'tracker':
+      return { command: 'tracker', args: ['search', '--files', '--limit', limit, '--', text] }
+    case 'baloo':
+      return { command: 'baloosearch', args: ['--limit', limit, '--', text] }
+    case 'fd':
+    case 'fdfind': {
+      const roots = searchRoots ? [...searchRoots] : getLinuxSearchRoots()
+      if (roots.length === 0) return null
+      return {
+        command: backend,
+        args: [
+          '--absolute-path',
+          '--fixed-strings',
+          '--ignore-case',
+          '--max-results',
+          limit,
+          '--',
+          text,
+          ...roots
+        ]
+      }
+    }
+    case 'locate':
+    default:
+      return { command: 'locate', args: ['-i', '-l', limit, '--', text] }
   }
 }
 

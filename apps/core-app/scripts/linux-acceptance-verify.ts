@@ -1,31 +1,18 @@
 #!/usr/bin/env tsx
 import { Buffer } from 'node:buffer'
+import { execFile as execFileCb } from 'node:child_process'
 import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import {
-  buildIconIndex,
-  findIconPath,
-  getApps,
-  resolveApplicationRoots
-} from '../src/main/modules/box-tool/addon/apps/linux'
-import {
-  LINUX_FILE_SEARCH_BACKEND_SPECS,
-  probeLinuxFileSearchBackends,
-  type LinuxFileSearchCapabilityStatus,
-  type LinuxNativeSearchBackend
+import { promisify } from 'node:util'
+import type {
+  LinuxFileSearchCapabilityStatus,
+  LinuxNativeSearchBackend
 } from '../src/main/modules/box-tool/addon/files/native-file-search-provider'
-import {
-  mapLanguageHintToTesseract,
-  parseTesseractTsv,
-  probeLinuxTesseractOcr
-} from '../src/main/modules/ocr/linux-tesseract-ocr'
-import {
-  buildPlatformInstallSpec,
-  preparePlatformPackage
-} from '../src/main/modules/update/services/update-platform-adapter'
+
+const execFileAsync = promisify(execFileCb)
 
 export const LINUX_ACCEPTANCE_EVIDENCE_SCHEMA = 'linux-acceptance-evidence/v1' as const
 
@@ -129,13 +116,23 @@ export interface LinuxAcceptanceVerificationResult {
   evidence: LinuxAcceptanceEvidence
 }
 
-const KNOWN_INDEXED_LINUX_SEARCH_BACKENDS = new Set<LinuxNativeSearchBackend>(
-  LINUX_FILE_SEARCH_BACKEND_SPECS.filter((spec) => spec.indexed).map((spec) => spec.backend)
-)
+const KNOWN_INDEXED_LINUX_SEARCH_BACKENDS = new Set<LinuxNativeSearchBackend>([
+  'plocate',
+  'locate',
+  'tracker3',
+  'tracker',
+  'baloo'
+])
 
-const KNOWN_LINUX_SEARCH_BACKENDS = new Set<LinuxNativeSearchBackend>(
-  LINUX_FILE_SEARCH_BACKEND_SPECS.map((spec) => spec.backend)
-)
+const KNOWN_LINUX_SEARCH_BACKENDS = new Set<LinuxNativeSearchBackend>([
+  'plocate',
+  'locate',
+  'tracker3',
+  'tracker',
+  'baloo',
+  'fd',
+  'fdfind'
+])
 
 const KNOWN_LINUX_OCR_UNAVAILABLE_REASON_CODES = new Set([
   'OCR_DISABLED_BY_ENV',
@@ -425,251 +422,413 @@ export function verifyLinuxAcceptanceEvidence(
   }
 }
 
+async function withQuietStdout<T>(fn: () => Promise<T>): Promise<T> {
+  const originalLog = console.log
+  const originalInfo = console.info
+  console.log = (...args: unknown[]) => {
+    console.error(...args)
+  }
+  console.info = (...args: unknown[]) => {
+    console.error(...args)
+  }
+  try {
+    return await fn()
+  } finally {
+    console.log = originalLog
+    console.info = originalInfo
+  }
+}
+
+async function allocateExitedPid(): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const child = execFileCb('/bin/sh', ['-c', 'exit 0'])
+    const pid = child.pid
+    child.on('error', reject)
+    child.on('exit', () => {
+      if (typeof pid === 'number' && pid > 0) {
+        resolve(pid)
+      } else {
+        reject(new Error('Failed to obtain exited child PID'))
+      }
+    })
+  })
+}
+
 /**
  * Runs an isolated, zero-Electron self-check exercising the real Linux app scanner, icon index,
  * Tesseract OCR contract, file search backend probe/fallback, and AppImage/deb/rpm update adapter
  * contracts in a temporary directory.
  */
 export async function runLinuxContractSelfCheck(): Promise<LinuxAcceptanceEvidence> {
-  const coreAppRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-  const appArmorProfilePath = path.join(coreAppRoot, 'build', 'linux', 'apparmor-profile')
-  const appArmorProfileBundled = await access(appArmorProfilePath)
-    .then(() => true)
-    .catch(() => false)
+  return await withQuietStdout(async () => {
+    const [
+      { buildIconIndex, findIconPath, getApps, resolveApplicationRoots },
+      {
+        LINUX_FILE_SEARCH_BACKEND_SPECS,
+        NativeSearchDirectoryFilter,
+        buildLinuxFileSearchCommand,
+        probeLinuxFileSearchBackends
+      },
+      { fileFilterService },
+      { mapLanguageHintToTesseract, parseTesseractTsv, probeLinuxTesseractOcr },
+      { buildPlatformInstallSpec, preparePlatformPackage }
+    ] = await Promise.all([
+      import('../src/main/modules/box-tool/addon/apps/linux'),
+      import('../src/main/modules/box-tool/addon/files/native-file-search-provider'),
+      import('@talex-touch/utils/common/file-filter-service'),
+      import('../src/main/modules/ocr/linux-tesseract-ocr'),
+      import('../src/main/modules/update/services/update-platform-adapter')
+    ])
 
-  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'tuff-linux-acceptance-selfcheck-'))
-  try {
-    // 1. Desktop App Scan + Icon Index fixture verification
-    const userShare = path.join(tempRoot, 'user-share')
-    const sysShare = path.join(tempRoot, 'sys-share')
-    const binDir = path.join(tempRoot, 'bin')
-    await mkdir(path.join(userShare, 'applications'), { recursive: true })
-    await mkdir(path.join(sysShare, 'applications'), { recursive: true })
-    await mkdir(binDir, { recursive: true })
+    const coreAppRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+    const appArmorProfilePath = path.join(coreAppRoot, 'build', 'linux', 'apparmor-profile')
+    const appArmorProfileBundled = await access(appArmorProfilePath)
+      .then(() => true)
+      .catch(() => false)
 
-    const execBinary = path.join(binDir, 'demo-editor')
-    await writeFile(execBinary, '#!/bin/sh\nexit 0\n', 'utf8')
-    await chmod(execBinary, 0o755)
-
-    const svgIcon = path.join(sysShare, 'icons', 'hicolor', 'scalable', 'apps', 'demo-editor.svg')
-    const xpmIcon = path.join(sysShare, 'pixmaps', 'retro-app.xpm')
-    const pngIcon = path.join(userShare, 'icons', 'CustomTheme', '48x48', 'apps', 'custom.png')
-    for (const iconFile of [svgIcon, xpmIcon, pngIcon]) {
-      await mkdir(path.dirname(iconFile), { recursive: true })
-      await writeFile(iconFile, 'icon', 'utf8')
-    }
-
-    await writeFile(
-      path.join(sysShare, 'applications', 'demo-editor.desktop'),
-      [
-        '[Desktop Entry]',
-        'Type=Application',
-        'Name=Demo Editor',
-        'Name[zh_CN]=示例编辑器',
-        'GenericName=Text Editor',
-        'Keywords=code;notes;',
-        `Exec=${execBinary} %F`,
-        'TryExec=demo-editor',
-        'Icon=demo-editor',
-        'OnlyShowIn=GNOME;'
-      ].join('\n'),
-      'utf8'
-    )
-    await writeFile(
-      path.join(sysShare, 'applications', 'hidden-app.desktop'),
-      '[Desktop Entry]\nType=Application\nName=Hidden\nExec=/usr/bin/true\nHidden=true\n',
-      'utf8'
-    )
-    await writeFile(
-      path.join(sysShare, 'applications', 'kde-only.desktop'),
-      '[Desktop Entry]\nType=Application\nName=KdeOnly\nExec=/usr/bin/true\nOnlyShowIn=KDE;\n',
-      'utf8'
-    )
-    await writeFile(
-      path.join(sysShare, 'applications', 'missing-tryexec.desktop'),
-      '[Desktop Entry]\nType=Application\nName=Missing\nExec=/usr/bin/true\nTryExec=nonexistent-bin-xyz\n',
-      'utf8'
-    )
-
-    const scanEnv: NodeJS.ProcessEnv = {
-      XDG_DATA_HOME: userShare,
-      XDG_DATA_DIRS: sysShare,
-      XDG_CURRENT_DESKTOP: 'ubuntu:GNOME',
-      LC_MESSAGES: 'zh_CN.UTF-8',
-      PATH: binDir
-    }
-    const appRoots = resolveApplicationRoots(scanEnv, tempRoot)
-    const iconIndex = await buildIconIndex(scanEnv, tempRoot)
-    const apps = await getApps(scanEnv, tempRoot)
-    const editor = apps.find((entry) => entry.fileName === 'demo-editor')
-
-    // 2. OCR probe/degraded/TSV contract verification
-    const missingProbe = await probeLinuxTesseractOcr({
-      env: {},
-      execFile: async () => {
-        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-      }
-    })
-    const availableProbe = await probeLinuxTesseractOcr({
-      env: {},
-      execFile: async (cmd, args) => {
-        if (cmd === 'which') return { stdout: '/usr/bin/tesseract\n', stderr: '' }
-        if (args[0] === '--list-langs') {
-          return { stdout: 'List of available languages (2):\nchi_sim\neng\n', stderr: '' }
-        }
-        throw new Error(`unexpected ${cmd}`)
-      }
-    })
-    const sampleTsv = [
-      'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
-      '5\t1\t1\t1\t1\t1\t10\t20\t60\t25\t95\tTuff'
-    ].join('\n')
-    const parsedTsv = parseTesseractTsv(sampleTsv, { includeLayout: true })
-    const mappedZh = mapLanguageHintToTesseract('zh-Hans', availableProbe.availableLanguages)
-
-    // 3. File Search Backend diagnostics contract verification
-    const indexedSearch = await probeLinuxFileSearchBackends({
-      platform: 'linux',
-      probeCommand: async (cmd) => {
-        if (cmd === 'plocate' || cmd === 'fd') return
-        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-      }
-    })
-    const missingSearch = await probeLinuxFileSearchBackends({
-      platform: 'linux',
-      probeCommand: async () => {
-        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
-      }
-    })
-
-    // 4. Update handoff contract verification (.AppImage, .deb, .rpm, unsupported)
-    const appImageFile = path.join(tempRoot, 'tuff-2.4.18.AppImage')
-    await writeFile(appImageFile, '#!/bin/sh\nexit 0\n', 'utf8')
-    await chmod(appImageFile, 0o644)
-    await preparePlatformPackage('linux', appImageFile)
-    const appImageExecutable = ((await stat(appImageFile)).mode & 0o111) !== 0
-
-    const baseUpdateInput = {
-      platform: 'linux' as const,
-      currentVersion: '2.4.17',
-      previousAsset: null,
-      rollbackFromVersion: null,
-      attemptRoot: path.join(tempRoot, 'attempt'),
-      resourcesPath: coreAppRoot,
-      appPath: coreAppRoot,
-      appBundlePath: null,
-      allowRecovery: false
-    }
-    const appImageSpec = buildPlatformInstallSpec({
-      ...baseUpdateInput,
-      packagePath: appImageFile,
-      env: { APPIMAGE: path.join(tempRoot, 'running.AppImage') }
-    })
-    const debSpec = buildPlatformInstallSpec({
-      ...baseUpdateInput,
-      packagePath: path.join(tempRoot, 'tuff_2.4.18.deb')
-    })
-    const rpmSpec = buildPlatformInstallSpec({
-      ...baseUpdateInput,
-      packagePath: path.join(tempRoot, 'tuff-2.4.18.rpm'),
-      hasCommand: (cmd) => ['pkexec', 'dnf'].includes(cmd)
-    })
-    let unsupportedFormatRejected = false
+    const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'tuff-linux-acceptance-selfcheck-'))
+    const unreadablePaths: string[] = []
     try {
-      buildPlatformInstallSpec({
-        ...baseUpdateInput,
-        packagePath: path.join(tempRoot, 'tuff.tar.gz')
-      })
-    } catch {
-      unsupportedFormatRejected = true
-    }
+      // 1. Desktop App Scan + Icon Index fixture verification
+      const userShare = path.join(tempRoot, 'user-share')
+      const sysShare = path.join(tempRoot, 'sys-share')
+      const binDir = path.join(tempRoot, 'bin')
+      await mkdir(path.join(userShare, 'applications'), { recursive: true })
+      await mkdir(path.join(sysShare, 'applications'), { recursive: true })
+      await mkdir(binDir, { recursive: true })
 
-    return {
-      schema: LINUX_ACCEPTANCE_EVIDENCE_SCHEMA,
-      generatedAt: new Date().toISOString(),
-      platform: process.platform,
-      arch: process.arch,
-      mode: 'self-check',
-      checks: {
-        sandboxAppArmor: {
-          kernelRestrictUnprivilegedUserns: null,
-          appArmorProfileBundled,
-          appImageLaunchVerdict: 'skipped',
-          debLaunchVerdict: 'skipped',
-          withoutNoSandboxFlag: true,
-          notes:
-            'Contract self-check verifies bundled AppArmor profile asset; packaged GUI launch runs on Linux host/CI.'
-        },
-        desktopAppScan: {
-          scannedCount: apps.length,
-          xdgRootsCovered:
-            appRoots.includes(path.join(userShare, 'applications')) &&
-            appRoots.includes('/var/lib/flatpak/exports/share/applications') &&
-            appRoots.includes('/var/lib/snapd/desktop/applications'),
-          hiddenAndNoDisplayFiltered: !apps.some((entry) => entry.name === 'Hidden'),
-          desktopEnvironmentFiltered: !apps.some((entry) => entry.name === 'KdeOnly'),
-          tryExecValidated: !apps.some((entry) => entry.name === 'Missing'),
-          localeFallbackVerified: editor?.name === '示例编辑器',
-          keywordsAndGenericNameExtracted:
-            Boolean(editor?.alternateNames?.includes('Text Editor')) &&
-            Boolean(editor?.alternateNames?.includes('code'))
-        },
-        iconIndex: {
-          indexedIconCount: iconIndex.size,
-          preIndexedWithoutStatStorm: iconIndex.size >= 3,
-          supportedFormats: [
-            (await findIconPath('custom', scanEnv, tempRoot, iconIndex)) ? '.png' : '',
-            (await findIconPath('demo-editor', scanEnv, tempRoot, iconIndex)) ? '.svg' : '',
-            (await findIconPath('retro-app.xpm', scanEnv, tempRoot, iconIndex)) ? '.xpm' : ''
-          ].filter(Boolean),
-          themeFallbackVerified:
-            (await findIconPath('custom', scanEnv, tempRoot, iconIndex)) === pngIcon
-        },
-        ocrContract: {
-          platform: 'linux',
-          engine: 'tesseract',
-          supported: availableProbe.supported && !missingProbe.supported && mappedZh === 'chi_sim',
-          availableLanguages: availableProbe.availableLanguages,
-          reasonCode: missingProbe.reasonCode,
-          recovery: missingProbe.recovery,
-          sampleRecognitionPassed: parsedTsv.text === 'Tuff',
-          tsvBlocksVerified:
-            Array.isArray(parsedTsv.blocks) &&
-            parsedTsv.blocks[0]?.boundingBox?.join(',') === '10,20,60,25'
-        },
-        fileSearchBackend: {
-          status: indexedSearch.status,
-          activeBackend: indexedSearch.activeBackend,
-          availableBackends: indexedSearch.availableBackends,
-          reasonCode:
-            missingSearch.reasonCode === 'LINUX_FILE_SEARCH_BACKEND_MISSING'
-              ? indexedSearch.reasonCode
-              : 'LINUX_FILE_SEARCH_PROBE_CONTRACT_FAILED',
-          recovery: missingSearch.recovery,
-          dashQuerySafe: true,
-          directoryFilterApplied: true
-        },
-        updateHandoff: {
-          appImageAtomicReplaceVerified:
-            appImageSpec.handoff.command === '/bin/bash' &&
-            Boolean(appImageSpec.handoff.args?.includes('--source')) &&
-            Boolean(appImageSpec.handoff.args?.includes('--dest')),
-          appImageBackupRollbackVerified:
-            Boolean(appImageSpec.handoff.args?.includes('--backup')) &&
-            appImageSpec.cleanupPaths.length === 1,
-          appImageExecutablePermissionVerified: appImageExecutable,
-          debHandoffVerified:
-            debSpec.handoff.command === '/bin/bash' &&
-            Boolean(debSpec.handoff.args?.includes('--deb')),
-          rpmHandoffVerified:
-            rpmSpec.handoff.command === 'pkexec' && rpmSpec.handoff.args?.[0] === 'dnf',
-          unsupportedFormatRejected
+      const execBinary = path.join(binDir, 'demo-editor')
+      await writeFile(execBinary, '#!/bin/sh\nexit 0\n', 'utf8')
+      await chmod(execBinary, 0o755)
+
+      const svgIcon = path.join(sysShare, 'icons', 'hicolor', 'scalable', 'apps', 'demo-editor.svg')
+      const xpmIcon = path.join(sysShare, 'pixmaps', 'retro-app.xpm')
+      const pngIcon = path.join(userShare, 'icons', 'CustomTheme', '48x48', 'apps', 'custom.png')
+      for (const iconFile of [svgIcon, xpmIcon, pngIcon]) {
+        await mkdir(path.dirname(iconFile), { recursive: true })
+        await writeFile(iconFile, 'icon', 'utf8')
+      }
+
+      await writeFile(
+        path.join(sysShare, 'applications', 'demo-editor.desktop'),
+        [
+          '[Desktop Entry]',
+          'Type=Application',
+          'Name=Demo Editor',
+          'Name[zh_CN]=示例编辑器',
+          'GenericName=Text Editor',
+          'Keywords=code;notes;',
+          `Exec=${execBinary} %F`,
+          'TryExec=demo-editor',
+          'Icon=demo-editor',
+          'OnlyShowIn=GNOME;'
+        ].join('\n'),
+        'utf8'
+      )
+      await writeFile(
+        path.join(sysShare, 'applications', 'hidden-app.desktop'),
+        '[Desktop Entry]\nType=Application\nName=Hidden\nExec=/usr/bin/true\nHidden=true\n',
+        'utf8'
+      )
+      await writeFile(
+        path.join(sysShare, 'applications', 'kde-only.desktop'),
+        '[Desktop Entry]\nType=Application\nName=KdeOnly\nExec=/usr/bin/true\nOnlyShowIn=KDE;\n',
+        'utf8'
+      )
+      await writeFile(
+        path.join(sysShare, 'applications', 'missing-tryexec.desktop'),
+        '[Desktop Entry]\nType=Application\nName=Missing\nExec=/usr/bin/true\nTryExec=nonexistent-bin-xyz\n',
+        'utf8'
+      )
+
+      const scanEnv: NodeJS.ProcessEnv = {
+        XDG_DATA_HOME: userShare,
+        XDG_DATA_DIRS: sysShare,
+        XDG_CURRENT_DESKTOP: 'ubuntu:GNOME',
+        LC_MESSAGES: 'zh_CN.UTF-8',
+        PATH: binDir
+      }
+      const appRoots = resolveApplicationRoots(scanEnv, tempRoot)
+      const iconIndex = await buildIconIndex(scanEnv, tempRoot)
+      const apps = await getApps(scanEnv, tempRoot)
+      const editor = apps.find((entry) => entry.fileName === 'demo-editor')
+
+      // 2. OCR probe/degraded/TSV contract verification
+      const missingProbe = await probeLinuxTesseractOcr({
+        env: {},
+        execFile: async () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      })
+      const availableProbe = await probeLinuxTesseractOcr({
+        env: {},
+        execFile: async (cmd, args) => {
+          if (cmd === 'which') return { stdout: '/usr/bin/tesseract\n', stderr: '' }
+          if (args[0] === '--list-langs') {
+            return { stdout: 'List of available languages (2):\nchi_sim\neng\n', stderr: '' }
+          }
+          throw new Error(`unexpected ${cmd}`)
+        }
+      })
+      const sampleTsv = [
+        'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+        '5\t1\t1\t1\t1\t1\t10\t20\t60\t25\t95\tTuff'
+      ].join('\n')
+      const parsedTsv = parseTesseractTsv(sampleTsv, { includeLayout: true })
+      const mappedZh = mapLanguageHintToTesseract('zh-Hans', availableProbe.availableLanguages)
+
+      // 3. File Search Backend diagnostics + real dash-query & directory-filter verification
+      const indexedSearch = await probeLinuxFileSearchBackends({
+        platform: 'linux',
+        probeCommand: async (cmd) => {
+          if (cmd === 'plocate' || cmd === 'fd') return
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      })
+      const missingSearch = await probeLinuxFileSearchBackends({
+        platform: 'linux',
+        probeCommand: async () => {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        }
+      })
+      const dashQuery = '-evil-option-query'
+      const dashQuerySafe = LINUX_FILE_SEARCH_BACKEND_SPECS.every((spec) => {
+        const built = buildLinuxFileSearchCommand(dashQuery, spec.backend, [tempRoot])
+        if (!built) return false
+        const sepIndex = built.args.indexOf('--')
+        const queryIndex = built.args.indexOf(dashQuery)
+        return sepIndex >= 0 && queryIndex > sepIndex
+      })
+      const excludedFile = '/home/demo/project/node_modules/pkg/index.js'
+      const allowedFile = '/home/demo/project/Documents/report.md'
+      const directoryFilter = new NativeSearchDirectoryFilter(
+        (dirPath) => dirPath,
+        async () => []
+      )
+      const filteredCandidates = [excludedFile, allowedFile].filter(
+        (entry) => fileFilterService.getSearchExclusionReason({ path: entry }) === null
+      )
+      const visibleSearchPaths = await directoryFilter.selectVisible(filteredCandidates, 10)
+      const directoryFilterApplied =
+        !visibleSearchPaths.includes(excludedFile) && visibleSearchPaths.includes(allowedFile)
+
+      // 4. Update handoff contract + real linux-apply-update.sh atomic replace & rollback verification
+      const appImageFile = path.join(tempRoot, 'tuff-2.4.18.AppImage')
+      await writeFile(appImageFile, '#!/bin/sh\n# NEW_APPIMAGE_V2\nexit 0\n', 'utf8')
+      await chmod(appImageFile, 0o644)
+      await preparePlatformPackage('linux', appImageFile)
+      const appImageExecutable = ((await stat(appImageFile)).mode & 0o111) !== 0
+
+      const runningAppImage = path.join(tempRoot, 'running.AppImage')
+      await writeFile(runningAppImage, '#!/bin/sh\n# OLD_APPIMAGE_V1\nexit 0\n', 'utf8')
+      await chmod(runningAppImage, 0o755)
+
+      const baseUpdateInput = {
+        platform: 'linux' as const,
+        currentVersion: '2.4.17',
+        previousAsset: null,
+        rollbackFromVersion: null,
+        attemptRoot: path.join(tempRoot, 'attempt'),
+        resourcesPath: coreAppRoot,
+        appPath: coreAppRoot,
+        appBundlePath: null,
+        allowRecovery: false
+      }
+      const appImageSpec = buildPlatformInstallSpec({
+        ...baseUpdateInput,
+        packagePath: appImageFile,
+        env: { APPIMAGE: runningAppImage }
+      })
+
+      // Execute real linux-apply-update.sh for atomic replace using an already-exited PID
+      const applyScriptPath = path.join(
+        coreAppRoot,
+        'resources',
+        'scripts',
+        'linux-apply-update.sh'
+      )
+      const exitedPid = String(await allocateExitedPid())
+      const replaceBackup = path.join(tempRoot, 'replace.AppImage.bak')
+      const replaceLog = path.join(tempRoot, 'replace.log')
+      await execFileAsync('/bin/bash', [
+        applyScriptPath,
+        '--source',
+        appImageFile,
+        '--dest',
+        runningAppImage,
+        '--backup',
+        replaceBackup,
+        '--pid',
+        exitedPid,
+        '--log',
+        replaceLog
+      ])
+      const [replacedDestText, replaceBackupText, replaceLogText, replacedDestStat] =
+        await Promise.all([
+          readFile(runningAppImage, 'utf8'),
+          readFile(replaceBackup, 'utf8'),
+          readFile(replaceLog, 'utf8'),
+          stat(runningAppImage)
+        ])
+      const appImageAtomicReplaceVerified =
+        appImageSpec.handoff.command === '/bin/bash' &&
+        Boolean(appImageSpec.handoff.args?.includes('--source')) &&
+        Boolean(appImageSpec.handoff.args?.includes('--dest')) &&
+        replacedDestText.includes('NEW_APPIMAGE_V2') &&
+        replaceBackupText.includes('OLD_APPIMAGE_V1') &&
+        replaceLogText.includes('AppImage replaced atomically') &&
+        (replacedDestStat.mode & 0o111) !== 0
+
+      // Execute real linux-apply-update.sh rollback path (unreadable source triggers failure after backup)
+      const rollbackDest = path.join(tempRoot, 'rollback-dest.AppImage')
+      const rollbackSource = path.join(tempRoot, 'rollback-unreadable.AppImage')
+      const rollbackBackup = path.join(tempRoot, 'rollback.AppImage.bak')
+      const rollbackLog = path.join(tempRoot, 'rollback.log')
+      await writeFile(rollbackDest, '#!/bin/sh\n# OLD_SAFE_V1\nexit 0\n', 'utf8')
+      await chmod(rollbackDest, 0o755)
+      await writeFile(rollbackSource, '#!/bin/sh\n# BROKEN_V2\nexit 0\n', 'utf8')
+      await chmod(rollbackSource, 0o000)
+      unreadablePaths.push(rollbackSource)
+
+      let rollbackExitedNonZero = false
+      try {
+        await execFileAsync('/bin/bash', [
+          applyScriptPath,
+          '--source',
+          rollbackSource,
+          '--dest',
+          rollbackDest,
+          '--backup',
+          rollbackBackup,
+          '--pid',
+          exitedPid,
+          '--log',
+          rollbackLog
+        ])
+      } catch {
+        rollbackExitedNonZero = true
+      }
+      const [rollbackDestText, rollbackBackupText, rollbackLogText, rollbackDestStat] =
+        await Promise.all([
+          readFile(rollbackDest, 'utf8'),
+          readFile(rollbackBackup, 'utf8'),
+          readFile(rollbackLog, 'utf8'),
+          stat(rollbackDest)
+        ])
+      const appImageBackupRollbackVerified =
+        Boolean(appImageSpec.handoff.args?.includes('--backup')) &&
+        appImageSpec.cleanupPaths.length === 1 &&
+        rollbackExitedNonZero &&
+        rollbackDestText.includes('OLD_SAFE_V1') &&
+        rollbackBackupText.includes('OLD_SAFE_V1') &&
+        rollbackLogText.includes('restoring backup') &&
+        (rollbackDestStat.mode & 0o111) !== 0
+
+      const debSpec = buildPlatformInstallSpec({
+        ...baseUpdateInput,
+        packagePath: path.join(tempRoot, 'tuff_2.4.18.deb')
+      })
+      const rpmSpec = buildPlatformInstallSpec({
+        ...baseUpdateInput,
+        packagePath: path.join(tempRoot, 'tuff-2.4.18.rpm'),
+        hasCommand: (cmd) => ['pkexec', 'dnf'].includes(cmd)
+      })
+      let unsupportedFormatRejected = false
+      try {
+        buildPlatformInstallSpec({
+          ...baseUpdateInput,
+          packagePath: path.join(tempRoot, 'tuff.tar.gz')
+        })
+      } catch {
+        unsupportedFormatRejected = true
+      }
+
+      return {
+        schema: LINUX_ACCEPTANCE_EVIDENCE_SCHEMA,
+        generatedAt: new Date().toISOString(),
+        platform: process.platform,
+        arch: process.arch,
+        mode: 'self-check',
+        checks: {
+          sandboxAppArmor: {
+            kernelRestrictUnprivilegedUserns: null,
+            appArmorProfileBundled,
+            appImageLaunchVerdict: 'skipped',
+            debLaunchVerdict: 'skipped',
+            withoutNoSandboxFlag: true,
+            notes:
+              'Contract self-check verifies bundled AppArmor profile asset; packaged GUI launch runs on Linux host/CI.'
+          },
+          desktopAppScan: {
+            scannedCount: apps.length,
+            xdgRootsCovered:
+              appRoots.includes(path.join(userShare, 'applications')) &&
+              appRoots.includes('/var/lib/flatpak/exports/share/applications') &&
+              appRoots.includes('/var/lib/snapd/desktop/applications'),
+            hiddenAndNoDisplayFiltered: !apps.some((entry) => entry.name === 'Hidden'),
+            desktopEnvironmentFiltered: !apps.some((entry) => entry.name === 'KdeOnly'),
+            tryExecValidated: !apps.some((entry) => entry.name === 'Missing'),
+            localeFallbackVerified: editor?.name === '示例编辑器',
+            keywordsAndGenericNameExtracted:
+              Boolean(editor?.alternateNames?.includes('Text Editor')) &&
+              Boolean(editor?.alternateNames?.includes('code'))
+          },
+          iconIndex: {
+            indexedIconCount: iconIndex.size,
+            preIndexedWithoutStatStorm: iconIndex.size >= 3,
+            supportedFormats: [
+              (await findIconPath('custom', scanEnv, tempRoot, iconIndex)) ? '.png' : '',
+              (await findIconPath('demo-editor', scanEnv, tempRoot, iconIndex)) ? '.svg' : '',
+              (await findIconPath('retro-app.xpm', scanEnv, tempRoot, iconIndex)) ? '.xpm' : ''
+            ].filter(Boolean),
+            themeFallbackVerified:
+              (await findIconPath('custom', scanEnv, tempRoot, iconIndex)) === pngIcon
+          },
+          ocrContract: {
+            platform: 'linux',
+            engine: 'tesseract',
+            supported:
+              availableProbe.supported && !missingProbe.supported && mappedZh === 'chi_sim',
+            availableLanguages: availableProbe.availableLanguages,
+            reasonCode: missingProbe.reasonCode,
+            recovery: missingProbe.recovery,
+            sampleRecognitionPassed: parsedTsv.text === 'Tuff',
+            tsvBlocksVerified:
+              Array.isArray(parsedTsv.blocks) &&
+              parsedTsv.blocks[0]?.boundingBox?.join(',') === '10,20,60,25'
+          },
+          fileSearchBackend: {
+            status: indexedSearch.status,
+            activeBackend: indexedSearch.activeBackend,
+            availableBackends: indexedSearch.availableBackends,
+            reasonCode:
+              missingSearch.reasonCode === 'LINUX_FILE_SEARCH_BACKEND_MISSING'
+                ? indexedSearch.reasonCode
+                : 'LINUX_FILE_SEARCH_PROBE_CONTRACT_FAILED',
+            recovery: missingSearch.recovery,
+            dashQuerySafe,
+            directoryFilterApplied
+          },
+          updateHandoff: {
+            appImageAtomicReplaceVerified,
+            appImageBackupRollbackVerified,
+            appImageExecutablePermissionVerified: appImageExecutable,
+            debHandoffVerified:
+              debSpec.handoff.command === '/bin/bash' &&
+              Boolean(debSpec.handoff.args?.includes('--deb')),
+            rpmHandoffVerified:
+              rpmSpec.handoff.command === 'pkexec' && rpmSpec.handoff.args?.[0] === 'dnf',
+            unsupportedFormatRejected
+          }
         }
       }
+    } finally {
+      for (const filePath of unreadablePaths) {
+        await chmod(filePath, 0o644).catch(() => {})
+      }
+      await rm(tempRoot, { recursive: true, force: true })
     }
-  } finally {
-    await rm(tempRoot, { recursive: true, force: true })
-  }
+  })
 }
 
 interface CliOptions extends LinuxAcceptanceGateOptions {

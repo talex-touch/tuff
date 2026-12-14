@@ -377,4 +377,59 @@ describe('Linux Tesseract OCR execution', () => {
       )
     ).rejects.toMatchObject({ code: 'ERR_OCR_DECODE_FAILED' })
   })
+
+  it('discovers Linux Tesseract even when tuff-native returns a raw addon load error or throws', () => {
+    const execFileSyncMock = vi.fn((cmd: string, args: readonly string[]) => {
+      if (cmd === 'which') return '/usr/bin/tesseract\n'
+      if (args[0] === '--list-langs') return 'List of available languages (2):\nchi_sim\neng\n'
+      throw new Error(`unexpected ${cmd}`)
+    })
+
+    const rawErrorResult = getCoreNativeOcrSupport({
+      platform: 'linux',
+      env: {},
+      getNativeSupport: () => ({
+        supported: false,
+        platform: 'linux',
+        reason: 'Cannot find module ./tuff_native_ocr.linux-x64-gnu.node'
+      }),
+      execFileSync: execFileSyncMock
+    })
+    expect(rawErrorResult).toMatchObject({
+      supported: true,
+      platform: 'linux',
+      engine: 'tesseract',
+      availableLanguages: ['chi_sim', 'eng']
+    })
+
+    const thrownResult = getCoreNativeOcrSupport({
+      platform: 'linux',
+      env: {},
+      getNativeSupport: () => {
+        throw new Error('dlopen failed')
+      },
+      execFileSync: execFileSyncMock
+    })
+    expect(thrownResult).toMatchObject({
+      supported: true,
+      platform: 'linux',
+      engine: 'tesseract'
+    })
+
+    // Explicit env disable still overrides Tesseract discovery.
+    const disabledResult = getCoreNativeOcrSupport({
+      platform: 'linux',
+      env: {},
+      getNativeSupport: () => ({
+        supported: false,
+        platform: 'linux',
+        reason: 'disabled-by-env'
+      }),
+      execFileSync: execFileSyncMock
+    })
+    expect(disabledResult).toMatchObject({
+      supported: false,
+      reason: 'disabled-by-env'
+    })
+  })
 })

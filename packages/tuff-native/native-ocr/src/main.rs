@@ -1,11 +1,16 @@
 mod base64;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux_tesseract;
 
+#[cfg(not(target_os = "linux"))]
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufWriter, Read, Write};
+#[cfg(not(target_os = "linux"))]
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
+#[cfg(not(target_os = "linux"))]
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +19,7 @@ const MAX_OCR_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REQUEST_LINE_BYTES: usize = 24 * 1024 * 1024;
 const DEFAULT_MAX_BLOCKS: i32 = 120;
 
+#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 struct TuffOcrCBlock {
     text: *mut c_char,
@@ -23,6 +29,7 @@ struct TuffOcrCBlock {
     bounding_box: [f64; 4],
 }
 
+#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 struct TuffOcrCResult {
     ok: bool,
@@ -38,6 +45,7 @@ struct TuffOcrCResult {
     error_message: *mut c_char,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Default for TuffOcrCResult {
     fn default() -> Self {
         Self {
@@ -56,6 +64,7 @@ impl Default for TuffOcrCResult {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 unsafe extern "C" {
     fn tuff_ocr_is_supported() -> bool;
     fn tuff_ocr_perform(
@@ -69,10 +78,12 @@ unsafe extern "C" {
     fn tuff_ocr_free_result(result: *mut TuffOcrCResult);
 }
 
+#[cfg(not(target_os = "linux"))]
 struct OcrResultGuard {
     inner: TuffOcrCResult,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl OcrResultGuard {
     fn new() -> Self {
         Self {
@@ -81,6 +92,7 @@ impl OcrResultGuard {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for OcrResultGuard {
     fn drop(&mut self) {
         unsafe {
@@ -89,6 +101,7 @@ impl Drop for OcrResultGuard {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 unsafe fn opt_c_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -767,7 +780,9 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(matches!(
             resp.code.as_deref(),
-            Some("ERR_OCR_DECODE_FAILED" | "ERR_OCR_RECOGNIZE_FAILED" | "ERR_OCR_ENGINE_UNAVAILABLE")
+            Some(
+                "ERR_OCR_DECODE_FAILED" | "ERR_OCR_RECOGNIZE_FAILED" | "ERR_OCR_ENGINE_UNAVAILABLE"
+            )
         ));
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         assert_eq!(resp.code.as_deref(), Some("ERR_OCR_UNSUPPORTED_PLATFORM"));

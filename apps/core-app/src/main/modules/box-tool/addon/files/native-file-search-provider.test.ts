@@ -1134,5 +1134,68 @@ describe('native-file-search-provider', () => {
         Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
       }
     })
+
+    it('persists the winning tier-3 fd backend across consecutive searches when both plocate and locate databases are missing', async () => {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+      const provider = linuxNativeFileProvider as unknown as SearchableSpotlightProvider & {
+        onLoad: () => Promise<void>
+        getDiagnostics: typeof linuxNativeFileProvider.getDiagnostics
+      }
+
+      try {
+        const searchCalls: string[] = []
+        execFileMock.mockImplementation((command, args, _options, callback) => {
+          if (Array.isArray(args) && args.includes('--version')) {
+            if (command === 'plocate' || command === 'locate' || command === 'fd') {
+              callback(null, { stdout: `${command} 1.0` })
+              return
+            }
+            callback(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+            return
+          }
+          searchCalls.push(String(command))
+          if (command === 'plocate' || command === 'locate') {
+            callback(
+              Object.assign(new Error(`${command} db missing`), {
+                code: 1,
+                stderr: `/var/lib/${command}/${command}.db: No such file or directory`
+              })
+            )
+            return
+          }
+          if (command === 'fd') {
+            callback(null, { stdout: '/Users/demo/Documents/tier3-hit.md\n' })
+            return
+          }
+          callback(new Error(`unexpected command ${command}`))
+        })
+        statMock.mockResolvedValue({
+          size: 32,
+          mtime: new Date('2026-05-12T00:00:00.000Z'),
+          ctime: new Date('2026-05-12T00:00:00.000Z'),
+          isDirectory: () => false
+        })
+
+        await provider.onLoad()
+        expect(provider.getDiagnostics().availableBackends).toEqual(['plocate', 'locate', 'fd'])
+
+        const first = await provider.searchNative('tier3', new AbortController().signal)
+        expect(first.map((r) => r.path)).toEqual(['/Users/demo/Documents/tier3-hit.md'])
+        expect(searchCalls).toEqual(['plocate', 'locate', 'fd'])
+        expect(provider.getDiagnostics()).toMatchObject({
+          status: 'degraded',
+          activeBackend: 'fd',
+          reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING'
+        })
+
+        // Second search must invoke fd directly without re-selecting failed plocate/locate.
+        searchCalls.length = 0
+        const second = await provider.searchNative('tier3', new AbortController().signal)
+        expect(second.map((r) => r.path)).toEqual(['/Users/demo/Documents/tier3-hit.md'])
+        expect(searchCalls).toEqual(['fd'])
+      } finally {
+        Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+      }
+    })
   })
 })

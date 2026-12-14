@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const LINUX_OCR_ENGINE: &str = "tesseract";
@@ -131,7 +130,7 @@ pub fn map_language_hint_to_tesseract(
     let mut mapped = Vec::new();
 
     if let Some(hint) = language_hint {
-        for raw_part in hint.split(|ch| matches!(ch, ',' | '+' | ';' | ' ')) {
+        for raw_part in hint.split([',', '+', ';', ' ']) {
             let trimmed = raw_part.trim();
             if trimmed.is_empty() {
                 continue;
@@ -182,8 +181,13 @@ pub fn build_tesseract_args(input_path: &str, language: Option<&str>) -> Vec<Str
     args
 }
 
-pub fn resolve_tesseract_binary(env_override: Option<&str>) -> Result<String, (&'static str, String)> {
-    let Some(raw) = env_override.map(str::trim).filter(|value| !value.is_empty()) else {
+pub fn resolve_tesseract_binary(
+    env_override: Option<&str>,
+) -> Result<String, (&'static str, String)> {
+    let Some(raw) = env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
         return Ok("tesseract".to_string());
     };
     if raw.contains('\0') || raw.contains('\n') || raw.contains('\r') {
@@ -192,7 +196,7 @@ pub fn resolve_tesseract_binary(env_override: Option<&str>) -> Result<String, (&
             "TUFF_TESSERACT_PATH contains invalid control characters".to_string(),
         ));
     }
-    if raw != "tesseract" && !Path::new(raw).is_absolute() {
+    if raw != "tesseract" && !raw.starts_with('/') {
         return Err((
             "ERR_OCR_INVALID_REQUEST",
             "TUFF_TESSERACT_PATH must be 'tesseract' or an absolute path".to_string(),
@@ -549,7 +553,8 @@ pub mod runtime {
         language_hint: Option<&str>,
         include_layout: bool,
         max_blocks: usize,
-    ) -> Result<LinuxOcrExecutionOutput, (&'static str, String, Option<String>, Option<String>)> {
+    ) -> Result<LinuxOcrExecutionOutput, (&'static str, String, Option<String>, Option<String>)>
+    {
         let probe = probe_tesseract_support();
         if !probe.supported {
             let reason = probe
@@ -566,8 +571,8 @@ pub mod runtime {
             ));
         }
 
-        let staged = TempImageFile::create(image_bytes)
-            .map_err(|(code, msg)| (code, msg, None, None))?;
+        let staged =
+            TempImageFile::create(image_bytes).map_err(|(code, msg)| (code, msg, None, None))?;
         let resolved_lang =
             map_language_hint_to_tesseract(language_hint, &probe.available_languages);
         let input_path = staged.path.to_string_lossy().into_owned();
@@ -584,9 +589,7 @@ pub mod runtime {
         let output = cmd.output().map_err(|err| {
             (
                 "ERR_OCR_ENGINE_UNAVAILABLE",
-                format!(
-                    "Native OCR unavailable on linux: failed to invoke tesseract ({err})"
-                ),
+                format!("Native OCR unavailable on linux: failed to invoke tesseract ({err})"),
                 Some(LINUX_OCR_REASON_TESSERACT_MISSING.to_string()),
                 Some(LINUX_OCR_RECOVERY_HINT.to_string()),
             )
@@ -607,10 +610,7 @@ pub mod runtime {
                 "ERR_OCR_RECOGNIZE_FAILED"
             };
             let message = if stderr.is_empty() {
-                format!(
-                    "Linux Tesseract OCR exited with status {}",
-                    output.status
-                )
+                format!("Linux Tesseract OCR exited with status {}", output.status)
             } else {
                 format!("Linux Tesseract OCR failed: {stderr}")
             };
@@ -653,8 +653,14 @@ osd
     #[test]
     fn maps_bcp47_and_multi_language_hints_safely() {
         let avail = vec!["chi_sim".to_string(), "eng".to_string(), "osd".to_string()];
-        assert_eq!(map_language_hint_to_tesseract(Some("zh-Hans"), &avail), "chi_sim");
-        assert_eq!(map_language_hint_to_tesseract(Some("zh-CN"), &avail), "chi_sim");
+        assert_eq!(
+            map_language_hint_to_tesseract(Some("zh-Hans"), &avail),
+            "chi_sim"
+        );
+        assert_eq!(
+            map_language_hint_to_tesseract(Some("zh-CN"), &avail),
+            "chi_sim"
+        );
         assert_eq!(map_language_hint_to_tesseract(Some("en-US"), &avail), "eng");
         assert_eq!(
             map_language_hint_to_tesseract(Some("zh-Hans,en"), &avail),
@@ -672,7 +678,10 @@ osd
             "eng"
         );
         // Without available list, maps known BCP-47 hints directly.
-        assert_eq!(map_language_hint_to_tesseract(Some("zh-TW"), &[]), "chi_tra");
+        assert_eq!(
+            map_language_hint_to_tesseract(Some("zh-TW"), &[]),
+            "chi_tra"
+        );
         assert_eq!(map_language_hint_to_tesseract(None, &[]), "eng");
     }
 
@@ -718,15 +727,28 @@ osd
         assert_eq!(err.0, "ERR_OCR_RECOGNIZE_FAILED");
         assert!(err.1.contains("Linux Tesseract OCR"));
 
-        let osd_only = build_probe_from_list_langs("tesseract".to_string(), true, "List of available languages (1):\nosd\n");
+        let osd_only = build_probe_from_list_langs(
+            "tesseract".to_string(),
+            true,
+            "List of available languages (1):\nosd\n",
+        );
         assert!(!osd_only.supported);
         assert_eq!(
             osd_only.reason_code.as_deref(),
             Some(LINUX_OCR_REASON_TESSDATA_MISSING)
         );
-        assert!(osd_only.recovery.as_deref().unwrap().contains("tesseract-ocr"));
+        assert!(
+            osd_only
+                .recovery
+                .as_deref()
+                .unwrap()
+                .contains("tesseract-ocr")
+        );
         assert_eq!(LINUX_OCR_ENGINE, "tesseract");
-        assert_eq!(LINUX_OCR_REASON_TESSERACT_MISSING, "LINUX_OCR_TESSERACT_MISSING");
+        assert_eq!(
+            LINUX_OCR_REASON_TESSERACT_MISSING,
+            "LINUX_OCR_TESSERACT_MISSING"
+        );
         assert_eq!(LINUX_OCR_REASON_PROBE_FAILED, "LINUX_OCR_PROBE_FAILED");
     }
 
@@ -743,7 +765,15 @@ osd
         let args = build_tesseract_args("/tmp/sample.png", Some("chi_sim+eng"));
         assert_eq!(
             args,
-            vec!["/tmp/sample.png", "stdout", "-l", "chi_sim+eng", "--psm", "3", "tsv"]
+            vec![
+                "/tmp/sample.png",
+                "stdout",
+                "-l",
+                "chi_sim+eng",
+                "--psm",
+                "3",
+                "tsv"
+            ]
         );
     }
 }
