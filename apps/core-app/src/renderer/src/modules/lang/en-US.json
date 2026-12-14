@@ -3451,9 +3451,6 @@
       "about": "About"
     }
   },
-  "settingsOverview": {
-    "tagline": "The command bar, reimagined for makers"
-  },
   "settingsIntelligenceHub": {
     "label": "Workflows & Audit",
     "back": "Back to Intelligence",
