@@ -86,6 +86,14 @@ describe('coreapp visible experience rolling-beta recapture tooling', () => {
       expect(activeIds).not.toContain(retiredId)
       expect(SURFACE_RECAPTURE_COMMANDS[retiredId]).toBeUndefined()
     }
+    for (const selfLaunchingProbeId of ['app-index-workbench', 'workflow-use-model-review-queue']) {
+      const command = SURFACE_RECAPTURE_COMMANDS[selfLaunchingProbeId]?.command ?? ''
+      expect(command).not.toContain('--remoteDebuggingUrl')
+      expect(command).toContain('--appBundle')
+      expect(command).toContain('--port')
+      expect(command).toContain('--outputDir')
+      expect(command).toContain('--dateStamp')
+    }
   })
 
   it('parses CLI arguments and rejects invalid modes or missing values', () => {
@@ -192,6 +200,36 @@ describe('coreapp visible experience rolling-beta recapture tooling', () => {
 
     const markdown = renderRollingBetaRecaptureRunbook(report)
     expect(markdown).toContain('**PASSED**')
+  })
+
+  it('fails recapture gate when packaged app bundle is missing or version-mismatched', async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'coreapp-visible-recapture-bundle-gate-'))
+    const currentVersion = await readCurrentCoreAppVersion()
+    const manifestPath = createPassingCurrentVersionManifest(tempDir, currentVersion)
+
+    const missingBundlePath = path.join(tempDir, 'missing.app')
+    const missingReport = await buildRollingBetaRecaptureReport({
+      manifestPath,
+      appBundlePath: missingBundlePath
+    })
+    expect(missingReport.packagedBundle.exists).toBe(false)
+    expect(missingReport.packagedBundle.matchesCurrentVersion).toBe(false)
+    expect(missingReport.gate.passed).toBe(false)
+    expect(missingReport.gate.failures).toEqual([
+      `Packaged app bundle missing: ${path.resolve(missingBundlePath)}`
+    ])
+
+    const staleBundlePath = createMockAppBundle(tempDir, '2.4.12-beta.8')
+    const staleReport = await buildRollingBetaRecaptureReport({
+      manifestPath,
+      appBundlePath: staleBundlePath
+    })
+    expect(staleReport.packagedBundle.exists).toBe(true)
+    expect(staleReport.packagedBundle.matchesCurrentVersion).toBe(false)
+    expect(staleReport.gate.passed).toBe(false)
+    expect(staleReport.gate.failures).toEqual([
+      `Packaged app bundle version mismatch: bundle=2.4.12-beta.8, current=${currentVersion} (${path.resolve(staleBundlePath)})`
+    ])
   })
 
   it('detects stale packaged app bundle Info.plist versions during recapture & readiness checks', async () => {

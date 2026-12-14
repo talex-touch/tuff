@@ -108,8 +108,9 @@ export const SURFACE_RECAPTURE_COMMANDS: Readonly<
   },
   'app-index-workbench': {
     command:
-      'corepack pnpm -C "apps/core-app" run visible:experience:app-index-workbench-probe -- --remoteDebuggingUrl "http://127.0.0.1:<cdp-port>/json/list"',
-    notes: 'Captures App Index summary counts, source/diagnostic filters, and filtered-empty state.'
+      'corepack pnpm -C "apps/core-app" run visible:experience:app-index-workbench-probe -- --appBundle "dist/mac-arm64/tuff.app" --port <cdp-port> --outputDir "<evidence-dir>" --dateStamp "<YYYY-MM-DD>"',
+    notes:
+      'Captures App Index summary counts, source/diagnostic filters, and filtered-empty state (always pass --outputDir and --dateStamp to override historical defaults).'
   },
   'browser-login-recovery': {
     command:
@@ -131,9 +132,9 @@ export const SURFACE_RECAPTURE_COMMANDS: Readonly<
   },
   'workflow-use-model-review-queue': {
     command:
-      'corepack pnpm -C "apps/core-app" run visible:experience:workflow-review-queue-probe -- --remoteDebuggingUrl "http://127.0.0.1:<cdp-port>/json/list"',
+      'corepack pnpm -C "apps/core-app" run visible:experience:workflow-review-queue-probe -- --appBundle "dist/mac-arm64/tuff.app" --port <cdp-port> --outputDir "<evidence-dir>" --dateStamp "<YYYY-MM-DD>"',
     notes:
-      'Captures Use Model output in Review Queue, status filters, cost/trace chips, and failed copy/replace retry.'
+      'Captures Use Model output in Review Queue, status filters, cost/trace chips, and failed copy/replace retry (always pass --outputDir and --dateStamp to override historical defaults).'
   },
   'provider-registry-observability': {
     command: 'corepack pnpm -C "apps/core-app" run visible:experience:readiness',
@@ -377,6 +378,20 @@ export async function buildRollingBetaRecaptureReport(params: {
     currentVersion
   )
 
+  const gateFailures = [...evaluation.gate.failures]
+  if (!packagedBundle.exists) {
+    gateFailures.push(`Packaged app bundle missing: ${packagedBundle.path}`)
+  } else if (!packagedBundle.matchesCurrentVersion) {
+    gateFailures.push(
+      `Packaged app bundle version mismatch: bundle=${packagedBundle.bundleVersion ?? 'unknown'}, current=${currentVersion} (${packagedBundle.path})`
+    )
+  }
+
+  const gate: CoreAppVisibleExperienceGate = {
+    passed: gateFailures.length === 0,
+    failures: gateFailures
+  }
+
   const displayManifestPath = path.relative(CORE_APP_ROOT, resolvedManifestPath).replace(/\\/g, '/')
 
   return {
@@ -393,7 +408,7 @@ export async function buildRollingBetaRecaptureReport(params: {
     unknownSurfaceIdsInManifest: evaluation.unknownSurfaceIds,
     duplicateSurfaceIdsInManifest: evaluation.duplicateSurfaceIds,
     packagedBundle,
-    gate: evaluation.gate,
+    gate,
     strictVerifyCommand: buildRollingBetaRecommendedCommand(displayManifestPath),
     surfaces
   }

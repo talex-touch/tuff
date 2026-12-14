@@ -12,9 +12,9 @@
 | Gate / Scope | Critical | High | Moderate | Low | Total | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `node scripts/check-prod-audit.mjs` (Critical/High prod gate) | `0` | `0` | — | — | `0` | **PASS** (`0` allowlisted; `--self-test` 19/19 passed) |
-| `pnpm audit --prod --json` (899 prod + 207 optional = 1,106 deps) | `0` | `0` | `1` | `1` | `2` | **0 Critical/High**; 2 newly-disclosed `protobufjs@7.6.5` advisories |
-| `pnpm audit --json` dev-only delta (1,388 dev + 16 prod + 143 opt = 1,388 dev deps) | `2` | `24` | `12` | `0` | `38` | Triaged below across 9 dev/build packages (1 bundled-renderer caveat) |
-| `pnpm audit --json` full total (2,494 deps) | `2` | `24` | `13` | `1` | `40` | Documented remediation batches below; `pnpm-lock.yaml` left untouched here |
+| `pnpm audit --prod --json` (`totalDependencies`: 1,106 = 899 prod + 207 optional) | `0` | `0` | `1` | `1` | `2` | **0 Critical/High**; 2 newly-disclosed `protobufjs@7.6.5` advisories |
+| `pnpm audit --json` non-prod delta (`+1,388` `totalDependencies` = `1,388` dev deps; category counters also grow by `+16` prod / `+143` optional due to overlapping graph counts) | `2` | `24` | `12` | `0` | `38` | Triaged below across 10 dev/build packages (1 bundled-renderer caveat) |
+| `pnpm audit --json` full total (`totalDependencies`: 2,494; category counts: 915 prod / 1,388 dev / 350 optional, with overlap) | `2` | `24` | `13` | `1` | `40` | Documented remediation batches below; `pnpm-lock.yaml` left untouched here |
 
 ### Key Takeaways Since `2026-12-06` (`#2418`)
 
@@ -38,7 +38,7 @@
 | Priority | Package | Installed | Count & Severities | GHSA IDs | Patched | Dependency Chains (Workspace Roots) | Reachability Classification | Remediation Path |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **P1 (Shipped in renderer via `devDependencies`)** | `prosemirror-view` | `1.42.2` | `1` High | `GHSA-c8x8-7fp4-3x9w` | `>=1.42.3` | `apps/core-app -> @milkdown/{core,plugin-listener,preset-commonmark} -> @milkdown/prose -> prosemirror-view` (100 paths) | **Renderer-bundled (reachable on paste in editable `FlatMarkdown.vue`)**. Hidden from `--prod` only because `@milkdown/*` is declared under `devDependencies` in `apps/core-app/package.json` while Vite bundles it into `out/renderer`. | **Immediate patch override**: add `prosemirror-view: 1.42.3` (or `>=1.42.3`) to `pnpm-workspace.yaml` `overrides` (same lockfile PR as `protobufjs`), and consider migrating `FlatMarkdown.vue` to `@talex-touch/tuffex-editors` `TxMarkdownEditor` or moving active renderer deps out of `devDependencies`. |
-| **P2 (Dev test runner major batch)** | `tinypool` | `1.1.1`, `2.1.0` | `2` Critical | `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr` | `>=2.1.2` | `.` & 30 workspaces `-> vitest@3.2.7 -> tinypool` and `@antfu/eslint-config -> {@vitest/eslint-plugin, eslint-plugin-format} -> tinypool` (52 paths) | **Dev/test/lint worker pool only**. Zero production/Electron/Worker reachability. | Coordinated **Vitest `3.2.7 -> 4.1.12+`** upgrade batch (clears `tinypool` 2C + `vitest` 1M + `@vitest/mocker` 2M = **5 advisories**). Also verify `eslint-plugin-format` / `synckit` resolves `tinypool >=2.1.2`. |
+| **P2 (Dev test runner & lint formatter batch)** | `tinypool` | `1.1.1`, `2.1.0` | `2` Critical | `GHSA-5gmw-xhrv-c9v3`, `GHSA-85c8-ppgw-ccpr` | `>=2.1.2` | `.` & 30 workspaces `-> vitest@3.2.7 -> tinypool@1.1.1`; `@antfu/eslint-config -> @vitest/eslint-plugin -> vitest`; `@antfu/eslint-config -> eslint-plugin-format@1.5.0 -> oxfmt@0.35.0 -> tinypool@2.1.0` (52 paths) | **Dev/test/lint worker pool only**. Zero production/Electron/Worker reachability. | Coordinated **Vitest `3.2.7 -> 4.1.12+`** upgrade **plus** updating/overriding the `eslint-plugin-format@1.5.0 -> oxfmt@0.35.0 -> tinypool@2.1.0` chain so every resolved `tinypool` instance reaches `>=2.1.2`, verified with a fresh `pnpm audit --json`. |
 | **P2 (Dev test runner major batch)** | `@vitest/mocker` | `3.2.7` | `2` Moderate | `GHSA-82fw-gwwq-j7x9`, `GHSA-qxg6-89mg-rqv8` | `>=4.1.12` | `.` & 30 workspaces `-> vitest@3.2.7 -> @vitest/mocker` (41 paths) | **Dev test runner only**. Zero production reachability. | Cleared together with the Vitest `3 -> 4.1.12+` upgrade batch above. |
 | **P2 (Dev test runner major batch)** | `vitest` | `3.2.7` | `1` Moderate | `GHSA-82fw-gwwq-j7x9` | `>=4.1.11` | `.` & 30 workspaces `-> vitest@3.2.7` & `@antfu/eslint-config -> @vitest/eslint-plugin -> vitest` (41 paths) | **Dev test runner only**. Zero production reachability. | Cleared together with the Vitest `3 -> 4.1.12+` upgrade batch above. |
 | **P3 (Dev build/packaging tool)** | `tar` | `7.5.21` | `18` High, `1` Moderate (`19` total) | `GHSA-343g-5v7x-x325`, `GHSA-3wwj-8j6r-q339`, `GHSA-4pf9-5fpx-xmr6`, `GHSA-5qxq-cgm8-6j7r`, `GHSA-7c32-79xj-j3jp` (`>=8.0.2`), `GHSA-9239-v992-p74f`, `GHSA-9hmx-4f52-v64x`, `GHSA-ffhw-4r4q-5cwv`, `GHSA-gvrf-jx37-rjv5`, `GHSA-hqgx-p3r3-2cfg`, `GHSA-jmj2-9c5q-vw73`, `GHSA-mhqm-9wj8-w7r4`, `GHSA-mpg7-vg3p-wc3m`, `GHSA-ph3c-p786-j4rp` (`>=7.5.24`), `GHSA-qv2w-fc3h-pm27`, `GHSA-rgjp-p5j7-w36x`, `GHSA-wpwg-r92p-fjjh`, `GHSA-xm6h-2993-3ch9`, `GHSA-p96f-8xj2-g85p` (Mod) | `>=7.5.24` (1 High), `>=8.0.2` (18 others) | `apps/core-app -> electron-builder / electron-builder-squirrel-windows -> app-builder-lib / dmg-builder -> @electron/rebuild -> node-gyp -> tar`; `packages/tuff-native -> node-gyp -> tar` (8 paths) | **Dev packaging / native-addon build tool only**. `pnpm-workspace.yaml` already isolates `'@mapbox/node-pre-gyp>tar': 8.0.4` for `--prod` while keeping `tar: 7.5.21` because `node-gyp@11.5.0` calls `tar.extract()` removed in `tar@8`. Zero runtime reachability. | **Quick partial win**: bump `pnpm-workspace.yaml` `overrides.tar` `7.5.21 -> 7.5.24` (clears `GHSA-ph3c-p786-j4rp` safely). **Full closure**: upgrade `electron-builder` / `node-gyp` once upstream supports `tar@8`, then lift global `tar` override to `>=8.0.2`. |
@@ -77,10 +77,11 @@ nice -n 10 pnpm -C apps/core-app run typecheck
 
 Expected `--prod` result after Batch A: **`0C / 0H / 0M / 0L` (0 total)**.
 
-### Batch B — Vitest `3 -> 4.1.12+` Major Upgrade (Clears `2` Critical `tinypool` + `3` Moderate `vitest`/`@vitest/mocker` = **5 advisories**)
+### Batch B — Vitest `3 -> 4.1.12+` + `oxfmt`/`tinypool` Upgrade (Targets `2` Critical `tinypool` + `3` Moderate `vitest`/`@vitest/mocker` = **5 advisories**)
 
 1. Bump `vitest` in `pnpm-workspace.yaml` `catalog` (`^3.2.7 -> ^4.1.12`) and aligned workspace `package.json` entries (plus `@vitest/eslint-plugin` via `@antfu/eslint-config` if needed).
-2. Re-run `pnpm install`, `nice -n 10 pnpm test:targeted`, `nice -n 10 pnpm test:scripts`, and package Vitest suites.
+2. Also resolve the separate lint-formatter chain `eslint-plugin-format@1.5.0 -> oxfmt@0.35.0 -> tinypool@2.1.0` (either by upgrading `@antfu/eslint-config` / `eslint-plugin-format` / `oxfmt` to a release that pulls `tinypool >=2.1.2`, or validating a scoped `'oxfmt>tinypool': '>=2.1.2'` override) — upgrading Vitest alone leaves `tinypool@2.1.0` behind.
+3. Re-run `pnpm install`, `nice -n 10 pnpm test:targeted`, `nice -n 10 pnpm test:scripts`, package Vitest suites, ESLint formatting checks, and a **fresh full `pnpm audit --json`** to confirm `0` remaining `tinypool`/`vitest`/`@vitest/mocker` advisories before claiming closure.
 
 ---
 
@@ -103,4 +104,4 @@ Live audit findings on `katex@0.18.10` + `dompurify@3.5.1`:
 
 ## 6. Disposition for `#483`
 
-- **Keep `#483` OPEN** until Batch A (`protobufjs >=7.6.6`, `prosemirror-view >=1.42.3`, `tar >=7.5.24`) restores `pnpm audit --prod` to `0/0/0/0` and closes the renderer-bundled `prosemirror-view` High, and Batch B (`vitest 4.1.12+` / `tinypool >=2.1.2`) clears the 2 dev-only Critical alerts.
+- **Keep `#483` OPEN** until Batch A (`protobufjs >=7.6.6`, `prosemirror-view >=1.42.3`, `tar >=7.5.24`) restores `pnpm audit --prod` to `0/0/0/0` and closes the renderer-bundled `prosemirror-view` High, and Batch B (`vitest 4.1.12+` plus resolving `eslint-plugin-format -> oxfmt -> tinypool >=2.1.2`, verified by a fresh `pnpm audit --json`) clears the 2 dev-only Critical alerts.
