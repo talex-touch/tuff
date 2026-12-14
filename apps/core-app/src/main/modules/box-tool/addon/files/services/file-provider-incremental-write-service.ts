@@ -42,6 +42,7 @@ export interface FileProviderIncrementalWriteServiceDeps<
   normalizePath: (filePath: string) => string
   buildRecord: (rawPath: string, options: { manualForce: boolean }) => Promise<TRecord | null>
   getExistingRows: (paths: string[]) => Promise<TExisting[]>
+  getPortGeneration?: () => number
   insertRecords: (
     records: TRecord[],
     options: FileProviderIncrementalWriteOptions
@@ -84,6 +85,12 @@ export class FileProviderIncrementalWriteService<
     TInserted,
     TUpdated
   >['getExistingRows']
+  private readonly getPortGeneration?: FileProviderIncrementalWriteServiceDeps<
+    TRecord,
+    TExisting,
+    TInserted,
+    TUpdated
+  >['getPortGeneration']
   private readonly insertRecords: FileProviderIncrementalWriteServiceDeps<
     TRecord,
     TExisting,
@@ -116,6 +123,7 @@ export class FileProviderIncrementalWriteService<
     this.normalizePath = deps.normalizePath
     this.buildRecord = deps.buildRecord
     this.getExistingRows = deps.getExistingRows
+    this.getPortGeneration = deps.getPortGeneration
     this.insertRecords = deps.insertRecords
     this.updateRecords = deps.updateRecords
     this.logDebug = deps.logDebug
@@ -145,6 +153,7 @@ export class FileProviderIncrementalWriteService<
     }
 
     const targetPaths = Array.from(recordMap.keys())
+    const plannedPortGeneration = this.getPortGeneration?.()
     const existingRows = await this.getExistingRows(targetPaths)
     const writePlan = this.planner.plan({
       records: Array.from(recordMap.values()),
@@ -161,10 +170,14 @@ export class FileProviderIncrementalWriteService<
       this.logDebug('Incremental index completed', { inserted: inserted.length })
     }
 
-    const updated =
-      writePlan.filesToUpdate.length > 0
-        ? await this.updateRecords(writePlan.filesToUpdate, options)
-        : []
+    const filesToUpdate =
+      plannedPortGeneration === undefined
+        ? writePlan.filesToUpdate
+        : writePlan.filesToUpdate.map((record) => ({
+            ...record,
+            portGeneration: plannedPortGeneration
+          }))
+    const updated = filesToUpdate.length > 0 ? await this.updateRecords(filesToUpdate, options) : []
     if (writePlan.filesToUpdate.length > 0) {
       this.logDebug('Incremental update completed', { updated: writePlan.filesToUpdate.length })
     }

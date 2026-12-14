@@ -1,5 +1,7 @@
+import { IndexedWriteUpdateExecutorService } from '@talex-touch/utils/search'
 import { describe, expect, it, vi } from 'vitest'
 import type { FilePersistencePort } from '../../../search-engine/search-index-writer'
+import type { FileUpdateRecord } from '../file-provider-index-contracts'
 import {
   FilePersistenceRouter,
   type FilePersistenceDatabaseManager
@@ -342,5 +344,78 @@ describe('FilePersistenceRouter', () => {
     // Port B's cached readiness remains intact (waitUntilReady is not re-invoked).
     await expect(router.acquireReadyPort('port-b-cached')).resolves.toBe(portB)
     expect(portB.waitUntilReady).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects queued update chunks when the port is replaced before acquireReadyPort during capacity wait', async () => {
+    const capacityDeferred = createDeferred<void>()
+    const portA = createPort({
+      waitUntilReady: vi.fn(async () => undefined),
+      updateFileMetadata: vi.fn(async () => ({ requested: 1, updated: 1, missingFileIds: [] }))
+    })
+    const portB = createPort({
+      waitUntilReady: vi.fn(async () => undefined),
+      updateFileMetadata: vi.fn(async () => ({ requested: 1, updated: 1, missingFileIds: [] }))
+    })
+
+    const router = new FilePersistenceRouter({
+      getDatabaseManager: () => null,
+      logWarn: vi.fn(),
+      logError: vi.fn()
+    })
+    router.setPort(portA)
+    const plannedGeneration = router.getPortGeneration()
+
+    const rowStore = new FileProviderIndexRowStore({
+      sourceId: 'file-provider',
+      getDbUtils: () => null,
+      isSearchSplitEnabled: () => true,
+      ensurePortReady: (reason) => router.ensurePortReady(reason),
+      getPort: () => router.requirePort(),
+      acquireReadyPort: (reason, expectedGeneration) =>
+        router.acquireReadyPort(reason, expectedGeneration),
+      logDebug: vi.fn()
+    })
+
+    const updateExecutor = new IndexedWriteUpdateExecutorService<FileUpdateRecord, never>({
+      waitBeforeChunk: () => capacityDeferred.promise,
+      updateChunk: (records) => rowStore.updateFileMetadataChunk(records),
+      refreshUpdated: async () => [],
+      dispatchUpdated: async () => undefined,
+      runQueue: async (chunks, handler) => {
+        for (const chunk of chunks) {
+          await handler(chunk)
+        }
+      },
+      now: () => 0,
+      formatDuration: () => '0ms',
+      logDebug: vi.fn(),
+      label: 'FileProvider::testPreAcquisitionReplacement'
+    })
+
+    const queuedRecord: FileUpdateRecord = {
+      id: 77,
+      path: '/tmp/queued-under-a.txt',
+      name: 'queued-under-a.txt',
+      extension: '.txt',
+      size: 64,
+      ctime: new Date(1000),
+      mtime: new Date(2000),
+      isDir: false,
+      type: 'file',
+      portGeneration: plannedGeneration
+    }
+
+    const executePromise = updateExecutor.execute([queuedRecord], 10, {
+      dispatchSideEffects: false
+    })
+
+    // Replace port A with port B while the update executor is paused awaiting write capacity.
+    router.setPort(portB)
+    capacityDeferred.resolve()
+
+    await expect(executePromise).rejects.toThrow('FILE_PERSISTENCE_PORT_UNAVAILABLE')
+    expect(portB.waitUntilReady).not.toHaveBeenCalled()
+    expect(portB.updateFileMetadata).not.toHaveBeenCalled()
+    expect(portA.updateFileMetadata).not.toHaveBeenCalled()
   })
 })

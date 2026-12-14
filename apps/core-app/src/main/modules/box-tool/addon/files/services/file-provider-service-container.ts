@@ -311,7 +311,8 @@ export function createFileProviderServices(
     isSearchSplitEnabled: () => persistenceRouter.isSearchSplitEnabled(),
     ensurePortReady: (reason) => persistenceRouter.ensurePortReady(reason),
     getPort: () => persistenceRouter.requirePort(),
-    acquireReadyPort: (reason) => persistenceRouter.acquireReadyPort(reason),
+    acquireReadyPort: (reason, expectedGeneration) =>
+      persistenceRouter.acquireReadyPort(reason, expectedGeneration),
     execSearchIndexWrite: (statements, mode) =>
       persistenceRouter.execSearchIndexWrite(statements, mode),
     logDebug: (message, meta) => deps.logDebug(message, meta)
@@ -492,6 +493,7 @@ export function createFileProviderServices(
     normalizePath: (filePath) => deps.normalizePath(filePath),
     buildRecord: (rawPath, options) => deps.buildFileRecord(rawPath, options),
     getExistingRows: (paths) => persistenceRouter.readExistingRowsByPaths(deps.getDbUtils(), paths),
+    getPortGeneration: () => persistenceRouter.getPortGeneration(),
     insertRecords: (records) => deps.insertIncrementalRecords(records),
     updateRecords: (records) => deps.processFileUpdates(records, 10),
     logDebug: (message, meta) => deps.logDebug(message, meta),

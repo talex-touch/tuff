@@ -2191,7 +2191,13 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     chunkSize = 10
   ): Promise<FileRow[]> {
     if (!this.dbUtils) return []
-    return await this.services.fileUpdateExecutor.execute(filesToUpdate, chunkSize, {
+    const currentGeneration = this.persistenceRouter.getPortGeneration()
+    const boundRecords = filesToUpdate.map((record) =>
+      record.portGeneration === undefined
+        ? { ...record, portGeneration: currentGeneration }
+        : record
+    )
+    return await this.services.fileUpdateExecutor.execute(boundRecords, chunkSize, {
       dispatchSideEffects: false
     })
   }

@@ -95,6 +95,10 @@ export class FilePersistenceRouter {
     return this.port
   }
 
+  public getPortGeneration(): number {
+    return this.portGeneration
+  }
+
   public requirePort(): FilePersistencePort {
     if (!this.port) {
       throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
@@ -137,7 +141,10 @@ export class FilePersistenceRouter {
    * a stale wait resolved for a replaced port can never authorize writes against
    * a newer port.
    */
-  public async acquireReadyPort(reason: string): Promise<FilePersistencePort | null> {
+  public async acquireReadyPort(
+    reason: string,
+    expectedGeneration?: number
+  ): Promise<FilePersistencePort | null> {
     const port = this.port
     if (!port) {
       this.deps.logWarn('File persistence port operation skipped: port unavailable', undefined, {
@@ -146,9 +153,26 @@ export class FilePersistenceRouter {
       return null
     }
     const generation = this.portGeneration
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) {
+      this.deps.logWarn(
+        'File persistence port operation skipped: stale port generation',
+        undefined,
+        {
+          reason,
+          expectedGeneration,
+          currentGeneration: generation
+        }
+      )
+      return null
+    }
     this.portReady ??= this.createPortReady(port, generation)
     const ready = await this.portReady
-    if (!ready || this.port !== port || this.portGeneration !== generation) {
+    if (
+      !ready ||
+      this.port !== port ||
+      this.portGeneration !== generation ||
+      (expectedGeneration !== undefined && this.portGeneration !== expectedGeneration)
+    ) {
       this.deps.logWarn(
         'File persistence port operation skipped: readiness unavailable',
         undefined,

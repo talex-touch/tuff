@@ -22,9 +22,12 @@ export interface FileProviderIndexRowStoreDeps {
   getPort: () => FilePersistencePort
   /**
    * Generation-checked port acquisition that returns the exact ready port
-   * instance (or `null` if unavailable or replaced while awaiting readiness).
+   * instance (or `null` if unavailable, generation-mismatched, or replaced while awaiting readiness).
    */
-  acquireReadyPort?: (reason: string) => Promise<FilePersistencePort | null>
+  acquireReadyPort?: (
+    reason: string,
+    expectedGeneration?: number
+  ) => Promise<FilePersistencePort | null>
   execSearchIndexWrite?: (
     statements: Array<{ sql: string; args: unknown[] }>,
     mode?: 'single' | 'transaction'
@@ -40,9 +43,12 @@ export interface FileProviderIndexRowStoreDeps {
 export class FileProviderIndexRowStore {
   constructor(private readonly deps: FileProviderIndexRowStoreDeps) {}
 
-  private async resolveReadyPort(reason: string): Promise<FilePersistencePort> {
+  private async resolveReadyPort(
+    reason: string,
+    expectedGeneration?: number
+  ): Promise<FilePersistencePort> {
     if (this.deps.acquireReadyPort) {
-      const port = await this.deps.acquireReadyPort(reason)
+      const port = await this.deps.acquireReadyPort(reason, expectedGeneration)
       if (!port) {
         throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
       }
@@ -149,7 +155,17 @@ export class FileProviderIndexRowStore {
    */
   async updateFileMetadataChunk(records: FileUpdateRecord[]): Promise<void> {
     if (records.length === 0) return
-    const port = await this.resolveReadyPort('file-index.file-update.chunk')
+    const generations = new Set<number>()
+    for (const record of records) {
+      if (record.portGeneration !== undefined) {
+        generations.add(record.portGeneration)
+      }
+    }
+    if (generations.size > 1) {
+      throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
+    }
+    const expectedGeneration = generations.size === 1 ? [...generations][0] : undefined
+    const port = await this.resolveReadyPort('file-index.file-update.chunk', expectedGeneration)
     const lastIndexedAt = new Date()
     await port.updateFileMetadata(
       records.map((file) => ({
