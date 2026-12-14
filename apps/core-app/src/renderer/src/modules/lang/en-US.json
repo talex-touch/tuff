@@ -192,7 +192,7 @@
       "system": "System"
     },
     "advancedSettings": "Advanced Settings",
-    "advancedSettingsDesc": "Show Beta feature switches, CoreBox customization and wallpaper details. Beta features still require manual opt-in. Turning this off keeps existing settings.",
+    "advancedSettingsDesc": "Show Beta feature switches and wallpaper details. Beta features still require manual opt-in. Turning this off keeps existing settings.",
     "developerMode": "Developer Mode",
     "developerModeDesc": "Show internal plugins and advanced options (use with care)",
     "systemInfoPlaceholder": "System information is only available in development mode"
@@ -1609,61 +1609,6 @@
         "paperInkDesc": "Warm parchment and warm ink tones with vermilion accent and pure surface.",
         "graphiteEmeraldName": "Precision Terminal",
         "graphiteEmeraldDesc": "High-legibility graphite surfaces with calibrated emerald accent."
-      }
-    }
-  },
-  "layoutSection": {
-    "title": "Layouts",
-    "tip": "Choose a layout style that suits your workflow.",
-    "currentTag": "Current",
-    "switchError": "Failed to switch layout",
-    "layouts": {
-      "simple": "Simple Layout",
-      "flat": "Flat Layout",
-      "compact": "Compact Layout",
-      "minimal": "Minimal Layout",
-      "classic": "Classic Layout",
-      "card": "Card Layout",
-      "dock": "Dock Layout",
-      "custom": "Custom"
-    },
-    "customizeMain": "Customize Main Layout",
-    "customizeMainDesc": "Adjust header, sidebar, view styles",
-    "coreBoxGroup": "CoreBox",
-    "customizeCoreBox": "Customize CoreBox",
-    "customizeCoreBoxDesc": "Adjust search box logo, input style",
-    "atomEditorTitle": "Customize layout",
-    "atomEditorDesc": "Adjust layout atoms. Changes save as Custom layout.",
-    "atomHeader": "Header",
-    "atomHeaderBorder": "Border",
-    "atomHeaderHeight": "Height",
-    "atomAside": "Sidebar",
-    "atomAsidePosition": "Position",
-    "atomAsideWidth": "Width",
-    "atomView": "Content area",
-    "atomViewRadius": "Corner radius",
-    "atomViewShadow": "Shadow",
-    "atomNav": "Navigation",
-    "atomNavStyle": "Style",
-    "atomCustomCss": "Custom CSS",
-    "atomCustomCssTip": "Applied to app layout. Unsafe directives are blocked.",
-    "canvasEditor": {
-      "reset": "Reset",
-      "canvas": "Canvas",
-      "enabled": "Enabled",
-      "columns": "Columns",
-      "rowHeight": "Row height",
-      "gap": "Gap",
-      "item": "Item",
-      "visible": "Visible",
-      "area": {
-        "logo": "Logo",
-        "input": "Input",
-        "tags": "Tags",
-        "actions": "Actions",
-        "results": "Results",
-        "addon": "Add-on",
-        "footer": "Footer"
       }
     }
   },

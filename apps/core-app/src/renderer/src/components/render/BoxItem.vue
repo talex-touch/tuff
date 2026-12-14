@@ -358,9 +358,8 @@ const itemTicker = computed(() => {
 
 <style scoped lang="scss">
 .BoxItem {
-  border-radius: var(--corebox-result-radius, 16px) !important;
-  padding: var(--corebox-result-padding, 6px) !important;
-  border-bottom: var(--corebox-result-divider, none);
+  border-radius: 12px !important;
+  padding: 8px !important;
 }
 
 .BoxItem.is-active {

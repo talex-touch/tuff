@@ -101,10 +101,6 @@ vi.mock('~/modules/hooks/useBatteryOptimizer', async () => {
   }
 })
 
-vi.mock('~/modules/style/sanitizeUserCss', () => ({
-  sanitizeUserCss: (css: string) => css
-}))
-
 /** The real hook's return, which the fake below must match key for key. */
 type SearchHook = ReturnType<typeof import('../../modules/box/adapter/hooks/useSearch').useSearch>
 
@@ -192,29 +188,6 @@ vi.mock('../../modules/box/adapter/hooks/flip-layout', () => ({
   captureFlipSnapshot: state.captureFlipSnapshot,
   playFlip: state.playFlip
 }))
-vi.mock('./theme', async () => {
-  const { ref } = await vi.importActual<typeof Vue>('vue')
-  return {
-    useCoreBoxTheme: () => ({
-      themeConfig: ref({
-        logo: { position: 'hidden' },
-        input: { background: 'default', border: 'default' },
-        results: { hoverStyle: 'default' },
-        customCSS: ''
-      }),
-      themeCSSVars: ref({}),
-      canvasConfig: ref({
-        items: [],
-        columns: 1,
-        rowHeight: 1,
-        gap: 0,
-        colorVars: undefined,
-        customCSS: ''
-      }),
-      canvasEnabled: ref(false)
-    })
-  }
-})
 
 function item(id: string, title: string): TuffItem {
   return {

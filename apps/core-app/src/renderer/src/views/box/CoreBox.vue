@@ -44,7 +44,6 @@ import CoreBoxSelectionBlock from '~/components/render/CoreBoxSelectionBlock.vue
 import { appSetting } from '~/modules/storage/app-storage'
 import { isDefaultWidgetRenderer } from '@talex-touch/utils/plugin/widget'
 import { isDivisionBoxMode, windowState } from '~/modules/hooks/core-box'
-import { sanitizeUserCss } from '~/modules/style/sanitizeUserCss'
 import { BoxMode } from '../../modules/box/adapter'
 import { useActionPanel } from '../../modules/box/adapter/hooks/useActionPanel'
 import { useChannel } from '../../modules/box/adapter/hooks/useChannel'
@@ -68,7 +67,6 @@ import {
   showCoreBoxFooterFeedback
 } from '../../modules/box/meta-actions/footer-feedback'
 import { useMetaPanelState } from '../../modules/box/meta-actions/meta-panel-fill'
-import { useCoreBoxTheme } from './theme'
 import BoxInput from './BoxInput.vue'
 import DivisionBoxHeader from './DivisionBoxHeader.vue'
 import PrefixPart from './PrefixPart.vue'
@@ -1269,47 +1267,21 @@ async function handleDeactivateProvider(id?: string): Promise<void> {
   await focusWindowAndInput()
 }
 
-const { themeConfig, themeCSSVars, canvasConfig, canvasEnabled } = useCoreBoxTheme()
-const showLogo = computed(() => themeConfig.value.logo.position !== 'hidden')
-const logoOrderRight = computed(() => themeConfig.value.logo.position === 'right')
-const inputBorderClass = computed(() => `CoreBoxInputBorder-${themeConfig.value.input.border}`)
-const inputBgClass = computed(() => `CoreBoxInputBg-${themeConfig.value.input.background}`)
-const resultHoverClass = computed(
-  () => `CoreBoxResultHover-${themeConfig.value.results.hoverStyle}`
-)
-
 const shouldShowResultArea = computed(
   () => !isUIMode.value && (res.value.length > 0 || showDeclarativeOverlayView.value)
-)
-
-type CoreBoxCanvasArea = 'logo' | 'input' | 'tags' | 'actions' | 'results' | 'addon' | 'footer'
-
-const isCanvasLayout = computed(() => canvasEnabled.value && !isDivisionBox.value)
-const canvasAreaMap = computed(() => {
-  const map = new Map<string, { x: number; y: number; w: number; h: number; visible?: boolean }>()
-  for (const item of canvasConfig.value.items) {
-    map.set(item.area, item)
-  }
-  return map
-})
-const isCanvasFooterHidden = computed(
-  () => isCanvasLayout.value && canvasAreaMap.value.get('footer')?.visible === false
 )
 
 /**
  * What an action did ("已复制") shows in the footer while the footer is on screen. When it is not,
  * the header's status slot shows it instead, so a ⌘K action is never silent. The footer is off
  * screen when it is not rendered (no result area: a plugin view fills the box, or there are no
- * rows), when a canvas layout explicitly hides its `footer` area, and when it is parked below the
- * results for an item that hides its hints (a plugin widget, an item hiding every hint). One live
- * region, the wrapper's, announces it wherever it shows: never twice, and not again when it
- * changes place.
+ * rows), and when it is parked below the results for an item that hides its hints (a plugin widget,
+ * an item hiding every hint). One live region, the wrapper's, announces it wherever it shows: never
+ * twice, and not again when it changes place.
  */
 const actionFeedback = useCoreBoxFooterFeedback()
 const footerRef = ref<InstanceType<typeof CoreBoxFooter> | null>(null)
-const footerOnScreen = computed(
-  () => !isCanvasFooterHidden.value && footerRef.value?.onScreen === true
-)
+const footerOnScreen = computed(() => footerRef.value?.onScreen === true)
 const headerActionFeedback = computed(() => (footerOnScreen.value ? null : actionFeedback.value))
 
 /**
@@ -1337,11 +1309,10 @@ useResultExposure({
 
 /**
  * Width BoxGrid may lay out in, known in the same render that toggles the preview pane, so the
- * column count lands together with the compact state rather than a frame later. Canvas layouts
- * size the results area themselves; BoxGrid measures there.
+ * column count lands together with the compact state rather than a frame later.
  */
 const gridAvailableWidth = computed(() => {
-  if (isCanvasLayout.value || resultsRootWidth.value <= 0) return undefined
+  if (resultsRootWidth.value <= 0) return undefined
   return addonType.value
     ? resultsRootWidth.value * COMPRESSED_RESULTS_FRACTION
     : resultsRootWidth.value
@@ -1405,71 +1376,6 @@ useListFlip({
  * default anchoring keeps rows on screen where they are.
  */
 const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAnimate())
-
-function getCanvasAreaStyle(area: CoreBoxCanvasArea): Record<string, string> | undefined {
-  if (!isCanvasLayout.value) {
-    return undefined
-  }
-
-  const item = canvasAreaMap.value.get(area)
-  if (!item || item.visible === false) {
-    return { display: 'none' }
-  }
-
-  return {
-    gridColumn: `${item.x + 1} / span ${item.w}`,
-    gridRow: `${item.y + 1} / span ${item.h}`
-  }
-}
-
-/**
- * Places the unified footer inside `.CoreBoxRes`'s canvas grid when canvas layout is active.
- * A canvas preset without an explicit `footer` item still spans the full grid width rather than
- * hiding the footer or collapsing it into a single narrow auto-placed column.
- */
-const footerCanvasStyle = computed((): Record<string, string> | undefined => {
-  if (!isCanvasLayout.value) {
-    return undefined
-  }
-
-  const item = canvasAreaMap.value.get('footer')
-  if (!item) {
-    return { gridColumn: '1 / -1' }
-  }
-  if (item.visible === false) {
-    return { display: 'none' }
-  }
-
-  return {
-    gridColumn: `${item.x + 1} / span ${item.w}`,
-    gridRow: `${item.y + 1} / span ${item.h}`
-  }
-})
-
-const wrapperStyle = computed<Record<string, string>>(() => {
-  const style: Record<string, string> = {
-    ...themeCSSVars.value
-  }
-
-  if (isCanvasLayout.value) {
-    style['--corebox-canvas-columns'] = String(canvasConfig.value.columns)
-    style['--corebox-canvas-row-height'] = `${canvasConfig.value.rowHeight}px`
-    style['--corebox-canvas-gap'] = `${canvasConfig.value.gap}px`
-  }
-
-  if (canvasConfig.value.colorVars) {
-    Object.assign(style, canvasConfig.value.colorVars)
-  }
-
-  return style
-})
-
-const customCss = computed(() => {
-  const cssText = [themeConfig.value.customCSS, canvasConfig.value.customCSS]
-    .filter(Boolean)
-    .join('\n')
-  return sanitizeUserCss(cssText)
-})
 </script>
 
 <template>
@@ -1486,18 +1392,12 @@ const customCss = computed(() => {
   <div
     ref="wrapperRef"
     class="CoreBox-Wrapper"
-    :style="wrapperStyle"
     :class="[
-      inputBorderClass,
-      inputBgClass,
-      resultHoverClass,
-      { 'CoreBox-Wrapper--canvas': isCanvasLayout },
       { 'CoreBox-Wrapper--division-no-header': isDivisionBox && !showDivisionBoxHeader },
       { 'CoreBox-Wrapper--meta-fill': metaPanelFill },
       { 'CoreBox-Wrapper--meta-blur': metaPanelBlur }
     ]"
   >
-    <component :is="'style'" v-if="customCss">{{ customCss }}</component>
     <!-- The one announcer for an action's outcome, shown in the footer or the header. Always
          mounted, and outside the header, which a DivisionBox hides: a live region only announces
          changes to an element that already exists. -->
@@ -1510,11 +1410,7 @@ const customCss = computed(() => {
     <span class="CoreBox-SearchStatus-Live sr-only" role="status" aria-live="polite">{{
       searchStatusMessage
     }}</span>
-    <div
-      class="CoreBox"
-      :class="{ 'CoreBox--canvas': isCanvasLayout }"
-      @paste="() => handlePaste({ overrideDismissed: true })"
-    >
+    <div class="CoreBox" @paste="() => handlePaste({ overrideDismissed: true })">
       <!-- DivisionBox Mode Header -->
       <template v-if="isDivisionBox && showDivisionBoxHeader">
         <DivisionBoxHeader
@@ -1539,9 +1435,6 @@ const customCss = computed(() => {
         />
 
         <PrefixPart
-          v-if="showLogo"
-          :class="{ 'CoreBox-LogoRight': logoOrderRight }"
-          :style="getCanvasAreaStyle('logo')"
           :providers="activeActivations"
           @close="handleExit"
           @deactivate-provider="handleDeactivateProvider"
@@ -1552,7 +1445,6 @@ const customCss = computed(() => {
           ref="boxInputRef"
           v-model="searchVal"
           :box-options="boxOptions"
-          :style="getCanvasAreaStyle('input')"
         >
           <template #completion>
             <div class="text-sm truncate">
@@ -1565,13 +1457,11 @@ const customCss = computed(() => {
           v-if="!isUIMode"
           :box-options="boxOptions"
           :clipboard-options="clipboardOptions"
-          :style="getCanvasAreaStyle('tags')"
         />
 
         <div
           class="CoreBox-Configure"
           :class="{ 'CoreBox-Configure--input-hidden': !shouldShowInput }"
-          :style="getCanvasAreaStyle('actions')"
         >
           <!-- The footer's outcome, header-sized. Kept mounted while messages change, as there. -->
           <Transition name="tx-status-hint">
@@ -1635,7 +1525,6 @@ const customCss = computed(() => {
       ref="resultsRootRef"
       class="CoreBoxRes flex"
       :class="{
-        'CoreBoxRes--canvas': isCanvasLayout,
         'CoreBoxRes--widget': isWidgetMode,
         'CoreBoxRes--visible': shouldShowResultArea
       }"
@@ -1645,10 +1534,8 @@ const customCss = computed(() => {
       <template v-if="shouldShowResultArea">
         <div
           class="CoreBoxRes-Main"
-          :style="getCanvasAreaStyle('results')"
           :class="{
             compressed: !!addonType && !isWidgetMode,
-            'CoreBoxRes-Main--canvas': isCanvasLayout,
             'CoreBoxRes-Main--widget': isWidgetMode
           }"
         >
@@ -1764,8 +1651,7 @@ const customCss = computed(() => {
           :type="addonType"
           :item="addonItem"
           :search-query="searchVal"
-          :has-footer="footerOnScreen && !isCanvasLayout"
-          :style="getCanvasAreaStyle('addon')"
+          :has-footer="footerOnScreen"
           @open-item="handlePreviewOpen"
           @open-with="handlePreviewOpenWith"
           @run-feature="handleRunPluginEntityFeature"
@@ -1782,11 +1668,7 @@ const customCss = computed(() => {
           :plugin-pane-visible="addonType === 'plugin' && !isWidgetMode"
           :plugin-action-pending="pluginEntityActionPending"
           :animated="shouldAnimate()"
-          :style="footerCanvasStyle"
-          :class="[
-            'CoreBoxFooter-Sticky',
-            { 'CoreBoxFooter-Canvas': isCanvasLayout, 'CoreBoxFooter-Widget': isWidgetMode }
-          ]"
+          :class="['CoreBoxFooter-Sticky', { 'CoreBoxFooter-Widget': isWidgetMode }]"
           @primary-action="handleFooterPrimaryAction"
           @open-actions="handleFooterOpenActions"
           @plugin-action="handlePluginEntityAction($event, widgetItemToRender ?? activeItem)"
@@ -1801,10 +1683,8 @@ const customCss = computed(() => {
 // style/mixins.scss, whose numbers it publishes as `--tx-corner-smooth-*`): where `corner-shape`
 // exists, each rounded corner grows by the scale and becomes a superellipse cut as deep as the
 // plain radius, so it keeps its size and loses the jump in curvature where it meets the edge.
-$corebox-radius: var(--corebox-container-radius, 8px);
-$corebox-radius-smooth: calc(
-  var(--corebox-container-radius, 8px) * var(--tx-corner-smooth-scale, 1.6)
-);
+$corebox-radius: 0px;
+$corebox-radius-smooth: calc(#{$corebox-radius} * var(--tx-corner-smooth-scale, 1.6));
 
 @mixin corebox-corners($corners: all) {
   @if $corners == bottom {
@@ -1830,103 +1710,6 @@ $corebox-radius-smooth: calc(
   height: 100%;
 }
 
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  box-sizing: border-box;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas div.CoreBox {
-  position: relative;
-  left: auto;
-  top: auto;
-  width: 100%;
-  height: auto;
-  display: grid;
-  grid-template-columns: repeat(var(--corebox-canvas-columns, 12), minmax(0, 1fr));
-  grid-auto-rows: var(--corebox-canvas-row-height, 24px);
-  gap: var(--corebox-canvas-gap, 8px);
-  align-items: stretch;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas .CoreBox-LogoRight {
-  order: initial;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas div.CoreBoxRes {
-  position: relative;
-  top: auto;
-  left: auto;
-  width: 100%;
-  height: auto;
-  min-height: 0;
-  border-top: none;
-  display: grid !important;
-  grid-template-columns: repeat(var(--corebox-canvas-columns, 12), minmax(0, 1fr));
-  grid-auto-rows: var(--corebox-canvas-row-height, 24px);
-  gap: var(--corebox-canvas-gap, 8px);
-  overflow: hidden;
-  @include corebox-corners;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas .CoreBoxRes-Main--canvas {
-  width: 100%;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas .CoreBoxRes-Main--canvas.compressed {
-  width: 100%;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas .CoreBoxRes-Main--canvas > .scroll-area {
-  min-height: 0;
-}
-
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas .CoreBoxFooter-Canvas {
-  position: relative;
-  left: auto;
-  right: auto;
-  bottom: auto;
-  margin-top: 6px;
-}
-
-.CoreBox-Wrapper.CoreBoxInputBorder-full .BoxInput-Wrapper input {
-  border: none;
-}
-
-.CoreBox-Wrapper.CoreBoxInputBorder-none .BoxInput-Wrapper input {
-  border: none;
-}
-
-.CoreBox-Wrapper.CoreBoxInputBg-transparent .BoxInput-Wrapper input {
-  background: transparent;
-}
-
-.CoreBox-Wrapper.CoreBoxInputBg-subtle .BoxInput-Wrapper input {
-  background: color-mix(in srgb, var(--tx-bg-color) 70%, var(--tx-fill-color-light));
-}
-
-.CoreBox-Wrapper.CoreBoxInputBg-solid .BoxInput-Wrapper input {
-  background: var(--tx-bg-color);
-}
-
-// Hover never paints over the selected row, and stays off from a key press until the pointer
-// moves again (`data-pointer-idle`, set by useSelectionBlock).
-.CoreBox-Wrapper.CoreBoxResultHover-background:not([data-pointer-idle])
-  .BoxItem:not(.is-active):hover {
-  background: var(--tx-fill-color-lighter) !important;
-}
-
-.CoreBox-Wrapper.CoreBoxResultHover-border:not([data-pointer-idle]) .BoxItem:not(.is-active):hover {
-  background: transparent !important;
-  box-shadow: inset 0 0 0 1px var(--tx-border-color) !important;
-}
-
-.CoreBox-Wrapper.CoreBoxResultHover-scale:not([data-pointer-idle]) .BoxItem:not(.is-active):hover {
-  transform: scale(1.01);
-}
-
 .CoreBox-Wrapper.CoreBox-Wrapper--division-no-header {
   div.CoreBox {
     display: none !important;
@@ -1938,10 +1721,6 @@ $corebox-radius-smooth: calc(
     border-top: none;
     @include corebox-corners;
   }
-}
-
-.CoreBox-LogoRight {
-  order: 4;
 }
 
 .core-box {
@@ -2146,9 +1925,8 @@ div.CoreBoxRes.CoreBoxRes--widget {
 // It moves with the footer (`.CoreBoxFooter-Sticky.display`) and parks out of view with it, keyed
 // off that class through `:has()` rather than CoreBox state: a footer mounted already on screen, as
 // results arrive, shows at once, and so must the band. A class bound from `footerRef` landed a
-// render later and slid the band in under a footer that was already there. A canvas footer sits
-// under the results instead of over them, and gets none.
-.CoreBoxRes:not(.CoreBoxRes--canvas)::before {
+// render later and slid the band in under a footer that was already there.
+.CoreBoxRes::before {
   content: '';
   position: absolute;
   left: 0;
@@ -2162,7 +1940,7 @@ div.CoreBoxRes.CoreBoxRes--widget {
   pointer-events: none;
 }
 
-.CoreBoxRes:not(.CoreBoxRes--canvas):has(> .CoreBoxFooter-Sticky.display)::before {
+.CoreBoxRes:has(> .CoreBoxFooter-Sticky.display)::before {
   transform: translateY(0);
   transition: transform 0.12s ease-out;
 }
@@ -2251,8 +2029,6 @@ div.CoreBox {
   gap: 0.25rem;
   align-items: center;
 
-  box-shadow: var(--corebox-container-shadow, none);
-  border: var(--corebox-container-border, none);
   box-sizing: border-box;
   @include corebox-corners;
 
@@ -2308,13 +2084,6 @@ div.CoreBox {
   background-color: var(--tx-fill-color);
   pointer-events: none;
   @include corebox-corners(bottom);
-}
-
-// A canvas layout sizes its header on its own grid, inside padding, so no fixed line marks where
-// the results start: the whole launcher takes the fill, header card included.
-.CoreBox-Wrapper.CoreBox-Wrapper--canvas.CoreBox-Wrapper--meta-fill::before {
-  inset: 0;
-  @include corebox-corners;
 }
 
 // The ⌘K card shows a Flow page (`useMetaPanelState`): the search bar, the results and the footer

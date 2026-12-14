@@ -37,7 +37,6 @@ import {
 } from '~/modules/storage/theme-style'
 import { createRendererLogger } from '~/utils/renderer-log'
 import { toTfileUrl } from '@talex-touch/utils/network'
-import CoreBoxCanvasSection from './CoreBoxCanvasSection.vue'
 import SectionItem from './SectionItem.vue'
 import TdsThemePackSection from './TdsThemePackSection.vue'
 import { getWallpaperSourceHintKey } from './wallpaper-display-state'
@@ -529,8 +528,6 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
           :label="t('themeStyle.windowFilter')"
         />
       </WindowSectionVue>
-
-      <CoreBoxCanvasSection v-if="showAdvancedSettings" />
 
       <TdsThemePackSection @apply-window-preference="handleApplyPackWindowPreference" />
 
