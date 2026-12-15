@@ -495,4 +495,106 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     await moduleInstance.onDestroy()
     expect(mockTransport.handlers.size).toBe(0)
   })
+
+  it('honestly defaults supportsSteer, fails closed on idle/unknown steer, and broadcasts sessionUpdated across task lifecycle transitions', async () => {
+    // 1. Built-in executor descriptors honestly advertise supportsSteer:
+    //    ONLY default-pi and codex default true; claude, omp, and un-negotiated ACP CLIs default false.
+    const builtins = buildBuiltinExecutorDescriptors('local')
+    const byId = new Map(builtins.map((entry) => [entry.profileId, entry]))
+    expect(byId.get('default-pi')?.supportsSteer).toBe(true)
+    expect(byId.get('profile:cli:codex')?.supportsSteer).toBe(true)
+    expect(byId.get('profile:cli:claude')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:omp')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:gemini')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:antigravity')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:opencode')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:kiro')?.supportsSteer).toBe(false)
+    expect(byId.get('profile:cli:cursor')?.supportsSteer).toBe(false)
+
+    const human = createHostHumanCaller()
+
+    // 2. Explicit mode='steer' is rejected even on an IDLE non-steering executor (e.g. claude).
+    const idleClaude = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Idle Claude',
+      executorProfileId: 'profile:cli:claude'
+    })
+    expect(idleClaude.session.state).toBe('idle')
+    await expect(
+      moduleInstance.sessionBus.sendSession(human, {
+        sessionId: idleClaude.sessionId,
+        message: 'Try steer while idle',
+        mode: 'steer'
+      })
+    ).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.InvalidInput
+    })
+
+    // 3. Fail-closed when executor descriptor is absent from adapter listExecutors().
+    const baseAdapter = moduleInstance.sessionBus.getAdapter()
+    moduleInstance.setExecutionAdapter({
+      ...baseAdapter,
+      async listExecutors() {
+        return []
+      }
+    })
+    await expect(
+      moduleInstance.sessionBus.sendSession(human, {
+        sessionId: idleClaude.sessionId,
+        message: 'Try steer with missing descriptor',
+        mode: 'steer'
+      })
+    ).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.InvalidInput
+    })
+    moduleInstance.setExecutionAdapter(baseAdapter)
+
+    // 4. Task lifecycle transitions (waiting_human, completed, failed, cancelled) all broadcast sessionUpdated!
+    moduleInstance.onInit({} as ModuleInitContext<TalexEvents>)
+    const lead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Lead',
+      role: 'lead',
+      executorProfileId: 'default-pi'
+    })
+    const leadCaller: OrchestrationCallerContext = {
+      kind: 'session',
+      sessionId: lead.sessionId,
+      runGroupId: lead.session.rootRunGroupId ?? 'rg-push',
+      permissionCeiling: 'full',
+      hopDepth: 0
+    }
+
+    const observedStates = (sessionId: string): string[] =>
+      mockTransport.broadcasts
+        .filter((b) => b.event === SessionOrchestrationEvents.push.sessionUpdated)
+        .map((b) => b.payload as { session: { sessionId: string; state: string } })
+        .filter((p) => p.session.sessionId === sessionId)
+        .map((p) => p.session.state)
+
+    // waiting_human -> completed
+    const tComplete = await moduleInstance.taskDag.delegateTask(leadCaller, {
+      objective: 'Task that waits then completes',
+      executorProfileId: 'default-pi'
+    })
+    await moduleInstance.taskDag.markTaskWaitingHuman(tComplete.taskId)
+    expect(observedStates(tComplete.childSessionId!)).toContain('waiting_human')
+    await moduleInstance.taskDag.transitionTask(tComplete.taskId, 'dispatched')
+    await moduleInstance.taskDag.completeTask(tComplete.taskId, { summary: 'Done' })
+    expect(observedStates(tComplete.childSessionId!)).toContain('completed')
+
+    // failed
+    const tFail = await moduleInstance.taskDag.delegateTask(leadCaller, {
+      objective: 'Task that fails',
+      executorProfileId: 'default-pi'
+    })
+    await moduleInstance.taskDag.failTask(tFail.taskId, 'Boom')
+    expect(observedStates(tFail.childSessionId!)).toContain('failed')
+
+    // cancelled
+    const tCancel = await moduleInstance.taskDag.delegateTask(leadCaller, {
+      objective: 'Task that cancels',
+      executorProfileId: 'default-pi'
+    })
+    await moduleInstance.taskDag.cancelTask(human, { taskId: tCancel.taskId, reason: 'Stop' })
+    expect(observedStates(tCancel.childSessionId!)).toContain('cancelled')
+  })
 })

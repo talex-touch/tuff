@@ -25,6 +25,7 @@ import {
   type OrchestrationSendSessionRequest,
   type OrchestrationSendSessionResult,
   type OrchestrationSessionRole,
+  type OrchestrationSessionState,
   type OrchestrationSessionSummary,
   type OrchestrationSessionUpdatedPayload,
   type OrchestrationSpawnSessionRequest,
@@ -209,7 +210,10 @@ export function buildBuiltinExecutorDescriptors(
           (value): value is string => typeof value === 'string' && value.length > 0
         ),
         supportsWorktree: true,
-        supportsSteer: entry.kind === 'codex' || entry.kind === 'omp' || entry.kind === 'claude',
+        // Per Phase 1C (`claude-stream-client.ts` = false, `acp-client.ts` defaults false until
+        // negotiated `_meta.steering.supported === true`), only `codex` app-server defaults true
+        // among external CLIs; other CLIs stay false until live probing confirms steering.
+        supportsSteer: entry.kind === 'codex',
         environmentId
       }
     }
@@ -645,6 +649,22 @@ export class SessionBusService {
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
+  }
+
+  /**
+   * Updates persisted session state/run metadata and emits `sessionUpdated` push broadcast so
+   * 0 Hz push-only renderer surfaces stay synchronized across all task lifecycle transitions.
+   */
+  async updateSessionState(
+    sessionId: string,
+    patch: { state: OrchestrationSessionState; activeRunId?: string | null },
+    reason: OrchestrationSessionUpdatedPayload['reason'] = 'state_changed'
+  ): Promise<StoredOrchestrationSession | null> {
+    const updated = await this.store.updateSessionMetadata(sessionId, patch)
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), reason)
+    }
+    return updated
   }
 
   private async resolveWorktreeMeta(
@@ -1265,7 +1285,8 @@ export class SessionBusService {
       target.executorProfileId,
       target.environmentId
     )
-    const supportsSteer = resolved.descriptor ? resolved.descriptor.supportsSteer : true
+    // Fail-closed: if descriptor is absent or does not advertise steering, treat as false.
+    const supportsSteer = resolved.descriptor?.supportsSteer === true
 
     let effectiveMode: OrchestrationSendMode = requestedMode
     if (requestedMode === 'auto') {
@@ -1274,7 +1295,7 @@ export class SessionBusService {
       } else {
         effectiveMode = 'auto'
       }
-    } else if (requestedMode === 'steer' && target.state === 'working' && !supportsSteer) {
+    } else if (requestedMode === 'steer' && !supportsSteer) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.InvalidInput,
         `Executor '${resolved.profileId}' does not support mid-turn steering (supportsSteer=false); use mode='queue' or mode='auto'`

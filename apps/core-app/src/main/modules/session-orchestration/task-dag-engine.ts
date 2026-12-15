@@ -697,7 +697,7 @@ export class TaskDagEngine {
 
     if (completed.childSessionId) {
       this.sessionBus.clearExpectedOutputSchema(completed.childSessionId)
-      const updatedSession = await this.store.updateSessionMetadata(completed.childSessionId, {
+      const updatedSession = await this.sessionBus.updateSessionState(completed.childSessionId, {
         state: 'completed',
         activeRunId: null
       })
@@ -750,7 +750,7 @@ export class TaskDagEngine {
 
     if (failed.childSessionId) {
       this.sessionBus.clearExpectedOutputSchema(failed.childSessionId)
-      await this.store.updateSessionMetadata(failed.childSessionId, {
+      await this.sessionBus.updateSessionState(failed.childSessionId, {
         state: 'failed',
         activeRunId: null
       })
@@ -831,7 +831,7 @@ export class TaskDagEngine {
     }
     const updated = await this.transitionTask(taskId, 'waiting_human')
     if (updated.childSessionId) {
-      await this.store.updateSessionMetadata(updated.childSessionId, {
+      await this.sessionBus.updateSessionState(updated.childSessionId, {
         state: 'waiting_human'
       })
     }
@@ -1062,7 +1062,7 @@ export class TaskDagEngine {
       if (task.childSessionId) {
         this.sessionBus.clearExpectedOutputSchema(task.childSessionId)
         const sessionRecord = await this.store.getSessionRecord(task.childSessionId)
-        await this.store.updateSessionMetadata(task.childSessionId, {
+        await this.sessionBus.updateSessionState(task.childSessionId, {
           state: 'cancelled',
           activeRunId: null
         })

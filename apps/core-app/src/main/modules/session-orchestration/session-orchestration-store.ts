@@ -38,6 +38,7 @@ import {
 import { databaseModule } from '../database'
 import {
   redactOrchestrationText,
+  redactOrchestrationValue,
   SessionOrchestrationError,
   systemOrchestrationClock,
   type OrchestrationClock
@@ -585,7 +586,11 @@ export class SessionOrchestrationStore {
       }
       if (patch.structuredOutput !== undefined) {
         updates.structuredOutputJson =
-          patch.structuredOutput === null ? null : JSON.stringify(patch.structuredOutput)
+          patch.structuredOutput === null
+            ? null
+            : JSON.stringify(
+                redactOrchestrationValue(patch.structuredOutput, this.getSecrets()).value
+              )
       }
       if (patch.summary !== undefined) {
         updates.summary =

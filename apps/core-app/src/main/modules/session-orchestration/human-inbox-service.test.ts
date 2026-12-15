@@ -294,4 +294,61 @@ describe('HumanInboxService', () => {
       code: SessionOrchestrationErrorCode.InboxItemResolved
     })
   })
+
+  it('redacts secrets in withdrawPendingForTask and keeps null answer on permission_approval / budget_escalation items', async () => {
+    const workerCaller: OrchestrationCallerContext = {
+      kind: 'session',
+      sessionId: 'sess-worker',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 1
+    }
+
+    const { inboxItem: question } = await inbox.askQuestion(workerCaller, {
+      question: 'Pending question',
+      target: 'human',
+      blocking: true,
+      taskId: 'task-cleanup'
+    })
+    const approval = await inbox.createPermissionApproval({
+      sessionId: 'sess-worker',
+      taskId: 'task-cleanup',
+      payload: {
+        toolName: 'system.exec',
+        risk: 'execute',
+        summary: 'Pending approval'
+      }
+    })
+    const escalation = await inbox.createBudgetEscalation({
+      sessionId: 'sess-worker',
+      taskId: 'task-cleanup',
+      payload: {
+        runGroupId: 'rg-cleanup',
+        reason: 'auto_turns',
+        currentCount: 12,
+        limit: 12,
+        summary: 'Budget exceeded'
+      }
+    })
+
+    const count = await inbox.withdrawPendingForTask(
+      'task-cleanup',
+      'Task failed with secret ephemeral-mcp-bearer-secret-xyz'
+    )
+    expect(count).toBe(3)
+
+    const updatedQ = await inbox.getInboxItem(question.id)
+    expect(updatedQ?.status).toBe('withdrawn')
+    expect(updatedQ?.answer).toEqual({
+      text: 'Task failed with secret [REDACTED]',
+      answeredBy: 'parent'
+    })
+
+    const updatedApproval = await inbox.getInboxItem(approval.id)
+    expect(updatedApproval?.status).toBe('withdrawn')
+    expect(updatedApproval?.answer).toBeNull()
+
+    const updatedEscalation = await inbox.getInboxItem(escalation.id)
+    expect(updatedEscalation?.status).toBe('withdrawn')
+    expect(updatedEscalation?.answer).toBeNull()
+  })
 })

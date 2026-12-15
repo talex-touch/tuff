@@ -20,6 +20,7 @@ import {
   type ConfirmationDecision
 } from '../tool-gateway/gateway-server'
 import {
+  redactOrchestrationText,
   redactOrchestrationValue,
   SessionOrchestrationError,
   type OrchestrationCallerContext
@@ -688,17 +689,24 @@ export class HumanInboxService {
   }
 
   /**
-   * Withdraws any pending questions attached to a cancelled task (internal control-plane cleanup).
+   * Withdraws pending inbox items attached to a cancelled/failed task (internal control-plane cleanup).
+   * - Redacts `reason` through `StreamSecretRedactor` before persisting on `human_question` items.
+   * - Preserves strict human-only semantics by writing `null` answer (never `answeredBy: 'parent'`)
+   *   when withdrawing `permission_approval` or `budget_escalation` items.
    */
   async withdrawPendingForTask(taskId: string, reason?: string): Promise<number> {
     const pending = await this.store.listInboxItems({ taskId, status: 'pending', limit: 200 })
+    const redactedReason =
+      typeof reason === 'string' && reason.trim()
+        ? redactOrchestrationText(reason.trim(), this.getSecrets()).text
+        : null
     let count = 0
     for (const item of pending.items) {
-      const resolved = await this.store.resolveInboxItem(
-        item.id,
-        'withdrawn',
-        reason ? { text: reason, answeredBy: 'parent' } : null
-      )
+      const answer: OrchestrationInboxAnswer | null =
+        item.kind === 'human_question' && redactedReason
+          ? { text: redactedReason, answeredBy: 'parent' }
+          : null
+      const resolved = await this.store.resolveInboxItem(item.id, 'withdrawn', answer)
       if (resolved.updated && resolved.item) {
         count += 1
         await this.emitUpdated(resolved.item, 'withdrawn')

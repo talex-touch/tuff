@@ -94,19 +94,26 @@ describe('SessionOrchestrationStore (real libSQL 0060)', () => {
     expect(otherParent.deduplicated).toBe(false)
     expect(otherParent.task.id).not.toBe(first.task.id)
 
-    // Update task redacts secrets from summary and persists structured output + artifacts.
+    // Update task redacts secrets from BOTH summary and structuredOutput before persisting.
     clockMs += 1000
     const updated = await store.updateTask(first.task.id, {
       status: 'completed',
       summary: 'Finished with key top-secret-vault-value-9999',
-      structuredOutput: { approved: true },
+      structuredOutput: {
+        approved: true,
+        notes: 'Leaked token top-secret-vault-value-9999'
+      },
       artifactIds: ['art_1'],
       completedAt: clockMs
     })
     expect(updated?.status).toBe('completed')
     expect(updated?.summary).not.toContain('top-secret-vault-value-9999')
     expect(updated?.summary).toContain('[REDACTED]')
-    expect(updated?.structuredOutput).toEqual({ approved: true })
+    expect(updated?.structuredOutput).toEqual({
+      approved: true,
+      notes: 'Leaked token [REDACTED]'
+    })
+    expect(JSON.stringify(updated?.structuredOutput)).not.toContain('top-secret-vault-value-9999')
     expect(updated?.artifactIds).toEqual(['art_1'])
 
     // Every mutation went through scheduleWrite.
