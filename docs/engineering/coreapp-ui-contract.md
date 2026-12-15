@@ -48,7 +48,7 @@
 ## Advanced Appearance Settings
 
 - `dev.advancedSettings` 由“关于 → 高级设置”控制，正式版也提供入口；默认 `false`，缺失或非布尔 `true` 的历史值不显示高级内容。
-- `ThemeStyle.vue` 的 CoreBox 自定义与壁纸细项仅在开关为 `true` 时挂载。关闭只隐藏编辑入口，不重置已保存的布局、壁纸或滤镜。
+- `ThemeStyle.vue` 的壁纸细项仅在开关为 `true` 时挂载。关闭只隐藏编辑入口，不重置已保存的壁纸或滤镜。
 - 普通外观设置继续显示窗口效果、色彩风格、壁纸来源、模糊与透明度；高级设置不等于开发者模式，不开放内部插件或调试能力。
 
 ## Validation

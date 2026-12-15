@@ -192,7 +192,7 @@
       "system": "系统信息"
     },
     "advancedSettings": "高级设置",
-    "advancedSettingsDesc": "显示 Beta 功能开关、CoreBox 自定义与壁纸细项。Beta 功能仍需手动启用，关闭高级设置保留已有配置。",
+    "advancedSettingsDesc": "显示 Beta 功能开关与壁纸细项。Beta 功能仍需手动启用，关闭高级设置保留已有配置。",
     "developerMode": "开发者模式",
     "developerModeDesc": "显示内部插件与高级选项（谨慎使用）",
     "systemInfoPlaceholder": "系统信息仅在开发模式下可用"
@@ -1400,6 +1400,7 @@
     "personalUsed": "个人已用",
     "personalQuota": "个人总额",
     "teamRemaining": "团队池剩余",
+    "teamUsed": "团队池已用",
     "loginTitle": "需要登录",
     "errorTitle": "积分信息不可用",
     "errorSessionExpired": "登录状态已失效，请重新登录后刷新。",
@@ -1609,61 +1610,6 @@
         "paperInkDesc": "温润纸张与暖墨色阶，搭配朱砂强调色与纯粹材质。",
         "graphiteEmeraldName": "石墨翡翠终端",
         "graphiteEmeraldDesc": "高辨识度石墨表面，搭配校准翡翠绿强调色。"
-      }
-    }
-  },
-  "layoutSection": {
-    "title": "布局样式",
-    "tip": "选择一个适合你的界面布局。",
-    "currentTag": "当前使用",
-    "switchError": "切换布局失败",
-    "layouts": {
-      "simple": "简洁布局",
-      "flat": "扁平布局",
-      "compact": "紧凑布局",
-      "minimal": "极简布局",
-      "classic": "经典型布局",
-      "card": "卡片式布局",
-      "dock": "底部栏布局",
-      "custom": "自定义"
-    },
-    "customizeMain": "自定义主界面",
-    "customizeMainDesc": "调整顶栏、侧栏、视图样式",
-    "coreBoxGroup": "CoreBox",
-    "customizeCoreBox": "自定义 CoreBox",
-    "customizeCoreBoxDesc": "调整搜索框 Logo、输入框样式",
-    "atomEditorTitle": "自定义布局",
-    "atomEditorDesc": "调整布局原子项，将保存为自定义布局。",
-    "atomHeader": "顶栏",
-    "atomHeaderBorder": "边框",
-    "atomHeaderHeight": "高度",
-    "atomAside": "侧栏",
-    "atomAsidePosition": "位置",
-    "atomAsideWidth": "宽度",
-    "atomView": "内容区",
-    "atomViewRadius": "圆角",
-    "atomViewShadow": "阴影",
-    "atomNav": "导航",
-    "atomNavStyle": "样式",
-    "atomCustomCss": "自定义 CSS",
-    "atomCustomCssTip": "仅对布局生效，将屏蔽不安全指令。",
-    "canvasEditor": {
-      "reset": "重置",
-      "canvas": "画布",
-      "enabled": "启用",
-      "columns": "列数",
-      "rowHeight": "行高",
-      "gap": "间距",
-      "item": "元素",
-      "visible": "显示",
-      "area": {
-        "logo": "标志",
-        "input": "输入框",
-        "tags": "标签",
-        "actions": "操作",
-        "results": "结果列表",
-        "addon": "附加面板",
-        "footer": "底栏"
       }
     }
   },
@@ -3505,9 +3451,6 @@
       "performance": "性能",
       "about": "关于"
     }
-  },
-  "settingsOverview": {
-    "tagline": "为创造者们重新构想的命令栏"
   },
   "settingsIntelligenceHub": {
     "label": "工作流与审计",
@@ -8242,6 +8185,13 @@
       "advancedTitle": "高级",
       "history": {
         "title": "更新历史",
+        "changelogTitle": "版本更新日志",
+        "viewChangelog": "查看日志",
+        "viewNotes": "更新内容",
+        "currentVersion": "当前版本",
+        "filterAll": "全部",
+        "versionCount": "共 {count} 个版本",
+        "changelogEmpty": "当前筛选下暂无更新日志。",
         "outcome": {
           "updated": "已更新",
           "rolledBack": "已回滚",
@@ -10287,6 +10237,10 @@
       "features": "功能 · {count}",
       "noFeatures": "这个插件没有能在 CoreBox 里运行的功能。",
       "featuresNeedEnable": "当前已停用，启用插件后可直接在 CoreBox 中运行以下功能。",
+      "shortcutsTitle": "插件快捷键",
+      "shortcutHint": "全局快捷键：{key}",
+      "shortcutConflict": "快捷键冲突：{key}",
+      "shortcutUnavailable": "快捷键当前不可用：{key}",
       "readmeEmpty": "该插件未提供说明文档。",
       "readmeLoadFailed": "说明文档加载失败，可在主窗口查看详情。",
       "dev": "开发模式",

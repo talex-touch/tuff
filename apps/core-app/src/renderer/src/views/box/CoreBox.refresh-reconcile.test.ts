@@ -110,10 +110,6 @@ vi.mock('~/modules/hooks/useBatteryOptimizer', async () => {
   }
 })
 
-vi.mock('~/modules/style/sanitizeUserCss', () => ({
-  sanitizeUserCss: (css: string) => css
-}))
-
 vi.mock('~/utils/dev-log', () => ({ devLog: () => {} }))
 
 vi.mock('~/modules/box/item-sdk', async () => {
@@ -179,30 +175,6 @@ vi.mock('../../modules/box/adapter/hooks/flip-layout', () => ({
   captureFlipSnapshot: () => null,
   playFlip: () => 0
 }))
-
-vi.mock('./theme', async () => {
-  const { ref } = await vi.importActual<typeof Vue>('vue')
-  return {
-    useCoreBoxTheme: () => ({
-      themeConfig: ref({
-        logo: { position: 'hidden' },
-        input: { background: 'default', border: 'default' },
-        results: { hoverStyle: 'default' },
-        customCSS: ''
-      }),
-      themeCSSVars: ref({}),
-      canvasConfig: ref({
-        items: [],
-        columns: 1,
-        rowHeight: 1,
-        gap: 0,
-        colorVars: undefined,
-        customCSS: ''
-      }),
-      canvasEnabled: ref(false)
-    })
-  }
-})
 
 const router = createRouter({
   history: createMemoryHistory(),

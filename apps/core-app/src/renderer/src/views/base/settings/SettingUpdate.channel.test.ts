@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type {
+  BundledReleaseNotesCatalog,
   CachedUpdateRecord,
   UpdateHistoryEntry,
   UpdateLifecycleSnapshot,
@@ -27,6 +28,7 @@ const mocks = vi.hoisted(() => {
     getUpdateStatus: vi.fn(),
     getCachedRelease: vi.fn(),
     getUpdateHistory: vi.fn(),
+    getBundledReleaseNotes: vi.fn<() => Promise<BundledReleaseNotesCatalog | null>>(),
     transportSend: vi.fn(),
     openExternal: vi.fn(),
     getTaskStatus: vi.fn(),
@@ -70,7 +72,28 @@ vi.mock('@talex-touch/tuffex/modal', () => ({
   TxModal: {
     props: ['modelValue', 'title'],
     emits: ['update:modelValue'],
-    template: '<section v-if="modelValue"><slot /></section>'
+    template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>'
+  }
+}))
+
+vi.mock('@talex-touch/tuffex/collapse', () => ({
+  TxCollapse: {
+    props: ['modelValue'],
+    emits: ['update:modelValue'],
+    template:
+      '<div class="tx-collapse-stub" :data-expanded="(modelValue || []).join(\',\')"><slot /></div>'
+  },
+  TxCollapseItem: {
+    props: ['name'],
+    template:
+      '<article class="tx-collapse-item-stub" :data-name="name"><header><slot name="title" /></header><div><slot /></div></article>'
+  }
+}))
+
+vi.mock('@talex-touch/tuffex/tag', () => ({
+  TxTag: {
+    props: ['label'],
+    template: '<span class="tx-tag-stub">{{ label }}</span>'
   }
 }))
 
@@ -153,7 +176,7 @@ vi.mock('~/components/tuff/TuffGroupBlock.vue', () => ({
   default: {
     props: ['name', 'description', 'collapsible'],
     template:
-      '<section class="group-block" :data-group="name || \'headless\'"><h3 v-if="name">{{ name }}</h3><slot /></section>'
+      '<section class="group-block" :data-group="name || \'headless\'"><h3 v-if="name">{{ name }}</h3><slot name="header-extra" /><slot /></section>'
   }
 }))
 
@@ -194,7 +217,8 @@ vi.mock('~/modules/hooks/useUpdateRuntime', () => ({
     updateSettings: mocks.updateSettings,
     getUpdateStatus: mocks.getUpdateStatus,
     getCachedRelease: mocks.getCachedRelease,
-    getUpdateHistory: mocks.getUpdateHistory
+    getUpdateHistory: mocks.getUpdateHistory,
+    getBundledReleaseNotes: mocks.getBundledReleaseNotes
   })
 }))
 
@@ -356,6 +380,7 @@ describe('SettingUpdate', () => {
     mocks.checkApplicationUpgrade.mockResolvedValue(undefined)
     mocks.getCachedRelease.mockResolvedValue(null)
     mocks.getUpdateHistory.mockResolvedValue([])
+    mocks.getBundledReleaseNotes.mockResolvedValue(null)
     mocks.handleDownloadUpdate.mockResolvedValue(true)
     mocks.installDownloadedUpdate.mockResolvedValue(true)
     mocks.transportSend.mockResolvedValue(OFFICIAL)
@@ -984,6 +1009,106 @@ describe('SettingUpdate', () => {
       expect(historyRows(wrapper)).toHaveLength(1)
       expect(statusCard(wrapper).text()).toContain(`${K}.status.failed`)
       expect(statusCard(wrapper).text()).toContain('Network unreachable')
+    })
+
+    it('opens bundled offline release notes from the history card and supports channel filtering', async () => {
+      mocks.packageJson.value = { version: '2.4.17-beta.2' }
+      mocks.getUpdateHistory.mockResolvedValue([
+        buildHistoryEntry(0, { toVersion: 'v2.4.16', outcome: 'updated' })
+      ])
+      mocks.getBundledReleaseNotes.mockResolvedValue({
+        schemaVersion: 1,
+        generatedForVersion: '2.4.17-beta.2',
+        entries: [
+          {
+            version: '2.4.16',
+            tag: 'v2.4.16',
+            channel: 'RELEASE',
+            summary: { zh: ['正式版摘要'], en: ['Release summary'] }
+          },
+          {
+            version: '2.4.17-beta.2',
+            tag: 'v2.4.17-beta.2',
+            channel: 'BETA',
+            summary: { zh: ['公测摘要'], en: ['Beta summary'] }
+          }
+        ]
+      })
+
+      const wrapper = await mountPage()
+
+      // Per-version notes button on the matching local attempt row focuses that version.
+      await wrapper.get('[data-testid="update-history-view-notes"]').trigger('click')
+      const dialog = wrapper.get('[data-testid="update-changelog-dialog"]')
+      expect(dialog.get('.tx-collapse-stub').attributes('data-expanded')).toBe('2.4.16')
+      expect(
+        dialog.findAll('.tx-collapse-item-stub').map((n) => n.attributes('data-name'))
+      ).toEqual(['2.4.17-beta.2', '2.4.16'])
+      expect(dialog.text()).toContain('Release summary')
+      expect(dialog.text()).toContain('Beta summary')
+
+      // Channel filter narrows to Release entries only.
+      const releaseFilter = dialog
+        .findAll('.update-changelog__filter-btn')
+        .find((button) => button.text() === 'releaseNotes.channelRelease')!
+      await releaseFilter.trigger('click')
+      expect(
+        dialog.findAll('.tx-collapse-item-stub').map((n) => n.attributes('data-name'))
+      ).toEqual(['2.4.16'])
+    })
+
+    it('shows bundled release history rows even before any local OTA update attempt exists', async () => {
+      mocks.getUpdateHistory.mockResolvedValue([])
+      mocks.getBundledReleaseNotes.mockResolvedValue({
+        schemaVersion: 1,
+        generatedForVersion: '2.4.17-beta.2',
+        entries: [
+          {
+            version: '2.4.17-beta.2',
+            tag: 'v2.4.17-beta.2',
+            channel: 'BETA',
+            summary: { zh: ['公测摘要'], en: ['Beta summary'] }
+          }
+        ]
+      })
+
+      const wrapper = await mountPage()
+
+      expect(historyRows(wrapper)).toHaveLength(1)
+      expect(historyRows(wrapper)[0]!.text()).toContain('v2.4.17-beta.2')
+      await wrapper.get('[data-testid="update-history-open-changelog"]').trigger('click')
+      expect(wrapper.get('[data-testid="update-changelog-dialog"]').text()).toContain(
+        'Beta summary'
+      )
+    })
+
+    it('caps expanded fallback release rows to 20 while keeping the full catalog in the changelog modal', async () => {
+      mocks.getUpdateHistory.mockResolvedValue([])
+      const entries = Array.from({ length: 25 }, (_, i) => ({
+        version: `2.4.${i + 1}`,
+        tag: `v2.4.${i + 1}`,
+        channel: 'RELEASE' as const,
+        summary: { zh: [`摘要 ${i + 1}`], en: [`Summary ${i + 1}`] }
+      }))
+      mocks.getBundledReleaseNotes.mockResolvedValue({
+        schemaVersion: 1,
+        generatedForVersion: '2.4.25',
+        entries
+      })
+
+      const wrapper = await mountPage()
+      expect(historyRows(wrapper)).toHaveLength(5)
+
+      const toggleBtn = wrapper
+        .findAll('button')
+        .find((button) => button.text() === `${K}.history.showMore`)!
+      await toggleBtn.trigger('click')
+      expect(historyRows(wrapper)).toHaveLength(20)
+
+      await wrapper.get('[data-testid="update-history-open-changelog"]').trigger('click')
+      expect(
+        wrapper.get('[data-testid="update-changelog-dialog"]').findAll('.tx-collapse-item-stub')
+      ).toHaveLength(25)
     })
   })
 })

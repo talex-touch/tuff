@@ -21,7 +21,9 @@ const boundary = vi.hoisted(() => ({
   broadcast: vi.fn(),
   openPath: vi.fn(),
   open: vi.fn(),
-  openPlugin: vi.fn()
+  openPlugin: vi.fn(),
+  getFeatureShortcuts: vi.fn<() => Record<string, unknown>>(() => ({})),
+  getPluginRendererShortcuts: vi.fn<() => unknown[]>(() => [])
 }))
 vi.mock('electron', () => ({ app: {}, shell: { openPath: boundary.openPath } }))
 vi.mock('../plugin-module', () => ({
@@ -49,6 +51,12 @@ vi.mock('../../app-destination/app-destination-navigation', () => ({
     open: boundary.open,
     openPlugin: boundary.openPlugin
   })
+}))
+vi.mock('../../global-shortcon', () => ({
+  shortcutModule: {
+    getFeatureShortcuts: boundary.getFeatureShortcuts,
+    getPluginRendererShortcuts: boundary.getPluginRendererShortcuts
+  }
 }))
 // Keep the real feature projector and enable/broadcast service; isolate unrelated native hosts.
 vi.mock('../view/plugin-view-loader', () => ({ PluginViewLoader: {} }))
@@ -115,6 +123,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   boundary.openPath.mockResolvedValue('')
   boundary.openPlugin.mockReturnValue({ status: 'opened' })
+  boundary.getFeatureShortcuts.mockReturnValue({})
+  boundary.getPluginRendererShortcuts.mockReturnValue([])
   boundary.enable.mockImplementation(async (name: string) => {
     boundary.plugins.get(name)!.status = PluginStatus.ENABLED
     return true
@@ -334,4 +344,43 @@ describe('installed plugin provider', () => {
       expect(boundary.broadcast).not.toHaveBeenCalled()
     }
   )
+
+  it('includes active feature and plugin renderer shortcuts in the plugin entity snapshot', async () => {
+    plugin('clipboard-history')
+    boundary.getFeatureShortcuts.mockReturnValue({
+      write: {
+        id: 'feature:clipboard-history:write',
+        accelerator: 'Alt+V',
+        meta: { enabled: true },
+        status: { state: 'active' }
+      }
+    })
+    boundary.getPluginRendererShortcuts.mockReturnValue([
+      {
+        id: 'clipboard-history.paste-plain',
+        accelerator: 'CommandOrControl+Shift+V',
+        meta: { enabled: true, description: 'Paste as plain text' },
+        status: { state: 'conflict' }
+      },
+      {
+        id: 'clipboard-history.disabled',
+        accelerator: 'Alt+X',
+        meta: { enabled: false, description: 'Disabled shortcut' },
+        status: { state: 'disabled' }
+      }
+    ])
+
+    const [item] = await rows(new PluginEntityProvider(), 'clipboard')
+    const snapshot = readPluginEntitySnapshot(item)
+
+    expect(snapshot?.features[0]?.shortcut).toEqual({ accelerator: 'Alt+V', state: 'active' })
+    expect(snapshot?.shortcuts).toEqual([
+      {
+        id: 'clipboard-history.paste-plain',
+        label: 'Paste as plain text',
+        accelerator: 'CommandOrControl+Shift+V',
+        state: 'conflict'
+      }
+    ])
+  })
 })

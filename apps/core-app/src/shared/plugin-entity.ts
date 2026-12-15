@@ -68,11 +68,27 @@ export interface PluginEntityProblem {
   meta?: Record<string, unknown>
 }
 
+export type PluginEntityShortcutState = 'active' | 'conflict' | 'unavailable' | 'disabled'
+
+export interface PluginEntityFeatureShortcut {
+  accelerator: string
+  state?: PluginEntityShortcutState
+}
+
+export interface PluginEntityShortcut {
+  id: string
+  label: string
+  accelerator: string
+  state?: PluginEntityShortcutState
+}
+
 export interface PluginEntityFeature {
   id: string
   name: string
   desc: string
   icon?: ITuffIcon
+  /** Bound global shortcut for this feature, when one is configured and enabled. */
+  shortcut?: PluginEntityFeatureShortcut
   /** The feature's own result row, present only while the plugin can run it. */
   item?: TuffItem
 }
@@ -91,6 +107,8 @@ export interface PluginEntitySnapshot {
   /** Whether the installed plugin ships a non-empty README; fetched on demand by the pane. */
   hasReadme?: boolean
   features: PluginEntityFeature[]
+  /** Plugin-registered renderer shortcuts owned by this plugin. */
+  shortcuts?: PluginEntityShortcut[]
 }
 
 /**
@@ -136,6 +154,13 @@ const STATES: Readonly<Record<PluginEntityState, true>> = {
   'dev-disconnected': true
 }
 
+const SHORTCUT_STATES: Readonly<Record<PluginEntityShortcutState, true>> = {
+  active: true,
+  conflict: true,
+  unavailable: true,
+  disabled: true
+}
+
 /**
  * The snapshot a plugin-entity row carries, or `null` for any other row. Read defensively: the
  * row crossed IPC, and a malformed one must draw nothing rather than a half-filled pane.
@@ -151,7 +176,31 @@ export function readPluginEntitySnapshot(
   if (typeof snapshot.state !== 'string' || !Object.hasOwn(STATES, snapshot.state)) return null
   if (!isPluginEntityActionId(snapshot.primaryAction)) return null
   if (!Array.isArray(snapshot.features) || !snapshot.features.every(isFeatureEntry)) return null
+  if (
+    snapshot.shortcuts !== undefined &&
+    (!Array.isArray(snapshot.shortcuts) || !snapshot.shortcuts.every(isShortcutEntry))
+  ) {
+    return null
+  }
   return snapshot as PluginEntitySnapshot
+}
+
+function isFeatureShortcut(value: unknown): value is PluginEntityFeatureShortcut {
+  if (typeof value !== 'object' || value === null) return false
+  const shortcut = value as Partial<PluginEntityFeatureShortcut>
+  if (typeof shortcut.accelerator !== 'string' || !shortcut.accelerator.trim()) return false
+  return (
+    shortcut.state === undefined ||
+    (typeof shortcut.state === 'string' && Object.hasOwn(SHORTCUT_STATES, shortcut.state))
+  )
+}
+
+function isShortcutEntry(value: unknown): value is PluginEntityShortcut {
+  if (typeof value !== 'object' || value === null) return false
+  const shortcut = value as Partial<PluginEntityShortcut>
+  if (typeof shortcut.id !== 'string' || !shortcut.id) return false
+  if (typeof shortcut.label !== 'string') return false
+  return isFeatureShortcut(shortcut)
 }
 
 /** The fields the pane and Enter read off a feature entry. */
@@ -159,5 +208,6 @@ function isFeatureEntry(value: unknown): value is PluginEntityFeature {
   if (typeof value !== 'object' || value === null) return false
   const feature = value as Partial<PluginEntityFeature>
   if (typeof feature.id !== 'string' || typeof feature.name !== 'string') return false
+  if (feature.shortcut !== undefined && !isFeatureShortcut(feature.shortcut)) return false
   return feature.item === undefined || (typeof feature.item === 'object' && feature.item !== null)
 }

@@ -109,14 +109,8 @@ function ensureMemorySeed() {
       updatedAt: now,
     },
     layout: appSettingOriginData.layoutAtomConfig,
-    coreBox: appSettingOriginData.coreBoxThemeConfig,
     mainCanvas: {
       ...appSettingOriginData.layoutCanvasConfig,
-      enabled: true,
-      preset: 'custom',
-    },
-    coreBoxCanvas: {
-      ...appSettingOriginData.coreBoxCanvasConfig,
       enabled: true,
       preset: 'custom',
     },

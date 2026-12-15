@@ -90,6 +90,7 @@ async function loadTarget(options: LoadTargetOptions = {}) {
     getStatus: vi.fn(),
     getCachedRelease: vi.fn(),
     getHistory: vi.fn(),
+    getBundledReleaseNotes: vi.fn(),
     recordAction: vi.fn(),
     clearCache: vi.fn(),
     check: vi.fn(),
@@ -453,6 +454,49 @@ describe('useUpdateRuntime', () => {
 
       await expect(runtime.getUpdateHistory()).resolves.toEqual([])
       expect(logger.error).toHaveBeenCalledWith('Failed to get update history', expect.any(Error))
+    })
+  })
+
+  describe('reading bundled release notes', () => {
+    it('returns the offline bundled catalog when available', async () => {
+      const { useUpdateRuntime, updateSdk } = await loadTarget()
+      const catalog = {
+        schemaVersion: 1,
+        generatedAt: '2026-12-15T00:00:00.000Z',
+        generatedForVersion: '2.4.17-beta.2',
+        entries: [
+          {
+            version: '2.4.17-beta.2',
+            tag: 'v2.4.17-beta.2',
+            channel: 'BETA' as const,
+            summary: { zh: ['支持离线查看更新日志'], en: ['Support offline changelog browsing'] }
+          }
+        ]
+      }
+      updateSdk.getBundledReleaseNotes.mockResolvedValue({
+        success: true,
+        data: { currentVersion: '2.4.17-beta.2', catalog }
+      })
+
+      const runtime = useUpdateRuntime()
+      await expect(runtime.getBundledReleaseNotes()).resolves.toEqual(catalog)
+    })
+
+    it('returns null when catalog is unavailable or request fails', async () => {
+      const { useUpdateRuntime, updateSdk, logger } = await loadTarget()
+      updateSdk.getBundledReleaseNotes.mockResolvedValueOnce({
+        success: false,
+        error: 'catalog missing'
+      })
+      const runtime = useUpdateRuntime()
+      await expect(runtime.getBundledReleaseNotes()).resolves.toBeNull()
+
+      updateSdk.getBundledReleaseNotes.mockRejectedValueOnce(new Error('IPC unavailable'))
+      await expect(runtime.getBundledReleaseNotes()).resolves.toBeNull()
+      expect(logger.warn).toHaveBeenCalledWith(
+        'Failed to get bundled release notes',
+        expect.any(Error)
+      )
     })
   })
 })

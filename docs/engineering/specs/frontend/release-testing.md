@@ -879,10 +879,10 @@ DOWNLOAD_START_TIMEOUT = 30_000 // renderer timeout for update:download only
   - The status row never shows an idle label or a trust badge.
 - **自动更新 switch.** Its value is `autoDownload`. On writes `{ autoDownload: true, installOnNormalQuit: true }`, off writes both false, and a failed save reverts both.
 - **History is local.**
-  - Source: `app_update_attempts` rows in `healthy | recovered | failed` with a target version.
+  - Source: `app_update_attempts` rows in `healthy | recovered | failed` with a target version, paired with the offline bundled release-notes catalog (`resources/release-notes/catalog.json` via `getBundledReleaseNotes`).
   - Deduplicated by raw tag, newest wins. The limit is clamped to 1–50 and defaults to 20.
-  - The card shows 5 rows and expands to 20. It refreshes when an attempt reaches a terminal phase and renders nothing when empty.
-  - It fetches no release notes.
+  - The card shows 5 rows and expands to 20. It refreshes when an attempt reaches a terminal phase and renders nothing when both local attempts and bundled release notes are empty.
+  - It fetches no remote release notes. Bundled release notes can be opened per version or browsed in the offline changelog modal with zero network I/O.
 - **Loading.** The status card is a `SettingSkeleton` behind `useDeferredLoading` until both the first snapshot and the package version exist. The history and 高级 cards render only after the status slot is filled, so nothing reflows when the slower status call answers. The settings pages are KeepAlive-cached: returning to the page does not remount it.
 
 ### 4. Validation & Error Matrix

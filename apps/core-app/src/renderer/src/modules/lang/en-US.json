@@ -192,7 +192,7 @@
       "system": "System"
     },
     "advancedSettings": "Advanced Settings",
-    "advancedSettingsDesc": "Show Beta feature switches, CoreBox customization and wallpaper details. Beta features still require manual opt-in. Turning this off keeps existing settings.",
+    "advancedSettingsDesc": "Show Beta feature switches and wallpaper details. Beta features still require manual opt-in. Turning this off keeps existing settings.",
     "developerMode": "Developer Mode",
     "developerModeDesc": "Show internal plugins and advanced options (use with care)",
     "systemInfoPlaceholder": "System information is only available in development mode"
@@ -1400,6 +1400,7 @@
     "personalUsed": "Personal used",
     "personalQuota": "Personal total",
     "teamRemaining": "Team pool remaining",
+    "teamUsed": "Team pool used",
     "loginTitle": "Sign-in required",
     "errorTitle": "Credits unavailable",
     "errorSessionExpired": "Your session has expired. Sign in again, then refresh.",
@@ -1609,61 +1610,6 @@
         "paperInkDesc": "Warm parchment and warm ink tones with vermilion accent and pure surface.",
         "graphiteEmeraldName": "Precision Terminal",
         "graphiteEmeraldDesc": "High-legibility graphite surfaces with calibrated emerald accent."
-      }
-    }
-  },
-  "layoutSection": {
-    "title": "Layouts",
-    "tip": "Choose a layout style that suits your workflow.",
-    "currentTag": "Current",
-    "switchError": "Failed to switch layout",
-    "layouts": {
-      "simple": "Simple Layout",
-      "flat": "Flat Layout",
-      "compact": "Compact Layout",
-      "minimal": "Minimal Layout",
-      "classic": "Classic Layout",
-      "card": "Card Layout",
-      "dock": "Dock Layout",
-      "custom": "Custom"
-    },
-    "customizeMain": "Customize Main Layout",
-    "customizeMainDesc": "Adjust header, sidebar, view styles",
-    "coreBoxGroup": "CoreBox",
-    "customizeCoreBox": "Customize CoreBox",
-    "customizeCoreBoxDesc": "Adjust search box logo, input style",
-    "atomEditorTitle": "Customize layout",
-    "atomEditorDesc": "Adjust layout atoms. Changes save as Custom layout.",
-    "atomHeader": "Header",
-    "atomHeaderBorder": "Border",
-    "atomHeaderHeight": "Height",
-    "atomAside": "Sidebar",
-    "atomAsidePosition": "Position",
-    "atomAsideWidth": "Width",
-    "atomView": "Content area",
-    "atomViewRadius": "Corner radius",
-    "atomViewShadow": "Shadow",
-    "atomNav": "Navigation",
-    "atomNavStyle": "Style",
-    "atomCustomCss": "Custom CSS",
-    "atomCustomCssTip": "Applied to app layout. Unsafe directives are blocked.",
-    "canvasEditor": {
-      "reset": "Reset",
-      "canvas": "Canvas",
-      "enabled": "Enabled",
-      "columns": "Columns",
-      "rowHeight": "Row height",
-      "gap": "Gap",
-      "item": "Item",
-      "visible": "Visible",
-      "area": {
-        "logo": "Logo",
-        "input": "Input",
-        "tags": "Tags",
-        "actions": "Actions",
-        "results": "Results",
-        "addon": "Add-on",
-        "footer": "Footer"
       }
     }
   },
@@ -3505,9 +3451,6 @@
       "performance": "Performance",
       "about": "About"
     }
-  },
-  "settingsOverview": {
-    "tagline": "The command bar, reimagined for makers"
   },
   "settingsIntelligenceHub": {
     "label": "Workflows & Audit",
@@ -8242,6 +8185,13 @@
       "advancedTitle": "Advanced",
       "history": {
         "title": "Update history",
+        "changelogTitle": "Release changelog",
+        "viewChangelog": "Changelog",
+        "viewNotes": "Notes",
+        "currentVersion": "Current",
+        "filterAll": "All",
+        "versionCount": "{count} releases",
+        "changelogEmpty": "No release notes match this filter.",
         "outcome": {
           "updated": "Updated",
           "rolledBack": "Rolled back",
@@ -10287,6 +10237,10 @@
       "features": "Features · {count}",
       "noFeatures": "This plugin has no feature that runs in CoreBox.",
       "featuresNeedEnable": "Currently disabled. Enable the plugin to run these features directly in CoreBox.",
+      "shortcutsTitle": "Plugin shortcuts",
+      "shortcutHint": "Global shortcut: {key}",
+      "shortcutConflict": "Shortcut conflict: {key}",
+      "shortcutUnavailable": "Shortcut unavailable: {key}",
       "readmeEmpty": "This plugin does not include a README.",
       "readmeLoadFailed": "Could not load the README. View full details in the main window.",
       "dev": "Dev mode",

@@ -1,4 +1,5 @@
 import type {
+  BundledReleaseNotesCatalog,
   CachedUpdateRecord,
   GitHubRelease,
   UpdateCheckResult,
@@ -326,6 +327,22 @@ export function useUpdateRuntime() {
     } catch (historyError) {
       updateRuntimeLog.error('Failed to get update history', historyError)
       return []
+    }
+  }
+
+  /** Offline bundled release-notes catalog shipped with this build, or `null` when unavailable. */
+  async function getBundledReleaseNotes(): Promise<BundledReleaseNotesCatalog | null> {
+    try {
+      const response = await sendRequest('update:get-bundled-release-notes', () =>
+        updateSdk.getBundledReleaseNotes()
+      )
+      if (!response.success || !response.data?.catalog) {
+        return null
+      }
+      return response.data.catalog
+    } catch (releaseNotesError) {
+      updateRuntimeLog.warn('Failed to get bundled release notes', releaseNotesError)
+      return null
     }
   }
 
@@ -793,6 +810,7 @@ export function useUpdateRuntime() {
     getUpdateStatus,
     getCachedRelease,
     getUpdateHistory,
+    getBundledReleaseNotes,
     setupUpdateListener
   }
 }

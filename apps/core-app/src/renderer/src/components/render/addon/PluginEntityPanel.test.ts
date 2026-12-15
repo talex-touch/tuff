@@ -331,4 +331,51 @@ describe('installed plugin inspection pane', () => {
     expect(wrapper.find('.PluginEntityPanel').exists()).toBe(false)
     expect(wrapper.findAll('button')).toEqual([])
   })
+
+  it('renders feature and plugin shortcuts cleanly in the features tab without extra IPC', () => {
+    const runnable = {
+      id: 'clipboard-history/clipboard-history',
+      kind: 'feature',
+      source: { id: 'plugin-features', type: 'plugin' },
+      render: { mode: 'default', basic: { title: 'Clipboard History' } }
+    } as TuffItem
+    wrapper = mount(PluginEntityPanel, {
+      props: {
+        item: entityItem({
+          name: 'clipboard-history',
+          displayName: 'clipboard-history',
+          features: [
+            {
+              id: 'clipboard-history',
+              name: 'Clipboard History',
+              desc: 'View clipboard history',
+              shortcut: { accelerator: 'Alt+V', state: 'active' },
+              item: runnable
+            }
+          ],
+          shortcuts: [
+            {
+              id: 'clipboard-history.paste-plain',
+              label: 'Paste plain text',
+              accelerator: 'CommandOrControl+Shift+V',
+              state: 'conflict'
+            }
+          ]
+        })
+      }
+    })
+
+    const featureKbd = wrapper.get('[data-plugin-entity-feature="clipboard-history"] kbd')
+    expect(featureKbd.text()).toBe('Alt+V')
+    expect(featureKbd.attributes('data-shortcut-state')).toBe('active')
+
+    const pluginShortcutRow = wrapper.get(
+      '[data-plugin-entity-shortcut="clipboard-history.paste-plain"]'
+    )
+    expect(pluginShortcutRow.text()).toContain('Paste plain text')
+    const pluginKbd = pluginShortcutRow.get('kbd')
+    expect(pluginKbd.text()).toBe('Ctrl+Shift+V')
+    expect(pluginKbd.attributes('data-shortcut-state')).toBe('conflict')
+    expect(transportState.send).not.toHaveBeenCalled()
+  })
 })

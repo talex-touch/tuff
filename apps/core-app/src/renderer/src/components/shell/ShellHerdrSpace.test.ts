@@ -54,7 +54,7 @@ const isConnectedRef = ref(true)
 const isFallbackRef = ref(false)
 const liveSessionsRef = ref<HerdrProjectedSession[]>([])
 const connectedMachinesRef = ref<HerdrMachineView[]>([])
-const snapshotRef = ref<Pick<HerdrRuntimeSnapshot, 'session'> | null>({ session: 'default' })
+const snapshotRef = ref<Partial<HerdrRuntimeSnapshot> | null>({ session: 'default' })
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -97,6 +97,9 @@ vi.mock('~/modules/herdr/useHerdrRuntime', async () => {
         loading: loadingRef,
         isConnected: isConnectedRef,
         isFallback: isFallbackRef,
+        hasLocalHerdr: computed(
+          () => isConnectedRef.value || actual.isHerdrDetectedLocally(snapshotRef.value)
+        ),
         connectedMachines: connectedMachinesRef,
         liveSessions: liveSessionsRef,
         liveCount: computed(() => liveSessionsRef.value.length),
@@ -635,5 +638,52 @@ describe('ShellHerdrSpace', () => {
 
     await row.get('[data-testid="herdr-project-open"]').trigger('click')
     expect(mocks.routerPush).toHaveBeenCalledWith('/home/herdr/local-pty-1')
+  })
+
+  it('hides Herdr Space when herdr is not detected locally and there are no live sessions, then shows it once detected', async () => {
+    isConnectedRef.value = false
+    isFallbackRef.value = true
+    liveSessionsRef.value = []
+    snapshotRef.value = {
+      session: 'default',
+      connection: 'fallback-pty',
+      ownership: 'none',
+      binaryPath: null,
+      socketPath: null,
+      binary: {
+        source: 'missing',
+        path: null,
+        version: null,
+        platform: 'darwin',
+        arch: 'arm64',
+        supported: true,
+        installHint: null
+      }
+    }
+
+    const wrapper = mount(ShellHerdrSpace)
+    expect(wrapper.find('[data-testid="herdr-sidebar-section"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="herdr-rail-badge"]').exists()).toBe(false)
+
+    collapsedRef.value = true
+    await flushPromises()
+    expect(wrapper.find('.ShellHerdrSpace-Rail').exists()).toBe(false)
+
+    collapsedRef.value = false
+    snapshotRef.value = {
+      ...snapshotRef.value,
+      binaryPath: '/usr/local/bin/herdr-core',
+      binary: {
+        source: 'system',
+        path: '/usr/local/bin/herdr-core',
+        version: '0.2.0',
+        platform: 'darwin',
+        arch: 'arm64',
+        supported: true,
+        installHint: null
+      }
+    }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="herdr-sidebar-section"]').exists()).toBe(true)
   })
 })

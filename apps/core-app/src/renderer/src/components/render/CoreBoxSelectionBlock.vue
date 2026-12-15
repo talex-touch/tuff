@@ -29,7 +29,7 @@ defineOptions({ name: 'CoreBoxSelectionBlock' })
   z-index: -1;
   overflow: hidden;
   box-sizing: border-box;
-  border-radius: var(--corebox-result-radius, 16px);
+  border-radius: 12px;
   background-color: var(--tx-bg-color);
   pointer-events: none;
   visibility: hidden;

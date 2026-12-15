@@ -1,20 +1,18 @@
 <script lang="ts" name="SettingIdentityCard" setup>
 import { computed, ref } from 'vue'
-import { useI18n } from 'vue-i18n'
 import AppLogo from '~/components/icon/AppLogo.vue'
 import SettingChip from '~/components/settings/SettingChip.vue'
 import { useLightfallCanvas } from '~/composables/useLightfallCanvas'
 import { useEnv } from '~/modules/hooks/env-hooks'
 
 /**
- * Identity band for the settings overview, per artboard `iqbKR`: 64px mark, wordmark, version
- * chip, tagline and one secondary action on the `$bg` surface.
+ * Identity band for the settings overview: 64px mark, wordmark and version chip on the `$bg`
+ * surface.
  *
  * The Lightfall backdrop runs in `auto` mode, so it draws pigment on the light theme and
  * additive light on the dark one. That is what lets the band keep the artboard's quiet surface
  * instead of the dark slab an additive-only effect would have required.
  */
-const { t } = useI18n()
 const { packageJson } = useEnv()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -49,7 +47,6 @@ const versionLabel = computed(() =>
           <span class="SettingIdentityCard-Name">TUFF</span>
           <SettingChip v-if="versionLabel" mono>{{ versionLabel }}</SettingChip>
         </div>
-        <span class="SettingIdentityCard-Tagline">{{ t('settingsOverview.tagline') }}</span>
       </div>
     </div>
   </div>
@@ -109,10 +106,5 @@ const versionLabel = computed(() =>
   font-size: var(--shell-fs-lg);
   font-weight: 600;
   letter-spacing: 0.6px;
-}
-
-.SettingIdentityCard-Tagline {
-  color: var(--shell-text-secondary);
-  font-size: 12.5px;
 }
 </style>
