@@ -252,6 +252,8 @@ describe('workspace-git-service', () => {
     await git(repoB, ['clone', bare, '.'])
     await git(repoB, ['config', 'user.name', 'Test Author'])
     await git(repoB, ['config', 'user.email', 'test@example.com'])
+    await git(repoB, ['config', 'commit.gpgsign', 'false'])
+    await git(repoB, ['config', 'tag.gpgsign', 'false'])
     await fs.writeFile(path.join(repoB, 'notes.txt'), 'from remote\n', 'utf8')
     await stageWorkspaceGitFiles({ cwd: repoB, all: true })
     await commitWorkspaceGitChanges({ cwd: repoB, message: 'Remote commit' })
