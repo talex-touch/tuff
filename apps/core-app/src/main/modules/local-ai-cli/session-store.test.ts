@@ -453,7 +453,7 @@ describe('local AI CLI session pointer store', () => {
     // composite UNIQUE(conversation_id, provider) WHERE conversation_id IS NOT NULL.
     await client.execute('DROP INDEX IF EXISTS uniq_local_ai_cli_sessions_conversation')
     await client.execute(
-      'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conv_provider ON local_ai_cli_sessions(conversation_id, provider) WHERE conversation_id IS NOT NULL'
+      'CREATE UNIQUE INDEX IF NOT EXISTS uniq_local_ai_cli_sessions_conv_provider ON local_ai_cli_sessions(conversation_id, provider) WHERE conversation_id IS NOT NULL'
     )
 
     const claude = await upsertConversationExternalCliSession({

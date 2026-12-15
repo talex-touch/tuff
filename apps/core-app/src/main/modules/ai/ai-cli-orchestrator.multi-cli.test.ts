@@ -339,6 +339,7 @@ vi.mock('./pi-agent-runtime-host', async (importOriginal) => {
 })
 
 import { AiCliOrchestrator } from './ai-cli-orchestrator'
+import { aiImportedConfigRuntime } from './ai-imported-config-runtime'
 import { setAutoResumeOnStartupReader } from './auto-resume-setting'
 import {
   ANTIGRAVITY_CLI_PROFILE_ID,
@@ -456,6 +457,11 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
     mocks.worktreeDisposeAll.mockClear()
     mocks.appendOrchestratorEvent.mockClear()
     mocks.listRunMessages.mockClear()
+    vi.mocked(aiImportedConfigRuntime.initialize).mockReset().mockResolvedValue(undefined)
+    vi.mocked(aiImportedConfigRuntime.buildSystemPrompt).mockReset().mockResolvedValue('')
+    vi.mocked(aiImportedConfigRuntime.assertAgentProfileVisible)
+      .mockReset()
+      .mockResolvedValue(undefined)
 
     codexMcpCaptured = undefined
     codexOnPermission = undefined
