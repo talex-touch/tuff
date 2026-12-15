@@ -30,6 +30,9 @@ const ensuringStarted = ref(false)
 const browserWorkspaceEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'browserWorkspace'))
 const herdrRuntimeEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'herdrRuntime'))
 const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secretVault'))
+const sessionOrchestrationEnabled = computed(() =>
+  isBetaFeatureEnabled(appSetting, 'sessionOrchestration')
+)
 
 const herdrAutoStart = computed(() =>
   typeof appSetting.herdrCore?.autoStart === 'boolean'
@@ -226,6 +229,11 @@ function updateSecretVault(enabled: boolean): void {
   appSetting.betaFeatures.secretVault = enabled
 }
 
+function updateSessionOrchestration(enabled: boolean): void {
+  ensureBetaFeaturesObject()
+  appSetting.betaFeatures.sessionOrchestration = enabled
+}
+
 function updateHerdrAutoStart(enabled: boolean): void {
   ensureHerdrCoreObject()
   appSetting.herdrCore.autoStart = enabled
@@ -330,6 +338,18 @@ async function handleEnsureStarted(): Promise<void> {
         :title="t('settings.betaFeatures.secretVault.title')"
         :description="t('settings.betaFeatures.secretVault.desc')"
         @update:model-value="updateSecretVault"
+      >
+        <template #tags>
+          <TuffBetaTag />
+        </template>
+      </TuffBlockSwitch>
+
+      <TuffBlockSwitch
+        data-testid="beta-feature-session-orchestration"
+        :model-value="sessionOrchestrationEnabled"
+        :title="t('settings.betaFeatures.sessionOrchestration.title')"
+        :description="t('settings.betaFeatures.sessionOrchestration.desc')"
+        @update:model-value="updateSessionOrchestration"
       >
         <template #tags>
           <TuffBetaTag />
