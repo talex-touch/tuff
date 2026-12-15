@@ -6,6 +6,7 @@ const runtimeMocks = vi.hoisted(() => ({
   recognizeImageTextViaRustHelper: vi.fn(),
   closeRustOcrHelper: vi.fn(),
   recognizeImageTextIsolated: vi.fn(),
+  recognizeImageWithLinuxTesseract: vi.fn(),
   appOnce: vi.fn()
 }))
 
@@ -25,6 +26,10 @@ vi.mock('./ocr-process-client', () => ({
   recognizeImageTextIsolated: runtimeMocks.recognizeImageTextIsolated
 }))
 
+vi.mock('./linux-tesseract-ocr', () => ({
+  recognizeImageWithLinuxTesseract: runtimeMocks.recognizeImageWithLinuxTesseract
+}))
+
 import { recognizeOcrSourceIsolated } from './ocr-runtime'
 
 describe('recognizeOcrSourceIsolated', () => {
@@ -33,6 +38,7 @@ describe('recognizeOcrSourceIsolated', () => {
     runtimeMocks.recognizeImageTextViaRustHelper.mockReset()
     runtimeMocks.closeRustOcrHelper.mockReset()
     runtimeMocks.recognizeImageTextIsolated.mockReset()
+    runtimeMocks.recognizeImageWithLinuxTesseract.mockReset()
     runtimeMocks.appOnce.mockReset()
   })
 
@@ -93,29 +99,35 @@ describe('recognizeOcrSourceIsolated', () => {
     expect(runtimeMocks.recognizeImageTextIsolated).not.toHaveBeenCalled()
   })
 
-  it('falls back once to utility process only when the Rust helper cannot spawn', async () => {
-    runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
-      available: true,
-      helperPath: '/tmp/tuff-native-ocr'
-    })
-    runtimeMocks.recognizeImageTextViaRustHelper.mockRejectedValue(
-      Object.assign(new Error('ENOENT'), { code: 'OCR_HELPER_SPAWN_FAILED' })
-    )
-    runtimeMocks.recognizeImageTextIsolated.mockResolvedValue({
-      text: 'utility fallback',
-      engine: 'apple-vision',
-      durationMs: 35
-    })
-    const decodeBuffer = vi.fn(async () => Buffer.from('png-bytes'))
+  it('falls back once to utility process only when the Rust helper cannot spawn (non-Linux)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
+        available: true,
+        helperPath: '/tmp/tuff-native-ocr'
+      })
+      runtimeMocks.recognizeImageTextViaRustHelper.mockRejectedValue(
+        Object.assign(new Error('ENOENT'), { code: 'OCR_HELPER_SPAWN_FAILED' })
+      )
+      runtimeMocks.recognizeImageTextIsolated.mockResolvedValue({
+        text: 'utility fallback',
+        engine: 'apple-vision',
+        durationMs: 35
+      })
+      const decodeBuffer = vi.fn(async () => Buffer.from('png-bytes'))
 
-    const result = await recognizeOcrSourceIsolated({
-      source: { type: 'file', filePath: '/tmp/shot.png' },
-      decodeBuffer
-    })
+      const result = await recognizeOcrSourceIsolated({
+        source: { type: 'file', filePath: '/tmp/shot.png' },
+        decodeBuffer
+      })
 
-    expect(result.text).toBe('utility fallback')
-    expect(decodeBuffer).toHaveBeenCalledOnce()
-    expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
+      expect(result.text).toBe('utility fallback')
+      expect(decodeBuffer).toHaveBeenCalledOnce()
+      expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 
   it('never double-runs native recognition when the Rust helper timed out or failed recognition', async () => {
@@ -138,25 +150,75 @@ describe('recognizeOcrSourceIsolated', () => {
     expect(runtimeMocks.recognizeImageTextIsolated).not.toHaveBeenCalled()
   })
 
-  it('routes directly to the utility process when the Rust helper binary is absent', async () => {
-    runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
-      available: false,
-      helperPath: '/tmp/tuff-native-ocr',
-      reason: 'ENOENT'
-    })
-    runtimeMocks.recognizeImageTextIsolated.mockResolvedValue({
-      text: 'utility direct',
-      engine: 'apple-vision',
-      durationMs: 22
-    })
+  it('routes directly to the utility process when the Rust helper binary is absent (non-Linux)', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
+        available: false,
+        helperPath: '/tmp/tuff-native-ocr',
+        reason: 'ENOENT'
+      })
+      runtimeMocks.recognizeImageTextIsolated.mockResolvedValue({
+        text: 'utility direct',
+        engine: 'apple-vision',
+        durationMs: 22
+      })
 
-    const result = await recognizeOcrSourceIsolated({
-      source: { type: 'base64', base64: Buffer.from('abc').toString('base64') },
-      decodeBuffer: async () => Buffer.from('abc')
-    })
+      const result = await recognizeOcrSourceIsolated({
+        source: { type: 'base64', base64: Buffer.from('abc').toString('base64') },
+        decodeBuffer: async () => Buffer.from('abc')
+      })
 
-    expect(result.text).toBe('utility direct')
-    expect(runtimeMocks.recognizeImageTextViaRustHelper).not.toHaveBeenCalled()
-    expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
+      expect(result.text).toBe('utility direct')
+      expect(runtimeMocks.recognizeImageTextViaRustHelper).not.toHaveBeenCalled()
+      expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
+  })
+
+  it('routes Linux OCR to system tesseract when the Rust helper is absent or unsupported', async () => {
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
+        available: false,
+        helperPath: '/tmp/tuff-native-ocr',
+        reason: 'ENOENT'
+      })
+      runtimeMocks.recognizeImageWithLinuxTesseract.mockResolvedValue({
+        text: 'linux direct tesseract',
+        engine: 'tesseract',
+        language: 'chi_sim',
+        durationMs: 19
+      })
+      const decodeBuffer = vi.fn()
+
+      const result = await recognizeOcrSourceIsolated(
+        {
+          source: { type: 'file', filePath: '/tmp/shot.png' },
+          languageHint: 'zh-Hans',
+          includeLayout: true,
+          decodeBuffer
+        },
+        { timeoutMs: 15_000 }
+      )
+
+      expect(result).toMatchObject({ text: 'linux direct tesseract', engine: 'tesseract' })
+      expect(decodeBuffer).not.toHaveBeenCalled()
+      expect(runtimeMocks.recognizeImageWithLinuxTesseract).toHaveBeenCalledWith(
+        {
+          filePath: '/tmp/shot.png',
+          languageHint: 'zh-Hans',
+          includeLayout: true,
+          maxBlocks: 120
+        },
+        { timeoutMs: 15_000 }
+      )
+      expect(runtimeMocks.recognizeImageTextIsolated).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 })

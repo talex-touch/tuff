@@ -306,9 +306,35 @@ describe('recognizeImageTextIsolated terminal delivery', () => {
     expect(errorCode(reason)).toBe('OCR_PROCESS_INVALID_RESPONSE')
   })
 
+  it('accepts a valid Linux tesseract success frame', async () => {
+    const promise = recognizeImageTextIsolated(baseOptions())
+    const child = await spawnedChild()
+    const requestId = await awaitRequest(child)
+
+    child.emit('message', {
+      type: 'ocr.success',
+      requestId,
+      result: {
+        text: 'linux ocr text',
+        confidence: 0.91,
+        language: 'chi_sim',
+        engine: 'tesseract',
+        durationMs: 14,
+        blocks: [{ text: 'linux ocr text', confidence: 0.91, boundingBox: [1, 2, 30, 15] }]
+      }
+    })
+
+    await expect(promise).resolves.toMatchObject({
+      text: 'linux ocr text',
+      engine: 'tesseract',
+      language: 'chi_sim',
+      durationMs: 14
+    })
+  })
+
   it.each([
     { name: 'non-string text', result: { text: 42 } },
-    { name: 'unknown engine', result: { text: 'ok', engine: 'tesseract', durationMs: 5 } },
+    { name: 'unknown engine', result: { text: 'ok', engine: 'unknown-engine', durationMs: 5 } },
     {
       name: 'non-numeric duration',
       result: { text: 'ok', engine: 'apple-vision', durationMs: '5' }

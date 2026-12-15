@@ -10,6 +10,7 @@ import type {
 } from '@talex-touch/tuff-intelligence'
 import { getNativeOcrSupport } from '@talex-touch/tuff-native'
 import { isSystemTranslationAvailable } from '@talex-touch/tuff-native/translation'
+import { getCoreNativeOcrSupport } from '../ocr/linux-tesseract-ocr'
 import { isUsageLimitError } from './usage-ledger/usage-limits'
 
 /** Mirrors `INTERNAL_SYSTEM_OCR_PROVIDER_ID` without importing `intelligence-config` directly. */
@@ -122,7 +123,7 @@ function defaultIsLocalOcrAvailable(): boolean {
     return false
   }
   try {
-    return Boolean(getNativeOcrSupport()?.supported)
+    return Boolean(getCoreNativeOcrSupport({ getNativeSupport: getNativeOcrSupport })?.supported)
   } catch {
     return false
   }

@@ -1,10 +1,16 @@
 mod base64;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_tesseract;
 
+#[cfg(not(target_os = "linux"))]
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufWriter, Read, Write};
+#[cfg(not(target_os = "linux"))]
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
+#[cfg(not(target_os = "linux"))]
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +19,7 @@ const MAX_OCR_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REQUEST_LINE_BYTES: usize = 24 * 1024 * 1024;
 const DEFAULT_MAX_BLOCKS: i32 = 120;
 
+#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 struct TuffOcrCBlock {
     text: *mut c_char,
@@ -22,6 +29,7 @@ struct TuffOcrCBlock {
     bounding_box: [f64; 4],
 }
 
+#[cfg(not(target_os = "linux"))]
 #[repr(C)]
 struct TuffOcrCResult {
     ok: bool,
@@ -37,6 +45,7 @@ struct TuffOcrCResult {
     error_message: *mut c_char,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Default for TuffOcrCResult {
     fn default() -> Self {
         Self {
@@ -55,6 +64,7 @@ impl Default for TuffOcrCResult {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 unsafe extern "C" {
     fn tuff_ocr_is_supported() -> bool;
     fn tuff_ocr_perform(
@@ -68,10 +78,12 @@ unsafe extern "C" {
     fn tuff_ocr_free_result(result: *mut TuffOcrCResult);
 }
 
+#[cfg(not(target_os = "linux"))]
 struct OcrResultGuard {
     inner: TuffOcrCResult,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl OcrResultGuard {
     fn new() -> Self {
         Self {
@@ -80,6 +92,7 @@ impl OcrResultGuard {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for OcrResultGuard {
     fn drop(&mut self) {
         unsafe {
@@ -88,6 +101,7 @@ impl Drop for OcrResultGuard {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 unsafe fn opt_c_string(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
@@ -149,6 +163,10 @@ struct HelperResponse {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<String>,
 }
 
 impl HelperResponse {
@@ -165,6 +183,23 @@ impl HelperResponse {
             duration_ms: None,
             code: Some(code.into()),
             message: Some(message.into()),
+            reason_code: None,
+            recovery: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn error_with_diagnostics(
+        id: String,
+        code: impl Into<String>,
+        message: impl Into<String>,
+        reason_code: Option<String>,
+        recovery: Option<String>,
+    ) -> Self {
+        Self {
+            reason_code,
+            recovery,
+            ..Self::error(id, code, message)
         }
     }
 }
@@ -340,6 +375,67 @@ fn load_request_bytes(req: &HelperRequest) -> Result<Vec<u8>, (&'static str, Str
     ))
 }
 
+#[cfg(target_os = "linux")]
+fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
+    if let Err((code, message)) = validate_request_source(&req) {
+        return HelperResponse::error(req.id, code, message);
+    }
+
+    if let Some(lang) = req.language_hint.as_deref()
+        && lang.contains('\0')
+    {
+        return HelperResponse::error(
+            req.id,
+            "ERR_OCR_INVALID_REQUEST",
+            "languageHint contains an invalid NUL byte",
+        );
+    }
+
+    let image_bytes = match load_request_bytes(&req) {
+        Ok(bytes) => bytes,
+        Err((code, message)) => return HelperResponse::error(req.id, code, message),
+    };
+
+    let include_layout = req.include_layout.unwrap_or(false);
+    let max_blocks = req.max_blocks.unwrap_or(DEFAULT_MAX_BLOCKS).max(0) as usize;
+
+    match linux_tesseract::runtime::execute_tesseract_ocr(
+        &image_bytes,
+        req.language_hint.as_deref(),
+        include_layout,
+        max_blocks,
+    ) {
+        Ok(output) => HelperResponse {
+            id: req.id,
+            ok: true,
+            supported: None,
+            text: Some(output.parsed.text),
+            confidence: output.parsed.confidence,
+            language: Some(output.language),
+            blocks: output.parsed.blocks.map(|blocks| {
+                blocks
+                    .into_iter()
+                    .map(|block| OcrBlockPayload {
+                        text: block.text,
+                        confidence: block.confidence,
+                        bounding_box: Some(block.bounding_box),
+                    })
+                    .collect()
+            }),
+            engine: Some(linux_tesseract::LINUX_OCR_ENGINE.to_string()),
+            duration_ms: Some(output.duration_ms),
+            code: None,
+            message: None,
+            reason_code: None,
+            recovery: None,
+        },
+        Err((code, message, reason_code, recovery)) => {
+            HelperResponse::error_with_diagnostics(req.id, code, message, reason_code, recovery)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
     if let Err((code, message)) = validate_request_source(&req) {
         return HelperResponse::error(req.id, code, message);
@@ -428,6 +524,48 @@ fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
         duration_ms: Some(raw.duration_ms),
         code: None,
         message: None,
+        reason_code: None,
+        recovery: None,
+    }
+}
+
+fn handle_ping_request(id: String) -> HelperResponse {
+    #[cfg(target_os = "linux")]
+    {
+        let probe = linux_tesseract::runtime::probe_tesseract_support();
+        HelperResponse {
+            id,
+            ok: true,
+            supported: Some(probe.supported),
+            text: None,
+            confidence: None,
+            language: None,
+            blocks: None,
+            engine: Some(linux_tesseract::LINUX_OCR_ENGINE.to_string()),
+            duration_ms: None,
+            code: None,
+            message: probe.reason,
+            reason_code: probe.reason_code,
+            recovery: probe.recovery,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        HelperResponse {
+            id,
+            ok: true,
+            supported: Some(unsafe { tuff_ocr_is_supported() }),
+            text: None,
+            confidence: None,
+            language: None,
+            blocks: None,
+            engine: None,
+            duration_ms: None,
+            code: None,
+            message: None,
+            reason_code: None,
+            recovery: None,
+        }
     }
 }
 
@@ -452,22 +590,7 @@ fn dispatch_line(line: &str) -> (Option<HelperResponse>, bool) {
     };
 
     match req.operation.as_str() {
-        "ping" => (
-            Some(HelperResponse {
-                id: req.id,
-                ok: true,
-                supported: Some(unsafe { tuff_ocr_is_supported() }),
-                text: None,
-                confidence: None,
-                language: None,
-                blocks: None,
-                engine: None,
-                duration_ms: None,
-                code: None,
-                message: None,
-            }),
-            false,
-        ),
+        "ping" => (Some(handle_ping_request(req.id)), false),
         "ocr" => (Some(handle_ocr_request(req)), false),
         "shutdown" => (
             Some(HelperResponse {
@@ -482,6 +605,8 @@ fn dispatch_line(line: &str) -> (Option<HelperResponse>, bool) {
                 duration_ms: None,
                 code: None,
                 message: None,
+                reason_code: None,
+                recovery: None,
             }),
             true,
         ),
@@ -652,7 +777,14 @@ mod tests {
         assert!(!resp.ok);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert_eq!(resp.code.as_deref(), Some("ERR_OCR_DECODE_FAILED"));
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        assert!(matches!(
+            resp.code.as_deref(),
+            Some(
+                "ERR_OCR_DECODE_FAILED" | "ERR_OCR_RECOGNIZE_FAILED" | "ERR_OCR_ENGINE_UNAVAILABLE"
+            )
+        ));
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         assert_eq!(resp.code.as_deref(), Some("ERR_OCR_UNSUPPORTED_PLATFORM"));
     }
 

@@ -2,6 +2,11 @@ import { Buffer } from 'node:buffer'
 import process from 'node:process'
 import { getNativeOcrSupport, recognizeImageText } from '@talex-touch/tuff-native'
 import type { NativeOcrOptions } from '@talex-touch/tuff-native'
+import {
+  getCoreNativeOcrSupport,
+  recognizeImageWithLinuxTesseract,
+  type CoreNativeOcrResult
+} from './linux-tesseract-ocr'
 import type { OcrProcessRequest, OcrProcessSuccessMessage } from './ocr-process-client'
 import { prepareOcrImage } from './ocr-image'
 
@@ -86,12 +91,16 @@ async function run(): Promise<void> {
     const { requestId } = request
     void (async () => {
       try {
-        const support = getNativeOcrSupport()
+        const support = getCoreNativeOcrSupport({ getNativeSupport: getNativeOcrSupport })
         if (!support.supported) {
+          const reasonDetail = support.recovery
+            ? `${support.reason || 'unsupported'} (${support.recovery})`
+            : support.reason || 'unsupported'
           settle({
             type: 'ocr.error',
             requestId,
-            message: `Native OCR unavailable on ${support.platform}: ${support.reason || 'unsupported'}`
+            code: support.reasonCode,
+            message: `Native OCR unavailable on ${support.platform}: ${reasonDetail}`
           })
           return
         }
@@ -99,7 +108,10 @@ async function run(): Promise<void> {
         const options = toNativeOptions(request.options)
         const prepared = await prepareOcrImage(options.image)
         options.image = prepared.image
-        const result = await recognizeImageText(options)
+        const result: CoreNativeOcrResult =
+          support.engine === 'tesseract'
+            ? await recognizeImageWithLinuxTesseract(options)
+            : await recognizeImageText(options)
         if (prepared.scaleX !== 1 || prepared.scaleY !== 1) {
           for (const block of result.blocks ?? []) {
             const box = block.boundingBox
