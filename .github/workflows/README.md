@@ -43,10 +43,11 @@ This directory contains GitHub Actions workflows for CI/CD automation.
   - Needs `NEXUS_API_KEY` with `release:write`; CF Access credentials as in `sync-nexus-release`
 
 - **`pr-flags.yml`** - PR flag management
-  - Adds/removes labels based on PR content
+  - Runs on `pull_request` for same-repo non-Dependabot PRs (plus manual `workflow_dispatch` with `pr_number` for fork/arbitrary PRs) and never checks out or executes PR code
+  - Adds/removes `needs-release-note` and `needs-ai-review` labels based on PR template checkboxes using least-privilege `pull-requests: write` and `issues: write`
 
 - **`ai-review.yml`** - Opt-in AI pull-request review
-  - Runs on `pull_request_target` but checks out only the trusted base commit and never installs or executes pull-request head code
+  - Runs on `pull_request` gated to same-repo non-Dependabot PRs (avoiding `pull_request_target` startup failures), and still checks out only the trusted base commit without installing or executing pull-request head code
   - Uses `contents: read`, `pull-requests: read`, and `issues: write`; repository secrets are exposed only to the trusted `scripts/ci/ai-review.mjs`
   - Accepts checked Chinese or English PR-template requests, skips drafts, missing provider credentials, and author associations outside the configured allowlist
   - Cancels superseded runs per pull request so only the latest event can create or update the bot review comment
