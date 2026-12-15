@@ -608,7 +608,8 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     expect(beamInvalid.valid).toBe(false)
     expect(beamInvalid.diagnostics[0]?.rule).toBe('invalid-enum-value')
 
-    // 4. Role attribute matching ignores data-role prefixes and restricts overrides to components declaring role propEnums.
+    // 4. Quote-aware attribute parsing ignores quoted inner strings and data-role prefixes,
+    //    and restricts role overrides to components declaring propEnums.role.
     const contentGlass = handleTuffexV1McpToolCall(
       'tuffex_check_surface_isolation',
       { source: '<TxV1GlassPanel data-role="chrome" role="content" surface="refraction">Content</TxV1GlassPanel>' },
@@ -616,6 +617,14 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     )
     expect(contentGlass.isolated).toBe(false)
     expect((contentGlass.violations as unknown[]).length).toBe(1)
+
+    const quotedTitleGlass = handleTuffexV1McpToolCall(
+      'tuffex_check_surface_isolation',
+      { source: '<TxV1GlassPanel title=\'Use role="chrome"\' role="content" surface="refraction"/>' },
+      { verticals: ALL_VERTICAL_METAS },
+    )
+    expect(quotedTitleGlass.isolated).toBe(false)
+    expect((quotedTitleGlass.violations as unknown[]).length).toBe(1)
 
     const fixedContentBeam = handleTuffexV1McpToolCall(
       'tuffex_check_surface_isolation',
@@ -634,7 +643,7 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     expect(numericSource.isolated).toBe(false)
     expect(numericSource).toHaveProperty('error')
 
-    // 6. Dense bar charts (20 and 200 bars at width=100) stay strictly within [12, 88] with zero tolerance.
+    // 6. Dense bar & spark charts (including 200,000 points) stay strictly within bounds without stack overflow.
     for (const barCount of [20, 200]) {
       const denseBars = computeBarGeometry(
         Array.from({ length: barCount }, (_, idx) => ({ label: `B${idx}`, value: idx + 1 })),
@@ -647,5 +656,22 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
         expect(bar.x + bar.width).toBeLessThanOrEqual(88)
       }
     }
+
+    const hugeBars = computeBarGeometry(
+      Array.from({ length: 200_000 }, (_, idx) => ({ label: `H${idx}`, value: (idx % 100) + 1 })),
+      { width: 100, height: 120 },
+    )
+    expect(hugeBars.bars).toHaveLength(200_000)
+    expect(hugeBars.max).toBe(100)
+    expect(hugeBars.bars[0]!.x).toBeGreaterThanOrEqual(12)
+    expect(hugeBars.bars[199_999]!.x + hugeBars.bars[199_999]!.width).toBeLessThanOrEqual(88)
+
+    const hugeSpark = computeSparkGeometry(
+      Array.from({ length: 200_000 }, (_, idx) => idx % 50),
+      { width: 160, height: 44 },
+    )
+    expect(hugeSpark.points).toHaveLength(200_000)
+    expect(hugeSpark.min).toBe(0)
+    expect(hugeSpark.max).toBe(49)
   })
 })

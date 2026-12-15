@@ -48,8 +48,15 @@ export function computeSparkGeometry(
     }
   }
 
-  const computedMin = Math.min(...values)
-  const computedMax = Math.max(...values)
+  let computedMin = values[0]!
+  let computedMax = values[0]!
+  for (let i = 1; i < values.length; i++) {
+    const v = values[i]!
+    if (v < computedMin)
+      computedMin = v
+    if (v > computedMax)
+      computedMax = v
+  }
   const min = options.min !== undefined && Number.isFinite(options.min) ? options.min : computedMin
   const max = options.max !== undefined && Number.isFinite(options.max) ? options.max : computedMax
   const span = max - min
@@ -150,10 +157,13 @@ export function computeBarGeometry(
     }
   }
 
-  const maxVal = Math.max(
-    ...data.map(d => (Number.isFinite(d.value) && d.value > 0 ? d.value : 0)),
-    0,
-  )
+  let maxVal = 0
+  for (let i = 0; i < data.length; i++) {
+    const value = data[i]!.value
+    if (Number.isFinite(value) && value > maxVal) {
+      maxVal = value
+    }
+  }
   const safeMax = maxVal > 0 ? maxVal : 1
   const count = data.length
   const requestedGap = Math.max(0, Number.isFinite(options.gap) ? (options.gap as number) : 10)

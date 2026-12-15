@@ -117,6 +117,113 @@ const CORE_COMPONENT_LOOKUP: ReadonlyMap<
  * Detects hand-written <style> blocks, raw hex literals in markup, invalid enum props,
  * and structural chrome/content surface violations (e.g. `surface="refraction"` on a content component).
  */
+interface ParsedOpeningTag {
+  readonly tagName: string
+  readonly attrs: readonly { readonly name: string, readonly value: string }[]
+}
+
+const VALIDATED_ATTR_NAMES = new Set(['size', 'tone', 'variant', 'validation', 'surface', 'role', 'blur'])
+
+function scanOpeningTags(source: string): ParsedOpeningTag[] {
+  const tags: ParsedOpeningTag[] = []
+  const len = source.length
+  let i = 0
+
+  while (i < len) {
+    const lt = source.indexOf('<', i)
+    if (lt === -1)
+      break
+    if (source.startsWith('<!--', lt)) {
+      const commentEnd = source.indexOf('-->', lt + 4)
+      i = commentEnd === -1 ? len : commentEnd + 3
+      continue
+    }
+    const nextCh = source[lt + 1]
+    if (!nextCh || nextCh === '/' || nextCh === '!' || nextCh === '?') {
+      i = lt + 1
+      continue
+    }
+
+    let cursor = lt + 1
+    while (cursor < len && /[A-Z0-9-]/i.test(source[cursor]!)) {
+      cursor += 1
+    }
+    const tagName = source.slice(lt + 1, cursor)
+    if (!/^(?:Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)$/.test(tagName)) {
+      i = Math.max(lt + 1, cursor)
+      continue
+    }
+
+    const attrs: Array<{ readonly name: string, readonly value: string }> = []
+    while (cursor < len) {
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (cursor >= len)
+        break
+      const ch = source[cursor]!
+      if (ch === '>') {
+        cursor += 1
+        break
+      }
+      if (ch === '/' && source[cursor + 1] === '>') {
+        cursor += 2
+        break
+      }
+
+      const nameStart = cursor
+      while (cursor < len && !/[\s=/>]/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      const attrName = source.slice(nameStart, cursor)
+      if (!attrName) {
+        cursor += 1
+        continue
+      }
+
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (source[cursor] !== '=') {
+        continue
+      }
+      cursor += 1
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (cursor >= len)
+        break
+
+      const quote = source[cursor]
+      let attrValue = ''
+      if (quote === '"' || quote === '\'') {
+        cursor += 1
+        const valStart = cursor
+        while (cursor < len && source[cursor] !== quote) {
+          cursor += 1
+        }
+        attrValue = source.slice(valStart, cursor)
+        if (cursor < len && source[cursor] === quote) {
+          cursor += 1
+        }
+      }
+      else {
+        const valStart = cursor
+        while (cursor < len && !/[\s/>]/.test(source[cursor]!)) {
+          cursor += 1
+        }
+        attrValue = source.slice(valStart, cursor)
+      }
+      attrs.push({ name: attrName, value: attrValue })
+    }
+
+    tags.push({ tagName, attrs })
+    i = cursor
+  }
+
+  return tags
+}
+
 export function validateTuffexV1Markup(
   source: string,
   extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>[] = [],
@@ -149,25 +256,20 @@ export function validateTuffexV1Markup(
     })
   }
 
-  const tagPattern = /<(Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)(?:\s([^>]*))?>/g
-  for (const match of source.matchAll(tagPattern)) {
-    const tag = match[1]!
-    const attrs = match[2] ?? ''
+  for (const { tagName: tag, attrs } of scanOpeningTags(source)) {
     const componentMeta = componentLookup.get(tag)
     if (!componentMeta)
       continue
 
     const declaredRoles = componentMeta.propEnums?.role
-    const explicitRoleMatch = attrs.match(/(?:^|\s)role\s*=\s*["']([^"']+)["']/)
-    const explicitRole = explicitRoleMatch?.[1]
+    const explicitRole = attrs.find(attr => attr.name === 'role')?.value
     const effectiveRole = declaredRoles && explicitRole && declaredRoles.includes(explicitRole)
       ? explicitRole
       : componentMeta.surfaceRole
 
-    const attrPattern = /(?:^|\s)(size|tone|variant|validation|surface|role|blur)\s*=\s*["']([^"']+)["']/g
-    for (const attrMatch of attrs.matchAll(attrPattern)) {
-      const attrName = attrMatch[1]!
-      const attrValue = attrMatch[2]!
+    for (const { name: attrName, value: attrValue } of attrs) {
+      if (!VALIDATED_ATTR_NAMES.has(attrName))
+        continue
       const componentEnum = componentMeta.propEnums?.[attrName]
       const allowed = componentEnum
         ? new Set(componentEnum)
