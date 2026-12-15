@@ -204,6 +204,10 @@ fn main() -> ExitCode {
     }
 }
 
+fn is_missing_or_flag_value(value: &str) -> bool {
+    value.is_empty() || value.starts_with("--") || value == "-h"
+}
+
 fn parse_search_daemon_config(args: &[String]) -> Result<DaemonConfig, String> {
     let mut socket_path: Option<String> = None;
     let mut parent_pid: Option<u32> = None;
@@ -219,8 +223,10 @@ fn parse_search_daemon_config(args: &[String]) -> Result<DaemonConfig, String> {
                 i += 1;
                 let value = args
                     .get(i)
-                    .filter(|v| !v.is_empty())
-                    .ok_or_else(|| "tuff-helper search-daemon: missing --socket value".to_string())?;
+                    .filter(|v| !is_missing_or_flag_value(v))
+                    .ok_or_else(|| {
+                        "tuff-helper search-daemon: missing --socket value".to_string()
+                    })?;
                 socket_path = Some(value.clone());
             }
             "--parent-pid" => {
@@ -238,8 +244,10 @@ fn parse_search_daemon_config(args: &[String]) -> Result<DaemonConfig, String> {
                 i += 1;
                 let value = args
                     .get(i)
-                    .filter(|v| !v.is_empty())
-                    .ok_or_else(|| "tuff-helper search-daemon: missing --data-dir value".to_string())?;
+                    .filter(|v| !is_missing_or_flag_value(v))
+                    .ok_or_else(|| {
+                        "tuff-helper search-daemon: missing --data-dir value".to_string()
+                    })?;
                 data_dir = Some(PathBuf::from(value));
             }
             "--watchdog-ms" => {
@@ -261,10 +269,8 @@ fn parse_search_daemon_config(args: &[String]) -> Result<DaemonConfig, String> {
                 match args.get(i).and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) if (4096..=64 * 1024 * 1024).contains(&n) => max_frame_bytes = n,
                     _ => {
-                        return Err(
-                            "tuff-helper search-daemon: invalid --max-frame-bytes value"
-                                .to_string(),
-                        );
+                        return Err("tuff-helper search-daemon: invalid --max-frame-bytes value"
+                            .to_string());
                     }
                 }
             }
@@ -445,16 +451,28 @@ mod tests {
         assert!(cfg.watch_stdin);
         assert_eq!(cfg.max_frame_bytes, 8192);
 
-        let upper_clamped =
-            parse_search_daemon_config(&to_args(&["--socket", "/tmp/a.sock", "--watchdog-ms", "99999"]))
-                .expect("clamped watchdog");
-        assert_eq!(upper_clamped.watchdog_interval, Duration::from_millis(10_000));
+        let upper_clamped = parse_search_daemon_config(&to_args(&[
+            "--socket",
+            "/tmp/a.sock",
+            "--watchdog-ms",
+            "99999",
+        ]))
+        .expect("clamped watchdog");
+        assert_eq!(
+            upper_clamped.watchdog_interval,
+            Duration::from_millis(10_000)
+        );
 
         assert!(parse_search_daemon_config(&[]).is_err());
         assert!(parse_search_daemon_config(&to_args(&["--socket"])).is_err());
         assert!(
-            parse_search_daemon_config(&to_args(&["--socket", "/tmp/a.sock", "--parent-pid", "abc"]))
-                .is_err()
+            parse_search_daemon_config(&to_args(&[
+                "--socket",
+                "/tmp/a.sock",
+                "--parent-pid",
+                "abc"
+            ]))
+            .is_err()
         );
         assert!(
             parse_search_daemon_config(&to_args(&[
@@ -468,6 +486,17 @@ mod tests {
         assert!(
             parse_search_daemon_config(&to_args(&["--socket", "/tmp/a.sock", "--data-dir"]))
                 .is_err()
+        );
+        assert!(parse_search_daemon_config(&to_args(&["--socket", "--watch-stdin"])).is_err());
+        assert!(
+            parse_search_daemon_config(&to_args(&[
+                "--socket",
+                "/tmp/a.sock",
+                "--data-dir",
+                "--parent-pid",
+                "42"
+            ]))
+            .is_err()
         );
         assert!(
             parse_search_daemon_config(&to_args(&["--socket", "/tmp/a.sock", "--bogus"])).is_err()

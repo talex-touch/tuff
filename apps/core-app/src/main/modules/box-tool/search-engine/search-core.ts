@@ -1788,8 +1788,8 @@ export class SearchEngineCore
     indexingRuntime.setSourceWriterRouter(instance.indexWriterRouter)
     indexingRuntime.setStore(
       new SearchIndexStoreAdapter(instance.indexWriterRouter, {
-        onBatchApplied: async (_summary, batch) => {
-          void instance.tuffHelperRuntime?.mirrorIndexedBatch(batch)
+        onBatchApplied: async (summary, batch) => {
+          void instance.tuffHelperRuntime?.mirrorIndexedBatch(batch, summary.sourceId)
           if (batch?.sourceId === FILE_INDEXED_SOURCE_ID) {
             await fileProvider.handleIndexedSourceRuntimeRecordsApplied(
               batch.records,

@@ -5,10 +5,15 @@ import process from 'node:process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ISearchProvider, TuffQuery, TuffSearchResult } from '@talex-touch/utils'
 import { TuffSearchResultBuilder } from '@talex-touch/utils'
-import type { IndexedSourceDelta, IndexedSourceRecordBatch } from '@talex-touch/utils/search'
+import type {
+  IndexedSourceDelta,
+  IndexedSourceRecord,
+  IndexedSourceRecordBatch
+} from '@talex-touch/utils/search'
 import type { ProviderContext } from '../types'
 import {
   TuffHelperError,
+  type CatalogSearchResult,
   type DaemonStatsResult,
   type FileSearchResult
 } from './tuff-helper-protocol'
@@ -18,6 +23,7 @@ import {
   createDisabledTuffHelperDiagnosticsSnapshot,
   createSearchCoreHelperRuntime,
   isTuffHelperSearchDaemonEnabled,
+  type TuffHelperCandidateHydrator,
   type TuffHelperClientLike
 } from './tuff-helper-runtime'
 
@@ -461,15 +467,52 @@ function createFakeClient(overrides: Partial<TuffHelperClientLike> = {}): TuffHe
   }
 }
 
+class FakeSearchProvider implements ISearchProvider<ProviderContext>, TuffHelperCandidateHydrator {
+  readonly id: string
+  readonly name: string
+  readonly type: ISearchProvider<ProviderContext>['type']
+  readonly onSearch: (query: TuffQuery, signal: AbortSignal) => Promise<TuffSearchResult>
+  readonly hasSearchFilters?: (rawText: string) => boolean
+  readonly hydrateHelperFileCandidates?: (
+    query: TuffQuery,
+    candidates: FileSearchResult,
+    signal: AbortSignal
+  ) => Promise<TuffSearchResult | null>
+  readonly hydrateHelperCatalogCandidates?: (
+    query: TuffQuery,
+    candidates: CatalogSearchResult,
+    signal: AbortSignal
+  ) => Promise<TuffSearchResult | null>
+  private readonly fastReady: boolean
+
+  constructor(
+    id: string,
+    type: ISearchProvider<ProviderContext>['type'],
+    onSearch: (query: TuffQuery, signal: AbortSignal) => Promise<TuffSearchResult>,
+    extra: Partial<TuffHelperCandidateHydrator & { fastReady?: boolean }> = {}
+  ) {
+    this.id = id
+    this.name = id
+    this.type = type
+    this.onSearch = onSearch
+    this.hasSearchFilters = extra.hasSearchFilters
+    this.hydrateHelperFileCandidates = extra.hydrateHelperFileCandidates
+    this.hydrateHelperCatalogCandidates = extra.hydrateHelperCatalogCandidates
+    this.fastReady = extra.fastReady ?? true
+  }
+
+  isFastReady(): boolean {
+    return this.fastReady
+  }
+}
+
 function makeFakeProvider(
   id: string,
   type: ISearchProvider<ProviderContext>['type'],
   fallbackItems: string[],
-  extra: Partial<
-    ISearchProvider<ProviderContext> & { hasSearchFilters?: (q: TuffQuery) => boolean }
-  > = {}
+  extra: Partial<TuffHelperCandidateHydrator & { fastReady?: boolean }> = {}
 ): {
-  provider: ISearchProvider<ProviderContext>
+  provider: FakeSearchProvider
   onSearchSpy: ReturnType<typeof vi.fn>
 } {
   const onSearchSpy = vi.fn(async (query: TuffQuery): Promise<TuffSearchResult> => {
@@ -486,14 +529,7 @@ function makeFakeProvider(
       .build()
   })
 
-  const provider = {
-    id,
-    name: id,
-    type,
-    onSearch: onSearchSpy,
-    ...extra
-  } as ISearchProvider<ProviderContext>
-
+  const provider = new FakeSearchProvider(id, type, onSearchSpy, extra)
   return { provider, onSearchSpy }
 }
 
@@ -835,41 +871,43 @@ describe('TuffHelperRuntime end-to-end with stateful mock UDS helper binary', ()
       expect(coldOutcome.fallbackReason).toBe('helper-file-index-empty')
       expect(coldOutcome.value).toBe(coldFallback)
 
-      // 3. Mirror file batch + app catalog batch + delta into helper
+      // 3. Incremental batches never promote cold sources to delegation-ready;
+      //    only a completed full snapshot on the current daemon generation enables delegation.
+      const fileRecords: IndexedSourceRecord[] = [
+        {
+          sourceId: 'file-provider',
+          recordId: 'file:/docs/quarterly-report.pdf',
+          stableKey: '/docs/quarterly-report.pdf',
+          kind: 'file',
+          title: 'quarterly-report.pdf',
+          path: '/docs/quarterly-report.pdf',
+          mtime: 1_700_000_000_000
+        }
+      ]
       const fileBatch: IndexedSourceRecordBatch = {
         sourceId: 'file-provider',
         done: true,
-        records: [
-          {
-            sourceId: 'file-provider',
-            recordId: 'file:/docs/quarterly-report.pdf',
-            stableKey: '/docs/quarterly-report.pdf',
-            kind: 'file',
-            title: 'quarterly-report.pdf',
-            path: '/docs/quarterly-report.pdf',
-            mtime: 1_700_000_000_000
-          }
-        ]
+        records: fileRecords
       }
       expect(await runtime.mirrorIndexedBatch(fileBatch)).toBe(true)
+      expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
 
-      const appBatch: IndexedSourceRecordBatch = {
-        sourceId: 'app-provider',
-        done: true,
-        records: [
-          {
-            sourceId: 'app-provider',
-            recordId: 'app:safari',
-            stableKey: '/Applications/Safari.app',
-            kind: 'app',
-            title: 'Safari',
-            subtitle: 'Web Browser',
-            path: '/Applications/Safari.app',
-            keywords: ['browser', 'internet']
-          }
-        ]
-      }
-      expect(await runtime.mirrorIndexedBatch(appBatch)).toBe(true)
+      const appRecords: IndexedSourceRecord[] = [
+        {
+          sourceId: 'app-provider',
+          recordId: 'app:safari',
+          stableKey: '/Applications/Safari.app',
+          kind: 'app',
+          title: 'Safari',
+          subtitle: 'Web Browser',
+          path: '/Applications/Safari.app',
+          keywords: ['browser', 'internet']
+        }
+      ]
+      expect(await runtime.mirrorFullSnapshot('file-provider', fileRecords)).toBe(true)
+      expect(await runtime.mirrorFullSnapshot('app-provider', appRecords)).toBe(true)
+      expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+      expect(runtime.isSourceDelegationReady('app-provider')).toBe(true)
 
       const addDelta: IndexedSourceDelta = {
         sourceId: 'file-provider',
@@ -885,19 +923,63 @@ describe('TuffHelperRuntime end-to-end with stateful mock UDS helper binary', ()
         }
       }
       expect(await runtime.mirrorIndexedDelta(addDelta)).toBe(true)
+      expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
 
-      // 4. Provider delegation exercises real helper RPC and falls back cleanly on RPC error / filter
+      // 4. Provider delegation requires opt-in authoritative hydration, passes query.text string to
+      //    hasSearchFilters, preserves prototype methods (isFastReady), and falls back on RPC error.
       const fileProv = makeFakeProvider('file-provider', 'file', ['fallback-file'], {
-        hasSearchFilters: (q) => q.text.includes('ext:')
+        hasSearchFilters: (rawText) => rawText.split(/\s+/).some((tok) => tok.startsWith('ext:')),
+        hydrateHelperFileCandidates: async (query, candidates) =>
+          new TuffSearchResultBuilder(query)
+            .setItems(
+              candidates.items.map((item) => ({
+                id: `hydrated:file:${item.path}`,
+                kind: 'file',
+                source: { id: 'file-provider', name: 'file-provider', type: 'file' },
+                render: { mode: 'default', basic: { title: item.name } },
+                meta: { file: { path: item.path } }
+              }))
+            )
+            .setDuration(candidates.durationMs)
+            .build()
       })
-      const appProv = makeFakeProvider('app-provider', 'application', ['FallbackApp'])
+      const appProv = makeFakeProvider('app-provider', 'application', ['FallbackApp'], {
+        hydrateHelperCatalogCandidates: async (query, candidates) =>
+          new TuffSearchResultBuilder(query)
+            .setItems(
+              candidates.items.map((item) => ({
+                id: `hydrated:app:${item.id}`,
+                kind: 'app',
+                source: { id: 'app-provider', name: 'app-provider', type: 'application' },
+                render: { mode: 'default', basic: { title: item.title } },
+                meta: {
+                  app: {
+                    path: typeof item.payload?.path === 'string' ? item.payload.path : ''
+                  }
+                }
+              }))
+            )
+            .setDuration(candidates.durationMs)
+            .build()
+      })
+      const unhydratedAppProv = makeFakeProvider('app-provider', 'application', ['NativeOnlyApp'])
       const pluginProv = makeFakeProvider('plugin-provider', 'plugin', ['PluginResult'])
+
+      // Providers without opt-in hydrators are NEVER wrapped.
+      const unhydratedWrapped = runtime.wrapProvidersForDelegation([unhydratedAppProv.provider], {
+        text: 'safari'
+      })
+      expect(unhydratedWrapped[0]).toBe(unhydratedAppProv.provider)
 
       const delegated = runtime.wrapProvidersForDelegation(
         [fileProv.provider, appProv.provider, pluginProv.provider],
         { text: 'quarterly' }
       )
       expect(delegated).not.toBe([fileProv.provider, appProv.provider, pluginProv.provider])
+      // Prototype methods (e.g. isFastReady) survive Proxy wrapping intact.
+      expect((delegated[0] as unknown as { isFastReady?: () => boolean }).isFastReady?.()).toBe(
+        true
+      )
       // Unmirrored plugin provider stays unwrapped.
       expect(delegated[2]).toBe(pluginProv.provider)
 
@@ -957,13 +1039,25 @@ describe('TuffHelperRuntime end-to-end with stateful mock UDS helper binary', ()
       expect(vectorOutcome.executor).toBe('tuff-helper')
       expect(vectorOutcome.value.items[0].id).toBe('vec-1')
 
-      // 6. Clear source removes mirrored source from delegation and catalog
+      // 6. Clear source actually removes entries from helper and disables delegation until full snapshot.
       expect(await runtime.mirrorClearSource('app-provider')).toBe(true)
+      const clearedCatalogSearch = await runtime.searchCatalogWithFallback(
+        { query: 'safari', sources: ['app-provider'] },
+        () => ({ items: [], totalIndexed: 0, durationMs: 0 })
+      )
+      expect(clearedCatalogSearch.value.totalIndexed).toBe(0)
+
+      expect(await runtime.mirrorClearSource('file-provider')).toBe(true)
+      const clearedFileSearch = await runtime.searchFilesWithFallback({ query: 'quarterly' }, () =>
+        makeEmptyFileSearchResult(0)
+      )
+      expect(clearedFileSearch.value.totalIndexed).toBe(0)
+
       const diagMid = runtime.getDiagnosticsSnapshot()
-      expect(diagMid.mirroredBatches).toBe(2)
+      expect(diagMid.mirroredBatches).toBe(3)
       expect(diagMid.mirroredDeltas).toBe(1)
-      expect(diagMid.mirroredSources).toEqual(['file-provider'])
-      expect(diagMid.delegatedSuccesses).toBeGreaterThanOrEqual(4)
+      expect(diagMid.mirroredSources).toEqual([])
+      expect(diagMid.delegatedSuccesses).toBeGreaterThanOrEqual(6)
       expect(diagMid.fallbackCount).toBeGreaterThanOrEqual(2)
 
       // 7. Graceful shutdown via stop() terminates child cleanly with zero orphans
@@ -973,4 +1067,278 @@ describe('TuffHelperRuntime end-to-end with stateful mock UDS helper binary', ()
       expect(runtime.getDiagnosticsSnapshot().state).toBe('stopped')
     }
   )
+})
+
+describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallback guarantees', () => {
+  it('invokes rejecting fallback strictly once and propagates pre-aborted signals before helper/fallback', async () => {
+    const helperSpy = vi.fn(async () => 'helper')
+    const rejectingFallback = vi.fn(async () => {
+      throw new Error('primary-fallback-boom')
+    })
+
+    const fakeClient = createFakeClient({
+      searchFiles: vi.fn(async () => {
+        throw new TuffHelperError('HELPER_RPC_ERROR', 'boom')
+      })
+    })
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    await expect(
+      runtime.runWithFallback(
+        'file.search',
+        () => fakeClient.searchFiles({ query: 'x' }),
+        rejectingFallback
+      )
+    ).rejects.toThrow('primary-fallback-boom')
+    expect(rejectingFallback).toHaveBeenCalledTimes(1)
+
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('already-aborted'))
+    const fallbackNotCalled = vi.fn(() => 'never')
+    await expect(
+      runtime.runWithFallback('file.search', helperSpy, fallbackNotCalled, {
+        signal: preAborted.signal
+      })
+    ).rejects.toThrow('already-aborted')
+    expect(helperSpy).not.toHaveBeenCalled()
+    expect(fallbackNotCalled).not.toHaveBeenCalled()
+  })
+
+  it('invalidates delegation readiness on daemon restart, failed writes, or summary-only replacement events', async () => {
+    let currentPid = 4242
+    let failNextDelta = false
+    const fakeClient = createFakeClient({
+      getChildPid: () => currentPid,
+      applyFileDelta: vi.fn(async () => {
+        if (failNextDelta) {
+          throw new TuffHelperError('HELPER_RPC_ERROR', 'delta-write-failed')
+        }
+        return makeFileIndexStats(2)
+      })
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    const record: IndexedSourceRecord = {
+      sourceId: 'file-provider',
+      recordId: 'file:/a.txt',
+      stableKey: '/a.txt',
+      kind: 'file',
+      title: 'a.txt',
+      path: '/a.txt'
+    }
+
+    // Incremental batch alone never enables delegation.
+    expect(
+      await runtime.mirrorIndexedBatch({ sourceId: 'file-provider', records: [record], done: true })
+    ).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+
+    // Full snapshot establishes readiness on PID 4242.
+    expect(await runtime.mirrorFullSnapshot('file-provider', [record])).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+
+    // Summary-only completion event (without records) invalidates readiness until next full snapshot.
+    expect(await runtime.mirrorIndexedBatch(undefined, 'file-provider')).toBe(false)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+    expect(
+      await runtime.mirrorIndexedBatch({ sourceId: 'file-provider', records: [record], done: true })
+    ).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+
+    // Re-establish full snapshot, then simulate daemon restart (new PID).
+    expect(await runtime.mirrorFullSnapshot('file-provider', [record])).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+    currentPid = 5353
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+
+    // Re-establish on PID 5353, then fail a delta write -> readiness invalidated.
+    expect(await runtime.mirrorFullSnapshot('file-provider', [record])).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+    failNextDelta = true
+    expect(
+      await runtime.mirrorIndexedDelta({
+        sourceId: 'file-provider',
+        action: 'delete',
+        path: '/a.txt'
+      })
+    ).toBe(false)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+  })
+
+  it('coalesces queued deltas and enforces bounded mirror queue overflow invalidation', async () => {
+    let releaseFirstWrite: (() => void) | null = null
+    let deltaCallCount = 0
+    const appliedDeltas: Array<{ upserts?: unknown[]; removedPaths?: string[] }> = []
+
+    const fakeClient = createFakeClient({
+      applyFileDelta: vi.fn(async (params) => {
+        deltaCallCount += 1
+        appliedDeltas.push({
+          upserts: params.upserts,
+          removedPaths: params.removedPaths
+        })
+        if (deltaCallCount === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirstWrite = resolve
+          })
+        }
+        return makeFileIndexStats(1)
+      })
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        maxPendingMirrorTasksPerSource: 2,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    // 1. Start an in-flight write, then enqueue 2 consecutive deltas -> they coalesce into 1 pending task.
+    const first = runtime.mirrorIndexedDelta({
+      sourceId: 'file-provider',
+      action: 'add',
+      path: '/first.txt',
+      record: {
+        sourceId: 'file-provider',
+        recordId: 'file:/first.txt',
+        stableKey: '/first.txt',
+        kind: 'file',
+        title: 'first.txt',
+        path: '/first.txt'
+      }
+    })
+    const second = runtime.mirrorIndexedDelta({
+      sourceId: 'file-provider',
+      action: 'add',
+      path: '/coalesced.txt',
+      record: {
+        sourceId: 'file-provider',
+        recordId: 'file:/coalesced.txt',
+        stableKey: '/coalesced.txt',
+        kind: 'file',
+        title: 'coalesced.txt',
+        path: '/coalesced.txt'
+      }
+    })
+    const third = runtime.mirrorIndexedDelta({
+      sourceId: 'file-provider',
+      action: 'delete',
+      path: '/coalesced.txt'
+    })
+
+    releaseFirstWrite?.()
+    expect(await Promise.all([first, second, third])).toEqual([true, true, true])
+    // Second and third coalesced into a single applyFileDelta with removedPaths=['/coalesced.txt'] and no upsert.
+    expect(appliedDeltas).toHaveLength(2)
+    expect(appliedDeltas[1].upserts).toBeUndefined()
+    expect(appliedDeltas[1].removedPaths).toEqual(['/coalesced.txt'])
+
+    // 2. Overflow: block in-flight batch, fill maxPendingMirrorTasksPerSource=2 with non-coalescing batches, then overflow.
+    deltaCallCount = 0
+    releaseFirstWrite = null
+    const mkBatch = (name: string): IndexedSourceRecordBatch => ({
+      sourceId: 'file-provider',
+      done: true,
+      records: [
+        {
+          sourceId: 'file-provider',
+          recordId: `file:/${name}`,
+          stableKey: `/${name}`,
+          kind: 'file',
+          title: name,
+          path: `/${name}`
+        }
+      ]
+    })
+    const inFlight = runtime.mirrorIndexedBatch(mkBatch('b0.txt'))
+    const queued1 = runtime.mirrorIndexedBatch(mkBatch('b1.txt'))
+    const queued2 = runtime.mirrorIndexedBatch(mkBatch('b2.txt'))
+    const overflowed = runtime.mirrorIndexedBatch(mkBatch('b3.txt'))
+
+    expect(await overflowed).toBe(false)
+    expect(await queued1).toBe(false)
+    expect(await queued2).toBe(false)
+    releaseFirstWrite?.()
+    await inFlight
+
+    const diag = runtime.getDiagnosticsSnapshot()
+    expect(diag.mirrorOverflowCount).toBe(1)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+  })
+
+  it('falls back to provider.onSearch when hydrator returns null and forwards raw query.text string to hasSearchFilters', async () => {
+    const fakeClient = createFakeClient({
+      searchFiles: vi.fn(async () => ({
+        items: [
+          {
+            path: '/docs/a.txt',
+            name: 'a.txt',
+            extension: 'txt',
+            isDir: false,
+            mtimeSec: 100,
+            mtimeMs: 100_000,
+            score: 90,
+            matchKind: 'substring',
+            matchedRanges: [[0, 1]]
+          }
+        ],
+        stalePaths: [],
+        totalIndexed: 1,
+        bitmapRejected: 0,
+        evaluatedCandidates: 1,
+        durationMs: 1
+      }))
+    })
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    await runtime.mirrorFullSnapshot('file-provider', [
+      {
+        sourceId: 'file-provider',
+        recordId: 'file:/docs/a.txt',
+        stableKey: '/docs/a.txt',
+        kind: 'file',
+        title: 'a.txt',
+        path: '/docs/a.txt'
+      }
+    ])
+
+    const seenFilterInputs: unknown[] = []
+    const { provider, onSearchSpy } = makeFakeProvider('file-provider', 'file', ['authoritative'], {
+      hasSearchFilters: (rawText) => {
+        seenFilterInputs.push(rawText)
+        return rawText.split(/\s+/).includes('ext:pdf')
+      },
+      hydrateHelperFileCandidates: async () => null
+    })
+
+    const wrapped = runtime.wrapProvidersForDelegation([provider], { text: 'hello world' })
+    expect(seenFilterInputs).toEqual(['hello world'])
+    expect(wrapped[0]).not.toBe(provider)
+    expect((wrapped[0] as unknown as { isFastReady(): boolean }).isFastReady()).toBe(true)
+
+    const result = await wrapped[0].onSearch({ text: 'hello world' }, new AbortController().signal)
+    expect(onSearchSpy).toHaveBeenCalledTimes(1)
+    expect(result.items[0].render?.basic?.title).toBe('authoritative')
+  })
 })
