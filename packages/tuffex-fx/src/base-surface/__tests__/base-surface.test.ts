@@ -202,9 +202,11 @@ describe('txBaseSurface', () => {
     const addEventListener = vi.spyOn(HTMLElement.prototype, 'addEventListener')
     const removeEventListener = vi.spyOn(HTMLElement.prototype, 'removeEventListener')
 
-    vi.stubGlobal('MutationObserver', vi.fn(() => {
-      return { observe, disconnect }
-    }))
+    class MockMutationObserver {
+      observe = observe
+      disconnect = disconnect
+    }
+    vi.stubGlobal('MutationObserver', MockMutationObserver)
 
     const wrapper = mountSurface({
       attachTo: document.body,
@@ -239,10 +241,14 @@ describe('txBaseSurface auto-detect motion end', () => {
 
   function mountMotionHarness() {
     fireMutations = null
-    vi.stubGlobal('MutationObserver', vi.fn((cb: MutationCallback) => {
-      fireMutations = records => cb(records as MutationRecord[], {} as MutationObserver)
-      return { observe: vi.fn(), disconnect: vi.fn() }
-    }))
+    class MockMutationObserver {
+      observe = vi.fn()
+      disconnect = vi.fn()
+      constructor(cb: MutationCallback) {
+        fireMutations = records => cb(records as MutationRecord[], {} as MutationObserver)
+      }
+    }
+    vi.stubGlobal('MutationObserver', MockMutationObserver)
 
     const Harness = defineComponent({
       setup() {
