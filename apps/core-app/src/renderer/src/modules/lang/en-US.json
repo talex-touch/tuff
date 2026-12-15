@@ -2608,6 +2608,121 @@
       "launchTerminalFailed": "Couldn't open CLI terminal",
       "slashCommands": "CLI commands"
     },
+    "orchestration": {
+      "lead": {
+        "label": "Lead Tuffer",
+        "modeOrchestrator": "Lead Orchestrator",
+        "modeDirect": "Direct Executor",
+        "workingCount": "{count} running",
+        "waitingCount": "{count} waiting",
+        "idleSummary": "No active sub-sessions",
+        "toggleRail": "Sessions & Board",
+        "openInbox": "Human Inbox",
+        "inboxUnreadAria": "Human Inbox ({count} pending)"
+      },
+      "worktree": {
+        "branchAria": "Git worktree branch: {branch}",
+        "fallback": "Worktree"
+      },
+      "states": {
+        "idle": "Idle",
+        "working": "Working",
+        "waiting_human": "Waiting human",
+        "completed": "Completed",
+        "failed": "Failed",
+        "cancelled": "Cancelled"
+      },
+      "roles": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "peer": "Peer"
+      },
+      "boardStatus": {
+        "open": "Open",
+        "in_progress": "In progress",
+        "blocked": "Blocked",
+        "completed": "Completed",
+        "cancelled": "Cancelled"
+      },
+      "rail": {
+        "title": "Session & Board Rail",
+        "tabs": {
+          "sessions": "Sessions",
+          "board": "Whiteboard"
+        },
+        "refresh": "Refresh",
+        "close": "Close rail",
+        "emptySessionsTitle": "No orchestrated sessions yet",
+        "emptySessionsDesc": "Ask Lead Tuffer to delegate tasks or spawn a worker session to track progress here.",
+        "emptyBoardTitle": "Whiteboard is clear",
+        "emptyBoardDesc": "Shared status cards, branch claims, and linked artifacts from active sessions appear here.",
+        "loadErrorTitle": "Unable to load orchestration state",
+        "retry": "Retry",
+        "pendingInbox": "{count} pending in inbox",
+        "actions": {
+          "steer": "Steer",
+          "steerPlaceholder": "Send a steering note to this session…",
+          "sendSteer": "Send",
+          "cancelSteer": "Cancel",
+          "handoff": "Herdr PTY",
+          "cancelTask": "Cancel",
+          "mergeBack": "Merge Back",
+          "markCompleted": "Mark done"
+        },
+        "artifactsHeading": "Artifacts",
+        "unblocksLabel": "Unblocks",
+        "ownerLabel": "Owner",
+        "artifactPreviewTitle": "Artifact preview",
+        "artifactTruncated": "Preview truncated to the first chunk ({shown} / {total} chars).",
+        "artifactLoadError": "Could not load artifact content.",
+        "steerSent": "Steering note sent",
+        "actionFailed": "Orchestration action failed",
+        "taskCancelled": "Task cancelled",
+        "mergedBack": "Session merged back into thread"
+      },
+      "inbox": {
+        "title": "Human Inbox",
+        "close": "Close inbox",
+        "refresh": "Refresh inbox",
+        "emptyTitle": "All clear",
+        "emptyDesc": "Permission confirmations, blocking agent questions, and budget escalations from background sessions appear here.",
+        "loadErrorTitle": "Unable to load Human Inbox",
+        "jumpToSession": "Open source session",
+        "permissions": {
+          "title": "High-Risk Permission Approvals",
+          "notice": "Requires explicit human confirmation on the host card. Agents can never auto-approve permissions.",
+          "openHostCard": "Review in Host Confirmation",
+          "workspaceLabel": "Workspace",
+          "risk": {
+            "read": "Read",
+            "write": "Write",
+            "execute": "Execute"
+          }
+        },
+        "questions": {
+          "title": "Agent Questions",
+          "blockingBadge": "Blocking",
+          "multiSelectHint": "Select one or more options",
+          "singleSelectHint": "Select an option",
+          "replyPlaceholder": "Add a custom reply or extra context…",
+          "submit": "Send answer",
+          "withdraw": "Dismiss",
+          "resolvedBadge": "Resolved"
+        },
+        "budgets": {
+          "title": "Budget Escalations",
+          "usage": "{current} / {limit}",
+          "extend": "Extend budget",
+          "cancelTask": "Cancel task",
+          "reason": {
+            "hop_depth": "Delegation depth limit reached",
+            "auto_turns": "Auto-turn budget reached",
+            "concurrent_children": "Concurrent worker limit reached",
+            "ping_pong": "Ping-pong loop circuit breaker"
+          }
+        }
+      }
+    },
     "greeting": "What shall we do today?",
     "placeholder": "Ask Tuff to do anything",
     "permission": "Permissions",
@@ -8330,6 +8445,10 @@
       "secretVault": {
         "title": "Zero-Plaintext Secret Vault Broker",
         "desc": "Enable Tuff's built-in Secret Vault broker for external MCP tools and `tuff vault` CLI with on-demand secure desktop prompts, blind command injection, `.gitignore`-guarded `.env` writes, and stream redaction. Never touches OS Keychain."
+      },
+      "sessionOrchestration": {
+        "title": "Lead Tuffer & Multi-Session Orchestration",
+        "desc": "Enable Lead Tuffer (Miko) multi-session orchestration with a collapsible Session & Board Rail, isolated worktree badges, artifact previews, and a unified Human Inbox drawer. All orchestration tables and artifacts stay local-only."
       }
     },
     "secretVault": {

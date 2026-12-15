@@ -1,6 +1,6 @@
 {
   "schema": "talex.touch.sensitive-data-inventory/v1",
-  "updatedAt": "2026-12-08",
+  "updatedAt": "2026-12-15",
   "verificationCommand": "corepack pnpm privacy:inventory:verify",
   "entries": [
     {
@@ -528,6 +528,42 @@
         "apps/core-app/src/main/modules/secret-vault/env-file-writer.ts#symbol=writeVaultEnvFile",
         "apps/core-app/src/main/modules/secret-vault/bridge-server.ts#symbol=startVaultBridgeServer",
         "apps/core-app/src/main/modules/secret-vault/secret-vault.test.ts#test=enforces 401 Bearer auth, 413 256 KiB cap, zero plaintext, and audit integrity over loopback bridge"
+      ]
+    },
+    {
+      "id": "session-orchestration",
+      "classification": "local-orchestration-state-and-redacted-artifacts",
+      "owner": "SessionOrchestrationModule/SessionControlPlane/OrchestrationArtifactStore",
+      "storageLocations": [
+        "database.db local-only: conversation_workspaces orchestration columns (session_role, parent_session_id, root_run_group_id, executor_kind, permission_ceiling, worktree_id, environment_id)",
+        "database.db local-only: orchestration_tasks, orchestration_inbox_items, orchestration_board_items, orchestration_artifacts",
+        "main-owned userData/orchestration-artifacts/: content-addressed (SHA-256) redacted text/diff/report artifacts (max 2 MiB per artifact, 256 MiB total LRU quota)",
+        "main memory only: per-session ephemeral Orchestrator MCP loopback Bearer tokens (revoked on session end; never persisted to disk, logs, or settings)"
+      ],
+      "writers": [
+        "host-only typed SessionOrchestrationEvents (assertHostOwned; gated by betaFeatures.sessionOrchestration)",
+        "main-owned SessionControlPlane single-writer scheduleDbWrite transactions",
+        "main-owned OrchestrationArtifactStore after StreamSecretRedactor sanitization"
+      ],
+      "readers": [
+        "host renderer via typed SessionOrchestrationSdk (bounded DTOs and 64 KiB chunked artifact reads)",
+        "loopback Orchestrator MCP endpoints scoped by per-session memory-only Bearer token and monotonic permission ceiling"
+      ],
+      "exportPolicy": "local-only; excluded from cloud sync allowlist, portable backups, generic renderer storage, and ordinary exports; plaintext credentials and raw session tokens are never persisted or exported",
+      "deletionPolicy": "explicit task/session cleanup, artifact LRU eviction or expires_at purge, Privacy cleanup, or app-data reset removes local SQLite rows and owned userData/orchestration-artifacts files; per-session MCP Bearer tokens are revoked in memory on session end or shutdown",
+      "retentionPolicy": "orchestration tasks, board cards, and inbox records persist locally until explicit cleanup, expiry, or app-data reset; artifacts enforce a 2 MiB per-item cap, 256 MiB total LRU cap, optional expires_at TTL, and 64 KiB chunked reads; session tokens expire on session end",
+      "rendererExposure": "host-only typed SessionOrchestrationSdk DTOs (session summaries, task statuses, redacted inbox prompts, board cards, and bounded 64 KiB redacted artifact chunks); never exposes per-session MCP Bearer tokens or plaintext credentials; plugins, subframes, and non-host windows rejected",
+      "portable": false,
+      "migrationStatus": "additive-0060-primary-owned-local-only-beta-gated",
+      "evidence": [
+        "apps/core-app/src/main/db/schema.ts#symbol=orchestrationTasks",
+        "apps/core-app/src/main/db/schema.ts#symbol=orchestrationInboxItems",
+        "apps/core-app/src/main/db/schema.ts#symbol=orchestrationBoardItems",
+        "apps/core-app/src/main/db/schema.ts#symbol=orchestrationArtifacts",
+        "packages/utils/types/session-orchestration.ts#symbol=clampPermissionCeiling",
+        "packages/utils/transport/sdk/domains/session-orchestration.ts#symbol=SessionOrchestrationEvents",
+        "apps/core-app/src/shared/beta-features.ts#symbol=isSessionOrchestrationEnabled",
+        "apps/core-app/src/main/db/session-orchestration-schema.test.ts#test=applies full migration chain through 0060 idempotently with expected tables, columns, and indexes"
       ]
     }
   ]

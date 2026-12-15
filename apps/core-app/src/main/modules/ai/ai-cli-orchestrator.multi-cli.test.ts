@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => {
     piExecute: vi.fn(),
     piStop: vi.fn(async () => undefined),
     piCancel: vi.fn(() => false),
+    piSyncSteers: vi.fn(() => true),
     piIsRunActive: vi.fn(() => false),
     worktreeAcquire: vi.fn(async (opts: { runId: string; repoRoot: string }) => {
       const lease = {
@@ -331,6 +332,7 @@ vi.mock('./pi-agent-runtime-host', async (importOriginal) => {
       isRunActive = mocks.piIsRunActive
       execute = mocks.piExecute
       cancel = mocks.piCancel
+      syncSteers = mocks.piSyncSteers
     },
     resolvePiRuntimeToolSpecs: vi.fn(() => [])
   }
@@ -1449,6 +1451,215 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
       expect(mocks.runs.get('run-resume-append-fail')?.status).toBe('queued')
       expect(mocks.runs.get('run-resume-append-fail')?.metadata?.recoveryAttempts).toBeUndefined()
       expect(codexSpawnSpy).not.toHaveBeenCalled()
+    })
+
+    it('routes syncRunSteers to CliAgentRuntimeHost for active external CLI runs and falls back to Pi runtimeHost otherwise', async () => {
+      const steerCalls: unknown[] = []
+      let releaseTurn: (() => void) | undefined
+      const triggerReleaseTurn = (): void => {
+        const fn = releaseTurn
+        releaseTurn = undefined
+        fn?.()
+      }
+      let capturedRunId = ''
+
+      const fakeOmpClient = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => fakeOmpClient),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async () => ({
+          sessionId: 'omp-orch-steer-1',
+          nativeSessionId: 'omp-orch-steer-1',
+          protocol: 'acp' as const,
+          supportsSteering: true,
+          steer: vi.fn(async (content: unknown) => {
+            steerCalls.push(content)
+          }),
+          promptStream: async function* () {
+            await new Promise<void>((resolve) => {
+              releaseTurn = resolve
+            })
+            yield { type: 'delta' as const, text: 'steered-omp-done' }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+      }
+      vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeOmpClient as unknown as OmpAcpClient)
+
+      mocks.profiles.set(OMP_CLI_PROFILE_ID, makeProfile(OMP_CLI_PROFILE_ID))
+      mocks.piSyncSteers.mockClear()
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      const events: Array<{ type: string; payload?: Record<string, unknown> }> = []
+      const runPromise = orchestrator.executeWorkspace(
+        {
+          objective: 'Run OMP with mid-turn steer',
+          profileId: OMP_CLI_PROFILE_ID,
+          sessionId: 'conv-orch-steer',
+          cwd: '/tmp'
+        },
+        {
+          conversationId: 'conv-orch-steer',
+          turnId: 'turn-orch-steer',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined,
+          onRunActive: (runId) => {
+            capturedRunId = runId
+          },
+          onEvent: async (event) => {
+            events.push({ type: event.type, payload: event.payload as Record<string, unknown> })
+          }
+        }
+      )
+
+      for (let i = 0; i < 40 && (!capturedRunId || !releaseTurn); i += 1) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      expect(capturedRunId).toBeTruthy()
+
+      const items = [{ id: 's-1', text: 'Switch to quick check', createdAt: 1234 }]
+      expect(orchestrator.syncRunSteers(capturedRunId, items)).toBe(true)
+      expect(mocks.piSyncSteers).not.toHaveBeenCalled()
+
+      await new Promise((r) => setTimeout(r, 20))
+      expect(steerCalls).toEqual(['Switch to quick check'])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'steer_consumed',
+          payload: { steerId: 's-1', text: 'Switch to quick check', createdAt: 1234 }
+        })
+      )
+
+      // Non-CLI runId routes to Pi runtimeHost.syncSteers
+      expect(orchestrator.syncRunSteers('pi-run-99', items)).toBe(true)
+      expect(mocks.piSyncSteers).toHaveBeenCalledWith('pi-run-99', items, undefined)
+
+      triggerReleaseTurn()
+      await expect(runPromise).resolves.toMatchObject({ output: 'steered-omp-done' })
+      await orchestrator.shutdown()
+    })
+
+    it('auto-injects scoped tuff-orchestrator loopback MCP into external CLI runs and revokes token in finally on completion and cancel', async () => {
+      const receivedMcpConfigs: Array<unknown> = []
+      const revokedRunIds: string[] = []
+      let releaseTurn: (() => void) | undefined
+
+      const fakeOmpClient = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => fakeOmpClient),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async (params: { mcpServers?: unknown[] }) => {
+          receivedMcpConfigs.push(params.mcpServers ?? [])
+          return {
+            sessionId: `omp-orch-mcp-${receivedMcpConfigs.length}`,
+            nativeSessionId: `omp-orch-mcp-${receivedMcpConfigs.length}`,
+            protocol: 'acp' as const,
+            supportsSteering: false,
+            promptStream: async function* () {
+              if (receivedMcpConfigs.length === 2) {
+                await new Promise<void>((resolve) => {
+                  releaseTurn = resolve
+                })
+              }
+              yield { type: 'delta' as const, text: 'omp-with-orch-mcp' }
+            },
+            cancel: vi.fn(async () => {
+              releaseTurn?.()
+            }),
+            close: vi.fn(async () => undefined)
+          }
+        })
+      }
+      vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeOmpClient as unknown as OmpAcpClient)
+      mocks.profiles.set(OMP_CLI_PROFILE_ID, makeProfile(OMP_CLI_PROFILE_ID))
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      orchestrator.setOrchestrationBridge({
+        isEnabled: () => true,
+        resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+          callerSessionId: sessionId,
+          callerRunId: runId,
+          permissionCeiling: fallbackPermissionCeiling,
+          hopDepth: 0,
+          runGroupId: `rg_${sessionId}`,
+          environmentId: 'local'
+        }),
+        issueSessionEndpoint: async (scope) => ({
+          url: 'http://127.0.0.1:44123/mcp',
+          port: 44123,
+          token: `tuff_orch_${scope.callerRunId}`,
+          tokenId: `tid_${scope.callerRunId}`,
+          scope,
+          revoke: () => {
+            revokedRunIds.push(scope.callerRunId)
+          }
+        }),
+        getDispatcher: () => null
+      })
+
+      // 1) Normal completion injects scoped tuff-orchestrator MCP and revokes in finally
+      const completed = await orchestrator.executeOrchestrated(
+        {
+          objective: 'Run with orchestrator MCP',
+          profileId: OMP_CLI_PROFILE_ID,
+          cwd: '/tmp'
+        },
+        {
+          callerSessionId: 'sess-omp-1',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-omp',
+          environmentId: 'local'
+        },
+        { runId: 'run-omp-orch-1' }
+      )
+      expect(completed.status).toBe('completed')
+      expect(receivedMcpConfigs[0]).toEqual([
+        {
+          name: 'tuff-orchestrator',
+          type: 'http',
+          url: 'http://127.0.0.1:44123/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer tuff_orch_run-omp-orch-1' }]
+        }
+      ])
+      expect(revokedRunIds).toContain('run-omp-orch-1')
+
+      // 2) Cancelled run immediately revokes scoped token via cancelRun()
+      const pendingRun = orchestrator.executeOrchestrated(
+        {
+          objective: 'Cancel mid-turn',
+          profileId: OMP_CLI_PROFILE_ID,
+          cwd: '/tmp'
+        },
+        {
+          callerSessionId: 'sess-omp-2',
+          permissionCeiling: 'review',
+          hopDepth: 1,
+          runGroupId: 'rg-omp',
+          environmentId: 'local'
+        },
+        { runId: 'run-omp-orch-2' }
+      )
+      for (let i = 0; i < 40 && !releaseTurn; i += 1) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      await orchestrator.cancelRun('run-omp-orch-2')
+      expect(revokedRunIds).toContain('run-omp-orch-2')
+      await pendingRun
+      expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
+
+      orchestrator.setOrchestrationBridge(null)
+      await orchestrator.shutdown()
     })
   })
 })

@@ -15,6 +15,7 @@ export {
   GEMINI_ACP_ARGS_ENV,
   localAiCliProviderForKind,
   parseWorktreeRequestOptions,
+  resolveCanonicalAcpArgs,
   resolveCliDriver,
   resolveCliPermissionRisk,
   resolveCliProfileKind,

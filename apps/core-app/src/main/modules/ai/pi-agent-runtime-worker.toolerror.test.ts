@@ -129,6 +129,42 @@ describe('a run whose tool call failed', () => {
     expect(JSON.stringify(result)).toContain('TOOL_RESOURCE_ACCESS_DENIED')
   })
 
+  it('completes in-place when inline confirmation returns TOOL_APPROVAL_DENIED or TOOL_CONFIRMATION_UNAVAILABLE', async () => {
+    const deniedSeen: unknown[] = []
+    const deniedOutcome = await play(
+      startPayload('run_inline_denied'),
+      'TOOL_APPROVAL_DENIED: Tool request was denied.',
+      (request, index) => {
+        deniedSeen.push(...request.messages)
+        return triesToWriteThenAnswers(request, index)
+      }
+    )
+    expect(deniedOutcome).toEqual({
+      kind: 'completed',
+      output: 'Here is the full HTML, since I could not save it.'
+    })
+    expect(
+      JSON.stringify(deniedSeen.find((m) => (m as { role?: string }).role === 'toolResult'))
+    ).toContain('TOOL_APPROVAL_DENIED')
+
+    const unavailableSeen: unknown[] = []
+    const unavailableOutcome = await play(
+      startPayload('run_inline_unavailable'),
+      'TOOL_CONFIRMATION_UNAVAILABLE: Tool confirmation surface is unavailable.',
+      (request, index) => {
+        unavailableSeen.push(...request.messages)
+        return triesToWriteThenAnswers(request, index)
+      }
+    )
+    expect(unavailableOutcome).toEqual({
+      kind: 'completed',
+      output: 'Here is the full HTML, since I could not save it.'
+    })
+    expect(
+      JSON.stringify(unavailableSeen.find((m) => (m as { role?: string }).role === 'toolResult'))
+    ).toContain('TOOL_CONFIRMATION_UNAVAILABLE')
+  })
+
   it('still fails when the tool error is approval: that one waits for the user', async () => {
     const outcome = await play(
       startPayload('run_approval'),

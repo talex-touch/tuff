@@ -717,7 +717,8 @@ describe('AiCliOrchestrator OMP ACP runtime wiring', () => {
     expect(cancelledRun.error).toBe('AI_RUN_CANCELLED: AI run was cancelled.')
     expect(orchestrator.isPrivacyRunProtected(activeRun.id)).toBe(false)
     expect(sessionCancelSpy).toHaveBeenCalled()
-    expect(sessionCloseSpy).toHaveBeenCalled()
+    // Healthy pooled sessions are preserved across user cancel so follow-up turns avoid cold restarts.
+    expect(sessionCloseSpy).not.toHaveBeenCalled()
 
     // Now test shutdown() draining an active OMP run with zero leaked processes
     const shutdownRunPromise = orchestrator.execute({
@@ -729,6 +730,7 @@ describe('AiCliOrchestrator OMP ACP runtime wiring', () => {
 
     const interruptedRun = await shutdownRunPromise
     expect(interruptedRun.status).toBe('interrupted')
+    expect(sessionCloseSpy).toHaveBeenCalled()
     expect(clientCloseSpy).toHaveBeenCalled()
   })
 

@@ -100,7 +100,7 @@ describe('AgentManager task lifecycle', () => {
 
     execution.resolve(createResult(taskId, AgentStatus.CANCELLED, false, 'cancelled'))
     await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce())
-    await vi.waitFor(() => expect(manager.getTaskStatus(taskId)).toBe(AgentStatus.COMPLETED))
+    await vi.waitFor(() => expect(manager.getTaskStatus(taskId)).toBe(AgentStatus.CANCELLED))
 
     expect(cancelled).toHaveBeenCalledWith({ taskId })
     expect(completed).not.toHaveBeenCalled()
@@ -141,7 +141,7 @@ describe('AgentManager task lifecycle', () => {
     expect(cancel).toHaveBeenCalledWith(task.id)
 
     execution.resolve(createResult(task.id, AgentStatus.CANCELLED, false, 'cancelled'))
-    await vi.waitFor(() => expect(manager.getTaskStatus(task.id)).toBe(AgentStatus.COMPLETED))
+    await vi.waitFor(() => expect(manager.getTaskStatus(task.id)).toBe(AgentStatus.CANCELLED))
   })
 
   it('projects success and ordinary failure to exactly one terminal event each', async () => {
@@ -193,6 +193,9 @@ describe('AgentManager task lifecycle', () => {
       error: 'ordinary failure'
     })
     expect(cancelled).not.toHaveBeenCalled()
+    expect(manager.getTaskStatus('task-success')).toBe(AgentStatus.COMPLETED)
+    expect(manager.getTaskStatus('task-failure')).toBe(AgentStatus.FAILED)
+    expect(manager.getTaskStatus('task-never-submitted')).toBe(AgentStatus.IDLE)
     expect(manager.getStats().runtime).toMatchObject({
       completedTasks: 1,
       failedTasks: 1
@@ -226,7 +229,7 @@ describe('AgentManager task lifecycle', () => {
       })
     )
     await vi.waitFor(() =>
-      expect(manager.getTaskStatus('task-sync-failure')).toBe(AgentStatus.COMPLETED)
+      expect(manager.getTaskStatus('task-sync-failure')).toBe(AgentStatus.FAILED)
     )
     expect(failed).toHaveBeenCalledOnce()
     expect(manager.getStats().runtime).toMatchObject({ activeTasks: 0, failedTasks: 1 })
@@ -319,6 +322,32 @@ describe('AgentManager task lifecycle', () => {
     expect(dependencyMocks.clearAgents).toHaveBeenCalledOnce()
     expect(dependencyMocks.clearTools).toHaveBeenCalledOnce()
     expect(manager.getStats().runtime.activeTasks).toBe(0)
+    expect(manager.getTaskStatus('task-shutdown-first')).toBe(AgentStatus.IDLE)
     await expect(manager.cancelTask('probe-after-drain')).resolves.toBe(false)
+  })
+
+  it('returns IDLE for unknown task IDs and tracks rejected async execution as FAILED', async () => {
+    const manager = new AgentManager()
+    await manager.init()
+    expect(manager.getTaskStatus('unknown-task-id')).toBe(AgentStatus.IDLE)
+
+    const failed = vi.fn()
+    manager.setTaskRuntime(
+      async () => {
+        throw new Error('async runtime failure')
+      },
+      () => false
+    )
+    manager.on('task:failed', failed)
+
+    const taskId = await manager.executeTask({
+      id: 'task-async-reject',
+      agentId: 'agent-safe',
+      type: 'execute',
+      input: null
+    })
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    expect(manager.getTaskStatus(taskId)).toBe(AgentStatus.FAILED)
+    expect(manager.getTaskStatus('still-unknown')).toBe(AgentStatus.IDLE)
   })
 })

@@ -581,6 +581,7 @@ const _appSettingOriginData = {
     browserWorkspace: true,
     herdrRuntime: true,
     secretVault: false,
+    sessionOrchestration: false,
   },
   browserWorkspace: {
     adblock: {

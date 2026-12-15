@@ -69,6 +69,9 @@
   - **MCP 断连端到端 UI 呈现实闭环（`#971`）**：`ToolRegistry`（读取 `result.error.detail` 保留 `MCP_*` 错误码）-> `PiAgentRuntimeHost`/worker/protocol -> `HomeMessageRow.vue`（`mcp-tool-failure.ts`）、`HomePreviewActivity.vue` 与中英文 i18n，端到端向用户暴露断连原因与可操作修复动作。
   - **ContextHygiene P2/P3 记忆治理与 `#970` 重试观测**：落地 P2/P3 TTL 与使用频率衰减、显式 `supersedes` 与 `conflictKey` 持久化（不含 `topic:*` 误替换、排除 URL 误提取、拒绝已 tombstone ID 覆盖活记忆及 `shouldSupersede: false` 保留显式取代），并在 `tuff-intelligence-runtime.ts` 补齐 `#970` 工具重试日志可观测性；同步补齐 `intelligence-wave-b.regression.test.ts`（SSE 断线、鉴权与渠道矩阵集成回归，严守“调度器决定执行器”不变量）。
   - **macOS AX 单窗聚焦 & 规范权限阻断原因**：`plugin-window-manager-capabilities.ts` 实现基于稳定原生窗口 ID（`:id:`）的逐窗枚举与 `AXRaise` 聚焦（完全移除不安全的 `:ax:` 位次替补并在无稳定身份时 fail-closed），同时将 `System Events` Apple Event 拒绝纳入 `permission-required`（注册于 `@talex-touch/utils` `PLUGIN_BLOCKED_REASONS.PERMISSION_REQUIRED`）并接入 `touch-window-manager` 授权引导态；真实 macOS 物理窗口实测仍待人工窗口复核。
+- **2026-12-15 Tuffer Session Orchestration v1（已确认架构 · Phase 0–3 实施中，不改变 CoreBox AI Ask Stable 路径与上方 R2 门禁）**：
+  - PRD：[`tuffer-session-orchestration-prd.md`](./03-features/tuffer-session-orchestration-prd.md) ｜ 实施计划：[`tuffer-session-orchestration-plan.md`](./04-implementation/tuffer-session-orchestration-plan.md) ｜ 主进程工程契约：[`session-orchestration-contracts.md`](../engineering/specs/main-process/session-orchestration-contracts.md)。
+  - 已确认三项架构口径：① 主 Tuffer（Lead）默认内置 `PiAgentRuntimeHost`，支持设置内可选外部 CLI 覆盖；② 编排控制面表（`0060` 迁移）与 Artifact 存储强制 Local-Only（不入云同步）；③ 受 `betaFeatures.sessionOrchestration`（默认 `false`）门控，按 Phase 0–3 并行推进并在收口前执行 `workmac` 实机测试验证。
 
 ## 已完成
 

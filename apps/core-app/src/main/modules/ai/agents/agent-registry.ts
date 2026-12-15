@@ -65,7 +65,7 @@ export interface AgentExecutionContext {
  */
 interface RegisteredAgent {
   descriptor: AgentDescriptor
-  impl: AgentImpl
+  impl?: AgentImpl
   registeredAt: number
 }
 
@@ -76,16 +76,16 @@ export class AgentRegistry {
   private agents: Map<string, RegisteredAgent> = new Map()
 
   /**
-   * Register a new agent
+   * Register a new agent descriptor (with optional legacy implementation)
    */
-  registerAgent(descriptor: AgentDescriptor, impl: AgentImpl): void {
+  registerAgent(descriptor: AgentDescriptor, impl?: AgentImpl): void {
     if (this.agents.has(descriptor.id)) {
       logWarn(`Agent ${descriptor.id} already registered, replacing`)
     }
 
     this.agents.set(descriptor.id, {
       descriptor,
-      impl,
+      ...(impl ? { impl } : {}),
       registeredAt: Date.now()
     })
 
@@ -103,7 +103,7 @@ export class AgentRegistry {
     }
 
     // Call destroy if available
-    if (agent.impl.destroy) {
+    if (agent.impl?.destroy) {
       agent.impl.destroy().catch((err) => {
         logWarn(`Error destroying agent ${agentId}: ${err}`)
       })
@@ -134,7 +134,7 @@ export class AgentRegistry {
    */
   getImpl(agentId: string): AgentImpl | null {
     const agent = this.agents.get(agentId)
-    return agent?.impl || null
+    return agent?.impl ?? null
   }
 
   /**
@@ -231,7 +231,7 @@ export class AgentRegistry {
    */
   clear(): void {
     for (const [id, agent] of this.agents) {
-      if (agent.impl.destroy) {
+      if (agent.impl?.destroy) {
         agent.impl.destroy().catch((err) => {
           logWarn(`Error destroying agent ${id}: ${err}`)
         })

@@ -12,6 +12,7 @@ import type {
   CliRuntimeClient,
   CliRuntimeSession,
   CliRuntimeSessionOptions,
+  CliRuntimeSteerOptions,
   CliRuntimeStreamEvent,
   CliRuntimeToolCall,
   CodexAppServerSpawnOptions,
@@ -315,11 +316,25 @@ interface CodexNotificationEntry {
   params: Record<string, unknown>
 }
 
+function isJsonRpcMethodNotFoundError(error: unknown): boolean {
+  return Boolean(
+    error
+    && typeof error === 'object'
+    && 'code' in error
+    && (error as { code?: unknown }).code === -32601,
+  )
+}
+
 export class CodexAppServerSession implements CliRuntimeSession {
   readonly protocol = 'codex-app-server' as const
-  readonly supportsSteering = false
+  private _supportsSteering = true
   private activeTurnId: string | undefined
+  private turnStartPromise: Promise<string | undefined> | null = null
   private turnInFlight = false
+
+  get supportsSteering(): boolean {
+    return this._supportsSteering
+  }
 
   get nativeSessionId(): string {
     return this.sessionId
@@ -348,6 +363,19 @@ export class CodexAppServerSession implements CliRuntimeSession {
 
     this.turnInFlight = true
     this.activeTurnId = undefined
+    let resolveTurnReady: ((turnId: string | undefined) => void) | null = null
+    let turnReadySettled = false
+    const settleTurnReady = (turnId: string | undefined): void => {
+      if (turnReadySettled)
+        return
+      turnReadySettled = true
+      const resolverFn = resolveTurnReady
+      resolveTurnReady = null
+      resolverFn?.(turnId)
+    }
+    this.turnStartPromise = new Promise<string | undefined>((resolve) => {
+      resolveTurnReady = resolve
+    })
 
     const eventQueue: CliRuntimeStreamEvent[] = []
     let resolver: (() => void) | null = null
@@ -497,6 +525,15 @@ export class CodexAppServerSession implements CliRuntimeSession {
           return
         }
 
+        if (method === 'turn/started') {
+          const startedTurnId = readNonEmptyString(turnObj?.id, params.turnId)
+          if (startedTurnId) {
+            this.activeTurnId = startedTurnId
+            settleTurnReady(startedTurnId)
+          }
+          return
+        }
+
         if (method === 'turn/completed') {
           const usage = parseCodexUsage(params)
           if (usage) {
@@ -550,8 +587,10 @@ export class CodexAppServerSession implements CliRuntimeSession {
         if (turnId) {
           this.activeTurnId = turnId
         }
+        settleTurnReady(this.activeTurnId)
       })
       .catch((err) => {
+        settleTurnReady(undefined)
         failStream(err instanceof Error ? err : new Error(String(err)))
       })
 
@@ -580,11 +619,55 @@ export class CodexAppServerSession implements CliRuntimeSession {
         throw failure
     }
     finally {
+      settleTurnReady(this.activeTurnId)
       signal?.removeEventListener('abort', onAbort)
       unsubscribeNotif()
       unsubscribeDisconnect()
       this.activeTurnId = undefined
+      this.turnStartPromise = null
       this.turnInFlight = false
+    }
+  }
+
+  async steer(
+    content: string | AcpPromptContent[],
+    options: CliRuntimeSteerOptions = {},
+  ): Promise<void> {
+    if (options.signal?.aborted)
+      return
+    if (!this._supportsSteering) {
+      throw new Error('Codex app-server session does not support mid-turn steering')
+    }
+    if (this.client.isClosed()) {
+      throw new Error('Codex app-server client is closed')
+    }
+    if (!this.turnInFlight) {
+      throw new Error('Codex app-server session has no active turn to steer')
+    }
+
+    const turnId = this.activeTurnId ?? (this.turnStartPromise ? await this.turnStartPromise : undefined)
+    if (options.signal?.aborted)
+      return
+    if (!this.turnInFlight || !turnId) {
+      throw new Error('Codex app-server active turn id is unavailable for steering')
+    }
+
+    const input = formatCodexInput(content)
+    if (input.length === 0)
+      return
+
+    try {
+      await this.client.sendRequest('turn/steer', {
+        threadId: this.sessionId,
+        expectedTurnId: turnId,
+        input,
+      })
+    }
+    catch (error) {
+      if (isJsonRpcMethodNotFoundError(error)) {
+        this._supportsSteering = false
+      }
+      throw error
     }
   }
 
@@ -873,7 +956,11 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
         const errObj = asRecord(msg.error)
         if (errObj) {
           const errMsg = readNonEmptyString(errObj.message) ?? `JSON-RPC error ${String(errObj.code ?? '')}`
-          pending.reject(new Error(errMsg))
+          const rpcErr = new Error(errMsg) as Error & { code?: number }
+          if (typeof errObj.code === 'number') {
+            rpcErr.code = errObj.code
+          }
+          pending.reject(rpcErr)
         }
         else {
           pending.resolve(msg.result)
