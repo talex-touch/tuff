@@ -26,6 +26,7 @@ These guides help you **ask the right questions before coding**.
 | [Multi-Session Collaboration Guide](./multi-session-collab-guide.md) | Work safely while other sessions write the repo | Shared-file commits, CDP driving, parallel agent dispatch |
 | [Guard Thinking Guide](./guard-thinking-guide.md) | Write checks that fail when the thing they protect breaks | Adding a test, a CI gate, a ratchet, or any absence scan |
 | [Branch and Release Policy](./branch-and-release.md) | Which branches may exist, and where a tag is allowed to land | Creating a branch, cutting a beta, tagging a release |
+| [TuffEx Verticals npm Bootstrap](./tuffex-verticals-npm-bootstrap.md) | One-time npm package creation and OIDC Trusted Publisher setup for Layer 2 TuffEx vertical packages | First-time npm publish of `@talex-touch/tuffex-{fx,ai,charts,editors,terminal}` |
 
 ---
 
