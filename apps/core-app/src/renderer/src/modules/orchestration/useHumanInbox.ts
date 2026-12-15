@@ -149,7 +149,8 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
 
   const pendingCount = computed(() => {
     const localPending = items.value.filter((item) => item.status === 'pending').length
-    if (serverPendingCount.value === null) return localPending
+    const sessionFilter = toValue(options.sessionId)
+    if (sessionFilter || serverPendingCount.value === null) return localPending
     return Math.max(serverPendingCount.value, localPending)
   })
 
@@ -179,10 +180,15 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
 
   function applyInboxPush(payload: OrchestrationInboxUpdatedPayload): void {
     if (disposed || !isEnabled.value) return
+    const sessionFilter = toValue(options.sessionId)
     if (payload.item?.id) {
       upsertItem(payload.item)
     }
-    if (typeof payload.pendingCount === 'number' && Number.isFinite(payload.pendingCount)) {
+    if (
+      !sessionFilter &&
+      typeof payload.pendingCount === 'number' &&
+      Number.isFinite(payload.pendingCount)
+    ) {
       serverPendingCount.value = Math.max(0, Math.floor(payload.pendingCount))
     }
   }
@@ -217,8 +223,9 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       const result = await getSdk().listInbox(request)
       if (disposed || generation !== refreshGeneration || !isEnabled.value) return
       items.value = sortInboxItems(result.items ?? [])
-      serverPendingCount.value =
-        typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
+      serverPendingCount.value = sessionId
+        ? null
+        : typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
           ? Math.max(0, Math.floor(result.pendingCount))
           : items.value.filter((item) => item.status === 'pending').length
       hasLoadedOnce.value = true

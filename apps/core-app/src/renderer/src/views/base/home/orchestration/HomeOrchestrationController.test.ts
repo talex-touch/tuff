@@ -13,7 +13,7 @@ import HomeOrchestrationController from './HomeOrchestrationController.vue'
 enableAutoUnmount(afterEach)
 
 const mocks = vi.hoisted(() => ({
-  sendSession: vi.fn(async () => ({ sessionId: 's-1', accepted: true, mode: 'steer' as const })),
+  sendSession: vi.fn(async () => ({ sessionId: 's-1', accepted: true, mode: 'auto' as const })),
   answerInboxQuestion: vi.fn(async ({ inboxItemId }: { inboxItemId: string }) => ({
     item: {
       id: inboxItemId,
@@ -197,7 +197,8 @@ describe('HomeOrchestrationController', () => {
     expect(wrapper.find('[data-testid="home-lead-status-strip"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="orchestration-inbox-badge"]').text()).toContain('1')
 
-    // Toggle Session Rail open and steer the worker session
+    // Toggle Session Rail open and steer the worker session (must send mode: 'auto'
+    // so non-steering executors like cli-claude-stream queue cleanly instead of rejecting)
     await wrapper.get('[data-testid="orchestration-rail-toggle"]').trigger('click')
     await wrapper.get('[data-testid="rail-steer-toggle-s-1"]').trigger('click')
     await wrapper.get('[data-testid="rail-steer-form-s-1"] input').setValue('Check edge cases')
@@ -206,7 +207,7 @@ describe('HomeOrchestrationController', () => {
     expect(mocks.sendSession).toHaveBeenCalledWith({
       sessionId: 's-1',
       message: 'Check edge cases',
-      mode: 'steer'
+      mode: 'auto'
     })
 
     // Open Human Inbox drawer and answer the blocking question

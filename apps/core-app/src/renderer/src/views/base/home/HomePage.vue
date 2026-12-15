@@ -452,12 +452,17 @@ const {
   --tx-fill-color-blank: var(--shell-bg);
   --tx-bg-color: var(--shell-bg);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
   width: 100%;
   height: 100%;
   container-type: inline-size;
   overflow: hidden;
+
+  &.has-orchestration {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
 
   &.is-resizing-panel {
     user-select: none;
@@ -478,11 +483,15 @@ const {
 
 .HomePage-Body {
   grid-column: 1;
-  grid-row: 3;
+  grid-row: 2;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   position: relative;
+
+  .HomePage.has-orchestration & {
+    grid-row: 3;
+  }
 
   .HomePage.conversing:not(.has-orchestration) & {
     grid-row: 1 / -1;
@@ -491,6 +500,12 @@ const {
 
   .HomePage.conversing.has-orchestration & {
     overflow: hidden;
+  }
+}
+
+@container (max-width: 800px) {
+  .HomePage.has-orchestration :deep(.HomePage-PanelSlot:not(.is-shell-docked)) {
+    grid-row: 4;
   }
 }
 

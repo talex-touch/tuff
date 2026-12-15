@@ -260,6 +260,58 @@ describe('useHumanInbox', () => {
     expect(inbox.pendingCount.value).toBe(0)
   })
 
+  it('keeps session-scoped pendingCount isolated from global push updates for other sessions', async () => {
+    const harness = createHarness()
+    harness.listInbox.mockResolvedValue({
+      items: [makeQuestionItem('q-scoped')],
+      pendingCount: 1
+    })
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true, sessionId: 'sess-w2' }))!
+    cleanups.push(() => scope.stop())
+
+    await inbox.refresh()
+    expect(inbox.items.value).toHaveLength(1)
+    expect(inbox.pendingCount.value).toBe(1)
+
+    // Global push for a different session carries global pendingCount = 9; scoped count must stay 1
+    for (const listener of harness.inboxListeners) {
+      listener({
+        item: { ...makePermissionItem('perm-other'), sessionId: 'sess-other' },
+        pendingCount: 9,
+        reason: 'created'
+      })
+    }
+    expect(inbox.items.value).toHaveLength(1)
+    expect(inbox.pendingCount.value).toBe(1)
+
+    // Push for the matching session updates both items and scoped pendingCount accurately
+    for (const listener of harness.inboxListeners) {
+      listener({
+        item: { ...makeQuestionItem('q-scoped-2'), sessionId: 'sess-w2' },
+        pendingCount: 10,
+        reason: 'created'
+      })
+    }
+    expect(inbox.items.value).toHaveLength(2)
+    expect(inbox.pendingCount.value).toBe(2)
+
+    // Resolving one matching-session item drops scoped pendingCount back to 1
+    for (const listener of harness.inboxListeners) {
+      listener({
+        item: {
+          ...makeQuestionItem('q-scoped-2'),
+          sessionId: 'sess-w2',
+          status: 'answered',
+          resolvedAt: 500
+        },
+        pendingCount: 9,
+        reason: 'answered'
+      })
+    }
+    expect(inbox.pendingCount.value).toBe(1)
+  })
+
   it('does zero work when disabled and cleans up push subscription on disable or unmount', async () => {
     const harness = createHarness()
     const enabled = ref(false)

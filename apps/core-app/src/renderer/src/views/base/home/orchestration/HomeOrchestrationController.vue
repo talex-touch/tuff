@@ -66,10 +66,13 @@ function openSession(sessionId: string): void {
 
 async function handleSteer(payload: { sessionId: string; message: string }): Promise<void> {
   try {
+    // Use 'auto' so Main steers live when the executor supports steering and is working,
+    // queues cleanly when working without live steer support (e.g. cli-claude-stream /
+    // un-negotiated ACP CLIs), and dispatches normally when idle.
     await orchestration.sendSession({
       sessionId: payload.sessionId,
       message: payload.message,
-      mode: 'steer'
+      mode: 'auto'
     })
     toast.success(t('home.orchestration.rail.steerSent'))
   } catch (error) {
@@ -269,7 +272,7 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
 
 .HomeOrchestrationController-RailSlot {
   grid-column: 3;
-  grid-row: 1 / -1;
+  grid-row: 1 / 4;
   min-height: 0;
   height: 100%;
   overflow: hidden;
