@@ -248,30 +248,7 @@ export class ToolRegistry {
    * Validate input against JSON schema (basic validation)
    */
   private validateInput(input: unknown, schema: JsonSchema): string | null {
-    if (!schema) return null
-
-    // Basic type validation
-    const inputType = input === null ? 'null' : Array.isArray(input) ? 'array' : typeof input
-    if (schema.type && schema.type !== inputType) {
-      return `Expected ${schema.type}, got ${inputType}`
-    }
-
-    // Required fields validation for objects
-    if (
-      schema.type === 'object' &&
-      schema.required &&
-      typeof input === 'object' &&
-      input !== null
-    ) {
-      const obj = input as Record<string, unknown>
-      for (const field of schema.required) {
-        if (!Object.hasOwn(obj, field)) {
-          return `Missing required field: ${field}`
-        }
-      }
-    }
-
-    return null
+    return validateToolInputAgainstSchema(input, schema)
   }
 
   /**
@@ -323,6 +300,35 @@ export const toolRegistry = new ToolRegistry()
 // ============================================================================
 // Built-in Tool Helpers
 // ============================================================================
+
+/**
+ * Validate tool input against a JSON schema (basic structural + required fields check).
+ * Shared by ToolRegistry and UnifiedToolCatalog so native and bridged tools enforce one contract.
+ */
+export function validateToolInputAgainstSchema(
+  input: unknown,
+  schema: JsonSchema | undefined
+): string | null {
+  if (!schema) return null
+
+  // Basic type validation
+  const inputType = input === null ? 'null' : Array.isArray(input) ? 'array' : typeof input
+  if (schema.type && schema.type !== inputType) {
+    return `Expected ${schema.type}, got ${inputType}`
+  }
+
+  // Required fields validation for objects
+  if (schema.type === 'object' && schema.required && typeof input === 'object' && input !== null) {
+    const obj = input as Record<string, unknown>
+    for (const field of schema.required) {
+      if (!Object.hasOwn(obj, field)) {
+        return `Missing required field: ${field}`
+      }
+    }
+  }
+
+  return null
+}
 
 /**
  * Create a simple tool definition

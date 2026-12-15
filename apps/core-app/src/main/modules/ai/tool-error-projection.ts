@@ -5,6 +5,7 @@ export const STABLE_TOOL_ERRORS = {
   TOOL_NOT_FOUND: 'Tool is not available.',
   TOOL_INPUT_INVALID: 'Tool input is invalid.',
   TOOL_APPROVAL_DENIED: 'Tool request was denied.',
+  TOOL_CONFIRMATION_UNAVAILABLE: 'Tool confirmation surface is unavailable.',
   TOOL_EXECUTION_ABORTED: 'Tool execution was cancelled.',
   TOOL_EXECUTION_TIMEOUT: 'Tool execution timed out.',
   TOOL_RESOURCE_NOT_FOUND: 'The requested resource was not found.',

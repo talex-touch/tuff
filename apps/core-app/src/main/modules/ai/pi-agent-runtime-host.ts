@@ -41,8 +41,28 @@ import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
 import { tuffIntelligence } from './intelligence-sdk'
 import { toolGatewayModule } from '../tool-gateway'
+import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
+import { isRememberable, type ToolRisk } from '../tool-gateway/tool-registry'
 import { intelligenceMcpRegistry } from './intelligence-mcp-registry'
-import { CLI_PROFILE_PROVIDER_MAP } from './providers/pi-cli-runtime'
+import {
+  ANTIGRAVITY_CLI_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  CLI_PROFILE_PROVIDER_MAP,
+  CODEX_CLI_PROVIDER_ID,
+  CURSOR_CLI_PROVIDER_ID,
+  GEMINI_CLI_PROVIDER_ID,
+  isPiCliProviderConfig,
+  KIRO_CLI_PROVIDER_ID,
+  OMP_CLI_PROVIDER_ID,
+  OPENCODE_CLI_PROVIDER_ID,
+  PI_CLI_PROVIDER_ID
+} from './providers/pi-cli-runtime'
+import {
+  hashToolArgs,
+  unifiedToolCatalog,
+  type UnifiedToolCatalog,
+  type UnifiedToolSurface
+} from './unified-tool-catalog'
 import { PI_RUNTIME_PROTOCOL_VERSION, PI_RUNTIME_SERVICE_NAME } from './pi-agent-runtime-protocol'
 import { PiModelStreamBuffer } from './pi-model-stream-buffer'
 import {
@@ -147,11 +167,242 @@ export interface PiAgentRuntimeHostOptions {
     input: unknown
   ) => Promise<'execute' | 'interrupted'>
   onApprovalConsumed?: (runId: string, fingerprint: string) => void | Promise<void>
+  /**
+   * Optional catalog override for bridged `tool-gateway` / `secret-vault` tools; defaults to
+   * the shared `unifiedToolCatalog`.
+   */
+  toolCatalog?: UnifiedToolCatalog
+  /**
+   * Optional resolver for eligible default non-recursive (`default-pi`) HTTP / `cli-config`
+   * provider IDs when no explicit `workspace.providerId` is provided.
+   */
+  resolveDefaultPiProviderIds?: (modelPreference: readonly string[]) => Promise<string[]> | string[]
 }
 
 const runtimeLog = createLogger('Intelligence').child('PiRuntimeHost')
 
 const MODEL_REQUEST_FAILED = 'MODEL_REQUEST_FAILED: Model request failed.'
+const DEFAULT_PI_PROFILE_ID = 'default-pi'
+export const MODEL_PROVIDER_UNCONFIGURED_CODE = 'MODEL_PROVIDER_UNCONFIGURED' as const
+
+const ACP_ONLY_CLI_PROVIDER_IDS = new Set<string>([
+  ANTIGRAVITY_CLI_PROVIDER_ID,
+  OPENCODE_CLI_PROVIDER_ID,
+  GEMINI_CLI_PROVIDER_ID,
+  KIRO_CLI_PROVIDER_ID,
+  CURSOR_CLI_PROVIDER_ID
+])
+
+const CONFIG_REUSE_CLI_BY_PROVIDER_ID: Readonly<Record<string, 'codex' | 'claude' | 'omp'>> = {
+  [CODEX_CLI_PROVIDER_ID]: 'codex',
+  [CLAUDE_CLI_PROVIDER_ID]: 'claude',
+  [OMP_CLI_PROVIDER_ID]: 'omp'
+}
+
+const MAX_REMEMBERED_SESSION_BUCKETS = 256
+const MAX_REMEMBERED_KEYS_PER_SESSION = 512
+
+function createModelProviderUnconfiguredError(): Error & { code: string } {
+  return Object.assign(
+    new Error(
+      `${MODEL_PROVIDER_UNCONFIGURED_CODE}: No default HTTP or CLI-config model provider is configured for Tuff Pi. Configure an AI provider in Settings or select a model explicitly.`
+    ),
+    { code: MODEL_PROVIDER_UNCONFIGURED_CODE }
+  )
+}
+
+function hasUsableDefaultPiCredential(config: {
+  type?: string
+  apiKey?: string
+  metadata?: Record<string, unknown>
+}): boolean {
+  if (config.type === 'local') return true
+  const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : ''
+  return Boolean(apiKey) && apiKey !== 'guest' && config.metadata?.tokenMode !== 'guest'
+}
+
+async function resolveDefaultPiConfiguredProviderIds(
+  modelPreference: readonly string[]
+): Promise<string[]> {
+  try {
+    const sdk = (await import('./intelligence-sdk')) as {
+      tuffIntelligence?: { getBoundProviderIds?: (capabilityId: string) => string[] }
+      getIntelligenceProviderManager?: () => {
+        getEnabled: () => Array<{
+          getConfig: () => {
+            id: string
+            type?: string
+            enabled?: boolean
+            priority?: number
+            apiKey?: string
+            defaultModel?: string
+            capabilities?: string[]
+            metadata?: Record<string, unknown>
+          }
+          chatStream?: unknown
+        }>
+      }
+    }
+    if (typeof sdk.getIntelligenceProviderManager !== 'function') return []
+    const manager = sdk.getIntelligenceProviderManager()
+    const enabledProviders = manager.getEnabled()
+    const requestedModel = modelPreference.find((model) => model && model !== PI_CLI_PROVIDER_ID)
+    let resolveCliConfigEndpointFn:
+      | ((cli: 'codex' | 'claude' | 'omp', model: string | undefined) => unknown)
+      | undefined
+
+    const eligibleById = new Map<string, { id: string; priority: number }>()
+    for (const provider of enabledProviders) {
+      const config = provider.getConfig()
+      if (!config?.id) continue
+      // Never implicitly fall back to pi-cli from default-pi (avoids recursive pi --print spawn).
+      if (
+        config.id === PI_CLI_PROVIDER_ID ||
+        isPiCliProviderConfig(config as Parameters<typeof isPiCliProviderConfig>[0])
+      ) {
+        continue
+      }
+      // ACP-only third-party CLI providers have no HTTP cli-config reuse endpoint under default-pi.
+      const providerOrigin =
+        typeof config.metadata?.origin === 'string' ? config.metadata.origin : undefined
+      if (
+        ACP_ONLY_CLI_PROVIDER_IDS.has(config.id) ||
+        (providerOrigin && ACP_ONLY_CLI_PROVIDER_IDS.has(providerOrigin))
+      ) {
+        continue
+      }
+      if (typeof provider.chatStream !== 'function') continue
+      if (
+        Array.isArray(config.capabilities) &&
+        config.capabilities.length > 0 &&
+        !config.capabilities.includes('text.chat')
+      ) {
+        continue
+      }
+
+      const configReuseCli =
+        CONFIG_REUSE_CLI_BY_PROVIDER_ID[config.id] ??
+        (providerOrigin ? CONFIG_REUSE_CLI_BY_PROVIDER_ID[providerOrigin] : undefined)
+      if (configReuseCli) {
+        if (!resolveCliConfigEndpointFn) {
+          const cliConfigModule = await import('./providers/cli-config-provider')
+          resolveCliConfigEndpointFn = cliConfigModule.resolveCliConfigEndpoint
+        }
+        const endpoint = resolveCliConfigEndpointFn(
+          configReuseCli,
+          requestedModel || config.defaultModel
+        )
+        if (!endpoint) continue
+      } else if (!hasUsableDefaultPiCredential(config)) {
+        continue
+      }
+
+      eligibleById.set(config.id, {
+        id: config.id,
+        priority: typeof config.priority === 'number' ? config.priority : 999
+      })
+    }
+
+    if (eligibleById.size === 0) return []
+
+    const ordered: string[] = []
+    const seen = new Set<string>()
+    const boundIds =
+      typeof sdk.tuffIntelligence?.getBoundProviderIds === 'function'
+        ? sdk.tuffIntelligence.getBoundProviderIds('text.chat')
+        : []
+    for (const providerId of boundIds) {
+      if (eligibleById.has(providerId) && !seen.has(providerId)) {
+        seen.add(providerId)
+        ordered.push(providerId)
+      }
+    }
+    const remaining = Array.from(eligibleById.values())
+      .filter((entry) => !seen.has(entry.id))
+      .sort((left, right) => left.priority - right.priority || left.id.localeCompare(right.id))
+    for (const entry of remaining) {
+      ordered.push(entry.id)
+    }
+    return ordered
+  } catch {
+    return []
+  }
+}
+
+function resolveNativeToolRisk(toolId: string, requiredPermissions: ReadonlySet<string>): ToolRisk {
+  if (
+    requiredPermissions.has(AgentPermission.SYSTEM_EXEC) ||
+    toolId === 'system.exec' ||
+    toolId === 'bash' ||
+    toolId === 'browser.open' ||
+    toolId === 'mcp.call'
+  ) {
+    return 'execute'
+  }
+  if (
+    requiredPermissions.has(AgentPermission.FILE_DELETE) ||
+    requiredPermissions.has(AgentPermission.FILE_WRITE) ||
+    requiredPermissions.has(AgentPermission.CLIPBOARD_WRITE)
+  ) {
+    return 'write'
+  }
+  if (
+    requiredPermissions.has(AgentPermission.FILE_READ) ||
+    requiredPermissions.has(AgentPermission.CLIPBOARD_READ) ||
+    toolId === 'mcp.listTools' ||
+    toolId === 'browser.search' ||
+    toolId === 'browser.extract'
+  ) {
+    return 'read'
+  }
+  return 'execute'
+}
+
+function summarizeNativeToolCall(
+  toolId: string,
+  toolName: string | undefined,
+  rawInput: unknown
+): string {
+  const input =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {}
+  const str = (key: string): string => {
+    const val = input[key]
+    return typeof val === 'string' ? val.trim() : ''
+  }
+  if (toolId === 'system.exec' || toolId === 'bash') {
+    const cmd = str('command').replace(/\s+/g, ' ').slice(0, 120)
+    return cmd ? `Run shell command: ${cmd}` : 'Run shell command'
+  }
+  if (toolId === 'file.copy' || toolId === 'file.move') {
+    const src = str('source')
+    const dest = str('destination')
+    if (src || dest) return `${toolName || toolId}: ${src} -> ${dest}`
+  }
+  if (toolId.startsWith('file.')) {
+    const target = str('path')
+    if (target) return `${toolName || toolId}: ${target}`
+  }
+  if (toolId === 'browser.open' || toolId === 'browser.extract') {
+    const url = str('url')
+    if (url) return `${toolName || toolId}: ${url}`
+  }
+  if (toolId === 'browser.search') {
+    const query = str('query')
+    if (query) return `Search web for "${query.slice(0, 100)}"`
+  }
+  if (toolId === 'mcp.call') {
+    const profileId = str('profileId')
+    const mcpTool = str('toolName')
+    if (profileId || mcpTool) return `Call MCP tool ${profileId} / ${mcpTool}`
+  }
+  if (toolId === 'mcp.listTools') {
+    const profileId = str('profileId')
+    if (profileId) return `List MCP tools on ${profileId}`
+  }
+  return toolName && toolName !== toolId ? `${toolName} (${toolId})` : toolId
+}
 
 function stableToolFailure(
   code: StableToolErrorCode,
@@ -586,6 +837,11 @@ export class PiAgentRuntimeHost {
   private readonly persistToolCallResult?: PiAgentRuntimeHostOptions['persistToolCallResult']
   private readonly beginToolCall?: PiAgentRuntimeHostOptions['beginToolCall']
   private readonly onApprovalConsumed?: PiAgentRuntimeHostOptions['onApprovalConsumed']
+  private readonly toolCatalog: UnifiedToolCatalog
+  private readonly resolveDefaultPiProviderIds: (
+    modelPreference: readonly string[]
+  ) => Promise<string[]> | string[]
+  private readonly rememberedApprovalsBySession = new Map<string, Set<string>>()
   private shuttingDown = false
   private ready = false
   private restartAttempts = 0
@@ -598,6 +854,45 @@ export class PiAgentRuntimeHost {
     this.persistToolCallResult = options.persistToolCallResult
     this.beginToolCall = options.beginToolCall
     this.onApprovalConsumed = options.onApprovalConsumed
+    this.toolCatalog = options.toolCatalog ?? unifiedToolCatalog
+    this.resolveDefaultPiProviderIds =
+      options.resolveDefaultPiProviderIds ?? resolveDefaultPiConfiguredProviderIds
+  }
+
+  resetSessionApprovals(sessionId?: string): void {
+    if (sessionId) {
+      this.rememberedApprovalsBySession.delete(sessionId)
+    } else {
+      this.rememberedApprovalsBySession.clear()
+    }
+    this.toolCatalog.resetSessionApprovals(sessionId)
+  }
+
+  private isSessionApprovalRemembered(sessionId: string, rememberKey: string): boolean {
+    return this.rememberedApprovalsBySession.get(sessionId)?.has(rememberKey) === true
+  }
+
+  private rememberSessionApproval(sessionId: string, rememberKey: string): void {
+    let bucket = this.rememberedApprovalsBySession.get(sessionId)
+    if (bucket) {
+      this.rememberedApprovalsBySession.delete(sessionId)
+      this.rememberedApprovalsBySession.set(sessionId, bucket)
+    } else {
+      bucket = new Set<string>()
+      this.rememberedApprovalsBySession.set(sessionId, bucket)
+      while (this.rememberedApprovalsBySession.size > MAX_REMEMBERED_SESSION_BUCKETS) {
+        const oldest = this.rememberedApprovalsBySession.keys().next().value
+        if (oldest === undefined || oldest === sessionId) break
+        this.rememberedApprovalsBySession.delete(oldest)
+      }
+    }
+    if (bucket.has(rememberKey)) bucket.delete(rememberKey)
+    bucket.add(rememberKey)
+    while (bucket.size > MAX_REMEMBERED_KEYS_PER_SESSION) {
+      const oldestKey = bucket.values().next().value
+      if (oldestKey === undefined) break
+      bucket.delete(oldestKey)
+    }
   }
 
   isReady(): boolean {
@@ -784,6 +1079,7 @@ export class PiAgentRuntimeHost {
       context.reject(createRunInterruptedError())
     }
     this.activeRuns.clear()
+    this.rememberedApprovalsBySession.clear()
     this.clearReadyTimeout()
     this.child?.kill()
     this.child = null
@@ -901,8 +1197,44 @@ export class PiAgentRuntimeHost {
     try {
       await context.workspace?.assertAuthority()
       let fullText = ''
-      let providerName =
-        context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
+      const explicitProviderId = context.workspace?.providerId?.trim() || undefined
+      const isDefaultPiProfile = context.profile.id === DEFAULT_PI_PROFILE_ID
+      const filteredRequestModelPreference =
+        isDefaultPiProfile && !explicitProviderId
+          ? request.modelPreference.filter((entry) => entry && entry !== PI_CLI_PROVIDER_ID)
+          : request.modelPreference
+      const resolvedModelPreference = context.workspace?.model
+        ? [context.workspace.model]
+        : filteredRequestModelPreference.length > 0
+          ? filteredRequestModelPreference
+          : undefined
+
+      let preferredProviderId: string | undefined
+      let allowedProviderIds: string[] | undefined
+      if (explicitProviderId) {
+        preferredProviderId = explicitProviderId
+      } else if (isDefaultPiProfile) {
+        // Never implicitly fall back `default-pi -> pi-cli` (which recursively spawns `pi --print`
+        // from inside pi-agent-core). Resolve configured non-recursive HTTP / cli-config providers
+        // or fail explicitly with MODEL_PROVIDER_UNCONFIGURED.
+        const eligibleProviders = await this.resolveDefaultPiProviderIds(
+          resolvedModelPreference ?? []
+        )
+        const nonRecursiveProviders = eligibleProviders.filter(
+          (providerId) =>
+            Boolean(providerId) &&
+            providerId !== PI_CLI_PROVIDER_ID &&
+            !ACP_ONLY_CLI_PROVIDER_IDS.has(providerId)
+        )
+        if (nonRecursiveProviders.length === 0) {
+          throw createModelProviderUnconfiguredError()
+        }
+        allowedProviderIds = nonRecursiveProviders
+      } else {
+        preferredProviderId = CLI_PROFILE_PROVIDER_MAP[context.profile.id]
+      }
+
+      let providerName = preferredProviderId
       let modelName = context.workspace?.model
       let reportedProvider: string | undefined
       let reportedModel: string | undefined
@@ -938,17 +1270,9 @@ export class PiAgentRuntimeHost {
       )
       const streamOptions = markSchedulerProfileAuthority(
         {
-          modelPreference: context.workspace?.model
-            ? [context.workspace.model]
-            : request.modelPreference.length > 0
-              ? request.modelPreference
-              : undefined,
-          ...(context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
-            ? {
-                preferredProviderId:
-                  context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
-              }
-            : {}),
+          modelPreference: resolvedModelPreference,
+          ...(preferredProviderId ? { preferredProviderId } : {}),
+          ...(allowedProviderIds ? { allowedProviderIds } : {}),
           ...(context.workspace?.reasoningEffort
             ? { reasoningEffort: context.workspace.reasoningEffort }
             : {}),
@@ -1200,8 +1524,89 @@ export class PiAgentRuntimeHost {
         return stableToolFailure('TOOL_APPROVAL_DENIED')
     }
 
+    const fingerprint = approvalFingerprint(request)
+    const automationPolicy = context.request.metadata?.automationPolicy
+    const hasAutomationPolicy = Boolean(automationPolicy && typeof automationPolicy === 'object')
+    const isAutomationRun = hasAutomationPolicy || Boolean(context.run.automationId)
+    const isInteractiveApprovalRun = Boolean(context.workspace) && !isAutomationRun
+
     const definition = toolRegistry.getTool(request.toolId)
-    if (!definition) return stableToolFailure('TOOL_NOT_FOUND')
+    if (!definition) {
+      if (!this.toolCatalog.isBridgedGatewayTool(request.toolId)) {
+        return stableToolFailure('TOOL_NOT_FOUND')
+      }
+
+      const surface: UnifiedToolSurface = context.workspace ? 'workspace' : 'headless'
+      let bridgedApproval: { kind: 'permission' | 'tool' } | undefined
+      if (hasAutomationPolicy) {
+        const policy = automationPolicy as AiAutomationPolicy
+        if (!policy.allowedToolIds.includes(request.toolId)) {
+          bridgedApproval = { kind: 'tool' }
+        } else {
+          try {
+            assertAutomationToolPolicy(policy, request.input, context.run.cwd)
+          } catch {
+            bridgedApproval = { kind: 'tool' }
+          }
+        }
+      }
+      if (
+        !bridgedApproval &&
+        isAutomationRun &&
+        !request.toolId.startsWith('tuff_vault_') &&
+        context.profile.permissionPolicy.mode !== 'preauthorized'
+      ) {
+        bridgedApproval = { kind: 'permission' }
+      }
+      if (bridgedApproval) {
+        await this.consumeApproval(context, request, bridgedApproval, fingerprint)
+      }
+
+      const bridgedResult = await this.toolCatalog.executeBridgedTool(
+        request.toolId,
+        request.input,
+        {
+          sessionId: context.run.sessionId,
+          signal: context.controller.signal,
+          ...(context.workspace
+            ? {
+                origin: {
+                  conversationId: context.workspace.conversationId,
+                  turnId: context.workspace.turnId
+                }
+              }
+            : {}),
+          sanitizeInput: sanitizeToolOutputForRuntime,
+          beforeExecute: async () => {
+            await context.workspace?.assertAuthority()
+            const startState = await this.beginToolCall?.(
+              request.runId,
+              request.toolCallId,
+              request.toolId,
+              request.input
+            )
+            if (startState !== undefined && startState !== 'execute') {
+              throw createInterruptedToolCallError(request.toolCallId)
+            }
+          }
+        },
+        { surface }
+      )
+      if (!bridgedResult.success) {
+        return { error: bridgedResult.error }
+      }
+
+      const outcome: PiRuntimeToolCallOutcome = { output: bridgedResult.output }
+      if (this.persistToolCallResult) {
+        try {
+          await this.persistToolCallResult(request.runId, request.toolCallId, outcome)
+        } catch {
+          runtimeLog.error('Failed to persist Pi bridged tool-call result')
+          return stableToolFailure('TOOL_EXECUTION_FAILED')
+        }
+      }
+      return outcome
+    }
 
     const requiredPermissions = new Set((definition.permissions ?? []).map(String))
     if (request.toolId === 'mcp.call' || request.toolId === 'mcp.listTools') {
@@ -1219,10 +1624,8 @@ export class PiAgentRuntimeHost {
       )
     }
 
-    const fingerprint = approvalFingerprint(request)
     let approval: { kind: 'mcp' | 'permission' | 'tool' } | undefined
-    const automationPolicy = context.request.metadata?.automationPolicy
-    if (automationPolicy && typeof automationPolicy === 'object') {
+    if (hasAutomationPolicy) {
       const policy = automationPolicy as AiAutomationPolicy
       if (!policy.allowedToolIds.includes(request.toolId)) {
         approval = { kind: 'tool' }
@@ -1245,7 +1648,7 @@ export class PiAgentRuntimeHost {
       }
     }
 
-    const isFullPermission = toolGatewayModule.getGatewayState().mode === 'full'
+    const isFullPermission = !isAutomationRun && toolGatewayModule.getGatewayState().mode === 'full'
 
     if (!approval && requiredPermissions.size > 0) {
       if (isFullPermission) {
@@ -1268,7 +1671,22 @@ export class PiAgentRuntimeHost {
         approval = { kind: 'permission' }
       }
     }
-    if (approval) await this.consumeApproval(context, request, approval, fingerprint)
+    if (approval) {
+      const hasMatchingGrant =
+        context.request.metadata?.approvalGrantFingerprint === fingerprint &&
+        !context.consumedApprovalFingerprints.has(fingerprint)
+      if (hasMatchingGrant || !isInteractiveApprovalRun) {
+        await this.consumeApproval(context, request, approval, fingerprint)
+      } else {
+        const inlineFailure = await this.requestInlineToolConfirmation(
+          context,
+          request,
+          definition.name,
+          requiredPermissions
+        )
+        if (inlineFailure) return inlineFailure
+      }
+    }
     await context.workspace?.assertAuthority()
 
     const startState = await this.beginToolCall?.(
@@ -1376,6 +1794,76 @@ export class PiAgentRuntimeHost {
     return outcome
   }
 
+  private async requestInlineToolConfirmation(
+    context: ActiveRunContext,
+    request: PiRuntimeToolRequest,
+    toolName: string | undefined,
+    requiredPermissions: ReadonlySet<string>
+  ): Promise<PiRuntimeToolCallOutcome | null> {
+    if (context.controller.signal.aborted) {
+      return stableToolFailure('TOOL_EXECUTION_ABORTED')
+    }
+    const risk = resolveNativeToolRisk(request.toolId, requiredPermissions)
+    const rememberKey = `${request.toolId}:${hashToolArgs(request.input ?? {})}`
+    if (
+      isRememberable(risk) &&
+      this.isSessionApprovalRemembered(context.run.sessionId, rememberKey)
+    ) {
+      return null
+    }
+
+    const summary = summarizeNativeToolCall(request.toolId, toolName, request.input)
+    let serializedInput = '{}'
+    try {
+      serializedInput =
+        JSON.stringify(sanitizeToolOutputForRuntime(request.input ?? {}), null, 2) ?? '{}'
+    } catch {
+      serializedInput = '{}'
+    }
+
+    let decision: { approved: boolean; remember: boolean }
+    try {
+      decision = await toolGatewayModule.requestConfirmation(
+        {
+          tool: request.toolId,
+          risk,
+          summary,
+          input: serializedInput,
+          ...(context.workspace
+            ? {
+                origin: {
+                  conversationId: context.workspace.conversationId,
+                  turnId: context.workspace.turnId
+                }
+              }
+            : {})
+        },
+        context.controller.signal
+      )
+    } catch (error) {
+      if (context.controller.signal.aborted) {
+        return stableToolFailure('TOOL_EXECUTION_ABORTED')
+      }
+      if (!(error instanceof ToolConfirmationUnavailableError)) {
+        runtimeLog.warn(
+          `Pi inline tool confirmation failed for ${request.toolId} | ${describeToolFailure(error)}`
+        )
+      }
+      return stableToolFailure('TOOL_CONFIRMATION_UNAVAILABLE')
+    }
+
+    if (context.controller.signal.aborted) {
+      return stableToolFailure('TOOL_EXECUTION_ABORTED')
+    }
+    if (!decision.approved) {
+      return stableToolFailure('TOOL_APPROVAL_DENIED')
+    }
+    if (decision.remember && isRememberable(risk)) {
+      this.rememberSessionApproval(context.run.sessionId, rememberKey)
+    }
+    return null
+  }
+
   private async consumeApproval(
     context: ActiveRunContext,
     request: PiRuntimeToolRequest,
@@ -1443,16 +1931,62 @@ export class PiAgentRuntimeHost {
   }
 }
 
-export function resolvePiRuntimeToolSpecs(allowedToolIds: string[]) {
-  return allowedToolIds
-    .map((toolId) => agentManager.getTool(toolId))
-    .filter((tool): tool is NonNullable<typeof tool> => Boolean(tool))
-    .map((tool) => ({
-      id: tool.id,
-      name: tool.name,
-      description: tool.description,
-      inputSchema: tool.inputSchema
-    }))
+export function resolvePiRuntimeToolSpecs(
+  allowedToolIds: string[],
+  options: { surface?: UnifiedToolSurface; catalog?: UnifiedToolCatalog } = {}
+) {
+  const catalog = options.catalog ?? unifiedToolCatalog
+  const nativeSpecs = new Map<
+    string,
+    {
+      id: string
+      name: string
+      description: string
+      inputSchema: NonNullable<ReturnType<typeof agentManager.getTool>>['inputSchema']
+    }
+  >()
+  const missingToolIds: string[] = []
+  const orderedIds: string[] = []
+  const seen = new Set<string>()
+
+  for (const toolId of allowedToolIds) {
+    if (seen.has(toolId)) continue
+    seen.add(toolId)
+    orderedIds.push(toolId)
+
+    const nativeTool = agentManager.getTool(toolId)
+    if (nativeTool) {
+      nativeSpecs.set(toolId, {
+        id: nativeTool.id,
+        name: nativeTool.name,
+        description: nativeTool.description,
+        inputSchema: nativeTool.inputSchema
+      })
+    } else {
+      missingToolIds.push(toolId)
+    }
+  }
+
+  const bridgedById = new Map(
+    missingToolIds.length > 0
+      ? catalog
+          .resolveRuntimeToolSpecs(missingToolIds, { surface: options.surface })
+          .map((spec) => [spec.id, spec])
+      : []
+  )
+
+  const resolved: Array<{
+    id: string
+    name: string
+    description: string
+    inputSchema: NonNullable<ReturnType<typeof agentManager.getTool>>['inputSchema']
+  }> = []
+  for (const toolId of orderedIds) {
+    const entry = nativeSpecs.get(toolId) ?? bridgedById.get(toolId)
+    if (entry) resolved.push(entry)
+  }
+
+  return resolved
 }
 
 export type PiRuntimeEventLevel = AiOrchestratorEvent['level']
