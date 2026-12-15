@@ -608,14 +608,22 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     expect(beamInvalid.valid).toBe(false)
     expect(beamInvalid.diagnostics[0]?.rule).toBe('invalid-enum-value')
 
-    // 4. TxV1GlassPanel role="content" with surface="refraction" is flagged by surface isolation.
+    // 4. Role attribute matching ignores data-role prefixes and restricts overrides to components declaring role propEnums.
     const contentGlass = handleTuffexV1McpToolCall(
       'tuffex_check_surface_isolation',
-      { source: '<TxV1GlassPanel role="content" surface="refraction">Content</TxV1GlassPanel>' },
+      { source: '<TxV1GlassPanel data-role="chrome" role="content" surface="refraction">Content</TxV1GlassPanel>' },
       { verticals: ALL_VERTICAL_METAS },
     )
     expect(contentGlass.isolated).toBe(false)
     expect((contentGlass.violations as unknown[]).length).toBe(1)
+
+    const fixedContentBeam = handleTuffexV1McpToolCall(
+      'tuffex_check_surface_isolation',
+      { source: '<TxV1BorderBeam role="chrome" surface="refraction">Content</TxV1BorderBeam>' },
+      { verticals: ALL_VERTICAL_METAS },
+    )
+    expect(fixedContentBeam.isolated).toBe(false)
+    expect((fixedContentBeam.violations as unknown[]).length).toBe(1)
 
     // 5. MCP handler validates schemas and handles null/missing/non-string inputs without throwing.
     expect(handleTuffexV1McpToolCall('tuffex_validate_sfc', null as unknown as Record<string, unknown>)).toHaveProperty('error')
@@ -626,13 +634,18 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     expect(numericSource.isolated).toBe(false)
     expect(numericSource).toHaveProperty('error')
 
-    // 6. Dense bar chart (20 bars at width=100) stays strictly within the plot area.
-    const denseBars = computeBarGeometry(
-      Array.from({ length: 20 }, (_, idx) => ({ label: `B${idx}`, value: idx + 1 })),
-      { width: 100, height: 120 },
-    )
-    expect(denseBars.bars).toHaveLength(20)
-    const lastBar = denseBars.bars[denseBars.bars.length - 1]!
-    expect(lastBar.x + lastBar.width).toBeLessThanOrEqual(100 - 12 + 0.1)
+    // 6. Dense bar charts (20 and 200 bars at width=100) stay strictly within [12, 88] with zero tolerance.
+    for (const barCount of [20, 200]) {
+      const denseBars = computeBarGeometry(
+        Array.from({ length: barCount }, (_, idx) => ({ label: `B${idx}`, value: idx + 1 })),
+        { width: 100, height: 120 },
+      )
+      expect(denseBars.bars).toHaveLength(barCount)
+      for (const bar of denseBars.bars) {
+        expect(bar.x).toBeGreaterThanOrEqual(12)
+        expect(bar.width).toBeGreaterThanOrEqual(0)
+        expect(bar.x + bar.width).toBeLessThanOrEqual(88)
+      }
+    }
   })
 })

@@ -157,13 +157,14 @@ export function validateTuffexV1Markup(
     if (!componentMeta)
       continue
 
-    const explicitRoleMatch = attrs.match(/\brole\s*=\s*["']([^"']+)["']/)
+    const declaredRoles = componentMeta.propEnums?.role
+    const explicitRoleMatch = attrs.match(/(?:^|\s)role\s*=\s*["']([^"']+)["']/)
     const explicitRole = explicitRoleMatch?.[1]
-    const effectiveRole = explicitRole === 'chrome' || explicitRole === 'content'
+    const effectiveRole = declaredRoles && explicitRole && declaredRoles.includes(explicitRole)
       ? explicitRole
       : componentMeta.surfaceRole
 
-    const attrPattern = /\b(size|tone|variant|validation|surface|role|blur)\s*=\s*["']([^"']+)["']/g
+    const attrPattern = /(?:^|\s)(size|tone|variant|validation|surface|role|blur)\s*=\s*["']([^"']+)["']/g
     for (const attrMatch of attrs.matchAll(attrPattern)) {
       const attrName = attrMatch[1]!
       const attrValue = attrMatch[2]!

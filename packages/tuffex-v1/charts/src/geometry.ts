@@ -162,13 +162,29 @@ export function computeBarGeometry(
     ? Math.min(requestedGap, plotW / Math.max(2, count * 2), maxTotalGap / (count - 1))
     : 0
   const totalGap = gap * Math.max(0, count - 1)
-  const barWidth = Math.max(0.5, (plotW - totalGap) / count)
+  const rawBarW = Math.max(0, (plotW - totalGap) / count)
+  const plotLeft = sidePad
+  const plotRight = roundCoord(sidePad + plotW)
+  const plotLeftCenti = Math.round(plotLeft * 100)
+  const plotRightCenti = Math.round(plotRight * 100)
   const fallbackTone = options.defaultTone ?? 'primary'
 
   const bars: TxV1BarRect[] = data.map((datum, index) => {
     const safeVal = Number.isFinite(datum.value) ? Math.max(0, datum.value) : 0
     const barH = safeVal === 0 ? 0 : Math.max(2, (safeVal / safeMax) * plotH)
-    const x = roundCoord(sidePad + index * (barWidth + gap))
+    const rawLeft = plotLeft + index * (rawBarW + gap)
+    const rawRight = index === count - 1
+      ? plotRight
+      : Math.min(plotRight, rawLeft + rawBarW)
+    const leftCenti = Math.min(plotRightCenti, Math.max(plotLeftCenti, Math.round(rawLeft * 100)))
+    const rightCenti = Math.min(plotRightCenti, Math.max(leftCenti, Math.round(rawRight * 100)))
+    let widthCenti = rightCenti - leftCenti
+    const x = leftCenti / 100
+    let barWidth = widthCenti / 100
+    if (x + barWidth > plotRight && widthCenti > 0) {
+      widthCenti -= 1
+      barWidth = widthCenti / 100
+    }
     const y = roundCoord(baselineY - barH)
     return {
       id: datum.id ?? `${datum.label}-${index}`,
@@ -178,7 +194,7 @@ export function computeBarGeometry(
       index,
       x,
       y,
-      width: roundCoord(barWidth),
+      width: barWidth,
       height: roundCoord(barH),
       labelX: roundCoord(x + barWidth / 2),
       labelY: roundCoord(height - 8),
