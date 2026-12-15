@@ -6,9 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Workflow
 
-Follow the confirmed scope and engineering knowledge entry points in `AGENTS.md`. Check the current branch/worktree before writing and verify changed behavior in its actual runtime. Existing records under `docs/comet/` are read-only engineering history, not an active task lifecycle.
-
-Git commit, merge, push, PR creation, and publication require explicit user authorization.
+Follow the confirmed scope, engineering knowledge entry points, and `Delivery self-check & Git autonomy` rules in `AGENTS.md`: proactively commit and push verified `task/<type>/<slug>` branches when green, and obtain explicit user authorization before merging into `master`/`stage`, force-pushing, deleting shared branches, or cutting/publishing releases. Check the current branch/worktree before writing and verify changed behavior in its actual runtime. Existing records under `docs/comet/` are read-only engineering history, not an active task lifecycle.
 
 ## Development Commands
 
@@ -82,11 +80,12 @@ This is a pnpm workspace monorepo with the main Electron application in `apps/co
 - **Clipboard** ([modules/clipboard/](apps/core-app/src/main/modules/clipboard/)): System clipboard operations
 - **SecretVault** ([modules/secret-vault/](apps/core-app/src/main/modules/secret-vault/)): Main-process Secret Vault Broker (`0059_secret_vault`, encrypted store, loopback bridge, blind runner, redactor, isolated approval prompt, `tuff vault` CLI)
 - **A2AHost** ([modules/a2a-host/](apps/core-app/src/main/modules/a2a-host/)): Agent-to-Agent interoperability host, typed SDK, and settings
+- **SessionOrchestration** ([modules/session-orchestration/](apps/core-app/src/main/modules/session-orchestration/)): Primary Tuffer (Lead) + Worker session control plane, Task DAG engine, Human Inbox, artifact store, and scoped loopback MCP bus (`betaFeatures.sessionOrchestration`)
 - **LauncherImport** ([modules/launcher-import/](apps/core-app/src/main/modules/launcher-import/)): Local migration importer for Alfred, Raycast, uTools, Rubick, and HapiGo
 
 **Module Loading Order**
 
-The order is defined by `foregroundModulesToLoad` and `deferredModulesToLoad` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 49 foreground and 8 deferred.
+The order is defined by `foregroundModulesToLoad` and `deferredModulesToLoad` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 50 foreground and 8 deferred.
 
 What the arrays alone don't tell you:
 
