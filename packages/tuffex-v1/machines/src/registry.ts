@@ -124,6 +124,38 @@ interface ParsedOpeningTag {
 
 const VALIDATED_ATTR_NAMES = new Set(['size', 'tone', 'variant', 'validation', 'surface', 'role', 'blur'])
 
+function findInterpolationEnd(source: string, start: number): number {
+  const len = source.length
+  let cursor = start
+  let quote: '"' | '\'' | '`' | null = null
+
+  while (cursor < len) {
+    const ch = source[cursor]!
+    if (quote !== null) {
+      if (ch === '\\' && cursor + 1 < len) {
+        cursor += 2
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      cursor += 1
+      continue
+    }
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      quote = ch
+      cursor += 1
+      continue
+    }
+    if (ch === '}' && source[cursor + 1] === '}') {
+      return cursor + 2
+    }
+    cursor += 1
+  }
+
+  return -1
+}
+
 function scanOpeningTags(source: string): ParsedOpeningTag[] {
   const tags: ParsedOpeningTag[] = []
   const len = source.length
@@ -131,6 +163,12 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
 
   while (i < len) {
     const lt = source.indexOf('<', i)
+    const mustache = source.indexOf('{{', i)
+    if (mustache !== -1 && (lt === -1 || mustache < lt)) {
+      const mustacheEnd = findInterpolationEnd(source, mustache + 2)
+      i = mustacheEnd === -1 ? mustache + 2 : mustacheEnd
+      continue
+    }
     if (lt === -1)
       break
     if (source.startsWith('<!--', lt)) {
@@ -149,7 +187,11 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
       cursor += 1
     }
     const tagName = source.slice(lt + 1, cursor)
-    if (!/^[A-Z][\w:-]*$/i.test(tagName)) {
+    const afterTag = source[cursor]
+    const validTagBoundary = afterTag === '>'
+      || (afterTag === '/' && source[cursor + 1] === '>')
+      || (afterTag !== undefined && /\s/.test(afterTag))
+    if (!/^[A-Z][\w:-]*$/i.test(tagName) || !validTagBoundary) {
       i = Math.max(lt + 1, cursor)
       continue
     }
