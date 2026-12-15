@@ -652,11 +652,19 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
 
     const afterQuotedMustache = handleTuffexV1McpToolCall(
       'tuffex_check_surface_isolation',
-      { source: '<div>{{ "}}" + (a < b) }}<TxV1BorderBeam role="chrome" surface="refraction"/></div>' },
+      { source: '<div>{{ /\'/.test(a) }}<TxV1BorderBeam role="chrome" surface="refraction"/>{{ /\'/.test(a) }}</div>' },
       { verticals: ALL_VERTICAL_METAS },
     )
     expect(afterQuotedMustache.isolated).toBe(false)
     expect((afterQuotedMustache.violations as unknown[]).length).toBe(1)
+
+    const afterCommentQuoteMustache = handleTuffexV1McpToolCall(
+      'tuffex_check_surface_isolation',
+      { source: '<div>{{ a /* \' */ }}<TxV1BorderBeam role="chrome" surface="refraction"/></div>' },
+      { verticals: ALL_VERTICAL_METAS },
+    )
+    expect(afterCommentQuoteMustache.isolated).toBe(false)
+    expect((afterCommentQuoteMustache.violations as unknown[]).length).toBe(1)
 
     // 5. MCP handler validates schemas and handles null/missing/non-string inputs without throwing.
     expect(handleTuffexV1McpToolCall('tuffex_validate_sfc', null as unknown as Record<string, unknown>)).toHaveProperty('error')

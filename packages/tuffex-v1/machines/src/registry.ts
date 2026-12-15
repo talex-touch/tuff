@@ -124,38 +124,6 @@ interface ParsedOpeningTag {
 
 const VALIDATED_ATTR_NAMES = new Set(['size', 'tone', 'variant', 'validation', 'surface', 'role', 'blur'])
 
-function findInterpolationEnd(source: string, start: number): number {
-  const len = source.length
-  let cursor = start
-  let quote: '"' | '\'' | '`' | null = null
-
-  while (cursor < len) {
-    const ch = source[cursor]!
-    if (quote !== null) {
-      if (ch === '\\' && cursor + 1 < len) {
-        cursor += 2
-        continue
-      }
-      if (ch === quote) {
-        quote = null
-      }
-      cursor += 1
-      continue
-    }
-    if (ch === '"' || ch === '\'' || ch === '`') {
-      quote = ch
-      cursor += 1
-      continue
-    }
-    if (ch === '}' && source[cursor + 1] === '}') {
-      return cursor + 2
-    }
-    cursor += 1
-  }
-
-  return -1
-}
-
 function scanOpeningTags(source: string): ParsedOpeningTag[] {
   const tags: ParsedOpeningTag[] = []
   const len = source.length
@@ -165,8 +133,10 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
     const lt = source.indexOf('<', i)
     const mustache = source.indexOf('{{', i)
     if (mustache !== -1 && (lt === -1 || mustache < lt)) {
-      const mustacheEnd = findInterpolationEnd(source, mustache + 2)
-      i = mustacheEnd === -1 ? mustache + 2 : mustacheEnd
+      // Match @vue/compiler-core's stateInterpolation tokenizer: Vue terminates `{{ ... }}`
+      // at the first `}}` regardless of JS quotes, regexes, or comments inside the expression.
+      const mustacheEnd = source.indexOf('}}', mustache + 2)
+      i = mustacheEnd === -1 ? mustache + 2 : mustacheEnd + 2
       continue
     }
     if (lt === -1)
