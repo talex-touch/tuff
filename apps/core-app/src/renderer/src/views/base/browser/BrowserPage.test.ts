@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
-import type { BrowserWorkspaceState } from '@talex-touch/utils/transport/sdk/domains/browser'
+import type {
+  BrowserProtectionState,
+  BrowserWorkspaceState
+} from '@talex-touch/utils/transport/sdk/domains/browser'
 import { BrowserEvents } from '@talex-touch/utils/transport/sdk/domains/browser'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +22,9 @@ const platformState = {
 }
 
 let workspaceState: BrowserWorkspaceState
+let protectionState: BrowserProtectionState
 const changedListeners = new Set<(state: BrowserWorkspaceState) => void>()
+const protectionListeners = new Set<(state: BrowserProtectionState) => void>()
 const snapshotListeners = new Set<(payload: { tabId: string; snapshot: string }) => void>()
 const focusAddressListeners = new Set<() => void>()
 
@@ -52,6 +57,26 @@ function makeState(
 
 const sendMock = vi.fn(async (event: unknown, payload?: Record<string, unknown>) => {
   if (event === BrowserEvents.getState) return structuredClone(workspaceState)
+  if (event === BrowserEvents.getProtectionState) return structuredClone(protectionState)
+  if (event === BrowserEvents.setAdblockEnabled) {
+    protectionState = {
+      ...protectionState,
+      revision: protectionState.revision + 1,
+      adblock: { ...protectionState.adblock, enabled: Boolean(payload?.enabled) }
+    }
+    return structuredClone(protectionState)
+  }
+  if (event === BrowserEvents.setDarkMode) {
+    protectionState = {
+      ...protectionState,
+      revision: protectionState.revision + 1,
+      darkMode: {
+        ...protectionState.darkMode,
+        mode: payload?.mode as BrowserProtectionState['darkMode']['mode']
+      }
+    }
+    return structuredClone(protectionState)
+  }
   if (event === BrowserEvents.createTab) {
     const id = `tab-${workspaceState.tabs.length + 1}`
     workspaceState = {
@@ -141,12 +166,16 @@ vi.mock('@talex-touch/utils/transport', () => ({
     on: vi.fn((event: unknown, listener: (...args: never[]) => void) => {
       if (event === BrowserEvents.changed)
         changedListeners.add(listener as (state: BrowserWorkspaceState) => void)
+      if (event === BrowserEvents.protectionChanged)
+        protectionListeners.add(listener as (state: BrowserProtectionState) => void)
       if (event === BrowserEvents.snapshot)
         snapshotListeners.add(listener as (payload: { tabId: string; snapshot: string }) => void)
       if (event === BrowserEvents.focusAddress) focusAddressListeners.add(listener as () => void)
       return () => {
         if (event === BrowserEvents.changed)
           changedListeners.delete(listener as (state: BrowserWorkspaceState) => void)
+        if (event === BrowserEvents.protectionChanged)
+          protectionListeners.delete(listener as (state: BrowserProtectionState) => void)
         if (event === BrowserEvents.snapshot)
           snapshotListeners.delete(
             listener as (payload: { tabId: string; snapshot: string }) => void
@@ -197,6 +226,7 @@ vi.mock('~/components/preview/WorkspaceFileViewer.vue', () => ({
   }
 }))
 
+import { resetBrowserProtectionForTests } from '~/modules/browser-workspace/useBrowserProtection'
 import {
   attachBrowserTabToSpace,
   getSpaceTabs,
@@ -213,15 +243,33 @@ describe('BrowserPage shortcuts & lifecycle hygiene', () => {
 
   beforeEach(() => {
     resetShellWorkspaceTabsForTests()
+    resetBrowserProtectionForTests()
     route.path = '/browser'
     route.query = {}
     platformState.isMac.value = true
     platformState.platform.value = 'darwin'
     sendMock.mockClear()
     changedListeners.clear()
+    protectionListeners.clear()
     snapshotListeners.clear()
     focusAddressListeners.clear()
     workspaceState = makeState([{ id: 't1', url: '', title: '' }], 't1', 1)
+    protectionState = {
+      revision: 1,
+      adblock: {
+        enabled: true,
+        disabledHosts: [],
+        customRules: [],
+        ruleCount: 100,
+        blockedByTab: { t1: 4 },
+        totalBlocked: 4
+      },
+      darkMode: {
+        mode: 'auto',
+        excludedHosts: [],
+        hostDark: true
+      }
+    }
   })
 
   afterEach(() => {
@@ -544,5 +592,59 @@ describe('BrowserPage shortcuts & lifecycle hygiene', () => {
     await flushPromises()
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.back, { tabId: 't1' })
     expect(sendMock).toHaveBeenCalledWith(BrowserEvents.forward, { tabId: 't1' })
+  })
+
+  it('shows live blocked count badge and suspends native viewport when site protection popover opens', async () => {
+    workspaceState = makeState(
+      [{ id: 't1', url: 'https://news.example.com/article', title: 'News' }],
+      't1',
+      1
+    )
+
+    const wrapper = mount(BrowserPage, { attachTo: document.body })
+    await flushPromises()
+    await nextTick()
+
+    const viewportEl = wrapper.get('#browser-viewport').element as HTMLElement
+    vi.spyOn(viewportEl, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 48,
+      left: 0,
+      top: 48,
+      right: 1000,
+      bottom: 700,
+      width: 1000,
+      height: 652,
+      toJSON: () => ({})
+    })
+    window.dispatchEvent(new Event('resize'))
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+    await flushPromises()
+
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.setViewport, {
+      visible: true,
+      bounds: { x: 0, y: 48, width: 1000, height: 652 }
+    })
+    expect(wrapper.get('[data-testid="browser-protection-badge"]').text()).toBe('4')
+
+    sendMock.mockClear()
+    await wrapper.get('[data-testid="browser-protection-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.captureSnapshot, { tabId: 't1' })
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.setViewport, {
+      visible: false,
+      bounds: { x: 0, y: 0, width: 0, height: 0 }
+    })
+
+    // Closing popover restores the visible native guest viewport.
+    sendMock.mockClear()
+    await wrapper.get('[data-testid="browser-protection-trigger"]').trigger('click')
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
+    await flushPromises()
+    expect(sendMock).toHaveBeenCalledWith(BrowserEvents.setViewport, {
+      visible: true,
+      bounds: { x: 0, y: 48, width: 1000, height: 652 }
+    })
   })
 })

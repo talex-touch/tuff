@@ -3,7 +3,9 @@ import type {
   BrowserViewportRequest
 } from '@talex-touch/utils/transport/sdk/domains/browser'
 import type { BrowserWindow, WebContentsView } from 'electron'
+import type { BrowserAdblockService } from './adblock-service'
 import type { BrowserGuestContextMenuOptions } from './context-menu'
+import type { BrowserDarkModeService } from './dark-mode-service'
 import { attachBrowserGuestContextMenu } from './context-menu'
 import {
   clampBrowserViewport,
@@ -12,12 +14,16 @@ import {
   normalizeBrowserInput
 } from './policy'
 
+export const SIDE_BROWSER_PROTECTION_ID = 'side'
+
 export interface SideBrowserDependencies {
   owner: BrowserWindow
   createView: () => WebContentsView
   notify: (state: BrowserSideState) => void
   notifySnapshot?: (snapshot: string) => void
   contextMenu?: BrowserGuestContextMenuOptions
+  adblock?: Pick<BrowserAdblockService, 'registerGuest' | 'updateGuestUrl' | 'resetTabCount'>
+  darkMode?: Pick<BrowserDarkModeService, 'attachGuest'>
 }
 
 interface ActiveGuest {
@@ -140,6 +146,14 @@ export class SideBrowserManager {
       block(event, event.url)
     )
     on('will-attach-webview', (event: { preventDefault: () => void }) => event.preventDefault())
+    if (this.deps.adblock) {
+      guest.disposers.push(
+        this.deps.adblock.registerGuest(wc.id, SIDE_BROWSER_PROTECTION_ID, this.url)
+      )
+    }
+    if (this.deps.darkMode) {
+      guest.disposers.push(this.deps.darkMode.attachGuest(wc))
+    }
     if (this.deps.contextMenu) {
       guest.disposers.push(
         attachBrowserGuestContextMenu({
@@ -182,6 +196,7 @@ export class SideBrowserManager {
     on('did-navigate', (_event: unknown, nextUrl: string) => {
       if (!isCurrent() || !isRemoteWebUrl(nextUrl)) return
       this.url = nextUrl
+      this.deps.adblock?.updateGuestUrl(wc.id, nextUrl, false)
       this.updateHistory()
       this.changed()
     })
@@ -189,6 +204,7 @@ export class SideBrowserManager {
     on('did-navigate-in-page', (_event: unknown, nextUrl: string, isMainFrame: boolean) => {
       if (!isCurrent() || !isMainFrame || !isRemoteWebUrl(nextUrl)) return
       this.url = nextUrl
+      this.deps.adblock?.updateGuestUrl(wc.id, nextUrl, false)
       this.updateHistory()
       this.changed()
     })
@@ -367,6 +383,7 @@ export class SideBrowserManager {
 
   close(): BrowserSideState {
     this.destroyGuest()
+    this.deps.adblock?.resetTabCount(SIDE_BROWSER_PROTECTION_ID)
     this.url = ''
     this.title = ''
     this.favicon = null

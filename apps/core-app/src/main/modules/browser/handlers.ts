@@ -1,5 +1,6 @@
 import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import type { BrowserWindow } from 'electron'
+import type { BrowserProtectionController } from './protection-controller'
 import type { SideBrowserManager } from './side-browser-manager'
 import type { BrowserWorkspaceManager } from './workspace-manager'
 import { BrowserEvents } from '@talex-touch/utils/transport/sdk/domains/browser'
@@ -10,7 +11,8 @@ export function registerBrowserHandlers(
   transport: ITuffTransportMain,
   owner: BrowserWindow,
   manager: BrowserWorkspaceManager,
-  sideManager?: SideBrowserManager
+  sideManager?: SideBrowserManager,
+  protection?: BrowserProtectionController
 ): () => void {
   const disposers = [
     transport.on(BrowserEvents.getState, (_payload, context) => {
@@ -106,6 +108,35 @@ export function registerBrowserHandlers(
       transport.on(BrowserEvents.sideClose, (_payload, context) => {
         assertBrowserOwner(context, owner)
         return sideManager.close()
+      })
+    )
+  }
+
+  if (protection) {
+    disposers.push(
+      transport.on(BrowserEvents.getProtectionState, (_payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.getState()
+      }),
+      transport.on(BrowserEvents.setAdblockEnabled, (payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.setAdblockEnabled(payload?.enabled)
+      }),
+      transport.on(BrowserEvents.toggleAdblockHost, (payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.toggleAdblockHost(payload?.host, payload?.disabled)
+      }),
+      transport.on(BrowserEvents.setAdblockCustomRules, (payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.setAdblockCustomRules(payload?.rules)
+      }),
+      transport.on(BrowserEvents.setDarkMode, (payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.setDarkMode(payload?.mode)
+      }),
+      transport.on(BrowserEvents.toggleDarkModeHost, (payload, context) => {
+        assertBrowserOwner(context, owner)
+        return protection.toggleDarkModeHost(payload?.host, payload?.excluded)
       })
     )
   }

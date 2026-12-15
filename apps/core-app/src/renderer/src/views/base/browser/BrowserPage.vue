@@ -58,6 +58,7 @@ import { commandModifierHeld } from '~/modules/shortcuts/shortcut-chord'
 import { useProjectStore } from '~/stores/projects'
 import Store from '~/views/base/Store.vue'
 import HomePage from '../home/HomePage.vue'
+import BrowserProtectionPopover from './BrowserProtectionPopover.vue'
 import BrowserSettingsTab from './BrowserSettingsTab.vue'
 import ChromeBookmarkDialog from './ChromeBookmarkDialog.vue'
 import ChromeLibraryPanel from './ChromeLibraryPanel.vue'
@@ -117,6 +118,7 @@ const overlayOpen = ref(false)
 // account dialog) and the "save to Chrome" form. Both report synchronously so the guest hides first.
 const chromeSaveOpen = ref(false)
 const cookieDialogOpen = ref(false)
+const protectionMenuOpen = ref(false)
 const syncingCookies = ref(false)
 const {
   activeProfile: chromeProfile,
@@ -401,6 +403,7 @@ const isSuspended = computed(() => {
     accountOpen.value ||
     chromeSaveOpen.value ||
     cookieDialogOpen.value ||
+    protectionMenuOpen.value ||
     Boolean(panel.value)
   )
 })
@@ -596,7 +599,8 @@ function hasBlockingOverlay(): boolean {
     pluginToolbarOpen.value ||
     accountOpen.value ||
     chromeSaveOpen.value ||
-    cookieDialogOpen.value
+    cookieDialogOpen.value ||
+    protectionMenuOpen.value
   )
 }
 
@@ -797,6 +801,7 @@ watch(
     accountOpen,
     chromeSaveOpen,
     cookieDialogOpen,
+    protectionMenuOpen,
     error,
     () => activeTab.value?.error
   ],
@@ -818,7 +823,8 @@ watch(
     !pluginToolbarOpen.value &&
     !accountOpen.value &&
     !chromeSaveOpen.value &&
-    !cookieDialogOpen.value,
+    !cookieDialogOpen.value &&
+    !protectionMenuOpen.value,
   (active) => {
     disposeFocusCommand?.()
     disposeFocusCommand = active
@@ -915,6 +921,7 @@ onDeactivated(() => {
   pluginToolbarOpen.value = false
   chromeSaveOpen.value = false
   cookieDialogOpen.value = false
+  protectionMenuOpen.value = false
   disposeFocusCommand?.()
   disposeFocusCommand = undefined
   detachSurfaceListeners()
@@ -1016,6 +1023,12 @@ onBeforeUnmount(() => {
         :disabled="!activeTab?.url"
         @click="runActive('bookmark')"
       />
+      <BrowserProtectionPopover
+        :active="onRoute"
+        :tab-id="activeTab?.id"
+        :current-host="currentDomain"
+        @overlay-change="protectionMenuOpen = $event"
+      />
       <TxIconButton
         icon="i-ri-chrome-line"
         size="sm"
@@ -1107,6 +1120,7 @@ onBeforeUnmount(() => {
               overlayOpen ||
               cookieDialogOpen ||
               chromeSaveOpen ||
+              protectionMenuOpen ||
               panel ||
               accountOpen ||
               pluginToolbarOpen
@@ -1117,6 +1131,7 @@ onBeforeUnmount(() => {
             overlayOpen ||
             cookieDialogOpen ||
             chromeSaveOpen ||
+            protectionMenuOpen ||
             panel ||
             accountOpen ||
             pluginToolbarOpen

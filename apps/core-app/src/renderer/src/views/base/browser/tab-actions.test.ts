@@ -107,7 +107,14 @@ function createWorkspace(
     sideCaptureSnapshot: unsupported,
     sideClose: unsupported,
     onSideChanged: unsupported,
-    onSideSnapshot: unsupported
+    onSideSnapshot: unsupported,
+    getProtectionState: unsupported,
+    setAdblockEnabled: unsupported,
+    toggleAdblockHost: unsupported,
+    setAdblockCustomRules: unsupported,
+    setDarkMode: unsupported,
+    toggleDarkModeHost: unsupported,
+    onProtectionChanged: unsupported
   }
 }
 
