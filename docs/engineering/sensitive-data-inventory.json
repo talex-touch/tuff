@@ -46,7 +46,7 @@
       "evidence": [
         "apps/core-app/src/main/modules/browser/workspace-manager.ts#symbol=BrowserWorkspaceManager",
         "apps/core-app/src/main/modules/browser/policy.ts#symbol=assertBrowserOwner",
-        "apps/core-app/src/main/modules/browser/index.ts#symbol=secureBrowserSession"
+        "apps/core-app/src/main/modules/browser/policy.ts#symbol=secureBrowserSession"
       ]
     },
     {
