@@ -1,6 +1,6 @@
 # Tuff R3 Search / Indexing Runtime TODO
 
-> 更新时间：2026-12-07
+> 更新时间：2026-12-15
 > 范围：Roadmap R3 / Search Provider 与 Indexing Runtime。专题设计以 `03-features/search/INDEXING-RUNTIME-V1-PLAN.md` 为准；全局执行顺序服从 [`TODO.md`](./TODO.md)。
 
 ## 当前口径
@@ -33,7 +33,7 @@
 - source-scoped `scan_progress` schema migration 属高风险数据结构变更；代码路径与 resource migration 已接入，执行真实 profile 前仍必须单独确认影响范围并保留 preflight evidence。
 - focused tests 可以证明边界合同，不能等同于完整 durable scheduler 或 SQLite/FTS 迁移完成。
 
-## 2026-10 ~ 11 搜索与索引运行时增量落地
+## 2026-10 ~ 12 搜索与索引运行时增量落地
 
 - **Schema 与数据结构减容（已合入主线）**：
   - `0053_search_index_document_locators.sql`：新增 `search_index_meta.{fts_rowid,document_hash}` 及 `search_index_maintenance_progress`、`search_index_pending_commits`、`search_index_file_maintenance` 持久化表；
@@ -51,10 +51,13 @@
 - **2026-12-06 搜索存储方案 C、Provider 异步生命周期与 libSQL 会话注册表（PR `#2416`、`#2417` 已合入 `origin/master`）**：
   - **Plan C 单份正文存储 & A8 `.corrupt*` 封顶（PR `#2416`，`Refs #318, #351`）**：在不改 SQLite DDL 下通过 `file_extensions['content_hash']`（SHA-256）+ FTS5 `search_index` 回读取代 `files.content` 双写，并落地启动期分页迁移 `FileProviderSingleCopyContentCleanupService`；120 份 5–30 KB 文件真实 libSQL 基准体积降低 **35.49%**（`5,320,704 B -> 3,432,448 B`、0 freelist、0 FTS 漂移）。同步在 `SearchIndexWriter` 落地 A8 损坏恢复快照上限，仅保留最新 1 组 `.corrupt*` 及 sidecar 文件。
   - **SearchProvider 异步生命周期 & R9 libSQL 注册表（PR `#2417`，`Refs #334`）**：`ISearchProvider` 新增异步 `onActivate` / `onDeactivate`、`SearchProviderRegistry` 引入显式 6 态状态机与降级启动重试；新增 `LibsqlClientRegistry`（`database/client-registry.ts`）并接入 `database/index.ts` 追踪主/辅/检索客户端会话归属与泄漏检测；`app-provider.ts` 进一步拆出 `AppIndexEvidenceService` 与 `AppResolutionRetryService`，棘轮收紧至 **3,117** 行。dev-launch / 打包 split 复跑与 aux compatibility mirror 退场仍保持开放。
+- **2026-12-08 ~ 12-15 Rust 搜索热路径、`tuff-helper` 与 `v2.4.17-beta.2` 基线同步（PR `#2431` / `#2433` / `#2455` / `#2462`）**：
+  - **Rust 搜索引擎热路径与 `tuff-helper` 守护进程落地（PR `#2433` `59e1db821`，2026-12-08）**：合入 `native-file-index` sub-20ms Rust 搜索 / WAL / Catalog / SIMD 向量引擎、多入口 `tuff-helper` 独立 Rust 搜索守护进程（`packages/tuff-native/tuff-helper`）及 Electron `TuffHelperClient` 监管器、macOS 文件与 Spotlight 提供者去重、消除同步 DB/FS 阻塞并打通 sub-100ms 索引管线；同步完成 `build-and-release.yml` / `native-protocol.yml` / `native-addons.js` 打包保留与跨平台校验（同期 `#2431` `6e00ff32f` 修复了 FSEvents CPU/内存循环）。
+  - **版本基线与 Windows 验收优先级（2026-12-15，基线 `v2.4.17-beta.2` `e165403cd`）**：主线已连续发布 `v2.4.16`（`#2455`）、`v2.4.17-beta.1`（`#2458`）与 `v2.4.17-beta.2`（`#2462`）；按用户决策，Windows 专项桌面验收项（含下方 `#308` manifest 回填与其余非 Everything 桌面用例）目前暂降优先级，历史 CI 与归档证据保持不变。
 - **当前核心未闭环门禁（收敛剩余项）**：
   1. `search-split:app-evidence` 3 阶段隔离实跑：`2026-11-23` 已在 `v2.4.15-beta.13`（`darwin/arm64`）完成 **62/62**，并于 `2026-12-07` 在官方签名公证 `v2.4.15-beta.19`（`19c6ab5ef`，后 `#2389`/`#2416`/`#2417`/`#2423`）复跑 **62/62** 全通过（`0 SQLITE_BUSY` / `0 SQLITE_LOCKED`，回滚正对照 `29` 次主库写含 `file_extensions.insert=4`，7/7 parity 一致，记录见 [`search-index-split-write-acceptance.md`](../engineering/reports/search-index-split-write-acceptance.md)），余 dev-launch 路径、非 macOS 打包路径与真实 profile 验收开放；
   2. 真实 profile `search:index-migration:evidence-verify -- --strict`（含 `indexing-diagnostics-probe` cold-start `SIGABRT` 隔离修复或 attach-only 采证、`scan_progress` 迁移执行与自然 recent task Settings 截图）；
-  3. Windows Everything CoreBox UI 采证：`Windows Everything Production Gate` 已连续 5 轮通过至 `v2.4.15-beta.19`（run `47666822632`），脱敏打包 CoreBox UI 证据（SDK + degraded 双态）已归档至 [`windows-everything-acceptance-2026-12-06/`](../engineering/reports/windows-everything-acceptance-2026-12-06/README.md) 并通过 `everything-corebox-ui-verify.ts` 严格门禁；余将 `manualChecks.everythingSearch` 回填至 `#308` 严格 Windows acceptance manifest 及其余非 Everything 桌面用例保持开放；
+  3. Windows Everything CoreBox UI 采证（**2026-12-15 用户决策暂降优先级**）：`Windows Everything Production Gate` 已连续 5 轮通过至 `v2.4.15-beta.19`（run `47666822632`），脱敏打包 CoreBox UI 证据（SDK + degraded 双态）已归档至 [`windows-everything-acceptance-2026-12-06/`](../engineering/reports/windows-everything-acceptance-2026-12-06/README.md) 并通过 `everything-corebox-ui-verify.ts` 严格门禁；余将 `manualChecks.everythingSearch` 回填至 `#308` 严格 Windows acceptance manifest 及其余非 Everything 桌面用例保持开放但暂降优先级；
   4. Quicklinks persistent feed 与 Browser Bookmarks 真实平台/持久源证据；
   5. 低风险存储减容与运行时隐患收口：`FILE-AND-APP-INDEX-ROADMAP` 的 `A14`/`A15`（不含按 R3 契约保留的 `file_fts`）/`A16` 与 `E2`/`E3`/`E5` 已于 2026-11-22 合入主线（`#2247`–`#2250`），`A6`（索引已满暂停，PR `#2268` `813446aac`）与 `B1`（应用目录稳定性重试，PR `#2267` `74680997e`）已于 2026-11-23 合入主线，剩余容量/范围产品取舍（`A7`–`A9`、`A17`、`E4`）按独立议题排期。
 
@@ -94,7 +97,7 @@
 | Quicklinks persistent feed                | open                                                                                                      | 需要官方插件持久 feed storage、用户级 clear/rebuild UI 与 Settings evidence。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Browser Bookmarks platform evidence       | partial                                                                                                   | 需要真实浏览器 profile、跨平台 watch root 与 packaged evidence。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | 文件与应用索引后续 | partial / roadmap | 50k 字符上限、float32 BLOB、`0055` 整数 `doc_id` 倒排（−81.8%）、`auto_vacuum=INCREMENTAL`、`A6`/`A14`–`A16`/`B1`/`E2`/`E3`/`E5`，以及 `2026-12-06` **方案 C 正文单份存储 + A8 `.corrupt*` 快照封顶**（`#2416`）均已合入主线；剩余见 [`FILE-AND-APP-INDEX-ROADMAP.md`](./03-features/search/FILE-AND-APP-INDEX-ROADMAP.md) 中存量多 GB 库 `VACUUM` 复测与未排期的 `A7`、`A9`、`A17`、`E4`。 |
-| Everything productionization              | hosted 26/26 CI gate passed (SDK + degraded UI) / strict Windows acceptance manifest backfill open        | hosted run `29628880312` 已通过后端与性能门禁；2026-11-26 PR `#2319`（`6022abdce`）在托管 `windows-2022` `Windows Everything Production Gate`（run `45913177460` / job `140226109250`）通过 `26/26`（含 Step 20–21 SDK CoreBox UI 与 Step 22–24 降级 unavailable UI 校验）；仍需将对应交互式 CoreBox UI 产物回填纳入 `#308` 严格 Windows acceptance manifest 后关闭。 |
+| Everything productionization              | hosted 26/26 CI gate passed (SDK + degraded UI) / `#308` manifest backfill de-prioritized (2026-12-15)    | hosted run `29628880312` 已通过后端与性能门禁；2026-11-26 PR `#2319`（`6022abdce`）在托管 `windows-2022` `Windows Everything Production Gate`（run `45913177460` / job `140226109250`）通过 `26/26`（含 Step 20–21 SDK CoreBox UI 与 Step 22–24 降级 unavailable UI 校验），并连续 5 轮绿灯至 `v2.4.15-beta.19`（run `47666822632`）；脱敏打包 CoreBox UI 证据已归档至 `windows-everything-acceptance-2026-12-06/`；`#308` manifest 回填与其余非 Everything Windows 桌面用例按 2026-12-15 用户决策暂降优先级。 |
 
 ## 高风险迁移前置确认清单
 
