@@ -1948,7 +1948,11 @@ describe('PluginModule facade', () => {
       expect.any(Function)
     )
 
+    const disposeWatchers = vi.fn(async () => undefined)
+    Reflect.set(mocks.manager, 'disposeWatchers', disposeWatchers)
+
     await module.onDestroy()
+    expect(disposeWatchers).toHaveBeenCalledOnce()
     expect(mocks.eventBusOff).toHaveBeenCalledWith('permission-granted', expect.any(Function))
 
     expect(() =>

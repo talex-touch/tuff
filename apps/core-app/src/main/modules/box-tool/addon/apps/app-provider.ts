@@ -28,7 +28,6 @@ import type { SearchIndexService } from '../../search-engine/search-index-servic
 import type { ProviderContext } from '../../search-engine/types'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
-import { performance } from 'node:perf_hooks'
 import process from 'node:process'
 import { is } from '@electron-toolkit/utils'
 import type {
@@ -41,20 +40,17 @@ import type {
   AppIndexUpsertEntryRequest
 } from '@talex-touch/utils/transport/events/types'
 import { sleep, startTiming, StorageList } from '@talex-touch/utils'
-import { pollingService } from '@talex-touch/utils/common/utils/polling'
 import { TuffInputType, TuffSearchResultBuilder } from '@talex-touch/utils/core-box'
 import {
   IndexedSourceResetReasons,
   IndexedSourceScanReasons,
-  buildSearchKeywordLookupTerms,
-  collectSearchKeywordMatches,
   hasHanCharacter,
   normalizeSearchText
 } from '@talex-touch/utils/search'
 import chalk from 'chalk'
-import { and, eq, inArray, or } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 
-import { app, BrowserWindow } from 'electron'
+import { BrowserWindow } from 'electron'
 import type {
   DirectoryAddedEvent,
   DirectoryUnlinkedEvent,
@@ -62,7 +58,7 @@ import type {
   FileChangedEvent,
   FileUnlinkedEvent
 } from '../../../../core/eventbus/touch-event'
-import { config as configSchema, fileExtensions, files as filesSchema } from '../../../../db/schema'
+import { fileExtensions, files as filesSchema } from '../../../../db/schema'
 import { getStartupDegradeWindowRemainingMs } from '../../../../db/runtime-flags'
 
 import { createDbUtils, type DbUtils } from '../../../../db/utils'
@@ -113,7 +109,6 @@ import {
   APP_ALTERNATE_NAMES_EXTENSION_KEY,
   APP_DISPLAY_NAME_QUALITY_EXTENSION_KEY,
   APP_DISPLAY_NAME_SOURCE_EXTENSION_KEY,
-  APP_IDENTIFIER_EXTENSION_KEYS,
   isAppEntryEnabledExtensionMap,
   isManagedEntryExtensionMap,
   normalizeAppDisplayNameQuality,
@@ -121,10 +116,8 @@ import {
   readAppIdentityKind,
   resolveAppItemId,
   resolveAppItemIds,
-  shouldScanMdlsDisplayName,
   syncScannedAppExtensions
 } from './app-index-metadata'
-import { resolveExistingVersionedAppIconCachePath } from './app-icon-cache'
 import { diagnoseAppSearch, reindexAppSearchTarget } from './app-provider-diagnostics'
 import { appProviderLog, logApp, logAppDuration } from './app-provider-log'
 import {
@@ -143,13 +136,16 @@ import {
   resolveScannedAppSemanticAliases
 } from './app-semantic-catalog'
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
-import {
-  finishAppSearch,
-  searchAppCatalog,
-  type AppSearchFinishOptions
-} from './app-search-pipeline'
+import { searchAppCatalog, type AppSearchFinishOptions } from './app-search-pipeline'
 import { AppSearchCatalogService } from './services/app-search-catalog-service'
 import { resolveAuthoritativeExecuteLaunch } from './services/app-execute-authority'
+import { AppIconHydrationService } from './services/app-icon-hydration-service'
+import { AppIndexStateStore } from './services/app-index-state-store'
+import { AppMdlsReconcileService } from './services/app-mdls-reconcile-service'
+import {
+  buildAppFtsQuery,
+  executeAppSqlFallbackSearch
+} from './services/app-sql-fallback-search-service'
 import { searchIndexCommitHub } from '../../search-engine/search-index-commit-hub'
 import type { AppLaunchKind, ScannedAppInfo } from './app-types'
 
@@ -180,20 +176,11 @@ type FileSystemPathEvent =
   | DirectoryAddedEvent
   | DirectoryUnlinkedEvent
 
-const MISSING_ICON_CONFIG_KEY = 'app_provider_missing_icon_apps'
-const PENDING_DELETION_CONFIG_KEY = 'app_provider_pending_deletion'
-const BACKFILL_LAST_RUN_CONFIG_KEY = 'app_provider_last_backfill'
-const FULL_SYNC_LAST_RUN_CONFIG_KEY = 'app_provider_last_full_sync'
 const SEMANTIC_ALIAS_CATALOG_VERSION_CONFIG_KEY = 'app_provider_semantic_alias_catalog_version'
-const FULL_SYNC_PERSIST_RETRY_BASE_DELAY_MS = 200
-const DELETION_GRACE_PERIOD_MS = 3 * 60 * 1000 // 3 minutes grace period
-const DELETION_MIN_MISS_COUNT = 2 // Must be missing for at least 2 scans
 const STARTUP_BACKFILL_INITIAL_DELAY_MS = 15_000
 const STARTUP_HEAVY_TASK_EXTRA_DELAY_DEV_MS = 30_000
 const STARTUP_HEAVY_TASK_WAIT_RENDERER_TIMEOUT_MS = 30_000
 const STARTUP_BACKFILL_MIN_INTERVAL_DEV_MS = 6 * 60 * 60 * 1000
-const STARTUP_MDLS_SCAN_MIN_INTERVAL_DEV_MS = 6 * 60 * 60 * 1000
-const PROD_MDLS_SCAN_MIN_INTERVAL_MS = 60 * 60 * 1000
 const WINDOWS_REALTIME_APP_EXTENSIONS = new Set(['.lnk', '.exe', '.appref-ms'])
 
 function resolveScannedDisplayName(app: Pick<ScannedAppInfo, 'displayName' | 'name'>): string {
@@ -249,14 +236,6 @@ const DEFAULT_APP_INDEX_SETTINGS: AppIndexSettings = {
 }
 const APP_PROVIDER_SHUTDOWN_DRAIN_TIMEOUT_MS = 30_000
 
-interface PendingDeletionEntry {
-  id: number
-  path: string
-  uniqueId: string
-  firstMissedAt: number
-  missCount: number
-}
-
 class AppProvider implements ISearchProvider<ProviderContext> {
   readonly id = 'app-provider'
   readonly name = 'App Provider'
@@ -282,11 +261,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
    */
   private startupBackfillWritesDeferred = false
   private startupIndexHealthCheckStarted = false
-  private volatileLastBackfillTime: number | null = null
-  private volatileLastFullSyncTime: number | null = null
   private indexedSourceRuntimeDelegate: AppIndexedSourceRuntimeDelegate | null = null
   private shuttingDown = false
-  private mdlsReconcileTask: Promise<void> | null = null
   private startupIndexHealthTimer: NodeJS.Timeout | null = null
   private startupIndexHealthTask: Promise<void> | null = null
   private startupBackfillTimer: NodeJS.Timeout | null = null
@@ -316,7 +292,6 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private readonly externalMutationTasks = new Set<Promise<unknown>>()
   /** Paths that received another watch event while `processAppPath` was already running them. */
   private readonly dirtyProcessingPaths = new Set<string>()
-  private readonly appIconHydrationPending = new Set<string>()
   private shutdownPreparation: Promise<void> | null = null
   private readonly sourceScanner = new AppProviderSourceScanner({
     resolveScannedAppKey: (app) => this.resolveScannedAppKey(app),
@@ -406,6 +381,46 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private readonly maintenance = new AppIndexMaintenanceService({
     runFullSyncIfDue: async () => await this._runFullSyncIfDue()
   })
+  private readonly stateStore = new AppIndexStateStore({
+    getDbUtils: () => this.dbUtils,
+    persistence: this.persistence,
+    getFullSyncPersistRetry: () => this.appIndexSettings.fullSyncPersistRetry,
+    getConfigTimestamp: (key) => this._getConfigTimestamp(key),
+    setConfigTimestamp: (key, timestamp) => this._setConfigTimestamp(key, timestamp)
+  })
+  private readonly iconHydration = new AppIconHydrationService({
+    isMac: () => this.isMac,
+    hasDbUtils: () => this.dbUtils !== null,
+    isShuttingDown: () => this.shuttingDown,
+    persistence: this.persistence,
+    persistHydratedIcons: (entries) => this.persistHydratedAppIcons(entries),
+    recordMissingIconApps: (scannedApps) => this._recordMissingIconApps(scannedApps),
+    invalidateRecommendations: () =>
+      this.requireIndexedSourceRuntimeDelegate().invalidateRecommendations(),
+    scheduleCatalogReload: (reason) => this.searchCatalog.scheduleReload(reason),
+    runExternalAppMutation: (operation) => this.runExternalAppMutation(operation),
+    waitForDelay: (delayMs) => this.waitForStartupProducerDelay(delayMs)
+  })
+  private readonly mdlsReconcile = new AppMdlsReconcileService({
+    getDbUtils: () => this.dbUtils,
+    isShuttingDown: () => this.shuttingDown,
+    isDevelopmentRuntime: () => this.isDevelopmentRuntime(),
+    waitForMainRendererReady: () => this.waitForMainRendererReady(),
+    runReconcile: (reason) => this.requireIndexedSourceRuntimeDelegate().reconcile(reason),
+    onScheduledReconcile: () => this._runScheduledMdlsReconcile(),
+    fetchExtensionsForFiles: (files) => this.fetchExtensionsForFiles(files),
+    partitionDbApps: (apps) => this.partitionDbApps(apps),
+    mapDbAppToScannedInfo: (app) => this._mapDbAppToScannedInfo(app),
+    resolveDbAppKey: (app) => this.resolveDbAppKey(app),
+    resolveScannedAppKey: (app) => this.resolveScannedAppKey(app),
+    getLastScanTime: () => this._getLastScanTime(),
+    setLastScanTime: (timestamp) => this._setLastScanTime(timestamp),
+    getLastMdlsLocale: () => this._getLastMdlsLocale(),
+    setLastMdlsLocale: (locale) => this._setLastMdlsLocale(locale),
+    persistAppMetadataUpdates: (label, updates) => this.persistAppMetadataUpdates(label, updates),
+    processAppsForDeletion: (missingApps) => this._processAppsForDeletion(missingApps),
+    persistence: this.persistence
+  })
   private readonly evidenceService = new AppIndexEvidenceService({
     providerId: this.id,
     isMac: this.isMac,
@@ -418,7 +433,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     logApp: (message, style, meta) => {
       logApp(message, style, meta)
     },
-    getLastFullSyncTime: () => this.volatileLastFullSyncTime,
+    getLastFullSyncTime: () => this.stateStore.volatileLastFullSyncTime,
     isFullSyncRegistered: () => this.maintenance.isFullSyncRegistered()
   })
 
@@ -466,9 +481,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
         this.startupProducerAbort.abort(new Error('APP_PROVIDER_SHUTTING_DOWN'))
         this.clearStartupProducerTimers()
         this.resolutionRetry.clearTimers()
-        pollingService.unregister('app_provider_mdls_update_scan')
+        this.mdlsReconcile.unregister()
         const settlement = Promise.allSettled([
-          this.mdlsReconcileTask,
+          this.mdlsReconcile.inFlightTask,
           this.startupIndexHealthTask,
           this.startupBackfillTask,
           this.semanticAliasCatalogTask,
@@ -1184,44 +1199,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     return syncScannedAppExtensions(fileId, app, this.dbUtils!, writer, existingExtensions, options)
   }
 
-  private async repairPersistedAppIconPointers(apps: DbAppWithExtensions[]): Promise<void> {
-    if ((!this.isMac && process.platform !== 'win32') || !this.dbUtils || apps.length === 0) {
-      return
-    }
-
-    const iconUpserts: Array<{ fileId: number; key: string; value: string }> = []
-    const staleIconFileIds: number[] = []
-    for (const dbApp of apps) {
-      const persistedIcon = dbApp.extensions.icon?.trim() || ''
-      const cachedIcon = resolveExistingVersionedAppIconCachePath(
-        dbApp.path,
-        dbApp.extensions.bundleId || ''
-      )
-
-      if (cachedIcon) {
-        if (persistedIcon !== cachedIcon) {
-          iconUpserts.push({ fileId: dbApp.id, key: 'icon', value: cachedIcon })
-          dbApp.extensions.icon = cachedIcon
-        }
-      } else if (hasAppIconDrift(persistedIcon, undefined)) {
-        staleIconFileIds.push(dbApp.id)
-        dbApp.extensions.icon = null
-      }
-    }
-
-    if (iconUpserts.length === 0 && staleIconFileIds.length === 0) return
-
-    await this.persistence.repairIconPointers({
-      upserts: iconUpserts,
-      staleIconFileIds
-    })
-
-    logApp(
-      `Repaired ${chalk.green(iconUpserts.length)} cached and cleared ${chalk.yellow(staleIconFileIds.length)} stale app icon pointers`,
-      LogStyle.success
-    )
-    // Icon pointers change the row without an index delta, so the catalog would not hear of it.
-    this.searchCatalog.scheduleReload('icon-pointers')
+  private repairPersistedAppIconPointers(apps: DbAppWithExtensions[]): Promise<void> {
+    return this.iconHydration.repairPersistedIconPointers(apps)
   }
 
   private async persistHydratedAppIcons(
@@ -1231,116 +1210,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   }
 
   private scheduleAppIconHydration(scannedApps: ScannedAppInfo[]): void {
-    if (!this.isMac && process.platform !== 'win32') {
-      void this._recordMissingIconApps(scannedApps).catch((error) => {
-        logApp('Failed to record missing app icons', LogStyle.warning, {
-          error: error instanceof Error ? error.message : String(error)
-        })
-      })
-      return
-    }
-
-    const candidates = scannedApps.filter(
-      (appInfo) =>
-        !appInfo.icon &&
-        (this.isMac || Boolean(appInfo.iconSourcePath)) &&
-        !this.appIconHydrationPending.has(appInfo.path)
-    )
-    if (candidates.length === 0) {
-      void this._recordMissingIconApps(scannedApps).catch((error) => {
-        logApp('Failed to record missing app icons', LogStyle.warning, {
-          error: error instanceof Error ? error.message : String(error)
-        })
-      })
-      return
-    }
-
-    for (const appInfo of candidates) {
-      this.appIconHydrationPending.add(appInfo.path)
-    }
-
-    const task = this.runExternalAppMutation(async () => {
-      const hydratedEntries: Array<{ appInfo: ScannedAppInfo; icon: string }> = []
-
-      for (const appInfo of candidates) {
-        if (this.shuttingDown) break
-
-        try {
-          const icon = await iconService.ensureAppIcon(
-            appInfo.iconSourcePath ?? appInfo.path,
-            appInfo.bundleId
-          )
-          if (!icon) continue
-
-          appInfo.icon = icon
-          hydratedEntries.push({ appInfo, icon })
-        } catch (error) {
-          logApp(`Failed to hydrate app icon for ${chalk.yellow(appInfo.path)}`, LogStyle.warning, {
-            error: error instanceof Error ? error.message : String(error)
-          })
-        }
-      }
-
-      let pendingPersistence = hydratedEntries
-      let lastPersistenceError: unknown
-      const maxAttempts = 3
-      for (let attempt = 1; attempt <= maxAttempts && pendingPersistence.length > 0; attempt += 1) {
-        if (this.shuttingDown) break
-
-        try {
-          const persistedPaths = await this.persistHydratedAppIcons(pendingPersistence)
-          pendingPersistence = pendingPersistence.filter(
-            ({ appInfo }) => !persistedPaths.has(appInfo.path)
-          )
-          lastPersistenceError = undefined
-        } catch (error) {
-          lastPersistenceError = error
-        }
-
-        if (pendingPersistence.length > 0 && attempt < maxAttempts) {
-          await this.waitForStartupProducerDelay(500 * 2 ** (attempt - 1))
-        }
-      }
-
-      if (!this.shuttingDown && pendingPersistence.length > 0) {
-        logApp(
-          `Deferred persistence for ${chalk.yellow(pendingPersistence.length)} hydrated app icons`,
-          LogStyle.warning,
-          lastPersistenceError
-            ? {
-                error:
-                  lastPersistenceError instanceof Error
-                    ? lastPersistenceError.message
-                    : String(lastPersistenceError)
-              }
-            : undefined
-        )
-      }
-
-      if (!this.shuttingDown) {
-        await this._recordMissingIconApps(scannedApps)
-        if (hydratedEntries.length > 0) {
-          // The icon cache is already readable even if pointer persistence is retried. Notify the
-          // open empty-query grid once, without manufacturing an IndexedSource/FTS mutation.
-          this.requireIndexedSourceRuntimeDelegate().invalidateRecommendations()
-          logApp(
-            `Hydrated ${chalk.green(hydratedEntries.length)} app icons in background`,
-            LogStyle.success
-          )
-        }
-      }
-    }).finally(() => {
-      for (const appInfo of candidates) {
-        this.appIconHydrationPending.delete(appInfo.path)
-      }
-    })
-
-    void task.catch((error) => {
-      if (this.shuttingDown) return
-      logApp('Background app icon hydration failed', LogStyle.warning, {
-        error: error instanceof Error ? error.message : String(error)
-      })
-    })
+    this.iconHydration.scheduleHydration(scannedApps)
   }
 
   private toExtensionMap(
@@ -2649,273 +2519,15 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       return await searchAppCatalog(this.searchCatalog, context, this.searchFinishOptions())
     }
 
-    const db = this.dbUtils.getDb()
-    const normalizedQuery = rawText.normalize('NFC').toLowerCase()
-    const baseTerms = normalizedQuery.split(/[\s/]+/).filter(Boolean)
-    const terms = baseTerms.length > 0 ? baseTerms : [normalizedQuery]
-    // Keywords are stored in cleaned form (and, for accented text, in a folded
-    // twin), so every term is looked up as typed, cleaned and folded. The whole
-    // cleaned query is looked up as a single keyword too, which is what reaches
-    // spaced aliases like "vs code" and full titles.
-    const cleanedQuery = normalizeSearchText(rawText)
-
-    let preciseMatchedItemIds: Set<string> | null = null
-    const shouldCheckPhrase = baseTerms.length > 1 || baseTerms.length === 0
-    const preciseLookupTerms = buildSearchKeywordLookupTerms([
-      ...terms,
-      normalizedQuery,
-      cleanedQuery
-    ])
-    const preciseSearchLimit = Math.max(200, preciseLookupTerms.length * 200)
-    const preciseStart = startTiming()
-    logApp(`Executing precise query: ${chalk.cyan(terms.join(', '))}`, LogStyle.info)
-
-    const shouldLookupPrefix = normalizedQuery.length <= 5
-    const prefixStart = startTiming()
-    const ftsQuery = this.buildFtsQuery(terms)
-    const ftsStart = startTiming()
-
-    const [preciseResultMap, prefixResults, ftsMatches] = await Promise.all([
-      this.searchIndex.lookupByKeywords(this.id, preciseLookupTerms, preciseSearchLimit, signal),
-      shouldLookupPrefix
-        ? this.searchIndex.lookupByKeywordPrefix(
-            this.id,
-            cleanedQuery || normalizedQuery,
-            200,
-            signal
-          )
-        : Promise.resolve([]),
-      ftsQuery ? this.searchIndex.search(this.id, ftsQuery, 150, signal) : Promise.resolve([])
-    ])
-
-    if (signal?.aborted) {
-      return new TuffSearchResultBuilder(query).build()
-    }
-
-    const termMatches = terms.map((term) => collectSearchKeywordMatches(preciseResultMap, term))
-    if (termMatches.length > 0) {
-      preciseMatchedItemIds = termMatches.reduce<Set<string> | null>((accumulator, current) => {
-        if (!accumulator) return current
-        return new Set([...accumulator].filter((id) => current.has(id)))
-      }, null)
-    }
-    logAppDuration(
-      'PreciseLookup',
-      preciseStart,
+    return await executeAppSqlFallbackSearch(
       {
-        label: 'Precise term lookup',
-        style: 'info',
-        unit: 'ms',
-        precision: 0,
-        suffix: `with ${chalk.cyan(preciseMatchedItemIds?.size ?? 0)} result(s)`
+        providerId: this.id,
+        dbUtils: this.dbUtils,
+        searchIndex: this.searchIndex,
+        fetchExtensionsForFiles: (files) => this.fetchExtensionsForFiles(files),
+        finishOptions: this.searchFinishOptions()
       },
-      { logger: (message) => appProviderLog.debug(message) }
-    )
-
-    if (shouldCheckPhrase) {
-      const phraseStart = startTiming()
-      const phraseSet = collectSearchKeywordMatches(preciseResultMap, normalizedQuery)
-
-      if (phraseSet.size > 0) {
-        preciseMatchedItemIds = preciseMatchedItemIds
-          ? new Set([...preciseMatchedItemIds, ...phraseSet])
-          : phraseSet
-      }
-      logAppDuration(
-        'PhraseLookup',
-        phraseStart,
-        {
-          label: 'Phrase lookup',
-          style: 'info',
-          unit: 'ms',
-          precision: 0,
-          suffix: `with ${chalk.cyan(preciseMatchedItemIds?.size ?? 0)} accumulated result(s)`
-        },
-        { logger: (message) => appProviderLog.debug(message) }
-      )
-    }
-
-    // Prefix recall for short queries (e.g. "f" → "feishu", "wind" → "windsurf")
-    // Precise lookup uses exact match which misses prefix relationships
-    if (shouldLookupPrefix) {
-      if (prefixResults.length > 0) {
-        const prefixSet = new Set(prefixResults.map((r) => r.itemId))
-        preciseMatchedItemIds = preciseMatchedItemIds
-          ? new Set([...preciseMatchedItemIds, ...prefixSet])
-          : prefixSet
-      }
-      logAppDuration(
-        'PrefixLookup',
-        prefixStart,
-        {
-          label: 'Prefix keyword lookup',
-          style: 'info',
-          unit: 'ms',
-          precision: 0,
-          suffix: `with ${chalk.cyan(prefixResults.length)} prefix match(es)`
-        },
-        { logger: (message) => appProviderLog.debug(message) }
-      )
-    }
-
-    if (ftsQuery) {
-      logAppDuration(
-        'FTSSearch',
-        ftsStart,
-        {
-          label: 'FTS search',
-          style: 'info',
-          unit: 'ms',
-          precision: 0,
-          suffix: `(${chalk.cyan(ftsQuery)}) returned ${chalk.cyan(ftsMatches.length)} matches`
-        },
-        { logger: (message) => appProviderLog.debug(message) }
-      )
-    }
-
-    const preciseCandidates = preciseMatchedItemIds ? Array.from(preciseMatchedItemIds) : []
-    const maxCandidateCount = 120
-    const candidateIds = new Set<string>(preciseCandidates)
-
-    for (const match of ftsMatches) {
-      if (candidateIds.size >= maxCandidateCount) break
-      candidateIds.add(match.itemId)
-    }
-
-    // N-gram fuzzy recall: when FTS + precise results are insufficient,
-    // use n-gram overlap to find candidates that may have typos (e.g. "aplpe" → "apple")
-    const NGRAM_RECALL_THRESHOLD = 5
-    if (candidateIds.size < NGRAM_RECALL_THRESHOLD && normalizedQuery.length >= 3) {
-      const ngramStart = startTiming()
-      const ngramCandidates = await this.searchIndex.lookupByNgrams(
-        this.id,
-        normalizedQuery,
-        30,
-        signal
-      )
-      if (signal?.aborted) {
-        return new TuffSearchResultBuilder(query).build()
-      }
-
-      for (const candidate of ngramCandidates) {
-        if (candidateIds.size >= maxCandidateCount) break
-        candidateIds.add(candidate.itemId)
-      }
-
-      logAppDuration(
-        'NgramRecall',
-        ngramStart,
-        {
-          label: 'N-gram fuzzy recall',
-          style: 'info',
-          unit: 'ms',
-          precision: 0,
-          suffix: `recalled ${chalk.cyan(ngramCandidates.length)} candidates`
-        },
-        { logger: (message) => appProviderLog.debug(message) }
-      )
-    }
-
-    // Subsequence recall: "nte" → "netease", "wc" → "chatapp"
-    // Catches cases where query chars appear in order but not contiguously
-    const SUBSEQ_RECALL_THRESHOLD = 5
-    if (candidateIds.size < SUBSEQ_RECALL_THRESHOLD && normalizedQuery.length >= 2) {
-      const subseqStart = startTiming()
-      const subseqResults = await this.searchIndex.lookupBySubsequence(
-        this.id,
-        normalizedQuery,
-        50,
-        undefined,
-        signal
-      )
-      if (signal?.aborted) {
-        return new TuffSearchResultBuilder(query).build()
-      }
-
-      for (const result of subseqResults) {
-        if (candidateIds.size >= maxCandidateCount) break
-        candidateIds.add(result.itemId)
-      }
-
-      logAppDuration(
-        'SubseqRecall',
-        subseqStart,
-        {
-          label: 'Subsequence recall',
-          style: 'info',
-          unit: 'ms',
-          precision: 0,
-          suffix: `recalled ${chalk.cyan(subseqResults.length)} candidates`
-        },
-        { logger: (message) => appProviderLog.debug(message) }
-      )
-    }
-
-    if (candidateIds.size === 0) {
-      logApp('No candidates found for query, returning empty result', LogStyle.info)
-      return new TuffSearchResultBuilder(query).build()
-    }
-
-    const candidateList = Array.from(candidateIds)
-    const fetchStart = startTiming()
-    const subquery = db
-      .select({ fileId: fileExtensions.fileId })
-      .from(fileExtensions)
-      .where(
-        and(
-          inArray(fileExtensions.key, [...APP_IDENTIFIER_EXTENSION_KEYS]),
-          inArray(fileExtensions.value, candidateList)
-        )
-      )
-
-    const files = await db
-      .select()
-      .from(filesSchema)
-      .where(
-        and(
-          eq(filesSchema.type, 'app'),
-          or(inArray(filesSchema.path, candidateList), inArray(filesSchema.id, subquery))
-        )
-      )
-
-    if (signal?.aborted) {
-      return new TuffSearchResultBuilder(query).build()
-    }
-    logAppDuration(
-      'LoadCandidates',
-      fetchStart,
-      {
-        label: `Loaded ${chalk.cyan(files.length)} candidate app rows`,
-        style: 'info',
-        unit: 'ms',
-        precision: 0
-      },
-      { logger: (message) => appProviderLog.debug(message) }
-    )
-
-    if (files.length === 0) {
-      logApp('Candidate mapping returned no rows, search result empty', LogStyle.warning)
-      return new TuffSearchResultBuilder(query).build()
-    }
-
-    const appsWithExtensions = await this.fetchExtensionsForFiles(files)
-    if (signal?.aborted) {
-      return new TuffSearchResultBuilder(query).build()
-    }
-    const isFuzzySearch = !preciseMatchedItemIds || preciseMatchedItemIds.size === 0
-    return await finishAppSearch(
-      {
-        query,
-        rawText,
-        searchStart,
-        signal,
-        appsWithExtensions,
-        isFuzzySearch,
-        recallSummary: `precise=${chalk.cyan(preciseMatchedItemIds?.size ?? 0)}, fts=${chalk.cyan(
-          ftsMatches.length
-        )}`
-      },
-      this.searchFinishOptions()
+      { query, rawText, searchStart, signal }
     )
   }
 
@@ -2927,25 +2539,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  /**
-   * Build the FTS query string. Terms are cleaned with the shared charset rules
-   * (non-Latin scripts survive instead of being deleted); the tokens are quoted
-   * when SearchIndexService turns this string into an FTS5 MATCH expression.
-   */
   private buildFtsQuery(terms: string[]): string {
-    const tokens: string[] = []
-    for (const term of terms) {
-      const cleaned = normalizeSearchText(term)
-      if (!cleaned) continue
-      tokens.push(...cleaned.split(/\s+/))
-    }
-
-    if (tokens.length === 0) {
-      return ''
-    }
-
-    const limitedTokens = tokens.slice(0, 5)
-    return limitedTokens.join(' ')
+    return buildAppFtsQuery(terms)
   }
 
   private _registerWatchPaths(): void {
@@ -3040,74 +2635,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   }
 
   private _scheduleMdlsUpdateScan(): void {
-    if (process.platform !== 'darwin') {
-      logApp('Not on macOS, skipping mdls scan scheduling', LogStyle.info)
-      return
-    }
-
-    const isDevelopmentRuntime = this.isDevelopmentRuntime()
-
-    if (isDevelopmentRuntime) {
-      const delayMs = 15_000 + STARTUP_HEAVY_TASK_EXTRA_DELAY_DEV_MS
-      logApp(
-        `Deferring dev mode mdls scan by ${Math.round(delayMs / 1000)}s to avoid startup contention`,
-        LogStyle.info
-      )
-      setTimeout(() => {
-        void (async () => {
-          if (this.shuttingDown) return
-          const lastScanTimestamp = (await this._getLastScanTime()) || 0
-          if (
-            lastScanTimestamp &&
-            Date.now() - lastScanTimestamp < STARTUP_MDLS_SCAN_MIN_INTERVAL_DEV_MS
-          ) {
-            logApp('Skipping dev mode mdls scan: completed recently', LogStyle.info)
-            return
-          }
-
-          await this.waitForMainRendererReady()
-          await this._runScheduledMdlsReconcile()
-          logApp('Dev mode mdls scan complete', LogStyle.success)
-        })()
-      }, delayMs)
-    }
-
-    logApp('Registering mdls update polling service (10 min interval)', LogStyle.info)
-    pollingService.register(
-      'app_provider_mdls_update_scan',
-      async () => {
-        if (this.shuttingDown) return
-        const lastScanTimestamp = (await this._getLastScanTime()) || 0
-        const now = Date.now()
-
-        if (!isDevelopmentRuntime && now - lastScanTimestamp > PROD_MDLS_SCAN_MIN_INTERVAL_MS) {
-          logApp('Over 1 hour since last scan, starting mdls scan', LogStyle.info)
-          await this._runScheduledMdlsReconcile()
-        } else if (
-          isDevelopmentRuntime &&
-          // Gating on "never scanned" instead of an interval made this poll a one-shot: after the
-          // first scan it took the else branch forever, leaving the 24h full sync as dev's only
-          // way to notice an app the watch chain missed.
-          now - lastScanTimestamp > STARTUP_MDLS_SCAN_MIN_INTERVAL_DEV_MS
-        ) {
-          logApp('Over 6 hours since last scan in dev mode, starting mdls scan', LogStyle.info)
-          await this.waitForMainRendererReady()
-          await this._runScheduledMdlsReconcile()
-        } else {
-          appProviderLog.debug(
-            `${chalk.cyan(((now - lastScanTimestamp) / (60 * 1000)).toFixed(1))} minutes since last scan, skipping`
-          )
-        }
-      },
-      {
-        interval: 10,
-        unit: 'minutes',
-        lane: 'maintenance',
-        backpressure: 'latest_wins',
-        dedupeKey: 'app_provider_mdls_update_scan',
-        maxInFlight: 1
-      }
-    )
+    this.mdlsReconcile.scheduleUpdateScan()
   }
 
   public async resetIndexedSourceLocalState(
@@ -3208,148 +2736,60 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     logApp('App database rebuild complete', LogStyle.success)
   }
 
-  private async _getConfigNumber(key: string): Promise<number | null> {
-    if (!this.dbUtils) return null
-
-    try {
-      const db = this.dbUtils.getDb()
-      const result = await db.select().from(configSchema).where(eq(configSchema.key, key)).limit(1)
-
-      if (result.length > 0 && result[0].value) {
-        const parsed = Number.parseInt(result[0].value, 10)
-        if (!Number.isNaN(parsed)) return parsed
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logApp(`Failed to read config ${key}: ${message}`, LogStyle.warning)
-    }
-
-    return null
+  private _getConfigNumber(key: string): Promise<number | null> {
+    return this.stateStore.getConfigNumber(key)
   }
 
-  private async _getConfigTimestamp(key: string): Promise<number | null> {
-    return this._getConfigNumber(key)
+  private _getConfigTimestamp(key: string): Promise<number | null> {
+    return this.stateStore.getConfigTimestamp(key)
   }
 
-  private async _setConfigValue(key: string, value: string): Promise<boolean> {
-    if (!this.dbUtils) return false
-
-    try {
-      return await this.persistence.setConfigValue(key, value)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logApp(`Failed to persist config ${key}: ${message}`, LogStyle.warning)
-      return false
-    }
+  private _setConfigValue(key: string, value: string): Promise<boolean> {
+    return this.stateStore.setConfigValue(key, value)
   }
 
-  private async _setConfigTimestamp(key: string, timestamp: number): Promise<boolean> {
-    return this._setConfigValue(key, timestamp.toString())
+  private _setConfigTimestamp(key: string, timestamp: number): Promise<boolean> {
+    return this.stateStore.setConfigTimestamp(key, timestamp)
   }
 
-  private async _setLastBackfillTime(timestamp: number): Promise<void> {
-    this.volatileLastBackfillTime = timestamp
-    await this._setConfigTimestamp(BACKFILL_LAST_RUN_CONFIG_KEY, timestamp)
+  private _setLastBackfillTime(timestamp: number): Promise<void> {
+    return this.stateStore.setLastBackfillTime(timestamp)
   }
 
-  private async _getLastBackfillTime(): Promise<number | null> {
-    const persisted = await this._getConfigTimestamp(BACKFILL_LAST_RUN_CONFIG_KEY)
-    if (persisted && this.volatileLastBackfillTime) {
-      return Math.max(persisted, this.volatileLastBackfillTime)
-    }
-    return persisted ?? this.volatileLastBackfillTime
+  private _getLastBackfillTime(): Promise<number | null> {
+    return this.stateStore.getLastBackfillTime()
   }
 
-  private async _getLastFullSyncTime(): Promise<number | null> {
-    const persisted = await this._getConfigTimestamp(FULL_SYNC_LAST_RUN_CONFIG_KEY)
-    if (persisted && this.volatileLastFullSyncTime) {
-      return Math.max(persisted, this.volatileLastFullSyncTime)
-    }
-    return persisted ?? this.volatileLastFullSyncTime
+  private _getLastFullSyncTime(): Promise<number | null> {
+    return this.stateStore.getLastFullSyncTime()
   }
 
-  private async _setLastFullSyncTime(timestamp: number): Promise<void> {
-    this.volatileLastFullSyncTime = timestamp
-
-    const retryCount = Math.max(1, this.appIndexSettings.fullSyncPersistRetry)
-    for (let attempt = 0; attempt < retryCount; attempt++) {
-      const persisted = await this._setConfigTimestamp(FULL_SYNC_LAST_RUN_CONFIG_KEY, timestamp)
-      if (persisted) {
-        return
-      }
-      if (attempt < retryCount - 1) {
-        const delayMs = FULL_SYNC_PERSIST_RETRY_BASE_DELAY_MS * (attempt + 1)
-        await sleep(delayMs)
-      }
-    }
-
-    logApp(
-      `Failed to persist full sync timestamp after ${retryCount} attempts, using in-memory fallback`,
-      LogStyle.warning
-    )
+  private _setLastFullSyncTime(timestamp: number): Promise<void> {
+    return this.stateStore.setLastFullSyncTime(timestamp)
   }
 
-  private async _getLastScanTime(): Promise<number | null> {
-    return this._getConfigTimestamp('app_provider_last_mdls_scan')
+  private _getLastScanTime(): Promise<number | null> {
+    return this.stateStore.getLastScanTime()
   }
 
-  private async _setLastScanTime(timestamp: number): Promise<void> {
-    await this._setConfigTimestamp('app_provider_last_mdls_scan', timestamp)
+  private _setLastScanTime(timestamp: number): Promise<void> {
+    return this.stateStore.setLastScanTime(timestamp)
   }
 
-  private async _getLastMdlsLocale(): Promise<string | null> {
-    if (!this.dbUtils) return null
-    const db = this.dbUtils.getDb()
-    const result = await db
-      .select({ value: configSchema.value })
-      .from(configSchema)
-      .where(eq(configSchema.key, 'app_provider_last_mdls_locale'))
-      .limit(1)
-    return result[0]?.value ?? null
+  private _getLastMdlsLocale(): Promise<string | null> {
+    return this.stateStore.getLastMdlsLocale()
   }
 
-  private async _setLastMdlsLocale(locale: string): Promise<void> {
-    await this._setConfigValue('app_provider_last_mdls_locale', locale)
+  private _setLastMdlsLocale(locale: string): Promise<void> {
+    return this.stateStore.setLastMdlsLocale(locale)
   }
 
-  private async _getKnownMissingIconApps(): Promise<Set<string>> {
-    if (!this.dbUtils) return new Set()
-
-    const db = this.dbUtils.getDb()
-
-    try {
-      const result = await db
-        .select({ value: configSchema.value })
-        .from(configSchema)
-        .where(eq(configSchema.key, MISSING_ICON_CONFIG_KEY))
-        .limit(1)
-
-      const rawValue = result[0]?.value
-      if (!rawValue) return new Set()
-
-      const parsed = JSON.parse(rawValue)
-      if (!Array.isArray(parsed)) return new Set()
-
-      const ids = parsed.filter(
-        (item): item is string => typeof item === 'string' && item.length > 0
-      )
-      return new Set(ids)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logApp(
-        `Failed to load missing icon config, continuing without cache: ${message}`,
-        LogStyle.warning
-      )
-      return new Set()
-    }
+  private _getKnownMissingIconApps(): Promise<Set<string>> {
+    return this.stateStore.getKnownMissingIconApps()
   }
 
-  private async _saveKnownMissingIconApps(appIds: Set<string>): Promise<void> {
-    if (!this.dbUtils) return
-
-    const serializedIds = JSON.stringify(Array.from(appIds))
-
-    await this._setConfigValue(MISSING_ICON_CONFIG_KEY, serializedIds)
+  private _saveKnownMissingIconApps(appIds: Set<string>): Promise<void> {
+    return this.stateStore.saveKnownMissingIconApps(appIds)
   }
 
   private _runMdlsUpdateScan(): Promise<AppIndexSyncStats> {
@@ -3358,299 +2798,22 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     })
   }
 
-  private async _runScheduledMdlsReconcile(): Promise<void> {
-    if (this.shuttingDown) return
-    if (this.mdlsReconcileTask) {
-      await this.mdlsReconcileTask
-      return
-    }
-
-    const task = this.requireIndexedSourceRuntimeDelegate()
-      .reconcile('app-provider-scheduled-mdls')
-      .then(() => undefined)
-    this.mdlsReconcileTask = task
-    try {
-      await task
-    } finally {
-      if (this.mdlsReconcileTask === task) this.mdlsReconcileTask = null
-    }
+  private _runScheduledMdlsReconcile(): Promise<void> {
+    return this.mdlsReconcile.runScheduledReconcile()
   }
 
-  private async _performMdlsUpdateScan(): Promise<AppIndexSyncStats> {
-    if (process.platform !== 'darwin') {
-      logApp('Not on macOS, skipping mdls scan', LogStyle.info)
-      return this.createEmptySyncStats()
-    }
-
-    if (!this.dbUtils) {
-      logApp('Database not initialized, cannot run mdls scan', LogStyle.error)
-      return {
-        ...this.createEmptySyncStats(),
-        skipped: 1,
-        errors: 1
-      }
-    }
-
-    const dbUtils = this.dbUtils
-
-    logApp('Starting mdls update scan...', LogStyle.process)
-
-    const t0 = performance.now()
-    const allDbApps = await dbUtils.getFilesByType('app')
-    const t1 = performance.now()
-    if (allDbApps.length === 0) {
-      logApp('No apps in DB, skipping mdls scan', LogStyle.info)
-      return this.createEmptySyncStats()
-    }
-
-    await new Promise<void>((resolve) => setImmediate(resolve))
-
-    const dbAppsWithExtensions = await this.fetchExtensionsForFiles(allDbApps)
-    const { scannedApps: dbScannedAppsWithExtensions } = this.partitionDbApps(dbAppsWithExtensions)
-    const t2 = performance.now()
-
-    if (dbScannedAppsWithExtensions.length === 0) {
-      logApp('No scanned apps in DB, skipping mdls scan', LogStyle.info)
-      return this.createEmptySyncStats()
-    }
-
-    await new Promise<void>((resolve) => setImmediate(resolve))
-
-    const scannedApps: ScannedAppInfo[] = []
-    for (let mi = 0; mi < dbScannedAppsWithExtensions.length; mi++) {
-      scannedApps.push(this._mapDbAppToScannedInfo(dbScannedAppsWithExtensions[mi]))
-      if ((mi + 1) % 50 === 0) {
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
-    }
-    const dbAppsByUniqueId = new Map(
-      dbScannedAppsWithExtensions.map((app) => [this.resolveDbAppKey(app), app])
-    )
-
-    // Detect system locale change — if the user switched language, mdls will
-    // return new displayNames so we must force a full re-scan.
-    // Also force full scan on first run (lastLocale is null) to ensure correct
-    // localized names override any English fallbacks from initial plist parsing.
-    const currentLocale = app.getLocale()
-    const lastLocale = await this._getLastMdlsLocale()
-    const localeChanged = lastLocale !== null && lastLocale !== currentLocale
-    const isFirstMdlsScan = lastLocale === null
-
-    let appsNeedingMdls: typeof scannedApps
-    let appsWithDisplayName: typeof scannedApps
-
-    if (localeChanged || isFirstMdlsScan) {
-      logApp(
-        isFirstMdlsScan
-          ? `First mdls scan (locale: ${chalk.green(currentLocale)}), scanning all apps`
-          : `System locale changed (${chalk.yellow(lastLocale)} → ${chalk.green(currentLocale)}), forcing full mdls rescan`,
-        LogStyle.info
-      )
-      appsNeedingMdls = scannedApps
-      appsWithDisplayName = []
-    } else {
-      appsNeedingMdls = scannedApps.filter(shouldScanMdlsDisplayName)
-      appsWithDisplayName = scannedApps.filter((app) => !shouldScanMdlsDisplayName(app))
-    }
-
-    logApp(
-      `mdls scan: ${chalk.cyan(appsNeedingMdls.length)} apps need mdls, ${chalk.green(appsWithDisplayName.length)} skipped${localeChanged ? ' (locale changed, full rescan)' : ''}`,
-      LogStyle.info
-    )
-
-    const { updatedApps, updatedCount, deletedApps } = await appScanner.runMdlsUpdateScan(
-      appsNeedingMdls,
-      appsWithDisplayName
-    )
-    const t3 = performance.now()
-
-    const updatedKeys = new Set(updatedApps.map((app) => this.resolveScannedAppKey(app)))
-    const metadataOnlyApps =
-      appsNeedingMdls.length > 0 && updatedApps.length < appsNeedingMdls.length
-        ? appsNeedingMdls.filter((app) => {
-            if (!app.displayName) return false
-            return !updatedKeys.has(this.resolveScannedAppKey(app))
-          })
-        : []
-    const mdlsUpdates = [...updatedApps, ...metadataOnlyApps].flatMap((app) => {
-      const dbApp = dbAppsByUniqueId.get(this.resolveScannedAppKey(app))
-      if (!dbApp) return []
-      return [
-        {
-          fileId: dbApp.id,
-          app,
-          existingDisplayName: dbApp.displayName,
-          existingDisplayNameQuality: normalizeAppDisplayNameQuality(
-            dbApp.extensions[APP_DISPLAY_NAME_QUALITY_EXTENSION_KEY]
-          ),
-          existingExtensions: dbApp.extensions,
-          existingName: dbApp.name
-        }
-      ]
-    })
-    if (mdlsUpdates.length > 0) {
-      await this.persistAppMetadataUpdates('app-provider.mdls-update', mdlsUpdates)
-    }
-    const t4 = performance.now()
-
-    let confirmedDeletedCount = 0
-    if (deletedApps.length > 0) {
-      const deletedDbApps = deletedApps.flatMap((app) => {
-        const dbApp = dbAppsByUniqueId.get(this.resolveScannedAppKey(app))
-        return dbApp ? [dbApp] : []
-      })
-      // Same ledger as the full sync: a path the poll could not see has to stay missing across
-      // two passes and three minutes before its row goes. Deleting on the first miss removed
-      // real apps whenever an external volume was unmounted or a permission check failed
-      // during the ten-minute poll.
-      const deletedIds = await this._processAppsForDeletion(
-        deletedDbApps.map((app) => ({
-          id: app.id,
-          path: app.path,
-          uniqueId: this.resolveDbAppKey(app)
-        }))
-      )
-      confirmedDeletedCount = deletedIds.length
-      if (deletedIds.length > 0) {
-        logApp(
-          `Deleting ${chalk.yellow(deletedIds.length)} missing apps from database`,
-          LogStyle.process
-        )
-        await this.persistence.deleteAppRecords(APP_INDEX_PERSISTENCE_LABELS.mdlsDelete, deletedIds)
-        logApp(`Deleted ${chalk.green(deletedIds.length)} missing apps`, LogStyle.success)
-      }
-    }
-    const t5 = performance.now()
-
-    await this._setLastScanTime(Date.now())
-    await this._setLastMdlsLocale(currentLocale)
-
-    logApp(
-      `mdlsUpdateScan timing: dbQuery=${Math.round(t1 - t0)}ms fetchExt=${Math.round(t2 - t1)}ms scan=${Math.round(t3 - t2)}ms(${appsNeedingMdls.length}mdls+${appsWithDisplayName.length}skip) dbUpdate=${Math.round(t4 - t3)}ms(${updatedCount}upd) dbDelete=${Math.round(t5 - t4)}ms(${deletedApps.length}del) total=${Math.round(t5 - t0)}ms`,
-      LogStyle.info
-    )
-
-    return {
-      added: 0,
-      changed: updatedCount,
-      // Rows actually removed, not paths merely missing this pass (those wait in the ledger).
-      deleted: confirmedDeletedCount,
-      skipped: appsWithDisplayName.length,
-      errors: 0
-    }
+  private _performMdlsUpdateScan(): Promise<AppIndexSyncStats> {
+    return this.mdlsReconcile.performUpdateScan()
   }
 
-  private async _getPendingDeletions(): Promise<Map<string, PendingDeletionEntry>> {
-    if (!this.dbUtils) return new Map()
-
-    const db = this.dbUtils.getDb()
-
-    try {
-      const result = await db
-        .select({ value: configSchema.value })
-        .from(configSchema)
-        .where(eq(configSchema.key, PENDING_DELETION_CONFIG_KEY))
-        .limit(1)
-
-      const rawValue = result[0]?.value
-      if (!rawValue) return new Map()
-
-      const parsed = JSON.parse(rawValue) as PendingDeletionEntry[]
-      if (!Array.isArray(parsed)) return new Map()
-
-      return new Map(parsed.map((entry) => [entry.uniqueId, entry]))
-    } catch (error) {
-      logApp(
-        `Failed to load pending deletions: ${error instanceof Error ? error.message : String(error)}`,
-        LogStyle.warning
-      )
-      return new Map()
-    }
+  private _clearPendingDeletions(): Promise<void> {
+    return this.stateStore.clearPendingDeletions()
   }
 
-  private async _savePendingDeletions(entries: Map<string, PendingDeletionEntry>): Promise<void> {
-    if (!this.dbUtils) return
-
-    const serialized = JSON.stringify(Array.from(entries.values()))
-
-    await this._setConfigValue(PENDING_DELETION_CONFIG_KEY, serialized)
-  }
-
-  private async _clearPendingDeletions(): Promise<void> {
-    await this._savePendingDeletions(new Map())
-  }
-
-  private async _processAppsForDeletion(
+  private _processAppsForDeletion(
     missingApps: Array<{ id: number; path: string; uniqueId: string }>
   ): Promise<number[]> {
-    const now = Date.now()
-    const pendingDeletions = await this._getPendingDeletions()
-    const confirmedDeleteIds: number[] = []
-    let pendingUpdated = false
-
-    for (const app of missingApps) {
-      // First check if file actually exists on disk
-      if (existsSync(app.path)) {
-        // File exists, remove from pending if present
-        if (pendingDeletions.has(app.uniqueId)) {
-          logApp(
-            `App reappeared, removing from pending deletion: ${chalk.green(app.path)}`,
-            LogStyle.info
-          )
-          pendingDeletions.delete(app.uniqueId)
-          pendingUpdated = true
-        }
-        continue
-      }
-
-      // File doesn't exist, check pending status
-      const existing = pendingDeletions.get(app.uniqueId)
-
-      if (!existing) {
-        // First time missing, add to pending
-        logApp(
-          `App missing (1st time), adding to pending deletion: ${chalk.yellow(app.path)}`,
-          LogStyle.info
-        )
-        pendingDeletions.set(app.uniqueId, {
-          id: app.id,
-          path: app.path,
-          uniqueId: app.uniqueId,
-          firstMissedAt: now,
-          missCount: 1
-        })
-        pendingUpdated = true
-      } else {
-        // Already pending, increment miss count
-        existing.missCount++
-        pendingUpdated = true
-
-        const elapsed = now - existing.firstMissedAt
-        const graceExpired = elapsed >= DELETION_GRACE_PERIOD_MS
-        const minMissCountReached = existing.missCount >= DELETION_MIN_MISS_COUNT
-
-        if (graceExpired && minMissCountReached) {
-          // Grace period expired and min miss count reached, confirm deletion
-          logApp(
-            `App confirmed for deletion (missed ${existing.missCount} times, ${(elapsed / 1000).toFixed(0)}s elapsed): ${chalk.red(app.path)}`,
-            LogStyle.warning
-          )
-          confirmedDeleteIds.push(app.id)
-          pendingDeletions.delete(app.uniqueId)
-        } else {
-          logApp(
-            `App still in grace period (missed ${existing.missCount} times, ${(elapsed / 1000).toFixed(0)}s/${(DELETION_GRACE_PERIOD_MS / 1000).toFixed(0)}s): ${chalk.yellow(app.path)}`,
-            LogStyle.info
-          )
-        }
-      }
-    }
-
-    if (pendingUpdated) {
-      await this._savePendingDeletions(pendingDeletions)
-    }
-
-    return confirmedDeleteIds
+    return this.stateStore.processAppsForDeletion(missingApps)
   }
 }
 
