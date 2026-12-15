@@ -126,13 +126,7 @@ function readBody(request: IncomingMessage): Promise<string> {
 function isVerifiedTokenRecord(
   value: SessionTokenScope | VerifiedSessionTokenRecord
 ): value is VerifiedSessionTokenRecord {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'scope' in value &&
-    'tokenId' in value &&
-    'signal' in value
-  )
+  return 'scope' in value && 'tokenId' in value && 'signal' in value
 }
 
 export function startMcpHostServer(options: McpHostServerOptions): Promise<McpHostServerHandle> {
