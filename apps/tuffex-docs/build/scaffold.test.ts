@@ -171,9 +171,30 @@ describe('tuffex-docs phase 1 scaffold', () => {
       expect(existsSync(join(stageRoot, 'tuffex/en/button.md'))).toBe(true)
       expect(existsSync(join(stageRoot, 'tuffex/search-index.en.json'))).toBe(true)
       expect(existsSync(join(stageRoot, 'tuffex/sitemap.xml'))).toBe(true)
+      expect(existsSync(join(stageRoot, 'tuffex/v1/registry.json'))).toBe(true)
+      expect(existsSync(join(stageRoot, 'tuffex/v1/mcp-tools.json'))).toBe(true)
+
+      const subpathV1Registry = JSON.parse(readFileSync(join(stageRoot, 'tuffex/v1/registry.json'), 'utf8'))
+      expect(subpathV1Registry.coreCount).toBe(64)
+      expect(subpathV1Registry.verticalCount).toBe(5)
+      expect(subpathV1Registry.verticalComponentCount).toBe(13)
+      expect(subpathV1Registry.totalComponentCount).toBe(77)
+      expect(subpathV1Registry.discovery.registry).toBe('https://tuff.tagzxia.com/tuffex/v1/registry.json')
+
+      const subpathV1Mcp = JSON.parse(readFileSync(join(stageRoot, 'tuffex/v1/mcp-tools.json'), 'utf8'))
+      expect(subpathV1Mcp.toolCount).toBe(4)
+      expect(subpathV1Mcp.endpoints.mcpTools).toBe('https://tuff.tagzxia.com/tuffex/v1/mcp-tools.json')
+      expect(subpathV1Mcp.tools.map((t: { name: string }) => t.name)).toEqual([
+        'tuffex_list_components',
+        'tuffex_get_component',
+        'tuffex_validate_sfc',
+        'tuffex_check_surface_isolation',
+      ])
 
       const headers = readFileSync(join(stageRoot, '_headers'), 'utf8')
       expect(headers).toContain('/tuffex/_tuffex/*')
+      expect(headers).toContain('/tuffex/v1/registry.json')
+      expect(headers).toContain('/tuffex/v1/mcp-tools.json')
       expect(headers).toContain('max-age=31536000, immutable')
       expect(headers).toContain('/tuffex/en/*')
       expect(headers).toContain('/tuffex/zh/*')
@@ -197,9 +218,13 @@ describe('tuffex-docs phase 1 scaffold', () => {
       const domainRoot = join(fixtureRoot, '.dist-cf')
       expect(existsSync(join(domainRoot, 'en/button.html'))).toBe(true)
       expect(existsSync(join(domainRoot, '404.html'))).toBe(true)
+      expect(existsSync(join(domainRoot, 'v1/registry.json'))).toBe(true)
+      expect(existsSync(join(domainRoot, 'v1/mcp-tools.json'))).toBe(true)
       const domainHeaders = readFileSync(join(domainRoot, '_headers'), 'utf8')
       expect(domainHeaders).toContain('/_tuffex/*')
       expect(domainHeaders).toContain('/en/*')
+      expect(domainHeaders).toContain('/v1/registry.json')
+      expect(domainHeaders).toContain('/v1/mcp-tools.json')
       expect(domainHeaders).toContain('Access-Control-Allow-Origin: *')
       expect(domainHeaders).toContain('Link: </_tuffex/entry.abc.js>; rel=modulepreload; crossorigin, </_tuffex/entry.abc.css>; rel=preload; as=style; crossorigin')
       const domainLlms = readFileSync(join(domainRoot, 'llms.txt'), 'utf8')

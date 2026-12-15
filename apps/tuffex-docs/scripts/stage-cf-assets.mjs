@@ -11,6 +11,7 @@ import {
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { writeV1DiscoveryArtifacts } from './generate-v1-discovery.mjs'
 
 const DEFAULT_CANONICAL_ORIGIN = (process.env.NUXT_PUBLIC_SITE_URL || 'https://tuff.tagzxia.com').replace(/\/+$/, '')
 const MAX_EARLY_HINTS_LINK_LENGTH = 1190 // Strictly < 1,200 chars including `Link: `
@@ -504,6 +505,19 @@ ${basePath}/zh
 ${basePath}/zh/*
   Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400${linkLine}
 
+${basePath}/v1
+  Cache-Control: public, max-age=60, s-maxage=3600, stale-while-revalidate=86400
+
+${basePath}/v1/registry.json
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+
+${basePath}/v1/mcp-tools.json
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=300, s-maxage=3600, stale-while-revalidate=86400
+
 ${basePath}/search-index.*.json
   Content-Type: application/json; charset=utf-8
   Access-Control-Allow-Origin: *
@@ -574,6 +588,8 @@ function runHardAssertions(stageRoot, { basePath, canonicalOrigin, stageDirName 
     `${prefix}sitemap.xml`,
     `${prefix}en/button.md`,
     `${prefix}zh/button.md`,
+    `${prefix}v1/registry.json`,
+    `${prefix}v1/mcp-tools.json`,
   ]
 
   for (const rel of requiredFiles) {
@@ -598,6 +614,22 @@ function runHardAssertions(stageRoot, { basePath, canonicalOrigin, stageDirName 
       errors.push(`${prefix}llms.txt contains localhost URLs; must use canonical production origin`)
     if (!llms.includes(`${canonicalOrigin}${basePath}/`))
       errors.push(`${prefix}llms.txt does not contain canonical ${canonicalOrigin}${basePath}/ URLs`)
+  }
+
+  // Check v1 static discovery JSONs are valid and never leak localhost
+  for (const rel of [`${prefix}v1/registry.json`, `${prefix}v1/mcp-tools.json`]) {
+    const file = join(stageRoot, rel)
+    if (existsSync(file)) {
+      const raw = readFileSync(file, 'utf8')
+      if (/https?:\/\/localhost\b/i.test(raw))
+        errors.push(`${rel} contains localhost URLs; must use canonical production origin`)
+      try {
+        JSON.parse(raw)
+      }
+      catch (err) {
+        errors.push(`${rel} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
   }
 
   // Check _headers Link lines strictly < 1,200 chars
@@ -744,6 +776,9 @@ export function stageCfAssets(appRoot, options = {}) {
     }
   }
 
+  // 5b. Generate static TuffEx 1.0 discovery JSONs (/v1/registry.json & /v1/mcp-tools.json)
+  writeV1DiscoveryArtifacts(tuffexStageDir, { canonicalOrigin, basePath })
+
   // 6. Write _headers at root of assets.directory with Early Hints (< 1,200 chars)
   const headersContent = buildHeadersFile(tuffexStageDir, basePath, stageDirName)
   writeFileSync(join(stageRoot, '_headers'), headersContent)
@@ -754,7 +789,7 @@ export function stageCfAssets(appRoot, options = {}) {
   const displayDir = basePath ? `${stageDirName}/${basePath.replace(/^\/+/, '')}/` : `${stageDirName}/`
   console.log(
     `[stage-cf-assets] staged ${displayDir} successfully: `
-    + `${records.length} docs, ${rawMdCount} raw .md files, llms.txt, search-index.{en,zh}.json, sitemap.xml, 404.html, _headers`
+    + `${records.length} docs, ${rawMdCount} raw .md files, llms.txt, search-index.{en,zh}.json, sitemap.xml, v1/{registry,mcp-tools}.json, 404.html, _headers`
     + (removed.length ? ` (stripped ${removed.length} build-only entries)` : ''),
   )
 }

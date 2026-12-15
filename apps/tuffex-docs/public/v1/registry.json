@@ -1,0 +1,1157 @@
+{
+  "schema": "https://tuffex.tagzxia.com/schemas/v1-registry.json",
+  "schemaVersion": "1.0.0",
+  "packageFamily": "@talex-touch/tuffex-v1-*",
+  "discovery": {
+    "playground": "https://tuffex.tagzxia.com/v1",
+    "registry": "https://tuffex.tagzxia.com/v1/registry.json",
+    "mcpTools": "https://tuffex.tagzxia.com/v1/mcp-tools.json"
+  },
+  "count": 64,
+  "coreCount": 64,
+  "verticalCount": 5,
+  "verticalPackageCount": 5,
+  "verticalComponentCount": 13,
+  "totalComponentCount": 77,
+  "enums": {
+    "size": [
+      "xs",
+      "sm",
+      "md",
+      "lg"
+    ],
+    "tone": [
+      "neutral",
+      "primary",
+      "success",
+      "warning",
+      "danger",
+      "info"
+    ],
+    "variant": [
+      "solid",
+      "soft",
+      "outline",
+      "ghost"
+    ],
+    "validation": [
+      "default",
+      "error",
+      "warning",
+      "success"
+    ],
+    "surface": [
+      "solid",
+      "elevated",
+      "recessed",
+      "plain",
+      "refraction"
+    ],
+    "space": [
+      "none",
+      "xs",
+      "sm",
+      "md",
+      "lg",
+      "xl"
+    ],
+    "fieldLayout": [
+      "stacked",
+      "horizontal",
+      "control-first",
+      "setting-row"
+    ]
+  },
+  "surfaceIsolation": {
+    "defaultMode": "solid",
+    "defaultScope": "chrome",
+    "chromeOnlyRefraction": true
+  },
+  "components": [
+    {
+      "name": "TxButton",
+      "tagName": "tx-button",
+      "category": "action",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCard",
+      "tagName": "tx-card",
+      "category": "surface",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxInput",
+      "tagName": "tx-input",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "control"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxField",
+      "tagName": "tx-field",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "label",
+        "hint",
+        "error"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSwitch",
+      "tagName": "tx-switch",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "thumb"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTabs",
+      "tagName": "tx-tabs",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "list",
+        "trigger",
+        "panel"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSelect",
+      "tagName": "tx-select",
+      "category": "form",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content",
+        "option"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxDialog",
+      "tagName": "tx-dialog",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "backdrop",
+        "panel",
+        "title",
+        "description"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxEmptyState",
+      "tagName": "tx-empty-state",
+      "category": "feedback",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxPage",
+      "tagName": "tx-page",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxPageHeader",
+      "tagName": "tx-page-header",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSection",
+      "tagName": "tx-section",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxGrid",
+      "tagName": "tx-grid",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxStack",
+      "tagName": "tx-stack",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxHeading",
+      "tagName": "tx-heading",
+      "category": "typography",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxText",
+      "tagName": "tx-text",
+      "category": "typography",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTextarea",
+      "tagName": "tx-textarea",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "control"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCheckbox",
+      "tagName": "tx-checkbox",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "control",
+        "indicator",
+        "label"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxRadioGroup",
+      "tagName": "tx-radio-group",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "item",
+        "indicator",
+        "label"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSlider",
+      "tagName": "tx-slider",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "track",
+        "range",
+        "thumb"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxPinInput",
+      "tagName": "tx-pin-input",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "cell"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxForm",
+      "tagName": "tx-form",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxBadge",
+      "tagName": "tx-badge",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "dot"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTag",
+      "tagName": "tx-tag",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "label",
+        "close"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxAlert",
+      "tagName": "tx-alert",
+      "category": "feedback",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "title",
+        "description",
+        "close"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxProgress",
+      "tagName": "tx-progress",
+      "category": "feedback",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "track",
+        "indicator"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSpinner",
+      "tagName": "tx-spinner",
+      "category": "feedback",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "ring"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSkeleton",
+      "tagName": "tx-skeleton",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxAvatar",
+      "tagName": "tx-avatar",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "image",
+        "fallback",
+        "status"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxDivider",
+      "tagName": "tx-divider",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxAppShell",
+      "tagName": "tx-app-shell",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "header",
+        "sidebar",
+        "main",
+        "aside"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxAccordion",
+      "tagName": "tx-accordion",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "item",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxBreadcrumb",
+      "tagName": "tx-breadcrumb",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "list",
+        "item",
+        "link",
+        "separator"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxDrawer",
+      "tagName": "tx-drawer",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "backdrop",
+        "panel",
+        "title",
+        "description"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxPopover",
+      "tagName": "tx-popover",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTooltip",
+      "tagName": "tx-tooltip",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxDataTable",
+      "tagName": "tx-data-table",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "table",
+        "header",
+        "head-cell",
+        "row",
+        "cell",
+        "empty"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTable",
+      "tagName": "tx-table",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "table"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxPagination",
+      "tagName": "tx-pagination",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "list",
+        "prev",
+        "page",
+        "next"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTree",
+      "tagName": "tx-tree",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "item",
+        "toggle",
+        "label",
+        "children"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxTimeline",
+      "tagName": "tx-timeline",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "item",
+        "dot",
+        "title",
+        "time",
+        "body"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxStatCard",
+      "tagName": "tx-stat-card",
+      "category": "display",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "label",
+        "value",
+        "delta"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxStatusBadge",
+      "tagName": "tx-status-badge",
+      "category": "feedback",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "dot",
+        "label"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxKbd",
+      "tagName": "tx-kbd",
+      "category": "typography",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCode",
+      "tagName": "tx-code",
+      "category": "typography",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxLink",
+      "tagName": "tx-link",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxIconButton",
+      "tagName": "tx-icon-button",
+      "category": "action",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSearchInput",
+      "tagName": "tx-search-input",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "control",
+        "clear"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxNumberInput",
+      "tagName": "tx-number-input",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "decrement",
+        "control",
+        "increment"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSegmentedControl",
+      "tagName": "tx-segmented-control",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "item"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCombobox",
+      "tagName": "tx-combobox",
+      "category": "form",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "input",
+        "listbox",
+        "option"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCalendar",
+      "tagName": "tx-calendar",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "header",
+        "prev",
+        "title",
+        "next",
+        "grid",
+        "day"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxDatePicker",
+      "tagName": "tx-date-picker",
+      "category": "form",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxColorSwatch",
+      "tagName": "tx-color-swatch",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxFileDropzone",
+      "tagName": "tx-file-dropzone",
+      "category": "form",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "input",
+        "prompt"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxStepper",
+      "tagName": "tx-stepper",
+      "category": "navigation",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "step",
+        "index",
+        "label"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCommandPalette",
+      "tagName": "tx-command-palette",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "backdrop",
+        "panel",
+        "input",
+        "list",
+        "item"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxMenu",
+      "tagName": "tx-menu",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content",
+        "item"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxContextMenu",
+      "tagName": "tx-context-menu",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content",
+        "item"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxHoverCard",
+      "tagName": "tx-hover-card",
+      "category": "overlay",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxToast",
+      "tagName": "tx-toast",
+      "category": "feedback",
+      "surfaceRole": "chrome",
+      "parts": [
+        "root",
+        "title",
+        "description",
+        "close"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxCollapsible",
+      "tagName": "tx-collapsible",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "trigger",
+        "content"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxScrollArea",
+      "tagName": "tx-scroll-area",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "viewport"
+      ],
+      "since": "1.0.0"
+    },
+    {
+      "name": "TxSplitter",
+      "tagName": "tx-splitter",
+      "category": "layout",
+      "surfaceRole": "content",
+      "parts": [
+        "root",
+        "pane-a",
+        "handle",
+        "pane-b"
+      ],
+      "since": "1.0.0"
+    }
+  ],
+  "verticals": [
+    {
+      "id": "fx",
+      "packageName": "@talex-touch/tuffex-v1-fx",
+      "layer": 2,
+      "version": "1.0.0-alpha.0",
+      "license": "MIT",
+      "description": "Opt-in optical refraction surface provider, border beam, and glass panel primitives.",
+      "dependencies": [
+        "@talex-touch/tuffex-v1-machines",
+        "@talex-touch/tuffex-v1-vue"
+      ],
+      "components": [
+        {
+          "name": "TxV1SurfaceProvider",
+          "tagName": "tx-v1-surface-provider",
+          "vertical": "fx",
+          "packageName": "@talex-touch/tuffex-v1-fx",
+          "category": "fx",
+          "surfaceRole": "chrome",
+          "parts": [
+            "root"
+          ],
+          "description": "Registers the L2 optical refraction renderer with L1 and scopes chrome-only refraction context.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1BorderBeam",
+          "tagName": "tx-v1-border-beam",
+          "vertical": "fx",
+          "packageName": "@talex-touch/tuffex-v1-fx",
+          "category": "fx",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "beam",
+            "content"
+          ],
+          "propEnums": {
+            "variant": [
+              "aurora",
+              "tone"
+            ]
+          },
+          "description": "Token-driven perimeter highlight frame that keeps its content surface solid under chrome refraction.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1GlassPanel",
+          "tagName": "tx-v1-glass-panel",
+          "vertical": "fx",
+          "packageName": "@talex-touch/tuffex-v1-fx",
+          "category": "fx",
+          "surfaceRole": "chrome",
+          "parts": [
+            "root",
+            "specular",
+            "content"
+          ],
+          "propEnums": {
+            "role": [
+              "chrome",
+              "content"
+            ],
+            "blur": [
+              "sm",
+              "md",
+              "lg"
+            ]
+          },
+          "description": "Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.",
+          "since": "1.0.0-alpha.0"
+        }
+      ]
+    },
+    {
+      "id": "ai",
+      "packageName": "@talex-touch/tuffex-v1-ai",
+      "layer": 2,
+      "version": "1.0.0-alpha.0",
+      "license": "MIT",
+      "description": "AI conversation, reasoning disclosure, tool-call inspector, and prompt composer primitives.",
+      "dependencies": [
+        "@talex-touch/tuffex-v1-machines",
+        "@talex-touch/tuffex-v1-vue"
+      ],
+      "components": [
+        {
+          "name": "TxV1ChatMessage",
+          "tagName": "tx-v1-chat-message",
+          "vertical": "ai",
+          "packageName": "@talex-touch/tuffex-v1-ai",
+          "category": "ai",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "header",
+            "author",
+            "timestamp",
+            "body",
+            "cursor",
+            "footer"
+          ],
+          "description": "Accessible AI chat message bubble with role semantics, streaming live region, and solid content surface.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1ToolCallCard",
+          "tagName": "tx-v1-tool-call-card",
+          "vertical": "ai",
+          "packageName": "@talex-touch/tuffex-v1-ai",
+          "category": "ai",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "trigger",
+            "name",
+            "status",
+            "duration",
+            "details",
+            "payload"
+          ],
+          "description": "Collapsible AI tool invocation inspector with status tone badge, latency readout, and safe payload serialization.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1ThinkingBlock",
+          "tagName": "tx-v1-thinking-block",
+          "vertical": "ai",
+          "packageName": "@talex-touch/tuffex-v1-ai",
+          "category": "ai",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "trigger",
+            "indicator",
+            "title",
+            "duration",
+            "content",
+            "steps"
+          ],
+          "description": "Disclosure block for chain-of-thought reasoning traces with live thinking state and step list.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1AiComposer",
+          "tagName": "tx-v1-ai-composer",
+          "vertical": "ai",
+          "packageName": "@talex-touch/tuffex-v1-ai",
+          "category": "ai",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "textarea",
+            "toolbar",
+            "counter",
+            "actions"
+          ],
+          "description": "Keyboard-driven AI prompt composer supporting Enter submission, Shift+Enter newline, and streaming stop.",
+          "since": "1.0.0-alpha.0"
+        }
+      ]
+    },
+    {
+      "id": "charts",
+      "packageName": "@talex-touch/tuffex-v1-charts",
+      "layer": 2,
+      "version": "1.0.0-alpha.0",
+      "license": "MIT",
+      "description": "Pure SVG zero-heavy-dependency sparkline and bar chart primitives themed via --tx-* CSS tokens.",
+      "dependencies": [
+        "@talex-touch/tuffex-v1-machines",
+        "@talex-touch/tuffex-v1-vue"
+      ],
+      "components": [
+        {
+          "name": "TxV1SparkChart",
+          "tagName": "tx-v1-spark-chart",
+          "vertical": "charts",
+          "packageName": "@talex-touch/tuffex-v1-charts",
+          "category": "charts",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "svg",
+            "area",
+            "line",
+            "dot"
+          ],
+          "description": "Pure SVG sparkline chart with optional area fill, dot markers, and semantic --tx-* color tokens.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1BarChart",
+          "tagName": "tx-v1-bar-chart",
+          "vertical": "charts",
+          "packageName": "@talex-touch/tuffex-v1-charts",
+          "category": "charts",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "svg",
+            "grid",
+            "bar",
+            "value",
+            "label"
+          ],
+          "description": "Pure SVG interactive bar chart with keyboard selection, semantic tone per datum, and zero charting runtime deps.",
+          "since": "1.0.0-alpha.0"
+        }
+      ]
+    },
+    {
+      "id": "editors",
+      "packageName": "@talex-touch/tuffex-v1-editors",
+      "layer": 2,
+      "version": "1.0.0-alpha.0",
+      "license": "MIT",
+      "description": "Safe syntax-tokenized code blocks and sanitized AST markdown previews with zero heavy runtime deps.",
+      "dependencies": [
+        "@talex-touch/tuffex-v1-machines",
+        "@talex-touch/tuffex-v1-vue"
+      ],
+      "components": [
+        {
+          "name": "TxV1CodeBlock",
+          "tagName": "tx-v1-code-block",
+          "vertical": "editors",
+          "packageName": "@talex-touch/tuffex-v1-editors",
+          "category": "editors",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "header",
+            "filename",
+            "language",
+            "copy",
+            "pre",
+            "code",
+            "line",
+            "line-number"
+          ],
+          "description": "Zero-v-html syntax-tokenized code block with line numbers, highlighted lines, and clipboard copy.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1MarkdownPreview",
+          "tagName": "tx-v1-markdown-preview",
+          "vertical": "editors",
+          "packageName": "@talex-touch/tuffex-v1-editors",
+          "category": "editors",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "heading",
+            "paragraph",
+            "list",
+            "blockquote",
+            "code-block",
+            "link",
+            "hr"
+          ],
+          "description": "AST-rendered XSS-safe markdown preview with strict URL protocol sanitization and zero raw HTML execution.",
+          "since": "1.0.0-alpha.0"
+        }
+      ]
+    },
+    {
+      "id": "terminal",
+      "packageName": "@talex-touch/tuffex-v1-terminal",
+      "layer": 2,
+      "version": "1.0.0-alpha.0",
+      "license": "MIT",
+      "description": "Terminal frame and safe ANSI SGR line renderer primitives with zero xterm runtime coupling.",
+      "dependencies": [
+        "@talex-touch/tuffex-v1-machines",
+        "@talex-touch/tuffex-v1-vue"
+      ],
+      "components": [
+        {
+          "name": "TxV1AnsiLine",
+          "tagName": "tx-v1-ansi-line",
+          "vertical": "terminal",
+          "packageName": "@talex-touch/tuffex-v1-terminal",
+          "category": "terminal",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "line-number",
+            "timestamp",
+            "content",
+            "span"
+          ],
+          "description": "Pure ANSI SGR line renderer primitive that safely strips non-SGR CSI and OSC sequences.",
+          "since": "1.0.0-alpha.0"
+        },
+        {
+          "name": "TxV1TerminalFrame",
+          "tagName": "tx-v1-terminal-frame",
+          "vertical": "terminal",
+          "packageName": "@talex-touch/tuffex-v1-terminal",
+          "category": "terminal",
+          "surfaceRole": "content",
+          "parts": [
+            "root",
+            "header",
+            "title",
+            "cwd",
+            "status",
+            "actions",
+            "viewport",
+            "footer"
+          ],
+          "description": "Structured terminal log container with status badge, copy-clean action, and ANSI line viewport.",
+          "since": "1.0.0-alpha.0"
+        }
+      ]
+    }
+  ]
+}
