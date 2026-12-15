@@ -12,12 +12,66 @@ const MAX_PREFIX_BYTES = 512 * 1024
 const MAX_TAIL_BYTES = 64 * 1024
 const MAX_DEPTH = 3
 const UUID_PATTERN = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
+const STRICT_NATIVE_ID_PATTERN = /^[A-Za-z0-9-]{1,128}$/u
+const ACP_NATIVE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u
+
 export interface NativeSessionDiscoveryRoots {
   pi: string
   'oh-my-pi': string
   claude: string
   codex: string
+  antigravity?: string
+  opencode?: string
+  gemini?: string
+  kiro?: string
+  cursor?: string
 }
+
+export interface NativeSessionDiscoveryProviderSpec {
+  readonly provider: LocalAiCliProviderId
+  readonly displayName: string
+  readonly maxDepth: number
+  readonly format: 'pi' | 'claude' | 'codex' | 'acp-jsonl'
+}
+
+export const NATIVE_SESSION_DISCOVERY_REGISTRY: Readonly<
+  Record<LocalAiCliProviderId, NativeSessionDiscoveryProviderSpec>
+> = Object.freeze({
+  pi: { provider: 'pi', displayName: 'Pi', maxDepth: 1, format: 'pi' },
+  'oh-my-pi': { provider: 'oh-my-pi', displayName: 'OMP', maxDepth: 1, format: 'pi' },
+  claude: { provider: 'claude', displayName: 'Claude', maxDepth: 1, format: 'claude' },
+  codex: { provider: 'codex', displayName: 'Codex', maxDepth: MAX_DEPTH, format: 'codex' },
+  antigravity: {
+    provider: 'antigravity',
+    displayName: 'Antigravity',
+    maxDepth: MAX_DEPTH,
+    format: 'acp-jsonl'
+  },
+  opencode: {
+    provider: 'opencode',
+    displayName: 'OpenCode',
+    maxDepth: MAX_DEPTH,
+    format: 'acp-jsonl'
+  },
+  gemini: {
+    provider: 'gemini',
+    displayName: 'Gemini CLI',
+    maxDepth: MAX_DEPTH,
+    format: 'acp-jsonl'
+  },
+  kiro: {
+    provider: 'kiro',
+    displayName: 'Kiro',
+    maxDepth: MAX_DEPTH,
+    format: 'acp-jsonl'
+  },
+  cursor: {
+    provider: 'cursor',
+    displayName: 'Cursor',
+    maxDepth: MAX_DEPTH,
+    format: 'acp-jsonl'
+  }
+})
 
 export interface DiscoveredNativeSessionCandidate {
   provider: LocalAiCliProviderId
@@ -489,10 +543,70 @@ async function parseCodexCandidate(
   }
 }
 
+async function parseGenericAcpCandidate(
+  provider: LocalAiCliProviderId,
+  file: StableJsonlFile,
+  projectRoot: string
+): Promise<DiscoveredNativeSessionCandidate | null> {
+  const spec = NATIVE_SESSION_DISCOVERY_REGISTRY[provider]
+  let sessionId: string | undefined
+  let cwd: string | undefined
+  let title: string | undefined
+  let createdAt = file.modifiedAt
+
+  for (const line of file.prefixLines) {
+    const record = parseJsonLine(line)
+    if (!record) continue
+    sessionId ??=
+      stringValue(record.sessionId) ??
+      stringValue(record.session_id) ??
+      nestedString(record, ['payload', 'sessionId']) ??
+      nestedString(record, ['payload', 'session_id']) ??
+      nestedString(record, ['payload', 'id']) ??
+      (record.type === 'session' || record.type === 'session_meta'
+        ? stringValue(record.id)
+        : undefined)
+    cwd ??=
+      stringValue(record.cwd) ??
+      stringValue(record.projectRoot) ??
+      stringValue(record.project_root) ??
+      nestedString(record, ['payload', 'cwd']) ??
+      nestedString(record, ['payload', 'projectRoot'])
+    title ??=
+      stringValue(record.title) ??
+      stringValue(record.name) ??
+      nestedString(record, ['payload', 'title'])
+    createdAt = Math.min(
+      createdAt,
+      timestampMs(
+        record.timestamp ?? record.createdAt ?? nestedString(record, ['payload', 'timestamp']),
+        file.modifiedAt
+      )
+    )
+  }
+
+  if (!sessionId || !ACP_NATIVE_ID_PATTERN.test(sessionId)) return null
+  const canonicalRoot = await canonicalCandidateRoot(cwd, projectRoot)
+  if (!canonicalRoot) return null
+  title ??= firstUserText(file.prefixLines, provider)
+  return {
+    provider,
+    nativeSessionId: sessionId,
+    projectRoot: canonicalRoot,
+    title: boundedTitle(
+      title,
+      `${spec.displayName} · ${path.basename(projectRoot) || projectRoot}`
+    ),
+    expectedHeadId: null,
+    createdAt,
+    updatedAt: file.modifiedAt
+  }
+}
+
 export function resolveNativeSessionDiscoveryRoots(
   homeDirectory = homedir(),
   environment: NodeJS.ProcessEnv = process.env
-): NativeSessionDiscoveryRoots {
+): Required<NativeSessionDiscoveryRoots> {
   const piAgentDir = environment.PI_CODING_AGENT_DIR || path.join(homeDirectory, '.pi', 'agent')
   return {
     pi: environment.PI_CODING_AGENT_SESSION_DIR || path.join(piAgentDir, 'sessions'),
@@ -504,7 +618,15 @@ export function resolveNativeSessionDiscoveryRoots(
       environment.CLAUDE_CONFIG_DIR || path.join(homeDirectory, '.claude'),
       'projects'
     ),
-    codex: path.join(environment.CODEX_HOME || path.join(homeDirectory, '.codex'), 'sessions')
+    codex: path.join(environment.CODEX_HOME || path.join(homeDirectory, '.codex'), 'sessions'),
+    antigravity:
+      environment.ANTIGRAVITY_SESSION_DIR || path.join(homeDirectory, '.antigravity', 'sessions'),
+    opencode:
+      environment.OPENCODE_SESSION_DIR ||
+      path.join(homeDirectory, '.local', 'share', 'opencode', 'sessions'),
+    gemini: environment.GEMINI_SESSION_DIR || path.join(homeDirectory, '.gemini', 'tmp'),
+    kiro: environment.KIRO_SESSION_DIR || path.join(homeDirectory, '.kiro', 'sessions'),
+    cursor: environment.CURSOR_SESSION_DIR || path.join(homeDirectory, '.cursor', 'sessions')
   }
 }
 export async function findPiNativeSessionFile(
@@ -574,27 +696,24 @@ export async function findNativeSessionFile(
   projectRoot: string,
   options: { roots?: NativeSessionDiscoveryRoots; signal?: AbortSignal } = {}
 ): Promise<string | null> {
-  if (
-    provider !== 'pi' &&
-    provider !== 'oh-my-pi' &&
-    provider !== 'claude' &&
-    provider !== 'codex'
-  ) {
-    return null
-  }
-  if (!/^[A-Za-z0-9-]{1,128}$/u.test(nativeSessionId))
-    throw new Error('LOCAL_AI_CLI_SESSION_INVALID')
+  const spec = NATIVE_SESSION_DISCOVERY_REGISTRY[provider]
+  if (!spec) return null
+
+  const idPattern = spec.format === 'acp-jsonl' ? ACP_NATIVE_ID_PATTERN : STRICT_NATIVE_ID_PATTERN
+  if (!idPattern.test(nativeSessionId)) throw new Error('LOCAL_AI_CLI_SESSION_INVALID')
+
+  const roots = options.roots ?? resolveNativeSessionDiscoveryRoots()
+  const providerRoot = roots[provider]
+  if (typeof providerRoot !== 'string' || !providerRoot.trim()) return null
+
   const canonicalProjectRoot = await canonicalDirectory(projectRoot)
   if (!canonicalProjectRoot || canonicalProjectRoot !== projectRoot) return null
-  const roots = options.roots ?? resolveNativeSessionDiscoveryRoots()
-  const archive: ProviderArchive =
-    provider === 'pi'
-      ? { provider, root: roots.pi, maxDepth: 1 }
-      : provider === 'oh-my-pi'
-        ? { provider, root: roots['oh-my-pi'], maxDepth: 1 }
-        : provider === 'claude'
-          ? { provider, root: roots.claude, maxDepth: 1 }
-          : { provider, root: roots.codex, maxDepth: MAX_DEPTH }
+
+  const archive: ProviderArchive = {
+    provider,
+    root: providerRoot,
+    maxDepth: spec.maxDepth
+  }
   let canonicalRoot: string | null
   try {
     canonicalRoot = await canonicalDirectory(archive.root)
@@ -616,7 +735,7 @@ export async function findNativeSessionFile(
   for (const filePath of collection.files) {
     const file = await readStableJsonl(filePath, canonicalRoot, options.signal, true)
     if (!file) continue
-    if (provider === 'claude') {
+    if (spec.format === 'claude') {
       // Claude names the file after the session id, and its records carry the `cwd` it ran in.
       const fileId = UUID_PATTERN.exec(path.basename(file.filePath))?.[1]
       if (!fileId || fileId !== nativeSessionId) continue
@@ -627,7 +746,7 @@ export async function findNativeSessionFile(
       if (await canonicalCandidateRoot(cwd, canonicalProjectRoot)) return file.filePath
       continue
     }
-    if (provider === 'codex') {
+    if (spec.format === 'codex') {
       const meta = file.prefixLines
         .map(parseJsonLine)
         .find((record) => record?.type === 'session_meta')
@@ -637,6 +756,11 @@ export async function findNativeSessionFile(
       if (id !== nativeSessionId) continue
       const cwd = meta ? nestedString(meta, ['payload', 'cwd']) : undefined
       if (await canonicalCandidateRoot(cwd, canonicalProjectRoot)) return file.filePath
+      continue
+    }
+    if (spec.format === 'acp-jsonl') {
+      const candidate = await parseGenericAcpCandidate(provider, file, canonicalProjectRoot)
+      if (candidate?.nativeSessionId === nativeSessionId) return file.filePath
       continue
     }
     const header = file.prefixLines.map(parseJsonLine).find((record) => record?.type === 'session')
@@ -658,12 +782,17 @@ export async function scanNativeSessionsForProject(
   if (!canonicalProjectRoot || canonicalProjectRoot !== projectRoot)
     throw new Error('WORKSPACE_INVALID')
   const roots = options.roots ?? resolveNativeSessionDiscoveryRoots()
-  const archives: ProviderArchive[] = [
-    { provider: 'pi', root: roots.pi, maxDepth: 1 },
-    { provider: 'oh-my-pi', root: roots['oh-my-pi'], maxDepth: 1 },
-    { provider: 'claude', root: roots.claude, maxDepth: 1 },
-    { provider: 'codex', root: roots.codex, maxDepth: MAX_DEPTH }
-  ]
+  const archives: ProviderArchive[] = []
+  for (const spec of Object.values(NATIVE_SESSION_DISCOVERY_REGISTRY)) {
+    const providerRoot = roots[spec.provider]
+    if (typeof providerRoot === 'string' && providerRoot.trim()) {
+      archives.push({
+        provider: spec.provider,
+        root: providerRoot,
+        maxDepth: spec.maxDepth
+      })
+    }
+  }
   const candidates: DiscoveredNativeSessionCandidate[] = []
   let skipped = 0
   let incomplete = false
@@ -688,6 +817,7 @@ export async function scanNativeSessionsForProject(
       continue
     }
     incomplete ||= collection.incomplete
+    const spec = NATIVE_SESSION_DISCOVERY_REGISTRY[archive.provider]
     for (const filePath of collection.files) {
       assertActive(options.signal)
       const file = await readStableJsonl(filePath, canonicalRoot, options.signal)
@@ -696,12 +826,18 @@ export async function scanNativeSessionsForProject(
         continue
       }
       let candidate: DiscoveredNativeSessionCandidate | null
-      if (archive.provider === 'pi' || archive.provider === 'oh-my-pi') {
-        candidate = await parsePiLikeCandidate(archive.provider, file, canonicalProjectRoot)
-      } else if (archive.provider === 'claude') {
+      if (spec.format === 'pi') {
+        candidate = await parsePiLikeCandidate(
+          archive.provider as 'pi' | 'oh-my-pi',
+          file,
+          canonicalProjectRoot
+        )
+      } else if (spec.format === 'claude') {
         candidate = await parseClaudeCandidate(file, canonicalProjectRoot)
-      } else {
+      } else if (spec.format === 'codex') {
         candidate = await parseCodexCandidate(file, canonicalProjectRoot)
+      } else {
+        candidate = await parseGenericAcpCandidate(archive.provider, file, canonicalProjectRoot)
       }
       if (candidate) candidates.push(candidate)
       else skipped += 1

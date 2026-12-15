@@ -2449,7 +2449,7 @@ describe('localAiCli generic ACP providers', () => {
   it.each([
     {
       provider: 'antigravity' as const,
-      expectedArgs: ['acp', '--sandbox'],
+      expectedArgs: ['acp', '--process-per-session', '--sandbox'],
       expectedEnv: undefined,
       expectedMeta: undefined
     },

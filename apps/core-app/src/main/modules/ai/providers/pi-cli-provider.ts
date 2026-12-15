@@ -463,14 +463,14 @@ export class PiCliProvider extends IntelligenceProvider {
         signal = abortController.signal
       }
 
-      const isOmp =
-        this.config.id === OMP_CLI_PROVIDER_ID || this.config.metadata?.origin === OMP_CLI_ORIGIN
-      const isCodex =
-        this.config.id === CODEX_CLI_PROVIDER_ID ||
-        this.config.metadata?.origin === CODEX_CLI_ORIGIN
-      const isClaude =
-        this.config.id === CLAUDE_CLI_PROVIDER_ID ||
-        this.config.metadata?.origin === CLAUDE_CLI_ORIGIN
+      // Legacy single-shot spawn branches for `omp` / `codex` / `claude` remain strictly gated by
+      // `hasAuthorizedSchedulerProfile` above (AGENTS.md: scheduler decides the executor). Any
+      // non-matching scheduler has already been routed to `cli-config-provider.ts` HTTP reuse,
+      // ACP-only CLIs have already failed closed above, and multi-turn external CLI orchestration
+      // executes via `CliAgentRuntimeHost` (`AiCliOrchestrator`).
+      const isOmp = external?.cli === 'omp'
+      const isCodex = external?.cli === 'codex'
+      const isClaude = external?.cli === 'claude'
 
       let executable: string | null = null
       let cliName = 'pi'

@@ -3,6 +3,19 @@ import type {
   LocalAiCliProviderCapabilities,
   LocalAiCliProviderId
 } from '@talex-touch/utils/transport/events/local-ai-cli'
+import {
+  resolveCanonicalAcpArgs,
+  resolveCanonicalAcpArgsForLocalProvider
+} from '../ai/cli-runtime/acp-args'
+
+/**
+ * Resolves canonical ACP launch args for a `LocalAiCliProviderId` from the shared
+ * `CLI_DRIVER_REGISTRY` args table so OmniPanel (`LocalAiCliModule`) and Home
+ * (`CliAgentRuntimeHost`) never drift.
+ */
+export function resolveLocalAiCliAcpArgs(provider: LocalAiCliProviderId): readonly string[] {
+  return resolveCanonicalAcpArgsForLocalProvider(provider)
+}
 
 export interface LocalAiCliProviderDefinition {
   id: LocalAiCliProviderId
@@ -103,7 +116,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     label: 'OMP',
     command: 'omp',
     envOverride: 'TUFF_OMP_CLI_PATH',
-    acpArgs: ['acp'],
+    acpArgs: resolveCanonicalAcpArgs('omp'),
     versionPattern: /\bomp(?:\/|\s+v)(\d+\.\d+\.\d+)/i,
     capabilities: {
       taskRead: true,
@@ -119,7 +132,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     label: 'Antigravity',
     command: 'agy',
     envOverride: 'TUFF_ANTIGRAVITY_CLI_PATH',
-    acpArgs: ['acp'],
+    acpArgs: resolveCanonicalAcpArgs('antigravity'),
     versionPattern:
       /^[ \t]*(?:(?:agy|antigravity)[\s/]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*$/im,
     capabilities: {
@@ -136,7 +149,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     label: 'OpenCode',
     command: 'opencode',
     envOverride: 'TUFF_OPENCODE_CLI_PATH',
-    acpArgs: ['acp'],
+    acpArgs: resolveCanonicalAcpArgs('opencode'),
     versionPattern: /^[ \t]*(?:opencode[\s/]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*$/im,
     capabilities: {
       taskRead: true,
@@ -152,7 +165,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     label: 'Gemini CLI',
     command: 'gemini',
     envOverride: 'TUFF_GEMINI_CLI_PATH',
-    acpArgs: ['--experimental-acp'],
+    acpArgs: resolveCanonicalAcpArgs('gemini'),
     versionPattern:
       /^[ \t]*(?:gemini(?:-cli)?[\s/]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*$/im,
     capabilities: {
@@ -170,7 +183,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     command: 'kiro-cli',
     fallbackCommands: ['kiro'],
     envOverride: 'TUFF_KIRO_CLI_PATH',
-    acpArgs: ['acp'],
+    acpArgs: resolveCanonicalAcpArgs('kiro'),
     versionPattern:
       /(?:kiro(?:-cli)?[\s/]+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)|^[ \t]*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*$)/im,
     capabilities: {
@@ -188,7 +201,7 @@ export const LOCAL_AI_CLI_PROVIDERS: readonly LocalAiCliProviderDefinition[] = [
     command: 'cursor-agent',
     fallbackCommands: ['agent'],
     envOverride: 'TUFF_CURSOR_CLI_PATH',
-    acpArgs: ['acp'],
+    acpArgs: resolveCanonicalAcpArgs('cursor'),
     versionPattern:
       /^[ \t]*(?:(?:cursor-agent|cursor|agent)[\s/]+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)[ \t]*$/im,
     capabilities: {
@@ -249,7 +262,7 @@ export function createLocalAiCliTaskSpec(
           '--no-extensions',
           '--no-skills',
           '--no-rules',
-          ...(getLocalAiCliProviderDefinition('oh-my-pi').acpArgs ?? ['acp'])
+          ...resolveLocalAiCliAcpArgs('oh-my-pi')
         ],
         stdin: '',
         protocol: 'acp',
@@ -257,7 +270,7 @@ export function createLocalAiCliTaskSpec(
         terminateOnComplete: true
       }
     case 'antigravity': {
-      const baseArgs = [...(getLocalAiCliProviderDefinition('antigravity').acpArgs ?? ['acp'])]
+      const baseArgs = [...resolveLocalAiCliAcpArgs('antigravity')]
       return {
         args: access === 'workspace-write' ? baseArgs : [...baseArgs, '--sandbox'],
         stdin: '',
@@ -269,7 +282,7 @@ export function createLocalAiCliTaskSpec(
       }
     }
     case 'opencode': {
-      const baseArgs = [...(getLocalAiCliProviderDefinition('opencode').acpArgs ?? ['acp'])]
+      const baseArgs = [...resolveLocalAiCliAcpArgs('opencode')]
       const permissionPolicy =
         access === 'answer-only'
           ? { '*': 'deny' }
@@ -287,9 +300,7 @@ export function createLocalAiCliTaskSpec(
       }
     }
     case 'gemini': {
-      const baseArgs = [
-        ...(getLocalAiCliProviderDefinition('gemini').acpArgs ?? ['--experimental-acp'])
-      ]
+      const baseArgs = [...resolveLocalAiCliAcpArgs('gemini')]
       return {
         args: [...baseArgs, '--approval-mode', access === 'workspace-write' ? 'default' : 'plan'],
         stdin: '',
@@ -301,7 +312,7 @@ export function createLocalAiCliTaskSpec(
       }
     }
     case 'kiro': {
-      const baseArgs = [...(getLocalAiCliProviderDefinition('kiro').acpArgs ?? ['acp'])]
+      const baseArgs = [...resolveLocalAiCliAcpArgs('kiro')]
       return {
         args: baseArgs,
         stdin: '',
@@ -322,7 +333,7 @@ export function createLocalAiCliTaskSpec(
       }
     }
     case 'cursor': {
-      const baseArgs = [...(getLocalAiCliProviderDefinition('cursor').acpArgs ?? ['acp'])]
+      const baseArgs = [...resolveLocalAiCliAcpArgs('cursor')]
       return {
         args:
           access === 'workspace-write'

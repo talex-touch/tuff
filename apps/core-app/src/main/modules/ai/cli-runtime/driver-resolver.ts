@@ -35,26 +35,21 @@ import {
   resolveOmpExecutable,
   resolveOpencodeExecutable
 } from '../providers/pi-cli-runtime'
+import {
+  ACP_SUBCOMMAND_ARGS,
+  ANTIGRAVITY_ACP_ARGS,
+  DEFAULT_GEMINI_ACP_ARGS,
+  EMPTY_ACP_ARGS,
+  GEMINI_ACP_ARGS_ENV,
+  resolveCanonicalAcpArgs,
+  resolveGeminiAcpArgs
+} from './acp-args'
 
-const ACP_SUBCOMMAND_ARGS: readonly string[] = Object.freeze(['acp'])
-const ANTIGRAVITY_ACP_ARGS: readonly string[] = Object.freeze(['acp', '--process-per-session'])
-const EMPTY_ARGS: readonly string[] = Object.freeze([])
-
-/**
- * Gemini CLI accepts `--experimental-acp` across legacy and current releases (newer versions also
- * accept `--acp` while retaining `--experimental-acp` as a backwards-compatible alias). Users on a
- * build that requires different flags (e.g. `--acp`) can override via `TUFF_GEMINI_ACP_ARGS`.
- */
-export const GEMINI_ACP_ARGS_ENV = 'TUFF_GEMINI_ACP_ARGS'
-export const DEFAULT_GEMINI_ACP_ARGS: readonly string[] = Object.freeze(['--experimental-acp'])
-
-export function resolveGeminiAcpArgs(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): readonly string[] {
-  const raw = env[GEMINI_ACP_ARGS_ENV]?.trim()
-  if (!raw) return DEFAULT_GEMINI_ACP_ARGS
-  const tokens = raw.split(/\s+/).filter(Boolean)
-  return tokens.length > 0 ? tokens : DEFAULT_GEMINI_ACP_ARGS
+export {
+  DEFAULT_GEMINI_ACP_ARGS,
+  GEMINI_ACP_ARGS_ENV,
+  resolveCanonicalAcpArgs,
+  resolveGeminiAcpArgs
 }
 
 /**
@@ -102,7 +97,7 @@ export const CLI_DRIVER_REGISTRY: Readonly<Record<CliRuntimeKind, CliDriverDescr
         {
           protocol: 'acp',
           resolveExecutable: resolveCodexAcpExecutable,
-          resolveArgs: () => EMPTY_ARGS,
+          resolveArgs: () => EMPTY_ACP_ARGS,
           adapterName: 'codex-acp'
         },
         {
@@ -129,7 +124,7 @@ export const CLI_DRIVER_REGISTRY: Readonly<Record<CliRuntimeKind, CliDriverDescr
         {
           protocol: 'acp',
           resolveExecutable: resolveClaudeAcpExecutable,
-          resolveArgs: () => EMPTY_ARGS,
+          resolveArgs: () => EMPTY_ACP_ARGS,
           adapterName: 'claude-acp'
         },
         {
