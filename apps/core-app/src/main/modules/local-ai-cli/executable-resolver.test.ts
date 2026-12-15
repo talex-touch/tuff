@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * Real files, real processes: the resolver's job is which program it runs and what that program
  * answers to `--version`, and a stubbed filesystem or child process would only test the stub.
  *
- * The four lookups are swapped for synthetic command names (the lookup itself is the chat
+ * All nine lookups are swapped for synthetic command names (the lookup itself is the chat
  * providers' and has its own suite), so no machine can have them in the fixed roots
  * (`/opt/homebrew/bin`, `/usr/local/bin`) the search also walks. HOME is redirected so the
  * version-manager and `~/.local/bin` roots resolve inside the workspace too.
@@ -32,7 +32,26 @@ vi.mock('../ai/providers/pi-cli-runtime', async (importOriginal) => {
     },
     OMP_CLI_LOOKUP: { command: 'tuff-probe-omp', envOverride: 'TUFF_PROBE_OMP_PATH' },
     CODEX_CLI_LOOKUP: { command: 'tuff-probe-codex', envOverride: 'TUFF_PROBE_CODEX_PATH' },
-    CLAUDE_CLI_LOOKUP: { command: 'tuff-probe-claude', envOverride: 'TUFF_PROBE_CLAUDE_PATH' }
+    CLAUDE_CLI_LOOKUP: { command: 'tuff-probe-claude', envOverride: 'TUFF_PROBE_CLAUDE_PATH' },
+    ANTIGRAVITY_CLI_LOOKUP: {
+      command: 'tuff-probe-agy',
+      envOverride: 'TUFF_ANTIGRAVITY_CLI_PATH'
+    },
+    OPENCODE_CLI_LOOKUP: {
+      command: 'tuff-probe-opencode',
+      envOverride: 'TUFF_OPENCODE_CLI_PATH'
+    },
+    GEMINI_CLI_LOOKUP: { command: 'tuff-probe-gemini', envOverride: 'TUFF_GEMINI_CLI_PATH' },
+    KIRO_CLI_LOOKUP: {
+      command: 'tuff-probe-kiro-cli',
+      fallbackCommands: ['tuff-probe-kiro'],
+      envOverride: 'TUFF_KIRO_CLI_PATH'
+    },
+    CURSOR_CLI_LOOKUP: {
+      command: 'tuff-probe-cursor-agent',
+      fallbackCommands: ['tuff-probe-agent'],
+      envOverride: 'TUFF_CURSOR_CLI_PATH'
+    }
   }
 })
 
@@ -270,7 +289,7 @@ describe('local agent CLI status', () => {
       const program = await writeProgram(join(workDir, `sample-${provider}`), 'cli', output)
       await expect(probeCliVersion(provider, program)).resolves.toBe(version)
     }
-  })
+  }, 15_000)
 
   it('goes on past a pick that is no longer executable, and says so', async () => {
     const found = await writeProgram(binDir, 'tuff-probe-claude', '2.1.280 (Claude Code)')
@@ -537,36 +556,48 @@ describe('local agent CLI status', () => {
     })
 
     expect(
-      readLocalAiCliExecutableOverride({ command: 'agy', envOverride: 'TUFF_ANTIGRAVITY_CLI_PATH' })
+      readLocalAiCliExecutableOverride({
+        command: 'tuff-probe-agy',
+        envOverride: 'TUFF_ANTIGRAVITY_CLI_PATH'
+      })
     ).toBe('/custom/agy')
     expect(
       readLocalAiCliExecutableOverride({
-        command: 'opencode',
+        command: 'tuff-probe-opencode',
         envOverride: 'TUFF_OPENCODE_CLI_PATH'
       })
     ).toBe('/custom/opencode')
     expect(
-      readLocalAiCliExecutableOverride({ command: 'gemini', envOverride: 'TUFF_GEMINI_CLI_PATH' })
+      readLocalAiCliExecutableOverride({
+        command: 'tuff-probe-gemini',
+        envOverride: 'TUFF_GEMINI_CLI_PATH'
+      })
     ).toBe('/custom/gemini')
     expect(
       readLocalAiCliExecutableOverride({
-        command: 'kiro-cli',
-        fallbackCommands: ['kiro'],
+        command: 'tuff-probe-kiro-cli',
+        fallbackCommands: ['tuff-probe-kiro'],
         envOverride: 'TUFF_KIRO_CLI_PATH'
       })
     ).toBe('/custom/kiro-cli')
     expect(
-      readLocalAiCliExecutableOverride({ command: 'kiro', envOverride: 'TUFF_KIRO_CLI_PATH' })
+      readLocalAiCliExecutableOverride({
+        command: 'tuff-probe-kiro',
+        envOverride: 'TUFF_KIRO_CLI_PATH'
+      })
     ).toBe('/custom/kiro-cli')
     expect(
       readLocalAiCliExecutableOverride({
-        command: 'cursor-agent',
-        fallbackCommands: ['agent'],
+        command: 'tuff-probe-cursor-agent',
+        fallbackCommands: ['tuff-probe-agent'],
         envOverride: 'TUFF_CURSOR_CLI_PATH'
       })
     ).toBe('/custom/cursor-agent')
     expect(
-      readLocalAiCliExecutableOverride({ command: 'agent', envOverride: 'TUFF_CURSOR_CLI_PATH' })
+      readLocalAiCliExecutableOverride({
+        command: 'tuff-probe-agent',
+        envOverride: 'TUFF_CURSOR_CLI_PATH'
+      })
     ).toBe('/custom/cursor-agent')
     expect(
       readLocalAiCliExecutableOverride({ command: 'codex-acp', envOverride: 'TUFF_CODEX_ACP_PATH' })
@@ -574,10 +605,10 @@ describe('local agent CLI status', () => {
   })
 
   it('resolves new ACP providers via envOverride, fallback commands, and legacy 4-key settings safely', async () => {
-    const customAgy = await writeProgram(join(workDir, 'env-bins'), 'agy', '1.5.15')
+    const customAgy = await writeProgram(join(workDir, 'env-bins'), 'tuff-probe-agy', '1.5.15')
     process.env.TUFF_ANTIGRAVITY_CLI_PATH = customAgy
-    const kiroFallback = await writeProgram(binDir, 'kiro', 'kiro 1.9.0')
-    const cursorFallback = await writeProgram(binDir, 'agent', '2026.10.01-e373342')
+    const kiroFallback = await writeProgram(binDir, 'tuff-probe-kiro', 'kiro 1.9.0')
+    const cursorFallback = await writeProgram(binDir, 'tuff-probe-agent', '2026.10.01-e373342')
 
     // Legacy 4-key settings missing the 5 new providers must never throw.
     const legacySettings = {

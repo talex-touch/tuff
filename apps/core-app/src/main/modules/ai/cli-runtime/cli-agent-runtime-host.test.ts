@@ -185,12 +185,23 @@ describe('CliAgentRuntimeHost', () => {
     tempDirs.push(root)
     const repoRoot = join(root, 'repo')
     const worktreeBaseDir = join(root, 'wt-base')
-    await execFileAsync('git', ['init', '-b', 'main', repoRoot])
-    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.email', 'test@tuff.local'])
-    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.name', 'Tuff Test'])
+    const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+    await execFileAsync('git', ['init', '-b', 'main', repoRoot], { env: gitEnv })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.email', 'test@tuff.local'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.name', 'Tuff Test'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'commit.gpgsign', 'false'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'tag.gpgsign', 'false'], {
+      env: gitEnv
+    })
     await writeFile(join(repoRoot, 'README.md'), 'hello\n', 'utf8')
-    await execFileAsync('git', ['-C', repoRoot, 'add', 'README.md'])
-    await execFileAsync('git', ['-C', repoRoot, 'commit', '-m', 'init'])
+    await execFileAsync('git', ['-C', repoRoot, 'add', 'README.md'], { env: gitEnv })
+    await execFileAsync('git', ['-C', repoRoot, 'commit', '-m', 'init'], { env: gitEnv })
     return { repoRoot: await realpath(repoRoot), worktreeBaseDir }
   }
 
