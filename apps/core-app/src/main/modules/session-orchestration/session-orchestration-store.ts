@@ -1,0 +1,1413 @@
+import type { MainDatabase } from '../../db/db-write'
+import { randomUUID } from 'node:crypto'
+import {
+  normalizeSessionPermissionLevel,
+  SessionOrchestrationErrorCode,
+  type OrchestrationArtifactKind,
+  type OrchestrationArtifactMeta,
+  type OrchestrationBoardClaimConflict,
+  type OrchestrationBoardItem,
+  type OrchestrationBoardStatus,
+  type OrchestrationInboxAnswer,
+  type OrchestrationInboxItem,
+  type OrchestrationInboxKind,
+  type OrchestrationInboxPayload,
+  type OrchestrationInboxStatus,
+  type OrchestrationListBoardRequest,
+  type OrchestrationListInboxRequest,
+  type OrchestrationListSessionsRequest,
+  type OrchestrationSessionRole,
+  type OrchestrationSessionState,
+  type OrchestrationTaskRecord,
+  type OrchestrationTaskStatus,
+  type OrchestrationUpdateBoardRequest,
+  type OrchestrationUpdateBoardResult,
+  type SessionPermissionLevel
+} from '@talex-touch/utils/types/session-orchestration'
+import { and, asc, desc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm'
+import { scheduleDbWrite } from '../../db/db-write'
+import {
+  conversationMessages,
+  conversations,
+  conversationWorkspaces,
+  orchestrationArtifacts,
+  orchestrationBoardItems,
+  orchestrationInboxItems,
+  orchestrationTasks
+} from '../../db/schema'
+import { databaseModule } from '../database'
+import {
+  redactOrchestrationText,
+  SessionOrchestrationError,
+  systemOrchestrationClock,
+  type OrchestrationClock
+} from './errors'
+
+export interface SessionOrchestrationStoreOptions {
+  getDb?: () => MainDatabase | null
+  scheduleWrite?: <T>(label: string, op: () => Promise<T>) => Promise<T>
+  clock?: OrchestrationClock
+  getSecrets?: () => readonly string[]
+}
+
+export interface CreateOrchestrationTaskInput {
+  id?: string
+  runGroupId: string
+  parentSessionId: string
+  childSessionId?: string | null
+  awaitsParentSessionId?: string | null
+  objective: string
+  executorProfileId: string
+  modelPreference?: string | null
+  dependsOn?: string[]
+  outputSchema?: Record<string, unknown> | null
+  status?: OrchestrationTaskStatus
+  hopDepth?: number
+  clientRequestId?: string | null
+  latestRunId?: string | null
+  attemptCount?: number
+}
+
+export interface UpdateOrchestrationTaskPatch {
+  childSessionId?: string | null
+  awaitsParentSessionId?: string | null
+  structuredOutput?: unknown | null
+  summary?: string | null
+  artifactIds?: string[]
+  status?: OrchestrationTaskStatus
+  latestRunId?: string | null
+  attemptCount?: number
+  completedAt?: number | null
+}
+
+export interface ListOrchestrationTasksFilter {
+  runGroupId?: string
+  parentSessionId?: string
+  childSessionId?: string
+  awaitsParentSessionId?: string
+  statuses?: readonly OrchestrationTaskStatus[]
+  limit?: number
+}
+
+export interface CreateOrchestrationInboxInput {
+  id?: string
+  sessionId: string
+  taskId?: string | null
+  kind: OrchestrationInboxKind
+  payload: OrchestrationInboxPayload
+}
+
+export interface StoredOrchestrationSession {
+  sessionId: string
+  title: string
+  projectId: string | null
+  role: OrchestrationSessionRole
+  parentSessionId: string | null
+  rootRunGroupId: string | null
+  executorProfileId: string
+  executorKind: string
+  model: string | null
+  permissionCeiling: SessionPermissionLevel
+  worktreeId: string | null
+  environmentId: string
+  state: OrchestrationSessionState
+  activeRunId: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface EnsureOrchestrationSessionInput {
+  sessionId?: string
+  title: string
+  projectId?: string | null
+  role: OrchestrationSessionRole
+  parentSessionId?: string | null
+  rootRunGroupId?: string | null
+  executorProfileId: string
+  executorKind: string
+  model?: string | null
+  permissionCeiling: SessionPermissionLevel
+  worktreeId?: string | null
+  environmentId?: string
+  state?: OrchestrationSessionState
+  activeRunId?: string | null
+}
+
+export interface UpdateOrchestrationSessionPatch {
+  title?: string
+  role?: OrchestrationSessionRole
+  parentSessionId?: string | null
+  rootRunGroupId?: string | null
+  executorProfileId?: string
+  executorKind?: string
+  model?: string | null
+  permissionCeiling?: SessionPermissionLevel
+  worktreeId?: string | null
+  environmentId?: string
+  state?: OrchestrationSessionState
+  activeRunId?: string | null
+}
+
+export interface StoredSessionMessage {
+  id: string
+  conversationId: string
+  role: 'user' | 'assistant'
+  content: string
+  status: 'complete' | 'streaming' | 'failed'
+  meta: Record<string, unknown> | null
+  seq: number
+  createdAt: number
+}
+
+interface WorkspaceSettingsShape {
+  mode: 'chat' | 'agent'
+  profileId?: string
+  providerId?: string
+  model?: string
+  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max'
+  autoContext?: boolean
+}
+
+function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return fallback
+  }
+}
+
+function parseStringArrayJson(raw: string | null | undefined): string[] {
+  const parsed = parseJsonSafe<unknown>(raw, [])
+  if (!Array.isArray(parsed)) return []
+  return parsed.filter((item): item is string => typeof item === 'string')
+}
+
+function normalizeLimit(limit: number | undefined, fallback = 100, max = 500): number {
+  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return fallback
+  return Math.min(max, Math.floor(limit))
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as {
+    message?: unknown
+    code?: unknown
+    cause?: { message?: unknown; code?: unknown }
+  }
+  const combined = [record.message, record.code, record.cause?.message, record.cause?.code]
+    .filter((value) => value !== undefined && value !== null)
+    .map(String)
+    .join(' ')
+  return /UNIQUE|SQLITE_CONSTRAINT/i.test(combined)
+}
+
+function mapTaskRow(row: typeof orchestrationTasks.$inferSelect): OrchestrationTaskRecord {
+  return {
+    id: row.id,
+    runGroupId: row.runGroupId,
+    parentSessionId: row.parentSessionId,
+    childSessionId: row.childSessionId ?? null,
+    awaitsParentSessionId: row.awaitsParentSessionId ?? null,
+    objective: row.objective,
+    executorProfileId: row.executorProfileId,
+    modelPreference: row.modelPreference ?? null,
+    dependsOn: parseStringArrayJson(row.dependsOnJson),
+    outputSchema: parseJsonSafe<Record<string, unknown> | null>(row.outputSchemaJson, null),
+    structuredOutput: parseJsonSafe<unknown | null>(row.structuredOutputJson, null),
+    summary: row.summary ?? null,
+    artifactIds: parseStringArrayJson(row.artifactIdsJson),
+    status: row.status as OrchestrationTaskStatus,
+    hopDepth: row.hopDepth,
+    clientRequestId: row.clientRequestId ?? null,
+    latestRunId: row.latestRunId ?? null,
+    attemptCount: row.attemptCount,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    completedAt: row.completedAt ?? null
+  }
+}
+
+function mapInboxRow(row: typeof orchestrationInboxItems.$inferSelect): OrchestrationInboxItem {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    taskId: row.taskId ?? null,
+    kind: row.kind as OrchestrationInboxKind,
+    status: row.status as OrchestrationInboxStatus,
+    payload: parseJsonSafe<OrchestrationInboxPayload>(row.payloadJson, {}),
+    answer: parseJsonSafe<OrchestrationInboxAnswer | null>(row.answerJson, null),
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt ?? null
+  }
+}
+
+function mapBoardRow(row: typeof orchestrationBoardItems.$inferSelect): OrchestrationBoardItem {
+  return {
+    scopeId: row.scopeId,
+    key: row.key,
+    status: row.status as OrchestrationBoardStatus,
+    summary: row.summary,
+    ownerSessionId: row.ownerSessionId ?? null,
+    claimRepoBranch: row.claimRepoBranch ?? null,
+    unblocks: parseStringArrayJson(row.unblocksJson),
+    artifactIds: parseStringArrayJson(row.artifactIdsJson),
+    updatedAt: row.updatedAt
+  }
+}
+
+function mapArtifactRow(
+  row: typeof orchestrationArtifacts.$inferSelect
+): OrchestrationArtifactMeta {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    taskId: row.taskId ?? null,
+    kind: row.kind as OrchestrationArtifactKind,
+    title: row.title,
+    relativePath: row.relativePath,
+    byteSize: row.byteSize,
+    sha256: row.sha256,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt ?? null
+  }
+}
+
+function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
+  switch (raw) {
+    case 'working':
+    case 'running':
+      return 'working'
+    case 'waiting_human':
+      return 'waiting_human'
+    case 'completed':
+      return 'completed'
+    case 'failed':
+      return 'failed'
+    case 'cancelled':
+      return 'cancelled'
+    default:
+      return 'idle'
+  }
+}
+
+function normalizeSessionRole(raw: string | null | undefined): OrchestrationSessionRole {
+  if (raw === 'lead' || raw === 'worker' || raw === 'peer') return raw
+  return 'peer'
+}
+
+/**
+ * Keep `conversation_workspaces.settings_json` strictly compatible with
+ * `ConversationWorkspaceService`'s strict Zod schema (`mode`, `profileId`, `providerId`,
+ * `model`, `reasoningEffort`, `autoContext`).
+ */
+function buildStrictWorkspaceSettingsJson(
+  existingRaw: string | null | undefined,
+  overrides: { profileId?: string; model?: string | null }
+): string {
+  const parsed = parseJsonSafe<Record<string, unknown>>(existingRaw, {})
+  const next: WorkspaceSettingsShape = {
+    mode: parsed.mode === 'chat' ? 'chat' : 'agent'
+  }
+  const profileId =
+    overrides.profileId ?? (typeof parsed.profileId === 'string' ? parsed.profileId : undefined)
+  if (profileId) {
+    next.profileId = profileId
+  }
+  if (typeof parsed.providerId === 'string' && parsed.providerId) {
+    next.providerId = parsed.providerId
+  }
+  const model =
+    overrides.model !== undefined
+      ? (overrides.model ?? undefined)
+      : typeof parsed.model === 'string'
+        ? parsed.model
+        : undefined
+  if (model) {
+    next.model = model
+  }
+  if (
+    parsed.reasoningEffort === 'auto' ||
+    parsed.reasoningEffort === 'low' ||
+    parsed.reasoningEffort === 'medium' ||
+    parsed.reasoningEffort === 'high' ||
+    parsed.reasoningEffort === 'max'
+  ) {
+    next.reasoningEffort = parsed.reasoningEffort
+  }
+  if (typeof parsed.autoContext === 'boolean') {
+    next.autoContext = parsed.autoContext
+  }
+  return JSON.stringify(next)
+}
+
+function mapSessionRow(
+  conv: typeof conversations.$inferSelect,
+  ws: typeof conversationWorkspaces.$inferSelect
+): StoredOrchestrationSession {
+  const settings = parseJsonSafe<Record<string, unknown>>(ws.settingsJson, {})
+  const executorProfileId =
+    typeof settings.profileId === 'string' && settings.profileId.trim()
+      ? settings.profileId.trim()
+      : 'default-pi'
+  const model =
+    typeof settings.model === 'string' && settings.model.trim() ? settings.model.trim() : null
+
+  return {
+    sessionId: conv.id,
+    title: conv.title,
+    projectId: conv.projectId ?? null,
+    role: normalizeSessionRole(ws.sessionRole),
+    parentSessionId: ws.parentSessionId ?? null,
+    rootRunGroupId: ws.rootRunGroupId ?? null,
+    executorProfileId,
+    executorKind:
+      ws.executorKind?.trim() ||
+      (executorProfileId === 'default-pi' ? 'pi-core' : executorProfileId),
+    model,
+    permissionCeiling: normalizeSessionPermissionLevel(ws.permissionCeiling, 'review'),
+    worktreeId: ws.worktreeId ?? null,
+    environmentId: ws.environmentId?.trim() || 'local',
+    state: normalizeWorkspaceStatus(ws.status),
+    activeRunId: ws.runId ?? null,
+    createdAt: conv.createdAt,
+    updatedAt: Math.max(conv.updatedAt, ws.updatedAt)
+  }
+}
+
+/**
+ * Local-only SQLite SoT store for the Tuffer Session Control Plane.
+ *
+ * Contract compliance (`database-write-contracts.md` & `session-orchestration-contracts.md`):
+ * - Every mutation flows exclusively through `scheduleDbWrite` on the primary lane.
+ * - Zero nested `withSqliteRetry` inside scheduled writes.
+ * - Live `getDb()` resolution at call time (never cached at constructor time).
+ * - Tables remain strictly Local-Only (never queued into `conversation_sync_state`).
+ */
+export class SessionOrchestrationStore {
+  private readonly getDb: () => MainDatabase | null
+  private readonly scheduleWrite: <T>(label: string, op: () => Promise<T>) => Promise<T>
+  private readonly clock: OrchestrationClock
+  private getSecrets: () => readonly string[]
+
+  constructor(options: SessionOrchestrationStoreOptions = {}) {
+    this.getDb = options.getDb ?? (() => databaseModule.getDb())
+    this.scheduleWrite =
+      options.scheduleWrite ??
+      ((label, op) => scheduleDbWrite(label, op, { priority: 'interactive' }))
+    this.clock = options.clock ?? systemOrchestrationClock
+    this.getSecrets = options.getSecrets ?? (() => [])
+  }
+
+  setSecretProvider(provider: () => readonly string[]): void {
+    this.getSecrets = provider
+  }
+
+  private requireDb(): MainDatabase {
+    const db = this.getDb()
+    if (!db) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Primary database is not initialized'
+      )
+    }
+    return db
+  }
+
+  // ===========================================================================
+  // orchestration_tasks
+  // ===========================================================================
+
+  async createTask(
+    input: CreateOrchestrationTaskInput
+  ): Promise<{ task: OrchestrationTaskRecord; deduplicated: boolean }> {
+    const normalizedClientReqId = input.clientRequestId?.trim() || null
+    const now = this.clock.now()
+    const id = input.id?.trim() || `task_${randomUUID()}`
+
+    return await this.scheduleWrite('session-orchestration:create-task', async () => {
+      const db = this.requireDb()
+
+      if (normalizedClientReqId) {
+        const existingRows = await db
+          .select()
+          .from(orchestrationTasks)
+          .where(
+            and(
+              eq(orchestrationTasks.parentSessionId, input.parentSessionId),
+              eq(orchestrationTasks.clientRequestId, normalizedClientReqId)
+            )
+          )
+          .limit(1)
+        if (existingRows[0]) {
+          return { task: mapTaskRow(existingRows[0]), deduplicated: true }
+        }
+      }
+
+      const row: typeof orchestrationTasks.$inferInsert = {
+        id,
+        runGroupId: input.runGroupId,
+        parentSessionId: input.parentSessionId,
+        childSessionId: input.childSessionId ?? null,
+        awaitsParentSessionId: input.awaitsParentSessionId ?? null,
+        objective: input.objective,
+        executorProfileId: input.executorProfileId,
+        modelPreference: input.modelPreference ?? null,
+        dependsOnJson: JSON.stringify(input.dependsOn ?? []),
+        outputSchemaJson: input.outputSchema ? JSON.stringify(input.outputSchema) : null,
+        structuredOutputJson: null,
+        summary: null,
+        artifactIdsJson: '[]',
+        status: input.status ?? 'pending',
+        hopDepth: Math.max(0, Math.floor(input.hopDepth ?? 0)),
+        clientRequestId: normalizedClientReqId,
+        latestRunId: input.latestRunId ?? null,
+        attemptCount: Math.max(0, Math.floor(input.attemptCount ?? 0)),
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null
+      }
+
+      try {
+        await db.insert(orchestrationTasks).values(row)
+      } catch (error) {
+        if (normalizedClientReqId && isUniqueConstraintError(error)) {
+          const existingRows = await db
+            .select()
+            .from(orchestrationTasks)
+            .where(
+              and(
+                eq(orchestrationTasks.parentSessionId, input.parentSessionId),
+                eq(orchestrationTasks.clientRequestId, normalizedClientReqId)
+              )
+            )
+            .limit(1)
+          if (existingRows[0]) {
+            return { task: mapTaskRow(existingRows[0]), deduplicated: true }
+          }
+        }
+        throw error
+      }
+
+      const inserted = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(eq(orchestrationTasks.id, id))
+        .limit(1)
+      return { task: mapTaskRow(inserted[0]!), deduplicated: false }
+    })
+  }
+
+  async getTask(taskId: string): Promise<OrchestrationTaskRecord | null> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationTasks)
+      .where(eq(orchestrationTasks.id, taskId))
+      .limit(1)
+    return rows[0] ? mapTaskRow(rows[0]) : null
+  }
+
+  async findTaskByClientRequest(
+    parentSessionId: string,
+    clientRequestId: string
+  ): Promise<OrchestrationTaskRecord | null> {
+    const trimmed = clientRequestId.trim()
+    if (!trimmed) return null
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationTasks)
+      .where(
+        and(
+          eq(orchestrationTasks.parentSessionId, parentSessionId),
+          eq(orchestrationTasks.clientRequestId, trimmed)
+        )
+      )
+      .limit(1)
+    return rows[0] ? mapTaskRow(rows[0]) : null
+  }
+
+  async listTasks(filter: ListOrchestrationTasksFilter = {}): Promise<OrchestrationTaskRecord[]> {
+    const db = this.requireDb()
+    const conditions: SQL[] = []
+    if (filter.runGroupId) {
+      conditions.push(eq(orchestrationTasks.runGroupId, filter.runGroupId))
+    }
+    if (filter.parentSessionId) {
+      conditions.push(eq(orchestrationTasks.parentSessionId, filter.parentSessionId))
+    }
+    if (filter.childSessionId) {
+      conditions.push(eq(orchestrationTasks.childSessionId, filter.childSessionId))
+    }
+    if (filter.awaitsParentSessionId) {
+      conditions.push(eq(orchestrationTasks.awaitsParentSessionId, filter.awaitsParentSessionId))
+    }
+    if (filter.statuses && filter.statuses.length > 0) {
+      conditions.push(inArray(orchestrationTasks.status, [...filter.statuses]))
+    }
+
+    const limit = normalizeLimit(filter.limit, 200, 1000)
+    const query = db.select().from(orchestrationTasks)
+    const rows =
+      conditions.length > 0
+        ? await query
+            .where(and(...conditions))
+            .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+            .limit(limit)
+        : await query
+            .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+            .limit(limit)
+
+    return rows.map(mapTaskRow)
+  }
+
+  async updateTask(
+    taskId: string,
+    patch: UpdateOrchestrationTaskPatch
+  ): Promise<OrchestrationTaskRecord | null> {
+    const now = this.clock.now()
+    return await this.scheduleWrite('session-orchestration:update-task', async () => {
+      const db = this.requireDb()
+      const existingRows = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(eq(orchestrationTasks.id, taskId))
+        .limit(1)
+      if (!existingRows[0]) return null
+
+      const updates: Partial<typeof orchestrationTasks.$inferInsert> = {
+        updatedAt: now
+      }
+      if (patch.childSessionId !== undefined) updates.childSessionId = patch.childSessionId
+      if (patch.awaitsParentSessionId !== undefined) {
+        updates.awaitsParentSessionId = patch.awaitsParentSessionId
+      }
+      if (patch.structuredOutput !== undefined) {
+        updates.structuredOutputJson =
+          patch.structuredOutput === null ? null : JSON.stringify(patch.structuredOutput)
+      }
+      if (patch.summary !== undefined) {
+        updates.summary =
+          patch.summary === null
+            ? null
+            : redactOrchestrationText(patch.summary, this.getSecrets()).text
+      }
+      if (patch.artifactIds !== undefined) {
+        updates.artifactIdsJson = JSON.stringify(patch.artifactIds)
+      }
+      if (patch.status !== undefined) updates.status = patch.status
+      if (patch.latestRunId !== undefined) updates.latestRunId = patch.latestRunId
+      if (patch.attemptCount !== undefined) updates.attemptCount = patch.attemptCount
+      if (patch.completedAt !== undefined) updates.completedAt = patch.completedAt
+
+      await db.update(orchestrationTasks).set(updates).where(eq(orchestrationTasks.id, taskId))
+
+      const refreshed = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(eq(orchestrationTasks.id, taskId))
+        .limit(1)
+      return refreshed[0] ? mapTaskRow(refreshed[0]) : null
+    })
+  }
+
+  async countTasksByParentAndStatus(
+    parentSessionId: string,
+    statuses: readonly OrchestrationTaskStatus[]
+  ): Promise<number> {
+    if (statuses.length === 0) return 0
+    const db = this.requireDb()
+    const rows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(orchestrationTasks)
+      .where(
+        and(
+          eq(orchestrationTasks.parentSessionId, parentSessionId),
+          inArray(orchestrationTasks.status, [...statuses])
+        )
+      )
+    return Number(rows[0]?.count ?? 0)
+  }
+
+  async listDependentTasks(
+    upstreamTaskId: string,
+    runGroupId?: string
+  ): Promise<OrchestrationTaskRecord[]> {
+    const tasks = await this.listTasks({
+      ...(runGroupId ? { runGroupId } : {}),
+      limit: 1000
+    })
+    return tasks.filter((task) => task.dependsOn.includes(upstreamTaskId))
+  }
+
+  // ===========================================================================
+  // orchestration_inbox_items
+  // ===========================================================================
+
+  async createInboxItem(input: CreateOrchestrationInboxInput): Promise<OrchestrationInboxItem> {
+    const now = this.clock.now()
+    const id = input.id?.trim() || `inbox_${randomUUID()}`
+
+    return await this.scheduleWrite('session-orchestration:create-inbox', async () => {
+      const db = this.requireDb()
+      await db.insert(orchestrationInboxItems).values({
+        id,
+        sessionId: input.sessionId,
+        taskId: input.taskId ?? null,
+        kind: input.kind,
+        status: 'pending',
+        payloadJson: JSON.stringify(input.payload),
+        answerJson: null,
+        createdAt: now,
+        resolvedAt: null
+      })
+
+      const rows = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      return mapInboxRow(rows[0]!)
+    })
+  }
+
+  async getInboxItem(id: string): Promise<OrchestrationInboxItem | null> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationInboxItems)
+      .where(eq(orchestrationInboxItems.id, id))
+      .limit(1)
+    return rows[0] ? mapInboxRow(rows[0]) : null
+  }
+
+  async listInboxItems(
+    filter: OrchestrationListInboxRequest = {}
+  ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
+    const db = this.requireDb()
+    const conditions: SQL[] = []
+    if (filter.sessionId) {
+      conditions.push(eq(orchestrationInboxItems.sessionId, filter.sessionId))
+    }
+    if (filter.taskId) {
+      conditions.push(eq(orchestrationInboxItems.taskId, filter.taskId))
+    }
+    if (filter.kind) {
+      conditions.push(eq(orchestrationInboxItems.kind, filter.kind))
+    }
+    if (filter.status) {
+      conditions.push(eq(orchestrationInboxItems.status, filter.status))
+    }
+
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const pendingConditions: SQL[] = [eq(orchestrationInboxItems.status, 'pending')]
+    if (filter.sessionId) {
+      pendingConditions.push(eq(orchestrationInboxItems.sessionId, filter.sessionId))
+    }
+    if (filter.taskId) {
+      pendingConditions.push(eq(orchestrationInboxItems.taskId, filter.taskId))
+    }
+    if (filter.kind) {
+      pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
+    }
+
+    const [rows, pendingRows] = await Promise.all([
+      conditions.length > 0
+        ? db
+            .select()
+            .from(orchestrationInboxItems)
+            .where(and(...conditions))
+            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
+            .limit(limit)
+        : db
+            .select()
+            .from(orchestrationInboxItems)
+            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
+            .limit(limit),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(orchestrationInboxItems)
+        .where(and(...pendingConditions))
+    ])
+
+    return {
+      items: rows.map(mapInboxRow),
+      pendingCount: Number(pendingRows[0]?.count ?? 0)
+    }
+  }
+
+  async countPendingInboxItems(sessionId?: string): Promise<number> {
+    const db = this.requireDb()
+    const condition = sessionId
+      ? and(
+          eq(orchestrationInboxItems.status, 'pending'),
+          eq(orchestrationInboxItems.sessionId, sessionId)
+        )
+      : eq(orchestrationInboxItems.status, 'pending')
+    const rows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(orchestrationInboxItems)
+      .where(condition)
+    return Number(rows[0]?.count ?? 0)
+  }
+
+  async resolveInboxItem(
+    id: string,
+    nextStatus: Exclude<OrchestrationInboxStatus, 'pending'>,
+    answer: OrchestrationInboxAnswer | null
+  ): Promise<{ updated: boolean; item: OrchestrationInboxItem | null }> {
+    const resolvedAt = this.clock.now()
+    return await this.scheduleWrite('session-orchestration:resolve-inbox', async () => {
+      const db = this.requireDb()
+      const currentRows = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      if (!currentRows[0]) {
+        return { updated: false, item: null }
+      }
+      if (currentRows[0].status !== 'pending') {
+        return { updated: false, item: mapInboxRow(currentRows[0]) }
+      }
+
+      const updatedRows = await db
+        .update(orchestrationInboxItems)
+        .set({
+          status: nextStatus,
+          answerJson: answer ? JSON.stringify(answer) : null,
+          resolvedAt
+        })
+        .where(
+          and(eq(orchestrationInboxItems.id, id), eq(orchestrationInboxItems.status, 'pending'))
+        )
+        .returning()
+
+      if (updatedRows[0]) {
+        return { updated: true, item: mapInboxRow(updatedRows[0]) }
+      }
+
+      const latest = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      return { updated: false, item: latest[0] ? mapInboxRow(latest[0]) : null }
+    })
+  }
+
+  // ===========================================================================
+  // orchestration_board_items (atomic active claim_repo_branch conflict handling)
+  // ===========================================================================
+
+  async getBoardItem(scopeId: string, key: string): Promise<OrchestrationBoardItem | null> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationBoardItems)
+      .where(
+        and(eq(orchestrationBoardItems.scopeId, scopeId), eq(orchestrationBoardItems.key, key))
+      )
+      .limit(1)
+    return rows[0] ? mapBoardRow(rows[0]) : null
+  }
+
+  async listBoardItems(
+    filter: OrchestrationListBoardRequest = {}
+  ): Promise<OrchestrationBoardItem[]> {
+    const db = this.requireDb()
+    const conditions: SQL[] = []
+    if (filter.scopeId) {
+      conditions.push(eq(orchestrationBoardItems.scopeId, filter.scopeId))
+    }
+    if (filter.status) {
+      conditions.push(eq(orchestrationBoardItems.status, filter.status))
+    }
+
+    const query = db.select().from(orchestrationBoardItems)
+    const rows =
+      conditions.length > 0
+        ? await query
+            .where(and(...conditions))
+            .orderBy(desc(orchestrationBoardItems.updatedAt), asc(orchestrationBoardItems.key))
+        : await query.orderBy(
+            desc(orchestrationBoardItems.updatedAt),
+            asc(orchestrationBoardItems.key)
+          )
+    return rows.map(mapBoardRow)
+  }
+
+  async findActiveClaimHolder(claimRepoBranch: string): Promise<OrchestrationBoardItem | null> {
+    const normalized = claimRepoBranch.trim()
+    if (!normalized) return null
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationBoardItems)
+      .where(
+        and(
+          eq(orchestrationBoardItems.claimRepoBranch, normalized),
+          ne(orchestrationBoardItems.status, 'completed'),
+          ne(orchestrationBoardItems.status, 'cancelled')
+        )
+      )
+      .limit(1)
+    return rows[0] ? mapBoardRow(rows[0]) : null
+  }
+
+  async upsertBoardItem(
+    request: OrchestrationUpdateBoardRequest,
+    options?: { throwOnConflict?: boolean }
+  ): Promise<OrchestrationUpdateBoardResult> {
+    const scopeId = request.scopeId.trim()
+    const key = request.key.trim()
+    if (!scopeId || !key) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Board item scopeId and key must be non-empty'
+      )
+    }
+
+    const normalizedClaim =
+      typeof request.claimRepoBranch === 'string' && request.claimRepoBranch.trim()
+        ? request.claimRepoBranch.trim()
+        : null
+    const redactedSummary = redactOrchestrationText(request.summary ?? '', this.getSecrets()).text
+    const now = this.clock.now()
+
+    const result = await this.scheduleWrite('session-orchestration:upsert-board', async () => {
+      const db = this.requireDb()
+      try {
+        await db
+          .insert(orchestrationBoardItems)
+          .values({
+            scopeId,
+            key,
+            status: request.status,
+            summary: redactedSummary,
+            ownerSessionId: request.ownerSessionId ?? null,
+            claimRepoBranch: normalizedClaim,
+            unblocksJson: JSON.stringify(request.unblocks ?? []),
+            artifactIdsJson: JSON.stringify(request.artifactIds ?? []),
+            updatedAt: now
+          })
+          .onConflictDoUpdate({
+            target: [orchestrationBoardItems.scopeId, orchestrationBoardItems.key],
+            set: {
+              status: request.status,
+              summary: redactedSummary,
+              ownerSessionId: request.ownerSessionId ?? null,
+              claimRepoBranch: normalizedClaim,
+              unblocksJson: JSON.stringify(request.unblocks ?? []),
+              artifactIdsJson: JSON.stringify(request.artifactIds ?? []),
+              updatedAt: now
+            }
+          })
+      } catch (error) {
+        if (normalizedClaim && isUniqueConstraintError(error)) {
+          const holder = await this.findActiveClaimHolder(normalizedClaim)
+          const conflict: OrchestrationBoardClaimConflict = {
+            existingScopeId: holder?.scopeId ?? scopeId,
+            existingKey: holder?.key ?? 'unknown',
+            existingOwnerSessionId: holder?.ownerSessionId ?? null,
+            claimRepoBranch: normalizedClaim
+          }
+          return { ok: false, conflict } satisfies OrchestrationUpdateBoardResult
+        }
+        throw error
+      }
+
+      const saved = await this.getBoardItem(scopeId, key)
+      return { ok: true, item: saved! } satisfies OrchestrationUpdateBoardResult
+    })
+
+    if (!result.ok && options?.throwOnConflict) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.BoardClaimConflict,
+        `Active claim conflict on '${result.conflict?.claimRepoBranch}' held by ${result.conflict?.existingScopeId}/${result.conflict?.existingKey}`,
+        { conflict: result.conflict }
+      )
+    }
+
+    return result
+  }
+
+  // ===========================================================================
+  // orchestration_artifacts
+  // ===========================================================================
+
+  async insertArtifact(meta: OrchestrationArtifactMeta): Promise<OrchestrationArtifactMeta> {
+    return await this.scheduleWrite('session-orchestration:insert-artifact', async () => {
+      const db = this.requireDb()
+      await db.insert(orchestrationArtifacts).values({
+        id: meta.id,
+        sessionId: meta.sessionId,
+        taskId: meta.taskId,
+        kind: meta.kind,
+        title: meta.title,
+        relativePath: meta.relativePath,
+        byteSize: meta.byteSize,
+        sha256: meta.sha256,
+        createdAt: meta.createdAt,
+        expiresAt: meta.expiresAt
+      })
+      return meta
+    })
+  }
+
+  async getArtifact(id: string): Promise<OrchestrationArtifactMeta | null> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationArtifacts)
+      .where(eq(orchestrationArtifacts.id, id))
+      .limit(1)
+    return rows[0] ? mapArtifactRow(rows[0]) : null
+  }
+
+  async listArtifacts(filter?: {
+    sessionId?: string
+    taskId?: string
+    limit?: number
+  }): Promise<OrchestrationArtifactMeta[]> {
+    const db = this.requireDb()
+    const conditions: SQL[] = []
+    if (filter?.sessionId) {
+      conditions.push(eq(orchestrationArtifacts.sessionId, filter.sessionId))
+    }
+    if (filter?.taskId) {
+      conditions.push(eq(orchestrationArtifacts.taskId, filter.taskId))
+    }
+    const limit = normalizeLimit(filter?.limit, 200, 1000)
+    const query = db.select().from(orchestrationArtifacts)
+    const rows =
+      conditions.length > 0
+        ? await query
+            .where(and(...conditions))
+            .orderBy(desc(orchestrationArtifacts.createdAt), asc(orchestrationArtifacts.id))
+            .limit(limit)
+        : await query
+            .orderBy(desc(orchestrationArtifacts.createdAt), asc(orchestrationArtifacts.id))
+            .limit(limit)
+    return rows.map(mapArtifactRow)
+  }
+
+  async listArtifactsByIds(ids: readonly string[]): Promise<OrchestrationArtifactMeta[]> {
+    if (ids.length === 0) return []
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationArtifacts)
+      .where(inArray(orchestrationArtifacts.id, [...ids]))
+    const byId = new Map(rows.map((row) => [row.id, mapArtifactRow(row)]))
+    return ids
+      .map((id) => byId.get(id))
+      .filter((item): item is OrchestrationArtifactMeta => item !== undefined)
+  }
+
+  async listAllArtifactsOldestFirst(): Promise<OrchestrationArtifactMeta[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationArtifacts)
+      .orderBy(asc(orchestrationArtifacts.createdAt), asc(orchestrationArtifacts.id))
+    return rows.map(mapArtifactRow)
+  }
+
+  async listExpiredArtifacts(nowMs: number): Promise<OrchestrationArtifactMeta[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationArtifacts)
+      .where(lte(orchestrationArtifacts.expiresAt, nowMs))
+    return rows.map(mapArtifactRow)
+  }
+
+  async sumArtifactBytes(): Promise<number> {
+    const db = this.requireDb()
+    const rows = await db
+      .select({ total: sql<number>`coalesce(sum(${orchestrationArtifacts.byteSize}), 0)` })
+      .from(orchestrationArtifacts)
+    return Number(rows[0]?.total ?? 0)
+  }
+
+  async countArtifactsByRelativePath(relativePath: string): Promise<number> {
+    const db = this.requireDb()
+    const rows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(orchestrationArtifacts)
+      .where(eq(orchestrationArtifacts.relativePath, relativePath))
+    return Number(rows[0]?.count ?? 0)
+  }
+
+  async deleteArtifact(id: string): Promise<OrchestrationArtifactMeta | null> {
+    return await this.scheduleWrite('session-orchestration:delete-artifact', async () => {
+      const db = this.requireDb()
+      const existing = await db
+        .select()
+        .from(orchestrationArtifacts)
+        .where(eq(orchestrationArtifacts.id, id))
+        .limit(1)
+      if (!existing[0]) return null
+      await db.delete(orchestrationArtifacts).where(eq(orchestrationArtifacts.id, id))
+      return mapArtifactRow(existing[0])
+    })
+  }
+
+  async deleteArtifactsByIds(ids: readonly string[]): Promise<OrchestrationArtifactMeta[]> {
+    if (ids.length === 0) return []
+    return await this.scheduleWrite('session-orchestration:delete-artifacts-batch', async () => {
+      const db = this.requireDb()
+      const existing = await db
+        .select()
+        .from(orchestrationArtifacts)
+        .where(inArray(orchestrationArtifacts.id, [...ids]))
+      if (existing.length === 0) return []
+      await db.delete(orchestrationArtifacts).where(inArray(orchestrationArtifacts.id, [...ids]))
+      return existing.map(mapArtifactRow)
+    })
+  }
+
+  // ===========================================================================
+  // conversation_workspaces orchestration metadata & conversation messages
+  // ===========================================================================
+
+  async ensureSessionRecord(
+    input: EnsureOrchestrationSessionInput
+  ): Promise<StoredOrchestrationSession> {
+    const sessionId = input.sessionId?.trim() || `sess_${randomUUID()}`
+    const now = this.clock.now()
+    const title = input.title.trim() || 'Session'
+    const environmentId = input.environmentId?.trim() || 'local'
+
+    return await this.scheduleWrite('session-orchestration:ensure-session', async () => {
+      const db = this.requireDb()
+      await db.transaction(async (tx) => {
+        const existingConv = await tx
+          .select()
+          .from(conversations)
+          .where(eq(conversations.id, sessionId))
+          .limit(1)
+
+        if (!existingConv[0]) {
+          await tx.insert(conversations).values({
+            id: sessionId,
+            projectId: input.projectId ?? null,
+            title,
+            createdAt: now,
+            updatedAt: now
+          })
+        } else {
+          await tx
+            .update(conversations)
+            .set({
+              title,
+              updatedAt: now
+            })
+            .where(eq(conversations.id, sessionId))
+        }
+
+        const existingWs = await tx
+          .select()
+          .from(conversationWorkspaces)
+          .where(eq(conversationWorkspaces.conversationId, sessionId))
+          .limit(1)
+
+        const settingsJson = buildStrictWorkspaceSettingsJson(existingWs[0]?.settingsJson, {
+          profileId: input.executorProfileId,
+          model: input.model
+        })
+
+        if (!existingWs[0]) {
+          await tx.insert(conversationWorkspaces).values({
+            conversationId: sessionId,
+            settingsJson,
+            status: input.state ?? 'idle',
+            queueHeld: false,
+            activeTurnId: null,
+            runId: input.activeRunId ?? null,
+            contextJson: null,
+            pendingRunJson: null,
+            revision: 0,
+            updatedAt: now,
+            sessionRole: input.role,
+            parentSessionId: input.parentSessionId ?? null,
+            rootRunGroupId: input.rootRunGroupId ?? null,
+            executorKind: input.executorKind,
+            permissionCeiling: input.permissionCeiling,
+            worktreeId: input.worktreeId ?? null,
+            environmentId
+          })
+        } else {
+          await tx
+            .update(conversationWorkspaces)
+            .set({
+              settingsJson,
+              status: input.state ?? existingWs[0].status,
+              runId: input.activeRunId !== undefined ? input.activeRunId : existingWs[0].runId,
+              updatedAt: now,
+              sessionRole: input.role,
+              parentSessionId:
+                input.parentSessionId !== undefined
+                  ? input.parentSessionId
+                  : existingWs[0].parentSessionId,
+              rootRunGroupId:
+                input.rootRunGroupId !== undefined
+                  ? input.rootRunGroupId
+                  : existingWs[0].rootRunGroupId,
+              executorKind: input.executorKind,
+              permissionCeiling: input.permissionCeiling,
+              worktreeId:
+                input.worktreeId !== undefined ? input.worktreeId : existingWs[0].worktreeId,
+              environmentId
+            })
+            .where(eq(conversationWorkspaces.conversationId, sessionId))
+        }
+      })
+
+      const saved = await this.getSessionRecord(sessionId)
+      return saved!
+    })
+  }
+
+  async getSessionRecord(sessionId: string): Promise<StoredOrchestrationSession | null> {
+    const db = this.requireDb()
+    const rows = await db
+      .select({
+        conv: conversations,
+        ws: conversationWorkspaces
+      })
+      .from(conversationWorkspaces)
+      .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+      .where(eq(conversationWorkspaces.conversationId, sessionId))
+      .limit(1)
+    const row = rows[0]
+    return row ? mapSessionRow(row.conv, row.ws) : null
+  }
+
+  async updateSessionMetadata(
+    sessionId: string,
+    patch: UpdateOrchestrationSessionPatch
+  ): Promise<StoredOrchestrationSession | null> {
+    const now = this.clock.now()
+    return await this.scheduleWrite('session-orchestration:update-session', async () => {
+      const db = this.requireDb()
+      const existingWsRows = await db
+        .select()
+        .from(conversationWorkspaces)
+        .where(eq(conversationWorkspaces.conversationId, sessionId))
+        .limit(1)
+      const existingWs = existingWsRows[0]
+      if (!existingWs) return null
+
+      await db.transaction(async (tx) => {
+        if (patch.title !== undefined) {
+          await tx
+            .update(conversations)
+            .set({ title: patch.title, updatedAt: now })
+            .where(eq(conversations.id, sessionId))
+        }
+
+        const wsUpdates: Partial<typeof conversationWorkspaces.$inferInsert> = {
+          updatedAt: now
+        }
+        if (patch.executorProfileId !== undefined || patch.model !== undefined) {
+          wsUpdates.settingsJson = buildStrictWorkspaceSettingsJson(existingWs.settingsJson, {
+            profileId: patch.executorProfileId,
+            model: patch.model
+          })
+        }
+        if (patch.role !== undefined) wsUpdates.sessionRole = patch.role
+        if (patch.parentSessionId !== undefined) wsUpdates.parentSessionId = patch.parentSessionId
+        if (patch.rootRunGroupId !== undefined) wsUpdates.rootRunGroupId = patch.rootRunGroupId
+        if (patch.executorKind !== undefined) wsUpdates.executorKind = patch.executorKind
+        if (patch.permissionCeiling !== undefined) {
+          wsUpdates.permissionCeiling = patch.permissionCeiling
+        }
+        if (patch.worktreeId !== undefined) wsUpdates.worktreeId = patch.worktreeId
+        if (patch.environmentId !== undefined) wsUpdates.environmentId = patch.environmentId
+        if (patch.state !== undefined) wsUpdates.status = patch.state
+        if (patch.activeRunId !== undefined) wsUpdates.runId = patch.activeRunId
+
+        await tx
+          .update(conversationWorkspaces)
+          .set(wsUpdates)
+          .where(eq(conversationWorkspaces.conversationId, sessionId))
+      })
+
+      return await this.getSessionRecord(sessionId)
+    })
+  }
+
+  async listSessionRecords(
+    filter: OrchestrationListSessionsRequest = {}
+  ): Promise<StoredOrchestrationSession[]> {
+    const db = this.requireDb()
+    const conditions: SQL[] = []
+    if (filter.projectId) {
+      conditions.push(eq(conversations.projectId, filter.projectId))
+    }
+    if (filter.rootRunGroupId) {
+      conditions.push(eq(conversationWorkspaces.rootRunGroupId, filter.rootRunGroupId))
+    }
+    if (filter.parentSessionId) {
+      conditions.push(eq(conversationWorkspaces.parentSessionId, filter.parentSessionId))
+    }
+    if (filter.role) {
+      conditions.push(eq(conversationWorkspaces.sessionRole, filter.role))
+    }
+    if (filter.environmentId) {
+      conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
+    }
+    if (filter.status) {
+      if (filter.status === 'working') {
+        conditions.push(
+          or(
+            eq(conversationWorkspaces.status, 'working'),
+            eq(conversationWorkspaces.status, 'running')
+          )!
+        )
+      } else {
+        conditions.push(eq(conversationWorkspaces.status, filter.status))
+      }
+    }
+
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const baseQuery = db
+      .select({
+        conv: conversations,
+        ws: conversationWorkspaces
+      })
+      .from(conversationWorkspaces)
+      .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+
+    const rows =
+      conditions.length > 0
+        ? await baseQuery
+            .where(and(...conditions))
+            .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+            .limit(limit)
+        : await baseQuery
+            .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+            .limit(limit)
+
+    return rows.map((row) => mapSessionRow(row.conv, row.ws))
+  }
+
+  async listConversationMessages(
+    sessionId: string,
+    checkpointSeq?: number
+  ): Promise<StoredSessionMessage[]> {
+    const db = this.requireDb()
+    const condition =
+      typeof checkpointSeq === 'number' && Number.isFinite(checkpointSeq)
+        ? and(
+            eq(conversationMessages.conversationId, sessionId),
+            lte(conversationMessages.seq, Math.floor(checkpointSeq))
+          )
+        : eq(conversationMessages.conversationId, sessionId)
+
+    const rows = await db
+      .select()
+      .from(conversationMessages)
+      .where(condition)
+      .orderBy(asc(conversationMessages.seq))
+
+    return rows.map((row) => ({
+      id: row.id,
+      conversationId: row.conversationId,
+      role: row.role === 'assistant' ? 'assistant' : 'user',
+      content: row.content,
+      status: row.status === 'streaming' || row.status === 'failed' ? row.status : 'complete',
+      meta: parseJsonSafe<Record<string, unknown> | null>(row.meta, null),
+      seq: row.seq,
+      createdAt: row.createdAt
+    }))
+  }
+
+  async appendConversationMessage(
+    sessionId: string,
+    message: {
+      id?: string
+      role: 'user' | 'assistant'
+      content: string
+      status?: 'complete' | 'streaming' | 'failed'
+      meta?: Record<string, unknown>
+    }
+  ): Promise<StoredSessionMessage> {
+    const now = this.clock.now()
+    const id = message.id?.trim() || `msg_${randomUUID()}`
+
+    return await this.scheduleWrite('session-orchestration:append-message', async () => {
+      const db = this.requireDb()
+      const maxRows = await db
+        .select({ maxSeq: sql<number>`coalesce(max(${conversationMessages.seq}), -1)` })
+        .from(conversationMessages)
+        .where(eq(conversationMessages.conversationId, sessionId))
+      const nextSeq = Number(maxRows[0]?.maxSeq ?? -1) + 1
+
+      await db.insert(conversationMessages).values({
+        id,
+        conversationId: sessionId,
+        role: message.role,
+        content: message.content,
+        status: message.status ?? 'complete',
+        meta: message.meta ? JSON.stringify(message.meta) : null,
+        seq: nextSeq,
+        createdAt: now
+      })
+
+      await db.update(conversations).set({ updatedAt: now }).where(eq(conversations.id, sessionId))
+
+      return {
+        id,
+        conversationId: sessionId,
+        role: message.role,
+        content: message.content,
+        status: message.status ?? 'complete',
+        meta: message.meta ?? null,
+        seq: nextSeq,
+        createdAt: now
+      }
+    })
+  }
+
+  async copyConversationMessagesForFork(
+    sourceSessionId: string,
+    targetSessionId: string,
+    checkpointSeq?: number
+  ): Promise<number> {
+    const sourceMessages = await this.listConversationMessages(sourceSessionId, checkpointSeq)
+    if (sourceMessages.length === 0) return 0
+
+    return await this.scheduleWrite('session-orchestration:fork-messages', async () => {
+      const db = this.requireDb()
+      await db.insert(conversationMessages).values(
+        sourceMessages.map((msg, index) => ({
+          id: `fork_${index}_${randomUUID().slice(0, 8)}`,
+          conversationId: targetSessionId,
+          role: msg.role,
+          content: msg.content,
+          status: msg.status,
+          meta: msg.meta ? JSON.stringify(msg.meta) : null,
+          seq: index,
+          createdAt: msg.createdAt
+        }))
+      )
+      return sourceMessages.length
+    })
+  }
+
+  async clearAllOrchestrationData(): Promise<void> {
+    await this.scheduleWrite('session-orchestration:clear-all', async () => {
+      const db = this.requireDb()
+      await db.transaction(async (tx) => {
+        await tx.delete(orchestrationTasks)
+        await tx.delete(orchestrationInboxItems)
+        await tx.delete(orchestrationBoardItems)
+        await tx.delete(orchestrationArtifacts)
+      })
+    })
+  }
+}

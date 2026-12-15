@@ -1,0 +1,1788 @@
+import type { IntelligenceInvokeOptions } from '@talex-touch/tuff-intelligence'
+import type { AiRuntimeProviderId } from '@talex-touch/utils/types/ai-orchestrator'
+import { randomUUID } from 'node:crypto'
+import {
+  clampPermissionCeiling,
+  comparePermissionLevel,
+  isSessionPermissionLevel,
+  ORCHESTRATION_GUIDE_RESOURCE_URI,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_RESOURCE_LIMITS,
+  SessionOrchestrationErrorCode,
+  type OrchestrationBoardUpdatedPayload,
+  type OrchestrationCapabilitiesSnapshot,
+  type OrchestrationExecutorCapability,
+  type OrchestrationGetCapabilitiesRequest,
+  type OrchestrationListBoardRequest,
+  type OrchestrationListBoardResult,
+  type OrchestrationListSessionsRequest,
+  type OrchestrationListSessionsResult,
+  type OrchestrationReadSessionRequest,
+  type OrchestrationReadSessionResult,
+  type OrchestrationScheduleCreateRequest,
+  type OrchestrationScheduleCreateResult,
+  type OrchestrationSendMode,
+  type OrchestrationSendSessionRequest,
+  type OrchestrationSendSessionResult,
+  type OrchestrationSessionRole,
+  type OrchestrationSessionSummary,
+  type OrchestrationSessionUpdatedPayload,
+  type OrchestrationSpawnSessionRequest,
+  type OrchestrationSpawnSessionResult,
+  type OrchestrationSubmitOutputRequest,
+  type OrchestrationSubmitOutputResult,
+  type OrchestrationTransferSessionRequest,
+  type OrchestrationTransferSessionResult,
+  type OrchestrationUpdateBoardRequest,
+  type OrchestrationUpdateBoardResult,
+  type OrchestrationUpstreamTaskResult,
+  type OrchestrationWorktreeHandoffRequest,
+  type OrchestrationWorktreeHandoffResult,
+  type OrchestrationWorktreeSpec,
+  type SessionPermissionLevel
+} from '@talex-touch/utils/types/session-orchestration'
+import { CLI_DRIVER_REGISTRY, resolveCliProfileKind } from '../ai/cli-runtime/driver-resolver'
+import { markSchedulerProfileAuthority } from '../ai/intelligence-invoke-purpose'
+import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
+import type { OrchestrationBudgetGuard } from './budget-guard'
+import {
+  redactOrchestrationText,
+  SessionOrchestrationError,
+  sliceBoundedUtf16,
+  systemOrchestrationClock,
+  validateJsonSchema,
+  type OrchestrationCallerContext,
+  type OrchestrationClock
+} from './errors'
+import type { HumanInboxService } from './human-inbox-service'
+import { ORCHESTRATION_GUIDE_SUMMARY } from './orchestration-skill-doc'
+import type {
+  SessionOrchestrationStore,
+  StoredOrchestrationSession
+} from './session-orchestration-store'
+
+export const DEFAULT_PI_EXECUTOR_PROFILE_ID = 'default-pi'
+
+export interface SessionExecutorDescriptor extends OrchestrationExecutorCapability {}
+
+export interface SessionDispatchRequest {
+  sessionId: string
+  taskId?: string | null
+  runGroupId: string
+  /** Explicit scheduler profile ID — NEVER inferred from model name. */
+  executorProfileId: string
+  /** Main-only Symbol authority options attached via `markSchedulerProfileAuthority`. */
+  invokeOptions: IntelligenceInvokeOptions
+  model?: string | null
+  prompt: string
+  mode: OrchestrationSendMode
+  permissionCeiling: SessionPermissionLevel
+  cwd?: string | null
+  worktreeId?: string | null
+  worktreePath?: string | null
+  upstreamTasks?: OrchestrationUpstreamTaskResult[]
+  outputSchema?: Record<string, unknown> | null
+  hopDepth: number
+  /** Discriminates normal sends vs reactive wakeup / human answer continuations. */
+  dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
+}
+
+export interface SessionDispatchResult {
+  accepted: boolean
+  mode: OrchestrationSendMode
+  runId?: string | null
+  queueId?: string | null
+}
+
+export interface SessionWorktreeAcquisition {
+  worktreeId: string
+  worktreePath: string
+  branch: string
+}
+
+export interface SessionScheduleRecord {
+  scheduleId: string
+  targetSessionId: string
+  memo: string
+  runAt: number | null
+  cron: string | null
+  nextRunAt: number | null
+  createdAt: number
+}
+
+/**
+ * Pluggable L3 execution boundary injected into `SessionBusService`.
+ *
+ * Keeps unit tests 100% hermetic while allowing PR 2C wiring to bind live
+ * `PiAgentRuntimeHost` / `CliAgentRuntimeHost` / `AiCliOrchestrator` / `mcp-host` token hooks
+ * without touching control-plane logic.
+ */
+export interface SessionExecutionAdapter {
+  listExecutors: (environmentId?: string) => Promise<SessionExecutorDescriptor[]>
+  dispatchSession: (request: SessionDispatchRequest) => Promise<SessionDispatchResult>
+  cancelRun?: (runId: string, reason?: string) => Promise<boolean>
+  readSessionContent?: (sessionId: string, view: 'messages' | 'activity') => Promise<string>
+  acquireWorktree?: (options: {
+    sessionId: string
+    runId?: string
+    repoRoot: string
+    baseRef?: string
+    slug?: string
+  }) => Promise<SessionWorktreeAcquisition>
+  releaseWorktreeIfClean?: (worktreeId: string) => Promise<{ removed: boolean; dirty: boolean }>
+  getWorktreeInfo?: (
+    worktreeId: string
+  ) => Promise<{ branch: string | null; path: string | null } | null>
+  revokeSessionToken?: (sessionId: string) => Promise<void> | void
+  createSchedule?: (
+    request: OrchestrationScheduleCreateRequest
+  ) => Promise<OrchestrationScheduleCreateResult>
+}
+
+export interface SessionBusHooks {
+  onSessionUpdated?: (payload: OrchestrationSessionUpdatedPayload) => void
+  onBoardUpdated?: (payload: OrchestrationBoardUpdatedPayload) => void
+}
+
+export interface SessionBusServiceOptions {
+  store: SessionOrchestrationStore
+  budgetGuard: OrchestrationBudgetGuard
+  humanInbox: HumanInboxService
+  adapter?: SessionExecutionAdapter
+  isEnabled?: () => boolean
+  clock?: OrchestrationClock
+  getSecrets?: () => readonly string[]
+  hooks?: SessionBusHooks
+}
+
+const VALID_SEND_MODES: ReadonlySet<string> = new Set(['auto', 'queue', 'steer', 'restart'])
+const MAX_IDEMPOTENCY_CACHE_ENTRIES = 1024
+
+function runtimeProviderForCliProfile(profileId: string): AiRuntimeProviderId {
+  if (profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID) return 'pi-core'
+  const kind = resolveCliProfileKind(profileId)
+  if (!kind) return 'pi-core'
+  const descriptor = CLI_DRIVER_REGISTRY[kind]
+  const firstProtocol = descriptor.candidates[0]?.protocol
+  if (firstProtocol === 'codex-app-server') return 'cli-codex-app-server'
+  if (firstProtocol === 'claude-stream-json') return 'cli-claude-stream'
+  return 'cli-acp'
+}
+
+function executorKindForProfile(profileId: string): string {
+  if (profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID) return 'pi-core'
+  const kind = resolveCliProfileKind(profileId)
+  return kind ?? profileId
+}
+
+export function buildBuiltinExecutorDescriptors(
+  environmentId = 'local'
+): SessionExecutorDescriptor[] {
+  const piDescriptor: SessionExecutorDescriptor = {
+    profileId: DEFAULT_PI_EXECUTOR_PROFILE_ID,
+    label: 'Tuff Pi (Built-in)',
+    executorKind: 'pi-core',
+    runtimeProvider: 'pi-core',
+    available: true,
+    models: [],
+    supportsWorktree: true,
+    supportsSteer: true,
+    environmentId
+  }
+
+  const cliDescriptors: SessionExecutorDescriptor[] = Object.values(CLI_DRIVER_REGISTRY).map(
+    (entry) => {
+      const protocol = entry.candidates[0]?.protocol
+      const runtimeProvider: AiRuntimeProviderId =
+        protocol === 'codex-app-server'
+          ? 'cli-codex-app-server'
+          : protocol === 'claude-stream-json'
+            ? 'cli-claude-stream'
+            : 'cli-acp'
+      return {
+        profileId: entry.profileId,
+        label: entry.displayName,
+        executorKind: entry.kind,
+        runtimeProvider,
+        available: true,
+        models: Object.values(entry.defaultModelByProtocol).filter(
+          (value): value is string => typeof value === 'string' && value.length > 0
+        ),
+        supportsWorktree: true,
+        supportsSteer: entry.kind === 'codex' || entry.kind === 'omp' || entry.kind === 'claude',
+        environmentId
+      }
+    }
+  )
+
+  return [piDescriptor, ...cliDescriptors]
+}
+
+/**
+ * Default execution adapter wired to real `CLI_DRIVER_REGISTRY` and `gitWorktreeManager`.
+ * PR 2C replaces or wraps `dispatchSession` / `cancelRun` / `revokeSessionToken` to connect
+ * live `AiCliOrchestrator`, `PiAgentRuntimeHost`, `CliAgentRuntimeHost`, and `mcp-host`.
+ */
+export function createDefaultSessionExecutionAdapter(
+  store: SessionOrchestrationStore
+): SessionExecutionAdapter {
+  return {
+    async listExecutors(environmentId = 'local') {
+      return buildBuiltinExecutorDescriptors(environmentId)
+    },
+    async dispatchSession(request) {
+      await store.appendConversationMessage(request.sessionId, {
+        role: 'user',
+        content: request.prompt,
+        status: 'complete',
+        meta: {
+          orchestrationDispatchKind: request.dispatchKind ?? 'send',
+          executorProfileId: request.executorProfileId,
+          runGroupId: request.runGroupId,
+          ...(request.taskId ? { taskId: request.taskId } : {})
+        }
+      })
+      const runId = `run_${randomUUID()}`
+      return {
+        accepted: true,
+        mode: request.mode,
+        runId,
+        queueId: request.mode === 'queue' ? `queue_${randomUUID()}` : null
+      }
+    },
+    async cancelRun() {
+      return true
+    },
+    async acquireWorktree(options) {
+      try {
+        const lease = await gitWorktreeManager.acquireWorktree({
+          runId: options.runId ?? `orch_${randomUUID()}`,
+          conversationId: options.sessionId,
+          repoRoot: options.repoRoot,
+          ...(options.baseRef ? { baseRef: options.baseRef } : {}),
+          ...(options.slug ? { branchPrefix: `tuff/${options.slug}` } : {})
+        })
+        return {
+          worktreeId: lease.worktreeId,
+          worktreePath: lease.worktreePath,
+          branch: lease.branchName ?? lease.baseRef
+        }
+      } catch (error) {
+        const message = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
+      }
+    },
+    async releaseWorktreeIfClean(worktreeId) {
+      try {
+        const status = await gitWorktreeManager.inspectWorktree(worktreeId)
+        if (status.dirty) {
+          return { removed: false, dirty: true }
+        }
+        const result = await gitWorktreeManager.releaseWorktree(worktreeId, { force: false })
+        return { removed: result.removed, dirty: false }
+      } catch (error) {
+        if (isGitWorktreeError(error) && error.code === 'WORKTREE_DIRTY') {
+          return { removed: false, dirty: true }
+        }
+        return { removed: false, dirty: false }
+      }
+    },
+    async getWorktreeInfo(worktreeId) {
+      const lease = gitWorktreeManager.getLease(worktreeId)
+      if (!lease) return null
+      return {
+        branch: lease.branchName ?? lease.baseRef,
+        path: lease.worktreePath
+      }
+    }
+  }
+}
+
+/**
+ * Enforces `AGENTS.md` scheduler-decides-executor invariant:
+ * - Only explicit registered scheduler profile IDs (`default-pi` or `profile:cli:<kind>` or an
+ *   explicitly declared descriptor in `availableExecutors`) are accepted.
+ * - Never infers a third-party CLI from model names or provider strings.
+ */
+export function validateExplicitExecutorProfile(
+  executorProfileId: unknown,
+  availableExecutors?: readonly SessionExecutorDescriptor[]
+): {
+  profileId: string
+  executorKind: string
+  runtimeProvider: AiRuntimeProviderId
+  descriptor: SessionExecutorDescriptor | null
+} {
+  if (typeof executorProfileId !== 'string' || !executorProfileId.trim()) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.ExecutorProfileInvalid,
+      'Explicit executorProfileId is required (e.g. default-pi or profile:cli:claude); executor is never inferred from model name'
+    )
+  }
+
+  const normalized = executorProfileId.trim()
+  const matchedDescriptor =
+    availableExecutors?.find((entry) => entry.profileId === normalized) ?? null
+
+  const isBuiltinPi = normalized === DEFAULT_PI_EXECUTOR_PROFILE_ID
+  const cliKind = resolveCliProfileKind(normalized)
+
+  if (!isBuiltinPi && !cliKind && !matchedDescriptor) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.ExecutorProfileInvalid,
+      `Unknown or unauthorized executorProfileId '${normalized}'. Must be '${DEFAULT_PI_EXECUTOR_PROFILE_ID}' or a registered 'profile:cli:<kind>' scheduler profile.`
+    )
+  }
+
+  if (matchedDescriptor && !matchedDescriptor.available) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.ExecutorUnavailable,
+      matchedDescriptor.unavailableReason || `Executor '${normalized}' is currently unavailable`
+    )
+  }
+
+  return {
+    profileId: normalized,
+    executorKind: matchedDescriptor?.executorKind ?? executorKindForProfile(normalized),
+    runtimeProvider: matchedDescriptor?.runtimeProvider ?? runtimeProviderForCliProfile(normalized),
+    descriptor: matchedDescriptor
+  }
+}
+
+/**
+ * Enforces strict monotonic permission ceiling (`read-only < review < workspace-write < full`).
+ * Fail-closed with `PERMISSION_ESCALATION_FORBIDDEN` whenever `requested > callerCeiling`.
+ */
+export function assertMonotonicPermissionCeiling(
+  requested: SessionPermissionLevel,
+  callerCeiling: SessionPermissionLevel,
+  contextLabel = 'target'
+): void {
+  if (comparePermissionLevel(requested, callerCeiling) > 0) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+      `Permission escalation forbidden: ${contextLabel} permission '${requested}' exceeds caller ceiling '${callerCeiling}'`,
+      { requested, callerCeiling }
+    )
+  }
+}
+
+function isValidCronField(expression: string, min: number, max: number): boolean {
+  const parts = expression.split(',')
+  if (parts.length === 0) return false
+  return parts.every((part) => {
+    const trimmed = part.trim()
+    if (!trimmed) return false
+    const segments = trimmed.split('/')
+    if (segments.length > 2) return false
+    const [rangeExpression, stepExpression] = segments
+    if (stepExpression !== undefined) {
+      if (!/^\d+$/.test(stepExpression)) return false
+      const step = Number.parseInt(stepExpression, 10)
+      if (step <= 0) return false
+    }
+    if (rangeExpression === '*') return true
+    const rangeMatch = /^(\d+)(?:-(\d+))?$/.exec(rangeExpression || '')
+    if (!rangeMatch) return false
+    const start = Number.parseInt(rangeMatch[1]!, 10)
+    const end = rangeMatch[2] ? Number.parseInt(rangeMatch[2], 10) : start
+    return start >= min && end <= max && start <= end
+  })
+}
+
+function matchesCronField(value: number, expression: string, min: number, max: number): boolean {
+  return expression.split(',').some((part) => {
+    const trimmed = part.trim()
+    if (!trimmed) return false
+    const [rangeExpression, stepExpression] = trimmed.split('/')
+    const step = stepExpression ? Number.parseInt(stepExpression, 10) : 1
+    if (!Number.isFinite(step) || step <= 0) return false
+    let start = min
+    let end = max
+    if (rangeExpression !== '*') {
+      const [startExpr, endExpr] = rangeExpression!.split('-')
+      start = Number.parseInt(startExpr!, 10)
+      end = endExpr ? Number.parseInt(endExpr, 10) : start
+    }
+    return value >= start && value <= end && (value - start) % step === 0
+  })
+}
+
+function validateAndComputeNextCronRun(cron: string, fromMs: number): number | null {
+  const fields = cron.trim().split(/\s+/)
+  if (
+    fields.length !== 5 ||
+    !isValidCronField(fields[0]!, 0, 59) ||
+    !isValidCronField(fields[1]!, 0, 23) ||
+    !isValidCronField(fields[2]!, 1, 31) ||
+    !isValidCronField(fields[3]!, 1, 12) ||
+    !isValidCronField(fields[4]!, 0, 7)
+  ) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.InvalidInput,
+      `Invalid 5-field cron expression '${cron}'`
+    )
+  }
+
+  // Search up to 366 days ahead in 1-minute increments (bounded loop).
+  const startMinute = Math.floor(fromMs / 60_000) * 60_000 + 60_000
+  const maxSteps = 366 * 24 * 60
+  for (let step = 0; step < maxSteps; step += 1) {
+    const candidateMs = startMinute + step * 60_000
+    const date = new Date(candidateMs)
+    const dow = date.getUTCDay()
+    if (
+      matchesCronField(date.getUTCMinutes(), fields[0]!, 0, 59) &&
+      matchesCronField(date.getUTCHours(), fields[1]!, 0, 23) &&
+      matchesCronField(date.getUTCDate(), fields[2]!, 1, 31) &&
+      matchesCronField(date.getUTCMonth() + 1, fields[3]!, 1, 12) &&
+      (matchesCronField(dow, fields[4]!, 0, 7) ||
+        (dow === 0 && matchesCronField(7, fields[4]!, 0, 7)))
+    ) {
+      return candidateMs
+    }
+  }
+  return null
+}
+
+function parseWorktreeSpec(spec: OrchestrationWorktreeSpec | undefined): {
+  enabled: boolean
+  baseRef?: string
+  slug?: string
+} {
+  if (!spec) return { enabled: false }
+  if (spec === true) return { enabled: true }
+  return {
+    enabled: true,
+    ...(typeof spec.baseRef === 'string' && spec.baseRef.trim()
+      ? { baseRef: spec.baseRef.trim() }
+      : {}),
+    ...(typeof spec.slug === 'string' && spec.slug.trim() ? { slug: spec.slug.trim() } : {})
+  }
+}
+
+function rememberBounded<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.has(key)) {
+    map.delete(key)
+  }
+  map.set(key, value)
+  while (map.size > MAX_IDEMPOTENCY_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+interface PendingOutputExpectation {
+  schema: Record<string, unknown>
+  taskId: string | null
+  submittedOutput: unknown | null
+  accepted: boolean
+}
+
+/**
+ * L2 Session Control Plane peer & lifecycle bus.
+ *
+ * Implements:
+ * - `getCapabilities`, `spawnSession`, `listSessions`, `readSession`,
+ *   `sendSession` (`auto|queue|steer|restart` + `outputSchema`), `submitOutput`,
+ *   `transferSession` (`fork|merge_back`), `worktreeHandoff`, `scheduleCreate`,
+ *   `listBoard`, `updateBoard`.
+ * - Strict `AGENTS.md` scheduler-decides-executor enforcement with `markSchedulerProfileAuthority`.
+ * - Strict monotonic permission ceiling (`target <= caller`, else `PERMISSION_ESCALATION_FORBIDDEN`).
+ */
+export class SessionBusService {
+  private readonly store: SessionOrchestrationStore
+  private readonly budgetGuard: OrchestrationBudgetGuard
+  private readonly humanInbox: HumanInboxService
+  private adapter: SessionExecutionAdapter
+  private isEnabledFn: () => boolean
+  private readonly clock: OrchestrationClock
+  private getSecrets: () => readonly string[]
+  private hooks: SessionBusHooks
+
+  private readonly spawnIdempotency = new Map<string, OrchestrationSpawnSessionResult>()
+  private readonly sendIdempotency = new Map<string, OrchestrationSendSessionResult>()
+  private readonly pendingOutputSchemas = new Map<string, PendingOutputExpectation>()
+  private readonly worktreeMetaCache = new Map<
+    string,
+    { branch: string | null; path: string | null }
+  >()
+  private readonly schedules = new Map<string, SessionScheduleRecord>()
+
+  constructor(options: SessionBusServiceOptions) {
+    this.store = options.store
+    this.budgetGuard = options.budgetGuard
+    this.humanInbox = options.humanInbox
+    this.adapter = options.adapter ?? createDefaultSessionExecutionAdapter(options.store)
+    this.isEnabledFn = options.isEnabled ?? (() => true)
+    this.clock = options.clock ?? systemOrchestrationClock
+    this.getSecrets = options.getSecrets ?? (() => [])
+    this.hooks = options.hooks ?? {}
+  }
+
+  setAdapter(adapter: SessionExecutionAdapter): void {
+    this.adapter = adapter
+  }
+
+  getAdapter(): SessionExecutionAdapter {
+    return this.adapter
+  }
+
+  setHooks(hooks: SessionBusHooks): void {
+    this.hooks = { ...this.hooks, ...hooks }
+  }
+
+  setSecretProvider(provider: () => readonly string[]): void {
+    this.getSecrets = provider
+  }
+
+  setEnabledProvider(provider: () => boolean): void {
+    this.isEnabledFn = provider
+  }
+
+  getSubmittedOutputForSession(
+    sessionId: string
+  ): { accepted: boolean; output: unknown | null } | null {
+    const entry = this.pendingOutputSchemas.get(sessionId)
+    if (!entry) return null
+    return { accepted: entry.accepted, output: entry.submittedOutput }
+  }
+
+  registerExpectedOutputSchema(
+    sessionId: string,
+    schema: Record<string, unknown>,
+    taskId: string | null = null
+  ): void {
+    this.pendingOutputSchemas.set(sessionId, {
+      schema,
+      taskId,
+      submittedOutput: null,
+      accepted: false
+    })
+  }
+
+  clearExpectedOutputSchema(sessionId: string): void {
+    this.pendingOutputSchemas.delete(sessionId)
+  }
+
+  listSchedules(targetSessionId?: string): SessionScheduleRecord[] {
+    const all = Array.from(this.schedules.values())
+    return targetSessionId ? all.filter((item) => item.targetSessionId === targetSessionId) : all
+  }
+
+  private emitSessionUpdated(
+    session: OrchestrationSessionSummary,
+    reason: OrchestrationSessionUpdatedPayload['reason']
+  ): void {
+    try {
+      this.hooks.onSessionUpdated?.({ session, reason })
+    } catch {
+      // Broadcast errors must not abort control-plane operations.
+    }
+  }
+
+  private emitBoardUpdated(
+    item: OrchestrationBoardUpdatedPayload['item'],
+    reason: OrchestrationBoardUpdatedPayload['reason']
+  ): void {
+    try {
+      this.hooks.onBoardUpdated?.({ item, reason })
+    } catch {
+      // Broadcast errors must not abort control-plane operations.
+    }
+  }
+
+  async resolveExplicitExecutor(
+    executorProfileId: unknown,
+    environmentId = 'local'
+  ): Promise<{
+    profileId: string
+    executorKind: string
+    runtimeProvider: AiRuntimeProviderId
+    descriptor: SessionExecutorDescriptor | null
+  }> {
+    const executors = await this.adapter.listExecutors(environmentId)
+    return validateExplicitExecutorProfile(executorProfileId, executors)
+  }
+
+  async buildSessionSummary(
+    record: StoredOrchestrationSession
+  ): Promise<OrchestrationSessionSummary> {
+    const [pendingInboxCount, activeTasks, worktreeInfo] = await Promise.all([
+      this.store.countPendingInboxItems(record.sessionId),
+      this.store.listTasks({
+        childSessionId: record.sessionId,
+        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
+        limit: 1
+      }),
+      this.resolveWorktreeMeta(record.worktreeId)
+    ])
+
+    return {
+      sessionId: record.sessionId,
+      title: record.title,
+      projectId: record.projectId,
+      role: record.role,
+      parentSessionId: record.parentSessionId,
+      rootRunGroupId: record.rootRunGroupId,
+      executorProfileId: record.executorProfileId,
+      executorKind: record.executorKind,
+      runtimeProvider: runtimeProviderForCliProfile(record.executorProfileId),
+      permissionCeiling: record.permissionCeiling,
+      worktreeId: record.worktreeId,
+      worktreeBranch: worktreeInfo?.branch ?? null,
+      worktreePath: worktreeInfo?.path ?? null,
+      environmentId: record.environmentId,
+      state: record.state,
+      activeTaskId: activeTasks[0]?.id ?? null,
+      activeRunId: record.activeRunId,
+      pendingInboxCount,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt
+    }
+  }
+
+  private async resolveWorktreeMeta(
+    worktreeId: string | null
+  ): Promise<{ branch: string | null; path: string | null } | null> {
+    if (!worktreeId) return null
+    const cached = this.worktreeMetaCache.get(worktreeId)
+    if (cached) return cached
+    if (this.adapter.getWorktreeInfo) {
+      const info = await this.adapter.getWorktreeInfo(worktreeId)
+      if (info) {
+        this.worktreeMetaCache.set(worktreeId, info)
+        return info
+      }
+    }
+    return null
+  }
+
+  // ===========================================================================
+  // Control Plane Actions
+  // ===========================================================================
+
+  async getCapabilities(
+    caller: OrchestrationCallerContext,
+    request?: OrchestrationGetCapabilitiesRequest
+  ): Promise<OrchestrationCapabilitiesSnapshot> {
+    const environmentId = request?.environmentId?.trim() || 'local'
+    const executors = await this.adapter.listExecutors(environmentId)
+    return {
+      protocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
+      guideResourceUri: ORCHESTRATION_GUIDE_RESOURCE_URI,
+      guideSummary: ORCHESTRATION_GUIDE_SUMMARY,
+      enabled: this.isEnabledFn(),
+      environmentId,
+      callerPermissionCeiling: caller.permissionCeiling,
+      budgetPolicy: this.budgetGuard.getPolicy(caller.runGroupId),
+      executors,
+      generatedAt: this.clock.now()
+    }
+  }
+
+  async spawnSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSpawnSessionRequest
+  ): Promise<OrchestrationSpawnSessionResult> {
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.spawnIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) {
+        return { ...cached, deduplicated: true }
+      }
+    }
+
+    const environmentId = request.environmentId?.trim() || 'local'
+    const resolved = await this.resolveExplicitExecutor(request.executorProfileId, environmentId)
+
+    if (request.permissionMode !== undefined) {
+      if (!isSessionPermissionLevel(request.permissionMode)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Invalid permissionMode '${String(request.permissionMode)}'`
+        )
+      }
+      assertMonotonicPermissionCeiling(
+        request.permissionMode,
+        caller.permissionCeiling,
+        'spawned session'
+      )
+    }
+    const effectiveCeiling = clampPermissionCeiling(
+      request.permissionMode,
+      caller.permissionCeiling
+    )
+
+    const parentSessionId =
+      caller.kind === 'session'
+        ? (caller.sessionId ?? null)
+        : (request.parentSessionId ?? caller.sessionId ?? null)
+    const runGroupId =
+      request.rootRunGroupId?.trim() ||
+      caller.runGroupId ||
+      (parentSessionId
+        ? (await this.store.getSessionRecord(parentSessionId))?.rootRunGroupId
+        : null) ||
+      `rg_${randomUUID()}`
+
+    const nextHopDepth = caller.kind === 'session' ? caller.hopDepth + 1 : 0
+    if (caller.kind === 'session') {
+      this.budgetGuard.assertHopDepth(runGroupId, nextHopDepth, {
+        sessionId: caller.sessionId
+      })
+      if (parentSessionId) {
+        const activeChildren = await this.store.countTasksByParentAndStatus(parentSessionId, [
+          'dispatched'
+        ])
+        this.budgetGuard.assertConcurrentChildren(runGroupId, activeChildren)
+      }
+    }
+
+    const sessionId = `sess_${randomUUID()}`
+    let worktreeId: string | null = null
+    let worktreePath: string | null = null
+    let worktreeBranch: string | null = null
+
+    const worktreeSpec = parseWorktreeSpec(request.worktree)
+    if (worktreeSpec.enabled) {
+      if (!this.adapter.acquireWorktree) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.WorktreeError,
+          'Worktree acquisition is not supported by the active execution adapter'
+        )
+      }
+      const repoRoot = request.cwd?.trim()
+      if (!repoRoot) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.WorktreeError,
+          'cwd (git repository root) is required when requesting a worktree'
+        )
+      }
+      const acquired = await this.adapter.acquireWorktree({
+        sessionId,
+        repoRoot,
+        baseRef: worktreeSpec.baseRef,
+        slug: worktreeSpec.slug
+      })
+      worktreeId = acquired.worktreeId
+      worktreePath = acquired.worktreePath
+      worktreeBranch = acquired.branch
+      this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+    }
+
+    const role: OrchestrationSessionRole =
+      request.role ?? (caller.kind === 'session' ? 'worker' : 'peer')
+
+    const stored = await this.store.ensureSessionRecord({
+      sessionId,
+      title: request.title?.trim() || 'Orchestrated Session',
+      projectId: request.projectId ?? null,
+      role,
+      parentSessionId,
+      rootRunGroupId: runGroupId,
+      executorProfileId: resolved.profileId,
+      executorKind: resolved.executorKind,
+      model: request.model?.trim() || null,
+      permissionCeiling: effectiveCeiling,
+      worktreeId,
+      environmentId,
+      state: request.initialPrompt?.trim() ? 'working' : 'idle'
+    })
+
+    let activeRunId: string | null = null
+    const initialPrompt = request.initialPrompt?.trim()
+    if (initialPrompt) {
+      const invokeOptions = markSchedulerProfileAuthority(
+        {
+          metadata: {
+            profileId: resolved.profileId,
+            sessionId,
+            runGroupId
+          }
+        },
+        resolved.profileId
+      )
+      const dispatch = await this.adapter.dispatchSession({
+        sessionId,
+        runGroupId,
+        executorProfileId: resolved.profileId,
+        invokeOptions,
+        model: request.model?.trim() || null,
+        prompt: initialPrompt,
+        mode: 'auto',
+        permissionCeiling: effectiveCeiling,
+        cwd: worktreePath ?? request.cwd?.trim() ?? null,
+        worktreeId,
+        worktreePath,
+        hopDepth: nextHopDepth,
+        dispatchKind: 'initial'
+      })
+      activeRunId = dispatch.runId ?? null
+      await this.store.updateSessionMetadata(sessionId, {
+        state: dispatch.accepted ? 'working' : 'idle',
+        activeRunId
+      })
+    }
+
+    const freshRecord = (await this.store.getSessionRecord(sessionId)) ?? stored
+    const summary = await this.buildSessionSummary(freshRecord)
+    this.emitSessionUpdated(summary, 'created')
+
+    const result: OrchestrationSpawnSessionResult = {
+      sessionId,
+      session: summary,
+      worktreePath,
+      worktreeBranch,
+      deduplicated: false
+    }
+
+    if (clientRequestId) {
+      rememberBounded(this.spawnIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+
+    return result
+  }
+
+  /**
+   * Internal helper used by `TaskDagEngine` to materialize an isolated child session
+   * (clean context — zero raw parent history copied) and dispatch it with explicit
+   * Main-only scheduler authority (`markSchedulerProfileAuthority`).
+   */
+  async dispatchTaskExecution(params: {
+    taskId: string
+    runGroupId: string
+    parentSessionId: string
+    existingChildSessionId?: string | null
+    title: string
+    objective: string
+    prompt: string
+    executorProfileId: string
+    model?: string | null
+    permissionCeiling: SessionPermissionLevel
+    cwd?: string | null
+    projectId?: string | null
+    worktree?: OrchestrationWorktreeSpec
+    environmentId?: string
+    upstreamTasks?: OrchestrationUpstreamTaskResult[]
+    outputSchema?: Record<string, unknown> | null
+    hopDepth: number
+  }): Promise<{
+    childSessionId: string
+    runId: string | null
+    worktreeId: string | null
+    worktreePath: string | null
+    worktreeBranch: string | null
+  }> {
+    const environmentId = params.environmentId?.trim() || 'local'
+    const resolved = await this.resolveExplicitExecutor(params.executorProfileId, environmentId)
+
+    let childSessionId = params.existingChildSessionId?.trim() || ''
+    let worktreeId: string | null = null
+    let worktreePath: string | null = null
+    let worktreeBranch: string | null = null
+
+    if (!childSessionId) {
+      childSessionId = `sess_${randomUUID()}`
+      const worktreeSpec = parseWorktreeSpec(params.worktree)
+      if (worktreeSpec.enabled && this.adapter.acquireWorktree) {
+        const repoRoot = params.cwd?.trim()
+        if (!repoRoot) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'cwd (git repository root) is required when delegating a task with worktree isolation'
+          )
+        }
+        const acquired = await this.adapter.acquireWorktree({
+          sessionId: childSessionId,
+          repoRoot,
+          baseRef: worktreeSpec.baseRef,
+          slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
+        })
+        worktreeId = acquired.worktreeId
+        worktreePath = acquired.worktreePath
+        worktreeBranch = acquired.branch
+        this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      }
+
+      const created = await this.store.ensureSessionRecord({
+        sessionId: childSessionId,
+        title: params.title,
+        projectId: params.projectId ?? null,
+        role: 'worker',
+        parentSessionId: params.parentSessionId,
+        rootRunGroupId: params.runGroupId,
+        executorProfileId: resolved.profileId,
+        executorKind: resolved.executorKind,
+        model: params.model ?? null,
+        permissionCeiling: params.permissionCeiling,
+        worktreeId,
+        environmentId,
+        state: 'working'
+      })
+      this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
+    } else {
+      const existing = await this.store.getSessionRecord(childSessionId)
+      worktreeId = existing?.worktreeId ?? null
+      const meta = await this.resolveWorktreeMeta(worktreeId)
+      worktreePath = meta?.path ?? null
+      worktreeBranch = meta?.branch ?? null
+    }
+
+    if (params.outputSchema) {
+      this.registerExpectedOutputSchema(childSessionId, params.outputSchema, params.taskId)
+    }
+
+    const invokeOptions = markSchedulerProfileAuthority(
+      {
+        metadata: {
+          profileId: resolved.profileId,
+          sessionId: childSessionId,
+          taskId: params.taskId,
+          runGroupId: params.runGroupId
+        }
+      },
+      resolved.profileId
+    )
+
+    const dispatch = await this.adapter.dispatchSession({
+      sessionId: childSessionId,
+      taskId: params.taskId,
+      runGroupId: params.runGroupId,
+      executorProfileId: resolved.profileId,
+      invokeOptions,
+      model: params.model ?? null,
+      prompt: params.prompt,
+      mode: 'auto',
+      permissionCeiling: params.permissionCeiling,
+      cwd: worktreePath ?? params.cwd ?? null,
+      worktreeId,
+      worktreePath,
+      upstreamTasks: params.upstreamTasks,
+      outputSchema: params.outputSchema ?? null,
+      hopDepth: params.hopDepth,
+      dispatchKind: 'task'
+    })
+
+    const updated = await this.store.updateSessionMetadata(childSessionId, {
+      state: 'working',
+      activeRunId: dispatch.runId ?? null
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+
+    return {
+      childSessionId,
+      runId: dispatch.runId ?? null,
+      worktreeId,
+      worktreePath,
+      worktreeBranch
+    }
+  }
+
+  /**
+   * Internal helper used by `TaskDagEngine` to deliver a Reactive Wakeup / Invocation Continuation
+   * or human answer to a session with Main-only scheduler authority.
+   */
+  async dispatchControlPlaneContinuation(params: {
+    targetSessionId: string
+    runGroupId: string
+    prompt: string
+    taskId?: string | null
+    upstreamTasks?: OrchestrationUpstreamTaskResult[]
+    dispatchKind: 'continuation_wakeup' | 'human_answer'
+  }): Promise<SessionDispatchResult> {
+    const target = await this.store.getSessionRecord(params.targetSessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Target session '${params.targetSessionId}' not found for continuation`
+      )
+    }
+
+    const resolved = await this.resolveExplicitExecutor(
+      target.executorProfileId,
+      target.environmentId
+    )
+    const worktreeMeta = await this.resolveWorktreeMeta(target.worktreeId)
+    const invokeOptions = markSchedulerProfileAuthority(
+      {
+        metadata: {
+          profileId: resolved.profileId,
+          sessionId: target.sessionId,
+          runGroupId: params.runGroupId,
+          ...(params.taskId ? { taskId: params.taskId } : {})
+        }
+      },
+      resolved.profileId
+    )
+
+    const mode: OrchestrationSendMode =
+      target.state === 'working' && resolved.descriptor?.supportsSteer ? 'steer' : 'auto'
+
+    const dispatch = await this.adapter.dispatchSession({
+      sessionId: target.sessionId,
+      taskId: params.taskId ?? null,
+      runGroupId: params.runGroupId,
+      executorProfileId: resolved.profileId,
+      invokeOptions,
+      model: target.model,
+      prompt: params.prompt,
+      mode,
+      permissionCeiling: target.permissionCeiling,
+      cwd: worktreeMeta?.path ?? null,
+      worktreeId: target.worktreeId,
+      worktreePath: worktreeMeta?.path ?? null,
+      upstreamTasks: params.upstreamTasks,
+      hopDepth: 0,
+      dispatchKind: params.dispatchKind
+    })
+
+    const updated = await this.store.updateSessionMetadata(target.sessionId, {
+      state: 'working',
+      activeRunId: dispatch.runId ?? target.activeRunId
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+
+    return dispatch
+  }
+
+  async listSessions(
+    _caller: OrchestrationCallerContext,
+    request?: OrchestrationListSessionsRequest
+  ): Promise<OrchestrationListSessionsResult> {
+    const [sessionRecords, tasks] = await Promise.all([
+      this.store.listSessionRecords(request),
+      this.store.listTasks({
+        ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
+        ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
+        limit: request?.limit
+      })
+    ])
+
+    const sessions = await Promise.all(
+      sessionRecords.map((record) => this.buildSessionSummary(record))
+    )
+
+    return { sessions, tasks }
+  }
+
+  async readSession(
+    _caller: OrchestrationCallerContext,
+    request: OrchestrationReadSessionRequest
+  ): Promise<OrchestrationReadSessionResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required'
+      )
+    }
+
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+
+    const view: 'messages' | 'activity' = request.view === 'activity' ? 'activity' : 'messages'
+    let rawContent: string
+
+    if (this.adapter.readSessionContent) {
+      rawContent = await this.adapter.readSessionContent(sessionId, view)
+    } else if (view === 'messages') {
+      const messages = await this.store.listConversationMessages(sessionId)
+      rawContent = messages.map((msg) => `[#${msg.seq} ${msg.role}] ${msg.content}`).join('\n\n')
+    } else {
+      const [tasks, inbox] = await Promise.all([
+        this.store.listTasks({ childSessionId: sessionId, limit: 100 }),
+        this.store.listInboxItems({ sessionId, limit: 100 })
+      ])
+      rawContent = JSON.stringify(
+        {
+          sessionId,
+          state: session.state,
+          tasks: tasks.map((t) => ({
+            id: t.id,
+            status: t.status,
+            summary: t.summary,
+            artifactIds: t.artifactIds
+          })),
+          inbox: inbox.items.map((item) => ({
+            id: item.id,
+            kind: item.kind,
+            status: item.status
+          }))
+        },
+        null,
+        2
+      )
+    }
+
+    const redacted = redactOrchestrationText(rawContent, this.getSecrets()).text
+    const parsedCursor =
+      typeof request.cursor === 'string' && request.cursor.trim()
+        ? Number.parseInt(request.cursor.trim(), 10)
+        : 0
+    const requestedMaxChars =
+      typeof request.maxChars === 'number' &&
+      Number.isFinite(request.maxChars) &&
+      request.maxChars > 0
+        ? Math.floor(request.maxChars)
+        : ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+    const boundedMaxChars = Math.min(
+      requestedMaxChars,
+      ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+    )
+
+    const slice = sliceBoundedUtf16(
+      redacted,
+      Number.isFinite(parsedCursor) ? parsedCursor : 0,
+      boundedMaxChars,
+      ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+    )
+
+    return {
+      sessionId,
+      view,
+      content: slice.content,
+      nextCursor: slice.nextOffset !== null ? String(slice.nextOffset) : null,
+      truncated: slice.truncated,
+      totalChars: slice.totalChars
+    }
+  }
+
+  async sendSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSendSessionRequest
+  ): Promise<OrchestrationSendSessionResult> {
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.sendIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) {
+        return { ...cached, deduplicated: true }
+      }
+    }
+
+    const sessionId = request.sessionId?.trim()
+    const message = typeof request.message === 'string' ? request.message.trim() : ''
+    if (!sessionId || !message) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId and non-empty message are required'
+      )
+    }
+
+    const requestedMode = request.mode ?? 'auto'
+    if (!VALID_SEND_MODES.has(requestedMode)) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Invalid send mode '${String(requestedMode)}'`
+      )
+    }
+
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Target session '${sessionId}' not found`
+      )
+    }
+
+    // Strict monotonic permission ceiling: target session ceiling MUST NOT exceed caller ceiling.
+    assertMonotonicPermissionCeiling(
+      target.permissionCeiling,
+      caller.permissionCeiling,
+      `target session '${sessionId}'`
+    )
+
+    const runGroupId = target.rootRunGroupId ?? caller.runGroupId ?? `rg_${target.sessionId}`
+
+    if (caller.kind === 'human') {
+      this.budgetGuard.recordHumanInput(runGroupId)
+    } else if (
+      caller.kind === 'session' &&
+      caller.sessionId &&
+      caller.sessionId !== target.sessionId
+    ) {
+      const pingCheck = this.budgetGuard.checkAndRecordSessionExchange({
+        runGroupId,
+        fromSessionId: caller.sessionId,
+        toSessionId: target.sessionId,
+        hasProgress: false
+      })
+      if (!pingCheck.allowed) {
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: caller.sessionId,
+          payload: {
+            runGroupId,
+            reason: 'ping_pong',
+            currentCount: pingCheck.currentCount,
+            limit: pingCheck.limit,
+            summary: pingCheck.message ?? 'Ping-pong exchange loop detected'
+          }
+        })
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.PingPongDetected,
+          pingCheck.message ?? 'Ping-pong exchange loop detected'
+        )
+      }
+
+      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+        sessionId: caller.sessionId
+      })
+      if (!turnCheck.allowed) {
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: caller.sessionId,
+          payload: {
+            runGroupId,
+            reason: 'auto_turns',
+            currentCount: turnCheck.currentCount,
+            limit: turnCheck.limit,
+            summary: turnCheck.message ?? 'Automated turn budget exceeded'
+          }
+        })
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.BudgetExceeded,
+          turnCheck.message ?? 'Automated turn budget exceeded'
+        )
+      }
+    }
+
+    const resolved = await this.resolveExplicitExecutor(
+      target.executorProfileId,
+      target.environmentId
+    )
+    const supportsSteer = resolved.descriptor ? resolved.descriptor.supportsSteer : true
+
+    let effectiveMode: OrchestrationSendMode = requestedMode
+    if (requestedMode === 'auto') {
+      if (target.state === 'working') {
+        effectiveMode = supportsSteer ? 'steer' : 'queue'
+      } else {
+        effectiveMode = 'auto'
+      }
+    } else if (requestedMode === 'steer' && target.state === 'working' && !supportsSteer) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Executor '${resolved.profileId}' does not support mid-turn steering (supportsSteer=false); use mode='queue' or mode='auto'`
+      )
+    } else if (requestedMode === 'restart' && target.activeRunId && this.adapter.cancelRun) {
+      await this.adapter.cancelRun(target.activeRunId, 'restarted by session_send(mode=restart)')
+    }
+
+    if (request.outputSchema) {
+      const activeTasks = await this.store.listTasks({
+        childSessionId: target.sessionId,
+        statuses: ['dispatched', 'waiting_human'],
+        limit: 1
+      })
+      this.registerExpectedOutputSchema(
+        target.sessionId,
+        request.outputSchema,
+        activeTasks[0]?.id ?? null
+      )
+    }
+
+    const worktreeMeta = await this.resolveWorktreeMeta(target.worktreeId)
+    const invokeOptions = markSchedulerProfileAuthority(
+      {
+        metadata: {
+          profileId: resolved.profileId,
+          sessionId: target.sessionId,
+          runGroupId
+        }
+      },
+      resolved.profileId
+    )
+
+    const dispatch = await this.adapter.dispatchSession({
+      sessionId: target.sessionId,
+      runGroupId,
+      executorProfileId: resolved.profileId,
+      invokeOptions,
+      model: target.model,
+      prompt: message,
+      mode: effectiveMode,
+      permissionCeiling: target.permissionCeiling,
+      cwd: worktreeMeta?.path ?? null,
+      worktreeId: target.worktreeId,
+      worktreePath: worktreeMeta?.path ?? null,
+      outputSchema: request.outputSchema ?? null,
+      hopDepth: caller.hopDepth,
+      dispatchKind: 'send'
+    })
+
+    const updated = await this.store.updateSessionMetadata(target.sessionId, {
+      state: dispatch.accepted ? 'working' : target.state,
+      activeRunId: dispatch.runId ?? target.activeRunId
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+
+    const result: OrchestrationSendSessionResult = {
+      sessionId: target.sessionId,
+      accepted: dispatch.accepted,
+      mode: dispatch.mode,
+      runId: dispatch.runId ?? null,
+      queueId: dispatch.queueId ?? null,
+      deduplicated: false
+    }
+
+    if (clientRequestId) {
+      rememberBounded(this.sendIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+
+    return result
+  }
+
+  /**
+   * Validates structured JSON output against the active session/task `outputSchema`.
+   * Returns `{ accepted: false, validationErrors }` with exact field paths on mismatch so the
+   * model can retry without erroneously marking the task completed.
+   */
+  async submitOutput(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSubmitOutputRequest
+  ): Promise<OrchestrationSubmitOutputResult> {
+    const sessionId = caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        'submitOutput requires an authenticated calling sessionId'
+      )
+    }
+
+    const pending = this.pendingOutputSchemas.get(sessionId)
+    let schema = pending?.schema ?? null
+    let taskId = pending?.taskId ?? null
+
+    if (!schema) {
+      const tasks = await this.store.listTasks({
+        childSessionId: sessionId,
+        statuses: ['dispatched', 'waiting_human'],
+        limit: 1
+      })
+      const activeTask = tasks[0]
+      if (activeTask?.outputSchema) {
+        schema = activeTask.outputSchema
+        taskId = activeTask.id
+      }
+    }
+
+    if (!schema) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `No active outputSchema is registered for session '${sessionId}'`
+      )
+    }
+
+    const validationErrors = validateJsonSchema(schema, request.json)
+    if (validationErrors.length > 0) {
+      return {
+        accepted: false,
+        validationErrors
+      }
+    }
+
+    if (pending) {
+      pending.submittedOutput = request.json
+      pending.accepted = true
+    } else {
+      this.pendingOutputSchemas.set(sessionId, {
+        schema,
+        taskId,
+        submittedOutput: request.json,
+        accepted: true
+      })
+    }
+
+    if (taskId) {
+      await this.store.updateTask(taskId, {
+        structuredOutput: request.json
+      })
+    }
+
+    return { accepted: true }
+  }
+
+  async transferSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationTransferSessionRequest
+  ): Promise<OrchestrationTransferSessionResult> {
+    const sourceSessionId = request.sourceSessionId?.trim()
+    if (!sourceSessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sourceSessionId is required'
+      )
+    }
+
+    const source = await this.store.getSessionRecord(sourceSessionId)
+    if (!source) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Source session '${sourceSessionId}' not found`
+      )
+    }
+
+    assertMonotonicPermissionCeiling(
+      source.permissionCeiling,
+      caller.permissionCeiling,
+      `source session '${sourceSessionId}'`
+    )
+
+    if (request.action === 'fork') {
+      const newSessionId = `sess_${randomUUID()}`
+      const effectiveCeiling = clampPermissionCeiling(
+        source.permissionCeiling,
+        caller.permissionCeiling
+      )
+
+      const created = await this.store.ensureSessionRecord({
+        sessionId: newSessionId,
+        title: `${source.title} (Fork)`,
+        projectId: source.projectId,
+        role: source.role === 'lead' ? 'peer' : source.role,
+        parentSessionId: source.sessionId,
+        rootRunGroupId: source.rootRunGroupId,
+        executorProfileId: source.executorProfileId,
+        executorKind: source.executorKind,
+        model: source.model,
+        permissionCeiling: effectiveCeiling,
+        worktreeId: null,
+        environmentId: source.environmentId,
+        state: 'idle'
+      })
+
+      const transferredMessageCount = await this.store.copyConversationMessagesForFork(
+        source.sessionId,
+        newSessionId,
+        request.checkpointSeq
+      )
+
+      this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
+
+      return {
+        action: 'fork',
+        sourceSessionId: source.sessionId,
+        targetSessionId: newSessionId,
+        transferredMessageCount
+      }
+    }
+
+    if (request.action === 'merge_back') {
+      const targetSessionId = request.targetSessionId?.trim() || source.parentSessionId
+      if (!targetSessionId) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'merge_back requires targetSessionId or a source session with parentSessionId'
+        )
+      }
+
+      const target = await this.store.getSessionRecord(targetSessionId)
+      if (!target) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.SessionNotFound,
+          `Target session '${targetSessionId}' not found`
+        )
+      }
+
+      assertMonotonicPermissionCeiling(
+        target.permissionCeiling,
+        caller.permissionCeiling,
+        `target session '${targetSessionId}'`
+      )
+
+      const summaryText = redactOrchestrationText(
+        request.summary?.trim() || `Merged context from session ${source.sessionId}`,
+        this.getSecrets()
+      ).text
+      const artifactIds = Array.isArray(request.artifactIds)
+        ? request.artifactIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          )
+        : []
+
+      const mergeMessage =
+        artifactIds.length > 0
+          ? `[Merge from ${source.sessionId}] ${summaryText}\nArtifacts: ${artifactIds.join(', ')}`
+          : `[Merge from ${source.sessionId}] ${summaryText}`
+
+      await this.store.appendConversationMessage(target.sessionId, {
+        role: 'assistant',
+        content: mergeMessage,
+        status: 'complete',
+        meta: {
+          orchestrationTransfer: 'merge_back',
+          sourceSessionId: source.sessionId,
+          artifactIds
+        }
+      })
+
+      const refreshedTarget = (await this.store.getSessionRecord(target.sessionId)) ?? target
+      this.emitSessionUpdated(await this.buildSessionSummary(refreshedTarget), 'updated')
+
+      return {
+        action: 'merge_back',
+        sourceSessionId: source.sessionId,
+        targetSessionId: target.sessionId,
+        transferredMessageCount: 1
+      }
+    }
+
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.InvalidInput,
+      `Unsupported transfer action '${String(request.action)}'`
+    )
+  }
+
+  async worktreeHandoff(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeHandoffRequest & { sessionId?: string; repoRoot?: string }
+  ): Promise<OrchestrationWorktreeHandoffResult> {
+    const sessionId =
+      caller.kind === 'session'
+        ? caller.sessionId?.trim()
+        : (request.sessionId ?? caller.sessionId)?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        'sessionId is required for worktree handoff'
+      )
+    }
+
+    const slug = request.slug?.trim()
+    if (!slug) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Worktree handoff requires a non-empty slug'
+      )
+    }
+
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+
+    assertMonotonicPermissionCeiling(
+      session.permissionCeiling,
+      caller.permissionCeiling,
+      `session '${sessionId}'`
+    )
+
+    if (!this.adapter.acquireWorktree) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree acquisition is not configured on the execution adapter'
+      )
+    }
+
+    const existingWorktreeMeta = await this.resolveWorktreeMeta(session.worktreeId)
+    const repoRoot = request.repoRoot?.trim() || existingWorktreeMeta?.path
+    if (!repoRoot) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'repoRoot is required to acquire a handoff worktree'
+      )
+    }
+
+    const acquired = await this.adapter.acquireWorktree({
+      sessionId,
+      repoRoot,
+      baseRef: request.baseRef?.trim() || undefined,
+      slug
+    })
+    this.worktreeMetaCache.set(acquired.worktreeId, {
+      branch: acquired.branch,
+      path: acquired.worktreePath
+    })
+
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      worktreeId: acquired.worktreeId
+    })
+
+    if (request.continuationPrompt?.trim()) {
+      const resolved = await this.resolveExplicitExecutor(
+        session.executorProfileId,
+        session.environmentId
+      )
+      const runGroupId = session.rootRunGroupId ?? caller.runGroupId ?? `rg_${sessionId}`
+      const invokeOptions = markSchedulerProfileAuthority(
+        {
+          metadata: {
+            profileId: resolved.profileId,
+            sessionId,
+            runGroupId,
+            worktreeId: acquired.worktreeId
+          }
+        },
+        resolved.profileId
+      )
+      await this.adapter.dispatchSession({
+        sessionId,
+        runGroupId,
+        executorProfileId: resolved.profileId,
+        invokeOptions,
+        model: session.model,
+        prompt: request.continuationPrompt.trim(),
+        mode: 'auto',
+        permissionCeiling: session.permissionCeiling,
+        cwd: acquired.worktreePath,
+        worktreeId: acquired.worktreeId,
+        worktreePath: acquired.worktreePath,
+        hopDepth: caller.hopDepth,
+        dispatchKind: 'send'
+      })
+    }
+
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+    }
+
+    return {
+      sessionId,
+      worktreeId: acquired.worktreeId,
+      worktreePath: acquired.worktreePath,
+      branch: acquired.branch
+    }
+  }
+
+  async scheduleCreate(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationScheduleCreateRequest
+  ): Promise<OrchestrationScheduleCreateResult> {
+    const targetSessionId = request.targetSessionId?.trim()
+    const memo = typeof request.memo === 'string' ? request.memo.trim() : ''
+    if (!targetSessionId || !memo) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'targetSessionId and non-empty memo are required for scheduleCreate'
+      )
+    }
+
+    const hasRunAt = typeof request.runAt === 'number' && Number.isFinite(request.runAt)
+    const cron =
+      typeof request.cron === 'string' && request.cron.trim() ? request.cron.trim() : null
+    if (!hasRunAt && !cron) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'scheduleCreate requires either runAt (epoch ms) or a 5-field cron expression'
+      )
+    }
+
+    const target = await this.store.getSessionRecord(targetSessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Target session '${targetSessionId}' not found`
+      )
+    }
+
+    assertMonotonicPermissionCeiling(
+      target.permissionCeiling,
+      caller.permissionCeiling,
+      `target session '${targetSessionId}'`
+    )
+
+    const now = this.clock.now()
+    const nextRunAt = hasRunAt
+      ? Math.floor(request.runAt!)
+      : validateAndComputeNextCronRun(cron!, now)
+    const redactedMemo = redactOrchestrationText(memo, this.getSecrets()).text
+
+    if (this.adapter.createSchedule) {
+      return await this.adapter.createSchedule({
+        targetSessionId,
+        memo: redactedMemo,
+        ...(hasRunAt ? { runAt: Math.floor(request.runAt!) } : {}),
+        ...(cron ? { cron } : {})
+      })
+    }
+
+    const scheduleId = `sched_${randomUUID()}`
+    const record: SessionScheduleRecord = {
+      scheduleId,
+      targetSessionId,
+      memo: redactedMemo,
+      runAt: hasRunAt ? Math.floor(request.runAt!) : null,
+      cron,
+      nextRunAt,
+      createdAt: now
+    }
+    this.schedules.set(scheduleId, record)
+
+    return {
+      scheduleId,
+      targetSessionId,
+      nextRunAt
+    }
+  }
+
+  async listBoard(request?: OrchestrationListBoardRequest): Promise<OrchestrationListBoardResult> {
+    const items = await this.store.listBoardItems(request)
+    return { items }
+  }
+
+  async updateBoard(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationUpdateBoardRequest,
+    options?: { throwOnConflict?: boolean }
+  ): Promise<OrchestrationUpdateBoardResult> {
+    const previous = await this.store.getBoardItem(request.scopeId.trim(), request.key.trim())
+    const ownerSessionId =
+      caller.kind === 'session'
+        ? (caller.sessionId ?? null)
+        : (request.ownerSessionId ?? caller.sessionId ?? null)
+
+    const result = await this.store.upsertBoardItem(
+      {
+        ...request,
+        ownerSessionId
+      },
+      options
+    )
+
+    if (result.ok && result.item) {
+      let reason: OrchestrationBoardUpdatedPayload['reason'] = previous ? 'updated' : 'created'
+      if (
+        result.item.claimRepoBranch &&
+        result.item.status !== 'completed' &&
+        result.item.status !== 'cancelled'
+      ) {
+        if (
+          !previous?.claimRepoBranch ||
+          previous.claimRepoBranch !== result.item.claimRepoBranch
+        ) {
+          reason = 'claimed'
+        }
+      } else if (
+        previous?.claimRepoBranch &&
+        (!result.item.claimRepoBranch ||
+          result.item.status === 'completed' ||
+          result.item.status === 'cancelled')
+      ) {
+        reason = 'released'
+      }
+      this.emitBoardUpdated(result.item, reason)
+    }
+
+    return result
+  }
+}
