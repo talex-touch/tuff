@@ -716,6 +716,7 @@ describe('txPicker wheel', () => {
       expect(cancelSpy).toHaveBeenCalled()
     }
     finally {
+      cancelSpy.mockRestore()
       vi.useRealTimers()
     }
   })

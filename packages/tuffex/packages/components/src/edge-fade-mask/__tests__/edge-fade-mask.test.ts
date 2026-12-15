@@ -128,7 +128,10 @@ describe('txEdgeFadeMask', () => {
   it('observes viewport and first child resize and disconnects on prop change and unmount', async () => {
     const observe = vi.fn()
     const disconnect = vi.fn()
-    const ResizeObserverMock = vi.fn(() => ({ observe, disconnect }))
+    const ResizeObserverMock = vi.fn(class {
+      observe = observe
+      disconnect = disconnect
+    })
 
     vi.stubGlobal('ResizeObserver', ResizeObserverMock)
 

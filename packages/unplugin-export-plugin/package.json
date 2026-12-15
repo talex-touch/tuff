@@ -90,6 +90,6 @@
     "typescript": "^5.9.3",
     "unplugin": "catalog:build",
     "vite": "^7.3.6",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   }
 }
