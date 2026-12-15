@@ -283,6 +283,26 @@ export class HumanInboxService {
   }
 
   /**
+   * Synchronizes host-side ToolGateway settlement (timeout or cancellation) onto a mirrored
+   * `permission_approval` inbox entry without granting approval.
+   */
+  async syncMirroredPermissionSettlement(
+    inboxItemId: string,
+    status: 'withdrawn' | 'expired'
+  ): Promise<OrchestrationInboxItem | null> {
+    const existing = await this.store.getInboxItem(inboxItemId)
+    if (!existing || existing.kind !== 'permission_approval' || existing.status !== 'pending') {
+      return null
+    }
+    const resolved = await this.store.resolveInboxItem(inboxItemId, status, null)
+    if (!resolved.updated || !resolved.item) {
+      return null
+    }
+    await this.emitUpdated(resolved.item, status === 'expired' ? 'expired' : 'withdrawn')
+    return resolved.item
+  }
+
+  /**
    * Creates a `budget_escalation` inbox item when loop budgets or ping-pong breaker trips.
    */
   async createBudgetEscalation(input: {

@@ -42,7 +42,12 @@ import {
   type OrchestrationWorktreeSpec,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
-import { CLI_DRIVER_REGISTRY, resolveCliProfileKind } from '../ai/cli-runtime/driver-resolver'
+import {
+  CLI_DRIVER_REGISTRY,
+  resolveCliProfileKind,
+  resolveCliRuntimeProviderForKind,
+  resolveCliRuntimeProviderForProfile
+} from '../ai/cli-runtime/driver-resolver'
 import { markSchedulerProfileAuthority } from '../ai/intelligence-invoke-purpose'
 import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
 import type { OrchestrationBudgetGuard } from './budget-guard'
@@ -161,13 +166,7 @@ const MAX_IDEMPOTENCY_CACHE_ENTRIES = 1024
 
 function runtimeProviderForCliProfile(profileId: string): AiRuntimeProviderId {
   if (profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID) return 'pi-core'
-  const kind = resolveCliProfileKind(profileId)
-  if (!kind) return 'pi-core'
-  const descriptor = CLI_DRIVER_REGISTRY[kind]
-  const firstProtocol = descriptor.candidates[0]?.protocol
-  if (firstProtocol === 'codex-app-server') return 'cli-codex-app-server'
-  if (firstProtocol === 'claude-stream-json') return 'cli-claude-stream'
-  return 'cli-acp'
+  return resolveCliRuntimeProviderForProfile(profileId)
 }
 
 function executorKindForProfile(profileId: string): string {
@@ -193,13 +192,7 @@ export function buildBuiltinExecutorDescriptors(
 
   const cliDescriptors: SessionExecutorDescriptor[] = Object.values(CLI_DRIVER_REGISTRY).map(
     (entry) => {
-      const protocol = entry.candidates[0]?.protocol
-      const runtimeProvider: AiRuntimeProviderId =
-        protocol === 'codex-app-server'
-          ? 'cli-codex-app-server'
-          : protocol === 'claude-stream-json'
-            ? 'cli-claude-stream'
-            : 'cli-acp'
+      const runtimeProvider: AiRuntimeProviderId = resolveCliRuntimeProviderForKind(entry.kind)
       return {
         profileId: entry.profileId,
         label: entry.displayName,
@@ -516,6 +509,7 @@ export class SessionBusService {
     string,
     { branch: string | null; path: string | null }
   >()
+  private readonly sessionCwdCache = new Map<string, string>()
   private readonly schedules = new Map<string, SessionScheduleRecord>()
 
   constructor(options: SessionBusServiceOptions) {
@@ -547,6 +541,10 @@ export class SessionBusService {
 
   setEnabledProvider(provider: () => boolean): void {
     this.isEnabledFn = provider
+  }
+
+  getSessionCwd(sessionId: string): string | null {
+    return this.sessionCwdCache.get(sessionId) ?? null
   }
 
   getSubmittedOutputForSession(
@@ -754,9 +752,28 @@ export class SessionBusService {
 
     const nextHopDepth = caller.kind === 'session' ? caller.hopDepth + 1 : 0
     if (caller.kind === 'session') {
-      this.budgetGuard.assertHopDepth(runGroupId, nextHopDepth, {
+      const hopCheck = this.budgetGuard.checkHopDepth(runGroupId, nextHopDepth, {
         sessionId: caller.sessionId
       })
+      if (!hopCheck.allowed) {
+        if (caller.sessionId) {
+          await this.humanInbox.createBudgetEscalation({
+            sessionId: caller.sessionId,
+            payload: {
+              runGroupId,
+              reason: 'hop_depth',
+              currentCount: hopCheck.currentCount,
+              limit: hopCheck.limit,
+              summary: hopCheck.message ?? 'Delegation hop depth exceeded'
+            }
+          })
+        }
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.HopDepthExceeded,
+          hopCheck.message ?? 'Delegation hop depth exceeded',
+          { runGroupId, currentCount: hopCheck.currentCount, limit: hopCheck.limit }
+        )
+      }
       if (parentSessionId) {
         const activeChildren = await this.store.countTasksByParentAndStatus(parentSessionId, [
           'dispatched'
@@ -815,6 +832,11 @@ export class SessionBusService {
       environmentId,
       state: request.initialPrompt?.trim() ? 'working' : 'idle'
     })
+
+    const resolvedSessionCwd = worktreePath ?? request.cwd?.trim() ?? null
+    if (resolvedSessionCwd) {
+      this.sessionCwdCache.set(sessionId, resolvedSessionCwd)
+    }
 
     let activeRunId: string | null = null
     const initialPrompt = request.initialPrompt?.trim()
@@ -971,6 +993,11 @@ export class SessionBusService {
       resolved.profileId
     )
 
+    const taskCwd = worktreePath ?? params.cwd ?? null
+    if (taskCwd) {
+      this.sessionCwdCache.set(childSessionId, taskCwd)
+    }
+
     const dispatch = await this.adapter.dispatchSession({
       sessionId: childSessionId,
       taskId: params.taskId,
@@ -981,7 +1008,7 @@ export class SessionBusService {
       prompt: params.prompt,
       mode: 'auto',
       permissionCeiling: params.permissionCeiling,
-      cwd: worktreePath ?? params.cwd ?? null,
+      cwd: taskCwd,
       worktreeId,
       worktreePath,
       upstreamTasks: params.upstreamTasks,
@@ -1057,7 +1084,7 @@ export class SessionBusService {
       prompt: params.prompt,
       mode,
       permissionCeiling: target.permissionCeiling,
-      cwd: worktreeMeta?.path ?? null,
+      cwd: worktreeMeta?.path ?? this.sessionCwdCache.get(target.sessionId) ?? null,
       worktreeId: target.worktreeId,
       worktreePath: worktreeMeta?.path ?? null,
       upstreamTasks: params.upstreamTasks,
@@ -1338,7 +1365,7 @@ export class SessionBusService {
       prompt: message,
       mode: effectiveMode,
       permissionCeiling: target.permissionCeiling,
-      cwd: worktreeMeta?.path ?? null,
+      cwd: worktreeMeta?.path ?? this.sessionCwdCache.get(target.sessionId) ?? null,
       worktreeId: target.worktreeId,
       worktreePath: worktreeMeta?.path ?? null,
       outputSchema: request.outputSchema ?? null,
@@ -1616,7 +1643,8 @@ export class SessionBusService {
     }
 
     const existingWorktreeMeta = await this.resolveWorktreeMeta(session.worktreeId)
-    const repoRoot = request.repoRoot?.trim() || existingWorktreeMeta?.path
+    const repoRoot =
+      request.repoRoot?.trim() || existingWorktreeMeta?.path || this.sessionCwdCache.get(sessionId)
     if (!repoRoot) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.WorktreeError,
@@ -1634,6 +1662,7 @@ export class SessionBusService {
       branch: acquired.branch,
       path: acquired.worktreePath
     })
+    this.sessionCwdCache.set(sessionId, acquired.worktreePath)
 
     const updated = await this.store.updateSessionMetadata(sessionId, {
       worktreeId: acquired.worktreeId

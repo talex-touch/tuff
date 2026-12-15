@@ -1,4 +1,5 @@
 import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
+import type { AiRuntimeProviderId } from '@talex-touch/utils/types/ai-orchestrator'
 import type {
   CliDriverDescriptor,
   CliDriverResolution,
@@ -244,6 +245,33 @@ const CLI_PROFILE_KIND_MAP: ReadonlyMap<string, CliRuntimeKind> = new Map(
 export function resolveCliProfileKind(profileId: string | undefined): CliRuntimeKind | null {
   if (!profileId) return null
   return CLI_PROFILE_KIND_MAP.get(profileId) ?? null
+}
+
+/**
+ * Maps an external CLI runtime kind to its canonical expanded {@link AiRuntimeProviderId}
+ * declared in `CLI_DRIVER_REGISTRY` (`cli-codex-app-server`, `cli-claude-stream`, or `cli-acp`).
+ */
+export function resolveCliRuntimeProviderForKind(kind: CliRuntimeKind): AiRuntimeProviderId {
+  const descriptor = CLI_DRIVER_REGISTRY[kind]
+  if (descriptor.candidates.some((candidate) => candidate.protocol === 'codex-app-server')) {
+    return 'cli-codex-app-server'
+  }
+  if (descriptor.candidates.some((candidate) => candidate.protocol === 'claude-stream-json')) {
+    return 'cli-claude-stream'
+  }
+  return 'cli-acp'
+}
+
+/**
+ * Resolves the canonical {@link AiRuntimeProviderId} for a scheduler profile ID.
+ * External `profile:cli:*` rows map to their explicit CLI runtime provider; `default-pi`
+ * and custom profiles remain `'pi-core'`.
+ */
+export function resolveCliRuntimeProviderForProfile(
+  profileId: string | undefined
+): AiRuntimeProviderId {
+  const kind = resolveCliProfileKind(profileId)
+  return kind ? resolveCliRuntimeProviderForKind(kind) : 'pi-core'
 }
 
 /**

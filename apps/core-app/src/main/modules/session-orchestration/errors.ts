@@ -98,6 +98,8 @@ const INLINE_SECRET_DETECTORS: readonly RegExp[] = [
   /\b(AIza[0-9A-Za-z_-]{30,})\b/g,
   // Bearer tokens in headers/logs (capture token part only)
   /\bBearer\s+([A-Za-z0-9._~+/=-]{20,})\b/gi,
+  // Scoped ephemeral orchestration session tokens (even without Bearer prefix)
+  /\b(tuff_orch_[0-9a-f]{32,})\b/gi,
   // Explicit key=value / key: value credential assignments (capture value part only)
   /\b(?:api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|password|passwd)\s*[:=]\s*["']?([^\s"',;}{]{12,})["']?/gi
 ]
