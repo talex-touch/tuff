@@ -40,11 +40,11 @@
 
 | 功能     | Windows（2026-12-15：专项桌面验收暂降优先级） | macOS（Apple Silicon `arm64`-only） | Linux                                 |
 | -------- | ------------------------------------ | -------------------- | ------------------------------------- |
-| 文件搜索 | Everything 三级回退 + 自动安装 + 自愈（hosted `windows-2022` `26/26` CI 全绿，PR `#2319` / run `45913177460`；`#308` manifest 回填暂降优先级）✅ | Spotlight mdfind + Rust `native-file-index`（`#2433`；`tuff-helper` 守护进程与客户端底座已入仓、生产主流程接线独立推进）✅ | locate/tracker/baloo，缺失时无感知 ⚠️ |
-| 应用扫描 | 5 源并行（重依赖 PowerShell，`reg.exe` 回退已补 `#2333`）✅ | mdfind+plist+mdls ✅ | `.desktop` + XDG/Snap/Flatpak（500 行，含 `buildIconIndex` 预索引 `#1640`/`#1653`/`#2413`）✅ |
-| OCR      | WinRT（`windows-2022` CI `6/6` 全绿，run `45913147990`；真机桌面冒烟暂降优先级）✅ | Apple Vision ✅      | stub 未实现 ❌                        |
+| 文件搜索 | Everything 三级回退 + 自动安装 + 自愈（hosted `windows-2022` `26/26` CI 全绿，PR `#2319` / run `45913177460`；`#308` manifest 回填暂降优先级）✅ | Spotlight mdfind + Rust `native-file-index`（`#2433`；`tuff-helper` 守护进程已通过 `TuffHelperRuntime` 接入 `search-core.ts`，受 `TUFF_HELPER_SEARCH_DAEMON_ENABLED=1` opt-in 控制并 fail-closed 回退）✅ | plocate/locate/fd/tracker/baloo 三级回退与诊断补齐（待真机 Linux 桌面验收）⚠️ |
+| 应用扫描 | 5 源并行（重依赖 PowerShell，`reg.exe` 回退已补 `#2333`）✅ | mdfind+plist+mdls ✅ | `.desktop` + XDG/Snap/Flatpak/AppImage（含 `buildIconIndex` 预索引 `#1640`/`#1653`/`#2413` 与 R8 补齐）✅ |
+| OCR      | WinRT（`windows-2022` CI `6/6` 全绿，run `45913147990`；真机桌面冒烟暂降优先级）✅ | Apple Vision ✅      | Tesseract CLI + Rust `tuff-native-ocr` Linux 后端已实现（CI 固定 Rust 1.100.0 ARM64/x86_64 严格 Clippy + 13/13 单测全绿，待真机 Linux 桌面验收）⚠️ |
 | 截图     | Rust xcap 三平台统一，`v2.4.15-beta.19` 三端包二进制留存已验证；Windows 桌面冒烟暂降优先级 | macOS `arm64` 官方签名包实测通过 ✅ | 三端包二进制留存已验证；真实 Linux 桌面 GUI 冒烟待补 ⚠️ |
-| 更新安装 | msiexec/NSIS ✅                      | .app 替换脚本 ✅     | 脚本驱动原地替换（`linux-apply-update.sh` AppImage 原地替换回滚 + `.deb` 交接，待真实桌面验收）⚠️ |
+| 更新安装 | msiexec/NSIS ✅                      | .app 替换脚本 ✅     | 脚本驱动原地替换（`linux-apply-update.sh` AppImage 原地替换回滚 + `.deb`/`.rpm` 交接与自检脚本已补，待真实 Linux 桌面验收）⚠️ |
 
 ---
 

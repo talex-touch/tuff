@@ -1206,7 +1206,7 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
         indexed: succeededSpec?.indexed ?? false,
         reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
         recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
-        lastError: lastDbMissingMessage
+        lastError: lastDbMissingMessage ?? null
       }
     }
 

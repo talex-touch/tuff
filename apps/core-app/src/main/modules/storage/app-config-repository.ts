@@ -216,9 +216,9 @@ function parseStoredRecord(row: Record<string, Value>): AppConfigRecord {
  * @deprecated Isolated legacy JSON filesystem compatibility bridge for application config.
  *
  * Keeps one-time SQLite migration discovery/backup, emergency `TALEX_CONFIG_STORAGE_BACKEND=legacy`
- * rollback, and opt-in `TALEX_CONFIG_LEGACY_MIRROR=1` dual-write mirroring behind a single
- * boundary so the entire legacy filesystem bridge can be deleted in one stroke once the rollback
- * window closes.
+ * rollback, and default-on dual-write mirroring (opt-out via `TALEX_CONFIG_LEGACY_MIRROR=0`) behind
+ * a single boundary so the entire legacy filesystem bridge can be deleted in one stroke once the
+ * rollback window closes.
  */
 export class LegacyAppConfigCompatBridge {
   private readonly root: string
