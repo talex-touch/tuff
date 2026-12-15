@@ -40,6 +40,13 @@ import { readMcpFailureReason } from './intelligence-mcp-failure'
 import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
 import { tuffIntelligence } from './intelligence-sdk'
+import type { OrchestrationMcpDispatcher } from '../mcp-host/orchestrator-mcp-tools'
+import type { SessionTokenScope } from '../mcp-host/session-token-registry'
+import {
+  executeOrchestrationMcpTool,
+  isOrchestrationMcpTool,
+  ORCHESTRATION_MCP_TOOL_SPECS
+} from '../mcp-host/orchestrator-mcp-tools'
 import { toolGatewayModule } from '../tool-gateway'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import { isRememberable, type ToolRisk } from '../tool-gateway/tool-registry'
@@ -108,6 +115,15 @@ export type PiRuntimeToolCallOutcome = {
   failureReason?: McpFailureReason
 }
 
+export interface PiOrchestrationToolContext {
+  readonly scope: Readonly<SessionTokenScope>
+  readonly dispatcher: OrchestrationMcpDispatcher
+}
+
+export interface PiExecuteRuntimeOptions {
+  orchestration?: PiOrchestrationToolContext
+}
+
 interface ActiveRunContext {
   run: AiOrchestratorRunRecord
   request: AiOrchestratorExecuteRequest
@@ -120,6 +136,8 @@ interface ActiveRunContext {
   reject: (error: Error) => void
   timeout: NodeJS.Timeout
   workspace?: PiWorkspaceAuthority
+  /** Main-only verified orchestration session scope & dispatcher; NEVER crosses worker IPC. */
+  orchestration?: PiOrchestrationToolContext
   pendingEvents: Promise<void>
   /**
    * The user's usage limit refused one of this run's model requests. The worker is only told the
@@ -965,7 +983,8 @@ export class PiAgentRuntimeHost {
 
   async execute(
     payload: PiRuntimeStartPayload,
-    workspace?: PiWorkspaceAuthority
+    workspace?: PiWorkspaceAuthority,
+    options?: PiExecuteRuntimeOptions
   ): Promise<PiRuntimeRunResult> {
     await this.start()
     if (!this.child) throw new Error('Pi runtime is unavailable')
@@ -996,6 +1015,7 @@ export class PiAgentRuntimeHost {
         reject,
         timeout,
         workspace,
+        orchestration: options?.orchestration,
         pendingEvents: Promise.resolve(),
         usageLimitRefused: false,
         modelFailureDetail: undefined,
@@ -1530,6 +1550,52 @@ export class PiAgentRuntimeHost {
     const isAutomationRun = hasAutomationPolicy || Boolean(context.run.automationId)
     const isInteractiveApprovalRun = Boolean(context.workspace) && !isAutomationRun
 
+    if (isOrchestrationMcpTool(request.toolId)) {
+      if (!context.orchestration) {
+        return stableToolFailure('TOOL_NOT_FOUND')
+      }
+      const args =
+        request.input && typeof request.input === 'object' && !Array.isArray(request.input)
+          ? (request.input as Record<string, unknown>)
+          : request.input === undefined
+            ? {}
+            : null
+      if (!args) {
+        return stableToolFailure('TOOL_INPUT_INVALID')
+      }
+      await context.workspace?.assertAuthority()
+      const startState = await this.beginToolCall?.(
+        request.runId,
+        request.toolCallId,
+        request.toolId,
+        request.input
+      )
+      if (startState !== undefined && startState !== 'execute') {
+        throw createInterruptedToolCallError(request.toolCallId)
+      }
+      // Identity and permission ceiling come strictly from the Main-derived SessionTokenScope
+      // (`context.orchestration.scope`); executeOrchestrationMcpTool rejects spoofed fields fail-closed.
+      const mcpOutcome = await executeOrchestrationMcpTool(
+        request.toolId,
+        args,
+        context.orchestration.scope,
+        context.orchestration.dispatcher,
+        context.controller.signal
+      )
+      const outcome: PiRuntimeToolCallOutcome = mcpOutcome.isError
+        ? { error: mcpOutcome.output }
+        : { output: mcpOutcome.output }
+      if (this.persistToolCallResult) {
+        try {
+          await this.persistToolCallResult(request.runId, request.toolCallId, outcome)
+        } catch {
+          runtimeLog.error('Failed to persist Pi orchestration tool-call result')
+          return stableToolFailure('TOOL_EXECUTION_FAILED')
+        }
+      }
+      return outcome
+    }
+
     const definition = toolRegistry.getTool(request.toolId)
     if (!definition) {
       if (!this.toolCatalog.isBridgedGatewayTool(request.toolId)) {
@@ -1987,6 +2053,22 @@ export function resolvePiRuntimeToolSpecs(
   }
 
   return resolved
+}
+
+export function resolveOrchestrationPiRuntimeToolSpecs(): Array<{
+  id: string
+  name: string
+  description: string
+  inputSchema: NonNullable<ReturnType<typeof agentManager.getTool>>['inputSchema']
+}> {
+  return ORCHESTRATION_MCP_TOOL_SPECS.map((spec) => ({
+    id: spec.name,
+    name: spec.name,
+    description: spec.description,
+    inputSchema: spec.inputSchema as unknown as NonNullable<
+      ReturnType<typeof agentManager.getTool>
+    >['inputSchema']
+  }))
 }
 
 export type PiRuntimeEventLevel = AiOrchestratorEvent['level']

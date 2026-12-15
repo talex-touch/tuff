@@ -861,13 +861,43 @@ describe('AiOrchestratorStore local CLI profile control-plane convergence', () =
 
       expect(defaultPi?.allowedToolIds.length).toBeGreaterThan(0)
       expect(defaultPi?.systemPrompt).toBeTruthy()
+      expect(defaultPi?.runtimeProvider).toBe('pi-core')
       expect(codex?.allowedToolIds).toEqual([])
       expect(codex?.systemPrompt).toBeUndefined()
+      expect(codex?.runtimeProvider).toBe('cli-codex-app-server')
       expect(claude?.allowedToolIds).toEqual([])
       expect(claude?.systemPrompt).toBeUndefined()
+      expect(claude?.runtimeProvider).toBe('cli-claude-stream')
     } finally {
       codexSpy.mockRestore()
       claudeSpy.mockRestore()
+    }
+  })
+
+  it('seeds expanded CLI runtimeProvider values matching CLI_DRIVER_REGISTRY across all external CLI profiles', async () => {
+    const spies = LOCAL_CLI_PROFILE_SPECS.map((spec) =>
+      vi.spyOn(spec, 'getExecutable').mockReturnValue(`/mock/bin/${spec.id}`)
+    )
+
+    try {
+      const store = new AiOrchestratorStore(undefined, { read: () => null })
+      await store.syncLocalCliProfiles()
+
+      expect((await store.getProfile('default-pi'))?.runtimeProvider).toBe('pi-core')
+      expect((await store.getProfile(CODEX_CLI_PROFILE_ID))?.runtimeProvider).toBe(
+        'cli-codex-app-server'
+      )
+      expect((await store.getProfile(CLAUDE_CLI_PROFILE_ID))?.runtimeProvider).toBe(
+        'cli-claude-stream'
+      )
+      expect((await store.getProfile(OMP_CLI_PROFILE_ID))?.runtimeProvider).toBe('cli-acp')
+      expect((await store.getProfile(ANTIGRAVITY_CLI_PROFILE_ID))?.runtimeProvider).toBe('cli-acp')
+      expect((await store.getProfile(OPENCODE_CLI_PROFILE_ID))?.runtimeProvider).toBe('cli-acp')
+      expect((await store.getProfile(GEMINI_CLI_PROFILE_ID))?.runtimeProvider).toBe('cli-acp')
+      expect((await store.getProfile('profile:cli:kiro'))?.runtimeProvider).toBe('cli-acp')
+      expect((await store.getProfile(CURSOR_CLI_PROFILE_ID))?.runtimeProvider).toBe('cli-acp')
+    } finally {
+      for (const spy of spies) spy.mockRestore()
     }
   })
 })

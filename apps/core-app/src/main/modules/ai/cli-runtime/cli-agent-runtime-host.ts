@@ -734,6 +734,54 @@ export class CliAgentRuntimeHost {
     return this.conversationStates.get(conversationId) ?? null
   }
 
+  /**
+   * Read-only snapshot of live steering & model capabilities discovered across active/pooled
+   * external CLI sessions without spawning any subprocesses.
+   */
+  getLiveCliCapabilitiesByKind(): Partial<
+    Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
+  > {
+    const result: Partial<
+      Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
+    > = {}
+    const ensure = (kind: CliRuntimeKind) => {
+      if (!result[kind]) {
+        result[kind] = { models: [] }
+      }
+      return result[kind]!
+    }
+
+    for (const entry of this.pooledSessions.values()) {
+      const bucket = ensure(entry.kind)
+      if (typeof entry.supportsSteering === 'boolean') {
+        bucket.supportsSteering = entry.supportsSteering
+      }
+    }
+
+    for (const state of this.conversationStates.values()) {
+      if (!(state.kind in CLI_DRIVER_REGISTRY)) continue
+      const bucket = ensure(state.kind as CliRuntimeKind)
+      if (typeof state.supportsSteering === 'boolean') {
+        bucket.supportsSteering = state.supportsSteering
+      }
+      if (Array.isArray(state.configOptions)) {
+        for (const option of state.configOptions) {
+          const isModelOption =
+            option.category === 'model' || option.id.toLowerCase().includes('model')
+          if (!isModelOption || !Array.isArray(option.options)) continue
+          for (const choice of option.options) {
+            const value = typeof choice.value === 'string' ? choice.value.trim() : ''
+            if (value && !bucket.models.includes(value)) {
+              bucket.models.push(value)
+            }
+          }
+        }
+      }
+    }
+
+    return result
+  }
+
   getConversationSessionMeta(conversationId: string): LastConversationMeta | null {
     for (const entry of this.pooledSessions.values()) {
       if (entry.conversationId === conversationId) {

@@ -12,6 +12,7 @@ import type {
   OrchestrationReadArtifactRequest,
   OrchestrationSendSessionRequest,
   OrchestrationSpawnSessionRequest,
+  OrchestrationTaskUpdatedPayload,
   OrchestrationTransferSessionRequest,
   OrchestrationUpdateBoardRequest,
   OrchestrationWithdrawInboxQuestionRequest
@@ -75,6 +76,12 @@ export interface SessionOrchestrationModuleDeps {
   getSecrets?: () => readonly string[]
   transport?: SessionOrchestrationTransport
   isIdlePaused?: () => boolean
+  /**
+   * When `true` (default on the main production singleton), `onInit` synchronously binds
+   * cross-module wiring (`mcpHostModule`, `aiCliOrchestrator`, `toolGatewayModule`, `gitWorktreeManager`).
+   * Keep `false` in hermetic unit tests to avoid mutating global singletons.
+   */
+  autoWire?: boolean
 }
 
 /**
@@ -123,6 +130,11 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   readonly taskDag: TaskDagEngine
 
   private disposers: Array<() => void> = []
+  private readonly taskUpdatedListeners = new Set<
+    (payload: OrchestrationTaskUpdatedPayload) => void
+  >()
+  private wiringDisposer: (() => void) | null = null
+  private wiringPending: Promise<void> | null = null
   private transport: SessionOrchestrationTransport | null = null
   private deferredMaintenanceHandle: ReturnType<typeof setImmediate> | null = null
   private destroyed = false
@@ -130,6 +142,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   private readonly isEnabledFn: () => boolean
   private readonly isIdlePausedFn: () => boolean
   private readonly injectedTransport?: SessionOrchestrationTransport
+  private readonly autoWire: boolean
 
   constructor(deps: SessionOrchestrationModuleDeps = {}) {
     super(SessionOrchestrationModule.key, { create: false })
@@ -140,6 +153,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     this.isIdlePausedFn =
       deps.isIdlePaused ?? (() => idleBudgetCoordinator.isPausedFor('background-hidden'))
     this.injectedTransport = deps.transport
+    this.autoWire = deps.autoWire === true
 
     this.store = new SessionOrchestrationStore({
       ...deps.storeOptions,
@@ -197,6 +211,13 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
 
     this.taskDag.setHooks({
       onTaskUpdated: (payload) => {
+        for (const listener of this.taskUpdatedListeners) {
+          try {
+            listener(payload)
+          } catch {
+            // Internal listener errors must never break DAG updates.
+          }
+        }
         this.broadcastPush(SessionOrchestrationEvents.push.taskUpdated, payload)
       }
     })
@@ -264,6 +285,13 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     this.artifactStore.setSecretProvider(provider)
     this.humanInbox.setSecretProvider(provider)
     this.sessionBus.setSecretProvider(provider)
+  }
+
+  onTaskUpdated(listener: (payload: OrchestrationTaskUpdatedPayload) => void): () => void {
+    this.taskUpdatedListeners.add(listener)
+    return () => {
+      this.taskUpdatedListeners.delete(listener)
+    }
   }
 
   private resolveTransport(
@@ -399,6 +427,24 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
     this.destroyed = false
     this.registerTransportHandlers(ctx)
+    if (this.autoWire && !this.wiringDisposer && !this.wiringPending) {
+      this.wiringPending = import('./orchestration-wiring')
+        .then(async ({ wireDefaultSessionOrchestrationRuntime }) => {
+          const wired = await wireDefaultSessionOrchestrationRuntime(this)
+          this.wiringPending = null
+          if (this.destroyed || this.wiringDisposer) {
+            wired.dispose()
+            return
+          }
+          this.wiringDisposer = wired.dispose
+        })
+        .catch((error) => {
+          this.wiringPending = null
+          orchLog.warn('Failed to wire session orchestration cross-module runtime', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+        })
+    }
 
     this.deferredMaintenanceHandle = setImmediate(() => {
       this.deferredMaintenanceHandle = null
@@ -417,10 +463,16 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       clearImmediate(this.deferredMaintenanceHandle)
       this.deferredMaintenanceHandle = null
     }
+    if (this.wiringDisposer) {
+      this.wiringDisposer()
+      this.wiringDisposer = null
+    }
+    this.wiringPending = null
+    this.taskUpdatedListeners.clear()
     for (const dispose of this.disposers) dispose()
     this.disposers = []
     this.transport = null
   }
 }
 
-export const sessionOrchestrationModule = new SessionOrchestrationModule()
+export const sessionOrchestrationModule = new SessionOrchestrationModule({ autoWire: true })

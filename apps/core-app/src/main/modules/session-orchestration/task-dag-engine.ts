@@ -389,9 +389,26 @@ export class TaskDagEngine {
     const runGroupId = caller.runGroupId ?? parentSession?.rootRunGroupId ?? `rg_${randomUUID()}`
     const nextHopDepth = caller.hopDepth + 1
 
-    this.budgetGuard.assertHopDepth(runGroupId, nextHopDepth, {
+    const hopCheck = this.budgetGuard.checkHopDepth(runGroupId, nextHopDepth, {
       sessionId: parentSessionId
     })
+    if (!hopCheck.allowed) {
+      await this.humanInbox.createBudgetEscalation({
+        sessionId: parentSessionId,
+        payload: {
+          runGroupId,
+          reason: 'hop_depth',
+          currentCount: hopCheck.currentCount,
+          limit: hopCheck.limit,
+          summary: hopCheck.message ?? 'Delegation hop depth exceeded'
+        }
+      })
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.HopDepthExceeded,
+        hopCheck.message ?? 'Delegation hop depth exceeded',
+        { runGroupId, currentCount: hopCheck.currentCount, limit: hopCheck.limit }
+      )
+    }
 
     const dependsOn = Array.from(
       new Set(
