@@ -1,0 +1,1651 @@
+/**
+ * Tuff Orchestrator MCP tool specifications, strict argument validation,
+ * dispatcher contract, and `tuff://orchestration/guide` resource provider.
+ *
+ * Security invariants (see `session-orchestration-contracts.md` §4–§7):
+ * - All 18 schemas are hand-written with `additionalProperties: false`.
+ * - Caller identity (`callerSessionId`, `callerRunId`, `permissionCeiling`,
+ *   `hopDepth`, `runGroupId`, `environmentId`) is derived EXCLUSIVELY from
+ *   the verified per-session memory token; spoofed identity arguments are
+ *   rejected fail-closed before reaching the dispatcher.
+ * - Monotonic permission ceiling is checked before forwarding spawn/delegate
+ *   calls (`requested <= caller.permissionCeiling`).
+ * - No MCP tool exists to approve `permission_approval` or extend budgets.
+ * - All model-facing outputs are strictly bounded to 64 KiB UTF-8 bytes.
+ */
+
+import type {
+  OrchestrationArtifactKind,
+  OrchestrationBoardStatus,
+  OrchestrationCancelTaskRequest,
+  OrchestrationCancelTaskResult,
+  OrchestrationCapabilitiesSnapshot,
+  OrchestrationDelegateTaskRequest,
+  OrchestrationDelegateTaskResult,
+  OrchestrationGetCapabilitiesRequest,
+  OrchestrationListBoardRequest,
+  OrchestrationListBoardResult,
+  OrchestrationListSessionsRequest,
+  OrchestrationListSessionsResult,
+  OrchestrationPutArtifactRequest,
+  OrchestrationPutArtifactResult,
+  OrchestrationReadArtifactRequest,
+  OrchestrationReadArtifactResult,
+  OrchestrationReadSessionRequest,
+  OrchestrationReadSessionResult,
+  OrchestrationScheduleCreateRequest,
+  OrchestrationScheduleCreateResult,
+  OrchestrationSendMode,
+  OrchestrationSendSessionRequest,
+  OrchestrationSendSessionResult,
+  OrchestrationSessionRole,
+  OrchestrationSessionState,
+  OrchestrationSpawnSessionRequest,
+  OrchestrationSpawnSessionResult,
+  OrchestrationSubmitOutputRequest,
+  OrchestrationSubmitOutputResult,
+  OrchestrationTaskStatusRequest,
+  OrchestrationTaskStatusResult,
+  OrchestrationTransferAction,
+  OrchestrationTransferSessionRequest,
+  OrchestrationTransferSessionResult,
+  OrchestrationUpdateBoardRequest,
+  OrchestrationUpdateBoardResult,
+  OrchestrationWithdrawInboxQuestionRequest,
+  OrchestrationWithdrawInboxQuestionResult,
+  OrchestrationWorkerAskRequest,
+  OrchestrationWorkerAskResult,
+  OrchestrationWorktreeHandoffRequest,
+  OrchestrationWorktreeHandoffResult,
+  OrchestrationWorktreeSpec,
+  SessionPermissionLevel
+} from '@talex-touch/utils/types/session-orchestration'
+import type {
+  McpCallOutcome,
+  McpResourceContent,
+  McpResourceDescriptor,
+  McpToolDescriptor
+} from './mcp-host-protocol'
+import type { SessionTokenScope } from './session-token-registry'
+import { Buffer } from 'node:buffer'
+import {
+  comparePermissionLevel,
+  ORCHESTRATION_ARTIFACT_KINDS,
+  ORCHESTRATION_BOARD_STATUSES,
+  ORCHESTRATION_GUIDE_RESOURCE_URI,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_RESOURCE_LIMITS,
+  ORCHESTRATION_SEND_MODES,
+  ORCHESTRATION_SESSION_ROLES,
+  ORCHESTRATION_SESSION_STATES,
+  ORCHESTRATION_TRANSFER_ACTIONS,
+  SESSION_PERMISSION_LEVELS,
+  SessionOrchestrationErrorCode
+} from '@talex-touch/utils/types/session-orchestration'
+
+export const ORCHESTRATION_MCP_MAX_OUTPUT_BYTES = 64 * 1024
+
+const STABLE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
+const SPAWNABLE_ROLES = ['worker', 'peer'] as const
+const WORKER_ASK_TARGETS = ['parent', 'human'] as const
+const SESSION_READ_VIEWS = ['messages', 'activity'] as const
+
+const WORKTREE_SCHEMA: Record<string, unknown> = {
+  oneOf: [
+    { type: 'boolean' },
+    {
+      type: 'object',
+      properties: {
+        baseRef: {
+          type: 'string',
+          description: 'Optional base git ref/branch to create the isolated worktree from'
+        },
+        slug: {
+          type: 'string',
+          description: 'Optional short branch slug for the isolated worktree'
+        }
+      },
+      additionalProperties: false
+    }
+  ],
+  description: 'Run inside an isolated Git worktree (`true` or `{ baseRef?, slug? }`)'
+}
+
+export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
+  {
+    name: 'tuff_orch_capabilities',
+    description: `Discover available local/remote session executors, models, worktree/steer support, budget policy, and your server-enforced permission ceiling. See ${ORCHESTRATION_GUIDE_RESOURCE_URI} (v${ORCHESTRATION_PROTOCOL_VERSION}) for the full orchestration contract.`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        environmentId: {
+          type: 'string',
+          description: 'Optional execution environment id (defaults to caller environment)'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_task_delegate',
+    description:
+      'Asynchronously create a persistent Task DAG node and clean-context child session (never copies parent history). Returns immediately with `{ taskId, childSessionId, status }`; end your turn and wait for reactive wakeup instead of polling. Must name an explicit `executorProfileId` from `tuff_orch_capabilities`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        objective: {
+          type: 'string',
+          description:
+            'Clear, self-contained task objective and acceptance criteria for the child session'
+        },
+        executorProfileId: {
+          type: 'string',
+          description:
+            'Explicit executor profile id from tuff_orch_capabilities (e.g. "default-pi", "profile:cli:claude", "profile:cli:codex")'
+        },
+        model: {
+          type: 'string',
+          description: 'Optional model preference supported by the chosen executor'
+        },
+        worktree: WORKTREE_SCHEMA,
+        dependsOn: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional upstream task IDs that must complete first; their summaries, structured outputs, and artifact IDs are injected automatically'
+        },
+        outputSchema: {
+          type: 'object',
+          description:
+            'Optional JSON Schema requiring the child to deliver structured output via tuff_session_submit_output'
+        },
+        permissionMode: {
+          type: 'string',
+          enum: [...SESSION_PERMISSION_LEVELS],
+          description: 'Requested permission ceiling; must not exceed your own permission ceiling'
+        },
+        environmentId: {
+          type: 'string',
+          description: 'Optional target environment id (defaults to caller environment)'
+        },
+        clientRequestId: {
+          type: 'string',
+          description:
+            'Idempotency key scoped to your session; retrying with the same key returns the existing task'
+        }
+      },
+      required: ['objective', 'executorProfileId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_task_status',
+    description:
+      'Read authoritative status, summary, structured output, and artifact metadata for one delegated Task. For post-wakeup verification only — NEVER poll in a loop.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task id returned by tuff_task_delegate' }
+      },
+      required: ['taskId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_task_cancel',
+    description:
+      'Cascade-cancel a Task, all descendant tasks, and any active runs, revoking their scoped tokens and cleaning up non-dirty worktrees.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        taskId: { type: 'string', description: 'Task id to cancel' },
+        reason: { type: 'string', description: 'Optional concise reason for cancellation' }
+      },
+      required: ['taskId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_spawn',
+    description:
+      'Spawn an independent managed session bound to an explicit `executorProfileId` with permission ceiling <= your own.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short descriptive session title' },
+        executorProfileId: {
+          type: 'string',
+          description: 'Explicit executor profile id from tuff_orch_capabilities'
+        },
+        model: { type: 'string', description: 'Optional model preference' },
+        cwd: { type: 'string', description: 'Optional working directory path' },
+        projectId: { type: 'string', description: 'Optional project id to associate with' },
+        role: {
+          type: 'string',
+          enum: [...SPAWNABLE_ROLES],
+          description: 'Session role ("worker" or "peer"; defaults to "worker")'
+        },
+        worktree: WORKTREE_SCHEMA,
+        initialPrompt: {
+          type: 'string',
+          description: 'Optional initial prompt dispatched asynchronously after creation'
+        },
+        permissionMode: {
+          type: 'string',
+          enum: [...SESSION_PERMISSION_LEVELS],
+          description: 'Requested permission ceiling; must not exceed your own permission ceiling'
+        },
+        environmentId: {
+          type: 'string',
+          description: 'Optional target environment id (defaults to caller environment)'
+        },
+        clientRequestId: {
+          type: 'string',
+          description: 'Optional idempotency key scoped to your session'
+        }
+      },
+      required: ['title', 'executorProfileId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_list',
+    description:
+      'List visible managed sessions and tasks with state, bound executor, worktree branch, and pending inbox count.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'Optional project id filter' },
+        status: {
+          type: 'string',
+          enum: [...ORCHESTRATION_SESSION_STATES],
+          description: 'Optional session state filter'
+        },
+        role: {
+          type: 'string',
+          enum: [...ORCHESTRATION_SESSION_ROLES],
+          description: 'Optional session role filter'
+        },
+        environmentId: { type: 'string', description: 'Optional environment id filter' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Maximum sessions to return (1-100)'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_read',
+    description:
+      'Read paginated messages or activity stream from a visible session, bounded to 64 KiB per chunk with cursor continuation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Target session id' },
+        view: {
+          type: 'string',
+          enum: [...SESSION_READ_VIEWS],
+          description: 'Stream view to read ("messages" or "activity", default "messages")'
+        },
+        cursor: { type: 'string', description: 'Optional pagination cursor from a previous read' },
+        maxChars: {
+          type: 'integer',
+          minimum: 1,
+          maximum: ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars,
+          description: 'Maximum characters to return (up to 65536)'
+        }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_send',
+    description:
+      'Send a message to another session (`auto`, `queue`, `steer`, or `restart`). Rejected fail-closed if the target session permission ceiling exceeds yours or if loop budgets are exceeded.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string', description: 'Target session id' },
+        message: { type: 'string', description: 'Message content to deliver' },
+        mode: {
+          type: 'string',
+          enum: [...ORCHESTRATION_SEND_MODES],
+          description: 'Delivery mode ("auto", "queue", "steer", or "restart")'
+        },
+        outputSchema: {
+          type: 'object',
+          description: 'Optional JSON Schema requiring structured output on this turn'
+        },
+        clientRequestId: {
+          type: 'string',
+          description: 'Optional idempotency key scoped to your session'
+        }
+      },
+      required: ['sessionId', 'message'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_submit_output',
+    description:
+      'Submit structured JSON output for the active task/turn when `outputSchema` is required. Fails with field-level validation paths so you can fix and resubmit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        json: {
+          description: 'Structured JSON value conforming to the active outputSchema'
+        }
+      },
+      required: ['json'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_transfer',
+    description:
+      'Fork a new session from a checkpoint or merge a child session summary and artifact references back into a target session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [...ORCHESTRATION_TRANSFER_ACTIONS],
+          description: 'Transfer action ("fork" or "merge_back")'
+        },
+        sourceSessionId: { type: 'string', description: 'Source session id' },
+        targetSessionId: {
+          type: 'string',
+          description: 'Target session id (required for "merge_back")'
+        },
+        checkpointSeq: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional message sequence checkpoint for "fork"'
+        },
+        summary: { type: 'string', description: 'Optional transfer summary' },
+        artifactIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional artifact ids to link into the transfer'
+        }
+      },
+      required: ['action', 'sourceSessionId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_worker_ask',
+    description:
+      'Ask a clarifying/decision question to the human inbox (`target: "human"`) or parent coordinator (`target: "parent"`), transitioning a blocking task into `waiting_human` (decoupled from running stale timeout). Cannot be used to request or approve permissions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Concise question text' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 20,
+          description: 'Optional clickable answer choices'
+        },
+        multiple: {
+          type: 'boolean',
+          description: 'Whether multiple options may be selected (default false)'
+        },
+        target: {
+          type: 'string',
+          enum: [...WORKER_ASK_TARGETS],
+          description: 'Question recipient ("human" or "parent")'
+        },
+        blocking: {
+          type: 'boolean',
+          description: 'Whether the current task waits for an answer (default true)'
+        }
+      },
+      required: ['question', 'target'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_question_withdraw',
+    description:
+      'Withdraw a pending `human_question` that you previously created so stale options are invalidated.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        inboxItemId: { type: 'string', description: 'Pending question inbox item id' },
+        reason: { type: 'string', description: 'Optional reason the question is no longer needed' }
+      },
+      required: ['inboxItemId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_board_read',
+    description:
+      'Read structured collaboration whiteboard items, including active repo/branch claims and linked artifacts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scopeId: { type: 'string', description: 'Optional whiteboard scope/runGroup id filter' },
+        status: {
+          type: 'string',
+          enum: [...ORCHESTRATION_BOARD_STATUSES],
+          description: 'Optional board status filter'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_board_update',
+    description:
+      'Create or update a collaboration whiteboard item. `claimRepoBranch` enforces an atomic exclusive write lease and fails closed with `BOARD_CLAIM_CONFLICT` if another active session holds it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scopeId: {
+          type: 'string',
+          description: 'Whiteboard scope id (e.g. runGroupId or projectId)'
+        },
+        key: { type: 'string', description: 'Stable item key within the scope' },
+        status: {
+          type: 'string',
+          enum: [...ORCHESTRATION_BOARD_STATUSES],
+          description: 'Current item status'
+        },
+        summary: {
+          type: 'string',
+          description: 'Concise status summary (secret-redacted on write)'
+        },
+        claimRepoBranch: {
+          type: ['string', 'null'],
+          description:
+            'Optional exclusive repo/branch write lease (string to claim, null to release)'
+        },
+        unblocks: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of task/item keys unblocked by this item'
+        },
+        artifactIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional artifact ids attached to this board item'
+        }
+      },
+      required: ['scopeId', 'key', 'status', 'summary'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_artifact_put',
+    description:
+      'Store a local-only content-addressed artifact (max 2 MiB, automatically secret-redacted before disk write). Prefer passing artifact IDs over pasting large diffs/logs in messages.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: [...ORCHESTRATION_ARTIFACT_KINDS],
+          description: 'Artifact kind ("diff", "report", "log", "json", "markdown", or "text")'
+        },
+        title: { type: 'string', description: 'Short descriptive title' },
+        content: {
+          type: 'string',
+          description: 'UTF-8 artifact content (max 2 MiB; redacted prior to persistence)'
+        },
+        taskId: { type: 'string', description: 'Optional associated task id' },
+        ttlMs: {
+          type: 'integer',
+          minimum: 1000,
+          description: 'Optional retention TTL in milliseconds'
+        }
+      },
+      required: ['kind', 'title', 'content'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_artifact_get',
+    description:
+      'Read a local-only artifact by id in bounded UTF-16 chunks (<= 64 KiB per call) using `offset` and `maxChars`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        artifactId: { type: 'string', description: 'Artifact id returned by tuff_artifact_put' },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Starting UTF-16 character offset (default 0)'
+        },
+        maxChars: {
+          type: 'integer',
+          minimum: 1,
+          maximum: ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars,
+          description: 'Maximum characters to return (up to 65536)'
+        }
+      },
+      required: ['artifactId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_worktree_handoff',
+    description:
+      'Create/bind a fresh isolated Git worktree for the calling session and optionally schedule a continuation prompt inside it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Short branch/worktree slug' },
+        baseRef: { type: 'string', description: 'Optional base git ref/branch' },
+        continuationPrompt: {
+          type: 'string',
+          description: 'Optional prompt to continue with inside the new worktree'
+        }
+      },
+      required: ['slug'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_schedule_create',
+    description:
+      'Persist a control-plane scheduled wakeup (`runAt` epoch ms or `cron` expression) targeting a session; survives subprocess exit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetSessionId: { type: 'string', description: 'Session id to wake when due' },
+        memo: { type: 'string', description: 'Wakeup memo delivered to the target session' },
+        runAt: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'One-shot Unix epoch timestamp in milliseconds (mutually exclusive with cron)'
+        },
+        cron: {
+          type: 'string',
+          description:
+            '5-field cron expression for recurring wakeups (mutually exclusive with runAt)'
+        }
+      },
+      required: ['targetSessionId', 'memo'],
+      additionalProperties: false
+    }
+  }
+]
+
+export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP_TOOL_SPECS.map(
+  (spec) => spec.name
+)
+
+const ORCHESTRATION_TOOL_NAME_SET: ReadonlySet<string> = new Set(ORCHESTRATION_MCP_TOOL_NAMES)
+
+export function isOrchestrationMcpTool(name: string): boolean {
+  return ORCHESTRATION_TOOL_NAME_SET.has(name)
+}
+
+export const ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR: McpResourceDescriptor = {
+  uri: ORCHESTRATION_GUIDE_RESOURCE_URI,
+  name: 'Tuff Session Orchestration Guide',
+  description: `Versioned SKILL.md contract (v${ORCHESTRATION_PROTOCOL_VERSION}) covering async delegation, reactive wakeup, monotonic permissions, whiteboard leases, artifacts, and human inbox separation.`,
+  mimeType: 'text/markdown'
+}
+
+export const DEFAULT_ORCHESTRATION_GUIDE_TEXT = `# Tuff Session Orchestration Guide (v${ORCHESTRATION_PROTOCOL_VERSION})
+
+Resource URI: \`${ORCHESTRATION_GUIDE_RESOURCE_URI}\`
+
+## Core Invariants
+1. **Scheduler Decides Executor**: Always inspect \`tuff_orch_capabilities\` and pass an explicit \`executorProfileId\` (\`default-pi\` or \`profile:cli:<kind>\`). Never assume model names select a CLI binary.
+2. **Server-Derived Caller Identity & Monotonic Permissions**: Your \`callerSessionId\`, \`callerRunId\`, \`runGroupId\`, \`hopDepth\`, and \`permissionCeiling\` (\`read-only < review < workspace-write < full\`) are bound solely by your ephemeral Bearer token. Never request or target a permission level higher than your ceiling.
+3. **Async Delegation + Reactive Wakeup (No Polling)**: \`tuff_task_delegate\` returns immediately with \`{ taskId, childSessionId, status }\`. End your turn and let control-plane reactive wakeup deliver results. Never poll \`tuff_task_status\` in a loop; use it only for post-wakeup verification.
+4. **Human Inbox Separation**: Use \`tuff_worker_ask\` only for clarifying decisions (\`target: "human" | "parent"\`) and \`tuff_question_withdraw\` if no longer needed. High-risk \`permission_approval\` and \`budget_escalation\` items are strictly human-only via host UI.
+5. **Artifacts & Whiteboard Discipline**: Store large diffs, logs, or reports with \`tuff_artifact_put\` (<= 2 MiB, automatically redacted) and share \`artifactId\` references. Coordinate parallel branches with \`tuff_board_update\` (\`claimRepoBranch\` enforces exclusive write leases).
+6. **Structured Outputs**: When a task or turn specifies \`outputSchema\`, deliver the result via \`tuff_session_submit_output({ json })\` and resolve any field validation errors before finishing.
+`
+
+/**
+ * Clean control-plane bridge implemented by `SessionOrchestrationModule`
+ * (and easily faked in hermetic loopback tests).
+ *
+ * Every method receives the server-verified {@link SessionTokenScope} first so
+ * authorization and attribution never rely on untrusted tool arguments.
+ */
+export interface OrchestrationMcpDispatcher {
+  getCapabilities: (
+    caller: SessionTokenScope,
+    input: OrchestrationGetCapabilitiesRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationCapabilitiesSnapshot>
+
+  delegateTask: (
+    caller: SessionTokenScope,
+    input: OrchestrationDelegateTaskRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationDelegateTaskResult>
+
+  getTaskStatus: (
+    caller: SessionTokenScope,
+    input: OrchestrationTaskStatusRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationTaskStatusResult>
+
+  cancelTask: (
+    caller: SessionTokenScope,
+    input: OrchestrationCancelTaskRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationCancelTaskResult>
+
+  spawnSession: (
+    caller: SessionTokenScope,
+    input: OrchestrationSpawnSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationSpawnSessionResult>
+
+  listSessions: (
+    caller: SessionTokenScope,
+    input: OrchestrationListSessionsRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationListSessionsResult>
+
+  readSession: (
+    caller: SessionTokenScope,
+    input: OrchestrationReadSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationReadSessionResult>
+
+  sendSession: (
+    caller: SessionTokenScope,
+    input: OrchestrationSendSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationSendSessionResult>
+
+  submitOutput: (
+    caller: SessionTokenScope,
+    input: OrchestrationSubmitOutputRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationSubmitOutputResult>
+
+  transferSession: (
+    caller: SessionTokenScope,
+    input: OrchestrationTransferSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationTransferSessionResult>
+
+  workerAsk: (
+    caller: SessionTokenScope,
+    input: OrchestrationWorkerAskRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationWorkerAskResult>
+
+  withdrawQuestion: (
+    caller: SessionTokenScope,
+    input: OrchestrationWithdrawInboxQuestionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationWithdrawInboxQuestionResult>
+
+  readBoard: (
+    caller: SessionTokenScope,
+    input: OrchestrationListBoardRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationListBoardResult>
+
+  updateBoard: (
+    caller: SessionTokenScope,
+    input: OrchestrationUpdateBoardRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationUpdateBoardResult>
+
+  putArtifact: (
+    caller: SessionTokenScope,
+    input: OrchestrationPutArtifactRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationPutArtifactResult>
+
+  getArtifact: (
+    caller: SessionTokenScope,
+    input: OrchestrationReadArtifactRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationReadArtifactResult>
+
+  worktreeHandoff: (
+    caller: SessionTokenScope,
+    input: OrchestrationWorktreeHandoffRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationWorktreeHandoffResult>
+
+  createSchedule: (
+    caller: SessionTokenScope,
+    input: OrchestrationScheduleCreateRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationScheduleCreateResult>
+
+  /**
+   * Optional provider for the versioned `tuff://orchestration/guide` SKILL.md document.
+   * Defaults to {@link DEFAULT_ORCHESTRATION_GUIDE_TEXT} when omitted.
+   */
+  getOrchestrationGuide?: (
+    caller: SessionTokenScope,
+    signal: AbortSignal
+  ) => Promise<string> | string
+}
+
+/**
+ * Truncates text so its UTF-8 byte length never exceeds `maxBytes` (default 64 KiB),
+ * appending an explicit truncation notice without splitting UTF-16 surrogate pairs.
+ */
+export function truncateOrchestratorOutput(
+  text: string,
+  maxBytes: number = ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return text
+  }
+
+  const notice = `\n… truncated at ${maxBytes} bytes.`
+  const noticeBytes = Buffer.byteLength(notice, 'utf8')
+  const budget = maxBytes - noticeBytes
+  if (budget <= 0) {
+    return ''
+  }
+
+  let low = 0
+  let high = text.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (Buffer.byteLength(text.slice(0, mid), 'utf8') <= budget) {
+      low = mid
+    } else {
+      high = mid - 1
+    }
+  }
+
+  let end = low
+  if (end > 0) {
+    const lastCode = text.charCodeAt(end - 1)
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1
+    }
+  }
+
+  return `${text.slice(0, end)}${notice}`
+}
+
+function invalidInput(message: string): McpCallOutcome {
+  return {
+    output: `${SessionOrchestrationErrorCode.InvalidInput}: ${message}`,
+    isError: true
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function checkAllowedKeys(
+  toolName: string,
+  args: Record<string, unknown>,
+  allowed: ReadonlySet<string>
+): string | null {
+  const unexpected = Object.keys(args).filter((key) => !allowed.has(key))
+  if (unexpected.length > 0) {
+    return `Unexpected argument(s) for ${toolName}: ${unexpected.join(', ')}`
+  }
+  return null
+}
+
+function readRequiredString(
+  args: Record<string, unknown>,
+  key: string,
+  allowEmpty = false
+): { value: string } | { error: string } {
+  const raw = args[key]
+  if (typeof raw !== 'string') {
+    return { error: `"${key}" must be a string` }
+  }
+  if (!allowEmpty && raw.trim().length === 0) {
+    return { error: `"${key}" must be a non-empty string` }
+  }
+  return { value: allowEmpty ? raw : raw.trim() }
+}
+
+function readOptionalString(
+  args: Record<string, unknown>,
+  key: string,
+  allowEmpty = false
+): { value: string | undefined } | { error: string } {
+  if (args[key] === undefined) return { value: undefined }
+  const parsed = readRequiredString(args, key, allowEmpty)
+  if ('error' in parsed) return parsed
+  return { value: parsed.value }
+}
+
+function readOptionalNullableString(
+  args: Record<string, unknown>,
+  key: string
+): { value: string | null | undefined } | { error: string } {
+  if (args[key] === undefined) return { value: undefined }
+  if (args[key] === null) return { value: null }
+  const parsed = readRequiredString(args, key, false)
+  if ('error' in parsed) return { error: `"${key}" must be a non-empty string or null` }
+  return { value: parsed.value }
+}
+
+function readRequiredEnum<T extends string>(
+  args: Record<string, unknown>,
+  key: string,
+  allowed: readonly T[]
+): { value: T } | { error: string } {
+  const raw = args[key]
+  if (typeof raw !== 'string' || !allowed.includes(raw as T)) {
+    return { error: `"${key}" must be one of: ${allowed.join(', ')}` }
+  }
+  return { value: raw as T }
+}
+
+function readOptionalEnum<T extends string>(
+  args: Record<string, unknown>,
+  key: string,
+  allowed: readonly T[]
+): { value: T | undefined } | { error: string } {
+  if (args[key] === undefined) return { value: undefined }
+  return readRequiredEnum(args, key, allowed)
+}
+
+function readOptionalBoolean(
+  args: Record<string, unknown>,
+  key: string
+): { value: boolean | undefined } | { error: string } {
+  const raw = args[key]
+  if (raw === undefined) return { value: undefined }
+  if (typeof raw !== 'boolean') {
+    return { error: `"${key}" must be a boolean` }
+  }
+  return { value: raw }
+}
+
+function readOptionalInteger(
+  args: Record<string, unknown>,
+  key: string,
+  min: number,
+  max?: number
+): { value: number | undefined } | { error: string } {
+  const raw = args[key]
+  if (raw === undefined) return { value: undefined }
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min) {
+    return {
+      error:
+        max !== undefined
+          ? `"${key}" must be an integer between ${min} and ${max}`
+          : `"${key}" must be an integer >= ${min}`
+    }
+  }
+  if (max !== undefined && raw > max) {
+    return { error: `"${key}" must be an integer between ${min} and ${max}` }
+  }
+  return { value: raw }
+}
+
+function readOptionalStringArray(
+  args: Record<string, unknown>,
+  key: string,
+  maxItems?: number
+): { value: string[] | undefined } | { error: string } {
+  const raw = args[key]
+  if (raw === undefined) return { value: undefined }
+  if (!Array.isArray(raw)) {
+    return { error: `"${key}" must be an array of strings` }
+  }
+  if (maxItems !== undefined && raw.length > maxItems) {
+    return { error: `"${key}" may contain at most ${maxItems} entries` }
+  }
+  const result: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      return { error: `"${key}" must contain only non-empty strings` }
+    }
+    result.push(item.trim())
+  }
+  return { value: result }
+}
+
+function readOptionalObject(
+  args: Record<string, unknown>,
+  key: string
+): { value: Record<string, unknown> | undefined } | { error: string } {
+  const raw = args[key]
+  if (raw === undefined) return { value: undefined }
+  if (!isPlainRecord(raw)) {
+    return { error: `"${key}" must be a JSON object` }
+  }
+  return { value: raw }
+}
+
+const WORKTREE_KEYS = new Set(['baseRef', 'slug'])
+
+function readOptionalWorktreeSpec(
+  args: Record<string, unknown>,
+  key: string
+): { value: OrchestrationWorktreeSpec | undefined } | { error: string } {
+  const raw = args[key]
+  if (raw === undefined) return { value: undefined }
+  if (typeof raw === 'boolean') return { value: raw }
+  if (!isPlainRecord(raw)) {
+    return { error: `"${key}" must be a boolean or an object { baseRef?, slug? }` }
+  }
+  const unexpected = Object.keys(raw).filter((prop) => !WORKTREE_KEYS.has(prop))
+  if (unexpected.length > 0) {
+    return { error: `Unexpected property in "${key}": ${unexpected.join(', ')}` }
+  }
+  const baseRef = readOptionalString(raw, 'baseRef')
+  if ('error' in baseRef) return baseRef
+  const slug = readOptionalString(raw, 'slug')
+  if ('error' in slug) return slug
+  return {
+    value: {
+      ...(baseRef.value !== undefined ? { baseRef: baseRef.value } : {}),
+      ...(slug.value !== undefined ? { slug: slug.value } : {})
+    }
+  }
+}
+
+function checkMonotonicCeiling(
+  requested: SessionPermissionLevel | undefined,
+  caller: SessionTokenScope
+): McpCallOutcome | null {
+  if (!requested) return null
+  if (comparePermissionLevel(requested, caller.permissionCeiling) > 0) {
+    return {
+      output: `${SessionOrchestrationErrorCode.PermissionEscalationForbidden}: Requested permissionMode "${requested}" exceeds caller ceiling "${caller.permissionCeiling}".`,
+      isError: true
+    }
+  }
+  return null
+}
+
+function serializeOutcome(value: unknown, isError = false): McpCallOutcome {
+  const text = JSON.stringify(value, null, 2) ?? 'null'
+  return { output: truncateOrchestratorOutput(text), isError }
+}
+
+function formatDispatcherError(toolName: string, error: unknown): McpCallOutcome {
+  if (error && typeof error === 'object') {
+    const rawCode = (error as { code?: unknown }).code
+    const rawMessage = (error as { message?: unknown }).message
+    if (typeof rawCode === 'string' && STABLE_ERROR_CODE_PATTERN.test(rawCode)) {
+      const message =
+        typeof rawMessage === 'string' && rawMessage.trim().length > 0
+          ? rawMessage.trim()
+          : `${toolName} failed`
+      return {
+        output: truncateOrchestratorOutput(`${rawCode}: ${message}`),
+        isError: true
+      }
+    }
+  }
+  return {
+    output: `ORCHESTRATION_TOOL_FAILED: ${toolName} failed to run.`,
+    isError: true
+  }
+}
+
+const CAPABILITIES_KEYS = new Set(['environmentId'])
+const TASK_DELEGATE_KEYS = new Set([
+  'objective',
+  'executorProfileId',
+  'model',
+  'worktree',
+  'dependsOn',
+  'outputSchema',
+  'permissionMode',
+  'environmentId',
+  'clientRequestId'
+])
+const TASK_STATUS_KEYS = new Set(['taskId'])
+const TASK_CANCEL_KEYS = new Set(['taskId', 'reason'])
+const SESSION_SPAWN_KEYS = new Set([
+  'title',
+  'executorProfileId',
+  'model',
+  'cwd',
+  'projectId',
+  'role',
+  'worktree',
+  'initialPrompt',
+  'permissionMode',
+  'environmentId',
+  'clientRequestId'
+])
+const SESSION_LIST_KEYS = new Set(['projectId', 'status', 'role', 'environmentId', 'limit'])
+const SESSION_READ_KEYS = new Set(['sessionId', 'view', 'cursor', 'maxChars'])
+const SESSION_SEND_KEYS = new Set([
+  'sessionId',
+  'message',
+  'mode',
+  'outputSchema',
+  'clientRequestId'
+])
+const SESSION_SUBMIT_OUTPUT_KEYS = new Set(['json'])
+const SESSION_TRANSFER_KEYS = new Set([
+  'action',
+  'sourceSessionId',
+  'targetSessionId',
+  'checkpointSeq',
+  'summary',
+  'artifactIds'
+])
+const WORKER_ASK_KEYS = new Set(['question', 'options', 'multiple', 'target', 'blocking'])
+const QUESTION_WITHDRAW_KEYS = new Set(['inboxItemId', 'reason'])
+const BOARD_READ_KEYS = new Set(['scopeId', 'status'])
+const BOARD_UPDATE_KEYS = new Set([
+  'scopeId',
+  'key',
+  'status',
+  'summary',
+  'claimRepoBranch',
+  'unblocks',
+  'artifactIds'
+])
+const ARTIFACT_PUT_KEYS = new Set(['kind', 'title', 'content', 'taskId', 'ttlMs'])
+const ARTIFACT_GET_KEYS = new Set(['artifactId', 'offset', 'maxChars'])
+const WORKTREE_HANDOFF_KEYS = new Set(['slug', 'baseRef', 'continuationPrompt'])
+const SCHEDULE_CREATE_KEYS = new Set(['targetSessionId', 'memo', 'runAt', 'cron'])
+
+/**
+ * Validates arguments strictly against the tool's schema (rejecting any unknown
+ * or spoofed caller identity fields), enforces pre-dispatch security guards,
+ * invokes the bound {@link OrchestrationMcpDispatcher} with the server-verified
+ * {@link SessionTokenScope}, and bounds the output to 64 KiB.
+ */
+export async function executeOrchestrationMcpTool(
+  name: string,
+  args: Record<string, unknown>,
+  caller: SessionTokenScope,
+  dispatcher: OrchestrationMcpDispatcher,
+  signal: AbortSignal
+): Promise<McpCallOutcome> {
+  if (!isOrchestrationMcpTool(name)) {
+    return { output: `Unknown tool: ${name}`, isError: true }
+  }
+
+  try {
+    switch (name) {
+      case 'tuff_orch_capabilities': {
+        const keyError = checkAllowedKeys(name, args, CAPABILITIES_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const environmentId = readOptionalString(args, 'environmentId')
+        if ('error' in environmentId) return invalidInput(environmentId.error)
+        const result = await dispatcher.getCapabilities(
+          caller,
+          { environmentId: environmentId.value ?? caller.environmentId },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_task_delegate': {
+        const keyError = checkAllowedKeys(name, args, TASK_DELEGATE_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const objective = readRequiredString(args, 'objective')
+        if ('error' in objective) return invalidInput(objective.error)
+        const executorProfileId = readRequiredString(args, 'executorProfileId')
+        if ('error' in executorProfileId) return invalidInput(executorProfileId.error)
+        const model = readOptionalString(args, 'model')
+        if ('error' in model) return invalidInput(model.error)
+        const worktree = readOptionalWorktreeSpec(args, 'worktree')
+        if ('error' in worktree) return invalidInput(worktree.error)
+        const dependsOn = readOptionalStringArray(args, 'dependsOn')
+        if ('error' in dependsOn) return invalidInput(dependsOn.error)
+        const outputSchema = readOptionalObject(args, 'outputSchema')
+        if ('error' in outputSchema) return invalidInput(outputSchema.error)
+        const permissionMode = readOptionalEnum<SessionPermissionLevel>(
+          args,
+          'permissionMode',
+          SESSION_PERMISSION_LEVELS
+        )
+        if ('error' in permissionMode) return invalidInput(permissionMode.error)
+        const ceilingFailure = checkMonotonicCeiling(permissionMode.value, caller)
+        if (ceilingFailure) return ceilingFailure
+        const environmentId = readOptionalString(args, 'environmentId')
+        if ('error' in environmentId) return invalidInput(environmentId.error)
+        const clientRequestId = readOptionalString(args, 'clientRequestId')
+        if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
+
+        const result = await dispatcher.delegateTask(
+          caller,
+          {
+            objective: objective.value,
+            executorProfileId: executorProfileId.value,
+            ...(model.value !== undefined ? { model: model.value } : {}),
+            ...(worktree.value !== undefined ? { worktree: worktree.value } : {}),
+            ...(dependsOn.value !== undefined ? { dependsOn: dependsOn.value } : {}),
+            ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
+            ...(permissionMode.value !== undefined ? { permissionMode: permissionMode.value } : {}),
+            environmentId: environmentId.value ?? caller.environmentId,
+            ...(clientRequestId.value !== undefined
+              ? { clientRequestId: clientRequestId.value }
+              : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_task_status': {
+        const keyError = checkAllowedKeys(name, args, TASK_STATUS_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const taskId = readRequiredString(args, 'taskId')
+        if ('error' in taskId) return invalidInput(taskId.error)
+        const result = await dispatcher.getTaskStatus(caller, { taskId: taskId.value }, signal)
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_task_cancel': {
+        const keyError = checkAllowedKeys(name, args, TASK_CANCEL_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const taskId = readRequiredString(args, 'taskId')
+        if ('error' in taskId) return invalidInput(taskId.error)
+        const reason = readOptionalString(args, 'reason')
+        if ('error' in reason) return invalidInput(reason.error)
+        const result = await dispatcher.cancelTask(
+          caller,
+          {
+            taskId: taskId.value,
+            ...(reason.value !== undefined ? { reason: reason.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_session_spawn': {
+        const keyError = checkAllowedKeys(name, args, SESSION_SPAWN_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const title = readRequiredString(args, 'title')
+        if ('error' in title) return invalidInput(title.error)
+        const executorProfileId = readRequiredString(args, 'executorProfileId')
+        if ('error' in executorProfileId) return invalidInput(executorProfileId.error)
+        const model = readOptionalString(args, 'model')
+        if ('error' in model) return invalidInput(model.error)
+        const cwd = readOptionalString(args, 'cwd')
+        if ('error' in cwd) return invalidInput(cwd.error)
+        const projectId = readOptionalString(args, 'projectId')
+        if ('error' in projectId) return invalidInput(projectId.error)
+        const role = readOptionalEnum<(typeof SPAWNABLE_ROLES)[number]>(
+          args,
+          'role',
+          SPAWNABLE_ROLES
+        )
+        if ('error' in role) return invalidInput(role.error)
+        const worktree = readOptionalWorktreeSpec(args, 'worktree')
+        if ('error' in worktree) return invalidInput(worktree.error)
+        const initialPrompt = readOptionalString(args, 'initialPrompt')
+        if ('error' in initialPrompt) return invalidInput(initialPrompt.error)
+        const permissionMode = readOptionalEnum<SessionPermissionLevel>(
+          args,
+          'permissionMode',
+          SESSION_PERMISSION_LEVELS
+        )
+        if ('error' in permissionMode) return invalidInput(permissionMode.error)
+        const ceilingFailure = checkMonotonicCeiling(permissionMode.value, caller)
+        if (ceilingFailure) return ceilingFailure
+        const environmentId = readOptionalString(args, 'environmentId')
+        if ('error' in environmentId) return invalidInput(environmentId.error)
+        const clientRequestId = readOptionalString(args, 'clientRequestId')
+        if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
+
+        const result = await dispatcher.spawnSession(
+          caller,
+          {
+            title: title.value,
+            executorProfileId: executorProfileId.value,
+            parentSessionId: caller.callerSessionId,
+            rootRunGroupId: caller.runGroupId,
+            ...(model.value !== undefined ? { model: model.value } : {}),
+            ...(cwd.value !== undefined ? { cwd: cwd.value } : {}),
+            ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+            ...(role.value !== undefined ? { role: role.value } : {}),
+            ...(worktree.value !== undefined ? { worktree: worktree.value } : {}),
+            ...(initialPrompt.value !== undefined ? { initialPrompt: initialPrompt.value } : {}),
+            ...(permissionMode.value !== undefined ? { permissionMode: permissionMode.value } : {}),
+            environmentId: environmentId.value ?? caller.environmentId,
+            ...(clientRequestId.value !== undefined
+              ? { clientRequestId: clientRequestId.value }
+              : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_session_list': {
+        const keyError = checkAllowedKeys(name, args, SESSION_LIST_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const projectId = readOptionalString(args, 'projectId')
+        if ('error' in projectId) return invalidInput(projectId.error)
+        const status = readOptionalEnum<OrchestrationSessionState>(
+          args,
+          'status',
+          ORCHESTRATION_SESSION_STATES
+        )
+        if ('error' in status) return invalidInput(status.error)
+        const role = readOptionalEnum<OrchestrationSessionRole>(
+          args,
+          'role',
+          ORCHESTRATION_SESSION_ROLES
+        )
+        if ('error' in role) return invalidInput(role.error)
+        const environmentId = readOptionalString(args, 'environmentId')
+        if ('error' in environmentId) return invalidInput(environmentId.error)
+        const limit = readOptionalInteger(args, 'limit', 1, 100)
+        if ('error' in limit) return invalidInput(limit.error)
+
+        const result = await dispatcher.listSessions(
+          caller,
+          {
+            ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+            ...(status.value !== undefined ? { status: status.value } : {}),
+            ...(role.value !== undefined ? { role: role.value } : {}),
+            ...(environmentId.value !== undefined ? { environmentId: environmentId.value } : {}),
+            ...(limit.value !== undefined ? { limit: limit.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_session_read': {
+        const keyError = checkAllowedKeys(name, args, SESSION_READ_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readRequiredString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const view = readOptionalEnum<(typeof SESSION_READ_VIEWS)[number]>(
+          args,
+          'view',
+          SESSION_READ_VIEWS
+        )
+        if ('error' in view) return invalidInput(view.error)
+        const cursor = readOptionalString(args, 'cursor')
+        if ('error' in cursor) return invalidInput(cursor.error)
+        const maxChars = readOptionalInteger(
+          args,
+          'maxChars',
+          1,
+          ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+        )
+        if ('error' in maxChars) return invalidInput(maxChars.error)
+
+        const result = await dispatcher.readSession(
+          caller,
+          {
+            sessionId: sessionId.value,
+            ...(view.value !== undefined ? { view: view.value } : {}),
+            ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
+            ...(maxChars.value !== undefined ? { maxChars: maxChars.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_session_send': {
+        const keyError = checkAllowedKeys(name, args, SESSION_SEND_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readRequiredString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const message = readRequiredString(args, 'message')
+        if ('error' in message) return invalidInput(message.error)
+        const mode = readOptionalEnum<OrchestrationSendMode>(args, 'mode', ORCHESTRATION_SEND_MODES)
+        if ('error' in mode) return invalidInput(mode.error)
+        const outputSchema = readOptionalObject(args, 'outputSchema')
+        if ('error' in outputSchema) return invalidInput(outputSchema.error)
+        const clientRequestId = readOptionalString(args, 'clientRequestId')
+        if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
+
+        const result = await dispatcher.sendSession(
+          caller,
+          {
+            sessionId: sessionId.value,
+            message: message.value,
+            ...(mode.value !== undefined ? { mode: mode.value } : {}),
+            ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
+            ...(clientRequestId.value !== undefined
+              ? { clientRequestId: clientRequestId.value }
+              : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_session_submit_output': {
+        const keyError = checkAllowedKeys(name, args, SESSION_SUBMIT_OUTPUT_KEYS)
+        if (keyError) return invalidInput(keyError)
+        if (!Object.hasOwn(args, 'json') || args.json === undefined) {
+          return invalidInput('"json" is required')
+        }
+        const result = await dispatcher.submitOutput(caller, { json: args.json }, signal)
+        return serializeOutcome(result, result.accepted === false)
+      }
+
+      case 'tuff_session_transfer': {
+        const keyError = checkAllowedKeys(name, args, SESSION_TRANSFER_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const action = readRequiredEnum<OrchestrationTransferAction>(
+          args,
+          'action',
+          ORCHESTRATION_TRANSFER_ACTIONS
+        )
+        if ('error' in action) return invalidInput(action.error)
+        const sourceSessionId = readRequiredString(args, 'sourceSessionId')
+        if ('error' in sourceSessionId) return invalidInput(sourceSessionId.error)
+        const targetSessionId = readOptionalString(args, 'targetSessionId')
+        if ('error' in targetSessionId) return invalidInput(targetSessionId.error)
+        if (action.value === 'merge_back' && !targetSessionId.value) {
+          return invalidInput('"targetSessionId" is required when action is "merge_back"')
+        }
+        const checkpointSeq = readOptionalInteger(args, 'checkpointSeq', 0)
+        if ('error' in checkpointSeq) return invalidInput(checkpointSeq.error)
+        const summary = readOptionalString(args, 'summary')
+        if ('error' in summary) return invalidInput(summary.error)
+        const artifactIds = readOptionalStringArray(args, 'artifactIds')
+        if ('error' in artifactIds) return invalidInput(artifactIds.error)
+
+        const result = await dispatcher.transferSession(
+          caller,
+          {
+            action: action.value,
+            sourceSessionId: sourceSessionId.value,
+            ...(targetSessionId.value !== undefined
+              ? { targetSessionId: targetSessionId.value }
+              : {}),
+            ...(checkpointSeq.value !== undefined ? { checkpointSeq: checkpointSeq.value } : {}),
+            ...(summary.value !== undefined ? { summary: summary.value } : {}),
+            ...(artifactIds.value !== undefined ? { artifactIds: artifactIds.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_worker_ask': {
+        const keyError = checkAllowedKeys(name, args, WORKER_ASK_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const question = readRequiredString(args, 'question')
+        if ('error' in question) return invalidInput(question.error)
+        const options = readOptionalStringArray(args, 'options', 20)
+        if ('error' in options) return invalidInput(options.error)
+        const multiple = readOptionalBoolean(args, 'multiple')
+        if ('error' in multiple) return invalidInput(multiple.error)
+        const target = readRequiredEnum<(typeof WORKER_ASK_TARGETS)[number]>(
+          args,
+          'target',
+          WORKER_ASK_TARGETS
+        )
+        if ('error' in target) return invalidInput(target.error)
+        const blocking = readOptionalBoolean(args, 'blocking')
+        if ('error' in blocking) return invalidInput(blocking.error)
+
+        const result = await dispatcher.workerAsk(
+          caller,
+          {
+            question: question.value,
+            target: target.value,
+            ...(options.value !== undefined ? { options: options.value } : {}),
+            ...(multiple.value !== undefined ? { multiple: multiple.value } : {}),
+            ...(blocking.value !== undefined ? { blocking: blocking.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_question_withdraw': {
+        const keyError = checkAllowedKeys(name, args, QUESTION_WITHDRAW_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const inboxItemId = readRequiredString(args, 'inboxItemId')
+        if ('error' in inboxItemId) return invalidInput(inboxItemId.error)
+        const reason = readOptionalString(args, 'reason')
+        if ('error' in reason) return invalidInput(reason.error)
+
+        const result = await dispatcher.withdrawQuestion(
+          caller,
+          {
+            inboxItemId: inboxItemId.value,
+            ...(reason.value !== undefined ? { reason: reason.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_board_read': {
+        const keyError = checkAllowedKeys(name, args, BOARD_READ_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const scopeId = readOptionalString(args, 'scopeId')
+        if ('error' in scopeId) return invalidInput(scopeId.error)
+        const status = readOptionalEnum<OrchestrationBoardStatus>(
+          args,
+          'status',
+          ORCHESTRATION_BOARD_STATUSES
+        )
+        if ('error' in status) return invalidInput(status.error)
+
+        const result = await dispatcher.readBoard(
+          caller,
+          {
+            ...(scopeId.value !== undefined ? { scopeId: scopeId.value } : {}),
+            ...(status.value !== undefined ? { status: status.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_board_update': {
+        const keyError = checkAllowedKeys(name, args, BOARD_UPDATE_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const scopeId = readRequiredString(args, 'scopeId')
+        if ('error' in scopeId) return invalidInput(scopeId.error)
+        const key = readRequiredString(args, 'key')
+        if ('error' in key) return invalidInput(key.error)
+        const status = readRequiredEnum<OrchestrationBoardStatus>(
+          args,
+          'status',
+          ORCHESTRATION_BOARD_STATUSES
+        )
+        if ('error' in status) return invalidInput(status.error)
+        const summary = readRequiredString(args, 'summary', true)
+        if ('error' in summary) return invalidInput(summary.error)
+        const claimRepoBranch = readOptionalNullableString(args, 'claimRepoBranch')
+        if ('error' in claimRepoBranch) return invalidInput(claimRepoBranch.error)
+        const unblocks = readOptionalStringArray(args, 'unblocks')
+        if ('error' in unblocks) return invalidInput(unblocks.error)
+        const artifactIds = readOptionalStringArray(args, 'artifactIds')
+        if ('error' in artifactIds) return invalidInput(artifactIds.error)
+
+        const result = await dispatcher.updateBoard(
+          caller,
+          {
+            scopeId: scopeId.value,
+            key: key.value,
+            status: status.value,
+            summary: summary.value,
+            ownerSessionId: caller.callerSessionId,
+            ...(claimRepoBranch.value !== undefined
+              ? { claimRepoBranch: claimRepoBranch.value }
+              : {}),
+            ...(unblocks.value !== undefined ? { unblocks: unblocks.value } : {}),
+            ...(artifactIds.value !== undefined ? { artifactIds: artifactIds.value } : {})
+          },
+          signal
+        )
+        if (result.ok === false) {
+          return serializeOutcome(
+            {
+              code: SessionOrchestrationErrorCode.BoardClaimConflict,
+              ...result
+            },
+            true
+          )
+        }
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_artifact_put': {
+        const keyError = checkAllowedKeys(name, args, ARTIFACT_PUT_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const kind = readRequiredEnum<OrchestrationArtifactKind>(
+          args,
+          'kind',
+          ORCHESTRATION_ARTIFACT_KINDS
+        )
+        if ('error' in kind) return invalidInput(kind.error)
+        const title = readRequiredString(args, 'title')
+        if ('error' in title) return invalidInput(title.error)
+        const content = readRequiredString(args, 'content', true)
+        if ('error' in content) return invalidInput(content.error)
+        if (
+          Buffer.byteLength(content.value, 'utf8') > ORCHESTRATION_RESOURCE_LIMITS.maxArtifactBytes
+        ) {
+          return {
+            output: `${SessionOrchestrationErrorCode.ArtifactTooLarge}: Artifact content exceeds ${ORCHESTRATION_RESOURCE_LIMITS.maxArtifactBytes} bytes.`,
+            isError: true
+          }
+        }
+        const taskId = readOptionalString(args, 'taskId')
+        if ('error' in taskId) return invalidInput(taskId.error)
+        const ttlMs = readOptionalInteger(args, 'ttlMs', 1000)
+        if ('error' in ttlMs) return invalidInput(ttlMs.error)
+
+        const result = await dispatcher.putArtifact(
+          caller,
+          {
+            sessionId: caller.callerSessionId,
+            kind: kind.value,
+            title: title.value,
+            content: content.value,
+            ...(taskId.value !== undefined ? { taskId: taskId.value } : {}),
+            ...(ttlMs.value !== undefined ? { ttlMs: ttlMs.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_artifact_get': {
+        const keyError = checkAllowedKeys(name, args, ARTIFACT_GET_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const artifactId = readRequiredString(args, 'artifactId')
+        if ('error' in artifactId) return invalidInput(artifactId.error)
+        const offset = readOptionalInteger(args, 'offset', 0)
+        if ('error' in offset) return invalidInput(offset.error)
+        const maxChars = readOptionalInteger(
+          args,
+          'maxChars',
+          1,
+          ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+        )
+        if ('error' in maxChars) return invalidInput(maxChars.error)
+
+        const result = await dispatcher.getArtifact(
+          caller,
+          {
+            artifactId: artifactId.value,
+            ...(offset.value !== undefined ? { offset: offset.value } : {}),
+            ...(maxChars.value !== undefined ? { maxChars: maxChars.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_worktree_handoff': {
+        const keyError = checkAllowedKeys(name, args, WORKTREE_HANDOFF_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const slug = readRequiredString(args, 'slug')
+        if ('error' in slug) return invalidInput(slug.error)
+        const baseRef = readOptionalString(args, 'baseRef')
+        if ('error' in baseRef) return invalidInput(baseRef.error)
+        const continuationPrompt = readOptionalString(args, 'continuationPrompt')
+        if ('error' in continuationPrompt) return invalidInput(continuationPrompt.error)
+
+        const result = await dispatcher.worktreeHandoff(
+          caller,
+          {
+            slug: slug.value,
+            ...(baseRef.value !== undefined ? { baseRef: baseRef.value } : {}),
+            ...(continuationPrompt.value !== undefined
+              ? { continuationPrompt: continuationPrompt.value }
+              : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_schedule_create': {
+        const keyError = checkAllowedKeys(name, args, SCHEDULE_CREATE_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const targetSessionId = readRequiredString(args, 'targetSessionId')
+        if ('error' in targetSessionId) return invalidInput(targetSessionId.error)
+        const memo = readRequiredString(args, 'memo')
+        if ('error' in memo) return invalidInput(memo.error)
+        const runAt = readOptionalInteger(args, 'runAt', 1)
+        if ('error' in runAt) return invalidInput(runAt.error)
+        const cron = readOptionalString(args, 'cron')
+        if ('error' in cron) return invalidInput(cron.error)
+
+        const hasRunAt = runAt.value !== undefined
+        const hasCron = cron.value !== undefined
+        if (hasRunAt === hasCron) {
+          return invalidInput('Specify exactly one of "runAt" or "cron"')
+        }
+
+        const result = await dispatcher.createSchedule(
+          caller,
+          {
+            targetSessionId: targetSessionId.value,
+            memo: memo.value,
+            ...(runAt.value !== undefined ? { runAt: runAt.value } : {}),
+            ...(cron.value !== undefined ? { cron: cron.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      default:
+        return { output: `Unknown tool: ${name}`, isError: true }
+    }
+  } catch (error) {
+    return formatDispatcherError(name, error)
+  }
+}
+
+export function listOrchestrationResources(): McpResourceDescriptor[] {
+  return [ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR]
+}
+
+export async function readOrchestrationResource(
+  uri: string,
+  caller: SessionTokenScope,
+  dispatcher: OrchestrationMcpDispatcher,
+  signal: AbortSignal
+): Promise<McpResourceContent | null> {
+  if (uri !== ORCHESTRATION_GUIDE_RESOURCE_URI) {
+    return null
+  }
+  const rawText = dispatcher.getOrchestrationGuide
+    ? await dispatcher.getOrchestrationGuide(caller, signal)
+    : DEFAULT_ORCHESTRATION_GUIDE_TEXT
+  return {
+    uri: ORCHESTRATION_GUIDE_RESOURCE_URI,
+    mimeType: 'text/markdown',
+    text: truncateOrchestratorOutput(rawText)
+  }
+}
