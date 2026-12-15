@@ -215,6 +215,8 @@ overrides:
   postcss: 8.5.33
   postcss-selector-parser@^7.0.0: 7.2.1
   preact: 10.29.6
+  prosemirror-view: 1.42.3
+  protobufjs: 7.6.6
   qs: 6.16.1
   proxy-addr: 2.0.8
   readdir-glob@^3.0.0: ^4.0.0
@@ -229,10 +231,10 @@ overrides:
   socket.io-parser@^4.0.0: 4.2.7
   srvx: 0.11.21
   svgo: 4.1.0
-  # Keep node-gyp / build tools on tar 7.5.21 (tar 8 removed writable-stream tar.extract() used by
+  # Keep node-gyp / build tools on tar 7.5.24 (tar 8 removed writable-stream tar.extract() used by
   # node-gyp@11.5.0 when downloading Node headers in clean CI runners), while scoping tar 8.0.4 to
   # @mapbox/node-pre-gyp — the sole --prod dependency path flagged by the 6 node-tar HIGH advisories.
-  tar: 7.5.21
+  tar: 7.5.24
   '@mapbox/node-pre-gyp>tar': 8.0.4
   undici@^6.0.0: 6.29.1
   undici@^7.0.0: 7.30.1
