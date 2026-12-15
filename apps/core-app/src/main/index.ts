@@ -65,6 +65,7 @@ import { screenshotSessionModule } from './modules/screenshot-session'
 import { scriptRunnerModule } from './modules/script-runner'
 import { secretVaultModule } from './modules/secret-vault'
 import { sentryModule } from './modules/sentry'
+import { sessionOrchestrationModule } from './modules/session-orchestration'
 import { snippetsModule } from './modules/snippets'
 import { startupLazyGuard } from './modules/startup-lazy-guard'
 import { getMainConfig, storageModule, subscribeMainConfig } from './modules/storage'
@@ -246,6 +247,7 @@ const foregroundModulesToLoad = [
   toolGatewayModule,
   mcpHostModule,
   a2aHostModule,
+  sessionOrchestrationModule,
   secretVaultModule,
   storageModule,
   browserModule,
