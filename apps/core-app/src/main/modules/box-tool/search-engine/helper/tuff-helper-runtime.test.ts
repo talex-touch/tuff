@@ -13,7 +13,9 @@ import type {
 import type { ProviderContext } from '../types'
 import {
   TuffHelperError,
+  type CatalogRemoveParams,
   type CatalogSearchResult,
+  type CatalogUpsertParams,
   type DaemonStatsResult,
   type FileSearchResult
 } from './tuff-helper-protocol'
@@ -1495,6 +1497,129 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
     expect(await runtime.mirrorFullSnapshot('file-provider', [newRec])).toBe(true)
     expect(Array.from(helperFiles)).toEqual(['/new.txt'])
     expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+  })
+
+  it('reserves multi-source queue slots and watermarks synchronously so blocked primary sources cannot overwrite newer secondary snapshots', async () => {
+    const catalogStore = new Map<string, string>()
+    const executionOrder: string[] = []
+    let releaseSourceA: (() => void) | null = null
+    let sourceAEntered = (): void => {}
+    const sourceAEnteredPromise = new Promise<void>((resolve) => {
+      sourceAEntered = resolve
+    })
+    let holdFirstSourceAUpsert = true
+
+    const fakeClient = createFakeClient({
+      upsertCatalog: vi.fn(async (params: CatalogUpsertParams) => {
+        const sources = params.items.map((i) => i.source).join('+')
+        if (holdFirstSourceAUpsert && sources === 'source-a') {
+          holdFirstSourceAUpsert = false
+          sourceAEntered()
+          await new Promise<void>((resolve) => {
+            releaseSourceA = resolve
+          })
+        }
+        executionOrder.push(`upsert:${sources}:${params.items.map((i) => i.title).join(',')}`)
+        for (const item of params.items) {
+          catalogStore.set(`${item.source}:${item.id}`, item.title)
+        }
+        return { totalItems: catalogStore.size, affected: params.items.length }
+      }),
+      removeCatalog: vi.fn(async (params: CatalogRemoveParams) => {
+        executionOrder.push(`clear:${params.source ?? '*'}`)
+        let affected = 0
+        for (const key of Array.from(catalogStore.keys())) {
+          if (params.source && key.startsWith(`${params.source}:`)) {
+            catalogStore.delete(key)
+            affected += 1
+          }
+        }
+        return { totalItems: catalogStore.size, affected }
+      })
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    // Establish initial ready snapshot for source-b.
+    expect(
+      await runtime.mirrorFullSnapshot('source-b', [
+        {
+          sourceId: 'source-b',
+          recordId: 'item-1',
+          stableKey: 'item-1',
+          kind: 'app',
+          title: 'Initial-B'
+        }
+      ])
+    ).toBe(true)
+    expect(runtime.isSourceDelegationReady('source-b')).toBe(true)
+    executionOrder.length = 0
+
+    // 1. Block source-a with an in-flight batch.
+    const blockingA = runtime.mirrorIndexedBatch({
+      sourceId: 'source-a',
+      done: true,
+      records: [
+        {
+          sourceId: 'source-a',
+          recordId: 'a-0',
+          stableKey: 'a-0',
+          kind: 'app',
+          title: 'Blocking-A'
+        }
+      ]
+    })
+    await sourceAEnteredPromise
+
+    // 2. Submit multi-source A+B upsert with stale B data -> MUST reserve source-b synchronously
+    //    and drop source-b delegation readiness immediately.
+    const multiUpsert = runtime.upsertCatalogWithFallback(
+      {
+        items: [
+          { id: 'a-1', source: 'source-a', title: 'Multi-A' },
+          { id: 'item-1', source: 'source-b', title: 'Stale-B' }
+        ]
+      },
+      () => ({ totalItems: 0, affected: 0 })
+    )
+    expect(runtime.isSourceDelegationReady('source-b')).toBe(false)
+
+    // 3. Submit a newer full snapshot for source-b while A is still blocked -> MUST queue BEHIND
+    //    the A+B upsert on source-b.
+    const newerBSnapshot = runtime.mirrorFullSnapshot('source-b', [
+      {
+        sourceId: 'source-b',
+        recordId: 'item-1',
+        stableKey: 'item-1',
+        kind: 'app',
+        title: 'Fresh-B'
+      }
+    ])
+    expect(runtime.isSourceDelegationReady('source-b')).toBe(false)
+
+    // 4. Release source-a -> A+B runs first, then source-b's newer snapshot clears Stale-B and
+    //    publishes Fresh-B. Final state is strictly Fresh-B and ready.
+    const release = releaseSourceA as (() => void) | null
+    release?.()
+    expect(await blockingA).toBe(true)
+    const multiOutcome = await multiUpsert
+    expect(multiOutcome.executor).toBe('tuff-helper')
+    expect(await newerBSnapshot).toBe(true)
+
+    expect(catalogStore.get('source-b:item-1')).toBe('Fresh-B')
+    expect(runtime.isSourceDelegationReady('source-b')).toBe(true)
+    expect(executionOrder).toEqual([
+      'upsert:source-a:Blocking-A',
+      'upsert:source-a+source-b:Multi-A,Stale-B',
+      'clear:source-b',
+      'upsert:source-b:Fresh-B'
+    ])
   })
 
   it('falls back to provider.onSearch when hydrator returns null and forwards raw query.text string to hasSearchFilters', async () => {

@@ -1655,11 +1655,57 @@ export class TuffHelperRuntime {
   }
 
   private runSerializedAcrossSources<T>(sourceIds: string[], fn: () => Promise<T>): Promise<T> {
-    if (sourceIds.length === 0) {
+    const uniqueSorted = Array.from(new Set(sourceIds)).sort()
+    if (uniqueSorted.length === 0) {
       return fn()
     }
-    const [head, ...rest] = sourceIds
-    return this.enqueueDirectTask(head, () => this.runSerializedAcrossSources(rest, fn))
+    if (uniqueSorted.length === 1) {
+      return this.enqueueDirectTask(uniqueSorted[0], fn)
+    }
+
+    // Reserve FIFO queue positions and bump watermarks synchronously across EVERY affected source
+    // before yielding, so no newer mutation on any secondary source can sneak ahead while an
+    // earlier source's queue is blocked.
+    const reservations: Array<{ state: SourceMirrorState; seq: number }> = []
+    const arrivedPromises: Promise<void>[] = []
+    let releaseAll: () => void = () => {}
+    const doneBarrier = new Promise<void>((resolve) => {
+      releaseAll = resolve
+    })
+
+    for (const sourceId of uniqueSorted) {
+      const state = this.getOrCreateSourceMirrorState(sourceId)
+      const queue = this.getOrCreateSourceMirrorQueue(sourceId)
+      const seq = ++state.enqueuedSeq
+      reservations.push({ state, seq })
+
+      let markArrived: () => void = () => {}
+      const arrived = new Promise<void>((resolve) => {
+        markArrived = resolve
+      })
+      arrivedPromises.push(arrived)
+
+      const execute = async (): Promise<void> => {
+        markArrived()
+        await doneBarrier
+      }
+      queue.pending.push({ kind: 'direct', seq, execute })
+      if (!queue.draining) {
+        void this.drainMirrorQueue(sourceId, queue)
+      }
+    }
+
+    return (async () => {
+      await Promise.all(arrivedPromises)
+      try {
+        return await fn()
+      } finally {
+        for (const { state, seq } of reservations) {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+        }
+        releaseAll()
+      }
+    })()
   }
 
   private enqueueDirectTask<T>(sourceId: string, fn: () => Promise<T>): Promise<T> {
@@ -1668,13 +1714,16 @@ export class TuffHelperRuntime {
     const seq = ++state.enqueuedSeq
     return new Promise<T>((resolve, reject) => {
       const execute = async (): Promise<void> => {
+        let result: T
         try {
-          resolve(await fn())
+          result = await fn()
         } catch (error) {
-          reject(error)
-        } finally {
           state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+          reject(error)
+          return
         }
+        state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+        resolve(result)
       }
       queue.pending.push({ kind: 'direct', seq, execute })
       if (!queue.draining) {
