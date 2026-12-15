@@ -367,6 +367,7 @@ interface SourceMirrorState {
   daemonPid: number | null
   enqueuedSeq: number
   acknowledgedSeq: number
+  replacementEpoch: number
   dirty: boolean
   inReplacement: boolean
   mirroredFilePaths: Set<string>
@@ -385,24 +386,44 @@ interface MirrorBatchPayload {
   kind: 'batch'
   sourceId: string
   records: IndexedSourceRecord[]
-  isFullSnapshot: boolean
 }
 
 interface MirrorClearPayload {
   kind: 'clear'
   sourceId: string
+  epoch: number
 }
 
-type MirrorTaskPayload = MirrorDeltaPayload | MirrorBatchPayload | MirrorClearPayload
+interface MirrorSnapshotPayload {
+  kind: 'snapshot'
+  sourceId: string
+  records: IndexedSourceRecord[]
+  epoch: number
+}
+
+type MirrorTaskPayload =
+  | MirrorDeltaPayload
+  | MirrorBatchPayload
+  | MirrorClearPayload
+  | MirrorSnapshotPayload
 
 interface QueuedMirrorTask {
+  kind: 'mirror'
   seq: number
   payload: MirrorTaskPayload
   resolvers: Array<(ok: boolean) => void>
 }
 
+interface QueuedDirectTask {
+  kind: 'direct'
+  seq: number
+  execute: () => Promise<void>
+}
+
+type QueuedSourceTask = QueuedMirrorTask | QueuedDirectTask
+
 interface SourceMirrorQueue {
-  pending: QueuedMirrorTask[]
+  pending: QueuedSourceTask[]
   draining: boolean
 }
 
@@ -782,120 +803,297 @@ export class TuffHelperRuntime {
     )
   }
 
-  indexRootsWithFallback<TFallback = FileIndexStats>(
+  async indexRootsWithFallback<TFallback = FileIndexStats>(
     params: FileIndexRootsParams,
     fallback: () => Promise<TFallback> | TFallback,
     options?: TuffHelperCallOptions
   ): Promise<TuffHelperDelegationOutcome<FileIndexStats | TFallback>> {
-    return this.runWithFallback<FileIndexStats | TFallback>(
-      'file.indexRoots',
-      async (client) => {
-        const result = await client.indexRoots(params, options)
-        this.syncDaemonGeneration(client)
-        if (result.activeCount > 0 || result.fileCount > 0) {
-          this.markSourceSnapshotComplete(FILE_PROVIDER_ID, client)
-        } else {
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal)
+    }
+    const epoch = this.bumpReplacementEpoch(FILE_PROVIDER_ID, true)
+    if (!this.enabled || this.disposed) {
+      return await this.runWithFallback<FileIndexStats | TFallback>(
+        'file.indexRoots',
+        (client) => client.indexRoots(params, options),
+        fallback,
+        { signal: options?.signal }
+      )
+    }
+    return await this.runSerializedAcrossSources([FILE_PROVIDER_ID], async () => {
+      const state = this.getOrCreateSourceMirrorState(FILE_PROVIDER_ID)
+      const genBefore = this.daemonGeneration
+      try {
+        const outcome = await this.runWithFallback<FileIndexStats | TFallback>(
+          'file.indexRoots',
+          async (client) => {
+            const result = await client.indexRoots(params, options)
+            this.syncDaemonGeneration(client)
+            const restartedMidFlight = genBefore > 0 && this.daemonGeneration !== genBefore
+            if (
+              !restartedMidFlight &&
+              state.replacementEpoch === epoch &&
+              (result.activeCount > 0 || result.fileCount > 0)
+            ) {
+              this.markSourceSnapshotComplete(FILE_PROVIDER_ID, client)
+            } else {
+              this.invalidateSourceMirror(FILE_PROVIDER_ID)
+            }
+            return result
+          },
+          fallback,
+          { signal: options?.signal }
+        )
+        if (outcome.executor !== 'tuff-helper') {
           this.invalidateSourceMirror(FILE_PROVIDER_ID)
         }
-        return result
-      },
-      fallback,
-      { signal: options?.signal }
-    )
+        return outcome
+      } catch (error) {
+        this.invalidateSourceMirror(FILE_PROVIDER_ID)
+        throw error
+      }
+    })
   }
 
-  applyFileDeltaWithFallback<TFallback = FileIndexStats>(
+  async applyFileDeltaWithFallback<TFallback = FileIndexStats>(
     params: FileApplyDeltaParams,
     fallback: () => Promise<TFallback> | TFallback,
     options?: TuffHelperCallOptions
   ): Promise<TuffHelperDelegationOutcome<FileIndexStats | TFallback>> {
-    return this.runWithFallback<FileIndexStats | TFallback>(
-      'file.applyDelta',
-      async (client) => {
-        const result = await client.applyFileDelta(params, options)
-        this.syncDaemonGeneration(client)
-        // Incremental deltas never establish snapshot completeness for a cold/dirty source.
-        const state = this.getOrCreateSourceMirrorState(FILE_PROVIDER_ID)
-        for (const entry of params.upserts ?? []) {
-          state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal)
+    }
+    if (!this.enabled || this.disposed) {
+      this.invalidateSourceMirror(FILE_PROVIDER_ID)
+      return await this.runWithFallback<FileIndexStats | TFallback>(
+        'file.applyDelta',
+        (client) => client.applyFileDelta(params, options),
+        fallback,
+        { signal: options?.signal }
+      )
+    }
+    return await this.runSerializedAcrossSources([FILE_PROVIDER_ID], async () => {
+      const state = this.getOrCreateSourceMirrorState(FILE_PROVIDER_ID)
+      const genBefore = this.daemonGeneration
+      try {
+        const outcome = await this.runWithFallback<FileIndexStats | TFallback>(
+          'file.applyDelta',
+          async (client) => {
+            try {
+              const result = await client.applyFileDelta(params, options)
+              this.syncDaemonGeneration(client)
+              // Incremental deltas never establish snapshot completeness for a cold/dirty source.
+              for (const entry of params.upserts ?? []) {
+                state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+              }
+              for (const removed of params.removedPaths ?? []) {
+                state.mirroredFilePaths.delete(removed)
+              }
+              if (genBefore > 0 && this.daemonGeneration !== genBefore) {
+                this.invalidateSourceMirror(FILE_PROVIDER_ID)
+              }
+              return result
+            } catch (error) {
+              // Defensively track attempted upserts so a subsequent clear removes any partial writes.
+              for (const entry of params.upserts ?? []) {
+                state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+              }
+              throw error
+            }
+          },
+          fallback,
+          { signal: options?.signal }
+        )
+        if (outcome.executor !== 'tuff-helper') {
+          this.invalidateSourceMirror(FILE_PROVIDER_ID)
         }
-        for (const removed of params.removedPaths ?? []) {
-          state.mirroredFilePaths.delete(removed)
-        }
-        return result
-      },
-      fallback,
-      { signal: options?.signal }
-    )
+        return outcome
+      } catch (error) {
+        this.invalidateSourceMirror(FILE_PROVIDER_ID)
+        throw error
+      }
+    })
   }
 
-  reconcileSubtreesWithFallback<TFallback = FileReconcileResult>(
+  async reconcileSubtreesWithFallback<TFallback = FileReconcileResult>(
     params: FileReconcileSubtreesParams,
     fallback: () => Promise<TFallback> | TFallback,
     options?: TuffHelperCallOptions
   ): Promise<TuffHelperDelegationOutcome<FileReconcileResult | TFallback>> {
-    return this.runWithFallback<FileReconcileResult | TFallback>(
-      'file.reconcileSubtrees',
-      async (client) => {
-        const result = await client.reconcileSubtrees(params, options)
-        this.syncDaemonGeneration(client)
-        return result
-      },
-      fallback,
-      { signal: options?.signal }
-    )
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal)
+    }
+    if (!this.enabled || this.disposed) {
+      this.invalidateSourceMirror(FILE_PROVIDER_ID)
+      return await this.runWithFallback<FileReconcileResult | TFallback>(
+        'file.reconcileSubtrees',
+        (client) => client.reconcileSubtrees(params, options),
+        fallback,
+        { signal: options?.signal }
+      )
+    }
+    return await this.runSerializedAcrossSources([FILE_PROVIDER_ID], async () => {
+      const state = this.getOrCreateSourceMirrorState(FILE_PROVIDER_ID)
+      const genBefore = this.daemonGeneration
+      try {
+        const outcome = await this.runWithFallback<FileReconcileResult | TFallback>(
+          'file.reconcileSubtrees',
+          async (client) => {
+            const result = await client.reconcileSubtrees(params, options)
+            this.syncDaemonGeneration(client)
+            for (const recentPath of result.newRecentFilePaths ?? []) {
+              if (recentPath) state.mirroredFilePaths.add(recentPath)
+            }
+            if (genBefore > 0 && this.daemonGeneration !== genBefore) {
+              this.invalidateSourceMirror(FILE_PROVIDER_ID)
+            }
+            return result
+          },
+          fallback,
+          { signal: options?.signal }
+        )
+        if (outcome.executor !== 'tuff-helper') {
+          this.invalidateSourceMirror(FILE_PROVIDER_ID)
+        }
+        return outcome
+      } catch (error) {
+        this.invalidateSourceMirror(FILE_PROVIDER_ID)
+        throw error
+      }
+    })
   }
 
-  upsertCatalogWithFallback<TFallback = CatalogMutationResult>(
+  async upsertCatalogWithFallback<TFallback = CatalogMutationResult>(
     params: CatalogUpsertParams,
     fallback: () => Promise<TFallback> | TFallback,
     options?: TuffHelperCallOptions
   ): Promise<TuffHelperDelegationOutcome<CatalogMutationResult | TFallback>> {
-    return this.runWithFallback<CatalogMutationResult | TFallback>(
-      'catalog.upsert',
-      async (client) => {
-        const result = await client.upsertCatalog(params, options)
-        this.syncDaemonGeneration(client)
-        // Incremental upserts never promote a partial catalog to snapshot-complete readiness.
-        return result
-      },
-      fallback,
-      { signal: options?.signal }
-    )
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal)
+    }
+    const affectedSources = Array.from(
+      new Set(
+        params.items
+          .map((item) => item.source)
+          .filter((source): source is string => typeof source === 'string' && source.length > 0)
+      )
+    ).sort()
+    const invalidateAffected = (): void => {
+      for (const sourceId of affectedSources) {
+        this.invalidateSourceMirror(sourceId)
+      }
+    }
+    if (!this.enabled || this.disposed || affectedSources.length === 0) {
+      invalidateAffected()
+      return await this.runWithFallback<CatalogMutationResult | TFallback>(
+        'catalog.upsert',
+        (client) => client.upsertCatalog(params, options),
+        fallback,
+        { signal: options?.signal }
+      )
+    }
+    return await this.runSerializedAcrossSources(affectedSources, async () => {
+      const genBefore = this.daemonGeneration
+      try {
+        const outcome = await this.runWithFallback<CatalogMutationResult | TFallback>(
+          'catalog.upsert',
+          async (client) => {
+            const result = await client.upsertCatalog(params, options)
+            this.syncDaemonGeneration(client)
+            // Incremental upserts never promote a partial catalog to snapshot-complete readiness.
+            if (genBefore > 0 && this.daemonGeneration !== genBefore) {
+              invalidateAffected()
+            }
+            return result
+          },
+          fallback,
+          { signal: options?.signal }
+        )
+        if (outcome.executor !== 'tuff-helper') {
+          invalidateAffected()
+        }
+        return outcome
+      } catch (error) {
+        invalidateAffected()
+        throw error
+      }
+    })
   }
 
-  removeCatalogWithFallback<TFallback = CatalogMutationResult>(
+  async removeCatalogWithFallback<TFallback = CatalogMutationResult>(
     params: CatalogRemoveParams,
     fallback: () => Promise<TFallback> | TFallback,
     options?: TuffHelperCallOptions
   ): Promise<TuffHelperDelegationOutcome<CatalogMutationResult | TFallback>> {
-    return this.runWithFallback<CatalogMutationResult | TFallback>(
-      'catalog.remove',
-      (client) => client.removeCatalog(params, options),
-      fallback,
-      { signal: options?.signal }
-    )
+    if (options?.signal?.aborted) {
+      throw createAbortError(options.signal)
+    }
+    const affectedSources = params.source
+      ? [params.source]
+      : Array.from(this.sourceMirrorStates.keys())
+          .filter((sourceId) => sourceId !== FILE_PROVIDER_ID)
+          .sort()
+    const isFullSourceRemoval = Boolean(params.source) && (!params.ids || params.ids.length === 0)
+    if (isFullSourceRemoval && params.source) {
+      this.bumpReplacementEpoch(params.source, true)
+    }
+    const invalidateAffected = (): void => {
+      for (const sourceId of affectedSources) {
+        this.invalidateSourceMirror(sourceId, isFullSourceRemoval)
+      }
+    }
+    if (!this.enabled || this.disposed || affectedSources.length === 0) {
+      invalidateAffected()
+      return await this.runWithFallback<CatalogMutationResult | TFallback>(
+        'catalog.remove',
+        (client) => client.removeCatalog(params, options),
+        fallback,
+        { signal: options?.signal }
+      )
+    }
+    return await this.runSerializedAcrossSources(affectedSources, async () => {
+      const genBefore = this.daemonGeneration
+      try {
+        const outcome = await this.runWithFallback<CatalogMutationResult | TFallback>(
+          'catalog.remove',
+          async (client) => {
+            const result = await client.removeCatalog(params, options)
+            this.syncDaemonGeneration(client)
+            if (isFullSourceRemoval || (genBefore > 0 && this.daemonGeneration !== genBefore)) {
+              invalidateAffected()
+            }
+            return result
+          },
+          fallback,
+          { signal: options?.signal }
+        )
+        if (outcome.executor !== 'tuff-helper') {
+          invalidateAffected()
+        }
+        return outcome
+      } catch (error) {
+        invalidateAffected()
+        throw error
+      }
+    })
   }
 
   /**
-   * Publishes a complete authoritative snapshot for `sourceId` through the serialized per-source
-   * mirror queue (clearing prior source entries first). Only a completed full snapshot on the live
-   * daemon generation with drained mutations can mark a source ready for candidate delegation.
+   * Publishes a complete authoritative snapshot for `sourceId` as ONE atomic serialized queue task
+   * guarded by a monotonic `replacementEpoch`. Clearing prior entries and publishing the snapshot
+   * cannot interleave with concurrent clears or summary-only replacements, and tracked paths are
+   * retained until removal is acknowledged by the helper.
    */
   async mirrorFullSnapshot(sourceId: string, records: IndexedSourceRecord[]): Promise<boolean> {
     if (!this.enabled || this.disposed || !sourceId) {
       return false
     }
-    this.invalidateSourceMirror(sourceId, true)
-    const cleared = await this.enqueueMirrorTask(sourceId, { kind: 'clear', sourceId })
-    if (!cleared || records.length === 0) {
-      return cleared && records.length === 0
-    }
+    const epoch = this.bumpReplacementEpoch(sourceId, true)
     return await this.enqueueMirrorTask(sourceId, {
-      kind: 'batch',
+      kind: 'snapshot',
       sourceId,
       records: [...records],
-      isFullSnapshot: true
+      epoch
     })
   }
 
@@ -903,7 +1101,8 @@ export class TuffHelperRuntime {
    * Best-effort index mirror hook called from `SearchIndexStoreAdapter.onBatchApplied`.
    * Pure synchronous no-op when disabled; never throws into the primary SQLite indexing pipeline.
    * Incremental batches never promote a cold/dirty/replaced source to delegation-ready; summary-only
-   * completion events without records keep the source invalidated until a full snapshot runs.
+   * completion events without records bump `replacementEpoch` and invalidate the source until a
+   * fresh full snapshot completes.
    */
   async mirrorIndexedBatch(
     batch?: IndexedSourceRecordBatch,
@@ -915,15 +1114,14 @@ export class TuffHelperRuntime {
     if (!batch || batch.records.length === 0) {
       const targetSourceId = batch?.sourceId ?? fallbackSourceId
       if (targetSourceId) {
-        this.invalidateSourceMirror(targetSourceId, true)
+        this.bumpReplacementEpoch(targetSourceId, true)
       }
       return false
     }
     return await this.enqueueMirrorTask(batch.sourceId, {
       kind: 'batch',
       sourceId: batch.sourceId,
-      records: [...batch.records],
-      isFullSnapshot: false
+      records: [...batch.records]
     })
   }
 
@@ -944,15 +1142,16 @@ export class TuffHelperRuntime {
   }
 
   /**
-   * Invalidates delegation readiness synchronously and enqueues an actual clear against the
-   * helper on the serialized per-source queue so stale entries are never resurrected.
+   * Invalidates delegation readiness synchronously (bumping `replacementEpoch`) and enqueues an
+   * actual clear against the helper on the serialized per-source queue so stale entries are never
+   * resurrected.
    */
   async mirrorClearSource(sourceId: string): Promise<boolean> {
     if (!this.enabled || this.disposed || !sourceId) {
       return false
     }
-    this.invalidateSourceMirror(sourceId, true)
-    return await this.enqueueMirrorTask(sourceId, { kind: 'clear', sourceId })
+    const epoch = this.bumpReplacementEpoch(sourceId, true)
+    return await this.enqueueMirrorTask(sourceId, { kind: 'clear', sourceId, epoch })
   }
 
   /**
@@ -1240,8 +1439,16 @@ export class TuffHelperRuntime {
     this.disarmBeforeQuitHook()
     this.invalidateAllMirrorReadiness()
     for (const queue of this.sourceMirrorQueues.values()) {
+      const remainingDirect: QueuedDirectTask[] = []
       for (const task of queue.pending.splice(0)) {
-        for (const resolve of task.resolvers) resolve(false)
+        if (task.kind === 'mirror') {
+          for (const resolve of task.resolvers) resolve(false)
+        } else {
+          remainingDirect.push(task)
+        }
+      }
+      if (remainingDirect.length > 0) {
+        queue.pending.push(...remainingDirect)
       }
     }
 
@@ -1364,6 +1571,7 @@ export class TuffHelperRuntime {
         daemonPid: null,
         enqueuedSeq: 0,
         acknowledgedSeq: 0,
+        replacementEpoch: 0,
         dirty: false,
         inReplacement: false,
         mirroredFilePaths: new Set<string>()
@@ -1380,6 +1588,13 @@ export class TuffHelperRuntime {
       this.sourceMirrorQueues.set(sourceId, queue)
     }
     return queue
+  }
+
+  private bumpReplacementEpoch(sourceId: string, inReplacement = false): number {
+    const state = this.getOrCreateSourceMirrorState(sourceId)
+    state.replacementEpoch += 1
+    this.invalidateSourceMirror(sourceId, inReplacement)
+    return state.replacementEpoch
   }
 
   private syncDaemonGeneration(client: TuffHelperClientLike): void {
@@ -1407,11 +1622,13 @@ export class TuffHelperRuntime {
 
   private invalidateAllMirrorReadiness(): void {
     for (const state of this.sourceMirrorStates.values()) {
+      state.replacementEpoch += 1
       state.snapshotComplete = false
       state.daemonGeneration = -1
       state.daemonPid = null
       state.dirty = true
-      state.mirroredFilePaths.clear()
+      // Keep `mirroredFilePaths` intact so a restarted daemon with persisted WAL/snapshot
+      // still has prior entries removed on the next clear or full snapshot.
     }
   }
 
@@ -1435,6 +1652,35 @@ export class TuffHelperRuntime {
     state.inReplacement = false
     state.daemonGeneration = this.daemonGeneration
     state.daemonPid = this.activeDaemonPid
+  }
+
+  private runSerializedAcrossSources<T>(sourceIds: string[], fn: () => Promise<T>): Promise<T> {
+    if (sourceIds.length === 0) {
+      return fn()
+    }
+    const [head, ...rest] = sourceIds
+    return this.enqueueDirectTask(head, () => this.runSerializedAcrossSources(rest, fn))
+  }
+
+  private enqueueDirectTask<T>(sourceId: string, fn: () => Promise<T>): Promise<T> {
+    const state = this.getOrCreateSourceMirrorState(sourceId)
+    const queue = this.getOrCreateSourceMirrorQueue(sourceId)
+    const seq = ++state.enqueuedSeq
+    return new Promise<T>((resolve, reject) => {
+      const execute = async (): Promise<void> => {
+        try {
+          resolve(await fn())
+        } catch (error) {
+          reject(error)
+        } finally {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+        }
+      }
+      queue.pending.push({ kind: 'direct', seq, execute })
+      if (!queue.draining) {
+        void this.drainMirrorQueue(sourceId, queue)
+      }
+    })
   }
 
   private buildDeltaPayload(delta: IndexedSourceDelta): MirrorDeltaPayload | null {
@@ -1506,7 +1752,7 @@ export class TuffHelperRuntime {
     // Coalesce consecutive unstarted delta updates for the same source to bound queue depth.
     if (payload.kind === 'delta' && queue.pending.length > 0) {
       const tail = queue.pending[queue.pending.length - 1]
-      if (tail && tail.payload.kind === 'delta') {
+      if (tail && tail.kind === 'mirror' && tail.payload.kind === 'delta') {
         this.coalesceDeltaInto(tail.payload, payload)
         state.enqueuedSeq += 1
         tail.seq = state.enqueuedSeq
@@ -1516,19 +1762,31 @@ export class TuffHelperRuntime {
       }
     }
 
-    if (queue.pending.length >= this.maxPendingMirrorTasksPerSource) {
+    const pendingMirrorCount = queue.pending.reduce(
+      (count, task) => (task.kind === 'mirror' ? count + 1 : count),
+      0
+    )
+    if (pendingMirrorCount >= this.maxPendingMirrorTasksPerSource) {
       this.mirrorOverflowCount += 1
-      this.invalidateSourceMirror(sourceId)
+      this.bumpReplacementEpoch(sourceId)
       this.recordFallback(`mirror.${payload.kind}`, 'mirror-queue-overflow')
-      for (const dropped of queue.pending.splice(0)) {
-        for (const resolve of dropped.resolvers) resolve(false)
+      const preservedDirect: QueuedDirectTask[] = []
+      for (const task of queue.pending.splice(0)) {
+        if (task.kind === 'mirror') {
+          for (const resolve of task.resolvers) resolve(false)
+        } else {
+          preservedDirect.push(task)
+        }
+      }
+      if (preservedDirect.length > 0) {
+        queue.pending.push(...preservedDirect)
       }
       return Promise.resolve(false)
     }
 
     const seq = ++state.enqueuedSeq
     return new Promise<boolean>((resolve) => {
-      queue.pending.push({ seq, payload, resolvers: [resolve] })
+      queue.pending.push({ kind: 'mirror', seq, payload, resolvers: [resolve] })
       if (!queue.draining) {
         void this.drainMirrorQueue(sourceId, queue)
       }
@@ -1541,6 +1799,10 @@ export class TuffHelperRuntime {
     try {
       while (queue.pending.length > 0) {
         const task = queue.pending.shift()!
+        if (task.kind === 'direct') {
+          await task.execute()
+          continue
+        }
         let ok = false
         try {
           ok = await this.executeMirrorTask(sourceId, task.payload, task.seq)
@@ -1556,41 +1818,51 @@ export class TuffHelperRuntime {
     }
   }
 
+  private async clearSourceOnHelper(
+    sourceId: string,
+    client: TuffHelperClientLike,
+    state: SourceMirrorState
+  ): Promise<void> {
+    if (sourceId === FILE_PROVIDER_ID) {
+      const tracked = Array.from(state.mirroredFilePaths)
+      if (tracked.length > 0) {
+        // Retain tracked paths until removal is acknowledged so a failed clear never leaks stale entries.
+        await client.applyFileDelta({ removedPaths: tracked }, { timeoutMs: this.mirrorTimeoutMs })
+        for (const removed of tracked) {
+          state.mirroredFilePaths.delete(removed)
+        }
+      }
+      return
+    }
+    await client.removeCatalog({ source: sourceId }, { timeoutMs: this.mirrorTimeoutMs })
+  }
+
   private async executeMirrorTask(
     sourceId: string,
     payload: MirrorTaskPayload,
     seq: number
   ): Promise<boolean> {
+    const state = this.getOrCreateSourceMirrorState(sourceId)
     if (!this.enabled || this.disposed) {
+      state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
       return false
     }
     const client = this.ensureClient()
     if (client.shouldFallbackToInProcess()) {
       this.invalidateSourceMirror(sourceId)
+      state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
       this.recordFallback(`mirror.${payload.kind}`, this.resolveUnavailableReason(client))
       return false
     }
 
     this.armBeforeQuitHook()
     this.lastOperation = `mirror.${payload.kind}`
-    const state = this.getOrCreateSourceMirrorState(sourceId)
     const startedAt = this.now()
     const genBefore = this.daemonGeneration
 
     try {
       if (payload.kind === 'clear') {
-        if (sourceId === FILE_PROVIDER_ID) {
-          const tracked = Array.from(state.mirroredFilePaths)
-          state.mirroredFilePaths.clear()
-          if (tracked.length > 0) {
-            await client.applyFileDelta(
-              { removedPaths: tracked },
-              { timeoutMs: this.mirrorTimeoutMs }
-            )
-          }
-        } else {
-          await client.removeCatalog({ source: sourceId }, { timeoutMs: this.mirrorTimeoutMs })
-        }
+        await this.clearSourceOnHelper(sourceId, client, state)
         this.syncDaemonGeneration(client)
         state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
         state.snapshotComplete = false
@@ -1600,29 +1872,103 @@ export class TuffHelperRuntime {
         return true
       }
 
-      if (payload.kind === 'batch') {
+      if (payload.kind === 'snapshot') {
+        if (state.replacementEpoch !== payload.epoch) {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+          return false
+        }
+
+        await this.clearSourceOnHelper(sourceId, client, state)
+        this.syncDaemonGeneration(client)
+
+        if (state.replacementEpoch !== payload.epoch) {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+          this.invalidateSourceMirror(sourceId, true)
+          return false
+        }
+
+        if (payload.records.length === 0) {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+          state.snapshotComplete = false
+          state.inReplacement = false
+          this.lastLatencyMs = Math.max(0, this.now() - startedAt)
+          this.lastError = null
+          return true
+        }
+
         if (sourceId === FILE_PROVIDER_ID) {
           const upserts = payload.records
             .map(extractFileDeltaUpsert)
             .filter((entry): entry is DeltaEntry => entry !== null)
-          if (upserts.length === 0) return false
-          await client.applyFileDelta({ upserts }, { timeoutMs: this.mirrorTimeoutMs })
-          for (const entry of upserts) {
-            state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+          if (upserts.length === 0) {
+            state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+            this.invalidateSourceMirror(sourceId)
+            return false
+          }
+          try {
+            await client.applyFileDelta({ upserts }, { timeoutMs: this.mirrorTimeoutMs })
+          } finally {
+            for (const entry of upserts) {
+              state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+            }
           }
         } else {
           const items = payload.records
             .map(extractCatalogItemInput)
             .filter((entry): entry is CatalogItemInput => entry !== null)
-          if (items.length === 0) return false
+          if (items.length === 0) {
+            state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+            this.invalidateSourceMirror(sourceId)
+            return false
+          }
+          await client.upsertCatalog({ items }, { timeoutMs: this.mirrorTimeoutMs })
+        }
+
+        this.syncDaemonGeneration(client)
+        const restartedMidFlight = genBefore > 0 && this.daemonGeneration !== genBefore
+        const superseded = state.replacementEpoch !== payload.epoch
+        state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+        if (!restartedMidFlight && !superseded) {
+          this.markSourceSnapshotComplete(sourceId, client)
+        } else {
+          this.invalidateSourceMirror(sourceId, superseded)
+        }
+        this.mirroredBatches += 1
+        this.lastLatencyMs = Math.max(0, this.now() - startedAt)
+        this.lastError = null
+        return !restartedMidFlight && !superseded
+      }
+
+      if (payload.kind === 'batch') {
+        if (sourceId === FILE_PROVIDER_ID) {
+          const upserts = payload.records
+            .map(extractFileDeltaUpsert)
+            .filter((entry): entry is DeltaEntry => entry !== null)
+          if (upserts.length === 0) {
+            state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+            return false
+          }
+          try {
+            await client.applyFileDelta({ upserts }, { timeoutMs: this.mirrorTimeoutMs })
+          } finally {
+            for (const entry of upserts) {
+              state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+            }
+          }
+        } else {
+          const items = payload.records
+            .map(extractCatalogItemInput)
+            .filter((entry): entry is CatalogItemInput => entry !== null)
+          if (items.length === 0) {
+            state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+            return false
+          }
           await client.upsertCatalog({ items }, { timeoutMs: this.mirrorTimeoutMs })
         }
         this.syncDaemonGeneration(client)
         const restartedMidFlight = genBefore > 0 && this.daemonGeneration !== genBefore
         state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
-        if (payload.isFullSnapshot && !restartedMidFlight) {
-          this.markSourceSnapshotComplete(sourceId, client)
-        } else if (restartedMidFlight) {
+        if (restartedMidFlight) {
           this.invalidateSourceMirror(sourceId)
         }
         this.mirroredBatches += 1
@@ -1635,19 +1981,29 @@ export class TuffHelperRuntime {
       if (sourceId === FILE_PROVIDER_ID) {
         const upserts = Array.from(payload.fileUpserts.values())
         const removedPaths = Array.from(payload.fileRemovals)
-        if (upserts.length === 0 && removedPaths.length === 0) return false
-        await client.applyFileDelta(
-          {
-            ...(upserts.length > 0 ? { upserts } : {}),
-            ...(removedPaths.length > 0 ? { removedPaths } : {})
-          },
-          { timeoutMs: this.mirrorTimeoutMs }
-        )
-        for (const entry of upserts) {
-          state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+        if (upserts.length === 0 && removedPaths.length === 0) {
+          state.acknowledgedSeq = Math.max(state.acknowledgedSeq, seq)
+          return false
         }
-        for (const removed of removedPaths) {
-          state.mirroredFilePaths.delete(removed)
+        try {
+          await client.applyFileDelta(
+            {
+              ...(upserts.length > 0 ? { upserts } : {}),
+              ...(removedPaths.length > 0 ? { removedPaths } : {})
+            },
+            { timeoutMs: this.mirrorTimeoutMs }
+          )
+          for (const entry of upserts) {
+            state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+          }
+          for (const removed of removedPaths) {
+            state.mirroredFilePaths.delete(removed)
+          }
+        } catch (error) {
+          for (const entry of upserts) {
+            state.mirroredFilePaths.add(path.join(entry.dir, entry.name))
+          }
+          throw error
         }
       } else {
         const removedIds = Array.from(payload.catalogRemovals)

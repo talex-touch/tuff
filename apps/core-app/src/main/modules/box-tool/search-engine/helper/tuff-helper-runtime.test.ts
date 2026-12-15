@@ -1179,7 +1179,12 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
   })
 
   it('coalesces queued deltas and enforces bounded mirror queue overflow invalidation', async () => {
-    let releaseFirstWrite: (() => void) | null = null
+    const gate: { release: (() => void) | null } = { release: null }
+    const releaseGate = (): void => {
+      const fn = gate.release
+      gate.release = null
+      fn?.()
+    }
     let deltaCallCount = 0
     const appliedDeltas: Array<{ upserts?: unknown[]; removedPaths?: string[] }> = []
 
@@ -1192,7 +1197,7 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
         })
         if (deltaCallCount === 1) {
           await new Promise<void>((resolve) => {
-            releaseFirstWrite = resolve
+            gate.release = resolve
           })
         }
         return makeFileIndexStats(1)
@@ -1241,7 +1246,7 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
       path: '/coalesced.txt'
     })
 
-    releaseFirstWrite?.()
+    releaseGate()
     expect(await Promise.all([first, second, third])).toEqual([true, true, true])
     // Second and third coalesced into a single applyFileDelta with removedPaths=['/coalesced.txt'] and no upsert.
     expect(appliedDeltas).toHaveLength(2)
@@ -1250,7 +1255,7 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
 
     // 2. Overflow: block in-flight batch, fill maxPendingMirrorTasksPerSource=2 with non-coalescing batches, then overflow.
     deltaCallCount = 0
-    releaseFirstWrite = null
+    gate.release = null
     const mkBatch = (name: string): IndexedSourceRecordBatch => ({
       sourceId: 'file-provider',
       done: true,
@@ -1273,7 +1278,7 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
     expect(await overflowed).toBe(false)
     expect(await queued1).toBe(false)
     expect(await queued2).toBe(false)
-    releaseFirstWrite?.()
+    releaseGate()
     await inFlight
 
     const diag = runtime.getDiagnosticsSnapshot()
@@ -1281,28 +1286,241 @@ describe('TuffHelperRuntime delegation invariants, mirror queue & single-fallbac
     expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
   })
 
+  it('invalidates readiness when direct mutation helpers fail or fall back', async () => {
+    let failDirectDelta = false
+    let failDirectCatalog = false
+    const fakeClient = createFakeClient({
+      applyFileDelta: vi.fn(async () => {
+        if (failDirectDelta) {
+          throw new TuffHelperError('HELPER_RPC_ERROR', 'direct-delta-failed')
+        }
+        return makeFileIndexStats(1)
+      }),
+      upsertCatalog: vi.fn(async () => {
+        if (failDirectCatalog) {
+          throw new TuffHelperError('HELPER_RPC_ERROR', 'direct-catalog-failed')
+        }
+        return { totalItems: 1, affected: 1 }
+      })
+    })
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    expect(
+      await runtime.mirrorFullSnapshot('file-provider', [
+        {
+          sourceId: 'file-provider',
+          recordId: 'file:/docs/a.txt',
+          stableKey: '/docs/a.txt',
+          kind: 'file',
+          title: 'a.txt',
+          path: '/docs/a.txt'
+        }
+      ])
+    ).toBe(true)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+
+    failDirectDelta = true
+    const fileOutcome = await runtime.applyFileDeltaWithFallback(
+      { upserts: [{ dir: '/docs', name: 'b.txt', isDir: false }] },
+      () => makeFileIndexStats(2)
+    )
+    expect(fileOutcome.executor).toBe('fallback')
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+
+    expect(
+      await runtime.mirrorFullSnapshot('app-provider', [
+        {
+          sourceId: 'app-provider',
+          recordId: 'app:finder',
+          stableKey: '/System/Library/CoreServices/Finder.app',
+          kind: 'app',
+          title: 'Finder',
+          path: '/System/Library/CoreServices/Finder.app'
+        }
+      ])
+    ).toBe(true)
+    expect(runtime.isSourceDelegationReady('app-provider')).toBe(true)
+
+    failDirectCatalog = true
+    const catalogOutcome = await runtime.upsertCatalogWithFallback(
+      {
+        items: [{ id: 'app:notes', source: 'app-provider', title: 'Notes' }]
+      },
+      () => ({ totalItems: 2, affected: 1 })
+    )
+    expect(catalogOutcome.executor).toBe('fallback')
+    expect(runtime.isSourceDelegationReady('app-provider')).toBe(false)
+  })
+
+  it('prevents stale entry resurrection across concurrent clears, summary replacements, and failed clear recovery', async () => {
+    const helperFiles = new Set<string>()
+    const helperCatalog = new Map<string, string>()
+    let fileUpsertGate: { entered: () => void; wait: Promise<void> } | null = null
+    let catalogUpsertGate: { entered: () => void; wait: Promise<void> } | null = null
+    let failNextFileRemoval = false
+
+    const createGate = (): {
+      enteredPromise: Promise<void>
+      entered: () => void
+      wait: Promise<void>
+      release: () => void
+    } => {
+      let entered = (): void => {}
+      let release = (): void => {}
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      const wait = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { enteredPromise, entered, wait, release }
+    }
+
+    const fakeClient = createFakeClient({
+      applyFileDelta: vi.fn(async (params) => {
+        if (params.removedPaths && params.removedPaths.length > 0 && failNextFileRemoval) {
+          failNextFileRemoval = false
+          throw new TuffHelperError('HELPER_RPC_ERROR', 'transient-clear-error')
+        }
+        if (params.upserts && params.upserts.length > 0 && fileUpsertGate) {
+          const gate = fileUpsertGate
+          fileUpsertGate = null
+          gate.entered()
+          await gate.wait
+        }
+        for (const entry of params.upserts ?? []) {
+          helperFiles.add(path.join(entry.dir, entry.name))
+        }
+        for (const removed of params.removedPaths ?? []) {
+          helperFiles.delete(removed)
+        }
+        return makeFileIndexStats(helperFiles.size)
+      }),
+      upsertCatalog: vi.fn(async (params) => {
+        if (catalogUpsertGate) {
+          const gate = catalogUpsertGate
+          catalogUpsertGate = null
+          gate.entered()
+          await gate.wait
+        }
+        for (const item of params.items) {
+          helperCatalog.set(`${item.source}:${item.id}`, item.title)
+        }
+        return { totalItems: helperCatalog.size, affected: params.items.length }
+      }),
+      removeCatalog: vi.fn(async (params) => {
+        let affected = 0
+        for (const key of Array.from(helperCatalog.keys())) {
+          if (params.source && key.startsWith(`${params.source}:`)) {
+            helperCatalog.delete(key)
+            affected += 1
+          }
+        }
+        return { totalItems: helperCatalog.size, affected }
+      })
+    })
+
+    const runtime = trackRuntime(
+      new TuffHelperRuntime({
+        enabled: true,
+        createClient: () => fakeClient,
+        registerBeforeQuit: () => () => {}
+      })
+    )
+
+    const oldRec: IndexedSourceRecord = {
+      sourceId: 'file-provider',
+      recordId: 'file:/old.txt',
+      stableKey: '/old.txt',
+      kind: 'file',
+      title: 'old.txt',
+      path: '/old.txt'
+    }
+    const newRec: IndexedSourceRecord = {
+      sourceId: 'file-provider',
+      recordId: 'file:/new.txt',
+      stableKey: '/new.txt',
+      kind: 'file',
+      title: 'new.txt',
+      path: '/new.txt'
+    }
+
+    // 1. Concurrent mirrorClearSource during an in-flight mirrorFullSnapshot must leave helper empty and not ready.
+    const gate1 = createGate()
+    fileUpsertGate = { entered: gate1.entered, wait: gate1.wait }
+    const snapPromise = runtime.mirrorFullSnapshot('file-provider', [oldRec])
+    await gate1.enteredPromise
+    const clearPromise = runtime.mirrorClearSource('file-provider')
+    gate1.release()
+    expect(await snapPromise).toBe(false)
+    expect(await clearPromise).toBe(true)
+    expect(Array.from(helperFiles)).toEqual([])
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+
+    // 2. Concurrent summary-only replacement during in-flight catalog snapshot must keep source invalidated.
+    const gate2 = createGate()
+    catalogUpsertGate = { entered: gate2.entered, wait: gate2.wait }
+    const appSnapPromise = runtime.mirrorFullSnapshot('app-provider', [
+      {
+        sourceId: 'app-provider',
+        recordId: 'app:old',
+        stableKey: '/Applications/Old.app',
+        kind: 'app',
+        title: 'OldApp',
+        path: '/Applications/Old.app'
+      }
+    ])
+    await gate2.enteredPromise
+    expect(await runtime.mirrorIndexedBatch(undefined, 'app-provider')).toBe(false)
+    gate2.release()
+    expect(await appSnapPromise).toBe(false)
+    expect(runtime.isSourceDelegationReady('app-provider')).toBe(false)
+
+    // 3. Failed clear retains tracked paths so the next snapshot purges /old.txt cleanly (no resurrection).
+    expect(await runtime.mirrorFullSnapshot('file-provider', [oldRec])).toBe(true)
+    expect(Array.from(helperFiles)).toEqual(['/old.txt'])
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+
+    failNextFileRemoval = true
+    expect(await runtime.mirrorClearSource('file-provider')).toBe(false)
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(false)
+    expect(Array.from(helperFiles)).toEqual(['/old.txt'])
+
+    expect(await runtime.mirrorFullSnapshot('file-provider', [newRec])).toBe(true)
+    expect(Array.from(helperFiles)).toEqual(['/new.txt'])
+    expect(runtime.isSourceDelegationReady('file-provider')).toBe(true)
+  })
+
   it('falls back to provider.onSearch when hydrator returns null and forwards raw query.text string to hasSearchFilters', async () => {
     const fakeClient = createFakeClient({
-      searchFiles: vi.fn(async () => ({
-        items: [
-          {
-            path: '/docs/a.txt',
-            name: 'a.txt',
-            extension: 'txt',
-            isDir: false,
-            mtimeSec: 100,
-            mtimeMs: 100_000,
-            score: 90,
-            matchKind: 'substring',
-            matchedRanges: [[0, 1]]
-          }
-        ],
-        stalePaths: [],
-        totalIndexed: 1,
-        bitmapRejected: 0,
-        evaluatedCandidates: 1,
-        durationMs: 1
-      }))
+      searchFiles: vi.fn(
+        async (): Promise<FileSearchResult> => ({
+          items: [
+            {
+              path: '/docs/a.txt',
+              name: 'a.txt',
+              extension: 'txt',
+              isDir: false,
+              mtimeSec: 100,
+              mtimeMs: 100_000,
+              score: 90,
+              matchKind: 'substring',
+              matchedRanges: [[0, 1] as [number, number]]
+            }
+          ],
+          stalePaths: [],
+          totalIndexed: 1,
+          bitmapRejected: 0,
+          evaluatedCandidates: 1,
+          durationMs: 1
+        })
+      )
     })
     const runtime = trackRuntime(
       new TuffHelperRuntime({
