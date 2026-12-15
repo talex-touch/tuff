@@ -92,11 +92,13 @@ vi.mock('../../search-engine/search-logger', () => ({
 }))
 
 vi.mock('./everything-icon-cache', () => ({
-  EverythingIconCache: vi.fn(() => ({
-    get: iconCacheGetMock,
-    ensure: iconCacheEnsureMock,
-    clear: vi.fn()
-  }))
+  EverythingIconCache: vi.fn(function () {
+    return {
+      get: iconCacheGetMock,
+      ensure: iconCacheEnsureMock,
+      clear: vi.fn()
+    }
+  })
 }))
 
 import fs from 'node:fs'

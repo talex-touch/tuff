@@ -202,7 +202,9 @@ describe('txBaseSurface', () => {
     const addEventListener = vi.spyOn(HTMLElement.prototype, 'addEventListener')
     const removeEventListener = vi.spyOn(HTMLElement.prototype, 'removeEventListener')
 
-    vi.stubGlobal('MutationObserver', vi.fn(() => ({ observe, disconnect })))
+    vi.stubGlobal('MutationObserver', vi.fn(() => {
+      return { observe, disconnect }
+    }))
 
     const wrapper = mountSurface({
       attachTo: document.body,

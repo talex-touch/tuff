@@ -1,12 +1,10 @@
-/// <reference types="vitest" />
-
 import { fileURLToPath, URL } from 'node:url'
 import TouchPluginExport from '@talex-touch/unplugin-export-plugin/vite'
 import Vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
   base: './',

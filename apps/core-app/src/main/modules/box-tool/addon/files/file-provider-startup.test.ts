@@ -203,80 +203,94 @@ vi.mock('../../../../db/sqlite-retry', async (importOriginal) => {
 })
 
 vi.mock('./embedding-service', () => ({
-  EmbeddingService: vi.fn(() => ({
-    semanticSearch: vi.fn(async () => []),
-    close: vi.fn(async () => undefined),
-    // Read by the indexed-source evidence: null while embedding runs.
-    getUsageLimitPause: vi.fn(() => null)
-  }))
+  EmbeddingService: vi.fn(function () {
+    return {
+      semanticSearch: vi.fn(async () => []),
+      close: vi.fn(async () => undefined),
+      // Read by the indexed-source evidence: null while embedding runs.
+      getUsageLimitPause: vi.fn(() => null)
+    }
+  })
 }))
 
 vi.mock('./services/file-provider-watch-service', () => ({
-  FileProviderWatchService: vi.fn().mockImplementation((deps) => ({
-    // Constructor deps stash: the provider singleton constructs its services
-    // once at import, and afterEach's vi.clearAllMocks() wipes the
-    // constructor's mock.calls — the instance field survives.
-    __deps: deps,
-    loadFileIndexSettings: vi.fn(),
-    // A profile that never changed the file-index settings: derive from the real defaults so a
-    // new settings field cannot be silently missing from this fixture.
-    getCurrentSettings: vi.fn(() => ({ ...DEFAULT_FILE_INDEX_SETTINGS })),
-    getWatchPaths: vi.fn(() => deps.baseWatchPaths),
-    getNormalizedWatchPaths: vi.fn(() => deps.baseWatchPaths),
-    getPendingPermissionPaths: vi.fn(() => []),
-    isWatchPathRegistered: vi.fn(() => false),
-    isFileSystemSubscribed: vi.fn(() => false),
-    initializeBackgroundTaskService: watchServiceInitialize,
-    ensureFileSystemWatchers: watchServiceEnsure,
-    shouldRunAutoIndexing: vi.fn(async () => ({ allowed: false, reason: 'test' })),
-    applyWatchPaths: vi.fn(),
-    // The provider awaits the durable settings write; the mock mirrors the class API so a path
-    // that updates the setting cannot fall through to "not a function".
-    updateFileIndexSettings: vi.fn(async (patch: Partial<FileIndexSettings>) => ({
-      ...DEFAULT_FILE_INDEX_SETTINGS,
-      ...patch
-    })),
-    dispose: vi.fn()
-  }))
+  FileProviderWatchService: vi.fn().mockImplementation(function (deps) {
+    return {
+      // Constructor deps stash: the provider singleton constructs its services
+      // once at import, and afterEach's vi.clearAllMocks() wipes the
+      // constructor's mock.calls — the instance field survives.
+      __deps: deps,
+      loadFileIndexSettings: vi.fn(),
+      // A profile that never changed the file-index settings: derive from the real defaults so a
+      // new settings field cannot be silently missing from this fixture.
+      getCurrentSettings: vi.fn(() => ({ ...DEFAULT_FILE_INDEX_SETTINGS })),
+      getWatchPaths: vi.fn(() => deps.baseWatchPaths),
+      getNormalizedWatchPaths: vi.fn(() => deps.baseWatchPaths),
+      getPendingPermissionPaths: vi.fn(() => []),
+      isWatchPathRegistered: vi.fn(() => false),
+      isFileSystemSubscribed: vi.fn(() => false),
+      initializeBackgroundTaskService: watchServiceInitialize,
+      ensureFileSystemWatchers: watchServiceEnsure,
+      shouldRunAutoIndexing: vi.fn(async () => ({ allowed: false, reason: 'test' })),
+      applyWatchPaths: vi.fn(),
+      // The provider awaits the durable settings write; the mock mirrors the class API so a path
+      // that updates the setting cannot fall through to "not a function".
+      updateFileIndexSettings: vi.fn(async (patch: Partial<FileIndexSettings>) => ({
+        ...DEFAULT_FILE_INDEX_SETTINGS,
+        ...patch
+      })),
+      dispose: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./services/file-provider-opener-service', () => ({
-  FileProviderOpenerService: vi.fn(() => ({
-    getOpenerForExtension: vi.fn(async () => null),
-    // Shutdown drains the opener's own in-flight writes before it resolves; the provider awaits it.
-    close: vi.fn(async () => undefined)
-  }))
+  FileProviderOpenerService: vi.fn(function () {
+    return {
+      getOpenerForExtension: vi.fn(async () => null),
+      // Shutdown drains the opener's own in-flight writes before it resolves; the provider awaits it.
+      close: vi.fn(async () => undefined)
+    }
+  })
 }))
 
 vi.mock('./workers/file-reconcile-worker-client', () => ({
-  FileReconcileWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn()
-  }))
+  FileReconcileWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./workers/file-scan-worker-client', () => ({
-  FileScanWorkerClient: vi.fn(() => ({
-    scanBatches: fileScanBatches,
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn()
-  }))
+  FileScanWorkerClient: vi.fn(function () {
+    return {
+      scanBatches: fileScanBatches,
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./workers/icon-worker-client', () => ({
-  IconWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn(),
-    extract: vi.fn(async () => null)
-  }))
+  IconWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn(),
+      extract: vi.fn(async () => null)
+    }
+  })
 }))
 
 vi.mock('./workers/thumbnail-worker-client', () => ({
-  ThumbnailWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn(),
-    generate: vi.fn(async () => ({ status: 'unsupported', reason: 'test', durationMs: 0 }))
-  }))
+  ThumbnailWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn(),
+      generate: vi.fn(async () => ({ status: 'unsupported', reason: 'test', durationMs: 0 }))
+    }
+  })
 }))
 
 import { operationalErrorService } from '../../../observability'

@@ -79,14 +79,16 @@ describe('PluginInstaller', () => {
   })
 
   it('accepts success payload returned during finalizeInstall', async () => {
-    pluginResolverCtorMock.mockImplementation(() => ({
-      resolve: resolveMock.mockImplementation(async (callback) => {
-        callback({
-          event: { msg: 'success' },
-          type: 'success'
+    pluginResolverCtorMock.mockImplementation(function () {
+      return {
+        resolve: resolveMock.mockImplementation(async (callback) => {
+          callback({
+            event: { msg: 'success' },
+            type: 'success'
+          })
         })
-      })
-    }))
+      }
+    })
 
     const installer = new PluginInstaller(async () => true)
     const prepared: PreparedPluginInstall = {
@@ -108,14 +110,16 @@ describe('PluginInstaller', () => {
   })
 
   it('preserves user-owned local .tpex archives under os.tmpdir() across reject, scan-fail, and finalize', async () => {
-    pluginResolverCtorMock.mockImplementation(() => ({
-      resolve: resolveMock.mockImplementation(async (callback) => {
-        callback({
-          event: { msg: 'success' },
-          type: 'success'
+    pluginResolverCtorMock.mockImplementation(function () {
+      return {
+        resolve: resolveMock.mockImplementation(async (callback) => {
+          callback({
+            event: { msg: 'success' },
+            type: 'success'
+          })
         })
-      })
-    }))
+      }
+    })
 
     const tmpRoot = await fse.mkdtemp(path.join(os.tmpdir(), 'plugin-installer-local-'))
     const localTpexPath = path.join(tmpRoot, 'thirdparty-demo.tpex')
@@ -178,14 +182,16 @@ describe('PluginInstaller', () => {
   })
 
   it('removes installer-downloaded temp artifacts on discardPrepared and finalizeInstall', async () => {
-    pluginResolverCtorMock.mockImplementation(() => ({
-      resolve: resolveMock.mockImplementation(async (callback) => {
-        callback({
-          event: { msg: 'success' },
-          type: 'success'
+    pluginResolverCtorMock.mockImplementation(function () {
+      return {
+        resolve: resolveMock.mockImplementation(async (callback) => {
+          callback({
+            event: { msg: 'success' },
+            type: 'success'
+          })
         })
-      })
-    }))
+      }
+    })
 
     const remoteTemp = path.join(os.tmpdir(), `talex-plugin-${Date.now()}-a1b2c3d4e5f6.tpex`)
     const registryTemp = path.join(os.tmpdir(), `talex-plugin-${Date.now()}-112233445566.tpex`)
