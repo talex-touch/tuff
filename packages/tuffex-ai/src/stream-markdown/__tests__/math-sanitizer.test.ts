@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
-import { describe, expect, it } from 'vitest'
-import { mathExtension } from '../src/math-extension'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { loadKatex, mathExtension } from '../src/math-extension'
+
+beforeAll(async () => {
+  const katex = await loadKatex()
+  expect(katex).not.toBeNull()
+})
 
 /**
  * The one integration the unit tests cannot reach.

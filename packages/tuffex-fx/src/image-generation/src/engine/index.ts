@@ -14,6 +14,8 @@ export {
   effectiveCellSize,
   getFrameRate,
   getMaxDpr,
+  isThreeLoaded,
+  loadThree,
   renderInstanceOnce,
   setFrameRate,
   setInstanceCardBg,
@@ -28,7 +30,8 @@ export {
   setSharedFragmentShader,
   updateInstanceSize,
   type CreateInstanceOptions,
-  type Instance
+  type Instance,
+  type ThreeModule
 } from './renderer';
 
 export { FRAG_SRC as IMAGE_FRAGMENT_SHADER } from './shaders';
