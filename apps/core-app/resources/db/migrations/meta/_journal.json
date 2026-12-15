@@ -421,6 +421,13 @@
       "when": 1787529600000,
       "tag": "0059_secret_vault",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1787616000000,
+      "tag": "0060_session_orchestration",
+      "breakpoints": true
     }
   ]
 }

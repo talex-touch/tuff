@@ -246,10 +246,12 @@ describe('folder projects / native session schema', () => {
       unique: 0,
       columns: ['project_id', 'last_seen_at']
     })
+    // Migration 0060 relaxed 0048's single-column conversation unique index to composite
+    // (conversation_id, provider) so switching CLI executors on one conversation keeps both pointers.
     expect(await readIndexes(client!, 'local_ai_cli_sessions')).toContainEqual({
-      name: 'uniq_local_ai_cli_sessions_conversation',
+      name: 'uniq_local_ai_cli_sessions_conv_provider',
       unique: 1,
-      columns: ['conversation_id']
+      columns: ['conversation_id', 'provider']
     })
 
     expect(await readIndexes(client!, 'conversations')).toContainEqual({
@@ -378,10 +380,12 @@ describe('folder projects / native session schema', () => {
     // conversation. A NOT NULL column would have demanded a backfill the chain cannot produce.
     expect(conversationId).toMatchObject({ type: 'text', notnull: 0, dflt_value: null })
 
+    // Migration 0060 relaxed 0048's single-column conversation unique index to composite
+    // (conversation_id, provider) so switching CLI executors on one conversation keeps both pointers.
     expect(await readIndexes(client!, 'local_ai_cli_sessions')).toContainEqual({
-      name: 'uniq_local_ai_cli_sessions_conversation',
+      name: 'uniq_local_ai_cli_sessions_conv_provider',
       unique: 1,
-      columns: ['conversation_id']
+      columns: ['conversation_id', 'provider']
     })
 
     // No FK on purpose: the pointer is written when the first stream line names the native id,

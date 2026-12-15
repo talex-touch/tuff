@@ -8,6 +8,7 @@ export * from "./flow";
 export * from "./modules";
 export * from "./platform";
 export * from "./operational-error";
+export * from "./session-orchestration";
 export * from "./startup-info";
 export * from "./storage";
 export * from "./touch-app-core";

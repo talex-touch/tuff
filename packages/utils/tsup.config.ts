@@ -53,8 +53,10 @@ const ENTRIES = [
   'transport/events/types/index.ts',
   'transport/index.ts',
   'transport/sdk/domains/herdr.ts',
+  'transport/sdk/domains/session-orchestration.ts',
   'types/ai-orchestrator.ts',
   'types/intelligence.ts',
+  'types/session-orchestration.ts',
   'types/index.ts',
 ] as const
 
