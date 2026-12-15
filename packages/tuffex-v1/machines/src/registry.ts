@@ -145,16 +145,18 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
     }
 
     let cursor = lt + 1
-    while (cursor < len && /[A-Z0-9-]/i.test(source[cursor]!)) {
+    while (cursor < len && /[\w:-]/.test(source[cursor]!)) {
       cursor += 1
     }
     const tagName = source.slice(lt + 1, cursor)
-    if (!/^(?:Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)$/.test(tagName)) {
+    if (!/^[A-Z][\w:-]*$/i.test(tagName)) {
       i = Math.max(lt + 1, cursor)
       continue
     }
+    const isTuffexTag = /^(?:Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)$/.test(tagName)
 
     const attrs: Array<{ readonly name: string, readonly value: string }> = []
+    let selfClosing = false
     while (cursor < len) {
       while (cursor < len && /\s/.test(source[cursor]!)) {
         cursor += 1
@@ -167,6 +169,7 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
         break
       }
       if (ch === '/' && source[cursor + 1] === '>') {
+        selfClosing = true
         cursor += 2
         break
       }
@@ -214,10 +217,19 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
         }
         attrValue = source.slice(valStart, cursor)
       }
-      attrs.push({ name: attrName, value: attrValue })
+      if (isTuffexTag) {
+        attrs.push({ name: attrName, value: attrValue })
+      }
     }
 
-    tags.push({ tagName, attrs })
+    if (isTuffexTag) {
+      tags.push({ tagName, attrs })
+    }
+    else if (!selfClosing && (tagName.toLowerCase() === 'script' || tagName.toLowerCase() === 'style')) {
+      const closePattern = new RegExp(`</${tagName}\\s*>`, 'i')
+      const closeMatch = closePattern.exec(source.slice(cursor))
+      cursor = closeMatch ? cursor + closeMatch.index + closeMatch[0].length : len
+    }
     i = cursor
   }
 
