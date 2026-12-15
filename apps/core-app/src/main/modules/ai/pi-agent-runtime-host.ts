@@ -106,7 +106,7 @@ export interface PiWorkspaceAuthority {
   readonly onRunResult?: (run: AiOrchestratorRunRecord, failureDetail?: string) => Promise<void>
   readonly onEvent?: (event: PiRuntimeRunEvent) => Promise<void>
 }
-import { isUsageLimitError } from './usage-ledger/usage-limits'
+import { isUsageLimitError, usageLimitGate } from './usage-ledger/usage-limits'
 import { projectRunFailureDetail } from './run-failure-detail'
 
 export type PiRuntimeToolCallOutcome = {
@@ -1247,6 +1247,13 @@ export class PiAgentRuntimeHost {
             !ACP_ONLY_CLI_PROVIDER_IDS.has(providerId)
         )
         if (nonRecursiveProviders.length === 0) {
+          // Enforce global usage limits before failing on an unconfigured provider so runs blocked
+          // by the user's own usage limit always surface USAGE_LIMIT_REACHED without calling a model.
+          const admission = await usageLimitGate.admit({
+            capabilityId: 'text.chat',
+            signal: context.controller.signal
+          })
+          admission.release()
           throw createModelProviderUnconfiguredError()
         }
         allowedProviderIds = nonRecursiveProviders
@@ -1879,7 +1886,7 @@ export class PiAgentRuntimeHost {
     }
 
     const summary = summarizeNativeToolCall(request.toolId, toolName, request.input)
-    let serializedInput = '{}'
+    let serializedInput: string
     try {
       serializedInput =
         JSON.stringify(sanitizeToolOutputForRuntime(request.input ?? {}), null, 2) ?? '{}'

@@ -24,8 +24,14 @@ import { UnifiedToolCatalog } from './unified-tool-catalog'
 import { PI_CLI_PROVIDER_ID } from './providers/pi-cli-runtime'
 import {
   isRunInterruptedControlError,
+  isRunUsageLimitedError,
   readRunFailureDetail
 } from './pi-agent-runtime-control-error'
+import {
+  createUsageLimitError,
+  NO_USAGE_ADMISSION,
+  usageLimitGate
+} from './usage-ledger/usage-limits'
 
 const hostMocks = vi.hoisted(() => {
   const listeners = new Map<string, Array<(payload: unknown) => void>>()
@@ -2363,42 +2369,99 @@ describe('piAgentRuntimeHost protocol boundary', () => {
 
   describe('default-pi non-recursive provider resolution', () => {
     it('never falls back default-pi to pi-cli and fails explicitly with MODEL_PROVIDER_UNCONFIGURED when only pi-cli or nothing is configured', async () => {
-      const payload = startPayload()
-      payload.profile.id = 'default-pi'
-      payload.run.profileId = 'default-pi'
-      payload.profile.modelPreference = [PI_CLI_PROVIDER_ID]
+      const admitSpy = vi.spyOn(usageLimitGate, 'admit').mockResolvedValueOnce(NO_USAGE_ADMISSION)
+      try {
+        const payload = startPayload()
+        payload.profile.id = 'default-pi'
+        payload.run.profileId = 'default-pi'
+        payload.profile.modelPreference = [PI_CLI_PROVIDER_ID]
 
-      const host = new PiAgentRuntimeHost({
-        resolveDefaultPiProviderIds: () => [PI_CLI_PROVIDER_ID]
-      })
-      const execution = host.execute(payload)
-      const settled = execution.catch((error: unknown) => error)
-      await settleAsyncWork()
+        const host = new PiAgentRuntimeHost({
+          resolveDefaultPiProviderIds: () => [PI_CLI_PROVIDER_ID]
+        })
+        const execution = host.execute(payload)
+        const settled = execution.catch((error: unknown) => error)
+        await settleAsyncWork()
 
-      hostMocks.emit('message', {
-        type: 'model.request',
-        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
-        payload: {
-          requestId: 'req-default-pi-unconfigured',
+        hostMocks.emit('message', {
+          type: 'model.request',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-default-pi-unconfigured',
+            runId: payload.run.id,
+            step: 1,
+            systemPrompt: 'You are Tuff Pi.',
+            messages: [{ role: 'user', content: 'hello' }],
+            tools: [],
+            modelPreference: [PI_CLI_PROVIDER_ID]
+          }
+        })
+        await settleAsyncWork()
+
+        expect(admitSpy).toHaveBeenCalledTimes(1)
+        expect(intelligenceMocks.stream).not.toHaveBeenCalled()
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'run.failed',
           runId: payload.run.id,
-          step: 1,
-          systemPrompt: 'You are Tuff Pi.',
-          messages: [{ role: 'user', content: 'hello' }],
-          tools: [],
-          modelPreference: [PI_CLI_PROVIDER_ID]
-        }
-      })
-      await settleAsyncWork()
+          error: 'MODEL_REQUEST_FAILED: Model request failed.'
+        })
+        const failure = await settled
+        expect(readRunFailureDetail(failure)).toContain(MODEL_PROVIDER_UNCONFIGURED_CODE)
+      } finally {
+        admitSpy.mockRestore()
+      }
+    })
 
-      expect(intelligenceMocks.stream).not.toHaveBeenCalled()
-      hostMocks.emit('message', {
-        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
-        type: 'run.failed',
-        runId: payload.run.id,
-        error: 'MODEL_REQUEST_FAILED: Model request failed.'
-      })
-      const failure = await settled
-      expect(readRunFailureDetail(failure)).toContain(MODEL_PROVIDER_UNCONFIGURED_CODE)
+    it('surfaces USAGE_LIMIT_REACHED before MODEL_PROVIDER_UNCONFIGURED when the global usage limit is reached', async () => {
+      const admitSpy = vi.spyOn(usageLimitGate, 'admit').mockRejectedValueOnce(
+        createUsageLimitError('text.chat', {
+          key: 'requestsPerDay',
+          used: 1,
+          max: 1,
+          resetsAt: Date.now() + 60_000
+        })
+      )
+      try {
+        const payload = startPayload()
+        payload.profile.id = 'default-pi'
+        payload.run.profileId = 'default-pi'
+        payload.profile.modelPreference = []
+
+        const host = new PiAgentRuntimeHost({
+          resolveDefaultPiProviderIds: () => []
+        })
+        const execution = host.execute(payload)
+        const settled = execution.catch((error: unknown) => error)
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          type: 'model.request',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-default-pi-usage-limited',
+            runId: payload.run.id,
+            step: 1,
+            systemPrompt: 'You are Tuff Pi.',
+            messages: [{ role: 'user', content: 'hello' }],
+            tools: [],
+            modelPreference: []
+          }
+        })
+        await settleAsyncWork()
+
+        expect(intelligenceMocks.stream).not.toHaveBeenCalled()
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'run.failed',
+          runId: payload.run.id,
+          error: 'MODEL_REQUEST_FAILED: Model request failed.'
+        })
+        const failure = await settled
+        expect(isRunUsageLimitedError(failure)).toBe(true)
+      } finally {
+        admitSpy.mockRestore()
+      }
     })
 
     it('uses configured default HTTP / cli-config providers for default-pi without preferredProviderId=pi-cli', async () => {
