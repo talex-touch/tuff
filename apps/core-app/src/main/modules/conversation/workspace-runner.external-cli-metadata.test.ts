@@ -214,11 +214,6 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
     client = createClient({ url: `file:${join(tempDir, 'test.db')}` })
     db = drizzle(client, { schema })
     await migrate(db, { migrationsFolder })
-    // Enable post-0060 composite index to verify multi-provider state projection.
-    await client.execute('DROP INDEX IF EXISTS uniq_local_ai_cli_sessions_conversation')
-    await client.execute(
-      'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conv_provider ON local_ai_cli_sessions(conversation_id, provider) WHERE conversation_id IS NOT NULL'
-    )
     const now = Date.now()
     await db.insert(aiAgentProfiles).values({
       id: 'profile:cli:claude',

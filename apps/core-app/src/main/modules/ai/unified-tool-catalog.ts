@@ -14,7 +14,6 @@ import { StorageList } from '@talex-touch/utils/common/storage/constants'
 import { isBetaFeatureEnabled } from '../../../shared/beta-features'
 import { createLogger } from '../../utils/logger'
 import { isSecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
-import { getMainConfig } from '../storage'
 import { toolGatewayModule } from '../tool-gateway'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import { isRememberable, truncateForModel } from '../tool-gateway/tool-registry'
@@ -540,12 +539,39 @@ export function hashToolArgs(value: unknown): string {
   return createHash('sha256').update(stableStringifyToolArgs(value)).digest('hex')
 }
 
+export type SecretVaultEnabledReader = () => boolean
+
+let secretVaultEnabledReader: SecretVaultEnabledReader | null = null
+
+export function createMainStorageSecretVaultEnabledReader(deps: {
+  isMainStorageReady: () => boolean
+  getMainConfig: (key: StorageList.APP_SETTING) => unknown
+}): SecretVaultEnabledReader {
+  return () => {
+    try {
+      if (!deps.isMainStorageReady()) {
+        return false
+      }
+      const appSetting = deps.getMainConfig(StorageList.APP_SETTING) as
+        | Parameters<typeof isBetaFeatureEnabled>[0]
+        | undefined
+      return isBetaFeatureEnabled(appSetting, 'secretVault')
+    } catch {
+      return false
+    }
+  }
+}
+
+export function setSecretVaultEnabledReader(reader: SecretVaultEnabledReader | null): void {
+  secretVaultEnabledReader = reader
+}
+
 function defaultIsSecretVaultEnabled(): boolean {
+  if (!secretVaultEnabledReader) {
+    return false
+  }
   try {
-    const appSetting = getMainConfig(StorageList.APP_SETTING) as
-      | Parameters<typeof isBetaFeatureEnabled>[0]
-      | undefined
-    return isBetaFeatureEnabled(appSetting, 'secretVault')
+    return secretVaultEnabledReader() === true
   } catch {
     return false
   }

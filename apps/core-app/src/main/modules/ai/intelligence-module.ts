@@ -90,6 +90,10 @@ import {
   createMainStorageAutoResumeReader,
   setAutoResumeOnStartupReader
 } from './auto-resume-setting'
+import {
+  createMainStorageSecretVaultEnabledReader,
+  setSecretVaultEnabledReader
+} from './unified-tool-catalog'
 import { projectAiImportError } from './ai-import-error-projection'
 import { localKnowledgeEngine } from './intelligence-local-knowledge-engine'
 import { createLocalRuntimeKnowledgeEmbeddingPort } from './local-knowledge-embedding-port'
@@ -832,6 +836,9 @@ export class IntelligenceModule extends BaseModule<TalexEvents> {
     this.transport = runtime.transport
     setAutoResumeOnStartupReader(
       createMainStorageAutoResumeReader({ isMainStorageReady, getMainConfig })
+    )
+    setSecretVaultEnabledReader(
+      createMainStorageSecretVaultEnabledReader({ isMainStorageReady, getMainConfig })
     )
 
     intelligenceLog.info('Initializing Intelligence module')

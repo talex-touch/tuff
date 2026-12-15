@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../tool-gateway/tool-registry'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../utils/logger', () => ({
   createLogger: () => ({
@@ -18,14 +18,14 @@ vi.mock('../tool-gateway', () => ({
   }
 }))
 
-vi.mock('../storage', () => ({
-  getMainConfig: vi.fn(() => undefined)
-}))
-
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import { createToolRegistry } from '../tool-gateway/tool-registry'
 import { SecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
-import { UnifiedToolCatalog } from './unified-tool-catalog'
+import {
+  createMainStorageSecretVaultEnabledReader,
+  setSecretVaultEnabledReader,
+  UnifiedToolCatalog
+} from './unified-tool-catalog'
 
 function createFakeGatewayRegistry(): Map<string, ToolDefinition> {
   const tools: ToolDefinition[] = [
@@ -112,6 +112,52 @@ function createFakeGatewayRegistry(): Map<string, ToolDefinition> {
 }
 
 describe('UnifiedToolCatalog', () => {
+  afterEach(() => {
+    setSecretVaultEnabledReader(null)
+  })
+
+  it('defaults secretVault gating fail-closed and honors injected main-storage reader without static storage import', () => {
+    const registry = createFakeGatewayRegistry()
+    const catalog = new UnifiedToolCatalog({
+      getAgentTool: () => null,
+      createGatewayRegistry: () => registry
+    })
+
+    // Unregistered reader fails closed.
+    expect(catalog.listSurfaceGatewayToolIds('workspace')).not.toContain('tuff_vault_list')
+
+    // Storage not ready fails closed even if config would say enabled.
+    let storageReady = false
+    let config: unknown = { betaFeatures: { secretVault: true } }
+    setSecretVaultEnabledReader(
+      createMainStorageSecretVaultEnabledReader({
+        isMainStorageReady: () => storageReady,
+        getMainConfig: () => config
+      })
+    )
+    expect(catalog.listSurfaceGatewayToolIds('workspace')).not.toContain('tuff_vault_list')
+
+    // Storage ready + secretVault beta enabled surfaces vault tools.
+    storageReady = true
+    expect(catalog.listSurfaceGatewayToolIds('workspace')).toContain('tuff_vault_list')
+
+    // Reader errors fail closed.
+    setSecretVaultEnabledReader(() => {
+      throw new Error('storage read error')
+    })
+    expect(catalog.listSurfaceGatewayToolIds('workspace')).not.toContain('tuff_vault_list')
+
+    // Disabled config fails closed.
+    config = { betaFeatures: { secretVault: false } }
+    setSecretVaultEnabledReader(
+      createMainStorageSecretVaultEnabledReader({
+        isMainStorageReady: () => true,
+        getMainConfig: () => config
+      })
+    )
+    expect(catalog.listSurfaceGatewayToolIds('workspace')).not.toContain('tuff_vault_list')
+  })
+
   it('filters surface-safe gateway tools, excludes UI-only & duplicate MCP tools, and gates vault tools by beta flag', () => {
     const registry = createFakeGatewayRegistry()
     let vaultEnabled = false
