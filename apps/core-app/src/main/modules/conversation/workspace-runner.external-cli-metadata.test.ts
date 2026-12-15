@@ -1,0 +1,310 @@
+import type { Client } from '@libsql/client'
+import type { MainDatabase } from '../../db/db-write'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createClient } from '@libsql/client'
+import { drizzle } from 'drizzle-orm/libsql'
+import { migrate } from 'drizzle-orm/libsql/migrator'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { aiAgentProfiles, conversations } from '../../db/schema'
+import * as schema from '../../db/schema'
+import { upsertConversationExternalCliSession } from '../local-ai-cli/session-store'
+import { buildExternalCliExecutionMetadata, ConversationWorkspaceRunner } from './workspace-runner'
+
+const testDir = dirname(fileURLToPath(import.meta.url))
+const migrationsFolder = resolve(testDir, '../../../../resources/db/migrations')
+
+const mocks = vi.hoisted(() => ({
+  gatewayMode: 'review' as 'review' | 'full',
+  executeWorkspace: vi.fn(
+    async (_request: unknown, workspace: { onRunResult?: (r: unknown) => Promise<void> }) => {
+      await workspace?.onRunResult?.({
+        id: 'run-meta-1',
+        status: 'completed',
+        output: 'ok',
+        updatedAt: Date.now()
+      })
+    }
+  )
+}))
+
+let db: MainDatabase
+let client: Client
+let tempDir: string
+let workspaceRoot: string
+
+vi.mock('../database', () => ({ databaseModule: { getDb: () => db, getClient: () => client } }))
+vi.mock('../../db/db-write', () => ({
+  scheduleDbWrite: (_name: string, task: () => Promise<unknown>) => task()
+}))
+vi.mock('electron', () => ({
+  app: {
+    isPackaged: false,
+    isReady: () => true,
+    getPath: () => tempDir,
+    getAppPath: () => process.cwd(),
+    commandLine: {
+      appendSwitch: vi.fn(),
+      hasSwitch: vi.fn(() => false),
+      getSwitchValue: vi.fn(() => '')
+    }
+  },
+  BrowserWindow: { getAllWindows: vi.fn(() => []) },
+  ipcMain: { handle: vi.fn(), on: vi.fn(), removeHandler: vi.fn() },
+  MessageChannelMain: vi.fn(),
+  safeStorage: { isEncryptionAvailable: () => false }
+}))
+vi.mock('../tool-gateway', () => ({
+  toolGatewayModule: {
+    getGatewayState: () => ({ enabled: true, mode: mocks.gatewayMode, ready: true, tools: [] }),
+    requestConfirmation: vi.fn(async () => ({ approved: false, remember: false }))
+  }
+}))
+vi.mock('../ai/ai-cli-orchestrator', () => ({
+  aiCliOrchestrator: {
+    executeWorkspace: mocks.executeWorkspace,
+    getExternalCliState: vi.fn(() => null),
+    subscribeExternalCliState: vi.fn(() => () => undefined),
+    syncRunSteers: vi.fn(() => false),
+    cancel: vi.fn(() => false),
+    cancelPersistedRun: vi.fn(async () => undefined)
+  }
+}))
+vi.mock('../ai/intelligence-config', () => ({ ensureIntelligenceConfigLoaded: () => {} }))
+vi.mock('../ai/intelligence-provider-model-options', () => ({
+  getProviderModelOptions: () => []
+}))
+vi.mock('../ai/home-conversation-injection', () => ({
+  applyHomeConversationInjection: async (payload: unknown) => payload
+}))
+vi.mock('../ai/agents', () => ({
+  toolRegistry: { getTool: vi.fn() }
+}))
+vi.mock('../ai/intelligence-sdk', () => ({
+  tuffIntelligence: { stream: vi.fn() }
+}))
+vi.mock('../local-ai-cli/workspace-root', () => ({
+  resolveConversationWorkspaceRoot: async () => workspaceRoot,
+  peekConversationWorkspaceRoot: async () => workspaceRoot
+}))
+
+describe('buildExternalCliExecutionMetadata (fail-closed defaults & monotonic ceiling)', () => {
+  it('defaults fail-closed with undefined metadata when no opt-ins are present', () => {
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'claude',
+        settings: { mode: 'agent', profileId: 'profile:cli:claude' },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toBeUndefined()
+
+    // Non-boolean truthy strings must NEVER opt in to bridgeTuffMcp.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { bridgeTuffMcp: 'true', worktree: false },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toBeUndefined()
+  })
+
+  it('wires opt-in bridgeTuffMcp and worktree cleanly from settings or host override', () => {
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: {
+          externalCli: {
+            bridgeTuffMcp: true,
+            worktree: { enabled: true, baseRef: 'origin/master', branchPrefix: 'tuff/cli' }
+          }
+        },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toEqual({
+      bridgeTuffMcp: true,
+      worktree: { enabled: true, baseRef: 'origin/master', branchPrefix: 'tuff/cli' }
+    })
+
+    // Host override false suppresses settings opt-in.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { bridgeTuffMcp: true, worktree: true },
+        override: { bridgeTuffMcp: false, worktree: false },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toBeUndefined()
+  })
+
+  it('validates claudePermissionMode, rejects bypassPermissions, and never widens past review/manual ceiling', () => {
+    // Rejects bypassPermissions even in full/auto mode.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'claude',
+        settings: { claudePermissionMode: 'bypassPermissions' },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toBeUndefined()
+
+    // Under review gateway or manual profile, plan & manual pass; wider modes clamp down to manual.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'claude',
+        settings: { claudePermissionMode: 'plan' },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toEqual({ claudePermissionMode: 'plan' })
+
+    for (const wider of ['acceptEdits', 'dontAsk', 'auto'] as const) {
+      expect(
+        buildExternalCliExecutionMetadata({
+          kind: 'claude',
+          settings: { claudePermissionMode: wider },
+          gatewayMode: 'review',
+          profilePermissionMode: 'auto'
+        })
+      ).toEqual({ claudePermissionMode: 'manual' })
+
+      expect(
+        buildExternalCliExecutionMetadata({
+          kind: 'claude',
+          settings: { claudePermissionMode: wider },
+          gatewayMode: 'full',
+          profilePermissionMode: 'manual'
+        })
+      ).toEqual({ claudePermissionMode: 'manual' })
+    }
+
+    // Under full gateway + auto profile, valid wider modes pass through.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'claude',
+        settings: { claudePermissionMode: 'acceptEdits' },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toEqual({ claudePermissionMode: 'acceptEdits' })
+
+    // Non-claude external CLIs never receive claudePermissionMode.
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { claudePermissionMode: 'plan' },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toBeUndefined()
+  })
+})
+
+describe('ConversationWorkspaceRunner external CLI metadata & composite session projection', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks()
+    mocks.gatewayMode = 'review'
+    tempDir = await mkdtemp(join(tmpdir(), 'workspace-runner-ext-meta-'))
+    workspaceRoot = await realpath(tempDir)
+    client = createClient({ url: `file:${join(tempDir, 'test.db')}` })
+    db = drizzle(client, { schema })
+    await migrate(db, { migrationsFolder })
+    // Enable post-0060 composite index to verify multi-provider state projection.
+    await client.execute('DROP INDEX IF EXISTS uniq_local_ai_cli_sessions_conversation')
+    await client.execute(
+      'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conv_provider ON local_ai_cli_sessions(conversation_id, provider) WHERE conversation_id IS NOT NULL'
+    )
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:claude',
+      name: 'Claude Code',
+      description: 'Claude CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['claude-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+    await db.insert(conversations).values({
+      id: 'conv-ext-meta-1',
+      title: 'Test',
+      createdAt: now,
+      updatedAt: now
+    })
+  })
+
+  afterEach(async () => {
+    client.close()
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  it('forwards validated external CLI metadata into executeWorkspace and projects per-provider persisted nativeSessionId', async () => {
+    await upsertConversationExternalCliSession({
+      conversationId: 'conv-ext-meta-1',
+      provider: 'claude',
+      projectRoot: workspaceRoot,
+      nativeSessionId: 'claude-native-1'
+    })
+    await upsertConversationExternalCliSession({
+      conversationId: 'conv-ext-meta-1',
+      provider: 'codex',
+      projectRoot: workspaceRoot,
+      nativeSessionId: 'codex-native-1'
+    })
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined,
+      resolveExternalCliMetadata: () => ({
+        bridgeTuffMcp: true,
+        worktree: { enabled: true, baseRef: 'HEAD' },
+        claudePermissionMode: 'auto' // must clamp to manual because gateway=review & profile=manual
+      })
+    })
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+
+    const stateBefore = await runner.service.get('conv-ext-meta-1')
+    expect(stateBefore?.externalCli?.kind).toBe('claude')
+    expect(stateBefore?.externalCli?.nativeSessionId).toBe('claude-native-1')
+
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-meta-1',
+      text: 'Run Claude with metadata',
+      settings: {
+        mode: 'agent',
+        profileId: 'profile:cli:claude'
+      }
+    })
+
+    for (let i = 0; i < 40 && mocks.executeWorkspace.mock.calls.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    expect(mocks.executeWorkspace).toHaveBeenCalledTimes(1)
+    expect(mocks.executeWorkspace.mock.calls[0]?.[0]).toMatchObject({
+      profileId: 'profile:cli:claude',
+      sessionId: 'conv-ext-meta-1',
+      metadata: {
+        bridgeTuffMcp: true,
+        worktree: { enabled: true, baseRef: 'HEAD' },
+        claudePermissionMode: 'manual'
+      }
+    })
+    await runner.close()
+  })
+})

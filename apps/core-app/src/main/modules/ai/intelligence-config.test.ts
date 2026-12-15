@@ -1961,4 +1961,67 @@ describe('intelligence-config CLI provider defaults and Nexus priority', () => {
     storageMocks.emitConfigChanged()
     expect(storageMocks.getMainConfig.mock.calls.length).toBeGreaterThan(1)
   })
+
+  it('seeds all 5 ACP external CLIs into providers and text.chat bindings when their binaries are probed', async () => {
+    vi.resetModules()
+    vi.doMock('./providers/pi-cli-runtime', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('./providers/pi-cli-runtime')>()),
+      getResolvedOmpExecutable: () => null,
+      getResolvedPiExecutable: () => null,
+      getResolvedCodexExecutable: () => null,
+      getResolvedClaudeExecutable: () => null,
+      getResolvedAntigravityExecutable: () => '/mock/bin/agy',
+      getResolvedOpencodeExecutable: () => '/mock/bin/opencode',
+      getResolvedGeminiExecutable: () => '/mock/bin/gemini',
+      getResolvedKiroExecutable: () => '/mock/bin/kiro-cli',
+      getResolvedCursorExecutable: () => '/mock/bin/cursor-agent'
+    }))
+
+    try {
+      const config = await import('./intelligence-config')
+      const sdk = await import('./intelligence-sdk')
+      const updateConfigMock = sdk.tuffIntelligence.updateConfig as unknown as ReturnType<
+        typeof vi.fn
+      >
+      updateConfigMock.mockClear()
+
+      config.ensureIntelligenceConfigLoaded(true)
+
+      const applied = updateConfigMock.mock.calls.at(-1)?.[0] as {
+        providers: Array<{
+          id: string
+          enabled: boolean
+          defaultModel?: string
+          models?: Array<{ id: string }>
+        }>
+        capabilities: Record<string, { providers: Array<{ providerId: string; enabled: boolean }> }>
+      }
+      const expected = [
+        ['antigravity-cli', 'antigravity-acp'],
+        ['opencode-cli', 'opencode-acp'],
+        ['gemini-cli', 'gemini-acp'],
+        ['kiro-cli', 'kiro-acp'],
+        ['cursor-cli', 'cursor-acp']
+      ] as const
+
+      for (const [providerId, defaultModel] of expected) {
+        const provider = applied.providers.find((entry) => entry.id === providerId)
+        expect(provider, providerId).toMatchObject({
+          id: providerId,
+          enabled: false,
+          defaultModel,
+          models: [{ id: defaultModel }]
+        })
+        expect(
+          applied.capabilities['text.chat']?.providers.some(
+            (binding) => binding.providerId === providerId && binding.enabled !== false
+          ),
+          `${providerId} text.chat binding`
+        ).toBe(true)
+      }
+    } finally {
+      vi.doUnmock('./providers/pi-cli-runtime')
+      vi.resetModules()
+    }
+  })
 })

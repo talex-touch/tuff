@@ -755,8 +755,8 @@ export class AiOrchestratorStore {
 
       if (existing.length === 0) {
         if (isAvailable || spec.id === DEFAULT_PROFILE_ID || explicitProviderEnabled === true) {
-          const initialEnabled =
-            spec.id === DEFAULT_PROFILE_ID ? true : (explicitProviderEnabled ?? true)
+          const isExternalCliProfile = spec.id !== DEFAULT_PROFILE_ID
+          const initialEnabled = isExternalCliProfile ? (explicitProviderEnabled ?? true) : true
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}`,
             async () => {
@@ -767,11 +767,14 @@ export class AiOrchestratorStore {
                   id: spec.id,
                   name: spec.name,
                   description: spec.description,
+                  // TODO(Phase 0): once AiRuntimeProviderId expands beyond 'pi-core', seed
+                  // external CLI rows with their explicit runtime provider from CLI_DRIVER_REGISTRY
+                  // ('cli-acp' | 'cli-codex-app-server' | 'cli-claude-stream').
                   runtimeProvider: 'pi-core',
                   enabled: initialEnabled,
-                  systemPrompt: spec.systemPrompt,
+                  systemPrompt: isExternalCliProfile ? null : spec.systemPrompt,
                   modelPreference: JSON.stringify([spec.providerId]),
-                  allowedToolIds: JSON.stringify(defaultTools),
+                  allowedToolIds: isExternalCliProfile ? '[]' : JSON.stringify(defaultTools),
                   enabledSkillIds: '[]',
                   permissionPolicy: JSON.stringify({
                     mode: 'manual',

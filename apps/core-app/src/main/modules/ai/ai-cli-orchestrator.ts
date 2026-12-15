@@ -2322,12 +2322,19 @@ export class AiCliOrchestrator {
     return false
   }
 
-  /** Sync pending mid-turn steer items into an active Pi runtime run (next tool/step boundary). */
+  /**
+   * Sync pending mid-turn steer items into an active run.
+   * Routes to `CliAgentRuntimeHost` when the run is active on an external CLI,
+   * otherwise delegates to `PiAgentRuntimeHost`.
+   */
   syncRunSteers(
     runId: string,
     items: PiRuntimeSteerItem[],
     attachmentsById?: ReadonlyMap<string, IntelligenceMessageAttachment[]>
   ): boolean {
+    if (this.cliRuntimeHost.isRunActive(runId)) {
+      return this.cliRuntimeHost.syncSteers(runId, items, attachmentsById)
+    }
     return this.runtimeHost.syncSteers(runId, items, attachmentsById)
   }
 

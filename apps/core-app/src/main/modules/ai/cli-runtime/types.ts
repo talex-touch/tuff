@@ -15,11 +15,13 @@ import type {
   CliRuntimeKind,
   CliRuntimeProtocol,
   CliRuntimeSession,
+  CliRuntimeSteerOptions,
   CliRuntimeStreamEvent
 } from '@talex-touch/tuff-intelligence'
 import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import type { WorkspaceExternalCliState } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { DefaultHerdrAcpCapabilityBridge } from '../../herdr-core/acp-capability-bridge'
+import type { NativeSessionLeaseRegistry } from '../../local-ai-cli/native-session-lease'
 import type { PiWorkspaceAuthority } from '../pi-agent-runtime-host'
 import type {
   PiRuntimeRunEvent,
@@ -52,6 +54,7 @@ export type {
   CliRuntimeKind,
   CliRuntimeProtocol,
   CliRuntimeSession,
+  CliRuntimeSteerOptions,
   CliRuntimeStreamEvent,
   ReleaseWorktreeOptions,
   ReleaseWorktreeResult,
@@ -90,6 +93,7 @@ export type ExtendedCliRuntimeStreamEvent =
 export interface ExtendedCliRuntimeSession extends CliRuntimeSession {
   readonly nativeSessionId?: string
   readonly supportsSteering?: boolean
+  steer?: (content: string | AcpPromptContent[], options?: CliRuntimeSteerOptions) => Promise<void>
   getConfigOptions?: () => AcpConfigOption[]
   getModes?: () => AcpSessionModeState | undefined
   getAvailableCommands?: () => CliAvailableCommand[]
@@ -249,6 +253,7 @@ export interface CliAgentRuntimeHostOptions {
   ) => ValidClaudePermissionMode | undefined | Promise<ValidClaudePermissionMode | undefined>
   sessionStore?: CliNativeSessionStore | null
   sessionIdleTtlMs?: number
+  leaseRegistry?: NativeSessionLeaseRegistry
   sanitizeToolOutput?: (value: unknown) => unknown
   worktreeManager?: GitWorktreeManager
   resolveDriver?: (kind: CliRuntimeKind) => Promise<CliDriverResolution>

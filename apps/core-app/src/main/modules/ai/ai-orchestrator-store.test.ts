@@ -844,4 +844,30 @@ describe('AiOrchestratorStore local CLI profile control-plane convergence', () =
       codexSpy.mockRestore()
     }
   })
+
+  it('seeds external CLI profiles without unused Pi allowedToolIds or systemPrompt while keeping default-pi seeded', async () => {
+    const codexSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CODEX_CLI_PROFILE_ID)!
+    const claudeSpec = LOCAL_CLI_PROFILE_SPECS.find((s) => s.id === CLAUDE_CLI_PROFILE_ID)!
+    const codexSpy = vi.spyOn(codexSpec, 'getExecutable').mockReturnValue('/mock/bin/codex')
+    const claudeSpy = vi.spyOn(claudeSpec, 'getExecutable').mockReturnValue('/mock/bin/claude')
+
+    try {
+      const store = new AiOrchestratorStore(undefined, { read: () => null })
+      await store.syncLocalCliProfiles()
+
+      const defaultPi = await store.getProfile('default-pi')
+      const codex = await store.getProfile(CODEX_CLI_PROFILE_ID)
+      const claude = await store.getProfile(CLAUDE_CLI_PROFILE_ID)
+
+      expect(defaultPi?.allowedToolIds.length).toBeGreaterThan(0)
+      expect(defaultPi?.systemPrompt).toBeTruthy()
+      expect(codex?.allowedToolIds).toEqual([])
+      expect(codex?.systemPrompt).toBeUndefined()
+      expect(claude?.allowedToolIds).toEqual([])
+      expect(claude?.systemPrompt).toBeUndefined()
+    } finally {
+      codexSpy.mockRestore()
+      claudeSpy.mockRestore()
+    }
+  })
 })

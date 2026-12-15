@@ -25,15 +25,30 @@ import {
   getVoiceCapabilityRecommendedModels
 } from '@talex-touch/utils/intelligence/voice-asr'
 import {
+  ANTIGRAVITY_CLI_ORIGIN,
+  ANTIGRAVITY_CLI_PROVIDER_ID,
   CLAUDE_CLI_ORIGIN,
   CLAUDE_CLI_PROVIDER_ID,
   CODEX_CLI_ORIGIN,
   CODEX_CLI_PROVIDER_ID,
+  CURSOR_CLI_ORIGIN,
+  CURSOR_CLI_PROVIDER_ID,
+  GEMINI_CLI_ORIGIN,
+  GEMINI_CLI_PROVIDER_ID,
+  KIRO_CLI_ORIGIN,
+  KIRO_CLI_PROVIDER_ID,
   OMP_CLI_ORIGIN,
   OMP_CLI_PROVIDER_ID,
+  OPENCODE_CLI_ORIGIN,
+  OPENCODE_CLI_PROVIDER_ID,
+  getResolvedAntigravityExecutable,
   getResolvedClaudeExecutable,
   getResolvedCodexExecutable,
+  getResolvedCursorExecutable,
+  getResolvedGeminiExecutable,
+  getResolvedKiroExecutable,
   getResolvedOmpExecutable,
+  getResolvedOpencodeExecutable,
   getResolvedPiExecutable,
   isPiCliProviderConfig
 } from './providers/pi-cli-runtime'
@@ -89,6 +104,44 @@ function resolveCapabilityFallbackModels(
   return CAPABILITY_FALLBACK_MODELS[capabilityId]?.[providerType] ?? []
 }
 
+const ACP_CLI_MODEL_RESOLVERS: ReadonlyArray<{
+  readonly providerId: string
+  readonly origin: string
+  readonly defaultModelId: string
+  readonly getExecutable: () => string | null | undefined
+}> = Object.freeze([
+  {
+    providerId: ANTIGRAVITY_CLI_PROVIDER_ID,
+    origin: ANTIGRAVITY_CLI_ORIGIN,
+    defaultModelId: 'antigravity-acp',
+    getExecutable: getResolvedAntigravityExecutable
+  },
+  {
+    providerId: OPENCODE_CLI_PROVIDER_ID,
+    origin: OPENCODE_CLI_ORIGIN,
+    defaultModelId: 'opencode-acp',
+    getExecutable: getResolvedOpencodeExecutable
+  },
+  {
+    providerId: GEMINI_CLI_PROVIDER_ID,
+    origin: GEMINI_CLI_ORIGIN,
+    defaultModelId: 'gemini-acp',
+    getExecutable: getResolvedGeminiExecutable
+  },
+  {
+    providerId: KIRO_CLI_PROVIDER_ID,
+    origin: KIRO_CLI_ORIGIN,
+    defaultModelId: 'kiro-acp',
+    getExecutable: getResolvedKiroExecutable
+  },
+  {
+    providerId: CURSOR_CLI_PROVIDER_ID,
+    origin: CURSOR_CLI_ORIGIN,
+    defaultModelId: 'cursor-acp',
+    getExecutable: getResolvedCursorExecutable
+  }
+])
+
 function resolveDeclaredModels(
   provider: IntelligenceProviderConfig,
   capabilityId: string,
@@ -108,6 +161,17 @@ function resolveDeclaredModels(
 
   if (provider.id === CLAUDE_CLI_PROVIDER_ID || provider.metadata?.origin === CLAUDE_CLI_ORIGIN) {
     return getResolvedClaudeExecutable() === null ? [] : listClaudeCliModels()
+  }
+
+  for (const acpSpec of ACP_CLI_MODEL_RESOLVERS) {
+    if (provider.id === acpSpec.providerId || provider.metadata?.origin === acpSpec.origin) {
+      if (acpSpec.getExecutable() === null) return []
+      return normalizeStringList([
+        ...providerModelIds(provider),
+        defaultModel,
+        acpSpec.defaultModelId
+      ])
+    }
   }
 
   const fallbackModels = resolveCapabilityFallbackModels(capabilityId, provider.type)

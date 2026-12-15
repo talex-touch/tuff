@@ -30,6 +30,7 @@ import type {
   CliPermissionRequest,
   CliRuntimeClient,
   CliRuntimeSession,
+  CliRuntimeSteerOptions,
   CliRuntimeStreamEvent,
   CliRuntimeToolCall,
 } from './types'
@@ -423,7 +424,7 @@ export interface AcpClientOptions {
 
 export class AcpSession implements CliRuntimeSession {
   readonly protocol = 'acp' as const
-  readonly supportsSteering: boolean
+  private _supportsSteering: boolean
   private _currentModel?: string
   private _lastStopReason?: string
   public configOptions: AcpConfigOption[]
@@ -431,6 +432,10 @@ export class AcpSession implements CliRuntimeSession {
   public availableCommands: AcpAvailableCommand[] = []
   private activeEventSink: ((event: CliRuntimeStreamEvent) => void) | null = null
   private readonly unsubscribeUpdates: () => void
+
+  get supportsSteering(): boolean {
+    return this._supportsSteering
+  }
 
   get nativeSessionId(): string {
     return this.sessionId
@@ -455,7 +460,7 @@ export class AcpSession implements CliRuntimeSession {
     this.modes = modes
       ? { ...modes, availableModes: [...modes.availableModes] }
       : undefined
-    this.supportsSteering = supportsSteering ?? client.supportsSteering
+    this._supportsSteering = supportsSteering ?? client.supportsSteering
     this.syncDerivedStateFromConfigOptions(false)
     this.unsubscribeUpdates = this.client.onSessionUpdate(this.sessionId, (notification) => {
       this.handleSessionUpdate(notification)
@@ -888,6 +893,34 @@ export class AcpSession implements CliRuntimeSession {
       if (this.activeEventSink === pushEvent) {
         this.activeEventSink = null
       }
+    }
+  }
+
+  async steer(
+    content: string | AcpPromptContent[],
+    options: CliRuntimeSteerOptions = {},
+  ): Promise<void> {
+    if (options.signal?.aborted)
+      return
+    if (!this._supportsSteering) {
+      throw new Error('ACP session does not support mid-turn steering')
+    }
+    if (this.client.isClosed()) {
+      throw new Error('ACP client is closed')
+    }
+    const formattedPrompt: AcpPromptContent[]
+      = typeof content === 'string' ? [{ type: 'text', text: content }] : content
+    try {
+      await this.client.sendRequest('session/steer', {
+        sessionId: this.sessionId,
+        prompt: formattedPrompt,
+      })
+    }
+    catch (error) {
+      if (isJsonRpcMethodNotFoundError(error)) {
+        this._supportsSteering = false
+      }
+      throw error
     }
   }
 

@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => {
     piExecute: vi.fn(),
     piStop: vi.fn(async () => undefined),
     piCancel: vi.fn(() => false),
+    piSyncSteers: vi.fn(() => true),
     piIsRunActive: vi.fn(() => false),
     worktreeAcquire: vi.fn(async (opts: { runId: string; repoRoot: string }) => {
       const lease = {
@@ -331,6 +332,7 @@ vi.mock('./pi-agent-runtime-host', async (importOriginal) => {
       isRunActive = mocks.piIsRunActive
       execute = mocks.piExecute
       cancel = mocks.piCancel
+      syncSteers = mocks.piSyncSteers
     },
     resolvePiRuntimeToolSpecs: vi.fn(() => [])
   }
@@ -1449,6 +1451,98 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
       expect(mocks.runs.get('run-resume-append-fail')?.status).toBe('queued')
       expect(mocks.runs.get('run-resume-append-fail')?.metadata?.recoveryAttempts).toBeUndefined()
       expect(codexSpawnSpy).not.toHaveBeenCalled()
+    })
+
+    it('routes syncRunSteers to CliAgentRuntimeHost for active external CLI runs and falls back to Pi runtimeHost otherwise', async () => {
+      const steerCalls: unknown[] = []
+      let releaseTurn: (() => void) | undefined
+      const triggerReleaseTurn = (): void => {
+        const fn = releaseTurn
+        releaseTurn = undefined
+        fn?.()
+      }
+      let capturedRunId = ''
+
+      const fakeOmpClient = {
+        protocol: 'acp' as const,
+        agentInfo: { name: 'omp', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(() => fakeOmpClient),
+        close: vi.fn(async () => undefined),
+        createSession: vi.fn(async () => ({
+          sessionId: 'omp-orch-steer-1',
+          nativeSessionId: 'omp-orch-steer-1',
+          protocol: 'acp' as const,
+          supportsSteering: true,
+          steer: vi.fn(async (content: unknown) => {
+            steerCalls.push(content)
+          }),
+          promptStream: async function* () {
+            await new Promise<void>((resolve) => {
+              releaseTurn = resolve
+            })
+            yield { type: 'delta' as const, text: 'steered-omp-done' }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+      }
+      vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeOmpClient as unknown as OmpAcpClient)
+
+      mocks.profiles.set(OMP_CLI_PROFILE_ID, makeProfile(OMP_CLI_PROFILE_ID))
+      mocks.piSyncSteers.mockClear()
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      const events: Array<{ type: string; payload?: Record<string, unknown> }> = []
+      const runPromise = orchestrator.executeWorkspace(
+        {
+          objective: 'Run OMP with mid-turn steer',
+          profileId: OMP_CLI_PROFILE_ID,
+          sessionId: 'conv-orch-steer',
+          cwd: '/tmp'
+        },
+        {
+          conversationId: 'conv-orch-steer',
+          turnId: 'turn-orch-steer',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined,
+          onRunActive: (runId) => {
+            capturedRunId = runId
+          },
+          onEvent: async (event) => {
+            events.push({ type: event.type, payload: event.payload as Record<string, unknown> })
+          }
+        }
+      )
+
+      for (let i = 0; i < 40 && (!capturedRunId || !releaseTurn); i += 1) {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      expect(capturedRunId).toBeTruthy()
+
+      const items = [{ id: 's-1', text: 'Switch to quick check', createdAt: 1234 }]
+      expect(orchestrator.syncRunSteers(capturedRunId, items)).toBe(true)
+      expect(mocks.piSyncSteers).not.toHaveBeenCalled()
+
+      await new Promise((r) => setTimeout(r, 20))
+      expect(steerCalls).toEqual(['Switch to quick check'])
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'steer_consumed',
+          payload: { steerId: 's-1', text: 'Switch to quick check', createdAt: 1234 }
+        })
+      )
+
+      // Non-CLI runId routes to Pi runtimeHost.syncSteers
+      expect(orchestrator.syncRunSteers('pi-run-99', items)).toBe(true)
+      expect(mocks.piSyncSteers).toHaveBeenCalledWith('pi-run-99', items, undefined)
+
+      triggerReleaseTurn()
+      await expect(runPromise).resolves.toMatchObject({ output: 'steered-omp-done' })
+      await orchestrator.shutdown()
     })
   })
 })

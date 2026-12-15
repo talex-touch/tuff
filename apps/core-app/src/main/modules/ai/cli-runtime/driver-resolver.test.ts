@@ -404,5 +404,27 @@ describe('driver-resolver', () => {
         forceCleanup: true
       })
     })
+
+    it('keeps LocalAiCliModule ACP launch args aligned 1:1 with CLI_DRIVER_REGISTRY', async () => {
+      const { resolveCanonicalAcpArgs } = await import('./driver-resolver')
+      const { createLocalAiCliTaskSpec, resolveLocalAiCliAcpArgs } =
+        await import('../../local-ai-cli/provider-registry')
+
+      expect(resolveCanonicalAcpArgs('antigravity')).toEqual(['acp', '--process-per-session'])
+      expect(resolveLocalAiCliAcpArgs('antigravity')).toEqual(['acp', '--process-per-session'])
+      expect(createLocalAiCliTaskSpec('antigravity', 'hi', 'workspace-write').args).toEqual([
+        'acp',
+        '--process-per-session'
+      ])
+      expect(createLocalAiCliTaskSpec('antigravity', 'hi', 'workspace-read').args).toEqual([
+        'acp',
+        '--process-per-session',
+        '--sandbox'
+      ])
+      expect(resolveLocalAiCliAcpArgs('oh-my-pi')).toEqual(resolveCanonicalAcpArgs('omp'))
+      expect(resolveLocalAiCliAcpArgs('opencode')).toEqual(resolveCanonicalAcpArgs('opencode'))
+      expect(resolveLocalAiCliAcpArgs('kiro')).toEqual(resolveCanonicalAcpArgs('kiro'))
+      expect(resolveLocalAiCliAcpArgs('cursor')).toEqual(resolveCanonicalAcpArgs('cursor'))
+    })
   })
 })
