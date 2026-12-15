@@ -29,6 +29,7 @@ import {
 } from '~/modules/herdr/herdr-project-groups'
 import {
   isBareVersionToken,
+  isHerdrDetectedLocally,
   resolveHerdrSessionApp,
   useHerdrRuntime
 } from '~/modules/herdr/useHerdrRuntime'
@@ -95,6 +96,11 @@ const liveCount = herdr.liveCount
 const hasBlockedSession = herdr.hasBlockedSession
 const connectedMachines = computed(() => herdr.connectedMachines?.value ?? [])
 const herdrSessionName = computed(() => herdr.snapshot?.value?.session?.trim() || '')
+const hasLocalHerdr = computed(() => {
+  if (herdr.hasLocalHerdr) return herdr.hasLocalHerdr.value
+  return herdr.isConnected.value || isHerdrDetectedLocally(herdr.snapshot?.value)
+})
+const showHerdrSpace = computed(() => hasLocalHerdr.value || liveCount.value > 0)
 const showRailBadge = computed(
   () => collapsed.value && (liveCount.value > 0 || herdr.loading.value)
 )
@@ -462,7 +468,7 @@ const infoRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="collapsed" class="ShellHerdrSpace-Rail">
+  <div v-if="showHerdrSpace && collapsed" class="ShellHerdrSpace-Rail">
     <TxPopover
       v-if="showRailBadge"
       trigger="hover"
@@ -532,7 +538,7 @@ const infoRows = computed(() => {
   </div>
 
   <div
-    v-else
+    v-else-if="showHerdrSpace"
     class="ShellHerdrSpace"
     :class="{
       'is-expanded': expanded,

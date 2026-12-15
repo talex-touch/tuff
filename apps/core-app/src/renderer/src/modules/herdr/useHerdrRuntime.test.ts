@@ -115,6 +115,7 @@ import {
   HERDR_IIP_TERM_PROGRAM,
   HERDR_LAUNCH_EXTERNAL_CLI_EVENT,
   isBareVersionToken,
+  isHerdrDetectedLocally,
   matchSessionProject,
   resolveHerdrSessionApp,
   resolveHerdrSessionLocation,
@@ -758,5 +759,59 @@ describe('useHerdrRuntime', () => {
     })
 
     scope.stop()
+  })
+
+  it('detects local herdr presence from connection, binary, ownership, or socket state', () => {
+    expect(isHerdrDetectedLocally(null)).toBe(false)
+    expect(
+      isHerdrDetectedLocally({
+        connection: 'fallback-pty',
+        ownership: 'none',
+        binaryPath: null,
+        socketPath: null,
+        binary: {
+          source: 'missing',
+          path: null,
+          version: null,
+          platform: 'darwin',
+          arch: 'arm64',
+          supported: true,
+          installHint: null
+        }
+      })
+    ).toBe(false)
+
+    expect(isHerdrDetectedLocally({ connection: 'connected', ownership: 'none' })).toBe(true)
+    expect(
+      isHerdrDetectedLocally({
+        connection: 'fallback-pty',
+        ownership: 'none',
+        binaryPath: '/usr/local/bin/herdr-core'
+      })
+    ).toBe(true)
+    expect(
+      isHerdrDetectedLocally({
+        connection: 'fallback-pty',
+        ownership: 'none',
+        binaryPath: null,
+        binary: {
+          source: 'system',
+          path: '/opt/homebrew/bin/herdr-core',
+          version: '0.2.0',
+          platform: 'darwin',
+          arch: 'arm64',
+          supported: true,
+          installHint: null
+        }
+      })
+    ).toBe(true)
+    expect(
+      isHerdrDetectedLocally({
+        connection: 'reconnecting',
+        ownership: 'external',
+        binaryPath: null,
+        socketPath: '/tmp/herdr.sock'
+      })
+    ).toBe(true)
   })
 })

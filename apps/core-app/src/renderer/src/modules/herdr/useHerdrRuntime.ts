@@ -903,6 +903,22 @@ export function __resetHerdrRuntimeForTesting(): void {
   resetShellTerminalTabsForTesting()
 }
 
+/**
+ * Returns true when a local `herdr-core` installation or active runtime has been detected on this
+ * machine (connected daemon, active ownership, discovered socket, or resolved local binary).
+ */
+export function isHerdrDetectedLocally(
+  snapshot: Partial<HerdrRuntimeSnapshot> | null | undefined
+): boolean {
+  if (!snapshot) return false
+  if (snapshot.connection === 'connected') return true
+  if (snapshot.ownership === 'external' || snapshot.ownership === 'managed') return true
+  if (typeof snapshot.binaryPath === 'string' && snapshot.binaryPath.trim().length > 0) return true
+  if (snapshot.binary && snapshot.binary.source !== 'missing') return true
+  if (typeof snapshot.socketPath === 'string' && snapshot.socketPath.trim().length > 0) return true
+  return false
+}
+
 export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
   if (options.subscribe !== false) {
     ensureSubscribed()
@@ -936,6 +952,7 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
   const isFallback = computed(
     () => connection.value === 'fallback-pty' || connection.value === 'unavailable'
   )
+  const hasLocalHerdr = computed(() => isHerdrDetectedLocally(snapshot.value))
 
   const projectedSessions = computed<HerdrProjectedSession[]>(() => {
     const rawSessions = snapshot.value?.sessions ?? []
@@ -1217,6 +1234,7 @@ export function useHerdrRuntime(options: { subscribe?: boolean } = {}) {
     templates,
     isConnected,
     isFallback,
+    hasLocalHerdr,
     sessions,
     liveSessions,
     finishedSessions,
