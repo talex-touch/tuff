@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import path from 'node:path'
 import fse from 'fs-extra'
@@ -624,7 +625,7 @@ type PluginUninstallDisposition = {
 }
 
 type PluginFixture = ITouchPlugin & {
-  getActivationIdentity: ReturnType<typeof vi.fn>
+  getActivationIdentity: Mock<() => PluginActivationIdentity>
 }
 
 interface ActualManagerHarness {

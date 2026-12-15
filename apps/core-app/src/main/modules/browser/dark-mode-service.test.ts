@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import type { DarkModeGuestWebContents } from './dark-mode-service'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,9 +14,9 @@ interface FakeDarkModeGuest extends DarkModeGuestWebContents {
   emitter: EventEmitter
   setUrl: (url: string) => void
   destroy: () => void
-  insertCSS: ReturnType<typeof vi.fn>
-  removeInsertedCSS: ReturnType<typeof vi.fn>
-  executeJavaScript: ReturnType<typeof vi.fn>
+  insertCSS: Mock<DarkModeGuestWebContents['insertCSS']>
+  removeInsertedCSS: Mock<DarkModeGuestWebContents['removeInsertedCSS']>
+  executeJavaScript: Mock<DarkModeGuestWebContents['executeJavaScript']>
   insertedKeys: string[]
   removedKeys: string[]
 }
@@ -28,15 +29,17 @@ function createFakeGuest(id: number, initialUrl = 'https://example.com/'): FakeD
   const insertedKeys: string[] = []
   const removedKeys: string[] = []
 
-  const insertCSS = vi.fn(async () => {
+  const insertCSS = vi.fn<DarkModeGuestWebContents['insertCSS']>(async () => {
     const key = `css-key-${id}-${++keySeq}`
     insertedKeys.push(key)
     return key
   })
-  const removeInsertedCSS = vi.fn(async (key: string) => {
-    removedKeys.push(key)
-  })
-  const executeJavaScript = vi.fn(async () => false)
+  const removeInsertedCSS = vi.fn<DarkModeGuestWebContents['removeInsertedCSS']>(
+    async (key: string) => {
+      removedKeys.push(key)
+    }
+  )
+  const executeJavaScript = vi.fn<DarkModeGuestWebContents['executeJavaScript']>(async () => false)
 
   return {
     id,

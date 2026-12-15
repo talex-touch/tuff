@@ -280,7 +280,9 @@ function createDbUtils() {
     getRecommendationCache: vi.fn(
       async (_cacheKey: string): Promise<RecommendationCacheRecord | null> => null
     ),
-    setRecommendationCache: vi.fn(async () => undefined),
+    setRecommendationCache: vi.fn<
+      (_cacheKey: string, _items: unknown[], _expiresAt?: Date) => Promise<void>
+    >(async () => undefined),
     getUsageStatsBatch: vi.fn(
       async (_keys: Array<{ sourceId: string; itemId: string }>) =>
         [] as ReturnType<typeof createUsageStats>[]
