@@ -2583,5 +2583,108 @@ describe('piAgentRuntimeHost protocol boundary', () => {
       expect(persistToolCallResult).toHaveBeenCalledTimes(1)
       await completeRun(payload, execution)
     })
+
+    it('clears bridged toolCatalog remembered read approvals on host.stop()', async () => {
+      const confirmMock = vi.fn(async () => ({ approved: true, remember: true }))
+      const catalog = new UnifiedToolCatalog({
+        getAgentTool: () => null,
+        createGatewayRegistry: () =>
+          new Map([
+            [
+              'tuff_herdr_list_sessions',
+              {
+                name: 'tuff_herdr_list_sessions',
+                risk: 'read',
+                summarize: () => 'List herdr sessions',
+                execute: async () => ({ output: '[]', isError: false })
+              }
+            ]
+          ]),
+        requestConfirmation: confirmMock,
+        isSecretVaultEnabled: () => false
+      })
+      toolMocks.getTool.mockReturnValue(null)
+
+      const specs = resolvePiRuntimeToolSpecs(['tuff_herdr_list_sessions'], { catalog })
+      const host = new PiAgentRuntimeHost({ toolCatalog: catalog })
+      const workspace = {
+        conversationId: 'conv-bridge-stop',
+        turnId: 'turn-bridge-stop-1',
+        projectId: null,
+        history: [],
+        assertAuthority: async () => undefined
+      }
+
+      const firstRun = startPayload()
+      firstRun.run.id = 'run-bridge-stop-1'
+      firstRun.run.sessionId = 'sess-bridge-stop'
+      firstRun.tools = specs
+      const firstExecution = host.execute(firstRun, workspace)
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          firstRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-1',
+            requestId: 'req-bridge-stop-1'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+
+      // Same session + same args reuses remembered approval before stop().
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          firstRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-2',
+            requestId: 'req-bridge-stop-2'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      await completeRun(firstRun, firstExecution)
+
+      // Stopping the host must clear both native and bridged toolCatalog approval buckets.
+      host.stop()
+
+      const secondRun = startPayload()
+      secondRun.run.id = 'run-bridge-stop-2'
+      secondRun.run.sessionId = 'sess-bridge-stop'
+      secondRun.tools = specs
+      const secondExecution = host.execute(secondRun, {
+        ...workspace,
+        turnId: 'turn-bridge-stop-2'
+      })
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          secondRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-3',
+            requestId: 'req-bridge-stop-3'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+      await completeRun(secondRun, secondExecution)
+    })
   })
 })

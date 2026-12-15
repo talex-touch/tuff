@@ -1079,7 +1079,7 @@ export class PiAgentRuntimeHost {
       context.reject(createRunInterruptedError())
     }
     this.activeRuns.clear()
-    this.rememberedApprovalsBySession.clear()
+    this.resetSessionApprovals()
     this.clearReadyTimeout()
     this.child?.kill()
     this.child = null
