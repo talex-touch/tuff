@@ -1,29 +1,69 @@
 name: Parse PR template flags
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
       - reopened
       - ready_for_review
       - synchronize
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to sync template labels for'
+        required: true
+        type: number
 
 permissions:
   pull-requests: write
   issues: write
-  contents: read
+
+concurrency:
+  group: pr-flags-${{ github.event.pull_request.number || inputs.pr_number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   apply-labels:
+    # GitHub's Dec 2026 public-repo policy blocks `pull_request_target` (`startup_failure`).
+    # Under `pull_request`, same-repo non-Dependabot PRs retain write permissions while fork
+    # and Dependabot PRs receive a read-only token and are skipped cleanly; maintainers can
+    # still sync labels for any PR via `workflow_dispatch` without executing PR code.
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.pull_request.head.repo != null
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && github.event.pull_request.user.login != 'dependabot[bot]'
+        && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Sync labels based on PR template
         uses: actions/github-script@v9
+        env:
+          PR_NUMBER_INPUT: ${{ inputs.pr_number }}
         with:
           script: |
-            const pr = context.payload.pull_request;
+            let pr = context.payload.pull_request;
+
+            if (!pr && context.eventName === 'workflow_dispatch') {
+              const rawPrNumber = (process.env.PR_NUMBER_INPUT ?? '').trim();
+              if (!/^\d+$/.test(rawPrNumber)) {
+                core.setFailed(`Invalid pr_number input: ${rawPrNumber}`);
+                return;
+              }
+              const parsedNumber = Number(rawPrNumber);
+              if (!Number.isSafeInteger(parsedNumber) || parsedNumber <= 0) {
+                core.setFailed(`Invalid pr_number input: ${rawPrNumber}`);
+                return;
+              }
+              const { data } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: parsedNumber,
+              });
+              pr = data;
+            }
 
             if (!pr) {
               core.info('No pull_request payload detected. Skipping label sync.');
