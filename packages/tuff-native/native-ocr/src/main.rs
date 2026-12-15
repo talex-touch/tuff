@@ -381,14 +381,14 @@ fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
         return HelperResponse::error(req.id, code, message);
     }
 
-    if let Some(lang) = req.language_hint.as_deref() {
-        if lang.contains('\0') {
-            return HelperResponse::error(
-                req.id,
-                "ERR_OCR_INVALID_REQUEST",
-                "languageHint contains an invalid NUL byte",
-            );
-        }
+    if let Some(lang) = req.language_hint.as_deref()
+        && lang.contains('\0')
+    {
+        return HelperResponse::error(
+            req.id,
+            "ERR_OCR_INVALID_REQUEST",
+            "languageHint contains an invalid NUL byte",
+        );
     }
 
     let image_bytes = match load_request_bytes(&req) {
