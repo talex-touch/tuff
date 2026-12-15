@@ -1,0 +1,277 @@
+<script lang="ts" name="HomeOrchestrationController" setup>
+import type {
+  OrchestrationAnswerInboxQuestionRequest,
+  OrchestrationBoardStatus,
+  OrchestrationCancelTaskRequest,
+  OrchestrationExtendBudgetRequest,
+  OrchestrationReadArtifactResult,
+  OrchestrationSessionSummary,
+  OrchestrationWithdrawInboxQuestionRequest
+} from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
+import { useTuffTransport } from '@talex-touch/utils/transport'
+import { createAgentWorkspaceSdk } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import { ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { toast } from 'vue-sonner'
+import { useHumanInbox } from '~/modules/orchestration/useHumanInbox'
+import { useSessionOrchestration } from '~/modules/orchestration/useSessionOrchestration'
+import HomeHumanInboxDrawer from './HomeHumanInboxDrawer.vue'
+import HomeLeadStatusStrip from './HomeLeadStatusStrip.vue'
+import HomeOrchestrationRail from './HomeOrchestrationRail.vue'
+
+/**
+ * Lazily mounted controller for Lead Tuffer orchestration surfaces (`HomeLeadStatusStrip`,
+ * `HomeOrchestrationRail`, `HomeHumanInboxDrawer`). Mounted only when
+ * `betaFeatures.sessionOrchestration` is true, keeping cold-start and single-session cost zero
+ * when the flag is off.
+ */
+const props = withDefaults(
+  defineProps<{
+    projectId?: string | null
+    conversationId?: string | null
+    isDirectExecutor?: boolean
+    executorLabel?: string
+    launchExternalCliInHerdr?: (profileId: string) => Promise<void>
+  }>(),
+  {
+    projectId: null,
+    conversationId: null,
+    isDirectExecutor: false,
+    executorLabel: '',
+    launchExternalCliInHerdr: undefined
+  }
+)
+
+const { t } = useI18n()
+const router = useRouter()
+const workspaceSdk = createAgentWorkspaceSdk(useTuffTransport())
+
+const railOpen = ref(false)
+const inboxOpen = ref(false)
+
+const orchestration = useSessionOrchestration({
+  enabled: true,
+  projectId: () => props.projectId ?? undefined
+})
+
+const inbox = useHumanInbox({
+  enabled: true
+})
+
+function openSession(sessionId: string): void {
+  inboxOpen.value = false
+  void router.push(`/home/c/${encodeURIComponent(sessionId)}`)
+}
+
+async function handleSteer(payload: { sessionId: string; message: string }): Promise<void> {
+  try {
+    await orchestration.sendSession({
+      sessionId: payload.sessionId,
+      message: payload.message,
+      mode: 'steer'
+    })
+    toast.success(t('home.orchestration.rail.steerSent'))
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleHandoffTerminal(session: OrchestrationSessionSummary): Promise<void> {
+  try {
+    const result = await workspaceSdk.handoffToTerminal({ conversationId: session.sessionId })
+    if (result?.address) {
+      await router.push(`/home/herdr/${encodeURIComponent(result.address)}`)
+      return
+    }
+    if (props.launchExternalCliInHerdr) {
+      await props.launchExternalCliInHerdr(session.executorProfileId)
+    }
+  } catch (error) {
+    toast.error(t('home.externalCli.handoffFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleCancelTask(payload: { taskId: string }): Promise<void> {
+  try {
+    await orchestration.cancelTask({ taskId: payload.taskId })
+    toast.success(t('home.orchestration.rail.taskCancelled'))
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleMergeBack(payload: {
+  sourceSessionId: string
+  targetSessionId?: string
+}): Promise<void> {
+  try {
+    await orchestration.transferSession({
+      action: 'merge_back',
+      sourceSessionId: payload.sourceSessionId,
+      ...(payload.targetSessionId ? { targetSessionId: payload.targetSessionId } : {})
+    })
+    toast.success(t('home.orchestration.rail.mergedBack'))
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleUpdateBoard(payload: {
+  scopeId: string
+  key: string
+  status: OrchestrationBoardStatus
+  summary: string
+  claimRepoBranch?: string | null
+}): Promise<void> {
+  try {
+    await orchestration.updateBoard(payload)
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleReadArtifact(artifactId: string): Promise<OrchestrationReadArtifactResult> {
+  return await orchestration.readArtifact({ artifactId })
+}
+
+async function handleAnswerQuestion(
+  request: OrchestrationAnswerInboxQuestionRequest
+): Promise<void> {
+  try {
+    await inbox.answerQuestion(request)
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleWithdrawQuestion(
+  request: OrchestrationWithdrawInboxQuestionRequest
+): Promise<void> {
+  try {
+    await inbox.withdrawQuestion(request)
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleExtendBudget(request: OrchestrationExtendBudgetRequest): Promise<void> {
+  try {
+    await inbox.extendBudget(request)
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
+async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): Promise<void> {
+  try {
+    await inbox.cancelTask(request)
+    toast.success(t('home.orchestration.rail.taskCancelled'))
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+</script>
+
+<template>
+  <div class="HomeOrchestrationController">
+    <div class="HomeOrchestrationController-StripBand">
+      <HomeLeadStatusStrip
+        :is-direct-executor="isDirectExecutor"
+        :executor-label="executorLabel"
+        :working-count="orchestration.workingCount.value"
+        :waiting-human-count="orchestration.waitingHumanCount.value"
+        :total-session-count="orchestration.sessions.value.length"
+        :pending-inbox-count="inbox.pendingCount.value"
+        :rail-open="railOpen"
+        :inbox-open="inboxOpen"
+        @toggle-rail="railOpen = !railOpen"
+        @open-inbox="inboxOpen = !inboxOpen"
+      />
+    </div>
+
+    <div v-show="railOpen" class="HomeOrchestrationController-RailSlot">
+      <HomeOrchestrationRail
+        :open="railOpen"
+        :sessions="orchestration.sessions.value"
+        :tasks="orchestration.tasks.value"
+        :board-items="orchestration.boardItems.value"
+        :active-conversation-id="conversationId"
+        :pending-inbox-count="inbox.pendingCount.value"
+        :loading="orchestration.loading.value"
+        :show-skeleton="orchestration.showSkeleton.value"
+        :error="orchestration.error.value"
+        :read-artifact="handleReadArtifact"
+        @close="railOpen = false"
+        @refresh="orchestration.refresh()"
+        @open-inbox="inboxOpen = true"
+        @open-session="openSession"
+        @steer="handleSteer"
+        @handoff-terminal="handleHandoffTerminal"
+        @cancel-task="handleCancelTask"
+        @merge-back="handleMergeBack"
+        @update-board="handleUpdateBoard"
+      />
+    </div>
+
+    <HomeHumanInboxDrawer
+      v-model:visible="inboxOpen"
+      :permission-approvals="inbox.permissionApprovals.value"
+      :human-questions="inbox.humanQuestions.value"
+      :budget-escalations="inbox.budgetEscalations.value"
+      :loading="inbox.loading.value"
+      :show-skeleton="inbox.showSkeleton.value"
+      :error="inbox.error.value"
+      :submitting-ids="inbox.submittingIds.value"
+      @refresh="inbox.refresh()"
+      @open-session="openSession"
+      @answer-question="handleAnswerQuestion"
+      @withdraw-question="handleWithdrawQuestion"
+      @extend-budget="handleExtendBudget"
+      @cancel-task="handleInboxCancelTask"
+    />
+  </div>
+</template>
+
+<style lang="scss" scoped>
+.HomeOrchestrationController {
+  display: contents;
+}
+
+.HomeOrchestrationController-StripBand {
+  grid-column: 1;
+  grid-row: 2;
+  position: relative;
+  z-index: var(--home-z-topbar, 6);
+  display: flex;
+  justify-content: center;
+  padding: 4px 16px 6px;
+  box-sizing: border-box;
+}
+
+.HomeOrchestrationController-RailSlot {
+  grid-column: 3;
+  grid-row: 1 / -1;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+</style>
