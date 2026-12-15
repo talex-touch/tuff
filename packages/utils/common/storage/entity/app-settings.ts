@@ -393,6 +393,7 @@ const _appSettingOriginData = {
     browserWorkspace: true,
     herdrRuntime: true,
     secretVault: false,
+    sessionOrchestration: false,
   },
   omniPanel: {
     enableShortcut: false,
