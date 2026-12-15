@@ -19,7 +19,7 @@ export function registerBuiltinAgents(): void {
   registerWorkflowAgent()
 }
 
-export { registerDataAgent } from './data-agent'
-export { registerFileAgent } from './file-agent'
-export { registerSearchAgent } from './search-agent'
-export { registerWorkflowAgent } from './workflow-agent'
+export { DATA_AGENT_ID, dataAgentDescriptor, registerDataAgent } from './data-agent'
+export { FILE_AGENT_ID, fileAgentDescriptor, registerFileAgent } from './file-agent'
+export { SEARCH_AGENT_ID, searchAgentDescriptor, registerSearchAgent } from './search-agent'
+export { WORKFLOW_AGENT_ID, workflowAgentDescriptor, registerWorkflowAgent } from './workflow-agent'

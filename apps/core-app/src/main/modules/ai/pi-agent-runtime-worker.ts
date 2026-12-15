@@ -662,11 +662,10 @@ function createTools(payload: PiRuntimeStartPayload): AgentTool[] {
         active.failure = error
         throw new Error(error)
       }
-      // Approval is the one tool error that ends the run: it waits for the user. Any other error -
-      // access denied, a missing file, a failing command - is this call's result. It goes back to
-      // the model as the tool result and the model decides what to do next; a run that then answers
-      // is a run that completed, not one that failed. What does end a run - a budget, a model
-      // request that failed, approval - sets `failure` where it happens.
+      // Interactive tool approvals resolve inline in the host (returning TOOL_APPROVAL_DENIED or
+      // TOOL_CONFIRMATION_UNAVAILABLE as structured isError tool results so the run continues).
+      // Only explicit durable/automation APPROVAL_REQUIRED: controls end the run to wait for
+      // out-of-band approval; every other error goes back to the model as the call's tool result.
       const response = await requestTool(payload.run.id, toolCallId, tool.id, params, signal)
       if (response.error) {
         if (response.error.startsWith('APPROVAL_REQUIRED:')) {
