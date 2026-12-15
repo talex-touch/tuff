@@ -18,7 +18,7 @@
     "@talex-touch/tuffex-v1-vue": "workspace:*",
     "@talex-touch/tuffex-v1-wc": "workspace:*",
     "@types/node": "catalog:dev",
-    "@types/react": "^19.0.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.0.0",
     "@vue/test-utils": "^2.4.11",
     "jsdom": "^26.1.0",
