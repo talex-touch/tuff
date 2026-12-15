@@ -105,3 +105,45 @@ Live audit findings on `katex@0.18.10` + `dompurify@3.5.1`:
 ## 6. Disposition for `#483`
 
 - **Keep `#483` OPEN** until Batch A (`protobufjs >=7.6.6`, `prosemirror-view >=1.42.3`, `tar >=7.5.24`) restores `pnpm audit --prod` to `0/0/0/0` and closes the renderer-bundled `prosemirror-view` High, and Batch B (`vitest 4.1.12+` plus resolving `eslint-plugin-format -> oxfmt -> tinypool >=2.1.2`, verified by a fresh `pnpm audit --json`) clears the 2 dev-only Critical alerts.
+
+---
+
+## 7. Post-Remediation Verification (2026-12-15, Batch A + Batch B)
+
+- **Commits**:
+  - **Batch A** (`7cc11ef60`): `pnpm-workspace.yaml` `overrides` (`protobufjs: 7.6.6`, `prosemirror-view: 1.42.3`, `tar: 7.5.24`; preserving `'@mapbox/node-pre-gyp>tar': 8.0.4`) + `pnpm-lock.yaml` refresh.
+  - **Batch B** (`d11f3e2af`): `vitest` catalog `^3.2.7 -> ^4.1.12`, `overrides.vitest: 'catalog:'`, `overrides['oxfmt>tinypool']: '>=2.1.2'`, 17 aligned workspace `package.json` manifests (including `@vitest/coverage-v8: ^4.1.12` in `packages/utils`), `pnpm-lock.yaml` refresh, and 5 Vitest 4 compatibility fixes (`apps/core-app/vitest.config.ts`, `packages/test/vitest.config.ts`, `edge-fade-mask.test.ts`, `picker.test.ts`, `WordLyricScroller.test.ts`).
+
+### Live Audit Results After Batch A + Batch B
+
+| Gate / Scope | Critical | High | Moderate | Low | Total | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `node scripts/check-prod-audit.mjs` (`--self-test` 19/19) | `0` | `0` | — | — | `0` | **PASS** (`0` allowlisted) |
+| `pnpm audit --prod --json` (`totalDependencies`: 1,106 = 899 prod + 207 optional) | `0` | `0` | `0` | `0` | `0` | **0/0/0/0 CLEAN** (`protobufjs@7.6.6`) |
+| `pnpm audit --json` full total (`totalDependencies`: 2,483; 915 prod / 1,377 dev / 350 optional, with overlap) | `0` | `26` | `9` | `0` | `35` | **0 Critical**, **0 shipped-runtime advisories**; 35 dev/build-only advisories remain |
+
+### Resolved Versions & Cleared Advisories
+
+- **Cleared (`9` baseline advisories across 5 packages)**:
+  - `protobufjs@7.6.6` (cleared `GHSA-vr58-973w-rrxh`, `GHSA-85hq-9rm8-3w8q` — `--prod` restored to `0/0/0/0`).
+  - `prosemirror-view@1.42.3` (cleared renderer-bundled High `GHSA-c8x8-7fp4-3x9w`).
+  - `tar@7.5.24` (cleared `GHSA-ph3c-p786-j4rp` while keeping `node-gyp@11.5.0` on `7.x` and `'@mapbox/node-pre-gyp>tar': 8.0.4` intact).
+  - `vitest@4.1.12` & `@vitest/*@4.1.12` (single resolved Vitest 4.1.12 graph across all 83 workspace projects; cleared `GHSA-82fw-gwwq-j7x9`, `GHSA-qxg6-89mg-rqv8`, and `tinypool@1.1.1`).
+  - `tinypool@2.2.0` via `'oxfmt>tinypool': '>=2.1.2'` (single resolved `tinypool` across lockfile; cleared Critical `GHSA-5gmw-xhrv-c9v3` and `GHSA-85c8-ppgw-ccpr`; live `oxfmt@0.35.0` `format()` smoke verified).
+- **Remaining 35 Dev/Build-Only Advisories (`0C / 26H / 9M / 0L`, zero production reachability)**:
+  - `tar@7.5.24`: `21` High, `1` Moderate (`22` total; all require `>=8.0.0` / `>=8.0.2`). Note: `4` newly-published `tar <8.0.0` High advisories (`GHSA-25mm-r35j-6hgm`, `GHSA-6wwr-g865-f46r`, `GHSA-98v3-7xjr-fg83`, `GHSA-72fp-85cc-g945`) entered the live GHSA feed between the pre- and post-remediation scans.
+  - `sharp@0.34.5` (`wrangler`/`miniflare` local dev simulator): `3` High.
+  - `@intlify/shared@10.0.8` (`@intlify/unplugin-vue-i18n` build plugin): `2` High, `1` Moderate.
+  - `css-what@7.0.0` (`apps/reverse-proxy-design` static Astro SVGO): `3` Moderate.
+  - `glob@10.5.0,7.2.3` (dev build/test/packaging helpers): `2` Moderate.
+  - `minimatch@10.2.5,9.0.9` (ESLint toolchain): `2` Moderate.
+
+### Runtime & Test Verification (`vitest@4.1.12`, `nice -n 10`, No Electron Launch)
+
+- `pnpm test:scripts` (`vitest.workspace-scripts.config.mjs`): `35/35` files (`399/399` tests) PASS.
+- `packages/tuffex-v1/{machines,parity,styles,tokens}`: `1/1` (`8`), `4/4` (`25`), `1/1` (`2`), `1/1` (`2`) PASS.
+- `apps/core-app` targeted unit suites (tool-gateway, mcp-host, auth sync-preferences, plugin-loaders, channel common, useAgentTools, omni-panel, global-shortcon, shortcut-trigger, `PrivacyDataSection`): `20/20` targeted files (`382/382` tests) PASS; renderer sweep excluding unbuilt vertical `dist/` entries (`356/356` files, `3,325` tests) PASS.
+- `packages/tuffex`: `198/198` files (`2,164/2,164` tests, including fixed `edge-fade-mask.test.ts` + `picker.test.ts` `41/41`) PASS.
+- Workspace & plugin suites: `packages/test` (`30/30`), `packages/utils` targeted + `polling-service`/`stream-client-error-cleanup` (`5/5`, `86/86`), `packages/pi-extension-tuff` (`1/1`, `28`), `packages/tuff-cli-core` (`12/12`, `88`), `packages/tuff-cli` (`6/6`), `packages/tuff-intelligence` (`16/16`, `93`), `packages/tuff-voice` (`9/9`, `114`), `packages/tuffex-react` (`15/15`, `199`), `packages/tuffex-wc` (`9/9`, `49`), `packages/eslint-plugin-tuffex` (`7/7`, `26`), `packages/unplugin-export-plugin` (`1/1`, `3`), `apps/nexus-api` (`21/21`, `162`), `apps/nexus-console` (`api-contract` `1/1`, `7`), `apps/tuff-web` (`2/2`, `19`), `plugins/clipboard-history` (`8/8`, `166`), `plugins/json-formatter` (`3/3`, `14`), `plugins/touch-music` (`3/3`, `14` + `5/5` `node:test`), `plugins/touch-translation` PASS.
+- ESLint (`--max-warnings=0`) on all 5 edited Vitest config/test files and live `oxfmt@0.35.0` -> `tinypool@2.2.0` `format()` smoke: PASS.
+- **Updated `#483` disposition**: Both Batch A and Batch B are implemented and verified (`--prod` `0/0/0/0`, full audit `0` Critical, `0` shipped-runtime advisories). Keep `#483` tracking only residual upstream dev-toolchain follow-ups (`tar@8` once `node-gyp` supports it, `wrangler`/`miniflare` `sharp`, `@intlify/unplugin-vue-i18n`, `minimatch`/`glob`/`css-what`) after PR merge.
