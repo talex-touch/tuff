@@ -1880,6 +1880,82 @@ importers:
         specifier: ^3.3.6
         version: 3.3.7(typescript@5.9.3)
 
+  packages/tuffex-v1/ai:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
+  packages/tuffex-v1/charts:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
+  packages/tuffex-v1/editors:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
+  packages/tuffex-v1/fx:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+
   packages/tuffex-v1/machines:
     devDependencies:
       '@types/node':
@@ -1897,6 +1973,18 @@ importers:
 
   packages/tuffex-v1/parity:
     devDependencies:
+      '@talex-touch/tuffex-v1-ai':
+        specifier: workspace:*
+        version: link:../ai
+      '@talex-touch/tuffex-v1-charts':
+        specifier: workspace:*
+        version: link:../charts
+      '@talex-touch/tuffex-v1-editors':
+        specifier: workspace:*
+        version: link:../editors
+      '@talex-touch/tuffex-v1-fx':
+        specifier: workspace:*
+        version: link:../fx
       '@talex-touch/tuffex-v1-machines':
         specifier: workspace:*
         version: link:../machines
@@ -1906,6 +1994,9 @@ importers:
       '@talex-touch/tuffex-v1-styles':
         specifier: workspace:*
         version: link:../styles
+      '@talex-touch/tuffex-v1-terminal':
+        specifier: workspace:*
+        version: link:../terminal
       '@talex-touch/tuffex-v1-tokens':
         specifier: workspace:*
         version: link:../tokens
@@ -1982,6 +2073,25 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.2)(jiti@2.7.0)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(lightningcss@1.33.0)(sass@1.101.0)(supports-color@10.2.2)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+
+  packages/tuffex-v1/terminal:
+    dependencies:
+      '@talex-touch/tuffex-v1-machines':
+        specifier: workspace:*
+        version: link:../machines
+      '@talex-touch/tuffex-v1-vue':
+        specifier: workspace:*
+        version: link:../vue
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.2
+        version: 24.13.2
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
 
   packages/tuffex-v1/tokens:
     devDependencies:

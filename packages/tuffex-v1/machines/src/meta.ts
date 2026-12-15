@@ -6,6 +6,7 @@ export interface TxComponentMeta {
   readonly category: 'action' | 'surface' | 'form' | 'navigation' | 'overlay' | 'feedback' | 'display' | 'layout' | 'typography'
   readonly surfaceRole: TxSurfaceRole
   readonly parts: readonly string[]
+  readonly propEnums?: Readonly<Record<string, readonly string[]>>
   readonly since: string
 }
 
@@ -36,6 +37,7 @@ export interface TxV1VerticalComponentMeta {
   readonly category: TxV1VerticalId
   readonly surfaceRole: TxSurfaceRole
   readonly parts: readonly string[]
+  readonly propEnums?: Readonly<Record<string, readonly string[]>>
   readonly description: string
   readonly since: string
 }

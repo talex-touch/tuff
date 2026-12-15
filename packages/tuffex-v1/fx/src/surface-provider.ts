@@ -2,12 +2,12 @@ import type { TxSurfaceMode, TxSurfaceScope } from '@talex-touch/tuffex-v1-machi
 import type { TxV1SurfaceRendererSpec } from '@talex-touch/tuffex-v1-vue'
 import type { PropType } from 'vue'
 import {
-  getTxV1SurfaceRenderer,
+  provideTxV1SurfaceRenderers,
   registerTxV1SurfaceRenderer,
   TxSurfaceProvider,
   useTxV1SurfaceRenderer,
 } from '@talex-touch/tuffex-v1-vue'
-import { defineComponent, h, watch } from 'vue'
+import { computed, defineComponent, h } from 'vue'
 
 export type TxV1FxIntensity = 'subtle' | 'medium' | 'strong'
 
@@ -18,23 +18,15 @@ export const FX_REFRACTION_RENDERER: TxV1SurfaceRendererSpec = Object.freeze({
   capabilities: Object.freeze(['backdrop-blur', 'specular-ring', 'chrome-isolation']),
 })
 
-let activeDisposer: (() => void) | null = null
-
 /**
- * Registers the Layer 2 optical refraction renderer into Layer 1's inversion
+ * Registers the Layer 2 optical refraction renderer into Layer 1's global inversion
  * registry without introducing any L1 -> L2 dependency.
  *
- * Idempotent: returns a teardown function that cleanly unregisters the renderer.
+ * Each call owns an independent registration token: disposing one handle never
+ * disables sibling registrations.
  */
 export function registerTuffexV1FxSurface(): () => void {
-  if (!getTxV1SurfaceRenderer('refraction')) {
-    activeDisposer = registerTxV1SurfaceRenderer(FX_REFRACTION_RENDERER)
-  }
-
-  return () => {
-    activeDisposer?.()
-    activeDisposer = null
-  }
+  return registerTxV1SurfaceRenderer(FX_REFRACTION_RENDERER)
 }
 
 export const TxV1SurfaceProvider = defineComponent({
@@ -58,16 +50,22 @@ export const TxV1SurfaceProvider = defineComponent({
     },
   },
   setup(props, { slots }) {
-    const renderer = useTxV1SurfaceRenderer('refraction')
-
-    const ensureRegistered = () => {
+    const inheritedRenderer = useTxV1SurfaceRenderer('refraction')
+    const scopedEntries = computed<ReadonlyMap<TxSurfaceMode, TxV1SurfaceRendererSpec | null>>(() => {
       if (props.autoRegister && props.mode === 'refraction') {
-        registerTuffexV1FxSurface()
+        return new Map<TxSurfaceMode, TxV1SurfaceRendererSpec | null>([
+          ['refraction', FX_REFRACTION_RENDERER],
+        ])
       }
-    }
+      return new Map<TxSurfaceMode, TxV1SurfaceRendererSpec | null>()
+    })
 
-    ensureRegistered()
-    watch(() => [props.autoRegister, props.mode], ensureRegistered)
+    // Provide per-subtree renderer registration so SSR requests never leak global state.
+    provideTxV1SurfaceRenderers(scopedEntries)
+
+    const effectiveRenderer = computed(() =>
+      scopedEntries.value.get('refraction') ?? inheritedRenderer.value,
+    )
 
     return () => h(
       'div',
@@ -77,7 +75,7 @@ export const TxV1SurfaceProvider = defineComponent({
         'data-mode': props.mode,
         'data-scope': props.scope,
         'data-intensity': props.intensity,
-        'data-fx-renderer': renderer.value ? renderer.value.id : 'unregistered',
+        'data-fx-renderer': effectiveRenderer.value ? effectiveRenderer.value.id : 'unregistered',
       },
       [
         h(

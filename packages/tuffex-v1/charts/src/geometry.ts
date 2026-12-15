@@ -155,9 +155,14 @@ export function computeBarGeometry(
     0,
   )
   const safeMax = maxVal > 0 ? maxVal : 1
-  const gap = Math.max(2, Math.min(options.gap ?? 10, plotW / Math.max(2, data.length * 2)))
-  const totalGap = gap * Math.max(0, data.length - 1)
-  const barWidth = Math.max(4, (plotW - totalGap) / data.length)
+  const count = data.length
+  const requestedGap = Math.max(0, Number.isFinite(options.gap) ? (options.gap as number) : 10)
+  const maxTotalGap = count > 1 ? Math.max(0, plotW - count) : 0
+  const gap = count > 1
+    ? Math.min(requestedGap, plotW / Math.max(2, count * 2), maxTotalGap / (count - 1))
+    : 0
+  const totalGap = gap * Math.max(0, count - 1)
+  const barWidth = Math.max(0.5, (plotW - totalGap) / count)
   const fallbackTone = options.defaultTone ?? 'primary'
 
   const bars: TxV1BarRect[] = data.map((datum, index) => {

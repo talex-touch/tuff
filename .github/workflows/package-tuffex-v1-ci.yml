@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   tuffex-v1:
-    name: CI - tuffex-v1 (tokens, styles, machines, vue, react, wc, parity)
+    name: CI - tuffex-v1 (L0, L1, L2 verticals, parity)
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -56,6 +56,14 @@ jobs:
           pnpm -C packages/tuffex-v1/react run build
           pnpm -C packages/tuffex-v1/wc run build
 
+      - name: Build L2 vertical packages (fx, ai, charts, editors, terminal)
+        run: |
+          pnpm -C packages/tuffex-v1/fx run build
+          pnpm -C packages/tuffex-v1/ai run build
+          pnpm -C packages/tuffex-v1/charts run build
+          pnpm -C packages/tuffex-v1/editors run build
+          pnpm -C packages/tuffex-v1/terminal run build
+
       - name: Typecheck all TuffEx v1 packages
         run: |
           pnpm -C packages/tuffex-v1/tokens run typecheck
@@ -64,6 +72,11 @@ jobs:
           pnpm -C packages/tuffex-v1/vue run typecheck
           pnpm -C packages/tuffex-v1/react run typecheck
           pnpm -C packages/tuffex-v1/wc run typecheck
+          pnpm -C packages/tuffex-v1/fx run typecheck
+          pnpm -C packages/tuffex-v1/ai run typecheck
+          pnpm -C packages/tuffex-v1/charts run typecheck
+          pnpm -C packages/tuffex-v1/editors run typecheck
+          pnpm -C packages/tuffex-v1/terminal run typecheck
           pnpm -C packages/tuffex-v1/parity run typecheck
 
       - name: Lint all TuffEx v1 packages
@@ -74,6 +87,11 @@ jobs:
           pnpm -C packages/tuffex-v1/vue run lint
           pnpm -C packages/tuffex-v1/react run lint
           pnpm -C packages/tuffex-v1/wc run lint
+          pnpm -C packages/tuffex-v1/fx run lint
+          pnpm -C packages/tuffex-v1/ai run lint
+          pnpm -C packages/tuffex-v1/charts run lint
+          pnpm -C packages/tuffex-v1/editors run lint
+          pnpm -C packages/tuffex-v1/terminal run lint
           pnpm -C packages/tuffex-v1/parity run lint
 
       - name: Run TuffEx v1 unit & cross-framework parity tests

@@ -64,11 +64,29 @@ export function handleTuffexV1McpToolCall(
   args: Record<string, unknown> = {},
   options: TuffexMcpHandlerOptions = {},
 ): Record<string, unknown> {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return { error: 'Invalid MCP tool arguments: expected an object.' }
+  }
+
   const verticalComponents: readonly TxV1VerticalComponentMeta[] = options.verticals
     ? options.verticals.flatMap(pkg => pkg.components)
     : []
 
   if (toolName === 'tuffex_list_components') {
+    if (args.category !== undefined && typeof args.category !== 'string') {
+      return { error: 'Invalid argument "category": expected a string.' }
+    }
+    if (
+      args.surfaceRole !== undefined
+      && args.surfaceRole !== 'chrome'
+      && args.surfaceRole !== 'content'
+    ) {
+      return { error: 'Invalid argument "surfaceRole": expected "chrome" or "content".' }
+    }
+    if (args.includeVerticals !== undefined && typeof args.includeVerticals !== 'boolean') {
+      return { error: 'Invalid argument "includeVerticals": expected a boolean.' }
+    }
+
     const category = typeof args.category === 'string' ? args.category : undefined
     const surfaceRole = args.surfaceRole === 'chrome' || args.surfaceRole === 'content' ? args.surfaceRole : undefined
     const includeVerticals = args.includeVerticals === true
@@ -89,7 +107,10 @@ export function handleTuffexV1McpToolCall(
   }
 
   if (toolName === 'tuffex_get_component') {
-    const raw = typeof args.name === 'string' ? args.name.trim() : ''
+    if (typeof args.name !== 'string' || args.name.trim().length === 0) {
+      return { found: false, error: 'Missing or invalid required string argument "name".' }
+    }
+    const raw = args.name.trim()
     const allPool: ReadonlyArray<TxComponentMeta | TxV1VerticalComponentMeta> = [
       ...TX_V1_COMPONENT_META,
       ...verticalComponents,
@@ -107,8 +128,15 @@ export function handleTuffexV1McpToolCall(
   }
 
   if (toolName === 'tuffex_validate_sfc') {
-    const source = typeof args.source === 'string' ? args.source : ''
-    const result = validateTuffexV1Markup(source, verticalComponents)
+    if (typeof args.source !== 'string') {
+      return {
+        valid: false,
+        error: 'Missing or invalid required string argument "source".',
+        diagnosticCount: 0,
+        diagnostics: [],
+      }
+    }
+    const result = validateTuffexV1Markup(args.source, verticalComponents)
     return {
       valid: result.valid,
       diagnosticCount: result.diagnostics.length,
@@ -117,8 +145,14 @@ export function handleTuffexV1McpToolCall(
   }
 
   if (toolName === 'tuffex_check_surface_isolation') {
-    const source = typeof args.source === 'string' ? args.source : ''
-    const result = validateTuffexV1Markup(source, verticalComponents)
+    if (typeof args.source !== 'string') {
+      return {
+        isolated: false,
+        error: 'Missing or invalid required string argument "source".',
+        violations: [],
+      }
+    }
+    const result = validateTuffexV1Markup(args.source, verticalComponents)
     const surfaceIssues = result.diagnostics.filter(d => d.rule === 'chrome-only-refraction')
     return {
       isolated: surfaceIssues.length === 0,

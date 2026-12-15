@@ -1,3 +1,4 @@
+import type { TxV1VerticalComponentMeta } from '@talex-touch/tuffex-v1-machines'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -44,6 +45,7 @@ import {
   TxV1TerminalFrame,
 } from '@talex-touch/tuffex-v1-terminal'
 import {
+  getTxV1SurfaceRenderer,
   hasTxV1SurfaceRenderer,
   resetTxV1SurfaceRenderersForTest,
   TxCard,
@@ -346,7 +348,8 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
       ]),
     }))
 
-    expect(hasTxV1SurfaceRenderer('refraction')).toBe(true)
+    // Provider-scoped registration must not leak into global SSR registry state
+    expect(hasTxV1SurfaceRenderer('refraction')).toBe(false)
     expect(FX_REFRACTION_RENDERER.id).toBe('@talex-touch/tuffex-v1-fx/refraction')
 
     const panels = active.findAll('[data-tx-component="glass-panel"]')
@@ -563,5 +566,73 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     await frame.find('button').trigger('click')
     expect(copiedLogs).toEqual(['$ vitest run\nPASS link err'])
     wrapper.unmount()
+  })
+
+  it('prevents SSR surface renderer leaks, keeps sibling disposers independent, enforces component prop enums/roles/MCP schemas, and bounds dense bar charts', async () => {
+    resetTxV1SurfaceRenderersForTest()
+
+    // 1. Subtree-scoped provider never leaks across sequential mounts (autoRegister=false -> true -> false).
+    const renderMode = (autoRegister: boolean): string | undefined => {
+      const w = mount(defineComponent({
+        setup: () => () => h(TxV1SurfaceProvider, { mode: 'refraction', scope: 'chrome', autoRegister }, () => [
+          h(TxV1GlassPanel, { role: 'chrome' }, () => 'Panel'),
+        ]),
+      }))
+      const surface = w.find('[data-tx-component="glass-panel"]').attributes('data-surface')
+      w.unmount()
+      return surface
+    }
+
+    expect(renderMode(false)).toBe('elevated')
+    expect(renderMode(true)).toBe('refraction')
+    expect(renderMode(false)).toBe('elevated')
+    expect(getTxV1SurfaceRenderer('refraction')).toBeUndefined()
+
+    // 2. Sibling registerTuffexV1FxSurface() handles own independent tokens.
+    const disposeA = registerTuffexV1FxSurface()
+    const disposeB = registerTuffexV1FxSurface()
+    expect(getTxV1SurfaceRenderer('refraction')?.id).toBe('@talex-touch/tuffex-v1-fx/refraction')
+    disposeA()
+    expect(getTxV1SurfaceRenderer('refraction')?.id).toBe('@talex-touch/tuffex-v1-fx/refraction')
+    disposeB()
+    expect(getTxV1SurfaceRenderer('refraction')).toBeUndefined()
+
+    // 3. Component-specific prop enums accept TxV1BorderBeam variant="aurora" and reject invalid values.
+    const allVerticals: readonly TxV1VerticalComponentMeta[] = ALL_VERTICAL_METAS.flatMap(
+      (pkg): readonly TxV1VerticalComponentMeta[] => pkg.components,
+    )
+    const beamValid = validateTuffexV1Markup('<TxV1BorderBeam variant="aurora" />', allVerticals)
+    expect(beamValid.valid).toBe(true)
+    expect(beamValid.diagnostics).toEqual([])
+    const beamInvalid = validateTuffexV1Markup('<TxV1BorderBeam variant="neon" />', allVerticals)
+    expect(beamInvalid.valid).toBe(false)
+    expect(beamInvalid.diagnostics[0]?.rule).toBe('invalid-enum-value')
+
+    // 4. TxV1GlassPanel role="content" with surface="refraction" is flagged by surface isolation.
+    const contentGlass = handleTuffexV1McpToolCall(
+      'tuffex_check_surface_isolation',
+      { source: '<TxV1GlassPanel role="content" surface="refraction">Content</TxV1GlassPanel>' },
+      { verticals: ALL_VERTICAL_METAS },
+    )
+    expect(contentGlass.isolated).toBe(false)
+    expect((contentGlass.violations as unknown[]).length).toBe(1)
+
+    // 5. MCP handler validates schemas and handles null/missing/non-string inputs without throwing.
+    expect(handleTuffexV1McpToolCall('tuffex_validate_sfc', null as unknown as Record<string, unknown>)).toHaveProperty('error')
+    const missingSource = handleTuffexV1McpToolCall('tuffex_validate_sfc', {})
+    expect(missingSource.valid).toBe(false)
+    expect(missingSource).toHaveProperty('error')
+    const numericSource = handleTuffexV1McpToolCall('tuffex_check_surface_isolation', { source: 123 })
+    expect(numericSource.isolated).toBe(false)
+    expect(numericSource).toHaveProperty('error')
+
+    // 6. Dense bar chart (20 bars at width=100) stays strictly within the plot area.
+    const denseBars = computeBarGeometry(
+      Array.from({ length: 20 }, (_, idx) => ({ label: `B${idx}`, value: idx + 1 })),
+      { width: 100, height: 120 },
+    )
+    expect(denseBars.bars).toHaveLength(20)
+    const lastBar = denseBars.bars[denseBars.bars.length - 1]!
+    expect(lastBar.x + lastBar.width).toBeLessThanOrEqual(100 - 12 + 0.1)
   })
 })

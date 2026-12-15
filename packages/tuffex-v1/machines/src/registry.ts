@@ -102,14 +102,14 @@ const ENUM_ATTR_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = {
   surface: new Set(TX_SURFACES),
 }
 
-const CHROME_COMPONENTS = new Set(
-  TX_V1_COMPONENT_META
-    .filter(meta => meta.surfaceRole === 'chrome')
-    .flatMap(meta => [meta.name, meta.tagName]),
-)
-
-const ALL_COMPONENT_NAMES = new Set(
-  TX_V1_COMPONENT_META.flatMap(meta => [meta.name, meta.tagName]),
+const CORE_COMPONENT_LOOKUP: ReadonlyMap<
+  string,
+  Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>
+> = new Map(
+  TX_V1_COMPONENT_META.flatMap(meta => [
+    [meta.name, meta] as const,
+    [meta.tagName, meta] as const,
+  ]),
 )
 
 /**
@@ -119,23 +119,18 @@ const ALL_COMPONENT_NAMES = new Set(
  */
 export function validateTuffexV1Markup(
   source: string,
-  extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole'>[] = [],
+  extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>[] = [],
 ): TuffexMarkupValidationResult {
   const diagnostics: TuffexMarkupDiagnostic[] = []
-  const knownComponents = extraComponents.length > 0
-    ? new Set([
-        ...ALL_COMPONENT_NAMES,
-        ...extraComponents.flatMap(meta => [meta.name, meta.tagName]),
+  const componentLookup = extraComponents.length > 0
+    ? new Map([
+        ...CORE_COMPONENT_LOOKUP.entries(),
+        ...extraComponents.flatMap(meta => [
+          [meta.name, meta] as const,
+          [meta.tagName, meta] as const,
+        ]),
       ])
-    : ALL_COMPONENT_NAMES
-  const chromeComponents = extraComponents.length > 0
-    ? new Set([
-        ...CHROME_COMPONENTS,
-        ...extraComponents
-          .filter(meta => meta.surfaceRole === 'chrome')
-          .flatMap(meta => [meta.name, meta.tagName]),
-      ])
-    : CHROME_COMPONENTS
+    : CORE_COMPONENT_LOOKUP
 
   if (/<style\b/i.test(source)) {
     diagnostics.push({
@@ -158,14 +153,24 @@ export function validateTuffexV1Markup(
   for (const match of source.matchAll(tagPattern)) {
     const tag = match[1]!
     const attrs = match[2] ?? ''
-    if (!knownComponents.has(tag))
+    const componentMeta = componentLookup.get(tag)
+    if (!componentMeta)
       continue
 
-    const attrPattern = /\b(size|tone|variant|validation|surface)\s*=\s*["']([^"']+)["']/g
+    const explicitRoleMatch = attrs.match(/\brole\s*=\s*["']([^"']+)["']/)
+    const explicitRole = explicitRoleMatch?.[1]
+    const effectiveRole = explicitRole === 'chrome' || explicitRole === 'content'
+      ? explicitRole
+      : componentMeta.surfaceRole
+
+    const attrPattern = /\b(size|tone|variant|validation|surface|role|blur)\s*=\s*["']([^"']+)["']/g
     for (const attrMatch of attrs.matchAll(attrPattern)) {
       const attrName = attrMatch[1]!
       const attrValue = attrMatch[2]!
-      const allowed = ENUM_ATTR_ALLOWLIST[attrName]
+      const componentEnum = componentMeta.propEnums?.[attrName]
+      const allowed = componentEnum
+        ? new Set(componentEnum)
+        : ENUM_ATTR_ALLOWLIST[attrName]
       if (allowed && !allowed.has(attrValue)) {
         diagnostics.push({
           rule: 'invalid-enum-value',
@@ -173,7 +178,7 @@ export function validateTuffexV1Markup(
           message: `Invalid ${attrName}="${attrValue}" on <${tag}>. Allowed: ${Array.from(allowed).join(', ')}.`,
         })
       }
-      if (attrName === 'surface' && attrValue === 'refraction' && !chromeComponents.has(tag)) {
+      if (attrName === 'surface' && attrValue === 'refraction' && effectiveRole !== 'chrome') {
         diagnostics.push({
           rule: 'chrome-only-refraction',
           severity: 'warning',

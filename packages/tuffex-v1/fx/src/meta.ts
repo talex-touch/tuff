@@ -20,6 +20,9 @@ export const TX_V1_BORDER_BEAM_META = defineTxVerticalComponentMeta({
   category: 'fx',
   surfaceRole: 'content',
   parts: ['root', 'beam', 'content'],
+  propEnums: {
+    variant: ['aurora', 'tone'],
+  },
   description: 'Token-driven perimeter highlight frame that keeps its content surface solid under chrome refraction.',
   since: '1.0.0-alpha.0',
 })
@@ -32,6 +35,10 @@ export const TX_V1_GLASS_PANEL_META = defineTxVerticalComponentMeta({
   category: 'fx',
   surfaceRole: 'chrome',
   parts: ['root', 'specular', 'content'],
+  propEnums: {
+    role: ['chrome', 'content'],
+    blur: ['sm', 'md', 'lg'],
+  },
   description: 'Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.',
   since: '1.0.0-alpha.0',
 })

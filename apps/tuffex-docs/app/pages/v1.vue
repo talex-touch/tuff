@@ -219,13 +219,15 @@ function handleAiSubmit(promptText: string): void {
     timestamp: 'now',
   })
   const check = validateTuffexV1Markup(promptText, allVerticalComponents)
+  const errorCount = check.diagnostics.filter(d => d.severity === 'error').length
+  const warningCount = check.diagnostics.filter(d => d.severity === 'warning').length
   aiMessages.value.push({
     id: `msg-${idx + 1}`,
     role: 'assistant',
     author: 'TuffEx Guardrail Agent',
-    text: check.valid
-      ? `Checked prompt against ${fullRegistry.totalComponentCount} registered TuffEx 1.0 components: 0 guardrail violations found.`
-      : `Detected ${check.diagnostics.length} guardrail diagnostic(s): ${check.diagnostics.map(d => `${d.rule}: ${d.message}`).join(' | ')}`,
+    text: check.diagnostics.length === 0
+      ? `Checked prompt against ${fullRegistry.totalComponentCount} registered TuffEx 1.0 components: 0 diagnostics (0 errors, 0 warnings).`
+      : `Checked prompt (${check.valid ? 'valid with warnings' : 'invalid'} — ${errorCount} error(s), ${warningCount} warning(s)): ${check.diagnostics.map(d => `[${d.severity}] ${d.rule}: ${d.message}`).join(' | ')}`,
     timestamp: 'now',
     status: 'complete',
   })
