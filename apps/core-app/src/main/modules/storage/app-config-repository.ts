@@ -12,6 +12,9 @@ const LEGACY_BACKUP_DIR = 'legacy-backups'
 const LEGACY_BACKUP_NAME = 'app-config-v1'
 const EXCLUDED_ROOT_ENTRIES = new Set(['plugins', 'startup-migrations', LEGACY_BACKUP_DIR])
 
+export const APP_CONFIG_LEGACY_BACKEND_DEPRECATION_CODE = 'APP_CONFIG_LEGACY_BACKEND_DEPRECATED'
+export const APP_CONFIG_LEGACY_MIRROR_DEPRECATION_CODE = 'APP_CONFIG_LEGACY_MIRROR_DEPRECATED'
+
 export type AppConfigBackend = 'sqlite' | 'legacy'
 
 export interface AppConfigRecord {
@@ -82,11 +85,53 @@ function parseBooleanFlag(value: string | undefined, defaultValue: boolean): boo
 export function resolveAppConfigBackend(env: NodeJS.ProcessEnv = process.env): AppConfigBackend {
   const value = env.TALEX_CONFIG_STORAGE_BACKEND?.trim().toLowerCase()
   if (!value || value === 'sqlite') return 'sqlite'
-  if (value === 'legacy') return 'legacy'
+  if (value === 'legacy') {
+    configRepositoryLog.warn(
+      'DEPRECATED: TALEX_CONFIG_STORAGE_BACKEND=legacy is deprecated and scheduled for removal; SQLite is the default source of truth',
+      {
+        meta: {
+          deprecationCode: APP_CONFIG_LEGACY_BACKEND_DEPRECATION_CODE,
+          envVar: 'TALEX_CONFIG_STORAGE_BACKEND',
+          value: 'legacy'
+        }
+      }
+    )
+    return 'legacy'
+  }
   configRepositoryLog.warn('Ignoring invalid configuration storage backend', {
     meta: { backend: value }
   })
   return 'sqlite'
+}
+
+/**
+ * Resolves whether legacy JSON file dual-write mirroring is enabled for SQLite config saves.
+ *
+ * Keeps default mirroring enabled (`true`) while pre-ready startup consent readers
+ * (such as `sentry-service.ts` reading `sentry-config.json` before SQLite hydration)
+ * and the documented SQLite->legacy rollback contract (`state-management.md`) still
+ * rely on up-to-date legacy JSON files. Explicit `TALEX_CONFIG_LEGACY_MIRROR` overrides
+ * emit a structured deprecation warning so callers can be audited before retirement.
+ */
+export function resolveAppConfigLegacyMirrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const rawValue = env.TALEX_CONFIG_LEGACY_MIRROR
+  if (rawValue === undefined || rawValue.trim().length === 0) {
+    return true
+  }
+
+  const enabled = parseBooleanFlag(rawValue, true)
+  configRepositoryLog.warn(
+    'DEPRECATED: TALEX_CONFIG_LEGACY_MIRROR is deprecated and scheduled for removal once pre-ready config readers and rollback mirroring retire',
+    {
+      meta: {
+        deprecationCode: APP_CONFIG_LEGACY_MIRROR_DEPRECATION_CODE,
+        envVar: 'TALEX_CONFIG_LEGACY_MIRROR',
+        rawValue: rawValue.trim(),
+        enabled
+      }
+    }
+  )
+  return enabled
 }
 
 /**
@@ -167,108 +212,181 @@ function parseStoredRecord(row: Record<string, Value>): AppConfigRecord {
   }
 }
 
-function readLegacyConfig(root: string, key: string): AppConfigRecord | null {
-  const sourcePath = resolveLegacyPath(root, key)
-  try {
-    if (!fse.existsSync(sourcePath)) return null
-    const serialized = fse.readFileSync(sourcePath, 'utf-8')
-    const normalizedSerialized = serialized.length > 0 ? serialized : '{}'
-    return {
-      key: normalizeConfigKey(key),
-      data: JSON.parse(normalizedSerialized) as object,
-      serialized: normalizedSerialized,
-      revision: 1,
-      deleted: false,
-      updatedAt: Math.max(0, Math.trunc(fse.statSync(sourcePath).mtimeMs))
-    }
-  } catch {
-    configRepositoryLog.warn('Failed to read legacy config', {
-      meta: { configKey: key }
-    })
-    return null
-  }
-}
+/**
+ * @deprecated Isolated legacy JSON filesystem compatibility bridge for application config.
+ *
+ * Keeps one-time SQLite migration discovery/backup, emergency `TALEX_CONFIG_STORAGE_BACKEND=legacy`
+ * rollback, and opt-in `TALEX_CONFIG_LEGACY_MIRROR=1` dual-write mirroring behind a single
+ * boundary so the entire legacy filesystem bridge can be deleted in one stroke once the rollback
+ * window closes.
+ */
+export class LegacyAppConfigCompatBridge {
+  private readonly root: string
+  private tempFileSequence = 0
 
-async function discoverLegacyCandidates(root: string): Promise<LegacyCandidate[]> {
-  if (!(await fse.pathExists(root))) return []
-
-  const candidates: LegacyCandidate[] = []
-  const visit = async (currentPath: string, relativeSegments: string[]): Promise<void> => {
-    const entries = await fse.readdir(currentPath, { withFileTypes: true })
-    for (const entry of entries) {
-      if (relativeSegments.length === 0 && EXCLUDED_ROOT_ENTRIES.has(entry.name)) continue
-      if (entry.name.startsWith('.')) continue
-      if (entry.name.endsWith('.tmp')) continue
-
-      const nextPath = path.join(currentPath, entry.name)
-      const nextSegments = [...relativeSegments, entry.name]
-      if (entry.isDirectory()) {
-        await visit(nextPath, nextSegments)
-        continue
-      }
-      if (!entry.isFile()) continue
-
-      const key = normalizeConfigKey(nextSegments.join('/'))
-      candidates.push({ key, sourcePath: nextPath })
-    }
+  constructor(legacyRoot: string) {
+    this.root = path.resolve(legacyRoot)
   }
 
-  await visit(root, [])
-  candidates.sort((left, right) => left.key.localeCompare(right.key))
-  return candidates
-}
+  getRoot(): string {
+    return this.root
+  }
 
-async function parseLegacyCandidates(
-  candidates: LegacyCandidate[]
-): Promise<{ parsed: ParsedLegacyCandidate[]; failedCount: number }> {
-  const parsed: ParsedLegacyCandidate[] = []
-  let failedCount = 0
-
-  for (const candidate of candidates) {
+  readRecord(key: string): AppConfigRecord | null {
+    const sourcePath = resolveLegacyPath(this.root, key)
     try {
-      const source = await fse.readFile(candidate.sourcePath, 'utf8')
-      const serialized = source.length > 0 ? source : '{}'
-      parsed.push({
-        ...candidate,
-        data: JSON.parse(serialized) as object,
-        serialized
-      })
+      if (!fse.existsSync(sourcePath)) return null
+      const serialized = fse.readFileSync(sourcePath, 'utf-8')
+      const normalizedSerialized = serialized.length > 0 ? serialized : '{}'
+      return {
+        key: normalizeConfigKey(key),
+        data: JSON.parse(normalizedSerialized) as object,
+        serialized: normalizedSerialized,
+        revision: 1,
+        deleted: false,
+        updatedAt: Math.max(0, Math.trunc(fse.statSync(sourcePath).mtimeMs))
+      }
     } catch {
-      failedCount += 1
-      configRepositoryLog.warn('Skipping invalid legacy config during migration', {
-        meta: { configKey: candidate.key }
+      configRepositoryLog.warn('Failed to read legacy config', {
+        meta: { configKey: key }
+      })
+      return null
+    }
+  }
+
+  async discoverCandidates(): Promise<LegacyCandidate[]> {
+    if (!(await fse.pathExists(this.root))) return []
+
+    const candidates: LegacyCandidate[] = []
+    const visit = async (currentPath: string, relativeSegments: string[]): Promise<void> => {
+      const entries = await fse.readdir(currentPath, { withFileTypes: true })
+      for (const entry of entries) {
+        if (relativeSegments.length === 0 && EXCLUDED_ROOT_ENTRIES.has(entry.name)) continue
+        if (entry.name.startsWith('.')) continue
+        if (entry.name.endsWith('.tmp')) continue
+
+        const nextPath = path.join(currentPath, entry.name)
+        const nextSegments = [...relativeSegments, entry.name]
+        if (entry.isDirectory()) {
+          await visit(nextPath, nextSegments)
+          continue
+        }
+        if (!entry.isFile()) continue
+
+        const key = normalizeConfigKey(nextSegments.join('/'))
+        candidates.push({ key, sourcePath: nextPath })
+      }
+    }
+
+    await visit(this.root, [])
+    candidates.sort((left, right) => left.key.localeCompare(right.key))
+    return candidates
+  }
+
+  async parseCandidates(
+    candidates: LegacyCandidate[]
+  ): Promise<{ parsed: ParsedLegacyCandidate[]; failedCount: number }> {
+    const parsed: ParsedLegacyCandidate[] = []
+    let failedCount = 0
+
+    for (const candidate of candidates) {
+      try {
+        const source = await fse.readFile(candidate.sourcePath, 'utf8')
+        const serialized = source.length > 0 ? source : '{}'
+        parsed.push({
+          ...candidate,
+          data: JSON.parse(serialized) as object,
+          serialized
+        })
+      } catch {
+        failedCount += 1
+        configRepositoryLog.warn('Skipping invalid legacy config during migration', {
+          meta: { configKey: candidate.key }
+        })
+      }
+    }
+
+    return { parsed, failedCount }
+  }
+
+  async backupCandidates(candidates: LegacyCandidate[], backupRoot: string): Promise<void> {
+    await fse.ensureDir(backupRoot)
+    for (const candidate of candidates) {
+      const destination = resolveLegacyPath(backupRoot, candidate.key)
+      if (await fse.pathExists(destination)) continue
+      await fse.ensureDir(path.dirname(destination))
+      await fse.copy(candidate.sourcePath, destination, {
+        overwrite: false,
+        errorOnExist: false,
+        preserveTimestamps: true
       })
     }
   }
 
-  return { parsed, failedCount }
+  async loadAllRecords(): Promise<{
+    records: AppConfigRecord[]
+    candidateCount: number
+    failedCount: number
+  }> {
+    const candidates = await this.discoverCandidates()
+    const records: AppConfigRecord[] = []
+    let failedCount = 0
+    for (const candidate of candidates) {
+      const record = this.readRecord(candidate.key)
+      if (record) records.push(record)
+      else failedCount += 1
+    }
+    return { records, candidateCount: candidates.length, failedCount }
+  }
+
+  async writeAtomic(input: AppConfigPersistInput): Promise<void> {
+    const target = resolveLegacyPath(this.root, input.key)
+    if (input.deleted) {
+      await fse.remove(target)
+      return
+    }
+
+    await fse.ensureDir(path.dirname(target))
+    this.tempFileSequence += 1
+    const tempPath = `${target}.${process.pid}.${this.tempFileSequence}.tmp`
+    try {
+      await fse.writeFile(tempPath, input.serialized, 'utf-8')
+      await fse.rename(tempPath, target)
+    } finally {
+      await fse.remove(tempPath).catch(() => undefined)
+    }
+  }
 }
 
 export class ApplicationConfigRepository {
   private readonly client: Client | null
   private readonly legacyRoot: string
+  private readonly legacyBridge: LegacyAppConfigCompatBridge
   private readonly requestedBackend: AppConfigBackend
   private readonly mirrorEnabled: boolean
   private readonly now: () => number
   private readonly records = new Map<string, StoredAppConfigRecord>()
   private activeBackend: AppConfigBackend
   private writeTail: Promise<void> = Promise.resolve()
-  private tempFileSequence = 0
 
   constructor(options: RepositoryOptions) {
+    const env = options.env ?? process.env
     this.client = options.client
     this.legacyRoot = path.resolve(options.legacyRoot)
-    this.requestedBackend = resolveAppConfigBackend(options.env)
+    this.legacyBridge = new LegacyAppConfigCompatBridge(this.legacyRoot)
+    this.requestedBackend = resolveAppConfigBackend(env)
     this.activeBackend = this.requestedBackend
-    this.mirrorEnabled = parseBooleanFlag(
-      options.env?.TALEX_CONFIG_LEGACY_MIRROR,
-      this.requestedBackend === 'sqlite'
-    )
+    const requestedMirror = resolveAppConfigLegacyMirrorEnabled(env)
+    this.mirrorEnabled = this.requestedBackend === 'sqlite' && requestedMirror
     this.now = options.now ?? Date.now
   }
 
   getBackend(): AppConfigBackend {
     return this.activeBackend
+  }
+
+  isLegacyMirrorEnabled(): boolean {
+    return this.mirrorEnabled
   }
 
   getRecord(key: string): AppConfigRecord | null {
@@ -277,7 +395,7 @@ export class ApplicationConfigRepository {
     if (cached) return materializeRecord(cached)
     if (this.activeBackend !== 'legacy') return null
 
-    const legacy = readLegacyConfig(this.legacyRoot, normalized)
+    const legacy = this.legacyBridge.readRecord(normalized)
     if (legacy) this.records.set(normalized, toStoredRecord(legacy))
     return legacy
   }
@@ -286,7 +404,7 @@ export class ApplicationConfigRepository {
     const normalized = normalizeConfigKey(key)
     if (this.activeBackend !== 'legacy') return this.getRecord(normalized)
 
-    const legacy = readLegacyConfig(this.legacyRoot, normalized)
+    const legacy = this.legacyBridge.readRecord(normalized)
     if (legacy) this.records.set(normalized, toStoredRecord(legacy))
     else this.records.delete(normalized)
     return legacy
@@ -355,14 +473,7 @@ export class ApplicationConfigRepository {
   }
 
   private async initializeLegacy(): Promise<AppConfigInitializationResult> {
-    const candidates = await discoverLegacyCandidates(this.legacyRoot)
-    const records: AppConfigRecord[] = []
-    let failedCount = 0
-    for (const candidate of candidates) {
-      const record = readLegacyConfig(this.legacyRoot, candidate.key)
-      if (record) records.push(record)
-      else failedCount += 1
-    }
+    const { records, candidateCount, failedCount } = await this.legacyBridge.loadAllRecords()
 
     this.records.clear()
     for (const record of records) this.records.set(record.key, toStoredRecord(record))
@@ -376,7 +487,7 @@ export class ApplicationConfigRepository {
       migration: {
         phase: 'skipped',
         importedCount: 0,
-        skippedCount: candidates.length - failedCount,
+        skippedCount: candidateCount - failedCount,
         failedCount
       }
     }
@@ -424,10 +535,10 @@ export class ApplicationConfigRepository {
       }
     }
 
-    const candidates = await discoverLegacyCandidates(this.legacyRoot)
+    const candidates = await this.legacyBridge.discoverCandidates()
     const backupPath = path.join(this.legacyRoot, LEGACY_BACKUP_DIR, LEGACY_BACKUP_NAME)
-    await this.backupLegacyCandidates(candidates, backupPath)
-    const { parsed, failedCount } = await parseLegacyCandidates(candidates)
+    await this.legacyBridge.backupCandidates(candidates, backupPath)
+    const { parsed, failedCount } = await this.legacyBridge.parseCandidates(candidates)
     if (failedCount > 0) {
       await this.recordMigrationFailure(backupPath, failedCount)
       throw new Error(`Legacy configuration migration rejected ${failedCount} invalid file(s)`)
@@ -476,23 +587,6 @@ export class ApplicationConfigRepository {
       skippedCount,
       failedCount,
       backupPath
-    }
-  }
-
-  private async backupLegacyCandidates(
-    candidates: LegacyCandidate[],
-    backupRoot: string
-  ): Promise<void> {
-    await fse.ensureDir(backupRoot)
-    for (const candidate of candidates) {
-      const destination = resolveLegacyPath(backupRoot, candidate.key)
-      if (await fse.pathExists(destination)) continue
-      await fse.ensureDir(path.dirname(destination))
-      await fse.copy(candidate.sourcePath, destination, {
-        overwrite: false,
-        errorOnExist: false,
-        preserveTimestamps: true
-      })
     }
   }
 
@@ -569,7 +663,7 @@ export class ApplicationConfigRepository {
 
     if (!this.mirrorEnabled) return
     try {
-      await this.persistLegacyMirror(input)
+      await this.legacyBridge.writeAtomic(input)
     } catch {
       configRepositoryLog.warn('Legacy configuration mirror failed', {
         meta: { configKey: input.key, deleted: input.deleted }
@@ -578,7 +672,7 @@ export class ApplicationConfigRepository {
   }
 
   private async persistLegacyPrimary(input: AppConfigPersistInput): Promise<void> {
-    await this.persistLegacyMirror(input)
+    await this.legacyBridge.writeAtomic(input)
     this.rememberPersisted(input)
   }
 
@@ -591,24 +685,6 @@ export class ApplicationConfigRepository {
       updatedAt: input.updatedAt ?? this.now()
     })
   }
-
-  private async persistLegacyMirror(input: AppConfigPersistInput): Promise<void> {
-    const target = resolveLegacyPath(this.legacyRoot, input.key)
-    if (input.deleted) {
-      await fse.remove(target)
-      return
-    }
-
-    await fse.ensureDir(path.dirname(target))
-    this.tempFileSequence += 1
-    const tempPath = `${target}.${process.pid}.${this.tempFileSequence}.tmp`
-    try {
-      await fse.writeFile(tempPath, input.serialized, 'utf-8')
-      await fse.rename(tempPath, target)
-    } finally {
-      await fse.remove(tempPath).catch(() => undefined)
-    }
-  }
 }
 
 export async function readStartupAppConfig(options: {
@@ -619,8 +695,9 @@ export async function readStartupAppConfig(options: {
 }): Promise<StartupAppConfigResult> {
   const key = normalizeConfigKey(options.key)
   const backend = resolveAppConfigBackend(options.env)
+  const legacyBridge = new LegacyAppConfigCompatBridge(options.legacyRoot)
   const legacyFallback = (fallbackReason?: string): StartupAppConfigResult => {
-    const legacy = readLegacyConfig(options.legacyRoot, key)
+    const legacy = legacyBridge.readRecord(key)
     if (
       !legacy ||
       legacy.deleted ||

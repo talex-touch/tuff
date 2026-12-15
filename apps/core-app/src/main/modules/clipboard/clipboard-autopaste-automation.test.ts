@@ -8,6 +8,10 @@ type ClipboardAutopasteAutomationModule = typeof import('./clipboard-autopaste-a
 
 let ClipboardAutopasteAutomation: ClipboardAutopasteAutomationModule['ClipboardAutopasteAutomation']
 let parseClipboardFileList: ClipboardAutopasteAutomationModule['parseClipboardFileList']
+let resolveClipboardAutoPastePolicy: ClipboardAutopasteAutomationModule['resolveClipboardAutoPastePolicy']
+let CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE: ClipboardAutopasteAutomationModule['CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE']
+let CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE: ClipboardAutopasteAutomationModule['CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE']
+let CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE: ClipboardAutopasteAutomationModule['CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE']
 
 const unhandledProcessErrors: Array<{
   event: 'unhandledRejection' | 'uncaughtException'
@@ -162,6 +166,12 @@ describe('clipboard-autopaste-automation', () => {
       const subject = await import('./clipboard-autopaste-automation')
       ClipboardAutopasteAutomation = subject.ClipboardAutopasteAutomation
       parseClipboardFileList = subject.parseClipboardFileList
+      resolveClipboardAutoPastePolicy = subject.resolveClipboardAutoPastePolicy
+      CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE =
+        subject.CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE
+      CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE =
+        subject.CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE
+      CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE = subject.CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE
       await drainUnhandledProcessErrors()
       assertNoUnhandledProcessErrors()
     } catch (error) {
@@ -355,6 +365,115 @@ describe('clipboard-autopaste-automation', () => {
       expect.objectContaining({
         id: 'clipboard-auto-paste-failed:AUTO_PASTE_FAILED',
         level: 'error'
+      })
+    )
+  })
+
+  it('resolves typed auto-paste policies for darwin, win32, linux, degraded capabilities, and unsupported platforms', () => {
+    expect(resolveClipboardAutoPastePolicy({ platform: 'darwin' })).toEqual({
+      status: 'supported',
+      platform: 'darwin',
+      value: {
+        method: 'applescript-keystroke',
+        requiresCapabilityCheck: true,
+        defaultDelayMs: 150
+      }
+    })
+
+    expect(resolveClipboardAutoPastePolicy({ platform: 'win32' })).toEqual({
+      status: 'supported',
+      platform: 'win32',
+      value: {
+        method: 'powershell-sendkeys',
+        requiresCapabilityCheck: true,
+        defaultDelayMs: 150
+      }
+    })
+
+    expect(
+      resolveClipboardAutoPastePolicy({
+        platform: 'linux',
+        capabilitySupportLevel: 'best_effort',
+        capabilityIssueCode: 'SIMULATED_PASTE',
+        capabilityReason: 'Requires active focus'
+      })
+    ).toEqual({
+      status: 'degraded',
+      platform: 'linux',
+      value: {
+        method: 'xdotool-key',
+        requiresCapabilityCheck: true,
+        defaultDelayMs: 150
+      },
+      reasonCode: 'SIMULATED_PASTE',
+      recovery: 'Requires active focus'
+    })
+
+    expect(
+      resolveClipboardAutoPastePolicy({
+        platform: 'linux',
+        capabilitySupportLevel: 'unsupported',
+        capabilityIssueCode: 'XDTOOL_MISSING',
+        capabilityReason: 'Install xdotool'
+      })
+    ).toEqual({
+      status: 'unsupported',
+      platform: 'linux',
+      reasonCode: 'XDTOOL_MISSING',
+      recovery: 'Install xdotool'
+    })
+
+    expect(
+      resolveClipboardAutoPastePolicy({
+        platform: 'darwin',
+        capabilitySupportLevel: 'best_effort'
+      })
+    ).toMatchObject({
+      status: 'degraded',
+      platform: 'darwin',
+      reasonCode: CLIPBOARD_AUTOPASTE_DEGRADED_REASON_CODE
+    })
+
+    expect(
+      resolveClipboardAutoPastePolicy({
+        platform: 'win32',
+        capabilitySupportLevel: 'unsupported'
+      })
+    ).toMatchObject({
+      status: 'unsupported',
+      platform: 'win32',
+      reasonCode: CLIPBOARD_AUTOPASTE_CAPABILITY_UNSUPPORTED_REASON_CODE
+    })
+
+    expect(resolveClipboardAutoPastePolicy({ platform: 'freebsd' })).toEqual({
+      status: 'unsupported',
+      platform: 'freebsd',
+      reasonCode: CLIPBOARD_AUTOPASTE_UNSUPPORTED_REASON_CODE,
+      recovery:
+        'Clipboard auto-paste is only supported on macOS, Windows, and Linux; copy-only mode remains available.'
+    })
+  })
+
+  it('fails closed on unsupported platforms before querying capabilities or sending paste shortcuts', async () => {
+    const options = createOptions({ platform: 'freebsd' })
+    const automation = new ClipboardAutopasteAutomation(options)
+
+    const result = await automation.handleCopyAndPasteRequest(
+      { text: 'hello', hideCoreBox: false, delayMs: 0 },
+      createContext()
+    )
+
+    expect(result.success).toBe(false)
+    expect(result.code).toBe('AUTO_PASTE_FAILED')
+    expect(mocks.getAutoPasteCapabilityPatch).not.toHaveBeenCalled()
+    expect(mocks.sendPlatformShortcut).not.toHaveBeenCalled()
+    expect(options.logError).toHaveBeenCalledWith(
+      'Failed to simulate paste command',
+      expect.objectContaining({
+        meta: expect.objectContaining({
+          platform: 'freebsd',
+          code: 'AUTO_PASTE_FAILED'
+        })
       })
     )
   })
