@@ -210,4 +210,20 @@ describe('credits summary block', () => {
     mounted.push(intelWrapper)
     expect(intelWrapper.text()).toContain('creditsSummary.billingNoticeTitle')
   })
+
+  it('preserves summary-shaped layout during initial loading delay before falling back to empty state', async () => {
+    creditsMock.hasSummary.value = false
+    creditsMock.loading.value = true
+
+    const wrapper = mount(CreditsSummaryBlock, { global: { stubs } })
+    mounted.push(wrapper)
+
+    expect(wrapper.find('.credits-panel[aria-busy="true"]').exists()).toBe(true)
+    expect(wrapper.find('.credits-state').exists()).toBe(false)
+
+    creditsMock.loading.value = false
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.credits-panel[aria-busy="true"]').exists()).toBe(false)
+    expect(wrapper.find('.credits-state').text()).toContain('creditsSummary.empty')
+  })
 })

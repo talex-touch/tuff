@@ -129,16 +129,39 @@ const sampleCostText = computed(() => {
         </div>
       </section>
 
-      <section class="PerfSkeletonCard" :aria-busy="true">
-        <div class="PerfSkeletonCard-Head">
-          <h2 class="PerfSkeletonCard-Title">{{ t('settingPerformance.threads') }}</h2>
-          <p class="PerfSkeletonCard-Desc">{{ t('settingPerformance.workerNote') }}</p>
-        </div>
-        <div v-if="showSkeleton && sampling" class="PerfSkeletonCard-Body" aria-hidden="true">
-          <TxSkeleton width="60%" height="18px" />
-          <TxSkeleton width="100%" height="32px" />
-          <TxSkeleton width="85%" height="18px" />
-        </div>
+      <section class="PerfThreadsSkeleton" :aria-busy="true">
+        <article class="PerfSkeletonCard">
+          <div class="PerfSkeletonCard-Head">
+            <h2 class="PerfSkeletonCard-Title">{{ t('settingPerformance.nodeWorkers') }}</h2>
+            <p class="PerfSkeletonCard-Desc">{{ t('settingPerformance.workerNote') }}</p>
+          </div>
+          <div v-if="showSkeleton && sampling" class="PerfSkeletonCard-Body" aria-hidden="true">
+            <TxSkeleton width="100%" height="24px" />
+            <TxSkeleton width="100%" height="36px" />
+            <TxSkeleton width="100%" height="36px" />
+          </div>
+        </article>
+
+        <article class="PerfSkeletonCard">
+          <div class="PerfSkeletonCard-Head">
+            <h3 class="PerfSkeletonCard-Title">{{ t('settingPerformance.nativeRuntimes') }}</h3>
+          </div>
+          <div v-if="showSkeleton && sampling" class="PerfSkeletonCard-Body" aria-hidden="true">
+            <TxSkeleton width="62%" height="18px" />
+            <TxSkeleton width="44%" height="14px" />
+            <div class="PerfSkeletonCard-Chips">
+              <TxSkeleton width="88px" height="28px" />
+              <TxSkeleton width="104px" height="28px" />
+            </div>
+          </div>
+        </article>
+
+        <article class="PerfSkeletonCard">
+          <div class="PerfSkeletonCard-Head PerfSkeletonCard-Head--collapsed">
+            <h3 class="PerfSkeletonCard-Title">{{ t('settingPerformance.threadComposition') }}</h3>
+            <p class="PerfSkeletonCard-Desc">{{ t('settingPerformance.compositionNote') }}</p>
+          </div>
+        </article>
       </section>
     </template>
 
@@ -208,7 +231,7 @@ const sampleCostText = computed(() => {
 
 .PerfStatusBar-Note {
   margin: 0;
-  color: var(--shell-text-muted);
+  color: var(--shell-text-secondary);
   font-size: var(--shell-fs-sm);
   line-height: 1.45;
   text-wrap: pretty;
@@ -238,6 +261,12 @@ const sampleCostText = computed(() => {
   line-height: 1.45;
 }
 
+.PerfThreadsSkeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 .PerfSkeletonCard {
   display: flex;
   flex-direction: column;
@@ -254,6 +283,10 @@ const sampleCostText = computed(() => {
   padding: 14px 16px;
   border-bottom: 1px solid var(--shell-border);
   background: var(--shell-surface);
+
+  &.PerfSkeletonCard-Head--collapsed {
+    border-bottom: 0;
+  }
 }
 
 .PerfSkeletonCard-Title {
@@ -274,5 +307,12 @@ const sampleCostText = computed(() => {
   flex-direction: column;
   gap: 10px;
   padding: 14px 16px;
+}
+
+.PerfSkeletonCard-Chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
 }
 </style>

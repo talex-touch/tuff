@@ -325,7 +325,7 @@ const trends = computed(() => [
 
 .PerfKpiCard-Meta {
   margin: auto 0 0;
-  color: var(--shell-text-muted);
+  color: var(--shell-text-secondary);
   font-size: var(--shell-fs-caption);
   line-height: 1.4;
 }
@@ -451,7 +451,7 @@ const trends = computed(() => [
   justify-content: center;
   height: 100%;
   margin: 0;
-  color: var(--shell-text-muted);
+  color: var(--shell-text-secondary);
   font-size: var(--shell-fs-sm);
 }
 

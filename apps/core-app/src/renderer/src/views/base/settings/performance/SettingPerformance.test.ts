@@ -199,6 +199,7 @@ describe('SettingPerformance', () => {
     mounted.push(wrapper)
 
     expect(wrapper.findAll('.tx-skeleton-stub').length).toBeGreaterThan(0)
+    expect(wrapper.findAll('.PerfThreadsSkeleton .PerfSkeletonCard')).toHaveLength(3)
     expect(wrapper.get('.tx-status-badge-stub').attributes('data-status')).toBe('success')
   })
 

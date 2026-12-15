@@ -350,7 +350,7 @@ const compositionPanelId = `perf-thread-composition-${useId()}`
 
 .PerfRuntimes-Empty {
   margin: 0;
-  color: var(--shell-text-muted);
+  color: var(--shell-text-secondary);
   font-size: var(--shell-fs-sm);
 }
 

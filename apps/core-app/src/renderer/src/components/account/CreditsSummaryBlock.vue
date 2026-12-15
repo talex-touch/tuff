@@ -24,13 +24,15 @@ const title = computed(() => t('creditsSummary.title'))
 const description = computed(() => t('creditsSummary.description'))
 const notice = computed(() => t('creditsSummary.notice'))
 
-const showInitialSkeleton = useDeferredLoading(
+const isInitialLoading = computed(
   () =>
     credits.isLoggedIn.value &&
     credits.loading.value &&
     !credits.summary.value &&
     !credits.error.value
 )
+
+const showInitialSkeleton = useDeferredLoading(isInitialLoading)
 
 const usedPercent = computed(() => {
   const quota = credits.personalQuota.value
@@ -142,27 +144,35 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-else-if="showInitialSkeleton" class="credits-panel" aria-hidden="true">
-      <div class="credits-hero">
+    <div v-else-if="isInitialLoading" class="credits-panel" aria-busy="true">
+      <div class="credits-hero" aria-hidden="true">
         <div class="credits-hero__main">
           <div class="credits-hero__eyebrow">
-            <TxSkeleton width="72px" height="16px" />
-            <TxSkeleton width="92px" height="20px" />
+            <TxSkeleton v-if="showInitialSkeleton" width="72px" height="16px" />
+            <span v-else class="credits-placeholder credits-placeholder--eyebrow" />
+            <TxSkeleton v-if="showInitialSkeleton" width="92px" height="20px" />
+            <span v-else class="credits-placeholder credits-placeholder--chip" />
           </div>
           <div class="credits-hero__figure">
-            <TxSkeleton width="156px" height="32px" />
+            <TxSkeleton v-if="showInitialSkeleton" width="156px" height="32px" />
+            <span v-else class="credits-placeholder credits-placeholder--figure" />
           </div>
         </div>
         <div class="credits-actions">
-          <TxSkeleton width="68px" height="28px" />
-          <TxSkeleton width="96px" height="28px" />
+          <TxSkeleton v-if="showInitialSkeleton" width="68px" height="28px" />
+          <span v-else class="credits-placeholder credits-placeholder--btn" />
+          <TxSkeleton v-if="showInitialSkeleton" width="96px" height="28px" />
+          <span v-else class="credits-placeholder credits-placeholder--btn-lg" />
         </div>
       </div>
-      <div class="credits-usage">
-        <TxSkeleton width="100%" height="6px" />
+      <div class="credits-usage" aria-hidden="true">
+        <TxSkeleton v-if="showInitialSkeleton" width="100%" height="6px" />
+        <span v-else class="credits-placeholder credits-placeholder--bar" />
         <div class="credits-usage__meta">
-          <TxSkeleton width="128px" height="16px" />
-          <TxSkeleton width="112px" height="16px" />
+          <TxSkeleton v-if="showInitialSkeleton" width="128px" height="16px" />
+          <span v-else class="credits-placeholder credits-placeholder--meta" />
+          <TxSkeleton v-if="showInitialSkeleton" width="112px" height="16px" />
+          <span v-else class="credits-placeholder credits-placeholder--meta-sm" />
         </div>
       </div>
     </div>
@@ -266,9 +276,7 @@ onUnmounted(() => {
       </div>
       <div class="credits-state__body">
         <p class="credits-state__title">{{ title }}</p>
-        <p class="credits-state__desc">
-          {{ credits.loading.value ? t('creditsSummary.loading') : t('creditsSummary.empty') }}
-        </p>
+        <p class="credits-state__desc">{{ t('creditsSummary.empty') }}</p>
       </div>
       <div class="credits-actions">
         <TxButton
@@ -581,5 +589,52 @@ onUnmounted(() => {
   font-size: var(--shell-fs-sm);
   line-height: 1.5;
   text-wrap: pretty;
+}
+
+.credits-placeholder {
+  display: inline-block;
+  flex-shrink: 0;
+  visibility: hidden;
+}
+
+.credits-placeholder--eyebrow {
+  width: 72px;
+  height: 16px;
+}
+
+.credits-placeholder--chip {
+  width: 92px;
+  height: 20px;
+}
+
+.credits-placeholder--figure {
+  width: 156px;
+  height: 32px;
+}
+
+.credits-placeholder--btn {
+  width: 68px;
+  height: 28px;
+}
+
+.credits-placeholder--btn-lg {
+  width: 96px;
+  height: 28px;
+}
+
+.credits-placeholder--bar {
+  display: block;
+  width: 100%;
+  height: 6px;
+}
+
+.credits-placeholder--meta {
+  width: 128px;
+  height: 16px;
+}
+
+.credits-placeholder--meta-sm {
+  width: 112px;
+  height: 16px;
 }
 </style>

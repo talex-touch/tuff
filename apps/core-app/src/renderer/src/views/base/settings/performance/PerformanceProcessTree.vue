@@ -233,7 +233,7 @@ const sampledAt = computed(() =>
 .PerfTree-Empty {
   margin: 0;
   padding: 16px;
-  color: var(--shell-text-muted);
+  color: var(--shell-text-secondary);
   font-size: var(--shell-fs-sm);
 }
 </style>
