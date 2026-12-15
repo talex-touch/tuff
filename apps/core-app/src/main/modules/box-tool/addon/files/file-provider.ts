@@ -2,7 +2,6 @@ import type {
   IExecuteArgs,
   IProviderActivate,
   ISearchProvider,
-  OpenerInfo,
   TuffItem,
   TuffQuery,
   TuffSearchResult
@@ -29,10 +28,12 @@ import type {
   IndexedSourceResetResult,
   IndexedSourceScanRequest,
   IndexedSourceWatchEvent,
-  IndexedWorkerScheduleResult
+  IndexedWorkerScheduleResult,
+  IndexedWriteDeleteExecutorResult
 } from '@talex-touch/utils/search'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type * as schema from '../../../../db/schema'
+import type { DbUtils } from '../../../../db/utils'
 import type { SearchIndexService } from '../../search-engine/search-index-service'
 import type { ProviderContext } from '../../search-engine/types'
 import { executeIndexedFile } from './services/file-provider-execution-service'
@@ -47,89 +48,42 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { StorageList, TuffInputType } from '@talex-touch/utils'
+import { TuffInputType } from '@talex-touch/utils'
 import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
-import { runAdaptiveTaskQueue } from '@talex-touch/utils/common/utils'
 import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import {
-  IndexedWriteFlushSnapshotService,
   IndexedSourceResetReasons,
   IndexedSourceScanReasons,
   resolveIndexedWatchRootSet
 } from '@talex-touch/utils/search'
-import { and, eq, gt, inArray } from 'drizzle-orm'
 import { app } from 'electron'
 import { notificationModule } from '../../../notification'
 import { operationalErrorService } from '../../../observability'
 import { t } from '../../../../utils/i18n-helper'
 import emptyOpenerSvg from '../../../../../renderer/src/assets/svg/EmptyAppPlaceholder.svg?raw'
-import { dbWriteScheduler } from '../../../../db/db-write-scheduler'
-import { scheduleDbWrite } from '../../../../db/db-write'
-import { files as filesSchema, fileTypeIs } from '../../../../db/schema'
 import { isSqliteBusyError } from '../../../../db/sqlite-retry'
-import { createDbUtils } from '../../../../db/utils'
-import { appTaskGate } from '../../../../service/app-task-gate'
 import { deviceIdleService } from '../../../../service/device-idle-service'
 import { formatDuration } from '../../../../utils/logger'
-import { enterPerfContext } from '../../../../utils/perf-context'
-import { getMainConfig, saveMainConfig } from '../../../storage'
 import { chunkArray, WHITELISTED_EXTENSIONS } from './constants'
 import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
-import { getFileTraversalExclusionReason, getScanChildExclusionReason } from './utils'
-import {
-  FileProviderNativeBridge,
-  validateDeferredWorkerEntries
-} from './services/file-provider-native-index-service'
-import { FileIndexWorkerClient } from './workers/file-index-worker-client'
-import { FileReconcileWorkerClient } from './workers/file-reconcile-worker-client'
-import { FileScanWorkerClient } from './workers/file-scan-worker-client'
+import { getFileTraversalExclusionReason } from './utils'
 import { EmbeddingService } from './embedding-service'
 import { iconService } from '../../../../service/icon-service'
-import { ThumbnailWorkerClient } from './workers/thumbnail-worker-client'
-import { sanitizeIndexedFileExtensions } from './file-asset-bridge'
-import { AdaptiveBatchScheduler } from '../../search-engine/adaptive-batch-scheduler'
-import type { IndexedWriteDeleteExecutorResult } from '../../search-engine/indexing-write-delete-executor-service'
-import {
-  IndexedWriteInsertExecutorService,
-  IndexedWriteUpdateExecutorService
-} from '@talex-touch/utils/search'
 import type { FilePersistencePort, UpsertFileRecord } from '../../search-engine/search-index-writer'
-import { searchIndexWriter } from '../../search-engine/search-index-writer'
 import { waitForIndexMaintenanceIdle } from '../../search-engine/search-activity'
 import { isIndexingSourceMutationLeaseInvalidError } from '../../search-engine/indexing-source-mutation-gate'
-import {
-  FileProviderProgressStateService,
-  FileProviderProgressStreamPublisher
-} from './services/file-provider-progress-stream-service'
-import {
-  FileProviderWorkerStatusService,
-  type FileProviderWorkerStatusSnapshot
-} from './services/file-provider-worker-status-service'
+import type { FileProviderWorkerStatusSnapshot } from './services/file-provider-worker-status-service'
 import {
   getWatchDepthForPath as resolveWatchDepthForPath,
   normalizeWatchPath
 } from './services/file-provider-path-service'
-import { FileProviderWatchService } from './services/file-provider-watch-service'
 import { FILE_WATCH_SUBTREE_RECONCILE_REASON } from './services/file-watch-subtree-service'
-import { FileProviderWatchSubtreeReconcileService } from './services/file-provider-watch-subtree-reconcile-service'
-import {
-  FileProviderSubtreePersistService,
-  readFileRowsByPath
-} from './services/file-provider-subtree-persist-service'
-import { FileProviderOpenerService } from './services/file-provider-opener-service'
 import { registerFileOpenersChannel } from './services/file-provider-openers-channel'
-import {
-  FileProviderIncrementalQueueService,
-  type FileProviderIncrementalAction,
-  type FileProviderIncrementalEntry
+import type {
+  FileProviderIncrementalAction,
+  FileProviderIncrementalEntry
 } from './services/file-provider-incremental-queue-service'
-import { FileProviderIncrementalWritePlannerService } from './services/file-provider-incremental-write-planner-service'
-import {
-  FileProviderIncrementalWriteService,
-  type FileProviderIncrementalChangeEntry
-} from './services/file-provider-incremental-write-service'
-import { FileProviderEmbeddingIndexService } from './services/file-provider-embedding-index-service'
-import { FileProviderIndexRuntimeService } from './services/file-provider-index-runtime-service'
+import type { FileProviderIncrementalChangeEntry } from './services/file-provider-incremental-write-service'
 import {
   computeFileIndexStats,
   queryFailedFileSummaries
@@ -141,18 +95,8 @@ import {
   recordRuntimeWriteSnapshot,
   type FileProviderIndexBacklogSnapshot
 } from './services/file-provider-runtime-evidence'
-import {
-  FileProviderIntegrityService,
-  type FileProviderIntegritySnapshot
-} from './services/file-provider-integrity-service'
-import { FileProviderRuntimeResetService } from './services/file-provider-runtime-reset-service'
-import { FileProviderScanProgressService } from './services/file-provider-scan-progress-service'
-import { FileProviderEnrichmentResumeService } from './services/file-provider-enrichment-resume-service'
-import { FileProviderContentIndexPolicyService } from './services/file-provider-content-index-policy-service'
-import { createDatabaseContentCapacityService } from './services/file-provider-content-capacity-service'
+import type { FileProviderIntegritySnapshot } from './services/file-provider-integrity-service'
 import { classifyRunFailure, isIndexFullFailure } from './services/file-provider-run-failure'
-import { FileProviderBootPassService } from './services/file-provider-boot-pass-service'
-import { FileProviderIndexRowStore } from './services/file-provider-index-row-store'
 import {
   fileProviderLog,
   logFileProviderDebug,
@@ -161,41 +105,16 @@ import {
   logFileProviderWarn
 } from './file-provider-log'
 import { getStartupDegradeWindowRemainingMs } from '../../../../db/runtime-flags'
-import {
-  FileProviderIndexingProgressService,
-  type FileProviderIndexingProgressResult
-} from './services/file-provider-indexing-progress-service'
-import { FileProviderIndexSchedulerService } from './services/file-provider-index-scheduler-service'
+import type { FileProviderIndexingProgressResult } from './services/file-provider-indexing-progress-service'
 import type { FileProviderIndexSchedulerFile } from './services/file-provider-index-scheduler-service'
 import { isIndexWorkerFileMissing } from './workers/index-worker-read-failure'
-import { FileProviderReconciliationInsertService } from './services/file-provider-reconciliation-insert-service'
 import {
-  FileProviderMaintenanceService,
   FILE_MAINTENANCE_ROUND_BUDGET_MS,
   FILE_MAINTENANCE_SLICE_SIZE
 } from './services/file-provider-maintenance-service'
+import type { FileProviderFullScanPersistResult } from './services/file-provider-full-scan-insert-service'
+import type { FileProviderReconciliationDbRecord } from './services/file-provider-reconciliation-run-service'
 import {
-  FileProviderFullScanInsertService,
-  type FileProviderFullScanPersistResult
-} from './services/file-provider-full-scan-insert-service'
-import { FileProviderFullScanRunService } from './services/file-provider-full-scan-run-service'
-import {
-  FileProviderFullScanCheckpointService,
-  listScanChildDirectories
-} from './services/file-provider-full-scan-checkpoint-service'
-import { FileProviderReconciliationDiffService } from './services/file-provider-reconciliation-diff-service'
-import {
-  FileProviderReconciliationRunService,
-  getReconciliationFileRecordsPage,
-  type FileProviderReconciliationDbRecord
-} from './services/file-provider-reconciliation-run-service'
-import { FileProviderReconciliationUpdateService } from './services/file-provider-reconciliation-update-service'
-import { FileProviderScanStrategyService } from './services/file-provider-scan-strategy-service'
-import { FileProviderAssetService } from './services/file-provider-asset-service'
-import { FileProviderSearchResultService } from './services/file-provider-search-result-service'
-import { FileProviderSearchItemService } from './services/file-provider-search-item-service'
-import {
-  FileProviderScanStreamService,
   streamDirectoryBatchesDirect,
   type DirectoryBatchStream
 } from './services/file-provider-scan-stream-service'
@@ -208,21 +127,27 @@ import {
   type FileIndexedSourceScanResult,
   type FileIndexRunOptions,
   type FileIndexSyncStats,
-  type FileProviderRuntimeWriteSnapshot,
   type FileUpdateRecord
 } from './file-provider-index-contracts'
 import { resolveFileProviderBaseWatchPaths } from './file-provider-watch-paths'
 import {
   awaitShutdownTaskWithTimeout,
   awaitWithAbort,
-  sleepWithAbort,
   yieldToEventLoop
 } from './services/file-provider-async-utils'
 import {
   mapFileToIndexedSourceRecord,
-  mapWorkerResultToIndexedSourceRecord,
-  toFileTimestamp
+  mapWorkerResultToIndexedSourceRecord
 } from './services/file-provider-record-mapper'
+import {
+  FilePersistenceRouter,
+  type FileInsertRow,
+  type FileRow
+} from './services/file-persistence-router'
+import {
+  createFileProviderServices,
+  type FileProviderServices
+} from './services/file-provider-service-container'
 
 const FILE_ICON_WRITE_MAX_QUEUE = 24
 /**
@@ -252,7 +177,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   readonly supportedInputTypes = [TuffInputType.Text, TuffInputType.Files]
   readonly priority = 'deferred' as const
 
-  private dbUtils: ReturnType<typeof createDbUtils> | null = null
+  private dbUtils: DbUtils | null = null
   private isInitializing: Promise<FileIndexSyncStats> | null = null
   private initializationFailed: boolean = false
   /** Stable public failure projection of the last indexing run failure. */
@@ -264,59 +189,17 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private databaseFilePath: string | null = null
   private searchIndex: SearchIndexService | null = null
   private embeddingService: EmbeddingService | null = null
-  /** AIMD adaptive batch scheduler for flush operations — persists across flushes. */
-  private readonly flushBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 20,
-    targetMs: 400,
-    minSize: 2,
-    ssthresh: 10
-  })
-  /** AIMD adaptive batch scheduler for fullScan upsert — persists across scans. */
-  private readonly upsertBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 10,
-    targetMs: 300,
-    minSize: 2,
-    ssthresh: 10
-  })
   private watchPathsRegistered = false
   private readonly isCaseInsensitiveFs =
     process.platform === 'darwin' || process.platform === 'win32'
   private readonly timestampToleranceMs = 1_000
-
   private openersChannelRegistered = false
-  private readonly progressStream = new FileProviderProgressStreamPublisher()
-  private readonly progressState = new FileProviderProgressStateService(this.progressStream)
-  private readonly fileScanWorker = new FileScanWorkerClient()
-  private readonly reconcileWorker = new FileReconcileWorkerClient()
-  private readonly fileIndexWorker: FileIndexWorkerClient
-  private readonly scanStreamService = new FileProviderScanStreamService({
-    scanBatches: (...args) => this.fileScanWorker.scanBatches(...args),
-    waitForIdle: () => appTaskGate.waitForIdle(),
-    scanDirect: (...args) => this.scanDirectoryBatchesDirectStream(...args),
-    logInfo: (message, meta) => this.logInfo(message, meta),
-    logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-  })
-  private readonly indexRowStore = new FileProviderIndexRowStore({
-    sourceId: this.id,
-    getDbUtils: () => this.dbUtils,
-    isSearchSplitEnabled: () => this.isSearchSplitEnabledNow(),
-    ensurePortReady: (reason) => this.ensureSearchIndexWorkerReady(reason),
-    getPort: () => this.requireFilePersistencePort(),
-    logDebug: (message, meta) => this.logDebug(message, meta)
-  })
-  private readonly thumbnailWorker = new ThumbnailWorkerClient()
-
-  private filePersistencePort: FilePersistencePort | null = null
-  private filePersistenceReady: Promise<boolean> | null = null
   private backgroundStartupPromise: Promise<void> | null = null
   private backgroundStartupReady = false
   private backgroundStartupError: Error | null = null
   /** Stable public projection of the last background startup failure. */
   private backgroundStartupFailure: { code: string; retryable: boolean; reportId: string } | null =
     null
-  private readonly workerStatusService = new FileProviderWorkerStatusService()
   private workerDiagnosticsStarted = false
   private readonly pendingIndexWorkerResults = new Map<number, IndexWorkerFileResult>()
   private readonly inflightIndexWorkerResults = new Map<number, IndexWorkerFileResult>()
@@ -329,132 +212,92 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private indexedSourceRuntimeResetDelegate: FileIndexedSourceRuntimeResetDelegate | null = null
   private indexedSourceRuntimeMutationDelegate: FileIndexedSourceRuntimeMutationDelegate | null =
     null
-
   private fileIndexSettings: FileIndexSettings = { ...DEFAULT_FILE_INDEX_SETTINGS }
-
-  private async waitForCacheWriteCapacity(maxQueued: number, label: string): Promise<boolean> {
-    try {
-      await dbWriteScheduler.waitForCapacity(maxQueued)
-      return true
-    } catch (error) {
-      this.logWarn('Skipped cache write after DB backpressure failure', error, { label })
-      return false
-    }
-  }
-
   private readonly enableFileIconExtraction =
     (process.env.TALEX_FILE_PROVIDER_EXTRACT_ICONS ?? 'true').toLowerCase() !== 'false'
-  private readonly watchService: FileProviderWatchService
-  private readonly watchSubtreeReconcileService: FileProviderWatchSubtreeReconcileService
-  private readonly subtreePersistService: FileProviderSubtreePersistService
-  private readonly openerService: FileProviderOpenerService
-  private readonly indexRuntimeService: FileProviderIndexRuntimeService
-  private readonly integrityService: FileProviderIntegrityService
-  private readonly runtimeResetService: FileProviderRuntimeResetService
-  private readonly scanProgressService: FileProviderScanProgressService
-  private readonly scanStrategyService: FileProviderScanStrategyService
-  private readonly incrementalQueueService: FileProviderIncrementalQueueService
-  private readonly incrementalWritePlanner: FileProviderIncrementalWritePlannerService
-  private readonly incrementalWriteService: FileProviderIncrementalWriteService<
-    typeof filesSchema.$inferInsert,
-    typeof filesSchema.$inferSelect,
-    typeof filesSchema.$inferSelect,
-    typeof filesSchema.$inferSelect
-  >
-  private readonly indexingProgressService: FileProviderIndexingProgressService
-  private readonly fileUpdateExecutor: IndexedWriteUpdateExecutorService<
-    FileUpdateRecord,
-    typeof filesSchema.$inferSelect
-  >
-  private readonly incrementalInsertExecutor: IndexedWriteInsertExecutorService<
-    typeof filesSchema.$inferInsert,
-    typeof filesSchema.$inferSelect
-  >
-  private readonly incrementalPersistSnapshotService =
-    new IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>()
-  private readonly ftsWriteSnapshotService =
-    new IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>()
-  private readonly ftsDeleteSnapshotService =
-    new IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>()
-  private readonly fullScanCheckpointService: FileProviderFullScanCheckpointService
-  private readonly fullScanRunService: FileProviderFullScanRunService<
-    FileIndexRunOptions | undefined
-  >
-  private readonly fullScanInsertService: FileProviderFullScanInsertService<
-    FileIndexRunOptions | undefined
-  >
-  private readonly reconciliationDiffService: FileProviderReconciliationDiffService
-  private readonly reconciliationUpdateService: FileProviderReconciliationUpdateService<
-    FileUpdateRecord,
-    FileIndexRunOptions | undefined
-  >
-  private readonly reconciliationInsertService: FileProviderReconciliationInsertService<
-    FileIndexRunOptions | undefined
-  >
-  private readonly reconciliationRunService: FileProviderReconciliationRunService<
-    FileIndexRunOptions | undefined
-  >
-  private readonly indexSchedulerService: FileProviderIndexSchedulerService
-  private readonly enrichmentResumeService: FileProviderEnrichmentResumeService
-  private readonly contentIndexPolicyService: FileProviderContentIndexPolicyService
-  private readonly embeddingIndexService = new FileProviderEmbeddingIndexService({
-    checkContentCapacity: () => this.contentIndexPolicyService.checkAdmission(),
-    isPathAdmitted: (filePath) => this.isSearchPathAdmitted(filePath),
-    getEmbeddingService: () => this.embeddingService ?? null,
-    logDebug: (m, meta) => this.logDebug(m, meta)
-  })
-  public readonly assetService: FileProviderAssetService
-  private readonly searchResultService: FileProviderSearchResultService
-  private readonly searchItemService: FileProviderSearchItemService
-  private readonly nativeIndexBridge: FileProviderNativeBridge
-  private readonly maintenanceService = new FileProviderMaintenanceService({
-    sourceId: this.id,
-    getDbUtils: () => this.dbUtils,
-    getSearchIndex: () => this.searchIndex,
-    getFilePersistencePort: () => this.requireFilePersistencePort(),
-    getRuntimeMutationDelegate: () => this.requireRuntimeMutationDelegate(),
-    isSplitEnabled: () => this.isSearchSplitEnabledNow(),
-    isShuttingDown: () => this.shuttingDown,
-    isInitializing: () => this.isInitializing !== null,
-    isWithinWatchRoots: (filePath) => this.isWithinWatchRoots(filePath),
-    normalizePath: (filePath) => this.normalizePath(filePath),
-    mapRecord: (record) => mapFileToIndexedSourceRecord(record, this.id),
-    onBaseCommitReady: () => this.enrichmentResumeService.resume('base-maintenance-commit'),
-    onCapacityEvicted: () => {
-      if (isIndexFullFailure(this.initializationFailure)) this.initializationFailure = null
-      void this.contentIndexPolicyService.notifyIndexSpaceFreed()
-      void this.runAutoIndexing()
-    },
-    onIndexSpaceFreed: () => void this.contentIndexPolicyService.notifyIndexSpaceFreed(),
-    emitCleanupProgress: (current, total) => {
-      if (this.isInitializing !== null) {
-        this.progressState.emit('cleanup', current, total)
-      }
-    },
-    logInfo: (message, metadata) => this.logInfo(message, metadata),
-    logDebug: (message, metadata) => this.logDebug(message, metadata),
-    logWarn: (message, error, metadata) => this.logWarn(message, error, metadata)
-  })
-  private readonly bootPassService = new FileProviderBootPassService({
-    sourceId: this.id,
-    getDbUtils: () => this.dbUtils,
-    isShuttingDown: () => this.shuttingDown,
-    isSearchSplitEnabled: () => this.isSearchSplitEnabledNow(),
-    isNativeNonContentMode: () => Boolean(this.nativeIndexBridge?.ownsNonContentIndex()),
-    isRuntimeReady: () => Boolean(this.dbUtils && this.indexedSourceRuntimeMutationDelegate),
-    getRuntimeMutationDelegate: () => this.requireRuntimeMutationDelegate(),
-    getMaintenance: () => this.maintenanceService,
-    runLegacyIconMigration: () => this.assetService.runLegacyIconMigration(),
-    getEmbeddingService: () => this.embeddingService,
-    onStaleEmbeddingsRequeued: (reason) => this.enrichmentResumeService.resume(reason),
-    getWatchPaths: () => this.watchPaths,
-    countIndexedRows: (reason) => this.countSearchIndexByProvider(this.id, reason),
-    mapRecord: (row) => mapFileToIndexedSourceRecord(row, this.id),
-    emitRecordBatch: (batch) => this.emitIndexedSourceRecordBatchFromBatch(batch),
-    logInfo: (message, meta) => this.logInfo(message, meta),
-    logDebug: (message, meta) => this.logDebug(message, meta),
-    logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-  })
+
+  private readonly persistenceRouter: FilePersistenceRouter
+  private readonly services: FileProviderServices
+
+  public get assetService(): FileProviderServices['assetService'] {
+    return this.services.assetService
+  }
+
+  private get maintenanceService(): FileProviderServices['maintenanceService'] {
+    return this.services.maintenanceService
+  }
+
+  private set maintenanceService(value: FileProviderServices['maintenanceService']) {
+    this.services.maintenanceService = value
+  }
+
+  private get bootPassService(): FileProviderServices['bootPassService'] {
+    return this.services.bootPassService
+  }
+
+  private set bootPassService(value: FileProviderServices['bootPassService']) {
+    this.services.bootPassService = value
+  }
+
+  private get contentIndexPolicyService(): FileProviderServices['contentIndexPolicyService'] {
+    return this.services.contentIndexPolicyService
+  }
+
+  private set contentIndexPolicyService(value: FileProviderServices['contentIndexPolicyService']) {
+    this.services.contentIndexPolicyService = value
+  }
+
+  private get watchService(): FileProviderServices['watchService'] {
+    return this.services.watchService
+  }
+
+  private get fileScanWorker(): FileProviderServices['fileScanWorker'] {
+    return this.services.fileScanWorker
+  }
+
+  private get reconcileWorker(): FileProviderServices['reconcileWorker'] {
+    return this.services.reconcileWorker
+  }
+
+  private get fileIndexWorker(): FileProviderServices['fileIndexWorker'] {
+    return this.services.fileIndexWorker
+  }
+
+  private set fileIndexWorker(value: FileProviderServices['fileIndexWorker']) {
+    this.services.fileIndexWorker = value
+  }
+
+  private get indexRuntimeService(): FileProviderServices['indexRuntimeService'] {
+    return this.services.indexRuntimeService
+  }
+
+  private set indexRuntimeService(value: FileProviderServices['indexRuntimeService']) {
+    this.services.indexRuntimeService = value
+  }
+
+  private get indexSchedulerService(): FileProviderServices['indexSchedulerService'] {
+    return this.services.indexSchedulerService
+  }
+
+  private set indexSchedulerService(value: FileProviderServices['indexSchedulerService']) {
+    this.services.indexSchedulerService = value
+  }
+
+  private get incrementalPersistSnapshotService(): FileProviderServices['incrementalPersistSnapshotService'] {
+    return this.services.incrementalPersistSnapshotService
+  }
+
+  private get ftsWriteSnapshotService(): FileProviderServices['ftsWriteSnapshotService'] {
+    return this.services.ftsWriteSnapshotService
+  }
+
+  private get ftsDeleteSnapshotService(): FileProviderServices['ftsDeleteSnapshotService'] {
+    return this.services.ftsDeleteSnapshotService
+  }
+
+  private get progressStream(): FileProviderServices['progressStream'] {
+    return this.services.progressStream
+  }
 
   constructor() {
     this.baseWatchPaths = resolveFileProviderBaseWatchPaths({
@@ -471,512 +314,77 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       normalizePath: (rawPath) => this.normalizePath(rawPath)
     })
     this.watchPaths = rootSet.paths
-    this.watchService = new FileProviderWatchService({
-      baseWatchPaths: this.baseWatchPaths,
-      getDbUtils: () => this.dbUtils,
-      getWatchDepthForPath: resolveWatchDepthForPath,
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      runAutoIndexing: () => this.runAutoIndexing(),
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta),
-      logError: (message, error, meta) => this.logError(message, error, meta),
-      // Resolved per call (never captured): the failed-files cleanup task
-      // reads file_index_progress from the split-aware home, so its deletes
-      // must route to the SAME home — through the worker when the split is
-      // on. Leaving these unwired would read search-home ids and delete
-      // primary rows by those ids (cross-home id collision).
-      isSearchSplitEnabled: () =>
-        Boolean(this.initializationContext?.databaseManager.isSearchSplitEnabled()),
-      execSearchIndexWrite: async (statements, mode) =>
-        await searchIndexWriter.execWrite(statements, mode),
-      isNativeNonContentMode: () => Boolean(this.nativeIndexBridge?.ownsNonContentIndex())
-    })
-    this.assetService = new FileProviderAssetService({
-      getDbUtils: () => this.dbUtils,
-      withDbWrite: (label, operation) =>
-        this.isSearchSplitEnabledNow() ? operation() : scheduleDbWrite(label, operation),
-      waitForWriteCapacity: (maxQueued, label) =>
-        this.isSearchSplitEnabledNow()
-          ? Promise.resolve(true)
-          : this.waitForCacheWriteCapacity(maxQueued, label),
-      waitForIdle: async () => {
-        await appTaskGate.waitForIdle()
-      },
-      yieldToEventLoop,
-      toTimestamp: toFileTimestamp,
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta),
-      iconService,
-      thumbnailWorker: this.thumbnailWorker,
-      enableIconExtraction: this.enableFileIconExtraction,
-      iconWriteMaxQueue: FILE_ICON_WRITE_MAX_QUEUE
-    })
-    this.openerService = new FileProviderOpenerService({
-      emptyLogo: EMPTY_OPENER_LOGO,
-      enableFileIconExtraction: this.enableFileIconExtraction,
-      getDbUtils: () => this.dbUtils,
-      withDbWrite: (label, operation) => scheduleDbWrite(label, operation),
-      getStoredOpeners: () => {
-        const raw = getMainConfig(StorageList.OPENERS) as unknown
-        return raw && typeof raw === 'object' && !Array.isArray(raw)
-          ? (raw as Record<string, OpenerInfo>)
-          : {}
-      },
-      saveStoredOpeners: (next) => saveMainConfig(StorageList.OPENERS, next),
-      getFileIconPath: (filePath) => iconService.getFileIconPath(filePath),
+    this.persistenceRouter = new FilePersistenceRouter({
+      getDatabaseManager: () => this.initializationContext?.databaseManager,
       logWarn: (message, error, meta) => this.logWarn(message, error, meta),
       logError: (message, error, meta) => this.logError(message, error, meta)
     })
-    this.runtimeResetService = new FileProviderRuntimeResetService({
+    this.services = createFileProviderServices({
       sourceId: this.id,
+      providerName: this.name,
+      providerType: this.type,
+      baseWatchPaths: this.baseWatchPaths,
+      timestampToleranceMs: this.timestampToleranceMs,
+      enableFileIconExtraction: this.enableFileIconExtraction,
+      emptyOpenerLogo: EMPTY_OPENER_LOGO,
+      iconWriteMaxQueue: FILE_ICON_WRITE_MAX_QUEUE,
+      persistenceRouter: this.persistenceRouter,
       getDbUtils: () => this.dbUtils,
+      getSearchIndex: () => this.searchIndex,
+      getEmbeddingService: () => this.embeddingService,
+      getDatabaseFilePath: () => this.databaseFilePath,
+      getWatchPaths: () => this.watchPaths,
+      getFileIndexSettings: () => this.fileIndexSettings,
+      getContentCapacityDatabaseSource: () => this.initializationContext?.databaseManager,
+      getPendingIndexWorkerResults: () => this.pendingIndexWorkerResults,
+      getInflightIndexWorkerResults: () => this.inflightIndexWorkerResults,
+      isShuttingDown: () => this.shuttingDown,
+      isInitializing: () => this.isInitializing !== null,
+      isRuntimeMutationDelegateReady: () => Boolean(this.indexedSourceRuntimeMutationDelegate),
+      clearIndexFullFailure: () => {
+        if (isIndexFullFailure(this.initializationFailure)) this.initializationFailure = null
+      },
+      requireRuntimeMutationDelegate: () => this.requireRuntimeMutationDelegate(),
       normalizePath: (rawPath) => this.normalizePath(rawPath),
-      getScanProgressPaths: () => [...this.watchPaths],
-      withDbWrite: (label, operation) =>
-        scheduleDbWrite(label, operation, { priority: 'interactive', dropPolicy: 'none' }),
-      logInfo: (message, meta) => this.logInfo(message, meta),
-      // Resolved per call (never captured): the split decides whether the
-      // scan_progress clear targets the worker-owned search file.
-      isSearchSplitEnabled: () =>
-        Boolean(this.initializationContext?.databaseManager.isSearchSplitEnabled()),
-      execSearchIndexWrite: async (statements, mode) =>
-        await searchIndexWriter.execWrite(statements, mode)
-    })
-    this.integrityService = new FileProviderIntegrityService({
-      sourceId: this.id,
+      isWithinWatchRoots: (rawPath) => this.isWithinWatchRoots(rawPath),
+      isSearchPathAdmitted: (filePath) => this.isSearchPathAdmitted(filePath),
+      isIndexWorkerMutationLeaseCancelled: (leaseId) =>
+        this.isIndexWorkerMutationLeaseCancelled(leaseId),
       countSearchIndexByProvider: (providerId, reason, mutationLeaseId) =>
         this.countSearchIndexByProvider(providerId, reason, mutationLeaseId),
-      resetRuntimeState: async (request) => {
-        return await this.resetFileIndexRuntimeStateViaIndexedRuntime({
-          sourceId: this.id,
-          reason: request.reason,
-          clearSearchIndex: request.clearSearchIndex,
-          clearScanProgress: request.clearScanProgress
-        })
-      },
-      logInfo: (message, meta) => this.logInfo(message, meta),
-      cleanupSource: async (sourceId, mutationLeaseId) =>
-        await this.requireRuntimeMutationDelegate().cleanupSource(sourceId, mutationLeaseId)
-    })
-    this.scanProgressService = new FileProviderScanProgressService({
-      getDbUtils: () => this.dbUtils,
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      ensureSearchIndexWorkerReady: (reason) => this.ensureSearchIndexWorkerReady(reason),
-      getSearchIndexWorker: () => this.requireFilePersistencePort(),
-      isSearchSplitEnabled: () =>
-        Boolean(this.initializationContext?.databaseManager.isSearchSplitEnabled()),
-      execSearchIndexWrite: async (statements, mode) =>
-        await searchIndexWriter.execWrite(statements, mode)
-    })
-    this.scanStrategyService = new FileProviderScanStrategyService({
-      getCompletedPaths: (watchPaths) => this.scanProgressService.getCompletedPaths(watchPaths),
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      yieldAfterRead: yieldToEventLoop,
-      now: () => performance.now(),
-      formatDuration,
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logInfo: (message, meta) => this.logInfo(message, meta)
-    })
-    this.incrementalQueueService = new FileProviderIncrementalQueueService({
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      isWithinWatchRoots: (rawPath) => this.isWithinWatchRoots(rawPath),
-      prepareFlush: () => this.prepareIncrementalFlush(),
-      processEntries: (entries) => this.processIncrementalEntries(entries),
-      logError: (message, error, meta) => this.logError(message, error, meta)
-    })
-    this.incrementalWritePlanner = new FileProviderIncrementalWritePlannerService({
-      normalizePath: (filePath) => this.normalizePath(filePath),
-      timestampToleranceMs: this.timestampToleranceMs
-    })
-    this.incrementalWriteService = new FileProviderIncrementalWriteService({
-      planner: this.incrementalWritePlanner,
-      normalizePath: (filePath) => this.normalizePath(filePath),
-      buildRecord: (rawPath, options) => this.buildFileRecord(rawPath, options),
-      getExistingRows: async (paths) => {
-        if (!this.dbUtils || paths.length === 0) return []
-        // Split-aware home: the planner's insert-vs-update decision AND the
-        // row ids embedded in its update records must come from the SAME file
-        // the worker writes (search-index.db when the split is on). Reading
-        // the primary here fed PRIMARY row ids into worker-side
-        // updateFileMetadata — the 2d.3 cross-home id-collision hazard.
-        return await this.dbUtils
-          .getFileIndexReadDb()
-          .select()
-          .from(filesSchema)
-          .where(inArray(filesSchema.path, paths))
-      },
-      insertRecords: (records) => this.insertIncrementalRecords(records),
-      updateRecords: (records) => this._processFileUpdates(records, 10),
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logInfo: (message, meta) => this.logInfo(message, meta)
-    })
-    this.subtreePersistService = new FileProviderSubtreePersistService({
-      sourceId: this.id,
-      maintenance: this.maintenanceService,
-      planner: this.incrementalWritePlanner,
-      readRows: (paths) => readFileRowsByPath(this.dbUtils, paths),
-      mapRecord: (row) => mapFileToIndexedSourceRecord(row, this.id),
-      applyBatchWithPersistence: (batch, records) =>
-        this.requireRuntimeMutationDelegate().applyBatchWithPersistence(batch, records),
-      emitCommittedScanProgress: (count, options) => this.emitCommittedScanProgress(count, options)
-    })
-    this.watchSubtreeReconcileService = new FileProviderWatchSubtreeReconcileService({
-      sourceId: this.id,
-      getSearchIndex: () => this.searchIndex,
-      getWatchPaths: () => this.watchPaths,
-      isShuttingDown: () => this.shuttingDown,
+      resetFileIndexRuntimeStateViaIndexedRuntime: (request) =>
+        this.resetFileIndexRuntimeStateViaIndexedRuntime(request),
+      syncWatchServiceState: () => this.syncWatchServiceState(),
       ensureFileSystemWatchers: () => this.ensureFileSystemWatchers(),
-      isWithinWatchRoots: (rawPath) => this.isWithinWatchRoots(rawPath),
-      getWatchDepthForPath: resolveWatchDepthForPath,
-      mapFileToIndexedSourceRecord: (record) => mapFileToIndexedSourceRecord(record, this.id),
-      scanDirectoryBatchesWithWorker: (dirPath, excludePathsSet, signal, onStats, options) =>
-        this.scanDirectoryBatchesWithWorker(dirPath, excludePathsSet, signal, onStats, options),
-      buildFileRecord: (rawPath, options) => this.buildFileRecord(rawPath, options),
+      runAutoIndexing: () => this.runAutoIndexing(),
+      prepareIncrementalFlush: () => this.prepareIncrementalFlush(),
+      processIncrementalEntries: (entries) => this.processIncrementalEntries(entries),
       handleIncrementalDeletes: (paths, options) => this.handleIncrementalDeletes(paths, options),
       handleIncrementalAddsOrChanges: (entries, options) =>
         this.handleIncrementalAddsOrChanges(entries, options),
-      deleteReconciledRecords: (records, options) =>
-        this.maintenanceService.deleteFileRecords(records, 'missing', options),
-      persistSubtreeRecords: (records, options) =>
-        this.subtreePersistService.persist(records, options),
-      pathAbsenceEvidence: (filePath) => this.maintenanceService.getFileAbsenceEvidence(filePath),
-      isStaleIndexPath: (filePath) => this.maintenanceService.isStaleExcludedIndexPath(filePath),
-      canContinue: (options) => this.maintenanceService.canContinueFileMaintenance(options),
-      persistMissingScope: (scope) =>
-        this.maintenanceService.enqueueFileMaintenanceWork([
-          { reason: 'missing-root', filePath: scope }
-        ]),
-      getMissingCursor: (scope) =>
-        this.maintenanceService.getFileMaintenanceCursor(
-          this.maintenanceService.fileMaintenanceTaskId('missing-root', scope, null)
-        ),
-      saveMissingCursor: (scope, cursor) =>
-        this.maintenanceService.setFileMaintenanceCursor(
-          this.maintenanceService.fileMaintenanceTaskId('missing-root', scope, null),
-          cursor
-        ),
-      finishMissingScope: (scope) =>
-        this.maintenanceService.removeFileMaintenanceWork([
-          this.maintenanceService.fileMaintenanceTaskId('missing-root', scope, null)
-        ]),
-      resumeMaintenance: () => this.maintenanceService.scheduleFileMaintenance()
-    })
-    this.indexingProgressService = new FileProviderIndexingProgressService(() => this.dbUtils)
-    this.fileUpdateExecutor = new IndexedWriteUpdateExecutorService({
-      waitBeforeChunk: async () => {
-        if (!this.isSearchSplitEnabledNow()) await dbWriteScheduler.waitForCapacity(4)
-      },
-      updateChunk: (records) => this.indexRowStore.updateFileMetadataChunk(records),
-      refreshUpdated: (records) => this.indexRowStore.refreshFileUpdateRecords(records),
-      dispatchUpdated: async (records) => {
-        await this.scheduleIndexing(records, 'file-update')
-      },
-      runQueue: (chunks, handler, options) => runAdaptiveTaskQueue(chunks, handler, options),
-      now: () => performance.now(),
-      formatDuration,
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      label: 'FileProvider::processFileUpdates'
-    })
-    this.incrementalInsertExecutor = new IndexedWriteInsertExecutorService({
-      persist: (records) => this.indexRowStore.persistIncrementalRecords(records),
-      dispatchInserted: async (records) => {
-        await this.scheduleIndexing(records, 'incremental-insert')
-      },
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      successMessage: 'Incremental index completed'
-    })
-    this.fullScanCheckpointService = new FileProviderFullScanCheckpointService({
-      listChildDirectories: (rootPath, excludePathsSet) =>
-        listScanChildDirectories(rootPath, {
-          readdir: (directoryPath) => fs.readdir(directoryPath, { withFileTypes: true }),
-          join: (root, name) => path.join(root, name),
-          hooks: { getTraversalExclusionReason: getScanChildExclusionReason },
-          excludePathsSet
-        }),
-      getCompletedPaths: (paths) => this.scanProgressService.getCompletedPaths(paths),
-      recordCompleted: async (checkpointPath, reason) => {
-        await this.scanProgressService.upsertCompletedPaths(
-          [checkpointPath],
-          new Date().toISOString(),
-          reason
-        )
-      },
-      clearCompleted: async (paths) => {
-        if (!this.dbUtils) return
-        await this.scanProgressService.deletePaths(this.dbUtils.getFileIndexReadDb(), paths)
-      },
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      logDebug: (message, meta) => this.logDebug(message, meta)
-    })
-    this.fullScanRunService = new FileProviderFullScanRunService({
-      enterPerfContext: (label, metadata) => enterPerfContext(label, metadata),
-      scanDirectory: (rootPath, currentExcludePathsSet, runOptions, onStats) =>
-        this.scanDirectoryBatchesWithWorker(
-          rootPath,
-          currentExcludePathsSet,
-          runOptions?.signal,
-          onStats
-        ),
-      // Admitted before the paced chunks, so the files a full index refuses cost no pauses.
-      insertRecords: async (rootPath, records, runOptions) =>
-        this.fullScanInsertService.execute(
-          rootPath,
-          await this.maintenanceService.capacity.admit(records),
-          runOptions
-        ),
-      emitProgress: (current, total) => this.progressState.emit('scanning', current, total),
-      yieldAfterScan: yieldToEventLoop,
-      now: () => performance.now(),
-      formatDuration,
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      checkpoints: this.fullScanCheckpointService
-    })
-    this.fullScanInsertService = new FileProviderFullScanInsertService({
-      getBatchSize: () => this.upsertBatchScheduler.currentSize,
-      recordBatchDuration: (durationMs) => this.upsertBatchScheduler.recordDuration(durationMs),
-      waitForIdle: async (runOptions) => {
-        if (runOptions?.maintenance !== false) {
-          await waitForIndexMaintenanceIdle(runOptions?.signal ?? this.maintenanceService.signal)
-        }
-      },
-      persistAndEmitBatch: (records, runOptions) =>
-        this.persistAndPublishFullScanBatch(records, runOptions),
-      emitProgress: (current, total) => this.progressState.emit('indexing', current, total),
-      sleep: (durationMs, runOptions) =>
-        sleepWithAbort(durationMs, runOptions?.signal ?? this.maintenanceService.signal),
-      now: () => performance.now(),
-      formatDuration,
-      logInfo: (message, meta) => this.logInfo(message, meta),
-      logDebug: (message, meta) => this.logDebug(message, meta)
-    })
-    this.reconciliationDiffService = new FileProviderReconciliationDiffService({
-      reconcileWithWorker: (diskFiles, dbFiles, reconciliationPaths) =>
-        this.reconcileWorker.reconcile(diskFiles, dbFiles, reconciliationPaths),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.reconciliationUpdateService = new FileProviderReconciliationUpdateService({
-      persistAndPublish: (records, runOptions) => this.persistReconciledUpdates(records, runOptions)
-    })
-    this.reconciliationInsertService = new FileProviderReconciliationInsertService({
-      persistAndPublish: (records, runOptions) =>
-        this.persistAndPublishFullScanBatch(records, runOptions),
-      emitProgress: (current, total) => this.progressState.emit('indexing', current, total)
-    })
-    this.reconciliationRunService = new FileProviderReconciliationRunService({
-      enterPerfContext: (label, metadata) => enterPerfContext(label, metadata),
-      waitForIdle: async (runOptions) => {
-        if (runOptions?.maintenance !== false) {
-          await waitForIndexMaintenanceIdle(runOptions?.signal ?? this.maintenanceService.signal)
-        }
-      },
-      assertActive: (runOptions) => runOptions?.signal?.throwIfAborted(),
-      getDbFilesByPaths: (paths, runOptions) =>
-        this.getReconciliationDbFilesByPaths(paths, runOptions),
-      hasRootRows: async (rootPath, runOptions) => {
-        runOptions?.signal?.throwIfAborted()
-        if (!this.dbUtils) throw new Error('FILE_PROVIDER_PERSISTENCE_UNAVAILABLE')
-        return (await getReconciliationFileRecordsPage(this.dbUtils, rootPath, 0, 1)).length > 0
-      },
-      getDeferralReason: () => this.bootPassService.getReconciliationDeferralReason(),
-      scanDirectory: (rootPath, currentExcludePathsSet, runOptions, onStats) =>
-        this.scanDirectoryBatchesWithWorker(
-          rootPath,
-          currentExcludePathsSet,
-          runOptions?.signal,
-          onStats
-        ),
-      reconcile: (diskFiles, dbFiles, paths) =>
-        this.reconciliationDiffService.reconcile(diskFiles, dbFiles, paths),
-      finishMissingScan: async (rootPath, runOptions, deadlineAt) => {
-        const taskId = this.maintenanceService.fileMaintenanceTaskId('missing-root', rootPath, null)
-        await this.maintenanceService.enqueueFileMaintenanceWork([
-          { reason: 'missing-root', filePath: rootPath }
-        ])
-        const result = await this.maintenanceService.runMissingFileMaintenance(taskId, rootPath, {
-          ...runOptions,
-          maintenanceDeadlineAt: Math.min(
-            runOptions?.maintenanceDeadlineAt ?? deadlineAt,
-            deadlineAt
-          )
-        })
-        if (!result.done) this.maintenanceService.scheduleFileMaintenance()
-        return result
-      },
-      updateRecords: (records, runOptions) =>
-        this.reconciliationUpdateService.execute(records, runOptions),
-      insertRecords: (records, runOptions) =>
-        this.reconciliationInsertService.execute(records, runOptions),
-      emitProgress: (current, total) => this.progressState.emit('reconciliation', current, total),
-      yieldAfterDbRead: yieldToEventLoop,
-      yieldAfterPathScan: yieldToEventLoop,
-      now: () => performance.now(),
-      formatDuration,
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.indexSchedulerService = new FileProviderIndexSchedulerService({
-      getDatabaseFilePath: () => this.databaseFilePath,
-      getProviderId: () => this.id,
-      getProviderType: () => this.type,
-      getWatchPaths: () => this.watchPaths,
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      indexFiles: async (dbPath, providerId, providerType, files) => {
-        if (files.some((file) => !file.mutationLeaseId)) {
-          throw new Error('FILE_INDEX_MUTATION_LEASE_REQUIRED')
-        }
-        // Deferred payloads own the next idle continuation, not another parser batch.
-        if (!(await this.indexRuntimeService.waitForPersisted())) {
-          for (const file of files) {
-            if (file.mutationLeaseId) this.indexSchedulerService.cancelLease(file.mutationLeaseId)
-          }
-          return { processed: 0, failed: 0 }
-        }
-        if (!(await this.contentIndexPolicyService.checkAdmission())) {
-          throw new Error('FILE_CONTENT_STORAGE_PAUSED')
-        }
-        return await this.fileIndexWorker.indexFiles(dbPath, providerId, providerType, files)
-      },
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.enrichmentResumeService = new FileProviderEnrichmentResumeService({
-      getSearchIndex: () => this.searchIndex,
-      isShuttingDown: () => this.shuttingDown || this.indexSchedulerService.isClosed(),
-      isEnabled: () => this.contentIndexPolicyService.isAdmissionEnabled(),
-      isImageEmbeddingReady: () => this.embeddingService?.isImageReady() ?? false,
-      withMutationLease: async (operation) =>
-        await this.requireRuntimeMutationDelegate().withMutationLease(operation, {
-          maintenance: true,
-          signal: this.maintenanceService.signal
-        }),
+      insertIncrementalRecords: (records) => this.insertIncrementalRecords(records),
+      processFileUpdates: (records, chunkSize) => this._processFileUpdates(records, chunkSize),
+      buildFileRecord: (rawPath, options) => this.buildFileRecord(rawPath, options),
+      scanDirectoryBatchesWithWorker: (...args) => this.scanDirectoryBatchesWithWorker(...args),
+      scanDirectoryBatchesDirectStream: (...args) => this.scanDirectoryBatchesDirectStream(...args),
+      getReconciliationDbFilesByPaths: (paths, options) =>
+        this.getReconciliationDbFilesByPaths(paths, options),
+      persistAndPublishFullScanBatch: (records, options) =>
+        this.persistAndPublishFullScanBatch(records, options),
+      persistReconciledUpdates: (records, options) =>
+        this.persistReconciledUpdates(records, options),
+      emitCommittedScanProgress: (count, options, cursor) =>
+        this.emitCommittedScanProgress(count, options, cursor),
+      emitIndexedSourceRecordBatchFromBatch: (batch, options) =>
+        this.emitIndexedSourceRecordBatchFromBatch(batch, options),
       scheduleIndexing: (files, reason, leaseId) => this.scheduleIndexing(files, reason, leaseId),
       waitForSearchIndexDrain: (reason, leaseId) => this.waitForSearchIndexDrain(reason, leaseId),
-      yieldToEventLoop,
+      clearContentIndexingDataWithLease: () => this.clearContentIndexingDataWithLease(),
+      publishCommittedWorkerRecords: (entries) => this.publishCommittedWorkerRecords(entries),
       logInfo: (message, meta) => this.logInfo(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.contentIndexPolicyService = new FileProviderContentIndexPolicyService({
-      capacity: createDatabaseContentCapacityService(
-        () => this.initializationContext?.databaseManager,
-        () => this.contentIndexPolicyService.handleStorageChange()
-      ),
-      cleanupVersion: FILE_CONTENT_INDEX_POLICY_VERSION,
-      getSettings: () => this.fileIndexSettings,
-      updateSettings: (patch) => this.watchService.updateFileIndexSettings(patch),
-      syncSettings: () => this.syncWatchServiceState(),
-      getSchedulerSnapshot: () => this.indexSchedulerService.getSnapshot(),
-      isResumeActive: () => this.enrichmentResumeService.isActive(),
-      resume: (reason) => this.enrichmentResumeService.resume(reason),
-      stop: () => this.enrichmentResumeService.stop(),
-      cancelPending: () => {
-        this.embeddingService?.cancelPending()
-        this.indexRuntimeService?.cancelDeferredFlush()
-        this.indexSchedulerService.cancelPending()
-        this.fileIndexWorker?.cancelPending?.()
-        this.pendingIndexWorkerResults.clear()
-      },
-      clearData: () => this.clearContentIndexingDataWithLease(),
-      compact: (reason) => this.maintenanceService.compactSearchIndex(reason)
-    })
-    this.indexRuntimeService = new FileProviderIndexRuntimeService({
-      checkContentCapacity: () => this.contentIndexPolicyService.checkAdmission(true),
-      isContentAdmissionEnabled: () => this.contentIndexPolicyService.isAdmissionEnabled(),
-      recordStorageFailure: (error) => this.contentIndexPolicyService.recordStorageFailure(error),
-      resumeDeferredFlush: async (operation, signal) => {
-        await this.requireRuntimeMutationDelegate().withMutationLease(operation, {
-          maintenance: true,
-          signal: AbortSignal.any([signal, this.maintenanceService.signal])
-        })
-      },
-      prepareDeferredEntries: (entries, leaseId) =>
-        validateDeferredWorkerEntries({
-          dbUtils: this.dbUtils,
-          shuttingDown: this.shuttingDown,
-          entries,
-          leaseId,
-          isLeaseCancelled: (id) => this.isIndexWorkerMutationLeaseCancelled(id),
-          isPathEligible: (p) =>
-            this.isWithinWatchRoots(p) && !this.maintenanceService.isStaleExcludedIndexPath(p),
-          toTimestamp: toFileTimestamp
-        }),
-      isMutationLeaseCancelled: (leaseId) => this.isIndexWorkerMutationLeaseCancelled(leaseId),
-      flushBatchScheduler: this.flushBatchScheduler,
-      getDbUtils: () => this.dbUtils,
-      getSearchIndex: () => this.searchIndex,
-      getPendingResults: () => this.pendingIndexWorkerResults,
-      getInflightResults: () => this.inflightIndexWorkerResults,
-      ensureSearchIndexWorkerReady: (reason) => this.ensureSearchIndexWorkerReady(reason),
-      getSearchIndexWorker: () => this.requireFilePersistencePort(),
-      buildPersistEntries: (entries) => this.contentIndexPolicyService.buildPersistEntries(entries),
-      publishRecords: (entries) => this.publishCommittedWorkerRecords(entries),
-      indexEmbeddings: (entries) =>
-        this.contentIndexPolicyService.isEnabled()
-          ? this.embeddingIndexService.indexCommittedEntries(entries)
-          : Promise.resolve(),
       logDebug: (message, meta) => this.logDebug(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.fileIndexWorker = new FileIndexWorkerClient(
-      (payload) => {
-        if (this.isIndexWorkerMutationLeaseCancelled(payload.mutationLeaseId)) return
-        this.indexRuntimeService.handleIndexWorkerFile(payload)
-      },
-      async () => {
-        // A foreground handoff retains durable payloads but releases parser/source credit.
-        if (!(await this.indexRuntimeService.waitForPersisted())) {
-          for (const entry of [
-            ...this.pendingIndexWorkerResults.values(),
-            ...this.inflightIndexWorkerResults.values()
-          ]) {
-            if (entry.mutationLeaseId) this.indexSchedulerService.cancelLease(entry.mutationLeaseId)
-          }
-        }
-      }
-    )
-    this.searchItemService = new FileProviderSearchItemService({
-      providerId: this.id,
-      providerName: this.name,
-      getAssetService: () => this.assetService,
-      cleanupStaleFileResult: (file, reason) =>
-        this.maintenanceService.cleanupStaleFileResult(file, reason),
-      ensurePersistenceReady: (reason) => this.ensureSearchIndexWorkerReady(reason),
-      removeFileExtensions: (fileId, keys) =>
-        this.requireFilePersistencePort().removeFileExtensions(fileId, keys),
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      logWarn: (message, error, meta) => this.logWarn(message, error, meta)
-    })
-    this.searchResultService = new FileProviderSearchResultService({
-      providerId: this.id,
-      getDbUtils: () => this.dbUtils,
-      getSearchIndex: () => this.searchIndex,
-      isContentIndexingEnabled: () => this.contentIndexPolicyService.isEnabled(),
-      isPathAdmitted: (filePath) => this.isSearchPathAdmitted(filePath),
-      buildItem: (file, extensions) => this.searchItemService.createItem(file, extensions),
-      normalizeItem: (item, file, extensions, reason) =>
-        this.searchItemService.normalizeItem(item, file, extensions, { reason }),
-      sanitizeExtensions: sanitizeIndexedFileExtensions,
-      cleanupStaleCandidates: (paths) =>
-        this.maintenanceService.cleanupStaleSearchCandidates(paths),
-      semanticSearch: (semanticQuery, limit, signal) =>
-        this.embeddingService?.semanticSearch(semanticQuery, limit, signal) ?? Promise.resolve([]),
-      logDebug: (message, meta) => this.logDebug(message, meta),
-      formatDuration,
-      now: () => performance.now()
-    })
-    this.nativeIndexBridge = new FileProviderNativeBridge({
-      providerId: this.id,
-      providerName: this.name,
-      getWatchPaths: () => this.watchPaths,
-      getStorageDir: () => (this.databaseFilePath ? path.dirname(this.databaseFilePath) : null),
-      getDbUtils: () => this.dbUtils,
-      getEmbeddingService: () => this.embeddingService,
-      ensureThumbnail: (file, exts) =>
-        this.assetService.ensureThumbnail(file.id, file.path, file, exts),
-      isContentIndexingEnabled: () => this.contentIndexPolicyService.isEnabled(),
-      isShuttingDown: () => this.shuttingDown,
-      isPathAdmitted: (filePath) => this.isSearchPathAdmitted(filePath),
-      normalizePath: (rawPath) => this.normalizePath(rawPath),
-      extractFilters: (rawText) => this.searchResultService.extractFilters(rawText),
-      onNativeWatcherFallback: () => !this.shuttingDown && void this.ensureFileSystemWatchers()
+      logWarn: (message, error, meta) => this.logWarn(message, error, meta),
+      logError: (message, error, meta) => this.logError(message, error, meta)
     })
     this.logDebug('Watching paths', {
       count: this.watchPaths.length
@@ -1000,8 +408,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public setFilePersistencePort(port: FilePersistencePort | null): void {
-    this.filePersistencePort = port
-    this.filePersistenceReady = null
+    this.persistenceRouter.setPort(port)
   }
 
   private awaitShutdownProducer(task: Promise<unknown>, label: string): Promise<void> {
@@ -1009,7 +416,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public async prepareForSearchIndexShutdown(): Promise<void> {
-    this.workerStatusService.stopDiagnostics()
+    this.services.workerStatusService.stopDiagnostics()
     this.shuttingDown = true
     this.contentIndexPolicyService.dispose()
     this.indexRuntimeService.dispose()
@@ -1018,17 +425,20 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     // Content enrichment is durably marked pending before admission. Stop accepting work and
     // terminate its read-only worker now, rather than letting a parser/publication barrier consume
     // the app's entire quit budget. A later launch resumes every unfinished row.
-    this.enrichmentResumeService.stop()
+    this.services.enrichmentResumeService.stop()
     this.indexSchedulerService.close()
     this.fileIndexWorker.shutdown()
     this.watchService.dispose()
     this.bootPassService.cancel()
     try {
       const producerDrains: Promise<void>[] = [
-        this.awaitShutdownProducer(this.watchSubtreeReconcileService.stop(), 'file-watch-subtree'),
-        this.awaitShutdownProducer(this.nativeIndexBridge.stop(), 'file-native-index'),
+        this.awaitShutdownProducer(
+          this.services.watchSubtreeReconcileService.stop(),
+          'file-watch-subtree'
+        ),
+        this.awaitShutdownProducer(this.services.nativeIndexBridge.stop(), 'file-native-index'),
         this.awaitShutdownProducer(this.assetService.close(), 'file-assets'),
-        this.awaitShutdownProducer(this.openerService.close(), 'file-openers'),
+        this.awaitShutdownProducer(this.services.openerService.close(), 'file-openers'),
         this.awaitShutdownProducer(
           this.embeddingService?.close() ?? Promise.resolve(),
           'file-semantic-reader'
@@ -1097,11 +507,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     // Worker-committed rows live in the worker's home; the ids on these rows
     // feed extension/icon writes (which are routed to the same home), so the
     // read must come from it too.
-    const files = await this.dbUtils
-      .getFileIndexReadDb()
-      .select()
-      .from(filesSchema)
-      .where(and(fileTypeIs('file'), inArray(filesSchema.path, paths)))
+    const files = await this.persistenceRouter.readFileRowsByPaths(this.dbUtils, paths)
     if (files.length === 0) return
     const progressRows = await this.dbUtils.getFileIndexProgressByFileIds(
       files.map((file) => file.id)
@@ -1112,55 +518,11 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  private requireFilePersistencePort(): FilePersistencePort {
-    if (!this.filePersistencePort) {
-      throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
-    }
-    return this.filePersistencePort
-  }
-
-  /**
-   * Split topology resolved PER CALL (never captured): whether the file-index
-   * tables live in the worker-owned search-index.db. See issue #295 and the
-   * embedding split-brain (constructor capture was the bug class).
-   */
-  private isSearchSplitEnabledNow(): boolean {
-    return Boolean(this.initializationContext?.databaseManager.isSearchSplitEnabled())
-  }
-
   private requireRuntimeMutationDelegate(): FileIndexedSourceRuntimeMutationDelegate {
     if (!this.indexedSourceRuntimeMutationDelegate) {
       throw new Error('INDEXED_SOURCE_RUNTIME_MUTATION_DELEGATE_UNAVAILABLE')
     }
     return this.indexedSourceRuntimeMutationDelegate
-  }
-
-  private createSearchIndexWorkerReady(): Promise<boolean> {
-    return this.requireFilePersistencePort()
-      .waitUntilReady()
-      .then(() => true)
-      .catch((error) => {
-        this.logError('File persistence port readiness failed', error)
-        this.filePersistenceReady = null
-        return false
-      })
-  }
-
-  private async ensureSearchIndexWorkerReady(reason: string): Promise<boolean> {
-    if (!this.filePersistencePort) {
-      this.logWarn('File persistence port operation skipped: port unavailable', undefined, {
-        reason
-      })
-      return false
-    }
-    this.filePersistenceReady ??= this.createSearchIndexWorkerReady()
-    const ready = await this.filePersistenceReady
-    if (!ready) {
-      this.logWarn('File persistence port operation skipped: readiness unavailable', undefined, {
-        reason
-      })
-    }
-    return ready
   }
 
   public setIndexedSourceRuntimeResetDelegate(
@@ -1200,7 +562,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       return result
     }
 
-    const result = await this.runtimeResetService.reset({ request })
+    const result = await this.services.runtimeResetService.reset({ request })
     if (!result.error) {
       this.initializationFailed = false
       this.initializationFailure = null
@@ -1302,15 +664,10 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     const result = await this.maintenanceService.withFileMutationSlice(
       options,
       async (mutationLeaseId) => {
-        const rows = await this.dbUtils!.getFileIndexReadDb()
-          .select()
-          .from(filesSchema)
-          .where(
-            inArray(
-              filesSchema.id,
-              records.map((record) => record.id)
-            )
-          )
+        const rows = await this.persistenceRouter.readRowsByIds(
+          this.dbUtils,
+          records.map((record) => record.id)
+        )
         const byId = new Map(rows.map((row) => [row.id, row]))
         const current = records.flatMap((record) => {
           const existing = byId.get(record.id)
@@ -1407,7 +764,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
           entries: group.length,
           recoveryReason: 'stale-mutation-lease'
         })
-        if (!this.shuttingDown) this.enrichmentResumeService.resume('recovery.stale-mutation-lease')
+        if (!this.shuttingDown)
+          this.services.enrichmentResumeService.resume('recovery.stale-mutation-lease')
       }
     }
     return indexedItems
@@ -1438,7 +796,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   private async runSqliteBackgroundStartup(reason: string): Promise<void> {
-    const workerReady = await this.ensureSearchIndexWorkerReady(reason)
+    const workerReady = await this.persistenceRouter.ensurePortReady(reason)
     if (this.shuttingDown) return
     this.initializeBackgroundTaskService()
     if (workerReady) {
@@ -1457,7 +815,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       this.assetService.scheduleLegacyIconMigration(
         Math.max(30_000, getStartupDegradeWindowRemainingMs())
       )
-      void this.nativeIndexBridge.startIfSupported()
+      void this.services.nativeIndexBridge.startIfSupported()
     } else {
       const error = new Error('Search index worker initialization failed')
       this.backgroundStartupError = error
@@ -1489,11 +847,11 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         await waitForIndexMaintenanceIdle(this.maintenanceService.signal)
         if (this.shuttingDown) return
         this.logDebug('FileProvider background startup running')
-        await this.nativeIndexBridge.runStartup({
+        await this.services.nativeIndexBridge.runStartup({
           needsLegacyContentCleanup: () =>
             this.fileIndexSettings.contentIndexCleanupVersion < FILE_CONTENT_INDEX_POLICY_VERSION,
           runLegacyContentCleanup: async () => {
-            if (await this.ensureSearchIndexWorkerReady('startup.content-cleanup')) {
+            if (await this.persistenceRouter.ensurePortReady('startup.content-cleanup')) {
               await this.contentIndexPolicyService.reconcileAtStartup()
             }
           },
@@ -1545,7 +903,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
   private async runAutoIndexing(): Promise<boolean> {
     if (this.shuttingDown || isIndexFullFailure(this.initializationFailure)) return false
-    if (this.nativeIndexBridge.ownsNonContentIndex()) return true
+    if (this.services.nativeIndexBridge.ownsNonContentIndex()) return true
     const decision = await this.shouldRunAutoIndexing()
     if (!decision.allowed) {
       this.logDebug('Auto index scan skipped', {
@@ -1584,15 +942,15 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     source: 'auto' | 'manual',
     options?: FileIndexRunOptions
   ): Promise<FileIndexSyncStats> {
-    if (!(await this.ensureSearchIndexWorkerReady(`indexing.${source}`))) {
+    if (!(await this.persistenceRouter.ensurePortReady(`indexing.${source}`))) {
       throw new Error('FILE_PERSISTENCE_PORT_UNAVAILABLE')
     }
     if (this.isInitializing) throw new Error('Indexing is already in progress')
 
     this.initializationFailed = false
     this.initializationFailure = null
-    this.progressState.resetRun()
-    this.progressState.emit('idle', 0, 0)
+    this.services.progressState.resetRun()
+    this.services.progressState.emit('idle', 0, 0)
     const controller = new AbortController()
     const signal = AbortSignal.any([
       controller.signal,
@@ -1617,7 +975,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
           this.initializationFailed = false
           this.initializationFailure = null
           this.logDebug(`File indexing ${source} run cancelled`)
-          this.progressState.emit('idle', 0, 0)
+          this.services.progressState.emit('idle', 0, 0)
           if (source === 'manual') this.manualRebuildPendingNotification = false
           if (options?.throwOnFailure) throw error
           return createFileIndexSyncStats()
@@ -1640,7 +998,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         }
         void this.maintenanceService.capacity.relieve(error)
         this.logError(`File indexing ${source} run failed`, error)
-        this.progressState.emit('idle', 0, 0)
+        this.services.progressState.emit('idle', 0, 0)
         if (source === 'manual') this.manualRebuildPendingNotification = false
         if (options?.throwOnFailure) throw error
         return { ...createFileIndexSyncStats(), errors: 1 }
@@ -1648,9 +1006,9 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       .finally(() => {
         if (this.isInitializing === run) {
           this.isInitializing = null
-          const snapshot = this.progressState.getSnapshot(false)
+          const snapshot = this.services.progressState.getSnapshot(false)
           if (snapshot.progress.stage !== 'idle' && snapshot.progress.stage !== 'completed') {
-            this.progressState.emit('idle', 0, 0)
+            this.services.progressState.emit('idle', 0, 0)
           }
         }
         if (this.indexRunAbortController === controller) {
@@ -1689,7 +1047,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public resolvePreviewResourcePath(rawPath: string): Promise<string | null> {
-    return this.nativeIndexBridge.resolvePreviewWithFallback(rawPath, (candidate) =>
+    return this.services.nativeIndexBridge.resolvePreviewWithFallback(rawPath, (candidate) =>
       this.assetService.resolvePreviewResourcePath(candidate)
     )
   }
@@ -1711,13 +1069,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       }
       // File rows live in the worker-owned home under the split — stream the
       // snapshot from the same home the worker writes (primary when off).
-      const rows = await dbUtils
-        .getFileIndexReadDb()
-        .select()
-        .from(filesSchema)
-        .where(and(eq(filesSchema.type, 'file'), gt(filesSchema.id, lastId)))
-        .orderBy(filesSchema.id)
-        .limit(100)
+      const rows = await this.persistenceRouter.readFileSnapshotPage(dbUtils, lastId, 100)
       if (rows.length === 0) break
       lastId = rows[rows.length - 1]!.id
       yield {
@@ -1742,7 +1094,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     if (request.reason === IndexedSourceScanReasons.SchemaMigration) {
       throw new Error('FILE_SCHEMA_MIGRATION_REQUIRES_STREAMING_SNAPSHOT')
     }
-    const nativeScan = await this.nativeIndexBridge.tryHandleScan(
+    const nativeScan = await this.services.nativeIndexBridge.tryHandleScan(
       request,
       Boolean(options?.onRecordBatch)
     )
@@ -1796,7 +1148,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     try {
       await this.waitForSearchIndexDrain(reason, mutationLeaseId)
-      if (!this.shuttingDown) this.enrichmentResumeService.resume(reason)
+      if (!this.shuttingDown) this.services.enrichmentResumeService.resume(reason)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const timedOut =
@@ -1840,7 +1192,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       // scan_progress records filesystem coverage and must survive a later
       // content-enrichment timeout. Resume only unfinished file_index_progress
       // rows under a fresh background mutation lease.
-      if (!this.shuttingDown) this.enrichmentResumeService.resume(`recovery.${reason}`)
+      if (!this.shuttingDown) this.services.enrichmentResumeService.resume(`recovery.${reason}`)
       return
     }
   }
@@ -1849,12 +1201,12 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     request: IndexedSourceReconcileRequest
   ): Promise<IndexedSourceReconcileResult> {
     if (this.shuttingDown) throw new Error('FILE_PROVIDER_SHUTTING_DOWN')
-    const nativeReconcile = await this.nativeIndexBridge.tryHandleReconcile(request)
+    const nativeReconcile = await this.services.nativeIndexBridge.tryHandleReconcile(request)
     if (nativeReconcile) return nativeReconcile
     if (request.reason === FILE_WATCH_SUBTREE_RECONCILE_REASON) {
       for (const root of request.roots ?? [])
         await this.maintenanceService.scheduleChangedFilterScope(root.path)
-      return await this.watchSubtreeReconcileService.reconcile(request)
+      return await this.services.watchSubtreeReconcileService.reconcile(request)
     }
     const startedAt = Date.now()
     await this.ensureFileSystemWatchers()
@@ -1882,9 +1234,9 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   public async handleIndexedSourceWatchEvent(
     event: IndexedSourceWatchEvent
   ): Promise<IndexedSourceDelta[]> {
-    if (this.nativeIndexBridge.ownsNonContentIndex()) return []
+    if (this.services.nativeIndexBridge.ownsNonContentIndex()) return []
     await this.maintenanceService.scheduleChangedFilterScope(event.path)
-    return await this.watchSubtreeReconcileService.handleWatchEvent(event)
+    return await this.services.watchSubtreeReconcileService.handleWatchEvent(event)
   }
 
   async onLoad(context: ProviderContext): Promise<void> {
@@ -1893,33 +1245,19 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     const loadStart = performance.now()
 
-    this.dbUtils = createDbUtils(context.databaseManager.getDb(), undefined, {
-      enabled: context.databaseManager.isSearchSplitEnabled(),
-      searchDb: context.databaseManager.getSearchDb(),
-      writer: searchIndexWriter
-    })
+    this.dbUtils = this.persistenceRouter.createDbUtils(context.databaseManager)
     this.searchIndex = context.searchIndex
 
     try {
-      // Same split-aware routing as the dbUtils context above, but resolved at
-      // CALL time (never captured): when the split is on, embeddings live in
-      // the worker-owned search file (writes forwarded via execWrite, reads
-      // from the search connection); when off, everything stays on the
-      // primary db. Capturing getDb() here was the embedding split-brain:
-      // EmbeddingService wrote the primary while dbUtils routed to the worker.
       this.embeddingService = new EmbeddingService({
-        isSplitEnabled: () => context.databaseManager.isSearchSplitEnabled(),
-        getReadDb: () => context.databaseManager.getSearchDb(),
-        getDatabasePath: () => context.databaseManager.getSearchDatabaseFilePath(),
-        getPrimaryDb: () => context.databaseManager.getDb(),
+        ...this.persistenceRouter.createEmbeddingRouting(context.databaseManager),
         checkContentCapacity: () => this.contentIndexPolicyService.checkAdmission(),
         recordStorageFailure: (error) => this.contentIndexPolicyService.recordStorageFailure(error),
         onActiveModelChanged: (model) =>
           this.bootPassService.handleActiveEmbeddingModelChanged(
             model,
             this.contentIndexPolicyService.isEnabled()
-          ),
-        execWrite: async (statements, mode) => await searchIndexWriter.execWrite(statements, mode)
+          )
       })
     } catch (error) {
       this.logWarn('EmbeddingService init failed, semantic search disabled', error)
@@ -1969,7 +1307,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private startWorkerDiagnostics(): void {
     if (this.workerDiagnosticsStarted || this.shuttingDown) return
     this.workerDiagnosticsStarted = true
-    this.workerStatusService.startDiagnostics(
+    this.services.workerStatusService.startDiagnostics(
       () => this.getWorkerStatusSnapshot(),
       () =>
         buildIndexWorkerWorkload(
@@ -1983,7 +1321,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     if (this.openersChannelRegistered) return
     this.openersChannelRegistered = registerFileOpenersChannel(
       contextOrTransport,
-      (extension) => this.openerService.getOpenerForExtension(extension),
+      (extension) => this.services.openerService.getOpenerForExtension(extension),
       (message, error, meta) => this.logError(message, error, meta)
     )
   }
@@ -1993,7 +1331,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   public updateContentIndexSettings(contentIndexingEnabled: boolean) {
-    return this.nativeIndexBridge.updateContentIndexing(
+    return this.services.nativeIndexBridge.updateContentIndexing(
       contentIndexingEnabled,
       (enabled) => this.contentIndexPolicyService.update(enabled),
       {
@@ -2005,7 +1343,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         },
         onContentIndexingDisabled: async () => {
           this.indexStatsCache = null
-          if (this.nativeIndexBridge.ownsNonContentIndex())
+          if (this.services.nativeIndexBridge.ownsNonContentIndex())
             await this.watchService.disposeAndReleaseWatchers()
         }
       }
@@ -2018,7 +1356,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       this.indexSchedulerService.cancelPending()
       await this.indexSchedulerService.drain(this.indexSchedulerService.getDrainTimeoutMs(false))
       await this.indexRuntimeService.waitForInFlight()
-      const affectedItems = await this.indexRowStore.clearContentIndexingData()
+      const affectedItems = await this.services.indexRowStore.clearContentIndexingData()
       await delegate.publishContentCleared(affectedItems)
     })
     this.indexStatsCache = null
@@ -2029,7 +1367,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
    * 原始 Error 保留在主进程本地诊断（logError / operationalErrorService）。
    */
   public getIndexingStatus() {
-    const isIndexing = this.isInitializing !== null || this.nativeIndexBridge.isRebuilding()
+    const isIndexing =
+      this.isInitializing !== null || this.services.nativeIndexBridge.isRebuilding()
     const contentSettings = this.contentIndexPolicyService.getSnapshot()
     return {
       isInitializing: isIndexing,
@@ -2041,7 +1380,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       startupReady: this.backgroundStartupReady,
       startupPending: this.backgroundStartupPromise !== null,
       startupErrorCode: this.backgroundStartupFailure?.code ?? null,
-      ...this.progressState.getSnapshot(isIndexing),
+      ...this.services.progressState.getSnapshot(isIndexing),
       contentIndexingEnabled: contentSettings.contentIndexingEnabled,
       contentIndexingState: contentSettings.state,
       contentIndexStorage: contentSettings.storage
@@ -2089,7 +1428,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   private computeIndexStats(): Promise<FileIndexStats> {
-    return this.nativeIndexBridge.computeEnrichedIndexStats(() =>
+    return this.services.nativeIndexBridge.computeEnrichedIndexStats(() =>
       computeFileIndexStats(this.searchIndex, this.id)
     )
   }
@@ -2097,7 +1436,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   public async getIndexedSourceEvidence(): Promise<IndexedSourceEvidence[]> {
     const stats = await this.getIndexStats()
     return [
-      await this.scanProgressService.buildEvidence({
+      await this.services.scanProgressService.buildEvidence({
         sourceId: this.id,
         watchPaths: this.watchPaths,
         pendingPermissionPaths: this.getPendingWatchPermissionPaths(),
@@ -2143,7 +1482,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   public async rebuildIndex(request?: FileIndexRebuildRequest): Promise<FileIndexRebuildResult> {
     if (
       (this.isInitializing && this.indexRunSource === 'manual') ||
-      this.nativeIndexBridge.isRebuilding()
+      this.services.nativeIndexBridge.isRebuilding()
     ) {
       return {
         success: false,
@@ -2179,8 +1518,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       batteryCharging: batteryStatus?.charging ?? null
     })
 
-    if (this.nativeIndexBridge.ownsNonContentIndex()) {
-      return this.nativeIndexBridge.triggerManualRebuild({
+    if (this.services.nativeIndexBridge.ownsNonContentIndex()) {
+      return this.services.nativeIndexBridge.triggerManualRebuild({
         battery: batteryStatus,
         onStart: () => {
           this.initializationFailed = false
@@ -2199,14 +1538,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     // 如果 onLoad 中途失败导致 dbUtils 为空，尝试用 initializationContext 重新初始化
     if (!this.dbUtils && this.initializationContext) {
       try {
-        this.dbUtils = createDbUtils(
-          this.initializationContext.databaseManager.getDb(),
-          undefined,
-          {
-            enabled: this.initializationContext.databaseManager.isSearchSplitEnabled(),
-            searchDb: this.initializationContext.databaseManager.getSearchDb(),
-            writer: searchIndexWriter
-          }
+        this.dbUtils = this.persistenceRouter.createDbUtils(
+          this.initializationContext.databaseManager
         )
         this.searchIndex = this.initializationContext.searchIndex
         this.logInfo('Re-initialized dbUtils from saved context')
@@ -2298,8 +1631,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     if (this.isWithinWatchRoots(watchPath)) {
       if (isFileTarget) {
-        if (this.nativeIndexBridge.ownsNonContentIndex()) {
-          void this.nativeIndexBridge.upsertFileIfSupported(resolved)
+        if (this.services.nativeIndexBridge.ownsNonContentIndex()) {
+          void this.services.nativeIndexBridge.upsertFileIfSupported(resolved)
         } else {
           await this.preemptBackgroundIndexing()
           this.logInfo('File index addPath hit existing watch root; enqueue incremental add', {
@@ -2334,8 +1667,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       }
     }
 
-    if (this.nativeIndexBridge.ownsNonContentIndex()) {
-      void this.nativeIndexBridge.syncWatchRootsIfSupported()
+    if (this.services.nativeIndexBridge.ownsNonContentIndex()) {
+      void this.services.nativeIndexBridge.syncWatchRootsIfSupported()
       return { success: true, status: 'added', path: watchPath }
     }
 
@@ -2384,7 +1717,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private scanDirectoryBatchesWithWorker(
     ...args: Parameters<DirectoryBatchStream>
   ): AsyncIterable<ScannedFileInfo[]> {
-    return this.scanStreamService.scanWithWorker(...args)
+    return this.services.scanStreamService.scanWithWorker(...args)
   }
 
   private scanDirectoryBatchesDirectStream(
@@ -2401,18 +1734,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     options?.signal?.throwIfAborted()
     if (!this.dbUtils) throw new Error('FILE_PROVIDER_PERSISTENCE_UNAVAILABLE')
     // Ids feed reconciliation update/delete records — same-home read (2d.3).
-    return await this.dbUtils
-      .getFileIndexReadDb()
-      .select({
-        id: filesSchema.id,
-        path: filesSchema.path,
-        mtime: filesSchema.mtime,
-        ctime: filesSchema.ctime,
-        size: filesSchema.size,
-        lastIndexedAt: filesSchema.lastIndexedAt
-      })
-      .from(filesSchema)
-      .where(and(fileTypeIs('file'), inArray(filesSchema.path, paths)))
+    return await this.persistenceRouter.readReconciliationFilesByPaths(this.dbUtils, paths)
   }
 
   private scheduleIndexing(
@@ -2462,7 +1784,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       return { accepted: 0, deferred: 0 }
     }
     if (!mutationLeaseId) {
-      this.enrichmentResumeService.resume(reason)
+      this.services.enrichmentResumeService.resume(reason)
       return { accepted: 0, deferred: files.length }
     }
     return this.indexSchedulerService.schedule(files, reason, mutationLeaseId)
@@ -2481,13 +1803,9 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     // New files have no progress row and are covered by the resume query's
     // IS NULL branch; this flips any existing non-pending row (including a stale
     // `processing` row from a previous version) back to pending.
-    if (this.isSearchSplitEnabledNow()) {
-      await dbUtils.markFileEnrichmentPending(fileIds)
-    } else {
-      await scheduleDbWrite('file-index.enrichment.pending', () =>
-        dbUtils.markFileEnrichmentPending(fileIds)
-      )
-    }
+    await this.persistenceRouter.runSplitAwareDbWrite('file-index.enrichment.pending', () =>
+      dbUtils.markFileEnrichmentPending(fileIds)
+    )
     if (mutationLeaseId) {
       this.logDebug('Marked file enrichment pending', {
         count: fileIds.length,
@@ -2523,7 +1841,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     options?: { manual?: boolean }
   ): void {
     if (this.shuttingDown) return
-    this.incrementalQueueService.enqueue(normalizeFsPath(rawPath), action, options)
+    this.services.incrementalQueueService.enqueue(normalizeFsPath(rawPath), action, options)
   }
 
   private async prepareIncrementalFlush(): Promise<boolean> {
@@ -2584,7 +1902,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     const startedAt = performance.now()
     try {
-      const result = await this.incrementalWriteService.execute(
+      const result = await this.services.incrementalWriteService.execute(
         entries as FileProviderIncrementalChangeEntry[],
         options
       )
@@ -2634,16 +1952,16 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  private async insertIncrementalRecords(
-    records: Array<typeof filesSchema.$inferInsert>
-  ): Promise<Array<typeof filesSchema.$inferSelect>> {
-    return await this.incrementalInsertExecutor.execute(records, { dispatchSideEffects: false })
+  private async insertIncrementalRecords(records: FileInsertRow[]): Promise<FileRow[]> {
+    return await this.services.incrementalInsertExecutor.execute(records, {
+      dispatchSideEffects: false
+    })
   }
 
   private async buildFileRecord(
     rawPath: string,
     options?: { manualForce?: boolean }
-  ): Promise<typeof filesSchema.$inferInsert | null> {
+  ): Promise<FileInsertRow | null> {
     try {
       const stats = await fs.lstat(rawPath)
       if (stats.isSymbolicLink() || !stats.isFile()) return null
@@ -2715,7 +2033,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     db: LibSQLDatabase<typeof schema>,
     mutationLeaseId?: string
   ): Promise<FileProviderIntegritySnapshot> {
-    const snapshot = await this.integrityService.check(db, {
+    const snapshot = await this.services.integrityService.check(db, {
       repair: false,
       mutationLeaseId
     })
@@ -2778,7 +2096,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     ) {
       stats.pending = true
       this.maintenanceService.scheduleFileMaintenance()
-      this.progressState.emit('idle', 0, 0)
+      this.services.progressState.emit('idle', 0, 0)
       return stats
     }
     const cleanupResult = await this.maintenanceService.runConfigurationCleanup(options)
@@ -2788,7 +2106,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     options?.signal?.throwIfAborted()
 
     // --- 2. Determine Scan Strategy (FR-IX-3: Resumable Indexing) ---
-    const { newPathsToScan, reconciliationPaths } = await this.scanStrategyService.resolve(
+    const { newPathsToScan, reconciliationPaths } = await this.services.scanStrategyService.resolve(
       this.watchPaths
     )
     options?.signal?.throwIfAborted()
@@ -2797,9 +2115,13 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     // --- 3. Full Scan for New Paths ---
     if (newPathsToScan.length > 0) {
-      const fullScanResult = await this.fullScanRunService.execute(newPathsToScan, options, {
-        excludePathsSet
-      })
+      const fullScanResult = await this.services.fullScanRunService.execute(
+        newPathsToScan,
+        options,
+        {
+          excludePathsSet
+        }
+      )
       stats.added += fullScanResult.added
       if (fullScanResult.completedPaths.length < newPathsToScan.length) stats.pending = true
       for (const scannedPath of fullScanResult.completedPaths) {
@@ -2813,7 +2135,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     // --- 4. Reconciliation Scan for Existing Paths (FR-IX-2) ---
     if (reconciliationPaths.length > 0) {
-      const reconciliationResult = await this.reconciliationRunService.execute(
+      const reconciliationResult = await this.services.reconciliationRunService.execute(
         reconciliationPaths,
         options,
         {
@@ -2834,7 +2156,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
     if (completedScanProgressPaths.size > 0) {
       const scanTime = new Date()
-      await this.scanProgressService.upsertCompletedPaths(
+      await this.services.scanProgressService.upsertCompletedPaths(
         Array.from(completedScanProgressPaths),
         scanTime.toISOString(),
         'scan-progress.upsert'
@@ -2843,11 +2165,11 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       // its child checkpoints would be rescanned from zero on the next boot.
       for (const [rootPath, children] of fullScanCheckpointsToClear) {
         if (!completedScanProgressPaths.has(rootPath)) continue
-        await this.fullScanCheckpointService.clearRootCheckpoints(children)
+        await this.services.fullScanCheckpointService.clearRootCheckpoints(children)
       }
     }
 
-    this.progressState.emit(
+    this.services.progressState.emit(
       stats.pending ? 'idle' : 'completed',
       stats.pending ? 0 : 1,
       stats.pending ? 0 : 1
@@ -2867,25 +2189,34 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private async _processFileUpdates(
     filesToUpdate: FileUpdateRecord[],
     chunkSize = 10
-  ): Promise<Array<typeof filesSchema.$inferSelect>> {
+  ): Promise<FileRow[]> {
     if (!this.dbUtils) return []
-    return await this.fileUpdateExecutor.execute(filesToUpdate, chunkSize, {
+    const currentGeneration = this.persistenceRouter.getPortGeneration()
+    const boundRecords = filesToUpdate.map((record) =>
+      record.portGeneration === undefined
+        ? { ...record, portGeneration: currentGeneration }
+        : record
+    )
+    return await this.services.fileUpdateExecutor.execute(boundRecords, chunkSize, {
       dispatchSideEffects: false
     })
   }
 
   public async getIndexingProgress(paths?: string[]): Promise<FileProviderIndexingProgressResult> {
-    return this.indexingProgressService.getIndexingProgress(paths)
+    return this.services.indexingProgressService.getIndexingProgress(paths)
   }
 
   public async getWorkerStatusSnapshot(): Promise<FileProviderWorkerStatusSnapshot> {
-    return this.workerStatusService.getSnapshot(async () => [
-      await this.fileScanWorker.getStatus(),
-      await this.fileIndexWorker.getStatus(),
-      await this.reconcileWorker.getStatus(),
-      ...(await Promise.all(this.assetService.getWorkerStatuses())),
-      ...(this.filePersistencePort ? [await this.filePersistencePort.getStatus()] : [])
-    ])
+    return this.services.workerStatusService.getSnapshot(async () => {
+      const persistenceStatus = await this.persistenceRouter.getPortStatus()
+      return [
+        await this.fileScanWorker.getStatus(),
+        await this.fileIndexWorker.getStatus(),
+        await this.reconcileWorker.getStatus(),
+        ...(await Promise.all(this.assetService.getWorkerStatuses())),
+        ...(persistenceStatus ? [persistenceStatus] : [])
+      ]
+    })
   }
 
   /** Numeric, content-free backlog diagnostics; see {@link FileProviderIndexBacklogSnapshot}. */
@@ -2913,7 +2244,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       this.fileIndexWorker.hasPendingWork() ||
       this.pendingIndexWorkerResults.size > 0 ||
       this.inflightIndexWorkerResults.size > 0 ||
-      (this.filePersistencePort?.hasPendingWork() ?? false)
+      this.persistenceRouter.hasPendingWork()
     )
   }
 
@@ -2927,8 +2258,8 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       if (mutationLeaseId !== undefined && !this.isSearchIndexWorkerBusy(mutationLeaseId)) return
       this.indexRuntimeService.scheduleFlush(0, 'source-drain')
       if (!this.isSearchIndexWorkerBusy(mutationLeaseId)) {
-        if (mutationLeaseId === undefined && this.filePersistencePort) {
-          await this.filePersistencePort.drain(Math.max(1, deadline - Date.now()))
+        if (mutationLeaseId === undefined) {
+          await this.persistenceRouter.drainPort(Math.max(1, deadline - Date.now()))
         }
         return
       }
@@ -2956,20 +2287,20 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     signal: AbortSignal
   ): Promise<TuffItem[]> {
     if (!this.embeddingService) return []
-    return this.searchResultService.semanticRecall(query, excludeIds, signal)
+    return this.services.searchResultService.semanticRecall(query, excludeIds, signal)
   }
 
   public hasSearchFilters(rawText: string): boolean {
-    return this.searchResultService.hasFilters(rawText)
+    return this.services.searchResultService.hasFilters(rawText)
   }
 
   public isFastReady(): boolean {
-    return this.nativeIndexBridge.isActive()
+    return this.services.nativeIndexBridge.isActive()
   }
 
   onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
-    return this.nativeIndexBridge.searchOrFallback(query, signal, (q, s) =>
-      this.searchResultService.search(q, s)
+    return this.services.nativeIndexBridge.searchOrFallback(query, signal, (q, s) =>
+      this.services.searchResultService.search(q, s)
     )
   }
 

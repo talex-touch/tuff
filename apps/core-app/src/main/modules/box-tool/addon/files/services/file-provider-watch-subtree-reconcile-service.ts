@@ -5,7 +5,8 @@ import type {
   IndexedSourceReconcileResult,
   IndexedSourceRecord,
   IndexedSourceRoot,
-  IndexedSourceWatchEvent
+  IndexedSourceWatchEvent,
+  IndexedWriteDeleteExecutorResult
 } from '@talex-touch/utils/search'
 import {
   FILE_SCAN_MAX_DEPTH,
@@ -30,7 +31,6 @@ import {
 } from '../file-traversal-policy'
 import type { files as filesSchema } from '../../../../../db/schema'
 import { createLogger, type Primitive } from '../../../../../utils/logger'
-import type { IndexedWriteDeleteExecutorResult } from '../../../search-engine/indexing-write-delete-executor-service'
 import { isTransientSubtreeReadError } from '../../../search-engine/file-subtree-reads'
 import type { SearchIndexService } from '../../../search-engine/search-index-service'
 
