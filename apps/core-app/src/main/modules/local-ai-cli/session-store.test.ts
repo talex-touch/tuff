@@ -449,12 +449,12 @@ describe('local AI CLI session pointer store', () => {
   })
 
   it('preserves per-provider native session pointers on one conversation once the composite index is active', async () => {
-    // Simulate post-0060 migration replacing uniq_local_ai_cli_sessions_conversation with
+    // Migration 0060 replaces uniq_local_ai_cli_sessions_conversation with
     // composite UNIQUE(conversation_id, provider) WHERE conversation_id IS NOT NULL.
-    await client.execute('DROP INDEX IF EXISTS uniq_local_ai_cli_sessions_conversation')
-    await client.execute(
-      'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conv_provider ON local_ai_cli_sessions(conversation_id, provider) WHERE conversation_id IS NOT NULL'
+    const indexCheck = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'uniq_local_ai_cli_sessions_conv_provider'`
     )
+    expect(indexCheck.rows).toHaveLength(1)
 
     const claude = await upsertConversationExternalCliSession({
       conversationId: 'conv-multi-cli',

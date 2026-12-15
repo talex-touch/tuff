@@ -65,6 +65,8 @@ async function initTempRepo(root: string): Promise<void> {
   await git(root, ['init', '-b', 'main'])
   await git(root, ['config', 'user.name', 'Test Author'])
   await git(root, ['config', 'user.email', 'test@example.com'])
+  await git(root, ['config', 'commit.gpgsign', 'false'])
+  await git(root, ['config', 'tag.gpgsign', 'false'])
 }
 
 describe('workspace-git-service', () => {
