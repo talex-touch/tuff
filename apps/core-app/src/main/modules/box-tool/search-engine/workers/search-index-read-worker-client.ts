@@ -492,8 +492,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
 
   private async retireKernelReader(): Promise<void> {
     if (!this.kernelClient) return
-    if (!this.kernelLaneTouched && this.kernelClient.getState() !== 'ready') return
-    if (this.kernelClient.getState() !== 'ready') return
+    if (!this.kernelLaneTouched || this.kernelClient.getState() !== 'ready') return
     await this.kernelClient
       .invokeTask(
         SEARCH_KERNEL_TASKS.READER_RETIRE,

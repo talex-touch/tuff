@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -31,6 +32,7 @@ const DEFAULT_MAX_RESTARTS_IN_WINDOW = 3
 const DEFAULT_RESTART_WINDOW_MS = 60_000
 const DEFAULT_RESTART_BASE_DELAY_MS = 250
 const DEFAULT_RESTART_MAX_DELAY_MS = 5_000
+const MAX_STDERR_TAIL_CHARS = 2_048
 
 const kernelLog = createLogger('SearchEngine').child('KernelClient')
 
@@ -153,6 +155,25 @@ export interface SearchKernelShutdownOptions {
   timeoutMs?: number
 }
 
+export interface SearchKernelDiagnosticsSnapshot {
+  enabled: boolean
+  state: SearchKernelLifecycleState
+  pid: number | null
+  spawnGeneration: number
+  capabilities: string[]
+  pendingRequests: number
+  degraded: boolean
+  restartsInWindow: number
+  maxRestartsInWindow: number
+  nextRestartAt: number | null
+  startedAt: number | null
+  lastReadyAt: number | null
+  lastExitCode: number | null
+  lastError: string | null
+  lastStderrTail: string | null
+  lastMemory: SearchKernelMemorySnapshot | null
+}
+
 interface PendingRequestEntry {
   op: SearchKernelOperation
   resolve: (value: unknown) => void
@@ -246,6 +267,7 @@ export class SearchKernelClient {
   private shutdownPromise: Promise<SearchKernelShutdownResult | null> | null = null
   private shuttingDown = false
   private disposed = false
+  private failureSequence = 0
 
   private detachChildListeners: (() => void) | null = null
   private unregisterBeforeQuit: (() => void) | null = null
@@ -256,6 +278,12 @@ export class SearchKernelClient {
   private restartTimestamps: number[] = []
   private restartTimer: SearchKernelTimerHandle | null = null
   private nextRestartAt: number | null = null
+  private startedAt: number | null = null
+  private lastReadyAt: number | null = null
+  private lastExitCode: number | null = null
+  private lastError: string | null = null
+  private lastStderrTail = ''
+  private lastMemory: SearchKernelMemorySnapshot | null = null
 
   constructor(options: SearchKernelClientOptions = {}) {
     this.forkProcess = options.fork ?? defaultFork
@@ -333,9 +361,32 @@ export class SearchKernelClient {
     }
   }
 
+  getDiagnosticsSnapshot(env: NodeJS.ProcessEnv = process.env): SearchKernelDiagnosticsSnapshot {
+    const restartStats = this.getRestartStats()
+    return {
+      enabled: isSearchKernelUtilityProcessEnabled(env),
+      state: this.state,
+      pid: this.childPid,
+      spawnGeneration: this.spawnGeneration,
+      capabilities: [...this.capabilities],
+      pendingRequests: this.pendingRequests.size,
+      degraded: restartStats.degraded,
+      restartsInWindow: restartStats.restartsInWindow,
+      maxRestartsInWindow: restartStats.maxRestartsInWindow,
+      nextRestartAt: restartStats.nextRestartAt,
+      startedAt: this.startedAt,
+      lastReadyAt: this.lastReadyAt,
+      lastExitCode: this.lastExitCode,
+      lastError: this.lastError,
+      lastStderrTail: this.lastStderrTail.length > 0 ? this.lastStderrTail : null,
+      lastMemory: this.lastMemory
+    }
+  }
+
   resetDegradedState(): void {
     this.clearRestartTimer()
     this.restartTimestamps = []
+    this.lastError = null
     if (this.state === 'degraded') {
       this.setState('idle')
     }
@@ -347,6 +398,13 @@ export class SearchKernelClient {
         SEARCH_KERNEL_ERROR_CODES.SHUTTING_DOWN,
         'Search kernel client has been disposed',
         false
+      )
+    }
+    if (this.shutdownPromise) {
+      throw new SearchKernelClientError(
+        SEARCH_KERNEL_ERROR_CODES.SHUTTING_DOWN,
+        'Search kernel is currently shutting down',
+        true
       )
     }
     if (this.state === 'degraded') {
@@ -410,7 +468,7 @@ export class SearchKernelClient {
   }
 
   async health(options?: SearchKernelRequestOptions): Promise<SearchKernelHealthResult> {
-    return (await this.sendRequest(
+    const result = (await this.sendRequest(
       'kernel.health',
       (requestId) => ({
         kind: 'request',
@@ -420,10 +478,12 @@ export class SearchKernelClient {
       }),
       options
     )) as SearchKernelHealthResult
+    this.lastMemory = result.memory
+    return result
   }
 
   async memory(options?: SearchKernelRequestOptions): Promise<SearchKernelMemorySnapshot> {
-    return (await this.sendRequest(
+    const result = (await this.sendRequest(
       'kernel.memory',
       (requestId) => ({
         kind: 'request',
@@ -433,6 +493,8 @@ export class SearchKernelClient {
       }),
       options
     )) as SearchKernelMemorySnapshot
+    this.lastMemory = result
+    return result
   }
 
   async invokeTask<TResult = unknown, TPayload = unknown>(
@@ -527,6 +589,12 @@ export class SearchKernelClient {
         }, timeoutMs)
       })
 
+      let postFailed = false
+      let resolvePostFailed: (() => void) | null = null
+      const postFailedPromise = new Promise<'post-failed'>((resolve) => {
+        resolvePostFailed = () => resolve('post-failed')
+      })
+
       const shutdownRequest = this.postRawRequest(
         child,
         'kernel.shutdown',
@@ -543,15 +611,29 @@ export class SearchKernelClient {
           ack = result as SearchKernelShutdownResult
           return 'acked' as const
         })
-        .catch(() => 'failed' as const)
+        .catch((error: unknown) => {
+          if (
+            error instanceof SearchKernelClientError &&
+            error.code === SEARCH_KERNEL_ERROR_CODES.EXITED
+          ) {
+            postFailed = true
+            resolvePostFailed?.()
+          }
+          return 'failed' as const
+        })
 
       try {
         const outcome = await Promise.race([
           Promise.all([shutdownRequest, exitPromise]).then(() => 'exited' as const),
+          postFailedPromise,
           deadlinePromise
         ])
 
-        if (outcome === 'timeout' && !exited && this.child === child) {
+        if (
+          (outcome === 'timeout' || (outcome === 'post-failed' && postFailed)) &&
+          !exited &&
+          this.child === child
+        ) {
           try {
             child.kill()
           } catch {
@@ -651,25 +733,40 @@ export class SearchKernelClient {
     try {
       child = this.forkProcess(entryPath, [], forkOptions)
     } catch (error) {
-      this.setState('stopped')
+      const message = error instanceof Error ? error.message : String(error)
+      this.lastError = message
+      this.recordStartupFailure(message)
       const wrapped =
         error instanceof SearchKernelClientError
           ? error
-          : new SearchKernelClientError(
-              SEARCH_KERNEL_ERROR_CODES.EXITED,
-              error instanceof Error ? error.message : String(error),
-              true
-            )
+          : new SearchKernelClientError(SEARCH_KERNEL_ERROR_CODES.EXITED, message, true)
       return Promise.reject(wrapped)
     }
 
     this.spawnGeneration += 1
+    this.startedAt = this.now()
+    this.lastStderrTail = ''
     this.child = child
     this.childPid = typeof child.pid === 'number' ? child.pid : null
 
-    // Drain piped streams so an unconsumed pipe never blocks the utility process.
+    // Drain piped streams so an unconsumed pipe never blocks the utility process; retain bounded
+    // stderr tail for crash diagnostics.
     child.stdout?.on('data', () => {})
-    child.stderr?.on('data', () => {})
+    child.stderr?.on('data', (chunk: unknown) => {
+      if (this.child !== child) return
+      const text =
+        typeof chunk === 'string'
+          ? chunk
+          : chunk instanceof Uint8Array
+            ? Buffer.from(chunk).toString('utf8')
+            : ''
+      if (!text) return
+      const combined = this.lastStderrTail + text
+      this.lastStderrTail =
+        combined.length > MAX_STDERR_TAIL_CHARS
+          ? combined.slice(combined.length - MAX_STDERR_TAIL_CHARS)
+          : combined
+    })
 
     const handleMessage = (message: unknown): void => {
       if (this.child !== child) return
@@ -689,6 +786,7 @@ export class SearchKernelClient {
     const handleError = (...args: unknown[]): void => {
       if (this.child !== child) return
       const detail = args.find((value): value is string => typeof value === 'string')
+      this.lastError = detail ?? 'unknown'
       kernelLog.error('Search kernel utility process reported fatal error', {
         meta: { detail: detail ?? 'unknown' }
       })
@@ -731,7 +829,11 @@ export class SearchKernelClient {
           // Child may already be dead.
         }
         this.cleanupChildState(child)
-        this.setState('stopped')
+        this.lastError = timeoutError.message
+        for (const waiter of Array.from(this.exitWaiters)) {
+          waiter()
+        }
+        this.recordStartupFailure(timeoutError.message)
         pendingReject?.(timeoutError)
       }, this.readyTimeoutMs)
     })
@@ -742,6 +844,8 @@ export class SearchKernelClient {
       if (message.event === 'kernel.ready') {
         this.childPid = message.pid
         this.capabilities = [...message.capabilities]
+        this.lastReadyAt = this.now()
+        this.lastError = null
         this.clearReadyTimer()
         if (this.child === child && !this.shuttingDown) {
           this.setState('ready')
@@ -804,6 +908,7 @@ export class SearchKernelClient {
     if (!isCurrentChild) return
 
     const wasShuttingDown = this.shuttingDown
+    this.lastExitCode = code
     this.cleanupChildState(child)
 
     const exitError = new SearchKernelClientError(
@@ -811,6 +916,9 @@ export class SearchKernelClient {
       `Search kernel utility process exited with code ${String(code)}`,
       !wasShuttingDown
     )
+    if (!wasShuttingDown) {
+      this.lastError = exitError.message
+    }
 
     if (this.readyReject) {
       const rejectStart = this.readyReject
@@ -836,7 +944,28 @@ export class SearchKernelClient {
     this.handleUnexpectedCrash()
   }
 
+  private recordStartupFailure(reason: string): void {
+    this.failureSequence += 1
+    const currentTime = this.now()
+    this.pruneRestartWindow(currentTime)
+    if (this.restartTimestamps.length >= this.maxRestartsInWindow) {
+      this.clearRestartTimer()
+      this.setState('degraded')
+      kernelLog.error('Search kernel entered degraded state after repeated startup failures', {
+        meta: {
+          reason,
+          restartsInWindow: this.restartTimestamps.length,
+          windowMs: this.restartWindowMs
+        }
+      })
+      return
+    }
+    this.restartTimestamps.push(currentTime)
+    this.setState('stopped')
+  }
+
   private handleUnexpectedCrash(): void {
+    this.failureSequence += 1
     const currentTime = this.now()
     this.pruneRestartWindow(currentTime)
 
@@ -860,12 +989,21 @@ export class SearchKernelClient {
       return
     }
 
-    const delayMs = Math.min(this.restartMaxDelayMs, this.restartBaseDelayMs * 2 ** attemptIndex)
+    this.scheduleAutoRestart(attemptIndex, currentTime)
+  }
+
+  private scheduleAutoRestart(attemptIndex: number, currentTime = this.now()): void {
+    if (!this.autoRestart || this.shuttingDown || this.disposed || this.state === 'degraded') {
+      return
+    }
+    const clampedAttempt = Math.max(0, attemptIndex)
+    const delayMs = Math.min(this.restartMaxDelayMs, this.restartBaseDelayMs * 2 ** clampedAttempt)
     this.nextRestartAt = currentTime + delayMs
     this.restartTimer = this.scheduleTimer(() => {
       this.restartTimer = null
       this.nextRestartAt = null
       if (this.shuttingDown || this.disposed || this.state === 'degraded') return
+      const seqBefore = this.failureSequence
       void this.ensureStarted().catch(() => {
         if (
           !this.shuttingDown &&
@@ -873,7 +1011,11 @@ export class SearchKernelClient {
           this.state !== 'degraded' &&
           !this.restartTimer
         ) {
-          this.handleUnexpectedCrash()
+          if (this.failureSequence > seqBefore) {
+            this.scheduleAutoRestart(Math.max(0, this.restartTimestamps.length - 1))
+          } else {
+            this.handleUnexpectedCrash()
+          }
         }
       })
     }, delayMs)
@@ -1045,6 +1187,36 @@ export function getSharedSearchKernelClient(
   return sharedSearchKernelClient
 }
 
+export function peekSharedSearchKernelClient(): SearchKernelClient | null {
+  return sharedSearchKernelClient
+}
+
+export function getSharedSearchKernelDiagnosticsSnapshot(
+  env: NodeJS.ProcessEnv = process.env
+): SearchKernelDiagnosticsSnapshot {
+  if (sharedSearchKernelClient) {
+    return sharedSearchKernelClient.getDiagnosticsSnapshot(env)
+  }
+  return {
+    enabled: isSearchKernelUtilityProcessEnabled(env),
+    state: 'idle',
+    pid: null,
+    spawnGeneration: 0,
+    capabilities: [],
+    pendingRequests: 0,
+    degraded: false,
+    restartsInWindow: 0,
+    maxRestartsInWindow: DEFAULT_MAX_RESTARTS_IN_WINDOW,
+    nextRestartAt: null,
+    startedAt: null,
+    lastReadyAt: null,
+    lastExitCode: null,
+    lastError: null,
+    lastStderrTail: null,
+    lastMemory: null
+  }
+}
+
 /**
  * Clears and disposes the process-wide shared `SearchKernelClient` (used in tests and teardown).
  * Concurrent resets await the same in-flight disposal before resolving.
@@ -1075,4 +1247,13 @@ export async function resetSharedSearchKernelClient(): Promise<void> {
       sharedSearchKernelDisposal = null
     }
   }
+}
+
+export async function shutdownSharedSearchKernelIfEnabled(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  if (!isSearchKernelUtilityProcessEnabled(env) && !sharedSearchKernelClient) {
+    return
+  }
+  await resetSharedSearchKernelClient()
 }
