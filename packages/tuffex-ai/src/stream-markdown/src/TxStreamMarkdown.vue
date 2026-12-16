@@ -32,7 +32,7 @@ import {
   allowRemoteImagesForSession,
   remoteImagePolicyVersion
 } from './remote-image-policy'
-import { mathExtension } from './math-extension'
+import { mathExtension, onKatexReady } from './math-extension'
 import { createBlockStream } from './use-block-stream'
 import { createFreshChunks } from './use-fresh-chunks'
 import { useAutoTheme } from './use-auto-theme'
@@ -169,6 +169,17 @@ function prepareStreamingContent(content: string): string {
 }
 
 watch(remoteImagePolicyVersion, () => {
+  if (!canRender.value)
+    return
+  stream.reset()
+  blocks.value = stream.update(
+    effectiveStreaming.value ? prepareStreamingContent(renderedContent.value) : renderedContent.value,
+  )
+})
+
+const stopKatexReady = onKatexReady(() => {
+  if (!canRender.value)
+    return
   stream.reset()
   blocks.value = stream.update(
     effectiveStreaming.value ? prepareStreamingContent(renderedContent.value) : renderedContent.value,
@@ -611,6 +622,7 @@ watch(showCaret, (visible) => {
 }, { flush: 'post', immediate: true })
 
 onBeforeUnmount(() => {
+  stopKatexReady()
   caretObserver?.disconnect()
   if (caretFrame)
     cancelAnimationFrame(caretFrame)

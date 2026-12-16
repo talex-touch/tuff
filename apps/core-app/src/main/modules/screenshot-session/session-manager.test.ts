@@ -159,8 +159,12 @@ function createHarness(options: { failLoadAt?: number } = {}): Harness {
         calls.push(`load:${label}`)
         if (options.failLoadAt === index) throw new Error('LOAD_FAILED')
       }),
-      show: vi.fn(() => calls.push(`show:${label}`)),
-      focus: vi.fn(() => calls.push(`focus:${label}`)),
+      show: vi.fn(() => {
+        calls.push(`show:${label}`)
+      }),
+      focus: vi.fn(() => {
+        calls.push(`focus:${label}`)
+      }),
       destroy: vi.fn(() => {
         destroyed = true
         calls.push(`destroy:${label}`)

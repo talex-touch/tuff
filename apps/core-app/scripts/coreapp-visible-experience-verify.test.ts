@@ -5,16 +5,24 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   COREAPP_VISIBLE_EXPERIENCE_EVIDENCE_SCHEMA,
+  COREAPP_VISIBLE_EXPERIENCE_SURFACES,
   buildCoreAppVisibleExperienceManifest
 } from '../src/main/modules/platform/coreapp-visible-experience-evidence'
+import {
+  RETIRED_VISIBLE_EXPERIENCE_SURFACE_IDS,
+  evaluateVisibleExperienceManifest,
+  parseArgs
+} from './coreapp-visible-experience-verify'
 
 const repoRoot = path.resolve(__dirname, '../../..')
 const scriptPath = path.join(__dirname, 'coreapp-visible-experience-verify.ts')
 
 interface RunVerifierOptions {
   requireCurrentVersion?: boolean
+  rejectRetiredSurfaces?: boolean
   requireEvidenceTags?: boolean
   requireExistingArtifacts?: boolean
+  requireNonEmptyArtifacts?: boolean
 }
 
 interface VerifierFailure {
@@ -34,7 +42,9 @@ function runVerifier(manifestPath: string, options: RunVerifierOptions = {}): st
       manifestPath,
       ...(options.requireEvidenceTags !== false ? ['--requireEvidenceTags'] : []),
       ...(options.requireExistingArtifacts !== false ? ['--requireExistingArtifacts'] : []),
+      ...(options.requireNonEmptyArtifacts ? ['--requireNonEmptyArtifacts'] : []),
       ...(options.requireCurrentVersion ? ['--requireCurrentVersion'] : []),
+      ...(options.rejectRetiredSurfaces ? ['--rejectRetiredSurfaces'] : []),
       '--compact'
     ],
     {
@@ -208,5 +218,143 @@ describe('coreapp visible experience verifier cli', () => {
       baselineVersion: staleVersion,
       gate: { passed: true, failures: [] }
     })
+  })
+
+  it('allows retired Assistant surfaces on historical baselines and skips their pruned artifacts', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'coreapp-visible-verify-retired-'))
+    const manifest = buildCoreAppVisibleExperienceManifest({
+      baselineVersion: '2.4.12-beta.8',
+      generatedAt: '2026-06-24T00:00:00.000Z',
+      evidenceDir: '.'
+    })
+    for (const surface of manifest.surfaces) {
+      const fileName = `${surface.id}.png`
+      writeFileSync(path.join(dir, fileName), 'non-empty')
+      surface.artifactPaths = [fileName]
+    }
+    for (const retiredId of RETIRED_VISIBLE_EXPERIENCE_SURFACE_IDS) {
+      manifest.surfaces.push({
+        id: retiredId,
+        status: 'passed',
+        artifactPaths: [`${retiredId}-pruned.png`],
+        checkedEvidence: [],
+        evidenceTags: [],
+        evidenceTagArtifacts: {}
+      })
+    }
+
+    const manifestPath = path.join(dir, 'manifest.json')
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+
+    const historicalEval = await evaluateVisibleExperienceManifest(manifest, {
+      input: manifestPath,
+      requireExistingArtifacts: true,
+      requireNonEmptyArtifacts: true,
+      pretty: false
+    })
+
+    expect(historicalEval.activeSurfaceCount).toBe(COREAPP_VISIBLE_EXPERIENCE_SURFACES.length)
+    expect(historicalEval.activeSurfaceCount).toBe(11)
+    expect(historicalEval.retiredSurfaceIds).toEqual([...RETIRED_VISIBLE_EXPERIENCE_SURFACE_IDS])
+    expect(historicalEval.gate).toEqual({ passed: true, failures: [] })
+  })
+
+  it('rejects retired Assistant surfaces under --requireCurrentVersion and --rejectRetiredSurfaces', async () => {
+    const currentVersion = currentCoreAppVersion()
+    const manifest = buildCoreAppVisibleExperienceManifest({
+      baselineVersion: currentVersion,
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      evidenceDir: '.'
+    })
+    manifest.surfaces.push({
+      id: 'assistant-floating-ball-entry',
+      status: 'passed',
+      artifactPaths: ['assistant.png'],
+      checkedEvidence: [],
+      evidenceTags: [],
+      evidenceTagArtifacts: {}
+    })
+
+    const currentVersionEval = await evaluateVisibleExperienceManifest(
+      manifest,
+      {
+        requireCurrentVersion: true,
+        pretty: false
+      },
+      currentVersion
+    )
+    expect(currentVersionEval.gate.passed).toBe(false)
+    expect(currentVersionEval.gate.failures).toContain(
+      'Retired visible experience surface item must be removed from current-version manifest: assistant-floating-ball-entry'
+    )
+
+    const explicitRejectEval = await evaluateVisibleExperienceManifest(manifest, {
+      rejectRetiredSurfaces: true,
+      pretty: false
+    })
+    expect(explicitRejectEval.gate.passed).toBe(false)
+    expect(explicitRejectEval.gate.failures).toContain(
+      'Retired visible experience surface item must be removed from current-version manifest: assistant-floating-ball-entry'
+    )
+  })
+
+  it('rejects duplicate and unknown surface IDs instead of silently ignoring them', async () => {
+    const manifest = buildCoreAppVisibleExperienceManifest({
+      baselineVersion: '2.4.17-beta.2',
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      evidenceDir: '.'
+    })
+    manifest.surfaces.push(
+      { ...manifest.surfaces[0]! },
+      {
+        id: 'nonexistent-surface-typo',
+        status: 'passed',
+        artifactPaths: [],
+        checkedEvidence: [],
+        evidenceTags: [],
+        evidenceTagArtifacts: {}
+      }
+    )
+
+    const result = await evaluateVisibleExperienceManifest(manifest, { pretty: false })
+    expect(result.gate.passed).toBe(false)
+    expect(result.duplicateSurfaceIds).toEqual([manifest.surfaces[0]!.id])
+    expect(result.unknownSurfaceIds).toEqual(['nonexistent-surface-typo'])
+    expect(result.gate.failures).toEqual(
+      expect.arrayContaining([
+        `Duplicate visible experience surface item: ${manifest.surfaces[0]!.id}`,
+        'Unknown visible experience surface item: nonexistent-surface-typo'
+      ])
+    )
+  })
+
+  it('rejects zero-byte artifacts under --requireNonEmptyArtifacts and validates missing --input values', async () => {
+    expect(() => parseArgs(['--input'])).toThrow('Missing value for --input')
+
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'coreapp-visible-verify-empty-'))
+    const manifest = buildCoreAppVisibleExperienceManifest({
+      baselineVersion: '2.4.17-beta.2',
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      evidenceDir: '.'
+    })
+    for (const surface of manifest.surfaces) {
+      const fileName = `${surface.id}.png`
+      writeFileSync(path.join(dir, fileName), surface.id === 'startup-first-screen' ? '' : 'bytes')
+      surface.artifactPaths = [fileName]
+    }
+    const manifestPath = path.join(dir, 'manifest.json')
+    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2))
+
+    const result = await evaluateVisibleExperienceManifest(manifest, {
+      input: manifestPath,
+      requireNonEmptyArtifacts: true,
+      requireExistingArtifacts: true,
+      requireArtifactPaths: true,
+      pretty: false
+    })
+    expect(result.gate.passed).toBe(false)
+    expect(result.gate.failures).toContain(
+      'Visible experience artifact is empty or not a file: startup-first-screen.png'
+    )
   })
 })

@@ -214,6 +214,19 @@ function handleFrame(req, raw) {
   if (req.filePath && req.filePath.includes('crash')) {
     process.exit(2)
   }
+  if (req.filePath && req.filePath.includes('tesseract')) {
+    process.stdout.write(JSON.stringify({
+      id: req.id,
+      ok: true,
+      text: 'linux tesseract result',
+      confidence: 0.92,
+      language: 'chi_sim',
+      blocks: [{ text: 'linux tesseract result', confidence: 0.92, boundingBox: [10, 20, 120, 30] }],
+      engine: 'tesseract',
+      durationMs: 11,
+    }) + '\\n')
+    return
+  }
   if (req.filePath && req.filePath.includes('no-text')) {
     process.stdout.write(JSON.stringify({
       id: req.id,
@@ -394,7 +407,16 @@ test('Rust OCR helper uses zero-Base64 binary framing, 2 concurrent slots, non-d
     { code: 'ERR_OCR_INVALID_REQUEST' },
   )
 
-  // 8. Env opt-out hides helper cleanly.
+  // 8. Linux tesseract engine responses are accepted as first-class native OCR results.
+  if (process.platform !== 'win32') {
+    const linuxRes = await recognizeImageTextViaRustHelper({ filePath: '/tmp/tesseract.png' })
+    assert.equal(linuxRes.engine, 'tesseract')
+    assert.equal(linuxRes.text, 'linux tesseract result')
+    assert.equal(linuxRes.language, 'chi_sim')
+    assert.deepEqual(linuxRes.blocks?.[0]?.boundingBox, [10, 20, 120, 30])
+  }
+
+  // 9. Env opt-out hides helper cleanly.
   process.env.TUFF_DISABLE_RUST_OCR = '1'
   assert.equal(getRustOcrHelperStatus().available, false)
 })

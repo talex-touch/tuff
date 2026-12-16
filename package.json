@@ -78,7 +78,7 @@
     "typescript": "^5.9.3",
     "unified": "11.0.5",
     "vite": "^7.3.7",
-    "vitest": "^3.2.7",
+    "vitest": "^4.1.12",
     "yaml": "^2.9.0"
   },
   "volta": {

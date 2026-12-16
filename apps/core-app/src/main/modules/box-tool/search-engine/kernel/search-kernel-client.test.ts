@@ -18,9 +18,12 @@ import {
   SearchKernelClient,
   SearchKernelClientError,
   getSharedSearchKernelClient,
+  getSharedSearchKernelDiagnosticsSnapshot,
   isSearchKernelUtilityProcessEnabled,
+  peekSharedSearchKernelClient,
   resetSharedSearchKernelClient,
   resolveSearchKernelEntryPath,
+  shutdownSharedSearchKernelIfEnabled,
   type SearchKernelChildProcess
 } from './search-kernel-client'
 
@@ -28,6 +31,7 @@ type ChildListener = (...args: never[]) => void
 
 interface FakeUtilityProcess extends SearchKernelChildProcess {
   emit(event: string, ...args: unknown[]): void
+  emitStderr(chunk: unknown): void
   postedMessages: unknown[]
   killMock: ReturnType<typeof vi.fn<() => boolean>>
   stdoutListeners: number
@@ -36,6 +40,7 @@ interface FakeUtilityProcess extends SearchKernelChildProcess {
 
 function createFakeUtilityProcess(pid = 5000): FakeUtilityProcess {
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
+  const stderrCallbacks = new Set<(...args: unknown[]) => void>()
   const postedMessages: unknown[] = []
   let stdoutListeners = 0
   let stderrListeners = 0
@@ -68,8 +73,9 @@ function createFakeUtilityProcess(pid = 5000): FakeUtilityProcess {
       }
     },
     stderr: {
-      on(_event, _listener) {
+      on(_event, listener) {
         stderrListeners += 1
+        stderrCallbacks.add(listener)
       }
     },
     on(event: string, listener: ChildListener) {
@@ -89,6 +95,11 @@ function createFakeUtilityProcess(pid = 5000): FakeUtilityProcess {
     emit(event: string, ...args: unknown[]) {
       for (const listener of Array.from(listeners.get(event) ?? [])) {
         listener(...args)
+      }
+    },
+    emitStderr(chunk: unknown) {
+      for (const listener of Array.from(stderrCallbacks)) {
+        listener(chunk)
       }
     }
   }
@@ -723,5 +734,189 @@ describe('SearchKernelClient startup, roundtrips, and lifecycle', () => {
 
     children[1].emit('exit', 0)
     await resetSharedSearchKernelClient()
+  })
+
+  it('rejects concurrent ensureStarted during active shutdown with SHUTTING_DOWN and allows restart afterward', async () => {
+    const children: FakeUtilityProcess[] = []
+    const forkSpy = vi.fn(() => {
+      const child = createFakeUtilityProcess(9100 + children.length)
+      children.push(child)
+      return child
+    })
+
+    const emitReady = (child: FakeUtilityProcess): void => {
+      child.emit('message', {
+        kind: 'event',
+        protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+        event: 'kernel.ready',
+        pid: child.pid ?? 9100,
+        version: SEARCH_KERNEL_PROTOCOL_VERSION,
+        capabilities: [],
+        startedAt: 100
+      })
+    }
+
+    const client = new SearchKernelClient({
+      resolveEntryPath: () => '/app/out/main/search-kernel-process.js',
+      registerBeforeQuit: () => () => {},
+      shutdownTimeoutMs: 5_000,
+      fork: forkSpy
+    })
+
+    const firstStart = client.ensureStarted()
+    emitReady(children[0])
+    await firstStart
+    expect(forkSpy).toHaveBeenCalledTimes(1)
+
+    // Start draining shutdown without exiting child yet.
+    const shutdownPromise = client.shutdown({ reason: 'race-check' })
+    expect(client.getState()).toBe('draining')
+
+    // Concurrent ensureStarted MUST fail closed with SHUTTING_DOWN instead of resetting shuttingDown or double-forking.
+    await expect(client.ensureStarted()).rejects.toMatchObject({
+      name: 'SearchKernelClientError',
+      code: SEARCH_KERNEL_ERROR_CODES.SHUTTING_DOWN,
+      retryable: true
+    })
+    expect(forkSpy).toHaveBeenCalledTimes(1)
+
+    // Finish shutdown -> subsequent ensureStarted cleanly forks a fresh child.
+    const shutReq = children[0].postedMessages.at(-1) as { requestId: string }
+    children[0].emit('message', {
+      kind: 'response',
+      protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+      requestId: shutReq.requestId,
+      op: 'kernel.shutdown',
+      ok: true,
+      result: { ok: true, pid: 9100, drainedRequests: 0 }
+    })
+    children[0].emit('exit', 0)
+    await shutdownPromise
+    expect(client.getState()).toBe('stopped')
+
+    const secondStart = client.ensureStarted()
+    expect(forkSpy).toHaveBeenCalledTimes(2)
+    emitReady(children[1])
+    await secondStart
+    expect(client.getState()).toBe('ready')
+    children[1].emit('exit', 0)
+    await client.dispose()
+  })
+
+  it('fast-fails shutdown to child.kill() when IPC postMessage throws instead of waiting full timeout', async () => {
+    vi.useFakeTimers()
+    const child = createFakeUtilityProcess(9201)
+    const client = new SearchKernelClient({
+      resolveEntryPath: () => '/app/out/main/search-kernel-process.js',
+      registerBeforeQuit: () => () => {},
+      shutdownTimeoutMs: 10_000,
+      fork: () => child
+    })
+
+    const startPromise = client.ensureStarted()
+    child.emit('message', {
+      kind: 'event',
+      protocolVersion: SEARCH_KERNEL_PROTOCOL_VERSION,
+      event: 'kernel.ready',
+      pid: 9201,
+      version: SEARCH_KERNEL_PROTOCOL_VERSION,
+      capabilities: [],
+      startedAt: 100
+    })
+    await startPromise
+
+    child.postMessage = () => {
+      throw new Error('IPC channel already closed')
+    }
+
+    // Should resolve immediately without advancing the 10_000ms shutdown deadline timer.
+    const ack = await client.shutdown({ reason: 'broken-ipc' })
+    expect(ack).toBeNull()
+    expect(child.killMock).toHaveBeenCalledTimes(1)
+    expect(client.getState()).toBe('stopped')
+  })
+
+  it('counts repeated readyTimeoutMs failures against crash budget and transitions to degraded', async () => {
+    vi.useFakeTimers()
+    const children: FakeUtilityProcess[] = []
+    const client = new SearchKernelClient({
+      resolveEntryPath: () => '/app/out/main/search-kernel-process.js',
+      registerBeforeQuit: () => () => {},
+      readyTimeoutMs: 50,
+      maxRestartsInWindow: 2,
+      restartWindowMs: 60_000,
+      autoRestart: false,
+      fork: () => {
+        const child = createFakeUtilityProcess(9300 + children.length)
+        children.push(child)
+        return child
+      }
+    })
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const p = client.ensureStarted()
+      const expectation = expect(p).rejects.toMatchObject({
+        code: SEARCH_KERNEL_ERROR_CODES.TIMEOUT
+      })
+      await vi.advanceTimersByTimeAsync(50)
+      await expectation
+    }
+
+    expect(client.getState()).toBe('degraded')
+    expect(children).toHaveLength(3)
+    expect(children.every((c) => c.killMock.mock.calls.length === 1)).toBe(true)
+
+    await expect(client.ensureStarted()).rejects.toMatchObject({
+      code: SEARCH_KERNEL_ERROR_CODES.DEGRADED
+    })
+  })
+
+  it('captures bounded stderr tail, lastMemory, and non-instantiating shared diagnostics snapshots', async () => {
+    await resetSharedSearchKernelClient()
+    expect(peekSharedSearchKernelClient()).toBeNull()
+    const idleSharedDiag = getSharedSearchKernelDiagnosticsSnapshot({})
+    expect(idleSharedDiag).toMatchObject({
+      enabled: false,
+      state: 'idle',
+      pid: null,
+      lastMemory: null,
+      lastStderrTail: null
+    })
+    expect(peekSharedSearchKernelClient()).toBeNull()
+    await shutdownSharedSearchKernelIfEnabled({})
+    expect(peekSharedSearchKernelClient()).toBeNull()
+
+    let clock = 50_000
+    let childRef!: FakeUtilityProcess
+    const client = new SearchKernelClient({
+      resolveEntryPath: () => '/app/out/main/search-kernel-process.js',
+      registerBeforeQuit: () => () => {},
+      now: () => clock,
+      autoRestart: false,
+      fork: () => {
+        childRef = createWiredChild(9401, { now: () => clock })
+        return childRef
+      }
+    })
+
+    await client.ensureStarted()
+    childRef.emitStderr('A'.repeat(3_000) + 'TAIL_MARKER')
+    clock = 50_200
+    const mem = await client.memory()
+    const diag = client.getDiagnosticsSnapshot({ [SEARCH_KERNEL_UTILITY_PROCESS_ENV]: '1' })
+
+    expect(diag.enabled).toBe(true)
+    expect(diag.state).toBe('ready')
+    expect(diag.pid).toBe(9401)
+    expect(diag.lastReadyAt).toBe(50_000)
+    expect(diag.lastMemory).toEqual(mem)
+    expect(diag.lastStderrTail?.endsWith('TAIL_MARKER')).toBe(true)
+    expect(diag.lastStderrTail?.length).toBeLessThanOrEqual(2_048)
+
+    childRef.emit('exit', 137)
+    const crashedDiag = client.getDiagnosticsSnapshot({ [SEARCH_KERNEL_UTILITY_PROCESS_ENV]: '1' })
+    expect(crashedDiag.lastExitCode).toBe(137)
+    expect(crashedDiag.lastError).toContain('137')
+    await client.dispose()
   })
 })

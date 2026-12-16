@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import path from 'node:path'
 import fse from 'fs-extra'
@@ -624,7 +625,7 @@ type PluginUninstallDisposition = {
 }
 
 type PluginFixture = ITouchPlugin & {
-  getActivationIdentity: ReturnType<typeof vi.fn>
+  getActivationIdentity: Mock<() => PluginActivationIdentity>
 }
 
 interface ActualManagerHarness {
@@ -1948,7 +1949,11 @@ describe('PluginModule facade', () => {
       expect.any(Function)
     )
 
+    const disposeWatchers = vi.fn(async () => undefined)
+    Reflect.set(mocks.manager, 'disposeWatchers', disposeWatchers)
+
     await module.onDestroy()
+    expect(disposeWatchers).toHaveBeenCalledOnce()
     expect(mocks.eventBusOff).toHaveBeenCalledWith('permission-granted', expect.any(Function))
 
     expect(() =>

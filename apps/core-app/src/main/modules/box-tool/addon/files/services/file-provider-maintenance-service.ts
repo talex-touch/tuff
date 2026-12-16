@@ -1,4 +1,8 @@
-import type { IndexedFileSourceRecordRow, IndexedSourceRecord } from '@talex-touch/utils/search'
+import type {
+  IndexedFileSourceRecordRow,
+  IndexedSourceRecord,
+  IndexedWriteDeleteExecutorResult
+} from '@talex-touch/utils/search'
 import { chunkIndexedWriteRecords } from '@talex-touch/utils/search'
 import {
   PROJECT_MARKER_ENTRIES,
@@ -24,7 +28,6 @@ import { getRecentPerfEventLoopLag } from '../../../../../utils/perf-context'
 import type { SearchIndexService } from '../../../search-engine/search-index-service'
 import { SEARCH_INDEX_INCREMENTAL_MIN_FREE_BYTES } from '../../../search-engine/search-index-compaction'
 import type { VacuumResult } from '../../../search-engine/workers/search-index-worker-types'
-import type { IndexedWriteDeleteExecutorResult } from '../../../search-engine/indexing-write-delete-executor-service'
 import type {
   ExpectedFileRecord,
   ExpectedMissingFileSearchRecord,

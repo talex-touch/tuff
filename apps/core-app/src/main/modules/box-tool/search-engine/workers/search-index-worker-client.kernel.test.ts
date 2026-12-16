@@ -643,4 +643,50 @@ describe('SearchIndexWorkerClient — utilityProcess kernel bridge', () => {
     await client.shutdown()
     await harness.kernelClient.shutdown()
   })
+
+  it('reports live utilityProcess memory via kernel fallback after idle writer retirement and aborts pending metrics on shutdown', async () => {
+    vi.useFakeTimers()
+    const harness = createWiredKernelHarness()
+    const client = new SearchIndexWorkerClient({ kernelClient: harness.kernelClient })
+
+    const initPromise = client.init('/tmp/idle-metrics.db')
+    await vi.advanceTimersByTimeAsync(0)
+    const writer1 = harness.children[0].writerWorkers[0]
+    writer1.emit('message', { type: 'result', taskId: taskIdOf(writer1.messages[0]) })
+    await initPromise
+
+    // 1. Let the writer idle-retire while the shared kernel stays ready.
+    await vi.advanceTimersByTimeAsync(FILE_WORKER_IDLE_SHUTDOWN_MS)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(harness.kernelClient.getState()).toBe('ready')
+
+    // Even while writer is idle-retired, getStatus() reports utilityProcess RSS/heap memory.
+    const idleStatus = await client.getStatus()
+    expect(idleStatus.executionMode).toBe('utility-process')
+    expect(idleStatus.state).toBe('offline')
+    expect(idleStatus.metrics?.memory.rss).toBeGreaterThan(0)
+    expect(idleStatus.metrics?.memory.heapUsed).toBeGreaterThan(0)
+
+    // 2. Wake writer again, start an in-flight getStatus() metrics RPC, and verify shutdown()
+    // aborts it immediately with zero pending kernel request leak.
+    const wakePromise = client.countByProvider('file-provider')
+    await vi.advanceTimersByTimeAsync(0)
+    const writer2 = harness.children[0].writerWorkers[1]
+    writer2.emit('message', { type: 'result', taskId: taskIdOf(writer2.messages[0]) })
+    await vi.advanceTimersByTimeAsync(0)
+    writer2.emit('message', { type: 'result', taskId: taskIdOf(writer2.messages[1]), result: 3 })
+    await expect(wakePromise).resolves.toBe(3)
+
+    const statusPromise = client.getStatus()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(writer2.messages.some((m) => (m as { type?: string }).type === 'metrics')).toBe(true)
+    expect(harness.kernelClient.getPendingRequestCount()).toBeGreaterThan(0)
+
+    await client.shutdown()
+    const statusAfterShutdown = await statusPromise
+    expect(statusAfterShutdown.executionMode).toBe('utility-process')
+    expect(harness.kernelClient.getPendingRequestCount()).toBe(0)
+
+    await harness.kernelClient.shutdown()
+  })
 })

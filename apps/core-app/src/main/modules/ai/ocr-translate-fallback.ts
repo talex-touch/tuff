@@ -12,6 +12,7 @@ import type {
 } from '@talex-touch/tuff-intelligence'
 import { getNativeOcrSupport } from '@talex-touch/tuff-native'
 import { isSystemTranslationAvailable } from '@talex-touch/tuff-native/translation'
+import { getCoreNativeOcrSupport } from '../ocr/linux-tesseract-ocr'
 import { isUsageLimitError } from './usage-ledger/usage-limits'
 
 const OCR_TRANSLATE_LRU_MAX_ENTRIES = 64
@@ -56,7 +57,9 @@ function getScopedLruMap(scope: object): Map<string, CachedOcrTranslateEntry> {
   return fresh
 }
 
-async function computeImageSourceHash(source: IntelligenceVisionImageSource): Promise<string | null> {
+async function computeImageSourceHash(
+  source: IntelligenceVisionImageSource
+): Promise<string | null> {
   if (source.type === 'data-url' && typeof source.dataUrl === 'string') {
     return createHash('sha256').update('data-url:').update(source.dataUrl).digest('hex')
   }
@@ -256,7 +259,7 @@ function defaultIsLocalOcrAvailable(): boolean {
     return false
   }
   try {
-    return Boolean(getNativeOcrSupport()?.supported)
+    return Boolean(getCoreNativeOcrSupport({ getNativeSupport: getNativeOcrSupport })?.supported)
   } catch {
     return false
   }

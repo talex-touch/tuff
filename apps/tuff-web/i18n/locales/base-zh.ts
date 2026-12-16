@@ -345,8 +345,6 @@ export default {
       q4: '是否提供团队或教育优惠？',
       a4: '有的。Team 方案包含共享额度与批量价格，我们也为学生与开源维护者提供专属优惠——欢迎联系我们。',
     },
-    missingTable: '暂未配置 Pricing Table，请设置环境变量 NUXT_PUBLIC_CLERK_PRICING_TABLE_ID 后再试。',
-    loading: '正在加载订阅信息…',
   },
   updates: {
     badge: '版本通道',

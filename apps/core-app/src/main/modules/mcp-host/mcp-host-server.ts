@@ -11,7 +11,14 @@
  */
 
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
-import type { JsonRpcResponse, McpCallOutcome, McpToolDescriptor } from './mcp-host-protocol'
+import type {
+  JsonRpcResponse,
+  McpCallOutcome,
+  McpResourceContent,
+  McpResourceDescriptor,
+  McpToolDescriptor
+} from './mcp-host-protocol'
+import type { SessionTokenScope, VerifiedSessionTokenRecord } from './session-token-registry'
 import { createServer } from 'node:http'
 import { dispatchMcpRequest, parseJsonRpcRequest, JSON_RPC_SERVER_ERROR } from './mcp-host-protocol'
 import { constantTimeEquals } from '../tool-gateway/gateway-server'
@@ -25,18 +32,43 @@ const MAX_BODY_BYTES = 256 * 1024
  */
 export const MCP_HOST_BIND_ADDRESS = '127.0.0.1'
 
+export type McpHostAuthContext =
+  | { kind: 'external' }
+  | { kind: 'orchestration-session'; scope: SessionTokenScope; tokenId?: string }
+
 export interface McpHostServerOptions {
   port: number
   token: string
+  /** Optional dynamic check for whether static external Bearer auth is enabled (defaults to true). */
+  isExternalAuthEnabled?: () => boolean
+  /** Optional dynamic getter for the static external Bearer token (defaults to `options.token`). */
+  getExternalToken?: () => string
+  /**
+   * Optional constant-time verifier for internal per-session orchestration tokens.
+   * Returns the bound scope (or verified record with abort signal) on match, or `null`.
+   */
+  verifySessionToken?: (
+    presentedToken: string
+  ) => SessionTokenScope | VerifiedSessionTokenRecord | null
   serverVersion: string
   /** Read per request, so a tool switched off stops being listed immediately. */
-  listTools: () => McpToolDescriptor[]
+  listTools: (auth: McpHostAuthContext) => McpToolDescriptor[]
   callTool: (
     name: string,
     args: Record<string, unknown>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    auth: McpHostAuthContext
   ) => Promise<McpCallOutcome>
-  instructions?: string
+  /** Optional per-caller resources list; return `undefined` to keep tools-only behavior. */
+  listResources?: (auth: McpHostAuthContext) => McpResourceDescriptor[] | undefined
+  /** Optional per-caller resource reader. */
+  readResource?: (
+    uri: string,
+    signal: AbortSignal,
+    auth: McpHostAuthContext
+  ) => Promise<McpResourceContent | null>
+  /** Static or per-caller initialize instructions. */
+  instructions?: string | ((auth: McpHostAuthContext) => string | undefined)
   onLog?: (message: string) => void
 }
 
@@ -91,6 +123,12 @@ function readBody(request: IncomingMessage): Promise<string> {
   return promise
 }
 
+function isVerifiedTokenRecord(
+  value: SessionTokenScope | VerifiedSessionTokenRecord
+): value is VerifiedSessionTokenRecord {
+  return 'scope' in value && 'tokenId' in value && 'signal' in value
+}
+
 export function startMcpHostServer(options: McpHostServerOptions): Promise<McpHostServerHandle> {
   const log = options.onLog ?? ((): void => {})
 
@@ -133,7 +171,41 @@ export function startMcpHostServer(options: McpHostServerOptions): Promise<McpHo
 
     const authorization = request.headers.authorization ?? ''
     const presented = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
-    if (!constantTimeEquals(presented, options.token)) {
+
+    const sessionVerified =
+      presented.length > 0 && options.verifySessionToken
+        ? options.verifySessionToken(presented)
+        : null
+
+    const externalEnabled = options.isExternalAuthEnabled ? options.isExternalAuthEnabled() : true
+    const externalToken = options.getExternalToken ? options.getExternalToken() : options.token
+    const externalMatched =
+      externalEnabled &&
+      externalToken.length > 0 &&
+      presented.length > 0 &&
+      constantTimeEquals(presented, externalToken)
+
+    let auth: McpHostAuthContext | null = null
+    let tokenSignal: AbortSignal | undefined
+    if (sessionVerified) {
+      if (isVerifiedTokenRecord(sessionVerified)) {
+        auth = {
+          kind: 'orchestration-session',
+          scope: sessionVerified.scope,
+          tokenId: sessionVerified.tokenId
+        }
+        tokenSignal = sessionVerified.signal
+      } else {
+        auth = {
+          kind: 'orchestration-session',
+          scope: sessionVerified
+        }
+      }
+    } else if (externalMatched) {
+      auth = { kind: 'external' }
+    }
+
+    if (!auth) {
       // No body detail: an unauthorised caller learns only that it failed.
       reply(401, {
         jsonrpc: '2.0',
@@ -143,61 +215,85 @@ export function startMcpHostServer(options: McpHostServerOptions): Promise<McpHo
       return
     }
 
+    const authenticated = auth
     const controller = new AbortController()
     const abort = (): void => controller.abort()
     request.once('aborted', abort)
     response.once('close', () => {
       if (!response.writableEnded) abort()
     })
+    if (tokenSignal) {
+      if (tokenSignal.aborted) {
+        abort()
+      } else {
+        tokenSignal.addEventListener('abort', abort, { once: true })
+      }
+    }
 
     void (async () => {
-      let raw: string
       try {
-        raw = await readBody(request)
-      } catch {
-        reply(413, {
-          jsonrpc: '2.0',
-          id: null,
-          error: { code: JSON_RPC_SERVER_ERROR, message: 'Request body too large' }
-        })
-        // The rest of the oversized body is never read, so this connection
-        // cannot be reused; say so instead of letting the client guess.
-        response.once('finish', () => request.destroy())
-        return
-      }
-
-      const parsed = parseJsonRpcRequest(raw)
-      if ('failure' in parsed) {
-        reply(200, parsed.failure)
-        return
-      }
-
-      try {
-        const result = await dispatchMcpRequest(
-          parsed.request,
-          {
-            serverVersion: options.serverVersion,
-            listTools: options.listTools,
-            callTool: options.callTool,
-            instructions: options.instructions
-          },
-          controller.signal
-        )
-
-        // A notification is answered with silence; the status still has to say
-        // the message was taken, or a client will retry it.
-        if (result === null) {
-          reply(202)
+        let raw: string
+        try {
+          raw = await readBody(request)
+        } catch {
+          reply(413, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: JSON_RPC_SERVER_ERROR, message: 'Request body too large' }
+          })
+          // The rest of the oversized body is never read, so this connection
+          // cannot be reused; say so instead of letting the client guess.
+          response.once('finish', () => request.destroy())
           return
         }
-        reply(200, result)
-      } catch {
-        log('MCP host request failed')
-        reply(200, {
-          jsonrpc: '2.0',
-          id: parsed.request.id ?? null,
-          error: { code: -32603, message: 'Internal error' }
-        })
+
+        const parsed = parseJsonRpcRequest(raw)
+        if ('failure' in parsed) {
+          reply(200, parsed.failure)
+          return
+        }
+
+        const callerResources = options.listResources?.(authenticated)
+        const instructions =
+          typeof options.instructions === 'function'
+            ? options.instructions(authenticated)
+            : options.instructions
+
+        try {
+          const result = await dispatchMcpRequest(
+            parsed.request,
+            {
+              serverVersion: options.serverVersion,
+              listTools: () => options.listTools(authenticated),
+              callTool: (name, args, signal) => options.callTool(name, args, signal, authenticated),
+              ...(callerResources !== undefined && options.readResource
+                ? {
+                    listResources: () => options.listResources?.(authenticated) ?? [],
+                    readResource: (uri, signal) => options.readResource!(uri, signal, authenticated)
+                  }
+                : {}),
+              instructions
+            },
+            controller.signal
+          )
+
+          // A notification is answered with silence; the status still has to say
+          // the message was taken, or a client will retry it.
+          if (result === null) {
+            reply(202)
+            return
+          }
+          reply(200, result)
+        } catch {
+          log('MCP host request failed')
+          reply(200, {
+            jsonrpc: '2.0',
+            id: parsed.request.id ?? null,
+            error: { code: -32603, message: 'Internal error' }
+          })
+        }
+      } finally {
+        tokenSignal?.removeEventListener('abort', abort)
       }
     })()
   })

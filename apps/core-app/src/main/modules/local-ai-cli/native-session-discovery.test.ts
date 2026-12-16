@@ -366,4 +366,71 @@ describe('findNativeSessionFile', () => {
     }
     expect(codexGetter).not.toHaveBeenCalled()
   })
+
+  it('registers, resolves roots for, scans, and locates native sessions for all 5 ACP CLIs', async () => {
+    const {
+      NATIVE_SESSION_DISCOVERY_REGISTRY,
+      findNativeSessionFile,
+      resolveNativeSessionDiscoveryRoots,
+      scanNativeSessionsForProject
+    } = await import('./native-session-discovery')
+
+    expect(Object.keys(NATIVE_SESSION_DISCOVERY_REGISTRY).sort()).toEqual([
+      'antigravity',
+      'claude',
+      'codex',
+      'cursor',
+      'gemini',
+      'kiro',
+      'oh-my-pi',
+      'opencode',
+      'pi'
+    ])
+
+    const resolvedDefaults = resolveNativeSessionDiscoveryRoots('/mock-home', {})
+    expect(resolvedDefaults.antigravity).toBe('/mock-home/.antigravity/sessions')
+    expect(resolvedDefaults.opencode).toBe('/mock-home/.local/share/opencode/sessions')
+    expect(resolvedDefaults.gemini).toBe('/mock-home/.gemini/tmp')
+    expect(resolvedDefaults.kiro).toBe('/mock-home/.kiro/sessions')
+    expect(resolvedDefaults.cursor).toBe('/mock-home/.cursor/sessions')
+
+    const acpProviders = ['antigravity', 'opencode', 'gemini', 'kiro', 'cursor'] as const
+    const acpRoots = {
+      ...roots,
+      antigravity: join(tempDir, 'antigravity-sessions'),
+      opencode: join(tempDir, 'opencode-sessions'),
+      gemini: join(tempDir, 'gemini-sessions'),
+      kiro: join(tempDir, 'kiro-sessions'),
+      cursor: join(tempDir, 'cursor-sessions')
+    }
+
+    for (const provider of acpProviders) {
+      await writeJsonl(join(acpRoots[provider], `${provider}_sess_1.jsonl`), [
+        {
+          type: 'session_meta',
+          sessionId: `${provider}_sess_1`,
+          cwd: projectRoot,
+          title: `${provider} native thread`,
+          timestamp: '2026-04-01T10:00:00.000Z'
+        }
+      ])
+    }
+
+    const discovered = await scanNativeSessionsForProject(projectRoot, { roots: acpRoots })
+    expect(
+      discovered.candidates.map((c) => [c.provider, c.nativeSessionId, c.title]).sort()
+    ).toEqual(
+      acpProviders
+        .map((provider) => [provider, `${provider}_sess_1`, `${provider} native thread`])
+        .sort()
+    )
+
+    for (const provider of acpProviders) {
+      expect(
+        await findNativeSessionFile(provider, `${provider}_sess_1`, projectRoot, {
+          roots: acpRoots
+        })
+      ).toBe(join(acpRoots[provider], `${provider}_sess_1.jsonl`))
+    }
+  })
 })

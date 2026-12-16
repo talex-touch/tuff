@@ -1,13 +1,14 @@
 import type { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { app } from 'electron'
 import type { IntelligenceVisionOcrPayload } from '@talex-touch/tuff-intelligence'
-import type { NativeOcrResult } from '@talex-touch/tuff-native'
 import {
   closeRustOcrHelper,
   getRustOcrHelperStatus,
   recognizeImageTextViaRustHelper,
   type RustOcrRequestOptions
 } from '@talex-touch/tuff-native/ocr-helper'
+import { recognizeImageWithLinuxTesseract, type CoreNativeOcrResult } from './linux-tesseract-ocr'
 import { recognizeImageTextIsolated, type OcrProcessInvocation } from './ocr-process-client'
 
 /** Concurrency capacity matching the binary-framed 2-slot warm Rust OCR helper. */
@@ -22,6 +23,12 @@ type ExtendedRustOcrRequestOptions = RustOcrRequestOptions & {
 const FALLBACK_TO_UTILITY_ERROR_CODES = new Set([
   'OCR_HELPER_UNAVAILABLE',
   'OCR_HELPER_SPAWN_FAILED'
+])
+
+const FALLBACK_TO_LINUX_TESSERACT_ERROR_CODES = new Set([
+  'OCR_HELPER_UNAVAILABLE',
+  'OCR_HELPER_SPAWN_FAILED',
+  'ERR_OCR_UNSUPPORTED_PLATFORM'
 ])
 
 let quitHookRegistered = false
@@ -47,6 +54,12 @@ function shouldFallbackToUtilityProcess(error: unknown): boolean {
   return typeof code === 'string' && FALLBACK_TO_UTILITY_ERROR_CODES.has(code)
 }
 
+function shouldFallbackToLinuxTesseract(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' && FALLBACK_TO_LINUX_TESSERACT_ERROR_CODES.has(code)
+}
+
 export interface RecognizeOcrSourceOptions {
   source: IntelligenceVisionOcrPayload['source']
   languageHint?: string
@@ -66,7 +79,7 @@ export interface RecognizeOcrSourceOptions {
 export async function recognizeOcrSourceIsolated(
   options: RecognizeOcrSourceOptions,
   invocation?: OcrProcessInvocation
-): Promise<NativeOcrResult> {
+): Promise<CoreNativeOcrResult> {
   const { source, languageHint, includeLayout, maxBlocks = 120, quality, decodeBuffer } = options
   const rustStatus = getRustOcrHelperStatus()
 
@@ -97,10 +110,41 @@ export async function recognizeOcrSourceIsolated(
       }
       return await recognizeImageTextViaRustHelper(request, invocation)
     } catch (error) {
-      if (!shouldFallbackToUtilityProcess(error)) {
+      const allowFallback =
+        process.platform === 'linux'
+          ? shouldFallbackToLinuxTesseract(error)
+          : shouldFallbackToUtilityProcess(error)
+      if (!allowFallback) {
         throw error
       }
     }
+  }
+
+  if (process.platform === 'linux') {
+    if (source.type === 'file' && source.filePath) {
+      return await recognizeImageWithLinuxTesseract(
+        {
+          filePath: source.filePath,
+          languageHint,
+          includeLayout,
+          maxBlocks
+        },
+        invocation
+      )
+    }
+    const image = await decodeBuffer(source)
+    if (image.byteLength === 0) {
+      throw createEmptyPayloadError()
+    }
+    return await recognizeImageWithLinuxTesseract(
+      {
+        image,
+        languageHint,
+        includeLayout,
+        maxBlocks
+      },
+      invocation
+    )
   }
 
   const image = await decodeBuffer(source)

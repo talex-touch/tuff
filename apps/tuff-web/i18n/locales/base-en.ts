@@ -346,8 +346,6 @@ export default {
       q4: 'Do you offer team or education discounts?',
       a4: 'Yes. Team plans include shared quotas and volume pricing, and we offer special rates for students and open-source maintainers — just reach out.',
     },
-    missingTable: 'Pricing table is not configured yet. Set NUXT_PUBLIC_CLERK_PRICING_TABLE_ID to display your plans.',
-    loading: 'Loading pricing…',
   },
   updates: {
     badge: 'Release cadence',

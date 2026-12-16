@@ -260,12 +260,13 @@ function createEscapeEvent(): KeyboardEvent {
 function createEscapeOptions(overrides?: {
   overlayVisible?: boolean
   searchVal?: Ref<string>
-  clearClipboard?: ReturnType<typeof vi.fn>
+  clearClipboard?: Mock<(options?: { remember?: boolean }) => void>
 }) {
   const event = createEscapeEvent()
   const isMetaOverlayVisible = vi.fn(async () => overrides?.overlayVisible === true)
   const hideMetaOverlay = vi.fn(async () => undefined)
-  const clearClipboard = overrides?.clearClipboard ?? vi.fn()
+  const clearClipboard =
+    overrides?.clearClipboard ?? vi.fn<(options?: { remember?: boolean }) => void>()
   const handleExit = vi.fn(async () => undefined)
   const searchVal = overrides?.searchVal ?? ref('')
 

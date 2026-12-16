@@ -41,7 +41,12 @@ import { pluginModule } from '../plugin/plugin-module'
 import { createAgentContextSource } from './agent-context-source'
 import { startToolGateway } from './gateway-server'
 import { createPluginFeatureSource } from './plugin-feature-source'
-import { createToolRegistry, isDeniedSensitiveToolPath, type ToolDefinition } from './tool-registry'
+import {
+  createToolRegistry,
+  isDeniedSensitiveToolPath,
+  type ToolDefinition,
+  type ToolRisk
+} from './tool-registry'
 
 export * from './agent-context-source'
 export * from './gateway-server'
@@ -77,6 +82,37 @@ export interface GatewayRuntimeConfig {
   release?: () => void
 }
 
+export interface ToolConfirmationRequestedEvent {
+  requestId: string
+  tool: string
+  risk: ToolRisk
+  summary: string
+  input: string
+  origin?: AgentToolOrigin
+}
+
+export interface ToolConfirmationSettledEvent {
+  requestId: string
+  decision: ConfirmationDecision
+  reason?: AgentToolConfirmSettlementReason
+}
+
+export interface ToolConfirmationSurfaceUnavailableEvent {
+  tool: string
+  risk: ToolRisk
+  summary: string
+  input: string
+  origin?: AgentToolOrigin
+}
+
+export interface ToolConfirmationObserver {
+  onConfirmationRequested?: (event: ToolConfirmationRequestedEvent) => void | Promise<void>
+  onConfirmationSettled?: (event: ToolConfirmationSettledEvent) => void | Promise<void>
+  onConfirmationSurfaceUnavailable?: (
+    event: ToolConfirmationSurfaceUnavailableEvent
+  ) => void | Promise<void>
+}
+
 export class ToolGatewayModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('ToolGateway')
 
@@ -100,6 +136,7 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     string,
     (decision: ConfirmationDecision, reason?: AgentToolConfirmSettlementReason) => void
   >()
+  private readonly confirmationObservers = new Set<ToolConfirmationObserver>()
   /**
    * MCP servers run in this process, under the registry the orchestrator
    * already owns — the agent process never gets a server of its own, so every
@@ -149,6 +186,28 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     return createToolRegistry(this.registryOptions())
   }
 
+  registerConfirmationObserver(observer: ToolConfirmationObserver): () => void {
+    this.confirmationObservers.add(observer)
+    return () => {
+      this.confirmationObservers.delete(observer)
+    }
+  }
+
+  private notifyConfirmationObservers(
+    invoke: (observer: ToolConfirmationObserver) => void | Promise<void>
+  ): void {
+    for (const observer of this.confirmationObservers) {
+      try {
+        const result = invoke(observer)
+        if (result && typeof (result as Promise<void>).catch === 'function') {
+          void (result as Promise<void>).catch(() => undefined)
+        }
+      } catch {
+        // Observer failures must never interfere with authoritative tool confirmation.
+      }
+    }
+  }
+
   /**
    * The one gate a model-driven call goes through, whoever drove it.
    *
@@ -161,12 +220,31 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     request: Omit<ConfirmationRequest, 'callId'>,
     signal: AbortSignal
   ): Promise<ConfirmationDecision> {
-    if (!this.runtimeTransport)
+    if (!this.runtimeTransport) {
+      this.notifyConfirmationObservers((observer) =>
+        observer.onConfirmationSurfaceUnavailable?.({
+          tool: request.tool,
+          risk: request.risk,
+          summary: request.summary,
+          input: request.input,
+          ...(request.origin ? { origin: { ...request.origin } } : {})
+        })
+      )
       throw new ToolConfirmationUnavailableError('Tuff is still starting up')
+    }
     // This path is for callers from outside the app, which cannot know whether
     // the prompt is on screen — the local agent starts its calls from the
     // conversation that renders it, so only this caller needs the check.
     if (this.mode !== 'full' && !this.confirmationSurfaceMounted) {
+      this.notifyConfirmationObservers((observer) =>
+        observer.onConfirmationSurfaceUnavailable?.({
+          tool: request.tool,
+          risk: request.risk,
+          summary: request.summary,
+          input: request.input,
+          ...(request.origin ? { origin: { ...request.origin } } : {})
+        })
+      )
       throw new ToolConfirmationUnavailableError(
         'The confirmation prompt is not on screen; open the Tuff home conversation and try again'
       )
@@ -236,6 +314,9 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         clearTimeout(timer)
         signal.removeEventListener('abort', onAbort)
         this.pending.delete(requestId)
+        this.notifyConfirmationObservers((observer) =>
+          observer.onConfirmationSettled?.({ requestId, decision, reason })
+        )
         if (reason) notifySettlement(reason)
         resolveDecision(decision)
       }
@@ -256,6 +337,16 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
       }
 
       try {
+        this.notifyConfirmationObservers((observer) =>
+          observer.onConfirmationRequested?.({
+            requestId,
+            tool: request.tool,
+            risk: request.risk,
+            summary: request.summary,
+            input: request.input,
+            ...(request.origin ? { origin: { ...request.origin } } : {})
+          })
+        )
         runtimeTransport.broadcast(AgentToolEvents.confirmRequest, payload)
       } catch {
         toolLog.warn('Agent tool confirmation request broadcast failed')

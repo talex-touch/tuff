@@ -186,6 +186,7 @@ class SearchIndexWorkerTerminationUnconfirmedError extends Error {
 interface PendingMetrics {
   resolve: (value: WorkerMetricsPayload | null) => void
   timeout: ReturnType<typeof setTimeout>
+  abort?: () => void
 }
 
 interface DrainWaiter {
@@ -894,7 +895,7 @@ export class SearchIndexWorkerClient {
         uptimeMs: isOnline && this.workerStartedAt ? Date.now() - this.workerStartedAt : null,
         metrics:
           this.toStatusMetrics(metrics) ??
-          (isOnline ? await this.readKernelMemoryFallback() : null),
+          (kernelState === 'ready' ? await this.readKernelMemoryFallback() : null),
         executionMode: 'utility-process',
         kernelState,
         kernelPid
@@ -914,7 +915,8 @@ export class SearchIndexWorkerClient {
       lastError: this.lastError,
       uptimeMs: worker && this.workerStartedAt ? Date.now() - this.workerStartedAt : null,
       metrics:
-        this.toStatusMetrics(metrics) ?? (worker ? await this.readHeapStatistics(worker) : null)
+        this.toStatusMetrics(metrics) ?? (worker ? await this.readHeapStatistics(worker) : null),
+      executionMode: 'worker-thread'
     }
   }
 
@@ -1560,6 +1562,7 @@ export class SearchIndexWorkerClient {
   private resolvePendingMetrics(): void {
     for (const pending of this.metricsPending.values()) {
       clearTimeout(pending.timeout)
+      pending.abort?.()
       pending.resolve(null)
     }
     this.metricsPending.clear()
@@ -1604,7 +1607,11 @@ export class SearchIndexWorkerClient {
           settle(null)
         }, KERNEL_METRICS_TIMEOUT_MS)
         timeout.unref?.()
-        this.metricsPending.set(requestId, { resolve, timeout })
+        this.metricsPending.set(requestId, {
+          resolve,
+          timeout,
+          abort: () => abortController.abort()
+        })
         void kernelClient
           .invokeTask<
             WorkerMetricsResponse | { type: 'metrics'; requestId: string; metrics: null }

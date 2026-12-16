@@ -30,6 +30,8 @@ export interface FileUpdateRecord {
   mtime: Date
   type: string
   isDir: boolean
+  /** Persistence port generation active when row IDs were planned/queued. */
+  portGeneration?: number
 }
 
 export interface FileIndexSyncStats {

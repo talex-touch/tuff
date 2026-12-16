@@ -83,7 +83,7 @@ Once the user is satisfied with the live preview, run the full verification pass
 
 ## Phase 4 · Commit, PR & Release
 
-> **Hard Gate**: Commit, push, PR creation, merge, version bump, and release ALL require **explicit user authorization**. Present a concise summary of changed files and verification results first, then wait for confirmation.
+> **Delivery Gate (aligned with `AGENTS.md`)**: On an isolated `task/<type>/<slug>` branch, once all Phase 3 gates pass cleanly, proactively commit (Conventional Commits) and push `origin/task/<type>/<slug>`, then run the 4-step end-of-task delivery self-check (PR, branch convergence/merge, version bump/publish, release). Merging into `master`/`stage`, force-pushing, deleting shared branches, npm version bumps/publishes, and beta/stable release tags ALWAYS require **explicit user authorization**.
 
 1. **Commit & PR to `master`** (policy in `docs/engineering/specs/guides/branch-and-release.md`):
    - Run `pnpm check branch-policy` (`I3` must be OK on `task/<type>/<slug>`).

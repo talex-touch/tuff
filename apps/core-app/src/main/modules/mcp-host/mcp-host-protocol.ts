@@ -1,6 +1,6 @@
 /**
- * The wire half of Tuff's local MCP server: JSON-RPC 2.0 envelopes, the three
- * methods a tools-only server must answer, and nothing else.
+ * The wire half of Tuff's local MCP server: JSON-RPC 2.0 envelopes, tools
+ * dispatch, and optional scoped resources (`resources/list`, `resources/read`).
  *
  * Kept free of HTTP and Electron so the method semantics can be tested against
  * the spec directly — the listener in `mcp-host-server.ts` is then thin enough
@@ -71,6 +71,19 @@ export interface McpCallOutcome {
   isError: boolean
 }
 
+export interface McpResourceDescriptor {
+  uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+export interface McpResourceContent {
+  uri: string
+  mimeType?: string
+  text: string
+}
+
 export interface McpDispatchDeps {
   serverVersion: string
   /** The tools this server currently exposes, already filtered by the user's choices. */
@@ -81,6 +94,13 @@ export interface McpDispatchDeps {
     args: Record<string, unknown>,
     signal: AbortSignal
   ) => Promise<McpCallOutcome>
+  /**
+   * Optional resources exposed to this caller. When omitted, the server stays
+   * tools-only and answers `resources/*` with `-32601 Method not found`.
+   */
+  listResources?: () => McpResourceDescriptor[]
+  /** Optional resource reader; returning `null` reports `-32602 Unknown resource`. */
+  readResource?: (uri: string, signal: AbortSignal) => Promise<McpResourceContent | null>
   /** Sent to the client in `initialize`; the one place to explain the gate. */
   instructions?: string
 }
@@ -161,9 +181,14 @@ function initializeResult(params: unknown, deps: McpDispatchDeps): unknown {
       ? requested
       : MCP_LATEST_PROTOCOL_VERSION
 
+  const supportsResources = Boolean(deps.listResources && deps.readResource)
+
   return {
     protocolVersion,
-    capabilities: { tools: { listChanged: false } },
+    capabilities: {
+      tools: { listChanged: false },
+      ...(supportsResources ? { resources: { subscribe: false, listChanged: false } } : {})
+    },
     serverInfo: { name: MCP_SERVER_NAME, version: deps.serverVersion },
     ...(deps.instructions ? { instructions: deps.instructions } : {})
   }
@@ -171,6 +196,53 @@ function initializeResult(params: unknown, deps: McpDispatchDeps): unknown {
 
 function toolsListResult(deps: McpDispatchDeps): unknown {
   return { tools: deps.listTools() }
+}
+
+async function resourcesReadResult(
+  request: JsonRpcRequest,
+  deps: McpDispatchDeps,
+  signal: AbortSignal
+): Promise<JsonRpcResponse> {
+  const id = request.id ?? null
+  if (!deps.listResources || !deps.readResource) {
+    return errorResponse(id, {
+      code: JSON_RPC_METHOD_NOT_FOUND,
+      message: `Method not found: ${request.method}`
+    })
+  }
+
+  const params = isRecord(request.params) ? request.params : null
+  const uri = params && typeof params.uri === 'string' ? params.uri.trim() : ''
+  if (!uri) {
+    return errorResponse(id, { code: JSON_RPC_INVALID_PARAMS, message: 'Missing resource uri' })
+  }
+
+  const known = deps.listResources().some((resource) => resource.uri === uri)
+  if (!known) {
+    return errorResponse(id, {
+      code: JSON_RPC_INVALID_PARAMS,
+      message: `Unknown resource: ${uri}`
+    })
+  }
+
+  try {
+    const content = await deps.readResource(uri, signal)
+    if (!content) {
+      return errorResponse(id, {
+        code: JSON_RPC_INVALID_PARAMS,
+        message: `Unknown resource: ${uri}`
+      })
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        contents: [content]
+      }
+    }
+  } catch {
+    return errorResponse(id, { code: JSON_RPC_INTERNAL_ERROR, message: 'Resource read failed' })
+  }
 }
 
 async function toolsCallResult(
@@ -237,6 +309,16 @@ export async function dispatchMcpRequest(
       return { jsonrpc: '2.0', id, result: toolsListResult(deps) }
     case 'tools/call':
       return toolsCallResult(request, deps, signal)
+    case 'resources/list':
+      if (!deps.listResources) {
+        return errorResponse(id, {
+          code: JSON_RPC_METHOD_NOT_FOUND,
+          message: `Method not found: ${request.method}`
+        })
+      }
+      return { jsonrpc: '2.0', id, result: { resources: deps.listResources() } }
+    case 'resources/read':
+      return resourcesReadResult(request, deps, signal)
     default:
       return errorResponse(id, {
         code: JSON_RPC_METHOD_NOT_FOUND,

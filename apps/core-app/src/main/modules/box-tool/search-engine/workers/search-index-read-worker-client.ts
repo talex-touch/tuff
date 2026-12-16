@@ -642,8 +642,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     includeSubLanes: boolean
   ): Promise<void> {
     if (!this.kernelClient) return
-    if (!laneTouched && this.kernelClient.getState() !== 'ready') return
-    if (this.kernelClient.getState() !== 'ready') return
+    if (!laneTouched || this.kernelClient.getState() !== 'ready') return
     await this.kernelClient
       .invokeTask(
         SEARCH_KERNEL_TASKS.READER_RETIRE,

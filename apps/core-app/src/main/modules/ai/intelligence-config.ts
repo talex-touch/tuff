@@ -18,6 +18,7 @@ import {
 import { StorageList } from '@talex-touch/utils'
 import { getNativeOcrSupport } from '@talex-touch/tuff-native'
 import { isSystemTranslationAvailable } from '@talex-touch/tuff-native/translation'
+import { getCoreNativeOcrSupport } from '../ocr/linux-tesseract-ocr'
 import {
   DASHSCOPE_QWEN_ASR_REALTIME_MODELS,
   getVoiceCapabilityRecommendedModels,
@@ -35,17 +36,32 @@ import { tuffIntelligence } from './intelligence-sdk'
 import { normalizeProviderForRuntime, TUFF_NEXUS_PROVIDER_ID } from './provider-runtime'
 import { fetchProviderModels } from './provider-models'
 import {
+  ANTIGRAVITY_CLI_ORIGIN,
+  ANTIGRAVITY_CLI_PROVIDER_ID,
   CLAUDE_CLI_ORIGIN,
   CLAUDE_CLI_PROVIDER_ID,
   CODEX_CLI_ORIGIN,
   CODEX_CLI_PROVIDER_ID,
+  CURSOR_CLI_ORIGIN,
+  CURSOR_CLI_PROVIDER_ID,
+  GEMINI_CLI_ORIGIN,
+  GEMINI_CLI_PROVIDER_ID,
+  KIRO_CLI_ORIGIN,
+  KIRO_CLI_PROVIDER_ID,
   OMP_CLI_ORIGIN,
   OMP_CLI_PROVIDER_ID,
+  OPENCODE_CLI_ORIGIN,
+  OPENCODE_CLI_PROVIDER_ID,
   PI_CLI_ORIGIN,
   PI_CLI_PROVIDER_ID,
+  getResolvedAntigravityExecutable,
   getResolvedClaudeExecutable,
   getResolvedCodexExecutable,
+  getResolvedCursorExecutable,
+  getResolvedGeminiExecutable,
+  getResolvedKiroExecutable,
   getResolvedOmpExecutable,
+  getResolvedOpencodeExecutable,
   getResolvedPiExecutable
 } from './providers/pi-cli-runtime'
 const intelligenceConfigLog = getLogger('intelligence-config')
@@ -92,7 +108,7 @@ function isNativeOcrAvailable(): boolean {
   }
 
   try {
-    return Boolean(getNativeOcrSupport()?.supported)
+    return Boolean(getCoreNativeOcrSupport({ getNativeSupport: getNativeOcrSupport })?.supported)
   } catch {
     return false
   }
@@ -188,6 +204,108 @@ const CLAUDE_CLI_PROVIDER: IntelligenceProviderConfig = {
     origin: CLAUDE_CLI_ORIGIN
   }
 }
+
+const ANTIGRAVITY_CLI_PROVIDER: IntelligenceProviderConfig = {
+  id: ANTIGRAVITY_CLI_PROVIDER_ID,
+  type: IntelligenceProviderType.LOCAL,
+  name: 'Antigravity (local CLI)',
+  enabled: false,
+  priority: 10,
+  models: [{ id: 'antigravity-acp' }],
+  defaultModel: 'antigravity-acp',
+  timeout: 120000,
+  capabilities: ['text.chat'],
+  metadata: {
+    internal: true,
+    isLocalCli: true,
+    origin: ANTIGRAVITY_CLI_ORIGIN
+  }
+}
+
+const OPENCODE_CLI_PROVIDER: IntelligenceProviderConfig = {
+  id: OPENCODE_CLI_PROVIDER_ID,
+  type: IntelligenceProviderType.LOCAL,
+  name: 'OpenCode (local CLI)',
+  enabled: false,
+  priority: 10,
+  models: [{ id: 'opencode-acp' }],
+  defaultModel: 'opencode-acp',
+  timeout: 120000,
+  capabilities: ['text.chat'],
+  metadata: {
+    internal: true,
+    isLocalCli: true,
+    origin: OPENCODE_CLI_ORIGIN
+  }
+}
+
+const GEMINI_CLI_PROVIDER: IntelligenceProviderConfig = {
+  id: GEMINI_CLI_PROVIDER_ID,
+  type: IntelligenceProviderType.LOCAL,
+  name: 'Gemini CLI (local CLI)',
+  enabled: false,
+  priority: 10,
+  models: [{ id: 'gemini-acp' }],
+  defaultModel: 'gemini-acp',
+  timeout: 120000,
+  capabilities: ['text.chat'],
+  metadata: {
+    internal: true,
+    isLocalCli: true,
+    origin: GEMINI_CLI_ORIGIN
+  }
+}
+
+const KIRO_CLI_PROVIDER: IntelligenceProviderConfig = {
+  id: KIRO_CLI_PROVIDER_ID,
+  type: IntelligenceProviderType.LOCAL,
+  name: 'Kiro CLI (local CLI)',
+  enabled: false,
+  priority: 10,
+  models: [{ id: 'kiro-acp' }],
+  defaultModel: 'kiro-acp',
+  timeout: 120000,
+  capabilities: ['text.chat'],
+  metadata: {
+    internal: true,
+    isLocalCli: true,
+    origin: KIRO_CLI_ORIGIN
+  }
+}
+
+const CURSOR_CLI_PROVIDER: IntelligenceProviderConfig = {
+  id: CURSOR_CLI_PROVIDER_ID,
+  type: IntelligenceProviderType.LOCAL,
+  name: 'Cursor CLI (local CLI)',
+  enabled: false,
+  priority: 10,
+  models: [{ id: 'cursor-acp' }],
+  defaultModel: 'cursor-acp',
+  timeout: 120000,
+  capabilities: ['text.chat'],
+  metadata: {
+    internal: true,
+    isLocalCli: true,
+    origin: CURSOR_CLI_ORIGIN
+  }
+}
+
+interface LocalCliProviderCatalogEntry {
+  readonly provider: IntelligenceProviderConfig
+  readonly getExecutable: () => string | null | undefined
+}
+
+const LOCAL_CLI_PROVIDER_CATALOG: readonly LocalCliProviderCatalogEntry[] = Object.freeze([
+  { provider: OMP_CLI_PROVIDER, getExecutable: getResolvedOmpExecutable },
+  { provider: PI_CLI_PROVIDER, getExecutable: getResolvedPiExecutable },
+  { provider: CODEX_CLI_PROVIDER, getExecutable: getResolvedCodexExecutable },
+  { provider: CLAUDE_CLI_PROVIDER, getExecutable: getResolvedClaudeExecutable },
+  { provider: ANTIGRAVITY_CLI_PROVIDER, getExecutable: getResolvedAntigravityExecutable },
+  { provider: OPENCODE_CLI_PROVIDER, getExecutable: getResolvedOpencodeExecutable },
+  { provider: GEMINI_CLI_PROVIDER, getExecutable: getResolvedGeminiExecutable },
+  { provider: KIRO_CLI_PROVIDER, getExecutable: getResolvedKiroExecutable },
+  { provider: CURSOR_CLI_PROVIDER, getExecutable: getResolvedCursorExecutable }
+])
 
 /**
  * The bare names the local CLI providers were seeded with before they carried the `(local CLI)`
@@ -1012,14 +1130,12 @@ function patchStoredConfigDefaults(config: IntelligenceSDKPersistedConfig): bool
 
   // Settings and requests share the persisted channel authority. Runtime-only
   // disabled channels cannot be selected or explicitly enabled by a new install.
-  for (const [provider, executable] of [
-    [OMP_CLI_PROVIDER, getResolvedOmpExecutable()],
-    [PI_CLI_PROVIDER, getResolvedPiExecutable()],
-    [CODEX_CLI_PROVIDER, getResolvedCodexExecutable()],
-    [CLAUDE_CLI_PROVIDER, getResolvedClaudeExecutable()]
-  ] as const) {
-    if (executable && !config.providers.some((candidate) => candidate.id === provider.id)) {
-      config.providers.push(cloneValue(provider))
+  for (const entry of LOCAL_CLI_PROVIDER_CATALOG) {
+    if (
+      entry.getExecutable() &&
+      !config.providers.some((candidate) => candidate.id === entry.provider.id)
+    ) {
+      config.providers.push(cloneValue(entry.provider))
       changed = true
     }
   }
@@ -1268,10 +1384,9 @@ function withCliChatBindings(
 /** The local CLIs probed present on this machine — the ones `withCliChatBindings` binds. */
 function availableCliProviderIds(): string[] {
   const ids: string[] = []
-  if (getResolvedOmpExecutable()) ids.push(OMP_CLI_PROVIDER_ID)
-  if (getResolvedPiExecutable()) ids.push(PI_CLI_PROVIDER_ID)
-  if (getResolvedCodexExecutable()) ids.push(CODEX_CLI_PROVIDER_ID)
-  if (getResolvedClaudeExecutable()) ids.push(CLAUDE_CLI_PROVIDER_ID)
+  for (const entry of LOCAL_CLI_PROVIDER_CATALOG) {
+    if (entry.getExecutable()) ids.push(entry.provider.id)
+  }
   return ids
 }
 
@@ -1312,10 +1427,7 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
   const probeSignature = [
     isNativeOcrAvailable() ? '1' : '0',
     isSystemTranslationAvailable() ? '1' : '0',
-    getResolvedOmpExecutable() ?? '',
-    getResolvedPiExecutable() ?? '',
-    getResolvedCodexExecutable() ?? '',
-    getResolvedClaudeExecutable() ?? ''
+    ...LOCAL_CLI_PROVIDER_CATALOG.map((entry) => entry.getExecutable() ?? '')
   ].join('|')
 
   const currentAuthToken = getAiAuthPort().getAuthToken() ?? ''
@@ -1362,28 +1474,12 @@ export function ensureIntelligenceConfigLoaded(force = false): void {
     providers.unshift({ ...INTERNAL_SYSTEM_TRANSLATION_PROVIDER })
   }
 
-  const ompAvailable = Boolean(getResolvedOmpExecutable())
-  const hasOmpProvider = providers.some((provider) => provider.id === OMP_CLI_PROVIDER_ID)
-  if (ompAvailable && !hasOmpProvider) {
-    providers.push({ ...OMP_CLI_PROVIDER })
-  }
-
-  const piAvailable = Boolean(getResolvedPiExecutable())
-  const hasPiProvider = providers.some((provider) => provider.id === PI_CLI_PROVIDER_ID)
-  if (piAvailable && !hasPiProvider) {
-    providers.push({ ...PI_CLI_PROVIDER })
-  }
-
-  const codexAvailable = Boolean(getResolvedCodexExecutable())
-  const hasCodexProvider = providers.some((provider) => provider.id === CODEX_CLI_PROVIDER_ID)
-  if (codexAvailable && !hasCodexProvider) {
-    providers.push({ ...CODEX_CLI_PROVIDER })
-  }
-
-  const claudeAvailable = Boolean(getResolvedClaudeExecutable())
-  const hasClaudeProvider = providers.some((provider) => provider.id === CLAUDE_CLI_PROVIDER_ID)
-  if (claudeAvailable && !hasClaudeProvider) {
-    providers.push({ ...CLAUDE_CLI_PROVIDER })
+  for (const entry of LOCAL_CLI_PROVIDER_CATALOG) {
+    const available = Boolean(entry.getExecutable())
+    const hasProvider = providers.some((provider) => provider.id === entry.provider.id)
+    if (available && !hasProvider) {
+      providers.push(cloneValue(entry.provider))
+    }
   }
 
   const availableCliIds = availableCliProviderIds()

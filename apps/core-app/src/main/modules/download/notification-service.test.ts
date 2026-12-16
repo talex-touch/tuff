@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electronMocks = vi.hoisted(() => ({
@@ -5,7 +6,7 @@ const electronMocks = vi.hoisted(() => ({
   notifications: [] as Array<{
     options: Record<string, unknown>
     listeners: Map<string, (...args: unknown[]) => void>
-    show: ReturnType<typeof vi.fn>
+    show: Mock<() => void>
   }>
 }))
 
@@ -18,7 +19,7 @@ vi.mock('electron', () => ({
     private readonly instance: (typeof electronMocks.notifications)[number]
 
     constructor(options: Record<string, unknown>) {
-      this.instance = { options, listeners: new Map(), show: vi.fn() }
+      this.instance = { options, listeners: new Map(), show: vi.fn<() => void>() }
       electronMocks.notifications.push(this.instance)
     }
 

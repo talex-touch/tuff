@@ -40,10 +40,12 @@
  * This mirrors the metal-fx shared-renderer pattern but built around Three.js
  * (peer dep) so the GLSL from image.html drops in unchanged.
  */
-import * as THREE from 'three';
+import type * as THREE from 'three';
 import { parseCssColor, type EnginePresetMode, type PresetMode } from '../presets';
 import { FRAG_SRC, VERT_SRC } from './shaders';
 import type { RevealState } from './reveal';
+
+export type ThreeModule = typeof THREE;
 
 /** Frame interval (ms). 10 fps cap is the sweet spot for the bundled presets
  *  — they drift at `speed` 0.3-0.9 rad/s, which is a phase delta of just
@@ -175,20 +177,65 @@ interface SharedRenderer {
 }
 
 let SHARED: SharedRenderer | null = null;
+let THREE_MODULE: ThreeModule | null = null;
+let THREE_PROMISE: Promise<ThreeModule> | null = null;
+let WARNED_MISSING_THREE = false;
+const PENDING_INSTANCES = new Set<Instance>();
+const PENDING_ONCE_REPAINTS = new Set<Instance>();
+let PENDING_FRAGMENT_SHADER: string | null = null;
 
-function createUniforms(): Record<string, THREE.IUniform> {
+/**
+ * Lazily load the optional `three` peer dependency on first WebGL use so
+ * importing `@talex-touch/tuffex-fx` without `three` installed never fails
+ * static ESM resolution. Rejections are not cached so a host or test can retry.
+ */
+export function loadThree(): Promise<ThreeModule> {
+  if (THREE_MODULE) return Promise.resolve(THREE_MODULE);
+  THREE_PROMISE ??= import('three')
+    .then((mod) => {
+      const resolved = (
+        mod && typeof mod === 'object' && 'WebGLRenderer' in mod
+          ? mod
+          : (mod as { default?: ThreeModule }).default ?? mod
+      ) as ThreeModule;
+      if (typeof resolved?.WebGLRenderer !== 'function') {
+        throw new Error(
+          '[tuffex-fx] Loaded "three" module does not expose WebGLRenderer. Install "three" (>=0.149.0) to enable TxImageGeneration WebGL rendering.'
+        );
+      }
+      THREE_MODULE = resolved;
+      return resolved;
+    })
+    .catch((error: unknown) => {
+      THREE_PROMISE = null;
+      if (error instanceof Error && error.message.startsWith('[tuffex-fx]')) {
+        throw error;
+      }
+      throw new Error(
+        '[tuffex-fx] Optional peer dependency "three" (>=0.149.0) is required for TxImageGeneration WebGL rendering. Install "three" in your project to enable it.',
+        { cause: error }
+      );
+    });
+  return THREE_PROMISE;
+}
+
+export function isThreeLoaded(): boolean {
+  return THREE_MODULE !== null;
+}
+
+function createUniforms(three: ThreeModule): Record<string, THREE.IUniform> {
   return {
-    u_resolution: { value: new THREE.Vector2(1, 1) },
+    u_resolution: { value: new three.Vector2(1, 1) },
     u_dpr: { value: 1 },
     u_time: { value: 0 },
-    u_color1: { value: new THREE.Color(0x1a1a1a) },
-    u_color2: { value: new THREE.Color(0x808080) },
-    u_color3: { value: new THREE.Color(0xd9d9d9) },
-    u_color4: { value: new THREE.Color(0x404040) },
-    u_color5: { value: new THREE.Color(0xc0c0c0) },
-    u_color6: { value: new THREE.Color(0x606060) },
-    u_color7: { value: new THREE.Color(0xa0a0a0) },
-    u_cardBg: { value: new THREE.Color(0x0f0f0f) },
+    u_color1: { value: new three.Color(0x1a1a1a) },
+    u_color2: { value: new three.Color(0x808080) },
+    u_color3: { value: new three.Color(0xd9d9d9) },
+    u_color4: { value: new three.Color(0x404040) },
+    u_color5: { value: new three.Color(0xc0c0c0) },
+    u_color6: { value: new three.Color(0x606060) },
+    u_color7: { value: new three.Color(0xa0a0a0) },
+    u_cardBg: { value: new three.Color(0x0f0f0f) },
     u_alpha1: { value: 1 },
     u_alpha2: { value: 1 },
     u_alpha3: { value: 1 },
@@ -225,7 +272,7 @@ function createUniforms(): Record<string, THREE.IUniform> {
   };
 }
 
-function ensureShared(): SharedRenderer {
+function ensureSharedSync(three: ThreeModule): SharedRenderer {
   if (SHARED) return SHARED;
 
   const glCanvas = document.createElement('canvas');
@@ -238,7 +285,7 @@ function ensureShared(): SharedRenderer {
   // chain to preserve back-buffer contents between frames. Preserving it was
   // forcing extra GPU memory retention which compounded the GL-buffer churn
   // issue and contributed to multi-minute crashes in Chrome.
-  const renderer = new THREE.WebGLRenderer({
+  const renderer = new three.WebGLRenderer({
     canvas: glCanvas,
     alpha: true,
     premultipliedAlpha: false,
@@ -252,21 +299,21 @@ function ensureShared(): SharedRenderer {
 
   const gl = renderer.getContext();
 
-  const scene = new THREE.Scene();
-  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const scene = new three.Scene();
+  const camera = new three.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-  const uniforms = createUniforms();
-  const material = new THREE.ShaderMaterial({
+  const uniforms = createUniforms(three);
+  const material = new three.ShaderMaterial({
     vertexShader: VERT_SRC,
-    fragmentShader: FRAG_SRC,
+    fragmentShader: PENDING_FRAGMENT_SHADER ?? FRAG_SRC,
     uniforms,
     transparent: true,
     depthTest: false,
     depthWrite: false,
-    blending: THREE.NormalBlending
+    blending: three.NormalBlending
   });
-  const geometry = new THREE.PlaneGeometry(2, 2);
-  const mesh = new THREE.Mesh(geometry, material);
+  const geometry = new three.PlaneGeometry(2, 2);
+  const mesh = new three.Mesh(geometry, material);
   scene.add(mesh);
 
   SHARED = {
@@ -317,6 +364,39 @@ function ensureShared(): SharedRenderer {
 
   wakeLoop();
   return SHARED;
+}
+
+function ensureSharedAsync(): void {
+  void loadThree()
+    .then((three) => {
+      if (PENDING_INSTANCES.size === 0) return;
+      const s = ensureSharedSync(three);
+      const queued = Array.from(PENDING_INSTANCES);
+      PENDING_INSTANCES.clear();
+      for (const inst of queued) {
+        s.instances.add(inst);
+      }
+      if (PENDING_ONCE_REPAINTS.size > 0) {
+        const repaints = Array.from(PENDING_ONCE_REPAINTS);
+        PENDING_ONCE_REPAINTS.clear();
+        for (const inst of repaints) {
+          if (s.instances.has(inst)) {
+            renderInstanceOnce(inst);
+          }
+        }
+      }
+      wakeLoop();
+    })
+    .catch((error: unknown) => {
+      PENDING_ONCE_REPAINTS.clear();
+      if (!WARNED_MISSING_THREE) {
+        WARNED_MISSING_THREE = true;
+        const detail = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `${detail} Falling back to static card surface until "three" is installed.`
+        );
+      }
+    });
 }
 
 function destroyShared(): void {
@@ -564,7 +644,10 @@ function renderInstance(s: SharedRenderer, inst: Instance, nowMs: number): void 
  * animation loop. Skips if the instance is offscreen or zero-sized.
  */
 export function renderInstanceOnce(inst: Instance): void {
-  if (!SHARED) return;
+  if (!SHARED) {
+    if (PENDING_INSTANCES.has(inst)) PENDING_ONCE_REPAINTS.add(inst);
+    return;
+  }
   if (SHARED.contextLost) return;
   if (!inst.visible) return;
   if (inst.cssWidth < 1 || inst.cssHeight < 1) return;
@@ -677,7 +760,6 @@ export function effectiveCellSize(cellSize: number, pixelScale: number): number 
 }
 
 export function createInstance(opts: CreateInstanceOptions): Instance {
-  const s = ensureShared();
   const ctx = opts.canvas.getContext('2d');
   if (!ctx) throw new Error('img-fx: 2D context unavailable');
   const inst: Instance = {
@@ -702,19 +784,30 @@ export function createInstance(opts: CreateInstanceOptions): Instance {
     accumulatedTime: Math.random() * 1000,
     startedAtMs: performance.now()
   };
-  s.instances.add(inst);
-  wakeLoop();
+  if (SHARED) {
+    SHARED.instances.add(inst);
+    wakeLoop();
+  } else if (THREE_MODULE) {
+    const s = ensureSharedSync(THREE_MODULE);
+    s.instances.add(inst);
+    wakeLoop();
+  } else {
+    PENDING_INSTANCES.add(inst);
+    ensureSharedAsync();
+  }
   return inst;
 }
 
 export function destroyInstance(inst: Instance): void {
+  PENDING_INSTANCES.delete(inst);
+  PENDING_ONCE_REPAINTS.delete(inst);
+  inst.reveal?.dispose();
+  inst.reveal = null;
   if (!SHARED) return;
   SHARED.instances.delete(inst);
   // Drop the uniform-cache pointer if it referenced the dead instance, so the
   // next render of any other instance won't trust stale per-instance uniforms.
   if (SHARED.lastInstance === inst) SHARED.lastInstance = null;
-  inst.reveal?.dispose();
-  inst.reveal = null;
   if (SHARED.instances.size === 0) destroyShared();
 }
 
@@ -802,8 +895,12 @@ export function setFrameRate(fps: number): void {
  */
 export function setMaxDpr(dpr: number): void {
   maxDpr = Math.max(1, Math.min(4, dpr));
-  if (!SHARED) return;
   const next = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, maxDpr);
+  for (const inst of PENDING_INSTANCES) {
+    inst.dpr = next;
+    inst.uniformsDirty = true;
+  }
+  if (!SHARED) return;
   SHARED.renderer.setPixelRatio(next);
   // Force every instance to re-pick its DPR + re-upload uniforms next paint
   // so `u_dpr`, `u_resolution`, and the GL canvas size all stay coherent.
@@ -834,17 +931,22 @@ export function getMaxDpr(): number {
  *  errors surface from three.js on the next render — validate the source
  *  on a scratch context first if it comes from somewhere untrusted. */
 export function setSharedFragmentShader(src: string | null): void {
-  const s = ensureShared();
+  PENDING_FRAGMENT_SHADER = src;
+  if (!SHARED) return;
   const next = src ?? FRAG_SRC;
-  if (s.material.fragmentShader === next) return;
-  s.material.fragmentShader = next;
-  s.material.needsUpdate = true;
-  for (const inst of s.instances) inst.uniformsDirty = true;
+  if (SHARED.material.fragmentShader === next) return;
+  SHARED.material.fragmentShader = next;
+  SHARED.material.needsUpdate = true;
+  for (const inst of SHARED.instances) inst.uniformsDirty = true;
   wakeLoop();
 }
 
 export function withSharedRenderer<T>(fn: (s: SharedRenderer) => T): T {
-  return fn(ensureShared());
+  if (SHARED) return fn(SHARED);
+  if (THREE_MODULE) return fn(ensureSharedSync(THREE_MODULE));
+  throw new Error(
+    '[tuffex-fx] Optional peer dependency "three" is not loaded yet. Await loadThree() before calling withSharedRenderer().'
+  );
 }
 
 export type { SharedRenderer };

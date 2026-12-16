@@ -1,4 +1,4 @@
-import type { IndexedWriteDeleteRecord } from '../../../search-engine/indexing-write-delete-executor-service'
+import type { IndexedWriteDeleteRecord } from '@talex-touch/utils/search'
 
 export interface FileProviderCleanupDeleteResult {
   deletedCount: number

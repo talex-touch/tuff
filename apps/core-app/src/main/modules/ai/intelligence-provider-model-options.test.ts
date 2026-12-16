@@ -22,6 +22,11 @@ const storageMocks = getStorageMocks()
 
 const piMocks = vi.hoisted(() => ({
   executable: undefined as string | null | undefined,
+  antigravityExecutable: undefined as string | null | undefined,
+  opencodeExecutable: undefined as string | null | undefined,
+  geminiExecutable: undefined as string | null | undefined,
+  kiroExecutable: undefined as string | null | undefined,
+  cursorExecutable: undefined as string | null | undefined,
   patterns: [] as string[]
 }))
 
@@ -30,7 +35,12 @@ const piMocks = vi.hoisted(() => ({
 // selected exactly the way production selects it.
 vi.mock('./providers/pi-cli-runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./providers/pi-cli-runtime')>()),
-  getResolvedPiExecutable: () => piMocks.executable
+  getResolvedPiExecutable: () => piMocks.executable,
+  getResolvedAntigravityExecutable: () => piMocks.antigravityExecutable,
+  getResolvedOpencodeExecutable: () => piMocks.opencodeExecutable,
+  getResolvedGeminiExecutable: () => piMocks.geminiExecutable,
+  getResolvedKiroExecutable: () => piMocks.kiroExecutable,
+  getResolvedCursorExecutable: () => piMocks.cursorExecutable
 }))
 
 vi.mock('./providers/pi-model-catalog', () => ({
@@ -673,6 +683,86 @@ describe('pi provider model sourcing', () => {
 
     const roundTripped = expandProviderModelOptions(compacted)
     expect(roundTripped).toEqual(fullOptions)
+  })
+
+  it('surfaces the 5 ACP external CLIs with default models when installed and hides them when probed absent', () => {
+    piMocks.antigravityExecutable = '/mock/bin/agy'
+    piMocks.opencodeExecutable = '/mock/bin/opencode'
+    piMocks.geminiExecutable = null
+    piMocks.kiroExecutable = '/mock/bin/kiro-cli'
+    piMocks.cursorExecutable = null
+
+    try {
+      const acpProviders = [
+        { id: 'antigravity-cli', name: 'Antigravity (local CLI)', origin: 'antigravity-cli' },
+        { id: 'opencode-cli', name: 'OpenCode (local CLI)', origin: 'opencode-cli' },
+        { id: 'gemini-cli', name: 'Gemini CLI (local CLI)', origin: 'gemini-cli' },
+        { id: 'kiro-cli', name: 'Kiro CLI (local CLI)', origin: 'kiro-cli' },
+        { id: 'cursor-cli', name: 'Cursor CLI (local CLI)', origin: 'cursor-cli' }
+      ]
+
+      storageMocks.storedConfig = {
+        providers: acpProviders.map((entry) => ({
+          id: entry.id,
+          type: IntelligenceProviderType.LOCAL,
+          name: entry.name,
+          enabled: true,
+          models: [],
+          capabilities: ['text.chat'],
+          metadata: { internal: true, isLocalCli: true, origin: entry.origin }
+        })),
+        globalConfig: {
+          defaultStrategy: 'adaptive-default',
+          enableAudit: true,
+          enableCache: false
+        },
+        capabilities: {
+          'text.chat': {
+            id: 'text.chat',
+            providers: acpProviders.map((entry, idx) => ({
+              providerId: entry.id,
+              priority: idx + 1,
+              enabled: true
+            }))
+          }
+        },
+        promptRegistry: [],
+        promptBindings: [],
+        version: 2
+      }
+
+      setIntelligenceProviderManager(
+        new ProviderModelOptionsManager(
+          acpProviders.map((entry) =>
+            createChatProvider(
+              {
+                id: entry.id,
+                type: IntelligenceProviderType.LOCAL,
+                name: entry.name,
+                enabled: true,
+                models: [],
+                capabilities: ['text.chat'],
+                metadata: { internal: true, isLocalCli: true, origin: entry.origin }
+              },
+              vi.fn()
+            )
+          )
+        )
+      )
+
+      const options = getProviderModelOptions('text.chat')
+      expect(options.map((o) => [o.providerId, o.models])).toEqual([
+        ['antigravity-cli', ['antigravity-acp']],
+        ['kiro-cli', ['kiro-acp']],
+        ['opencode-cli', ['opencode-acp']]
+      ])
+    } finally {
+      piMocks.antigravityExecutable = undefined
+      piMocks.opencodeExecutable = undefined
+      piMocks.geminiExecutable = undefined
+      piMocks.kiroExecutable = undefined
+      piMocks.cursorExecutable = undefined
+    }
   })
 })
 

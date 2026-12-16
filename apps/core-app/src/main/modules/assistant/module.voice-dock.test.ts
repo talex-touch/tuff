@@ -156,7 +156,7 @@ vi.mock('../../core/runtime-accessor', () => ({
 }))
 
 vi.mock('../../core/touch-window', () => ({
-  TouchWindow: vi.fn((options) => {
+  TouchWindow: vi.fn(function (options) {
     const index = mocks.touchWindows.length
     const touchWindow = {
       options,

@@ -1710,4 +1710,217 @@ describe('AiCliOrchestrator delegation boundary', () => {
       ].sort()
     )
   })
+
+  it('injects upstream dependsOn outputs into downstream agent.delegate nodes and bridges async DAG when orchestration is enabled', async () => {
+    orchestratorMocks.profiles.set('profile-builder', enabledProfile('profile-builder'))
+    orchestratorMocks.profiles.set('profile-reviewer', enabledProfile('profile-reviewer'))
+    orchestratorMocks.runs.set(
+      parentRunId,
+      parentRun({
+        executionBudget: { maxSteps: 5, maxCost: 2, maxChildRuns: 4, maxConcurrency: 2 }
+      })
+    )
+
+    const buildNode = node({
+      nodeId: 'build',
+      profileId: 'profile-builder',
+      objective: 'Build module A'
+    })
+    const reviewNode = node({
+      nodeId: 'review',
+      profileId: 'profile-reviewer',
+      objective: 'Review build artifact',
+      dependsOn: ['build']
+    })
+
+    let fingerprint = ''
+    try {
+      await delegationTool()({ nodes: [buildNode, reviewNode] }, { taskId: parentRunId })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      fingerprint = JSON.parse(msg.slice('APPROVAL_REQUIRED:'.length)).fingerprint as string
+    }
+
+    const current = orchestratorMocks.runs.get(parentRunId)!
+    orchestratorMocks.runs.set(parentRunId, {
+      ...current,
+      metadata: { ...current.metadata, approvalGrantFingerprint: fingerprint }
+    })
+
+    orchestratorMocks.runtimeExecute
+      .mockResolvedValueOnce({
+        runId: 'child-build',
+        output: 'Built dist/cache.mjs (sha=abc123)',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+      .mockResolvedValueOnce({
+        runId: 'child-review',
+        output: 'Approved dist/cache.mjs',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+
+    const delegated = (await delegationTool()(
+      { nodes: [buildNode, reviewNode] },
+      { taskId: parentRunId }
+    )) as { results: Array<{ nodeId: string; output: string }> }
+
+    expect(delegated.results).toHaveLength(2)
+    const downstreamCall = orchestratorMocks.runtimeExecute.mock.calls[1]?.[0] as {
+      request: {
+        objective: string
+        input?: { upstreamDependencies?: Array<{ nodeId: string; summary: string }> }
+      }
+    }
+    expect(downstreamCall.request.objective).toContain('Built dist/cache.mjs (sha=abc123)')
+    expect(downstreamCall.request.input?.upstreamDependencies?.[0]).toMatchObject({
+      nodeId: 'build',
+      summary: 'Built dist/cache.mjs (sha=abc123)'
+    })
+
+    // When sessionOrchestration bridge is enabled on registered default-pi/CLI profiles,
+    // agent.delegate bridges into async Task DAG without blocking on runtimeExecute.
+    orchestratorMocks.profiles.set('default-pi', enabledProfile('default-pi', ['tool.safe']))
+    const delegatePlanAsync = vi.fn(async () => [
+      {
+        nodeId: 'async-node',
+        taskId: 'task-dag-1',
+        childSessionId: 'sess-child-1',
+        status: 'dispatched',
+        runId: 'run-dag-1',
+        output: ''
+      }
+    ])
+    orchestrator.setOrchestrationBridge({
+      isEnabled: () => true,
+      resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+        callerSessionId: sessionId,
+        callerRunId: runId,
+        permissionCeiling: fallbackPermissionCeiling,
+        hopDepth: 0,
+        runGroupId: `rg_${sessionId}`,
+        environmentId: 'local'
+      }),
+      issueSessionEndpoint: vi.fn(async () => null),
+      getDispatcher: () => null,
+      delegatePlanAsync
+    })
+
+    const asyncNode = node({
+      nodeId: 'async-node',
+      profileId: 'default-pi',
+      objective: 'Run async task via DAG'
+    })
+    let asyncFingerprint = ''
+    try {
+      await delegationTool()({ nodes: [asyncNode] }, { taskId: parentRunId })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      asyncFingerprint = JSON.parse(msg.slice('APPROVAL_REQUIRED:'.length)).fingerprint as string
+    }
+    const parentAfter = orchestratorMocks.runs.get(parentRunId)!
+    orchestratorMocks.runs.set(parentRunId, {
+      ...parentAfter,
+      metadata: { ...parentAfter.metadata, approvalGrantFingerprint: asyncFingerprint }
+    })
+
+    const asyncResult = (await delegationTool()(
+      { nodes: [asyncNode] },
+      { taskId: parentRunId }
+    )) as { results: Array<{ taskId?: string; status?: string }> }
+    expect(delegatePlanAsync).toHaveBeenCalledTimes(1)
+    expect(asyncResult.results[0]).toMatchObject({
+      taskId: 'task-dag-1',
+      status: 'dispatched'
+    })
+    orchestrator.setOrchestrationBridge(null)
+  })
+
+  it('auto-issues scoped orchestration token for Pi runs, attaches all 18 tools with server-derived scope, and revokes in finally on success and failure', async () => {
+    orchestratorMocks.profiles.set('profile-default', enabledProfile('profile-default'))
+    const revokedTokens: string[] = []
+    const dispatcher = {} as Parameters<
+      NonNullable<Parameters<AiCliOrchestrator['setOrchestrationBridge']>[0]>['getDispatcher']
+    > extends never
+      ? never
+      : ReturnType<
+          NonNullable<Parameters<AiCliOrchestrator['setOrchestrationBridge']>[0]>['getDispatcher']
+        >
+
+    orchestrator.setOrchestrationBridge({
+      isEnabled: () => true,
+      resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+        callerSessionId: sessionId,
+        callerRunId: runId,
+        permissionCeiling: fallbackPermissionCeiling,
+        hopDepth: 0,
+        runGroupId: `rg_${sessionId}`,
+        environmentId: 'local'
+      }),
+      issueSessionEndpoint: async (scope) => ({
+        url: 'http://127.0.0.1:41234/mcp',
+        port: 41234,
+        token: `tuff_orch_${scope.callerRunId}`,
+        tokenId: `tid_${scope.callerRunId}`,
+        scope,
+        revoke: () => {
+          revokedTokens.push(scope.callerRunId)
+        }
+      }),
+      getDispatcher: () => dispatcher ?? ({} as NonNullable<typeof dispatcher>)
+    })
+
+    // 1) Success path: 18 orchestration tools + server-derived scope passed to Pi host, revoked on exit.
+    orchestratorMocks.runtimeExecute.mockResolvedValueOnce({
+      runId: 'orch-ok',
+      output: 'Done',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+    })
+
+    const okRun = await orchestrator.executeOrchestrated(
+      { objective: 'Coordinate workers', profileId: 'profile-default' },
+      {
+        callerSessionId: 'sess-lead-1',
+        permissionCeiling: 'workspace-write',
+        hopDepth: 0,
+        runGroupId: 'rg-1',
+        environmentId: 'local'
+      },
+      { runId: 'run-orch-ok' }
+    )
+    expect(okRun.status).toBe('completed')
+    const okCall = orchestratorMocks.runtimeExecute.mock.calls.at(-1)
+    const okPayload = okCall?.[0] as { tools: Array<{ id: string }> }
+    const okRuntimeOpts = okCall?.[2] as { orchestration?: { scope: Record<string, unknown> } }
+    expect(okPayload.tools.map((t) => t.id)).toContain('tuff_task_delegate')
+    expect(okPayload.tools.map((t) => t.id)).toContain('tuff_worker_ask')
+    expect(okPayload.tools.length).toBeGreaterThanOrEqual(18)
+    expect(okRuntimeOpts?.orchestration?.scope).toEqual({
+      callerSessionId: 'sess-lead-1',
+      callerRunId: 'run-orch-ok',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 0,
+      runGroupId: 'rg-1',
+      environmentId: 'local'
+    })
+    expect(revokedTokens).toContain('run-orch-ok')
+
+    // 2) Error path: token is STILL revoked in finally!
+    orchestratorMocks.runtimeExecute.mockRejectedValueOnce(new Error('Boom'))
+    const failRun = await orchestrator.executeOrchestrated(
+      { objective: 'Fail mid-run', profileId: 'profile-default' },
+      {
+        callerSessionId: 'sess-lead-1',
+        permissionCeiling: 'workspace-write',
+        hopDepth: 0,
+        runGroupId: 'rg-1',
+        environmentId: 'local'
+      },
+      { runId: 'run-orch-fail' }
+    )
+    expect(failRun.status).toBe('failed')
+    expect(revokedTokens).toContain('run-orch-fail')
+    expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
+
+    orchestrator.setOrchestrationBridge(null)
+  })
 })

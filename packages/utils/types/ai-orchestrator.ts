@@ -97,7 +97,24 @@ export interface AgentPresence {
   mcpServerCount: number | null;
 }
 
-export type AiRuntimeProviderId = "pi-core";
+export const AI_RUNTIME_PROVIDER_IDS = [
+  "pi-core",
+  "cli-acp",
+  "cli-codex-app-server",
+  "cli-claude-stream",
+  "a2a-remote",
+] as const;
+
+export type AiRuntimeProviderId = (typeof AI_RUNTIME_PROVIDER_IDS)[number];
+
+export function isAiRuntimeProviderId(
+  value: unknown,
+): value is AiRuntimeProviderId {
+  return (
+    typeof value === "string" &&
+    (AI_RUNTIME_PROVIDER_IDS as readonly string[]).includes(value)
+  );
+}
 
 export type AiImportItemKind =
   | "skill"

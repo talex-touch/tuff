@@ -7,6 +7,7 @@ import type {
 } from '@talex-touch/utils/types/intelligence'
 import type { HomeOpeningRequest, HomeOpeningSdk } from './opening'
 import { INTELLIGENCE_HOME_OPENING_OPERATION } from '@talex-touch/utils/types/intelligence'
+import type { Mock } from 'vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { conversation, fakeT, MINUTE, NOW, project, session, signalsOf } from './home-push.fixtures'
 import {
@@ -30,7 +31,7 @@ interface StreamCall {
   payload: IntelligenceChatPayload
   invokeOptions: IntelligenceInvokeOptions | undefined
   handlers: IntelligenceStreamOptions<string>
-  controller: StreamController & { cancel: ReturnType<typeof vi.fn> }
+  controller: StreamController & { cancel: Mock<() => void> }
 }
 
 /**
@@ -46,7 +47,11 @@ function createStreamDouble(start?: (call: StreamCall) => Promise<StreamControll
         payload,
         invokeOptions,
         handlers,
-        controller: { cancel: vi.fn(), cancelled: false, streamId: `opening-${calls.length}` }
+        controller: {
+          cancel: vi.fn<() => void>(),
+          cancelled: false,
+          streamId: `opening-${calls.length}`
+        }
       }
       calls.push(call)
       return start ? start(call) : Promise.resolve(call.controller)

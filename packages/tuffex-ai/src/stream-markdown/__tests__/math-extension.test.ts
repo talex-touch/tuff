@@ -1,7 +1,12 @@
 import { Marked } from 'marked'
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import { looksLikeInlineMath } from '@talex-touch/tuffex/utils'
-import { mathExtension } from '../src/math-extension'
+import { loadKatex, mathExtension } from '../src/math-extension'
+
+beforeAll(async () => {
+  const katex = await loadKatex()
+  expect(katex).not.toBeNull()
+})
 
 function render(content: string): string {
   return new Marked({ gfm: true, breaks: true }).use(mathExtension()).parse(content) as string

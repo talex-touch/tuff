@@ -9,6 +9,8 @@ import type { BrowserGuestContextMenuOptions } from './context-menu'
 import type { BrowserPersistedWorkspace } from './workspace-manager'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { BrowserAdblockService } from './adblock-service'
+import { BrowserDarkModeService } from './dark-mode-service'
 import { BrowserWorkspaceManager } from './workspace-manager'
 
 type LoadRequest = {
@@ -18,7 +20,10 @@ type LoadRequest = {
   reject: (error: unknown) => void
 }
 
+let guestIdCounter = 1
+
 class GuestContents extends EventEmitter {
+  readonly id = guestIdCounter++
   destroyed = false
   focusCalls = 0
   reloadCalls = 0
@@ -29,6 +34,9 @@ class GuestContents extends EventEmitter {
   url = ''
   title = ''
   loads: LoadRequest[] = []
+  insertedCss: string[] = []
+  removedCssKeys: string[] = []
+  private cssKeySeq = 0
   popup: (request: { url: string }) => { action: string } = () => {
     throw new Error('window-open policy was not installed')
   }
@@ -58,6 +66,16 @@ class GuestContents extends EventEmitter {
   }
   setWindowOpenHandler(handler: typeof this.popup) {
     this.popup = handler
+  }
+  async insertCSS(css: string): Promise<string> {
+    this.insertedCss.push(css)
+    return `guest-${this.id}-css-${++this.cssKeySeq}`
+  }
+  async removeInsertedCSS(key: string): Promise<void> {
+    this.removedCssKeys.push(key)
+  }
+  async executeJavaScript(): Promise<boolean> {
+    return false
   }
 
   loadURL(url: string): Promise<void> {
@@ -154,6 +172,8 @@ function createWorkspace(
     idleDiscardMs?: number
     focusAddress?: () => void
     contextMenu?: BrowserGuestContextMenuOptions
+    adblock?: BrowserAdblockService
+    darkMode?: BrowserDarkModeService
   }
 ) {
   const owner = new OwnerWindow()
@@ -178,6 +198,8 @@ function createWorkspace(
       },
       focusAddress: options?.focusAddress,
       contextMenu: options?.contextMenu,
+      adblock: options?.adblock,
+      darkMode: options?.darkMode,
       maxWarmGuests: options?.maxWarmGuests,
       idleDiscardMs: options?.idleDiscardMs,
       now: options?.now ?? (() => 123456)
@@ -1237,5 +1259,67 @@ describe('guest keyboard shortcuts (before-input-event)', () => {
 
     await manager.closeTab('two')
     expect(guestTwo.webContents.listenerCount('context-menu')).toBe(0)
+  })
+
+  it('wires adblock tracking and smart dark mode to guests and cleans them up on discard and close', async () => {
+    const adblock = new BrowserAdblockService({ builtInRules: ['||doubleclick.net^'] })
+    const darkMode = new BrowserDarkModeService({
+      mode: 'force',
+      isHostDark: () => true,
+      detectNativeDark: async () => false
+    })
+    const { manager, guests } = createWorkspace(
+      undefined,
+      {
+        tabs: [
+          { id: 'one', url: 'https://one.example/', title: 'One' },
+          { id: 'two', url: 'https://two.example/', title: 'Two' }
+        ],
+        activeTabId: 'one',
+        recent: [],
+        bookmarks: []
+      },
+      undefined,
+      { adblock, darkMode }
+    )
+
+    manager.setViewport(visibleViewport)
+    const guestOne = guests[0]!
+    guestOne.webContents.finish(0, 'One')
+    guestOne.webContents.emit('dom-ready')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(adblock.getTrackedGuestCount()).toBe(1)
+    expect(darkMode.getTrackedGuestCount()).toBe(1)
+    expect(darkMode.getInsertedCssKey(guestOne.webContents.id)).toBeTruthy()
+    expect(
+      adblock.shouldBlockRequest({
+        url: 'https://ad.doubleclick.net/tag.js',
+        resourceType: 'script',
+        webContentsId: guestOne.webContents.id
+      })
+    ).toBe(true)
+    expect(adblock.getTabBlockedCount('one')).toBe(1)
+
+    await manager.activateTab('two')
+    const guestTwo = guests[1]!
+    guestTwo.webContents.finish(0, 'Two')
+    expect(adblock.getTrackedGuestCount()).toBe(2)
+    expect(darkMode.getTrackedGuestCount()).toBe(2)
+
+    expect(manager.discardTab('one')).toBe(true)
+    expect(adblock.getTrackedGuestCount()).toBe(1)
+    expect(darkMode.getTrackedGuestCount()).toBe(1)
+
+    await manager.closeTab('one')
+    expect(adblock.getTabBlockedCount('one')).toBe(0)
+
+    await manager.closeTab('two')
+    expect(adblock.getTrackedGuestCount()).toBe(0)
+    expect(darkMode.getTrackedGuestCount()).toBe(0)
+
+    darkMode.dispose()
+    adblock.dispose()
   })
 })

@@ -126,6 +126,11 @@ export {
 export { markTransferable } from './sdk/mux-protocol'
 export { createHerdrSdk } from './sdk/domains/herdr'
 export type { HerdrSdk, HerdrStreamHandle, HerdrStreamHandlers } from './sdk/domains/herdr'
+export {
+  createSessionOrchestrationSdk,
+  SessionOrchestrationEvents,
+} from './sdk/domains/session-orchestration'
+export type { SessionOrchestrationSdk } from './sdk/domains/session-orchestration'
 export { createTerminalSdk } from './sdk/domains/terminal'
 export type { TerminalSdk, TerminalSessionHandle, TerminalSessionHandlers } from './sdk/domains/terminal'
 

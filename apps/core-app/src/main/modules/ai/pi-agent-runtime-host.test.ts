@@ -11,12 +11,27 @@ import {
 } from './pi-agent-runtime-protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { PiAgentRuntimeHost, sanitizeToolOutputForRuntime } from './pi-agent-runtime-host'
+import {
+  MODEL_PROVIDER_UNCONFIGURED_CODE,
+  PiAgentRuntimeHost,
+  resolvePiRuntimeToolSpecs,
+  sanitizeToolOutputForRuntime
+} from './pi-agent-runtime-host'
 import { AgentPermission } from '@talex-touch/utils'
+import { toolGatewayModule } from '../tool-gateway'
+import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
+import { UnifiedToolCatalog } from './unified-tool-catalog'
+import { PI_CLI_PROVIDER_ID } from './providers/pi-cli-runtime'
 import {
   isRunInterruptedControlError,
+  isRunUsageLimitedError,
   readRunFailureDetail
 } from './pi-agent-runtime-control-error'
+import {
+  createUsageLimitError,
+  NO_USAGE_ADMISSION,
+  usageLimitGate
+} from './usage-ledger/usage-limits'
 
 const hostMocks = vi.hoisted(() => {
   const listeners = new Map<string, Array<(payload: unknown) => void>>()
@@ -2124,5 +2139,615 @@ describe('piAgentRuntimeHost protocol boundary', () => {
     })
 
     await completeRun(payload, execution)
+  })
+
+  describe('inline confirmation gate for interactive workspace runs', () => {
+    it('approves high-risk tools inline in the same run without aborting or throwing APPROVAL_REQUIRED', async () => {
+      const payload = startPayload()
+      payload.profile.permissionPolicy = { mode: 'manual', allowedPermissions: [] }
+      payload.tools = [
+        {
+          id: 'file.write',
+          name: 'Write File',
+          description: 'Write a file',
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } } }
+        }
+      ]
+      toolMocks.getTool.mockReturnValue({
+        id: 'file.write',
+        name: 'Write File',
+        permissions: [AgentPermission.FILE_WRITE]
+      })
+      toolMocks.executeTool.mockResolvedValue({ success: true, output: { saved: true } })
+
+      const confirmSpy = vi
+        .spyOn(toolGatewayModule, 'requestConfirmation')
+        .mockResolvedValueOnce({ approved: true, remember: true })
+      const host = new PiAgentRuntimeHost()
+      try {
+        const execution = host.execute(payload, {
+          conversationId: 'conv-inline-approve',
+          turnId: 'turn-inline-approve',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined
+        })
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'tool.request',
+          payload: toolRequest(
+            payload,
+            { path: 'notes.md', content: 'hello' },
+            { toolId: 'file.write', toolCallId: 'call-inline-1', requestId: 'req-inline-1' }
+          )
+        })
+        await settleAsyncWork()
+
+        expect(confirmSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            tool: 'file.write',
+            risk: 'write',
+            summary: 'Write File: notes.md',
+            origin: { conversationId: 'conv-inline-approve', turnId: 'turn-inline-approve' }
+          }),
+          expect.any(AbortSignal)
+        )
+        expect(toolMocks.executeTool).toHaveBeenCalledTimes(1)
+        expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+          type: 'tool.response',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-inline-1',
+            runId: payload.run.id,
+            output: { saved: true }
+          }
+        })
+        expect(host.isRunActive(payload.run.id)).toBe(true)
+
+        // Write-risk tool must ALWAYS re-ask even if user checked remember: true
+        confirmSpy.mockResolvedValueOnce({ approved: false, remember: false })
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'tool.request',
+          payload: toolRequest(
+            payload,
+            { path: 'notes.md', content: 'hello' },
+            { toolId: 'file.write', toolCallId: 'call-inline-2', requestId: 'req-inline-2' }
+          )
+        })
+        await settleAsyncWork()
+
+        expect(confirmSpy).toHaveBeenCalledTimes(2)
+        expect(toolMocks.executeTool).toHaveBeenCalledTimes(1)
+        expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+          type: 'tool.response',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-inline-2',
+            runId: payload.run.id,
+            error: 'TOOL_APPROVAL_DENIED: Tool request was denied.'
+          }
+        })
+        await completeRun(payload, execution)
+      } finally {
+        confirmSpy.mockRestore()
+      }
+    })
+
+    it('returns distinct TOOL_CONFIRMATION_UNAVAILABLE vs TOOL_APPROVAL_DENIED without aborting the run', async () => {
+      const payload = startPayload()
+      payload.profile.permissionPolicy = { mode: 'manual', allowedPermissions: [] }
+      payload.tools = [
+        {
+          id: 'system.exec',
+          name: 'Execute Shell Command',
+          description: 'Run command',
+          inputSchema: { type: 'object', properties: { command: { type: 'string' } } }
+        }
+      ]
+      toolMocks.getTool.mockReturnValue({
+        id: 'system.exec',
+        name: 'Execute Shell Command',
+        permissions: [AgentPermission.SYSTEM_EXEC]
+      })
+
+      const confirmSpy = vi
+        .spyOn(toolGatewayModule, 'requestConfirmation')
+        .mockRejectedValueOnce(new ToolConfirmationUnavailableError('Confirmation card unmounted'))
+        .mockResolvedValueOnce({ approved: false, remember: false })
+      const host = new PiAgentRuntimeHost()
+      try {
+        const execution = host.execute(payload, {
+          conversationId: 'conv-inline-unavail',
+          turnId: 'turn-inline-unavail',
+          projectId: null,
+          history: [],
+          assertAuthority: async () => undefined
+        })
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'tool.request',
+          payload: toolRequest(
+            payload,
+            { command: 'ls -la' },
+            { toolId: 'system.exec', toolCallId: 'call-unavail', requestId: 'req-unavail' }
+          )
+        })
+        await settleAsyncWork()
+
+        expect(toolMocks.executeTool).not.toHaveBeenCalled()
+        expect(host.isRunActive(payload.run.id)).toBe(true)
+        expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+          type: 'tool.response',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-unavail',
+            runId: payload.run.id,
+            error: 'TOOL_CONFIRMATION_UNAVAILABLE: Tool confirmation surface is unavailable.'
+          }
+        })
+
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'tool.request',
+          payload: toolRequest(
+            payload,
+            { command: 'ls -la' },
+            { toolId: 'system.exec', toolCallId: 'call-denied', requestId: 'req-denied' }
+          )
+        })
+        await settleAsyncWork()
+
+        expect(toolMocks.executeTool).not.toHaveBeenCalled()
+        expect(host.isRunActive(payload.run.id)).toBe(true)
+        expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith({
+          type: 'tool.response',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-denied',
+            runId: payload.run.id,
+            error: 'TOOL_APPROVAL_DENIED: Tool request was denied.'
+          }
+        })
+        await completeRun(payload, execution)
+      } finally {
+        confirmSpy.mockRestore()
+      }
+    })
+
+    it('keeps automation policy fail-closed with APPROVAL_REQUIRED even when tool-gateway mode is full', async () => {
+      const payload = startPayload()
+      payload.profile.permissionPolicy = { mode: 'manual', allowedPermissions: [] }
+      payload.request.metadata = {
+        automationPolicy: {
+          version: 1,
+          allowedToolIds: ['tool.inspect'],
+          allowedMcpServerIds: [],
+          allowedAgentProfileIds: [],
+          allowedPaths: ['/workspace'],
+          allowedNetworkTargets: [],
+          budget: payload.budget,
+          timeoutMs: 30_000,
+          maxRunsPerWindow: 1,
+          windowMs: 60_000
+        }
+      }
+      toolMocks.getTool.mockReturnValue({
+        id: 'tool.inspect',
+        permissions: [AgentPermission.FILE_READ]
+      })
+
+      const stateSpy = vi.spyOn(toolGatewayModule, 'getGatewayState').mockReturnValue({
+        enabled: true,
+        mode: 'full',
+        ready: true,
+        tools: []
+      })
+      const host = new PiAgentRuntimeHost()
+      try {
+        const execution = host.execute(payload)
+        const assertion = expect(execution).rejects.toThrow('APPROVAL_REQUIRED:')
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'tool.request',
+          payload: toolRequest(payload, { path: '/workspace/a.txt' })
+        })
+        await settleAsyncWork()
+        expect(toolMocks.executeTool).not.toHaveBeenCalled()
+        await assertion
+      } finally {
+        stateSpy.mockRestore()
+      }
+    })
+  })
+
+  describe('default-pi non-recursive provider resolution', () => {
+    it('never falls back default-pi to pi-cli and fails explicitly with MODEL_PROVIDER_UNCONFIGURED when only pi-cli or nothing is configured', async () => {
+      const admitSpy = vi.spyOn(usageLimitGate, 'admit').mockResolvedValueOnce(NO_USAGE_ADMISSION)
+      try {
+        const payload = startPayload()
+        payload.profile.id = 'default-pi'
+        payload.run.profileId = 'default-pi'
+        payload.profile.modelPreference = [PI_CLI_PROVIDER_ID]
+
+        const host = new PiAgentRuntimeHost({
+          resolveDefaultPiProviderIds: () => [PI_CLI_PROVIDER_ID]
+        })
+        const execution = host.execute(payload)
+        const settled = execution.catch((error: unknown) => error)
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          type: 'model.request',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-default-pi-unconfigured',
+            runId: payload.run.id,
+            step: 1,
+            systemPrompt: 'You are Tuff Pi.',
+            messages: [{ role: 'user', content: 'hello' }],
+            tools: [],
+            modelPreference: [PI_CLI_PROVIDER_ID]
+          }
+        })
+        await settleAsyncWork()
+
+        expect(admitSpy).toHaveBeenCalledTimes(1)
+        expect(intelligenceMocks.stream).not.toHaveBeenCalled()
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'run.failed',
+          runId: payload.run.id,
+          error: 'MODEL_REQUEST_FAILED: Model request failed.'
+        })
+        const failure = await settled
+        expect(readRunFailureDetail(failure)).toContain(MODEL_PROVIDER_UNCONFIGURED_CODE)
+      } finally {
+        admitSpy.mockRestore()
+      }
+    })
+
+    it('surfaces USAGE_LIMIT_REACHED before MODEL_PROVIDER_UNCONFIGURED when the global usage limit is reached', async () => {
+      const admitSpy = vi.spyOn(usageLimitGate, 'admit').mockRejectedValueOnce(
+        createUsageLimitError('text.chat', {
+          key: 'requestsPerDay',
+          used: 1,
+          max: 1,
+          resetsAt: Date.now() + 60_000
+        })
+      )
+      try {
+        const payload = startPayload()
+        payload.profile.id = 'default-pi'
+        payload.run.profileId = 'default-pi'
+        payload.profile.modelPreference = []
+
+        const host = new PiAgentRuntimeHost({
+          resolveDefaultPiProviderIds: () => []
+        })
+        const execution = host.execute(payload)
+        const settled = execution.catch((error: unknown) => error)
+        await settleAsyncWork()
+
+        hostMocks.emit('message', {
+          type: 'model.request',
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          payload: {
+            requestId: 'req-default-pi-usage-limited',
+            runId: payload.run.id,
+            step: 1,
+            systemPrompt: 'You are Tuff Pi.',
+            messages: [{ role: 'user', content: 'hello' }],
+            tools: [],
+            modelPreference: []
+          }
+        })
+        await settleAsyncWork()
+
+        expect(intelligenceMocks.stream).not.toHaveBeenCalled()
+        hostMocks.emit('message', {
+          protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+          type: 'run.failed',
+          runId: payload.run.id,
+          error: 'MODEL_REQUEST_FAILED: Model request failed.'
+        })
+        const failure = await settled
+        expect(isRunUsageLimitedError(failure)).toBe(true)
+      } finally {
+        admitSpy.mockRestore()
+      }
+    })
+
+    it('uses configured default HTTP / cli-config providers for default-pi without preferredProviderId=pi-cli', async () => {
+      const payload = startPayload()
+      payload.profile.id = 'default-pi'
+      payload.run.profileId = 'default-pi'
+      payload.profile.modelPreference = [PI_CLI_PROVIDER_ID]
+
+      intelligenceMocks.stream.mockImplementationOnce(async function* () {
+        yield { type: 'start', provider: 'openai-default', model: 'gpt-4.1' }
+        yield { type: 'delta', delta: 'ok' }
+        yield { type: 'end', provider: 'openai-default', model: 'gpt-4.1' }
+      })
+
+      const host = new PiAgentRuntimeHost({
+        resolveDefaultPiProviderIds: () => ['openai-default', PI_CLI_PROVIDER_ID, 'codex-cli']
+      })
+      const execution = host.execute(payload)
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        type: 'model.request',
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        payload: {
+          requestId: 'req-default-pi-http',
+          runId: payload.run.id,
+          step: 1,
+          systemPrompt: 'You are Tuff Pi.',
+          messages: [{ role: 'user', content: 'hello' }],
+          tools: [],
+          modelPreference: [PI_CLI_PROVIDER_ID]
+        }
+      })
+      await settleAsyncWork()
+
+      expect(intelligenceMocks.stream).toHaveBeenCalledTimes(1)
+      const options = intelligenceMocks.stream.mock.calls[0]?.[2] as Record<string, unknown>
+      expect(options.preferredProviderId).toBeUndefined()
+      expect(options.allowedProviderIds).toEqual(['openai-default', 'codex-cli'])
+      expect(options.modelPreference).toBeUndefined()
+      await completeRun(payload, execution)
+    })
+
+    it('still allows pi-cli when the caller explicitly sets workspace.providerId to pi-cli', async () => {
+      const payload = startPayload()
+      payload.profile.id = 'default-pi'
+      payload.run.profileId = 'default-pi'
+
+      intelligenceMocks.stream.mockImplementationOnce(async function* () {
+        yield { type: 'start', provider: PI_CLI_PROVIDER_ID, model: 'pi-model' }
+        yield { type: 'delta', delta: 'explicit' }
+        yield { type: 'end', provider: PI_CLI_PROVIDER_ID, model: 'pi-model' }
+      })
+
+      const host = new PiAgentRuntimeHost({
+        resolveDefaultPiProviderIds: () => []
+      })
+      const execution = host.execute(payload, {
+        conversationId: 'conv-explicit-pi',
+        turnId: 'turn-explicit-pi',
+        projectId: null,
+        providerId: PI_CLI_PROVIDER_ID,
+        history: [],
+        assertAuthority: async () => undefined
+      })
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        type: 'model.request',
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        payload: {
+          requestId: 'req-explicit-pi',
+          runId: payload.run.id,
+          step: 1,
+          systemPrompt: '',
+          messages: [{ role: 'user', content: 'hello' }],
+          tools: [],
+          modelPreference: []
+        }
+      })
+      await settleAsyncWork()
+
+      expect(intelligenceMocks.stream).toHaveBeenCalledWith(
+        'text.chat',
+        expect.any(Object),
+        expect.objectContaining({ preferredProviderId: PI_CLI_PROVIDER_ID })
+      )
+      await completeRun(payload, execution)
+    })
+  })
+
+  describe('UnifiedToolCatalog bridged tool-gateway execution', () => {
+    it('resolves and executes bridged tool-gateway tools through the single confirmation gate with 64 KiB truncation', async () => {
+      const confirmMock = vi.fn(async () => ({ approved: true, remember: false }))
+      const catalog = new UnifiedToolCatalog({
+        getAgentTool: () => null,
+        createGatewayRegistry: () =>
+          new Map([
+            [
+              'tuff_herdr_list_sessions',
+              {
+                name: 'tuff_herdr_list_sessions',
+                risk: 'read',
+                summarize: () => 'List herdr sessions',
+                execute: async () => ({ output: 'h'.repeat(70 * 1024), isError: false })
+              }
+            ]
+          ]),
+        requestConfirmation: confirmMock,
+        isSecretVaultEnabled: () => false
+      })
+
+      toolMocks.getTool.mockImplementation((id: string) =>
+        id === 'tool.inspect'
+          ? {
+              id: 'tool.inspect',
+              name: 'Inspect',
+              description: 'Inspect',
+              inputSchema: { type: 'object', properties: {} },
+              permissions: []
+            }
+          : null
+      )
+
+      const specs = resolvePiRuntimeToolSpecs(['tool.inspect', 'tuff_herdr_list_sessions'], {
+        catalog
+      })
+      expect(specs.map((s) => s.id)).toEqual(['tool.inspect', 'tuff_herdr_list_sessions'])
+
+      const payload = startPayload()
+      payload.tools = specs
+      const persistToolCallResult = vi.fn()
+      const beginToolCall = vi.fn(async () => 'execute' as const)
+      const host = new PiAgentRuntimeHost({
+        toolCatalog: catalog,
+        persistToolCallResult,
+        beginToolCall
+      })
+      const execution = host.execute(payload, {
+        conversationId: 'conv-bridge',
+        turnId: 'turn-bridge',
+        projectId: null,
+        history: [],
+        assertAuthority: async () => undefined
+      })
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          payload,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-1',
+            requestId: 'req-bridge-1'
+          }
+        )
+      })
+      await settleAsyncWork()
+
+      expect(confirmMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tool: 'tuff_herdr_list_sessions',
+          risk: 'read',
+          origin: { conversationId: 'conv-bridge', turnId: 'turn-bridge' }
+        }),
+        expect.any(AbortSignal)
+      )
+      expect(beginToolCall).toHaveBeenCalledWith(
+        payload.run.id,
+        'call-bridge-1',
+        'tuff_herdr_list_sessions',
+        { all: false }
+      )
+      const response = hostMocks.child.postMessage.mock.calls.at(-1)?.[0] as {
+        payload?: { output?: string }
+      }
+      expect(typeof response?.payload?.output).toBe('string')
+      expect(response.payload?.output).toContain('truncated at 65536 characters')
+      expect(persistToolCallResult).toHaveBeenCalledTimes(1)
+      await completeRun(payload, execution)
+    })
+
+    it('clears bridged toolCatalog remembered read approvals on host.stop()', async () => {
+      const confirmMock = vi.fn(async () => ({ approved: true, remember: true }))
+      const catalog = new UnifiedToolCatalog({
+        getAgentTool: () => null,
+        createGatewayRegistry: () =>
+          new Map([
+            [
+              'tuff_herdr_list_sessions',
+              {
+                name: 'tuff_herdr_list_sessions',
+                risk: 'read',
+                summarize: () => 'List herdr sessions',
+                execute: async () => ({ output: '[]', isError: false })
+              }
+            ]
+          ]),
+        requestConfirmation: confirmMock,
+        isSecretVaultEnabled: () => false
+      })
+      toolMocks.getTool.mockReturnValue(null)
+
+      const specs = resolvePiRuntimeToolSpecs(['tuff_herdr_list_sessions'], { catalog })
+      const host = new PiAgentRuntimeHost({ toolCatalog: catalog })
+      const workspace = {
+        conversationId: 'conv-bridge-stop',
+        turnId: 'turn-bridge-stop-1',
+        projectId: null,
+        history: [],
+        assertAuthority: async () => undefined
+      }
+
+      const firstRun = startPayload()
+      firstRun.run.id = 'run-bridge-stop-1'
+      firstRun.run.sessionId = 'sess-bridge-stop'
+      firstRun.tools = specs
+      const firstExecution = host.execute(firstRun, workspace)
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          firstRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-1',
+            requestId: 'req-bridge-stop-1'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+
+      // Same session + same args reuses remembered approval before stop().
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          firstRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-2',
+            requestId: 'req-bridge-stop-2'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+      await completeRun(firstRun, firstExecution)
+
+      // Stopping the host must clear both native and bridged toolCatalog approval buckets.
+      host.stop()
+
+      const secondRun = startPayload()
+      secondRun.run.id = 'run-bridge-stop-2'
+      secondRun.run.sessionId = 'sess-bridge-stop'
+      secondRun.tools = specs
+      const secondExecution = host.execute(secondRun, {
+        ...workspace,
+        turnId: 'turn-bridge-stop-2'
+      })
+      await settleAsyncWork()
+
+      hostMocks.emit('message', {
+        protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+        type: 'tool.request',
+        payload: toolRequest(
+          secondRun,
+          { all: false },
+          {
+            toolId: 'tuff_herdr_list_sessions',
+            toolCallId: 'call-bridge-stop-3',
+            requestId: 'req-bridge-stop-3'
+          }
+        )
+      })
+      await settleAsyncWork()
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+      await completeRun(secondRun, secondExecution)
+    })
   })
 })

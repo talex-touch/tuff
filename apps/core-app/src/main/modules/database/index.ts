@@ -9,7 +9,6 @@ import { createClient } from '@libsql/client'
 import { createTiming } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import chalk from 'chalk'
-import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/libsql'
 import { migrate } from 'drizzle-orm/libsql/migrator'
 import { app, BrowserWindow, dialog } from 'electron'
@@ -44,7 +43,6 @@ import {
 import {
   DB_WAL_INCREMENTAL_VACUUM_MAX_PAGES,
   DatabaseWalMaintenance,
-  parseSqliteCount,
   readOpenFdCount,
   readWalFileSizeBytes,
   reclaimIncrementalVacuumPages,
@@ -58,9 +56,18 @@ import {
   type LibsqlClientRegistrySnapshot,
   type LibsqlClientSessionEntry
 } from './client-registry'
+import {
+  AUX_COPY_TABLES,
+  AUX_MIGRATION_MARKER_KEY,
+  AuxCompatMigrationBridge,
+  DB_AUX_DISABLED_DEPRECATION_CODE,
+  reportAuxCompatDeprecations,
+  resolveAuxCompatPolicy,
+  type AuxCompatMigrationResult,
+  type AuxCompatPolicy
+} from './aux-compat-bridge'
 
 const dbLog = getLogger('database')
-const AUX_MIGRATION_MARKER_KEY = 'db.aux.migration.v2.complete'
 // The LibSQL local binding runs synchronously on the calling thread, so a write
 // that busy-waits for the single WAL writer lock freezes that thread for the
 // full busy_timeout. On the MAIN process that is a visible UI freeze, so the
@@ -70,24 +77,6 @@ const AUX_MIGRATION_MARKER_KEY = 'db.aux.migration.v2.complete'
 // long 30s timeout — it runs off the main thread, where a synchronous busy-wait
 // never blocks the UI. See issue #295.
 const MAIN_DB_BUSY_TIMEOUT_MS = 2_000
-const AUX_COPY_TABLES = [
-  'analytics_snapshots',
-  'plugin_analytics',
-  'analytics_report_queue',
-  'telemetry_upload_stats',
-  'recommendation_cache',
-  'recommendation_exposure_daily',
-  'clipboard_history',
-  'clipboard_history_meta',
-  'ocr_jobs',
-  'ocr_results',
-  'config',
-  'voice_insights_state',
-  'voice_insight_days',
-  'voice_insight_captures',
-  'voice_polish_telemetry',
-  'voice_recognition_records'
-] as const
 
 /**
  * Why the schema could not be brought up to date, in the interface language. The error itself
@@ -121,6 +110,7 @@ export class DatabaseModule extends BaseModule {
   private destroying = false
   private disposeRetryExhaustedListener: (() => void) | null = null
   private readonly clientRegistry = new LibsqlClientRegistry()
+  private readonly auxCompatBridge = new AuxCompatMigrationBridge()
   private readonly walMaintenance = new DatabaseWalMaintenance({
     getClient: () => this.client,
     getAuxClient: () => this.auxClient,
@@ -160,6 +150,10 @@ export class DatabaseModule extends BaseModule {
 
   public isAuxEnabled(): boolean {
     return DB_AUX_ENABLED
+  }
+
+  public getAuxCompatPolicy(env: NodeJS.ProcessEnv = process.env): AuxCompatPolicy {
+    return resolveAuxCompatPolicy(env, DB_AUX_ENABLED)
   }
 
   public isAuxReady(): boolean {
@@ -535,14 +529,6 @@ export class DatabaseModule extends BaseModule {
     return true
   }
 
-  private escapeSqlPath(filePath: string): string {
-    return filePath.replace(/'/g, "''")
-  }
-
-  private parseCount(raw: unknown): number {
-    return parseSqliteCount(raw)
-  }
-
   private async getWalSizeBytes(): Promise<number> {
     return readWalFileSizeBytes(this.mainDbPath)
   }
@@ -593,75 +579,6 @@ export class DatabaseModule extends BaseModule {
     } catch {
       return 0
     }
-  }
-
-  private async getTableCount(
-    executor: Pick<Client, 'execute'>,
-    tableName: string
-  ): Promise<number> {
-    const rs = await executor.execute(`SELECT count(*) as cnt FROM ${tableName}`)
-    const first = (rs.rows?.[0] ?? null) as Record<string, unknown> | null
-    if (!first) return 0
-    return this.parseCount(first.cnt ?? first['count(*)'])
-  }
-
-  /**
-   * Column names of `tableName`, in that database's physical order.
-   *
-   * The aux copy used to be `SELECT *`, which is positional. Physical order is set by the
-   * migration history, not by schema.ts: `ALTER TABLE ... ADD COLUMN` appends, so `next_retry_at`
-   * (0001), `plugin_version` (0007) and `retention_protected` (0008) sit last in the main
-   * database while the freshly written aux DDL places them mid-table. Copying positionally wrote
-   * those values into whichever column happened to share the index (#637).
-   */
-  private async getTableColumns(
-    executor: Pick<Client, 'execute'>,
-    tableName: string,
-    schemaName?: string
-  ): Promise<string[]> {
-    const pragma = schemaName
-      ? `PRAGMA ${schemaName}.table_info(${tableName})`
-      : `PRAGMA table_info(${tableName})`
-    const rs = await executor.execute(pragma)
-    return (rs.rows ?? [])
-      .map((row) => (row as unknown as Record<string, unknown>).name)
-      .filter((name): name is string => typeof name === 'string' && name.length > 0)
-  }
-
-  private async hasAuxMigrationMarker(): Promise<boolean> {
-    if (!this.db) return false
-    try {
-      const row = await this.db
-        .select({ value: schema.config.value })
-        .from(schema.config)
-        .where(eq(schema.config.key, AUX_MIGRATION_MARKER_KEY))
-        .get()
-      return !!row
-    } catch {
-      return false
-    }
-  }
-
-  private async markAuxMigrationCompleted(): Promise<void> {
-    if (!this.db) return
-    await this.db
-      .insert(schema.config)
-      .values({
-        key: AUX_MIGRATION_MARKER_KEY,
-        value: JSON.stringify({
-          migratedAt: Date.now(),
-          auxDbPath: this.auxDbPath
-        })
-      })
-      .onConflictDoUpdate({
-        target: schema.config.key,
-        set: {
-          value: JSON.stringify({
-            migratedAt: Date.now(),
-            auxDbPath: this.auxDbPath
-          })
-        }
-      })
   }
 
   private async ensureAuxTables(): Promise<void> {
@@ -917,71 +834,14 @@ export class DatabaseModule extends BaseModule {
     }
   }
 
-  private async migrateHotTablesToAux(): Promise<void> {
-    if (!this.auxClient || !this.db || !this.mainDbPath) return
-
-    const marked = await this.hasAuxMigrationMarker()
-    if (marked) {
-      dbLog.info('Aux hot tables migration marker detected; skipping data copy')
-      return
-    }
-
-    const escapedMainPath = this.escapeSqlPath(this.mainDbPath)
-    await this.auxClient.execute(`ATTACH DATABASE '${escapedMainPath}' AS coredb`)
-    try {
-      const tx = await this.auxClient.transaction('write')
-      try {
-        for (const table of AUX_COPY_TABLES) {
-          // Copy by name, never positionally. Only columns the two schemas share are moved; one
-          // side having an extra column is survivable, silently shifting values is not.
-          const targetColumns = await this.getTableColumns(tx, table)
-          const sourceColumns = await this.getTableColumns(tx, table, 'coredb')
-          const shared = targetColumns.filter((column) => sourceColumns.includes(column))
-          if (shared.length === 0) {
-            dbLog.warn(`Aux migration found no shared columns for ${table}; skipping copy`, {
-              meta: { targetColumns, sourceColumns }
-            })
-            continue
-          }
-          if (shared.length !== targetColumns.length || shared.length !== sourceColumns.length) {
-            dbLog.warn(`Aux migration copying a column subset for ${table}`, {
-              meta: {
-                copied: shared.length,
-                targetOnly: targetColumns.filter((c) => !sourceColumns.includes(c)),
-                sourceOnly: sourceColumns.filter((c) => !targetColumns.includes(c))
-              }
-            })
-          }
-          const columnList = shared.map((column) => `"${column}"`).join(', ')
-          await tx.execute(
-            `INSERT OR IGNORE INTO ${table} (${columnList}) SELECT ${columnList} FROM coredb.${table}`
-          )
-          const sourceCount = await this.getTableCount(tx, `coredb.${table}`)
-          const targetCount = await this.getTableCount(tx, table)
-          if (targetCount < sourceCount) {
-            dbLog.warn(`Aux migration verification mismatch for ${table}`, {
-              meta: { sourceCount, targetCount }
-            })
-          }
-        }
-        await tx.commit()
-      } catch (copyError) {
-        await tx.rollback().catch(() => undefined)
-        throw copyError
-      } finally {
-        tx.close()
-      }
-      await this.markAuxMigrationCompleted()
-      dbLog.info('Aux hot tables migration completed', {
-        meta: { tables: AUX_COPY_TABLES.length }
-      })
-    } finally {
-      try {
-        await this.auxClient.execute('DETACH DATABASE coredb')
-      } catch (error) {
-        dbLog.warn('Failed to detach coredb after aux migration', { error })
-      }
-    }
+  private async migrateHotTablesToAux(): Promise<AuxCompatMigrationResult> {
+    return await this.auxCompatBridge.migrateHotTablesToAux({
+      auxClient: this.auxClient,
+      primaryDb: this.db,
+      mainDbPath: this.mainDbPath,
+      auxDbPath: this.auxDbPath,
+      log: dbLog
+    })
   }
 
   private async initSearchDatabase(databaseDirPath: string): Promise<void> {
@@ -1137,6 +997,21 @@ export class DatabaseModule extends BaseModule {
 
   private async initAuxDatabase(databaseDirPath: string): Promise<void> {
     if (!DB_AUX_ENABLED) {
+      const compatPolicy = resolveAuxCompatPolicy(process.env, false)
+      if (compatPolicy.deprecationNotices.length > 0) {
+        reportAuxCompatDeprecations(dbLog, compatPolicy)
+      } else {
+        dbLog.warn(
+          'DEPRECATED: TUFF_DB_AUX_ENABLED=0 forces auxiliary tables back onto primary database.db and is scheduled for removal',
+          {
+            meta: {
+              deprecationCode: DB_AUX_DISABLED_DEPRECATION_CODE,
+              envVar: 'TUFF_DB_AUX_ENABLED',
+              auxEnabled: false
+            }
+          }
+        )
+      }
       dbLog.info('Aux database disabled by TUFF_DB_AUX_ENABLED')
       return
     }
@@ -1168,18 +1043,36 @@ export class DatabaseModule extends BaseModule {
       // Serialize the copy, marker write, and auxInitialized flip behind the primary write lane so
       // no concurrent fallback-to-primary aux write can land on database.db after its table was
       // copied and become orphaned once routing switches to database-aux.db.
+      let migrationResult: AuxCompatMigrationResult = {
+        phase: 'skipped-unavailable',
+        copiedTables: 0
+      }
       await scheduleDbWrite(
         'database.aux.migrate',
         async () => {
           if (this.destroying || !this.auxClient || !this.db) return
-          await this.migrateHotTablesToAux()
+          migrationResult = await this.migrateHotTablesToAux()
           if (this.destroying) return
+          if (migrationResult.phase !== 'completed' && migrationResult.phase !== 'skipped-marker') {
+            return
+          }
           this.auxDb = auxDb
           this.auxInitialized = true
         },
         { lane: 'primary', priority: 'critical' }
       )
-      if (this.destroying || !this.auxInitialized) return
+      if (this.destroying) return
+      if (!this.auxInitialized) {
+        dbLog.warn('Aux database migration not active; retaining primary DB routing', {
+          meta: { phase: migrationResult.phase, path: this.auxDbPath }
+        })
+        setDbBusyRecovery('aux', null)
+        this.auxDb = null
+        this.clientRegistry.closeOwner('aux', this.auxClient)
+        this.auxClient = null
+        this.auxDbPath = ''
+        return
+      }
       dbLog.info('Aux database initialized', {
         meta: { path: this.auxDbPath }
       })
@@ -1769,9 +1662,14 @@ export class DatabaseModule extends BaseModule {
 const databaseModule = new DatabaseModule()
 
 export {
+  AUX_COPY_TABLES,
+  AUX_MIGRATION_MARKER_KEY,
+  AuxCompatMigrationBridge,
   databaseModule,
   DuplicateLibsqlClientOwnerError,
   LibsqlClientRegistry,
+  resolveAuxCompatPolicy,
+  type AuxCompatPolicy,
   type LibsqlClientDuplicateViolation,
   type LibsqlClientOwnerRole,
   type LibsqlClientRegistrySnapshot,

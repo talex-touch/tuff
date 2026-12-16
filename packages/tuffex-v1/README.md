@@ -14,7 +14,12 @@ Clean-slate multi-framework incubation workspace for **TuffEx 1.0**, built on th
 | **L1-Vue** | `@talex-touch/tuffex-v1-vue` | MIT | `machines` | Ultra-thin Vue 3.5+ shell (64 components) with SSR-safe `provide/inject` context (`TxSurfaceProvider`, `TxField`). |
 | **L1-React** | `@talex-touch/tuffex-v1-react` | MIT | `machines` | Ultra-thin pure React 18/19 shell (64 components) with **zero `@vue/reactivity`** and native React Context. |
 | **L1-WC** | `@talex-touch/tuffex-v1-wc` | MIT | `machines`, `tokens`, `styles` | Pure Custom Elements v1 (64 elements) with real open Shadow DOM, singleton `adoptedStyleSheets`, CSS `::part()`, and `ElementInternals` form association (**zero Vue/React runtime**). |
-| **Gate** | `@talex-touch/tuffex-v1-parity` | MIT (private) | Workspace only | Cross-framework parity test suite asserting identical DOM, ARIA, keyboard, surface isolation, MCP guardrails, and bundle hygiene across Vue 3, React 19, and Shadow DOM WC. |
+| **L2-FX** | `@talex-touch/tuffex-v1-fx` | MIT | `machines`, `vue` | Opt-in refraction surface renderer (`TxV1SurfaceProvider` via L1 inversion registry), `TxV1BorderBeam`, and `TxV1GlassPanel` respecting `chrome` vs `content` surface isolation. |
+| **L2-AI** | `@talex-touch/tuffex-v1-ai` | MIT | `machines`, `vue` | AI conversation & agent primitives: `TxV1ChatMessage`, `TxV1ToolCallCard`, `TxV1ThinkingBlock`, `TxV1AiComposer`. |
+| **L2-Charts** | `@talex-touch/tuffex-v1-charts` | MIT | `machines`, `vue` | Zero-heavy-dependency pure SVG data visualization primitives: `TxV1SparkChart`, `TxV1BarChart`. |
+| **L2-Editors** | `@talex-touch/tuffex-v1-editors` | MIT | `machines`, `vue` | Zero-`v-html` tokenized `TxV1CodeBlock` and AST-sanitized XSS-safe `TxV1MarkdownPreview`. |
+| **L2-Terminal** | `@talex-touch/tuffex-v1-terminal` | MIT | `machines`, `vue` | Safe ANSI SGR line renderer (`TxV1AnsiLine`) and log container (`TxV1TerminalFrame`) stripping OSC/cursor escapes. |
+| **Gate** | `@talex-touch/tuffex-v1-parity` | MIT (private) | Workspace only | Cross-framework parity, strict L0 -> L1 -> L2 DAG, CSS token contract, and bundle hygiene suite across Vue 3, React 19, Shadow DOM WC, and all 5 L2 verticals. |
 
 ## Core Invariants
 

@@ -211,7 +211,11 @@ function parseNativeResult(raw) {
   if (typeof raw.text !== 'string') {
     return null
   }
-  if (raw.engine !== 'apple-vision' && raw.engine !== 'windows-ocr') {
+  if (
+    raw.engine !== 'apple-vision'
+    && raw.engine !== 'windows-ocr'
+    && raw.engine !== 'tesseract'
+  ) {
     return null
   }
   if (typeof raw.durationMs !== 'number' || !Number.isFinite(raw.durationMs)) {
@@ -333,7 +337,14 @@ function handleLine(proc, line) {
   const message = typeof payload.message === 'string' && payload.message.length > 0
     ? payload.message
     : 'Native OCR recognition failed'
-  slot.reject(createError(code, message))
+  const error = createError(code, message)
+  if (typeof payload.reasonCode === 'string' && payload.reasonCode.length > 0) {
+    error.reasonCode = payload.reasonCode
+  }
+  if (typeof payload.recovery === 'string' && payload.recovery.length > 0) {
+    error.recovery = payload.recovery
+  }
+  slot.reject(error)
 }
 
 function ensureHelperProcess(helperPath) {

@@ -304,7 +304,13 @@ describe('usePetController idle pause lifecycle', () => {
       }
     })
 
-    const wrapper = mountTracked(Host)
+    const wrapper = mountTracked(Host, {
+      global: {
+        stubs: {
+          TxMiko: true
+        }
+      }
+    })
     await nextTick()
     expect(raf.pendingCount()).toBe(1)
     expect(wrapper.find('.HomePet').classes()).not.toContain('is-paused')

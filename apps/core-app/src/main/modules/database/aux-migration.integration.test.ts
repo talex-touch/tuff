@@ -180,4 +180,78 @@ describe('DatabaseModule real-SQLite aux migration and fallback re-routing', () 
       auxClient.close()
     }
   })
+
+  it('retains primary routing for unmarked profiles when TUFF_DB_AUX_LEGACY_COPY=0, and activates aux for already-marked profiles', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-aux-disabled-copy-'))
+    tempDirs.push(dir)
+    const mainDbPath = path.join(dir, 'database.db')
+    const primaryClient = createClient({ url: `file:${mainDbPath}` })
+    const prevEnv = process.env.TUFF_DB_AUX_LEGACY_COPY
+    process.env.TUFF_DB_AUX_LEGACY_COPY = '0'
+
+    try {
+      const seedModule = new DatabaseModule()
+      ;(seedModule as unknown as { auxClient: typeof primaryClient }).auxClient = primaryClient
+      await (seedModule as unknown as { ensureAuxTables: () => Promise<void> }).ensureAuxTables()
+
+      await primaryClient.execute({
+        sql: `INSERT INTO config (key, value) VALUES (?, ?)`,
+        args: ['seeded.primary.record', 'keep-accessible']
+      })
+
+      const primaryDb = drizzle(primaryClient, { schema })
+      const unmigratedModule = new DatabaseModule()
+      const unmigratedInternals = unmigratedModule as unknown as {
+        client: typeof primaryClient
+        db: typeof primaryDb
+        mainDbPath: string
+        initAuxDatabase: (databaseDirPath: string) => Promise<void>
+      }
+      unmigratedInternals.client = primaryClient
+      unmigratedInternals.db = primaryDb
+      unmigratedInternals.mainDbPath = mainDbPath
+
+      await unmigratedInternals.initAuxDatabase(dir)
+      expect(unmigratedModule.isAuxReady()).toBe(false)
+      expect(unmigratedModule.getAuxDb()).toBe(primaryDb)
+
+      // Seeded primary records stay visible and subsequent writes stay on primary (no divergence).
+      const rowsOnPrimary = await unmigratedModule.getAuxDb().select().from(schema.config)
+      expect(rowsOnPrimary).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ key: 'seeded.primary.record', value: 'keep-accessible' })
+        ])
+      )
+
+      // Once the migration marker exists, TUFF_DB_AUX_LEGACY_COPY=0 still activates aux cleanly.
+      await primaryClient.execute({
+        sql: `INSERT INTO config (key, value) VALUES (?, ?)`,
+        args: ['db.aux.migration.v2.complete', JSON.stringify({ migratedAt: Date.now() })]
+      })
+
+      const markedModule = new DatabaseModule()
+      const markedInternals = markedModule as unknown as {
+        client: typeof primaryClient
+        db: typeof primaryDb
+        mainDbPath: string
+        initAuxDatabase: (databaseDirPath: string) => Promise<void>
+        auxClient: { close: () => void } | null
+      }
+      markedInternals.client = primaryClient
+      markedInternals.db = primaryDb
+      markedInternals.mainDbPath = mainDbPath
+
+      await markedInternals.initAuxDatabase(dir)
+      expect(markedModule.isAuxReady()).toBe(true)
+      expect(markedModule.getAuxDb()).not.toBe(primaryDb)
+      markedInternals.auxClient?.close()
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.TUFF_DB_AUX_LEGACY_COPY
+      } else {
+        process.env.TUFF_DB_AUX_LEGACY_COPY = prevEnv
+      }
+      primaryClient.close()
+    }
+  })
 })

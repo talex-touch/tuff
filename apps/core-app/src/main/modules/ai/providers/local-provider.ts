@@ -388,8 +388,7 @@ export class LocalProvider extends OpenAiCompatibleLangChainProvider {
     const traceId = this.generateTraceId()
     const startedAt = Date.now()
     const rawQuality = payload.metadata?.quality ?? options.metadata?.quality
-    const quality =
-      rawQuality === 'fast' || rawQuality === 'accurate' ? rawQuality : undefined
+    const quality = rawQuality === 'fast' || rawQuality === 'accurate' ? rawQuality : undefined
 
     const nativeResult = await recognizeOcrSourceIsolated(
       {
@@ -415,7 +414,8 @@ export class LocalProvider extends OpenAiCompatibleLangChainProvider {
       blocks: nativeResult.blocks?.map((block) => this.toOcrBlock(block)),
       keywords:
         payload.includeKeywords === false ? undefined : this.generateKeywords(normalizedText),
-      engine: nativeResult.engine,
+      // Linux system OCR reports 'tesseract'; IntelligenceVisionOcrResult narrows shared types separately.
+      engine: nativeResult.engine as IntelligenceVisionOcrResult['engine'],
       durationMs: nativeResult.durationMs,
       raw: nativeResult
     }

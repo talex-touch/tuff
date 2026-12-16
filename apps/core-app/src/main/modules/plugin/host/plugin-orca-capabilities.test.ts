@@ -25,7 +25,9 @@ function service(
     args: readonly string[],
     options: { readonly timeout: number; readonly maxBuffer: number; readonly signal: AbortSignal }
   ) => Promise<{ stdout: string }>,
-  openApplication = vi.fn(async (): Promise<void> => undefined)
+  openApplication: (path: string, signal: AbortSignal) => Promise<void> = vi.fn(
+    async (): Promise<void> => undefined
+  )
 ): TrustedPluginOrcaService {
   return createFixedPluginOrcaService({
     platform: 'darwin',

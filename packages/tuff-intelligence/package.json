@@ -88,7 +88,7 @@
     "rimraf": "^5.0.10",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.7",
+    "vitest": "^4.1.12",
     "zod": "4.6.7"
   },
   "publishConfig": {

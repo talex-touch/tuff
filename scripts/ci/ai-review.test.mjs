@@ -44,13 +44,26 @@ describe('aI PR review CI security contract', () => {
       .filter(command => typeof command === 'string')
 
     assert.equal(workflow.name, 'AI PR Review')
-    assert.deepEqual(workflow.on.pull_request_target.types, [
+    assert.equal(workflow.on.pull_request_target, undefined)
+    assert.deepEqual(workflow.on.pull_request.types, [
       'opened',
       'edited',
       'reopened',
       'ready_for_review',
       'synchronize',
     ])
+    assert.match(
+      String(reviewJob.if ?? ''),
+      /github\.event\.pull_request\.head\.repo\.full_name\s*==\s*github\.repository/,
+    )
+    assert.match(
+      String(reviewJob.if ?? ''),
+      /github\.event\.pull_request\.user\.login\s*!=\s*'dependabot\[bot\]'/,
+    )
+    assert.match(
+      String(reviewJob.if ?? ''),
+      /github\.actor\s*!=\s*'dependabot\[bot\]'/,
+    )
     assert.deepEqual(workflow.permissions, {
       'contents': 'read',
       'pull-requests': 'read',

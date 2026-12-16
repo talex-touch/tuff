@@ -138,7 +138,7 @@ describe('word lyric scrollers', () => {
       audioState.frames.set(frameId, callback)
       return frameId
     })
-    audioState.createContext.mockImplementation(() => {
+    function createAudioContext() {
       const source = {
         connect: vi.fn(),
         disconnect: vi.fn(),
@@ -159,7 +159,8 @@ describe('word lyric scrollers', () => {
       }
       audioState.contexts.push({ analyser, context, source })
       return context
-    })
+    }
+    audioState.createContext.mockImplementation(createAudioContext)
 
     vi.stubGlobal('AudioContext', audioState.createContext)
     vi.stubGlobal('cancelAnimationFrame', audioState.cancelFrame)

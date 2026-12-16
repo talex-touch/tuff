@@ -525,16 +525,20 @@ export class PollingService {
   }
 
   /**
-   * Sets up Electron app quit listener if running in Electron environment
-   * Uses lazy resolution to avoid hard dependency on Electron
+   * Sets up Electron app quit listener if running in Electron environment.
+   * Guards `require('electron')` on `process.versions?.electron` so plain Node / Vitest
+   * runtimes never load `node_modules/electron/index.js`, which lazily spawns `install.js`
+   * via `spawnSync` to download the Electron binary when absent.
    */
   private _setupQuitListener(): void {
     try {
+      const isElectronRuntime =
+        typeof process !== 'undefined' && Boolean(process.versions?.electron)
       const electron =
         (globalThis as any)?.electron ??
-        (typeof require !== 'undefined' ? require('electron') : null)
+        (isElectronRuntime && typeof require !== 'undefined' ? require('electron') : null)
 
-      if (electron?.app) {
+      if (electron?.app && typeof electron.app.on === 'function') {
         const app = electron.app
 
         const quitHandler = () => {

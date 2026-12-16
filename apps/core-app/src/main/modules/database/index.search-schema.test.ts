@@ -546,6 +546,23 @@ describe('initSearchDatabase size cap', () => {
       await client.execute('ALTER TABLE intelligence_memory_items DROP COLUMN scope_ref')
       await client.execute('DROP TABLE secret_vault_audit_logs')
       await client.execute('DROP TABLE secret_vault_entries')
+      await client.execute('DROP TABLE orchestration_artifacts')
+      await client.execute('DROP TABLE orchestration_board_items')
+      await client.execute('DROP TABLE orchestration_inbox_items')
+      await client.execute('DROP TABLE orchestration_tasks')
+      await client.execute('DROP INDEX idx_conversation_workspaces_run_group')
+      await client.execute('DROP INDEX idx_conversation_workspaces_parent_session')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN environment_id')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN worktree_id')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN permission_ceiling')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN executor_kind')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN root_run_group_id')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN parent_session_id')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN session_role')
+      await client.execute('DROP INDEX uniq_local_ai_cli_sessions_conv_provider')
+      await client.execute(
+        'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conversation ON local_ai_cli_sessions (conversation_id)'
+      )
       const undone = await client.execute({
         sql: 'DELETE FROM __drizzle_migrations WHERE created_at >= ?',
         args: [migration!.when]
@@ -579,7 +596,7 @@ describe('initSearchDatabase size cap', () => {
       // The tightest cap the upgrade passes leaves no free page. There the writer must still
       // start: one that cannot fails every write, the deletes that could free a page included,
       // and as setup let the index through, nothing would rebuild it.
-      const maxHeadroom = 32
+      const maxHeadroom = 64
       for (let headroom = 0; headroom <= maxHeadroom; headroom += 1) {
         const caseDir = join(dir, `headroom-${headroom}`)
         await mkdir(caseDir)

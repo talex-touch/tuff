@@ -372,6 +372,12 @@ const tier3LazyModuleSpecs: readonly LazyTier3ModuleSpec<any>[] = [
     optional: true
   },
   {
+    id: 'session-orchestration',
+    loader: async () =>
+      (await import('./modules/session-orchestration')).sessionOrchestrationModule,
+    optional: true
+  },
+  {
     id: 'intelligence',
     loader: async () => (await import('./modules/ai/intelligence-module')).intelligenceModule,
     optional: true

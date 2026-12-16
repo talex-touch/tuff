@@ -131,11 +131,13 @@ vi.mock('../../../../service/app-task-gate', () => ({
 }))
 
 vi.mock('./workers/icon-worker-client', () => ({
-  IconWorkerClient: vi.fn(() => ({
-    extract: iconWorkerExtract,
-    getStatus: vi.fn(),
-    shutdown: vi.fn()
-  }))
+  IconWorkerClient: vi.fn(function () {
+    return {
+      extract: iconWorkerExtract,
+      getStatus: vi.fn(),
+      shutdown: vi.fn()
+    }
+  })
 }))
 
 vi.mock('../../../../service/icon-service', async (importOriginal) => {

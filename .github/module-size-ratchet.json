@@ -20,33 +20,33 @@
   "files": [
     {
       "file": "apps/core-app/src/main/modules/plugin/plugin.ts",
-      "ceiling": 2966,
+      "ceiling": 1667,
       "issue": "#339",
-      "note": "~3,060 when #339 was filed; peaked at 4,069 while three extraction PRs were landing. 2026-12-06: plugin file/storage inspection, quota projection, tree/preview and storage-update broadcasts extracted to services/plugin-storage-file-service.ts, 3,243 -> 2,966."
+      "note": "~3,060 when #339 was filed; peaked at 4,069 while three extraction PRs were landing. 2026-12-06: plugin file/storage inspection, quota projection, tree/preview and storage-update broadcasts extracted to services/plugin-storage-file-service.ts, 3,243 -> 2,966. 2026-12-15: Wave C SRP extraction moved activation capabilities, business features, elevated host adapters, feature SDK, and host capability registry into dedicated services, 2,966 -> 1,667."
     },
     {
       "file": "apps/core-app/src/main/modules/plugin/plugin-module.ts",
-      "ceiling": 2807,
+      "ceiling": 1461,
       "issue": "#339 (Wave 0)",
-      "note": "2026-11-17: 3,322 code lines (3,568 raw lines). Ratcheted alongside plugin.ts ahead of Wave 4 installer/permission/view host split. 2026-12-06: child-process outcome helpers, QuickOps dispatch, widget precompile/unused warnings, file-tree scanner, and issue normalization extracted to services/plugin-host-support-service.ts, 3,304 -> 2,807."
+      "note": "2026-11-17: 3,322 code lines (3,568 raw lines). Ratcheted alongside plugin.ts ahead of Wave 4 installer/permission/view host split. 2026-12-06: child-process outcome helpers, QuickOps dispatch, widget precompile/unused warnings, file-tree scanner, and issue normalization extracted to services/plugin-host-support-service.ts, 3,304 -> 2,807. 2026-12-15: Wave C SRP extraction moved issue snapshots and local plugin watcher lifecycle into dedicated services, 2,807 -> 1,461."
     },
     {
       "file": "apps/core-app/src/main/modules/quick-ops/index.ts",
-      "ceiling": 2389,
+      "ceiling": 955,
       "issue": "#339",
-      "note": "~2,999 when #339 was filed; developer-preview extraction lowered this to 2,467. 2026-10-29: Flow target names and descriptions moved to the language catalogs, 2,467 -> 2,389."
+      "note": "~2,999 when #339 was filed; developer-preview extraction lowered this to 2,467. 2026-10-29: Flow target names and descriptions moved to the language catalogs, 2,467 -> 2,389. 2026-12-15: Wave C SRP extraction moved flow delivery, payload codec, and response formatting into dedicated services, 2,389 -> 955."
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/apps/app-provider.ts",
-      "ceiling": 3117,
+      "ceiling": 2413,
       "issue": "#343",
-      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570. 2026-12-06: search-index health/watch-root cardinality/evidence moved to services/app-index-evidence-service.ts and retry/dead-letter sweep moved to services/app-resolution-retry-service.ts, 3,566 -> 3,117."
+      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570. 2026-12-06: search-index health/watch-root cardinality/evidence moved to services/app-index-evidence-service.ts and retry/dead-letter sweep moved to services/app-resolution-retry-service.ts, 3,566 -> 3,117. 2026-12-15: Wave C SRP extraction moved icon hydration, index state store, mdls reconcile, and SQL fallback search into dedicated services, 3,117 -> 2,413."
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/files/file-provider.ts",
-      "ceiling": 2650,
+      "ceiling": 1997,
       "issue": "#343",
-      "note": "~3,604 when #343 was filed. +694 since — the largest growth of the four files here. 2026-09-27: progress stream moved to its own service, 3,735 -> 3,630. 2026-10-06: idle cleanup evidence, durable work and commit replay moved into file-provider-maintenance-service; formatted source measured 3,551 code lines. 2026-10-20: boot passes, search items, scan streams, files-row writes and the log sink moved into services, 3,551 -> 2,851. 2026-10-21: capacity mode wired in, with scan admission moved into file-provider-maintenance-service, 2,848 -> 2,842. 2026-10-31: subtree persistence moved into file-provider-subtree-persist-service, 2,842 -> 2,790. 2026-11-23: F1 pure record mappers/helpers moved to file-provider-record-mapper.ts and F3 dead public members + duplicate yield/abort helpers moved to file-provider-async-utils.ts, 2,775 -> 2,650."
+      "note": "~3,604 when #343 was filed. +694 since — the largest growth of the four files here. 2026-09-27: progress stream moved to its own service, 3,735 -> 3,630. 2026-10-06: idle cleanup evidence, durable work and commit replay moved into file-provider-maintenance-service; formatted source measured 3,551 code lines. 2026-10-20: boot passes, search items, scan streams, files-row writes and the log sink moved into services, 3,551 -> 2,851. 2026-10-21: capacity mode wired in, with scan admission moved into file-provider-maintenance-service, 2,848 -> 2,842. 2026-10-31: subtree persistence moved into file-provider-subtree-persist-service, 2,842 -> 2,790. 2026-11-23: F1 pure record mappers/helpers moved to file-provider-record-mapper.ts and F3 dead public members + duplicate yield/abort helpers moved to file-provider-async-utils.ts, 2,775 -> 2,650. 2026-12-15: Wave C SRP extraction moved DI service container and split-DB persistence router into dedicated services, 2,650 -> 1,997."
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/search-engine/search-core.ts",
