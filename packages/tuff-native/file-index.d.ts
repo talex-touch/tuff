@@ -10,6 +10,8 @@ export interface FileIndexCapabilities {
   hasVectorStore?: boolean
   hasVectorIndex?: boolean
   hasContentIndex?: boolean
+  hasMmapSnapshot?: boolean
+  hasUnifiedSearchArena?: boolean
   scannerBackend?: 'getattrlistbulk' | 'findfirstfileexw' | 'readdir' | string | null
   reason?: string | null
 }
@@ -77,6 +79,19 @@ export interface NativeArenaIndexStats {
   arenaBytes: number
   lastScanMs: number
   backend: string
+  mmapBacked?: boolean
+  mmapBytes?: number
+  overlayCount?: number
+  snapshotFormat?: 'tuffidx4-mmap' | 'tuffidx4-varint' | 'tuffidx3' | string
+}
+
+export interface NativeSnapshotSaveOptions {
+  format?: 'v4' | 'mmap' | 'v3' | 'varint'
+}
+
+export interface NativeMmapLoadOptions {
+  verifyChecksum?: boolean
+  willNeed?: boolean
 }
 
 export interface NativeArenaSearchOptions {
@@ -231,10 +246,17 @@ export interface NativeFileArenaHandle {
   ) => Promise<NativeArenaSearchResult>
   cancelSearch?: (searchId: number) => boolean
   cancelAllSearches?: () => number
-  saveSnapshot: (snapshotPath: string) => number
-  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
+  saveSnapshot: (snapshotPath: string, options?: NativeSnapshotSaveOptions) => number
+  saveSnapshotAsync?: (snapshotPath: string, options?: NativeSnapshotSaveOptions) => Promise<number>
+  saveSnapshotV4?: (snapshotPath: string) => number
+  saveSnapshotV4Async?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeArenaIndexStats
   loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeArenaIndexStats>
+  loadSnapshotMmap?: (snapshotPath: string, options?: NativeMmapLoadOptions) => NativeArenaIndexStats
+  loadSnapshotMmapAsync?: (
+    snapshotPath: string,
+    options?: NativeMmapLoadOptions,
+  ) => Promise<NativeArenaIndexStats>
   appendDeltaWal?: (
     snapshotPath: string,
     upserts: NativeDeltaEntry[],
@@ -497,6 +519,104 @@ export interface NativeContentIndexHandle {
   getStats: () => NativeContentIndexStats
 }
 
+export interface UnifiedProviderBitsMap {
+  readonly FILE: 1
+  readonly APP: 2
+  readonly PLUGIN_FEATURE: 4
+  readonly PLUGIN_ENTITY: 8
+  readonly COMMAND: 16
+  readonly CONVERSATION: 32
+}
+
+export declare const UNIFIED_PROVIDER_BITS: UnifiedProviderBitsMap
+
+export interface UnifiedSearchItemInput {
+  id: string
+  providerBit?: number
+  title: string
+  subtitle?: string | null
+  path?: string | null
+  aliases?: string[]
+  keywords?: string[]
+  kindBias?: number
+  usageScore?: number
+  recencyMs?: number
+  pinned?: boolean
+  completionCount?: number
+}
+
+export interface UnifiedSearchOptions {
+  providerMask?: number
+  limit?: number
+  minScore?: number
+  nowMs?: number
+  enableTypo?: boolean
+  pinFirst?: boolean
+  searchId?: number
+}
+
+export interface UnifiedSearchHit {
+  id: string
+  providerBit: number
+  title: string
+  subtitle: string
+  score: number
+  matchScore: number
+  matchKind: string
+  matchedRanges: number[][]
+  pinned: boolean
+  kindBias: number
+  usageScore: number
+  recencyMs: number
+}
+
+export interface UnifiedSearchResult {
+  items: UnifiedSearchHit[]
+  totalIndexed: number
+  evaluatedCandidates: number
+  bitmapRejected: number
+  durationMs: number
+  cancelled: boolean
+}
+
+export interface UnifiedSearchStats {
+  totalItems: number
+  pinnedCount: number
+  providerCounts: Record<string, number>
+  activeProviderMask: number
+  memoryBytes: number
+}
+
+export interface UnifiedSearchArenaHandle {
+  replaceProviderItemsAsync: (
+    providerBit: number,
+    items: UnifiedSearchItemInput[],
+  ) => Promise<UnifiedSearchStats>
+  upsertProviderItemsAsync: (
+    providerBit: number,
+    items: UnifiedSearchItemInput[],
+  ) => Promise<UnifiedSearchStats>
+  removeProviderItemsAsync: (
+    providerBit: number,
+    ids: string[],
+  ) => Promise<UnifiedSearchStats>
+  clearProviderAsync?: (providerBit: number) => Promise<UnifiedSearchStats>
+  clear?: () => void
+  search: (
+    query: string,
+    options?: UnifiedSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<UnifiedSearchResult>
+  searchSync?: (
+    query: string,
+    options?: UnifiedSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => UnifiedSearchResult
+  cancelSearch?: (searchId: number) => boolean
+  cancelAllSearches?: () => number
+  getStats: () => UnifiedSearchStats
+}
+
 export function getFileIndexSupport(): FileIndexCapabilities
 export function getLoadError(): unknown
 export function getFrontmostApplicationDarwin(): NativeFrontmostAppInfo | null
@@ -518,3 +638,4 @@ export function createNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null
 export function createNativeVectorStore(dims?: number): NativeVectorStoreHandle | null
 export function createNativeVectorIndex(dims?: number): NativeVectorIndexHandle | null
 export function createNativeContentIndex(): NativeContentIndexHandle | null
+export function createUnifiedSearchArena(): UnifiedSearchArenaHandle | null
