@@ -36,7 +36,7 @@ async function prepareKeywords(item: SearchIndexItem): Promise<string[]> {
 }
 
 async function withIndexService(
-  run: (service: SearchIndexService) => Promise<void>
+  run: (service: SearchIndexService, client: Client) => Promise<void>
 ): Promise<void> {
   const directory = await mkdtemp(join(tmpdir(), 'tuff-search-index-charset-'))
   let client: Client | undefined
@@ -65,7 +65,7 @@ async function withIndexService(
       initializationMode: 'writer'
     })
     await service.warmup()
-    await run(service)
+    await run(service, client)
   } finally {
     client?.close()
     await rm(directory, { recursive: true, force: true })
@@ -353,6 +353,54 @@ describe('SearchIndexService keyword charset', () => {
       await expect(service.search('file-provider', 'forecast')).resolves.toEqual([
         expect.objectContaining({ itemId: 'file:/tmp/budget.xlsx' })
       ])
+    })
+  })
+
+  it('bounds each ngram seed and storage arm independently so popular seeds never starve later seeds or legacy rows', async () => {
+    await withIndexService(async (service, client) => {
+      // Query 'budgte' yields seeds: ng:bu, ng:ud, ng:dg, ng:gt, ng:te.
+      // Flood seed #1 ('ng:bu') with 120 decoy items (> limit * seeds.length when limit = 10),
+      // while the postings target only matches seeds #2..#4 ('ud', 'dg', 'gt') and a legacy row
+      // in keyword_mappings matches 'ng:ud' & 'ng:dg' & 'ng:te'.
+      const decoys = Array.from({ length: 120 }, (_, i) => ({
+        itemId: `app:/Applications/bux-${String(i).padStart(3, '0')}.app`,
+        providerId: 'app-provider',
+        type: 'application',
+        name: `buq${i}`
+      }))
+      await service.indexItems([
+        ...decoys,
+        {
+          itemId: 'app:/Applications/target-postings.app',
+          providerId: 'app-provider',
+          type: 'application',
+          name: 'xudgt'
+        }
+      ])
+
+      for (const seed of ['ng:ud', 'ng:dg', 'ng:te']) {
+        await client.execute({
+          sql: 'INSERT INTO keyword_mappings (keyword, item_id, provider_id, priority) VALUES (?, ?, ?, ?)',
+          args: [seed, 'app:/Applications/target-legacy.app', 'app-provider', 1.0]
+        })
+      }
+
+      const results = await service.lookupByNgrams('app-provider', 'budgte', 10)
+      const postingsHit = results.find(
+        (entry) => entry.itemId === 'app:/Applications/target-postings.app'
+      )
+      const legacyHit = results.find(
+        (entry) => entry.itemId === 'app:/Applications/target-legacy.app'
+      )
+
+      expect(postingsHit).toEqual({
+        itemId: 'app:/Applications/target-postings.app',
+        overlapCount: 3
+      })
+      expect(legacyHit).toEqual({
+        itemId: 'app:/Applications/target-legacy.app',
+        overlapCount: 3
+      })
     })
   })
 })

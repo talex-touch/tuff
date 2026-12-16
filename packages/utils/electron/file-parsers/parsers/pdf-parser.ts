@@ -213,6 +213,7 @@ interface PdfParseJob {
   signal?: AbortSignal
   onProgress?: (progress: FileParserProgress) => void
   resolve: (result: FileParserResult) => void
+  detachQueuedAbort?: () => void
 }
 
 interface PooledPdfWorker {
@@ -258,7 +259,9 @@ class PdfWorkerPool {
         resolve,
       }
       if (job.signal) {
+        const signal = job.signal
         const onQueuedAbort = (): void => {
+          job.detachQueuedAbort = undefined
           const idx = this.queue.indexOf(job)
           if (idx >= 0) {
             this.queue.splice(idx, 1)
@@ -271,8 +274,12 @@ class PdfWorkerPool {
             })
           }
         }
-        job.signal.addEventListener('abort', onQueuedAbort, { once: true })
-        if (job.signal.aborted) {
+        job.detachQueuedAbort = () => {
+          signal.removeEventListener('abort', onQueuedAbort)
+          job.detachQueuedAbort = undefined
+        }
+        signal.addEventListener('abort', onQueuedAbort, { once: true })
+        if (signal.aborted) {
           onQueuedAbort()
           return
         }
@@ -285,6 +292,7 @@ class PdfWorkerPool {
   public async dispose(): Promise<void> {
     while (this.queue.length > 0) {
       const job = this.queue.shift()!
+      job.detachQueuedAbort?.()
       job.resolve({
         status: 'failed',
         reason: 'aborted',
@@ -376,6 +384,7 @@ class PdfWorkerPool {
         slot = this.spawnSlot()
       }
       const job = this.queue.shift()!
+      job.detachQueuedAbort?.()
       if (job.signal?.aborted) {
         job.resolve({
           status: 'failed',

@@ -96,7 +96,7 @@ export interface ExtendedNativeFileArenaHandle extends Omit<
   ) => Promise<ExtendedNativeArenaSearchResult>
   cancelSearch?: (searchId: number) => boolean
   cancelAllSearches?: () => number
-  compactIfNeededAsync?: () => Promise<boolean>
+  compactIfNeededAsync?: () => Promise<NativeArenaIndexStats>
   reconcileSubtrees?: (
     dirs: string[],
     extraUpserts: NativeDeltaEntry[],

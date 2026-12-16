@@ -49,6 +49,12 @@ export interface MacOSFileWatchInvalidation {
   reason: 'directory-change' | 'event-loss' | 'overflow' | 'symlink-change'
 }
 
+interface MacOSFileWatcherRustBindings {
+  getFileIndexSupport?: typeof getFileIndexSupport
+  createNativeFsEventsWatcher?: typeof createNativeFsEventsWatcher
+  getFseventsVolumeCheckpoint?: typeof getFseventsVolumeCheckpoint
+}
+
 interface MacOSFileWatcherOptions {
   depth: number
   ignored: (filePath: string) => boolean
@@ -58,6 +64,8 @@ interface MacOSFileWatcherOptions {
   native?: NativeFileEvents
   /** Optional override for tests that explicitly disable the Rust FSEvents bridge. */
   preferRustNative?: boolean
+  /** Optional test hook to inject mock Rust FSEvents bindings without mutating module state. */
+  rustNativeBindings?: MacOSFileWatcherRustBindings
 }
 
 interface PendingFile {
@@ -226,8 +234,13 @@ export class MacOSFileWatcher extends EventEmitter {
 
   private buildRustNativeBackend(): NativeFileEvents | null {
     if (this.options.preferRustNative === false) return null
+    const getSupport = this.options.rustNativeBindings?.getFileIndexSupport ?? getFileIndexSupport
+    const createWatcher =
+      this.options.rustNativeBindings?.createNativeFsEventsWatcher ?? createNativeFsEventsWatcher
+    const getVolumeCheckpoint =
+      this.options.rustNativeBindings?.getFseventsVolumeCheckpoint ?? getFseventsVolumeCheckpoint
     try {
-      if (!getFileIndexSupport().hasNativeFsevents) return null
+      if (!getSupport().hasNativeFsevents) return null
     } catch {
       return null
     }
@@ -240,17 +253,17 @@ export class MacOSFileWatcher extends EventEmitter {
         RootChanged: RUST_FLAG_ROOT_CHANGED
       },
       watch: (root, callback) => {
-        const watcher = createNativeFsEventsWatcher()
+        const watcher = createWatcher()
         if (!watcher) {
           throw new Error('Failed to create Rust NativeFsEventsWatcher')
         }
         const prev = checkpoints.get(root)
-        let volumeUuid = prev?.volumeUuid
-        let sinceEventId = prev?.lastEventId
-        if (!volumeUuid) {
+        let activeVolumeUuid = prev?.volumeUuid
+        const sinceEventId = prev?.lastEventId
+        if (!activeVolumeUuid) {
           try {
-            const probe = getFseventsVolumeCheckpoint(root)
-            volumeUuid = probe.volumeUuid ?? undefined
+            const probe = getVolumeCheckpoint(root)
+            activeVolumeUuid = probe.volumeUuid ?? undefined
           } catch {
             // Non-fatal: stream starts from Now without replay.
           }
@@ -258,7 +271,7 @@ export class MacOSFileWatcher extends EventEmitter {
         const startResult = watcher.start(
           {
             roots: [root],
-            ...(volumeUuid ? { volumeUuid } : {}),
+            ...(activeVolumeUuid ? { volumeUuid: activeVolumeUuid } : {}),
             ...(sinceEventId ? { sinceEventId } : {}),
             latencyMs: 50
           },
@@ -266,7 +279,7 @@ export class MacOSFileWatcher extends EventEmitter {
             for (const item of events) {
               if (item.eventId && item.eventId !== '0') {
                 checkpoints.set(root, {
-                  volumeUuid: startResult.checkpoint.volumeUuid ?? volumeUuid,
+                  volumeUuid: activeVolumeUuid,
                   lastEventId: item.eventId
                 })
               }
@@ -286,10 +299,18 @@ export class MacOSFileWatcher extends EventEmitter {
             }
           }
         )
-        if (startResult.checkpoint.volumeUuid || startResult.checkpoint.currentEventId) {
+        if (startResult.checkpoint.volumeUuid) {
+          activeVolumeUuid = startResult.checkpoint.volumeUuid
+        }
+        if (activeVolumeUuid || startResult.checkpoint.currentEventId) {
+          const existing = checkpoints.get(root)
           checkpoints.set(root, {
-            volumeUuid: startResult.checkpoint.volumeUuid ?? volumeUuid,
-            lastEventId: sinceEventId ?? startResult.checkpoint.currentEventId ?? undefined
+            volumeUuid: activeVolumeUuid,
+            lastEventId:
+              existing?.lastEventId ??
+              sinceEventId ??
+              startResult.checkpoint.currentEventId ??
+              undefined
           })
         }
         return async () => {

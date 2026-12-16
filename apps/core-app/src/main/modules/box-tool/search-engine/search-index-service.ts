@@ -1597,25 +1597,31 @@ export class SearchIndexService {
     await this.ensureInitialized()
     signal?.throwIfAborted()
 
-    const seedParams = sql.join(
-      seeds.map((seed) => sql`${seed}`),
-      sql`, `
+    // Single-roundtrip per-seed + per-arm bounded multi-seek: each seed and storage layout arm
+    // enforces its own `LIMIT ${resultLimit}` so a popular bigram in `search_keyword_postings`
+    // can never starve later seeds or legacy `keyword_mappings` rows while keeping every real
+    // table access on an exact index seek.
+    const seedArms = seeds.map(
+      (seed) =>
+        sql`SELECT itemId, seed FROM (
+              SELECT m.item_id AS itemId, p.keyword AS seed
+              FROM search_keyword_postings p
+              JOIN search_index_meta m ON m.doc_id = p.doc_id AND m.provider_id = p.provider_id
+              WHERE p.provider_id = ${providerId}
+                AND p.keyword = ${seed}
+              LIMIT ${resultLimit}
+            )
+            UNION ALL
+            SELECT itemId, seed FROM (
+              SELECT item_id AS itemId, keyword AS seed
+              FROM keyword_mappings INDEXED BY idx_keyword_mappings_provider_keyword
+              WHERE provider_id = ${providerId}
+                AND keyword = ${seed}
+              LIMIT ${resultLimit}
+            )`
     )
-    const rowLimit = Math.max(resultLimit, resultLimit * seeds.length)
-    // Batched single-roundtrip multi-seek: SQLite evaluates `keyword IN (?, ...)` directly through
-    // the postings PK and pinned legacy index with zero table/subquery scan or temp B-trees.
     const rows = await this.readAll<{ itemId: string; seed: string }>(
-      sql`SELECT m.item_id AS itemId, p.keyword AS seed
-          FROM search_keyword_postings p
-          JOIN search_index_meta m ON m.doc_id = p.doc_id AND m.provider_id = p.provider_id
-          WHERE p.provider_id = ${providerId}
-            AND p.keyword IN (${seedParams})
-          UNION ALL
-          SELECT item_id AS itemId, keyword AS seed
-          FROM keyword_mappings INDEXED BY idx_keyword_mappings_provider_keyword
-          WHERE provider_id = ${providerId}
-            AND keyword IN (${seedParams})
-          LIMIT ${rowLimit}`,
+      sql.join(seedArms, sql` UNION ALL `),
       signal
     )
     signal?.throwIfAborted()

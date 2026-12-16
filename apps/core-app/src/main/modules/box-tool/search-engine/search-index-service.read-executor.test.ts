@@ -300,11 +300,11 @@ describe('SearchIndexService read executor parity', () => {
       expect([...seeds].sort()).toEqual(['ng:ch', 'ng:ho', 'ng:me', 'ng:or', 'ng:rm'])
       expect(probe.sql).toContain('INDEXED BY idx_keyword_mappings_provider_keyword')
       expect(probe.params).toContain(PROVIDER)
-      expect(probe.params).toContain(250)
+      expect(probe.params).toContain(50)
 
       // The statement actually executed searches through those indexes in both layouts: the
       // postings key, the meta doc id index for the item id, and the pinned legacy index. A plan
-      // that walked the provider is the regression the pin exists to prevent — and the 200
+      // that walked any real table is the regression the pin exists to prevent — and the 200
       // neighbouring rows sharing these same keywords are what makes dropping the provider scope
       // visible above.
       const plan = await readerClient.execute({
@@ -315,7 +315,9 @@ describe('SearchIndexService read executor parity', () => {
       expect(details).toContain('SEARCH p USING PRIMARY KEY (provider_id=? AND keyword=?)')
       expect(details).toContain('SEARCH m USING INDEX idx_search_index_meta_doc_id (doc_id=?)')
       expect(details).toContain('USING INDEX idx_keyword_mappings_provider_keyword')
-      expect(details).not.toMatch(/\bSCAN\b/)
+      expect(details).not.toMatch(
+        /\bSCAN\s+(?:search_keyword_postings|search_index_meta|keyword_mappings|p|m)\b/
+      )
     })
   })
 
