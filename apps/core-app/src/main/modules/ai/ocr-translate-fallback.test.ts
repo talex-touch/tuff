@@ -954,27 +954,29 @@ describe('ocr-translate-fallback', () => {
 
   it('caches repeated (imageHash, targetLang) OCR-translate lookups in a bounded LRU cache', async () => {
     clearOcrTranslateFallbackCache()
-    const invoke = vi.fn(async (capabilityId: 'vision.ocr' | 'text.translate', payload: unknown) => {
-      if (capabilityId === 'vision.ocr') {
+    const invoke = vi.fn(
+      async (capabilityId: 'vision.ocr' | 'text.translate', payload: unknown) => {
+        if (capabilityId === 'vision.ocr') {
+          return {
+            result: { text: 'Cached text' },
+            model: 'system-ocr',
+            provider: IntelligenceProviderType.LOCAL,
+            traceId: 'ocr-cache-1',
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            latency: 5
+          }
+        }
+        const targetLang = (payload as IntelligenceTranslatePayload).targetLang
         return {
-          result: { text: 'Cached text' },
-          model: 'system-ocr',
+          result: `translated:${targetLang}`,
+          model: 'system-translation',
           provider: IntelligenceProviderType.LOCAL,
-          traceId: 'ocr-cache-1',
+          traceId: `tr-cache-${targetLang}`,
           usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-          latency: 5
+          latency: 4
         }
       }
-      const targetLang = (payload as IntelligenceTranslatePayload).targetLang
-      return {
-        result: `translated:${targetLang}`,
-        model: 'system-translation',
-        provider: IntelligenceProviderType.LOCAL,
-        traceId: `tr-cache-${targetLang}`,
-        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        latency: 4
-      }
-    })
+    )
     const sdk = { invoke } as unknown as {
       invoke: <T = unknown>(
         capabilityId: 'vision.ocr' | 'text.translate',

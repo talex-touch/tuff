@@ -46,6 +46,9 @@ import { generateSignature } from '../../../../packages/tuff-cli-core/src/securi
 import { runValidate } from '../../../../packages/tuff-cli-core/src/validate'
 
 const resolverMocks = vi.hoisted(() => ({
+  clearStorageData: vi.fn(async () => undefined),
+  clearCache: vi.fn(async () => undefined),
+  fromPartition: vi.fn(),
   pluginModule: {
     filePath: '',
     pluginManager: {
@@ -80,6 +83,12 @@ vi.mock('electron', async (importOriginal) => {
     MessageChannelMain: vi.fn(),
     net: {
       fetch: vi.fn(),
+    },
+    session: {
+      fromPartition: resolverMocks.fromPartition.mockImplementation(() => ({
+        clearStorageData: resolverMocks.clearStorageData,
+        clearCache: resolverMocks.clearCache,
+      })),
     },
   }
   return {
@@ -789,6 +798,9 @@ describe('third-party .tpex plugin ecosystem full lifecycle (sealed E2E)', () =>
       status: 'completed',
       installed: false,
     })
+    expect(resolverMocks.fromPartition).toHaveBeenCalledWith(expect.stringContaining('persist:tuff-plugin-'))
+    expect(resolverMocks.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(resolverMocks.clearCache).toHaveBeenCalledTimes(1)
 
     // Zero residuals across code, data, temp, credentials, vault bindings, permissions, and DB rows
     expect(await pathExists(installedCodeDir)).toBe(false)

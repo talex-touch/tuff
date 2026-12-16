@@ -467,13 +467,9 @@ use serde_json::Value;
 use tuff_native_core::{InputAttachment, ProtocolError};
 
 use crate::error::ScreenshotError;
-use crate::frame_cache::{
-    RawPixelFormat, SessionFrameCache, encode_rgba_png, swizzle_rb_in_place,
-};
+use crate::frame_cache::{RawPixelFormat, SessionFrameCache, encode_rgba_png, swizzle_rb_in_place};
 use crate::limits::ScreenshotLimits;
-use crate::model::{
-    AxisScale, DisplayLocalPixelRect, GlobalDipRect, PixelSize, PngCompression,
-};
+use crate::model::{AxisScale, DisplayLocalPixelRect, GlobalDipRect, PixelSize, PngCompression};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -813,6 +809,7 @@ fn finalize_composed_canvas(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn crop_raw_bytes(
     src: &[u8],
     src_width: u32,
@@ -835,10 +832,10 @@ fn crop_raw_bytes(
         .ok()
         .and_then(|v| v.checked_mul(4))
         .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?;
-    let rows = usize::try_from(height)
-        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
-    let y_start = usize::try_from(y)
-        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let rows =
+        usize::try_from(height).map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let y_start =
+        usize::try_from(y).map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
     let total = dst_stride
         .checked_mul(rows)
         .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?;
@@ -961,9 +958,8 @@ pub fn crop_cached_region(
         let (source_rect, intersection, source_scale, ref frame) = resolved_sources[0];
         let source_left = scaled_offset(intersection.x() - source_rect.x(), source_scale.x())?;
         let source_top = scaled_offset(intersection.y() - source_rect.y(), source_scale.y())?;
-        let source_right =
-            scaled_offset(intersection.right() - source_rect.x(), source_scale.x())?
-                .min(frame.width);
+        let source_right = scaled_offset(intersection.right() - source_rect.x(), source_scale.x())?
+            .min(frame.width);
         let source_bottom =
             scaled_offset(intersection.bottom() - source_rect.y(), source_scale.y())?
                 .min(frame.height);
@@ -1017,9 +1013,8 @@ pub fn crop_cached_region(
     for (source_rect, intersection, source_scale, frame) in resolved_sources {
         let source_left = scaled_offset(intersection.x() - source_rect.x(), source_scale.x())?;
         let source_top = scaled_offset(intersection.y() - source_rect.y(), source_scale.y())?;
-        let source_right =
-            scaled_offset(intersection.right() - source_rect.x(), source_scale.x())?
-                .min(frame.width);
+        let source_right = scaled_offset(intersection.right() - source_rect.x(), source_scale.x())?
+            .min(frame.width);
         let source_bottom =
             scaled_offset(intersection.bottom() - source_rect.y(), source_scale.y())?
                 .min(frame.height);
@@ -1088,8 +1083,8 @@ pub fn read_cached_frame(
     cache: &SessionFrameCache,
     limits: ScreenshotLimits,
 ) -> Result<ReadCachedFrameOutput, ProtocolError> {
-    let input: ReadCachedFrameInput = serde_json::from_value(payload)
-        .map_err(|_| ProtocolError::invalid_argument())?;
+    let input: ReadCachedFrameInput =
+        serde_json::from_value(payload).map_err(|_| ProtocolError::invalid_argument())?;
     let Some(frame) = cache.get(&input.frame_id) else {
         return Err(ScreenshotError::FrameUnavailable.to_protocol_error());
     };
@@ -1113,10 +1108,10 @@ pub fn read_cached_frame(
     let (out_w, out_h, bytes) = if needs_resize {
         let max_edge = input.max_edge.unwrap();
         let long_edge = crop_w.max(crop_h);
-        let scaled_w = ((u64::from(crop_w) * u64::from(max_edge)) / u64::from(long_edge))
-            .max(1) as u32;
-        let scaled_h = ((u64::from(crop_h) * u64::from(max_edge)) / u64::from(long_edge))
-            .max(1) as u32;
+        let scaled_w =
+            ((u64::from(crop_w) * u64::from(max_edge)) / u64::from(long_edge)).max(1) as u32;
+        let scaled_h =
+            ((u64::from(crop_h) * u64::from(max_edge)) / u64::from(long_edge)).max(1) as u32;
         let rgba_crop = crop_raw_bytes(
             &frame.bytes,
             frame.width,
@@ -1744,8 +1739,7 @@ mod tests {
             for x in 0..40u32 {
                 let off = ((y * 40 + x) * 4) as usize;
                 left_rgba[off..off + 4].copy_from_slice(&[(x * 6) as u8, (y * 6) as u8, 200, 255]);
-                right_rgba[off..off + 4]
-                    .copy_from_slice(&[50, (x * 5) as u8, (y * 5) as u8, 255]);
+                right_rgba[off..off + 4].copy_from_slice(&[50, (x * 5) as u8, (y * 5) as u8, 255]);
             }
         }
 
@@ -1835,11 +1829,17 @@ mod tests {
             ScreenshotLimits::default(),
         )
         .unwrap();
-        assert_eq!((cropped_rgba.width, cropped_rgba.height), (composed.width, composed.height));
+        assert_eq!(
+            (cropped_rgba.width, cropped_rgba.height),
+            (composed.width, composed.height)
+        );
         assert!(cropped_rgba.png_bytes.is_empty());
         let (fmt, raw_bytes) = cropped_rgba.raw_pixels.unwrap();
         assert_eq!(fmt, RawPixelFormat::Rgba8);
-        assert_eq!(raw_bytes, composed_rgba, "crop_cached must have 100% pixel parity with compose");
+        assert_eq!(
+            raw_bytes, composed_rgba,
+            "crop_cached must have 100% pixel parity with compose"
+        );
 
         // Verify fast-path single-display BGRA crop and read_cached_frame loupe sub-rect.
         let fast_bgra = crop_cached_region(

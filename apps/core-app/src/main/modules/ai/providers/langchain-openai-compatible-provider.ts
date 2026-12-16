@@ -810,7 +810,9 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
       params.maxTokens ?? null,
       Boolean(params.streaming),
       requestTimeoutMs,
-      usesResponses ? (responsesReasoning?.modelKwargs ?? null) : (chatReasoning?.modelKwargs ?? null)
+      usesResponses
+        ? (responsesReasoning?.modelKwargs ?? null)
+        : (chatReasoning?.modelKwargs ?? null)
     ])
     const pooled = this.chatModelPool.get(poolKey)
     if (pooled) {

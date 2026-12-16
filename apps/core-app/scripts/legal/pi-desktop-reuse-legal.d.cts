@@ -8,6 +8,7 @@ export type PiDesktopReuseBuildTarget = 'main' | 'preload' | 'renderer'
 
 export interface PiDesktopReuseLegalCollector {
   plugin: (target: PiDesktopReuseBuildTarget) => Plugin
+  supplementaryPlugin: (target: PiDesktopReuseBuildTarget, options?: { html?: string }) => Plugin
 }
 
 export interface PiDesktopReuseBundleSummary {

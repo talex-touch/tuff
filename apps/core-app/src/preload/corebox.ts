@@ -1,6 +1,12 @@
 import type { LoadingEvent, StartupContext } from '@talex-touch/utils/preload'
 import type { StartupInfo } from '../shared/types/startup-info'
-import { getBooleanEnv, hasWindow, resolveRuntimePlatform } from '@talex-touch/utils/env'
+import {
+  getBooleanEnv,
+  hasDocument,
+  hasNavigator,
+  hasWindow,
+  resolveRuntimePlatform
+} from '@talex-touch/utils/env'
 import {
   parseWindowArgs,
   parseWindowLocale,
@@ -203,13 +209,13 @@ function applyCoreBoxBodyClasses(): void {
   }
   const platform = resolveRuntimePlatform({
     electronPlatform: process.platform,
-    navigatorPlatform: typeof navigator !== 'undefined' ? navigator.platform : null,
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : null
+    navigatorPlatform: hasNavigator() ? navigator.platform : null,
+    userAgent: hasNavigator() ? navigator.userAgent : null
   })
   document.body.classList.add(platform)
 }
 
-if (typeof document !== 'undefined') {
+if (hasDocument()) {
   if (document.readyState === 'complete' || document.readyState === 'interactive') {
     applyCoreBoxBodyClasses()
   } else {

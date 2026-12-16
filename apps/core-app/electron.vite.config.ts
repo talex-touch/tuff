@@ -475,7 +475,10 @@ function buildCoreBoxEntryPlugin(options: {
   return {
     name: 'tuff-build-corebox-entry',
     apply: 'build',
-    async closeBundle() {
+    // Run in writeBundle (awaited before any closeBundle hook) so CoreBox outputs land in
+    // out/renderer BEFORE piDesktopReuseLegal.plugin('renderer').closeBundle() hashes out/renderer
+    // and seals the LGPL corresponding-source archive.
+    async writeBundle() {
       const localRequire = createRequire(import.meta.url)
       const riIcons = localRequire('@iconify-json/ri/icons.json') as IconifyJSON
       const simpleIcons = localRequire('@iconify-json/simple-icons/icons.json') as IconifyJSON
@@ -836,6 +839,9 @@ function buildCoreBoxEntryPlugin(options: {
             dts: false
           }),
           filteredVueSetupExtend,
+          piDesktopReuseLegal.supplementaryPlugin('renderer', {
+            html: path.join(basePath, 'renderer', 'corebox.html')
+          }),
           ...(options.reportEnabled
             ? [
                 {

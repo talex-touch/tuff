@@ -646,6 +646,9 @@ function collectSources(layout, pkg, build) {
   }
   for (const [target, info] of build.targets) {
     if (info.html && fs.existsSync(info.html)) add(info.html, 'build-input', { target })
+    for (const extraHtml of build.extraHtml?.get(target) ?? []) {
+      if (fs.existsSync(extraHtml)) add(extraHtml, 'build-input', { target })
+    }
     if (info.copyPublicDir && info.publicDir && fs.existsSync(info.publicDir)) {
       const publicFiles = walkRegularFiles(info.publicDir, {
         onSymlink: (absolute) =>
@@ -1053,6 +1056,7 @@ function produceBundle(layout, build) {
 function createPiDesktopReuseLegalCollector({ appRoot }) {
   const state = {
     targets: new Map(),
+    extraHtml: new Map(),
     modules: new Map(),
     modulePaths: new Map(),
     importers: new Map(),
@@ -1061,6 +1065,66 @@ function createPiDesktopReuseLegalCollector({ appRoot }) {
     written: new Set(),
     failed: false,
     finalized: false
+  }
+
+  function mergeTargetModules(target, collected) {
+    const files = state.modules.get(target) ?? new Set()
+    for (const file of collected.files) files.add(file)
+    state.modules.set(target, files)
+
+    const paths = state.modulePaths.get(target) ?? new Set()
+    for (const relPath of collected.paths) paths.add(relPath)
+    state.modulePaths.set(target, paths)
+
+    const importers = state.importers.get(target) ?? new Map()
+    for (const [relPath, importerSet] of collected.importers) {
+      const existing = importers.get(relPath) ?? new Set()
+      for (const imp of importerSet) existing.add(imp)
+      importers.set(relPath, existing)
+    }
+    state.importers.set(target, importers)
+
+    const mergedVirtual = new Map(
+      (state.virtualModules.get(target) ?? []).map((entry) => [entry.id, entry])
+    )
+    for (const [id, entry] of collected.virtualModules) {
+      mergedVirtual.set(id, entry)
+    }
+    state.virtualModules.set(
+      target,
+      [...mergedVirtual.values()].sort((left, right) =>
+        left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+      )
+    )
+  }
+
+  function collectRollupBuildModules(rollupContext, layout, recognizeVirtual) {
+    const files = new Set()
+    const paths = new Set()
+    const importers = new Map()
+    const virtualModules = new Map()
+    for (const id of rollupContext.getModuleIds()) {
+      const classified = classifyModule(layout, id, recognizeVirtual)
+      if (!classified) continue
+      if (classified.generator) {
+        const relative = relativeVirtualId(layout, classified.id)
+        virtualModules.set(relative, { id: relative, generator: classified.generator })
+        continue
+      }
+      const absolute = classified.file
+      files.add(absolute)
+      const relative = toPosix(path.relative(layout.workspaceRoot, absolute))
+      paths.add(relative)
+      if (!relative.startsWith(`${PACKAGE_DIR}/`)) continue
+      const importerSet = importers.get(relative) ?? new Set()
+      for (const importerId of rollupContext.getModuleInfo(id)?.importers ?? []) {
+        const importer = classifyModule(layout, importerId, recognizeVirtual)
+        if (importer?.file)
+          importerSet.add(toPosix(path.relative(layout.workspaceRoot, importer.file)))
+      }
+      importers.set(relative, importerSet)
+    }
+    return { files, paths, importers, virtualModules }
   }
 
   function plugin(target) {
@@ -1086,40 +1150,7 @@ function createPiDesktopReuseLegalCollector({ appRoot }) {
         }
         const layout = resolveLayout(appRoot)
         const recognizeVirtual = await state.recognizers.get(target)
-        const files = new Set()
-        const paths = new Set()
-        const importers = new Map()
-        const virtualModules = new Map()
-        for (const id of this.getModuleIds()) {
-          const classified = classifyModule(layout, id, recognizeVirtual)
-          if (!classified) continue
-          if (classified.generator) {
-            const relative = relativeVirtualId(layout, classified.id)
-            virtualModules.set(relative, { id: relative, generator: classified.generator })
-            continue
-          }
-          const absolute = classified.file
-          files.add(absolute)
-          const relative = toPosix(path.relative(layout.workspaceRoot, absolute))
-          paths.add(relative)
-          if (!relative.startsWith(`${PACKAGE_DIR}/`)) continue
-          const importerSet = importers.get(relative) ?? new Set()
-          for (const importerId of this.getModuleInfo(id)?.importers ?? []) {
-            const importer = classifyModule(layout, importerId, recognizeVirtual)
-            if (importer?.file)
-              importerSet.add(toPosix(path.relative(layout.workspaceRoot, importer.file)))
-          }
-          importers.set(relative, importerSet)
-        }
-        state.modules.set(target, files)
-        state.modulePaths.set(target, paths)
-        state.importers.set(target, importers)
-        state.virtualModules.set(
-          target,
-          [...virtualModules.values()].sort((left, right) =>
-            left.id < right.id ? -1 : left.id > right.id ? 1 : 0
-          )
-        )
+        mergeTargetModules(target, collectRollupBuildModules(this, layout, recognizeVirtual))
       },
       writeBundle() {
         state.written.add(target)
@@ -1139,7 +1170,41 @@ function createPiDesktopReuseLegalCollector({ appRoot }) {
     }
   }
 
-  return { plugin }
+  /**
+   * Collects modules loaded by a nested Vite sub-build that writes into the same target output
+   * directory (such as the dedicated CoreBox renderer entry) before the primary target's
+   * `closeBundle` hashes `out/<target>` and seals the LGPL corresponding-source archive.
+   */
+  function supplementaryPlugin(target, { html } = {}) {
+    if (!BUILD_TARGETS.includes(target)) fail(`unknown build target ${target}`)
+    let recognizerPromise = Promise.resolve(() => null)
+    return {
+      name: `tuff:pi-desktop-reuse-legal:${target}:supplementary`,
+      enforce: 'post',
+      apply(config, env) {
+        return env.command === 'build' && !config.build?.watch
+      },
+      configResolved(config) {
+        if (html) {
+          const set = state.extraHtml.get(target) ?? new Set()
+          set.add(html)
+          state.extraHtml.set(target, set)
+        }
+        recognizerPromise = createVirtualModuleRecognizer(config.plugins)
+      },
+      async buildEnd(error) {
+        if (error) {
+          state.failed = true
+          return
+        }
+        const layout = resolveLayout(appRoot)
+        const recognizeVirtual = await recognizerPromise
+        mergeTargetModules(target, collectRollupBuildModules(this, layout, recognizeVirtual))
+      }
+    }
+  }
+
+  return { plugin, supplementaryPlugin }
 }
 
 // ---------------------------------------------------------------------------------------------

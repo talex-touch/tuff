@@ -433,7 +433,9 @@ export function createPluginViewChannel(
       if (destroyed) {
         return Promise.reject(
           createChannelError(
-            identityFailedReason ? 'plugin_channel_identity_unavailable' : 'plugin_channel_destroyed',
+            identityFailedReason
+              ? 'plugin_channel_identity_unavailable'
+              : 'plugin_channel_destroyed',
             identityFailedReason ?? 'Plugin view channel is closed.'
           )
         )

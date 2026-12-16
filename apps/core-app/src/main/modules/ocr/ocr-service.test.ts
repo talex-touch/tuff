@@ -1132,7 +1132,13 @@ describe('OcrService security and reliability regressions', () => {
     const largeDataUrl = `data:image/png;base64,${largeBytes.toString('base64')}`
     const service = ocrService as unknown as {
       buildJobPayload: (payload: unknown) => Promise<{
-        source: { type: string; filePath?: string; tfileUrl?: string; dataUrl?: string; managedTempFile?: boolean }
+        source: {
+          type: string
+          filePath?: string
+          tfileUrl?: string
+          dataUrl?: string
+          managedTempFile?: boolean
+        }
         payloadHash: string | null
       } | null>
     }
@@ -1205,7 +1211,10 @@ describe('OcrService security and reliability regressions', () => {
       )
 
       const service = ocrService as unknown as OcrServiceTestAccess & {
-        withDbWrite: (label: string, op: (db: LibSQLDatabase) => Promise<unknown>) => Promise<unknown>
+        withDbWrite: (
+          label: string,
+          op: (db: LibSQLDatabase) => Promise<unknown>
+        ) => Promise<unknown>
         upsertConfig: (...args: unknown[]) => Promise<void>
         flushPendingEmbeddings: () => Promise<void>
       }

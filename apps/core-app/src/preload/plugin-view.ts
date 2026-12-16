@@ -2,7 +2,7 @@
 // rather than through a global import.
 import { installTransportPortHandoff } from '@talex-touch/utils/transport/port-handoff'
 import { PLUGIN_BEFORE_CLOSE_EVENT } from '@talex-touch/utils/transport/sdk/constants'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge } from 'electron'
 import {
   PLUGIN_VIEW_ESCAPE_ACK_CHANNEL,
   PLUGIN_VIEW_NONCE_CHANNEL
@@ -104,8 +104,9 @@ const channel = createPluginViewChannel(pluginViewRendererIpcAdapter, {
 })
 
 let identityResolved = false
-const onIdentityHandoff = (event: PluginViewIdentityHandoffEvent, payload: unknown): void => {
-  const transferredPort = event?.ports?.length === 1 ? event.ports[0] : null
+const onIdentityHandoff = (event: unknown, payload: unknown): void => {
+  const handoffEvent = event as PluginViewIdentityHandoffEvent | undefined
+  const transferredPort = handoffEvent?.ports?.length === 1 ? handoffEvent.ports[0] : null
   if (identityResolved) {
     if (transferredPort) {
       try {
@@ -118,7 +119,7 @@ const onIdentityHandoff = (event: PluginViewIdentityHandoffEvent, payload: unkno
   }
 
   identityResolved = true
-  ipcRenderer.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff as never)
+  pluginViewRendererIpcAdapter.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
 
   const alias = extractAliasFromHandoff(payload)
   if (!alias) {
@@ -136,8 +137,8 @@ const onIdentityHandoff = (event: PluginViewIdentityHandoffEvent, payload: unkno
   channel.bindIdentity({ uniqueKey: alias, port: transferredPort })
 }
 
-ipcRenderer.on(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff as never)
-ipcRenderer.send(PLUGIN_VIEW_NONCE_CHANNEL, { async: true })
+pluginViewRendererIpcAdapter.on(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
+pluginViewRendererIpcAdapter.send(PLUGIN_VIEW_NONCE_CHANNEL, { async: true })
 
 const publicChannel = Object.freeze({
   regChannel: channel.regChannel,
@@ -163,7 +164,7 @@ const disposeEscapeAckBridge = installEscapeAckBridge()
 window.addEventListener(
   'pagehide',
   () => {
-    ipcRenderer.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff as never)
+    pluginViewRendererIpcAdapter.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
     disposeEscapeAckBridge()
     disposeTransportPortHandoff()
     channel.destroy()

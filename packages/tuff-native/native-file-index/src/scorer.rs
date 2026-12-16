@@ -1937,8 +1937,14 @@ pub fn search_arena_candidates_cancellable(
         let mut heap: BinaryHeap<HeapCandidate> =
             BinaryHeap::with_capacity(fetch_limit.min(256) + 1);
         if let Some(ref mv) = mmap_view {
-            let (ev, cancelled) =
-                scan_filter_only_view(mv, ext_slice, type_filter, fetch_limit, cancel_flag, &mut heap);
+            let (ev, cancelled) = scan_filter_only_view(
+                mv,
+                ext_slice,
+                type_filter,
+                fetch_limit,
+                cancel_flag,
+                &mut heap,
+            );
             evaluated += ev;
             if cancelled {
                 return NativeSearchOutcome {
@@ -2049,8 +2055,13 @@ pub fn search_arena_candidates_cancellable(
         evaluated += e;
     }
     if !arena.records.is_empty() && !is_cancelled(cancel_flag) {
-        let (r, e) =
-            scan_view_parallel(&overlay_view, &params, ext_slice, fetch_limit, &mut merged_heap);
+        let (r, e) = scan_view_parallel(
+            &overlay_view,
+            &params,
+            ext_slice,
+            fetch_limit,
+            &mut merged_heap,
+        );
         bitmap_rejected += r;
         evaluated += e;
     }
@@ -2693,11 +2704,17 @@ mod tests {
         // (a) ASCII fuzzy query against CJK + ASCII filename (previously returned 0 due to empty q_chars!)
         let fb = search_arena(&arena, "fbr", 10, None, None);
         assert!(
-            fb.items.iter().any(|i| i.name == "季度FooBar报告.pdf" && i.match_kind == "fuzzy"),
+            fb.items
+                .iter()
+                .any(|i| i.name == "季度FooBar报告.pdf" && i.match_kind == "fuzzy"),
             "ASCII fuzzy 'fbr' must match non-ASCII filename '季度FooBar报告.pdf', got {:?}",
             fb.items
         );
-        let fb_hit = fb.items.iter().find(|i| i.name == "季度FooBar报告.pdf").unwrap();
+        let fb_hit = fb
+            .items
+            .iter()
+            .find(|i| i.name == "季度FooBar报告.pdf")
+            .unwrap();
         assert!(!fb_hit.matched_ranges.is_empty());
 
         // (a2) ASCII fuzzy against emoji-prefixed filename with exact UTF-16 ranges
@@ -2711,7 +2728,9 @@ mod tests {
         // (a3) ASCII typo query against non-ASCII filename (previously skipped due to empty typo_chars!)
         let typo = search_arena(&arena, "reprot", 10, None, None);
         assert!(
-            typo.items.iter().any(|i| i.name == "设计-report.md" && i.match_kind == "typo"),
+            typo.items
+                .iter()
+                .any(|i| i.name == "设计-report.md" && i.match_kind == "typo"),
             "ASCII typo 'reprot' must match non-ASCII filename '设计-report.md', got {:?}",
             typo.items
         );

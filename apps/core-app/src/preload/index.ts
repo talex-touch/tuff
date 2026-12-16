@@ -16,7 +16,12 @@ import type { StartupInfo } from '../shared/types/startup-info'
  * back rather than failing, and the call site cannot tell the difference.
  */
 import '@sentry/electron/preload'
-import { getBooleanEnv, hasWindow, resolveRuntimePlatform } from '@talex-touch/utils/env'
+import {
+  getBooleanEnv,
+  hasNavigator,
+  hasWindow,
+  resolveRuntimePlatform
+} from '@talex-touch/utils/env'
 import { DEFAULT_APP_LOCALE } from '@talex-touch/utils/i18n/locale'
 import { PRELOAD_LOADING_CHANNEL } from '@talex-touch/utils/preload'
 import { isCoreBox, isMainWindow } from '@talex-touch/utils/renderer/hooks/arg-mapper'
@@ -849,8 +854,8 @@ const loadingController = shouldShowLoadingOverlay ? useLoading({ mode: detected
 domReady().then(() => {
   const platform = resolveRuntimePlatform({
     electronPlatform: process.platform,
-    navigatorPlatform: typeof navigator !== 'undefined' ? navigator.platform : null,
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : null
+    navigatorPlatform: hasNavigator() ? navigator.platform : null,
+    userAgent: hasNavigator() ? navigator.userAgent : null
   })
   const startupContext = startupContextSnapshot ?? resolvePreloadStartupContext(null)
 

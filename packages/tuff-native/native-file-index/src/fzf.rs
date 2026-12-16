@@ -334,12 +334,12 @@ pub fn score_fzf_subsequence(
         scratch.back.resize(q_len * t_len, u16::MAX);
     }
 
-    for qi in 0..q_len {
-        let q_ch = if use_scratch_query {
-            scratch.query_chars[qi]
-        } else {
-            query_lower[qi]
-        };
+    let q_slice = if use_scratch_query {
+        &scratch.query_chars[..q_len]
+    } else {
+        &query_lower[..q_len]
+    };
+    for (qi, &q_ch) in q_slice.iter().enumerate() {
         scratch.curr.fill(f64::NEG_INFINITY);
         let mut best_gap_val = f64::NEG_INFINITY;
         let mut best_gap_idx = u16::MAX;

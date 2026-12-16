@@ -23,9 +23,7 @@ export function canonicalizeJsonValue<T>(value: T, seen = new WeakSet<object>())
     return value
   }
   const source = value as Record<string, unknown>
-  const keys = Object.keys(source).sort((left, right) =>
-    left < right ? -1 : left > right ? 1 : 0
-  )
+  const keys = Object.keys(source).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
   const sorted: Record<string, unknown> = {}
   for (const key of keys) {
     const entry = source[key]

@@ -281,13 +281,19 @@ describe('touchChannel.send slow-IPC suspension suppression', () => {
 
   it('emits zero phantom echo replies for main-to-renderer broadcasts without sync correlation', async () => {
     const received: unknown[] = []
-    const disposeSync = touchChannel.regChannel('renderer:broadcast-only', (event: any) => {
+    type BroadcastChannelEvent = {
+      data?: unknown
+      reply?: (code: number, data: unknown) => void
+    }
+    const disposeSync = touchChannel.regChannel('renderer:broadcast-only', (rawEvent) => {
+      const event = rawEvent as BroadcastChannelEvent
       received.push(event.data)
       // Even an explicit reply() call must be a no-op when there is no sync correlation.
       event.reply?.(200, { phantom: true })
       return { ignoredReturn: true }
     })
-    const disposeAsync = touchChannel.regChannel('renderer:broadcast-only', async (event: any) => {
+    const disposeAsync = touchChannel.regChannel('renderer:broadcast-only', async (rawEvent) => {
+      const event = rawEvent as BroadcastChannelEvent
       received.push({ async: event.data })
       return { ignoredAsync: true }
     })

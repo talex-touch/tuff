@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { NativeTransport, NativeTransportSnapshot } from '../native-capabilities/native-transport'
+import type {
+  NativeTransport,
+  NativeTransportSnapshot
+} from '../native-capabilities/native-transport'
 
 const mocks = vi.hoisted(() => ({
   clipboardWriteImage: vi.fn(),
@@ -123,7 +126,15 @@ describe('NativeScreenshotService zero-PNG raw session cache path', () => {
       version: '1.1.0',
       engine: 'screen-capture-kit',
       state: 'available' as const,
-      features: ['display', 'region', 'window', 'frames', 'frozen-compose', 'raw-session-cache', 'crop-cached'],
+      features: [
+        'display',
+        'region',
+        'window',
+        'frames',
+        'frozen-compose',
+        'raw-session-cache',
+        'crop-cached'
+      ],
       operations: ['probe', 'refresh', 'capture', 'compose', 'crop_cached', 'release_session'].map(
         (name) => ({
           name,

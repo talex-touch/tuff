@@ -268,6 +268,9 @@ export default tseslint.config(
     ignores: [
       'src/preload/index.ts',
       'src/preload/index.d.ts',
+      // Dedicated CoreBox/DivisionBox/MetaOverlay preload boundary implementing the same narrow
+      // contextBridge contract as index.ts without main-window splash/Sentry overhead.
+      'src/preload/corebox.ts',
       '**/*.{test,spec}.{ts,mts,tsx,js,mjs,cjs}'
     ],
     rules: {
@@ -290,6 +293,7 @@ export default tseslint.config(
     files: ['src/**/*.{ts,mts,tsx,vue,js,mjs,cjs}'],
     ignores: [
       'src/preload/index.ts',
+      'src/preload/corebox.ts',
       'src/main/utils/logger.ts',
       'src/main/plugins/internal/internal-plugin-logger.ts',
       'src/main/modules/box-tool/search-engine/search-logger.ts',

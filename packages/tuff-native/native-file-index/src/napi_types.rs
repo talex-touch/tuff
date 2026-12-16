@@ -37,9 +37,7 @@ use crate::snapshot::{
     commit_snapshot_bytes, encode_snapshot_bytes, get_wal_stats, load_snapshot_mmap_standalone,
     load_snapshot_standalone, write_atomic_durable,
 };
-use crate::snapshot_v4::{
-    MmapLoadOptions, encode_snapshot_v4_bytes, snapshot_file_is_v4_mmap,
-};
+use crate::snapshot_v4::{MmapLoadOptions, encode_snapshot_v4_bytes, snapshot_file_is_v4_mmap};
 use crate::unified_search::{
     SharedUnifiedSearchEngine, UnifiedArenaStats, UnifiedItemInput, UnifiedSearchHit,
     UnifiedSearchOptions, UnifiedSearchOutcome,
@@ -914,7 +912,10 @@ pub fn to_unified_search_options(options: Option<JsUnifiedSearchOptions>) -> Uni
         return UnifiedSearchOptions::default();
     };
     UnifiedSearchOptions {
-        provider_mask: opt.provider_mask.map(js_f64_to_u64_bits).unwrap_or(u64::MAX),
+        provider_mask: opt
+            .provider_mask
+            .map(js_f64_to_u64_bits)
+            .unwrap_or(u64::MAX),
         limit: (opt.limit.unwrap_or(50) as usize)
             .min(crate::unified_search::MAX_UNIFIED_SEARCH_LIMIT),
         min_score: opt.min_score.unwrap_or(0.0),
@@ -999,7 +1000,10 @@ pub fn arena_swap(state: &RwLock<Arc<ArenaState>>, next: ArenaState) -> Result<A
 /// Applies a mutation with CoW semantics: mutates in-place only when no concurrent reader holds
 /// an `Arc<ArenaState>` snapshot (`strong_count == 1`), otherwise clones and mutates completely
 /// off-lock and atomically swaps the `Arc` pointer. Callers MUST hold `write_lock`.
-pub fn arena_mutate_cow_locked<F, R>(state: &RwLock<Arc<ArenaState>>, mutate: F) -> Result<(R, bool)>
+pub fn arena_mutate_cow_locked<F, R>(
+    state: &RwLock<Arc<ArenaState>>,
+    mutate: F,
+) -> Result<(R, bool)>
 where
     F: FnOnce(&mut ArenaState) -> R,
 {
@@ -1022,9 +1026,7 @@ where
 
 /// Runs tombstone compaction off-lock (building a compacted clone and atomically swapping the
 /// `Arc<ArenaState>`) so concurrent `search()` readers are never blocked. Callers MUST hold `write_lock`.
-pub fn arena_compact_if_needed_locked(
-    state: &RwLock<Arc<ArenaState>>,
-) -> Result<Arc<ArenaState>> {
+pub fn arena_compact_if_needed_locked(state: &RwLock<Arc<ArenaState>>) -> Result<Arc<ArenaState>> {
     let current = arena_snapshot(state)?;
     let Some(compacted) = current.build_compacted_clone() else {
         return Ok(current);

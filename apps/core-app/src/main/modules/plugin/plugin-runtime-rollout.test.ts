@@ -119,11 +119,14 @@ describe('plugin runtime production rollout gate', () => {
     const clipboardManifest = manifests.get('clipboard-history')
     expect(clipboardManifest?.main).toBeUndefined()
     expect(clipboardManifest?.build?.index?.entry).toBe('index/main.ts')
-    expect(
-      fs.readFileSync(path.join(pluginsRoot, 'clipboard-history', 'index', 'main.ts'), 'utf8')
-    ).toBe(
-      ';(globalThis as unknown as { module: { exports: Record<string, never> } }).module.exports = {}\n'
+    const clipboardPrelude = fs.readFileSync(
+      path.join(pluginsRoot, 'clipboard-history', 'index', 'main.ts'),
+      'utf8'
     )
+    expect(clipboardPrelude).toContain('clipboard-quick-browse')
+    expect(clipboardPrelude).toContain('onFeatureTriggered')
+    expect(clipboardPrelude).toContain('onItemAction')
+    expect(clipboardPrelude).toContain('cjsModule.exports = pluginLifecycle')
 
     for (const name of [
       'touch-batch-rename',

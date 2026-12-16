@@ -220,14 +220,16 @@ describe('FileProviderNativeIndexService (integration)', () => {
     )
     expect(afterReload?.items.map((i) => i.render.basic?.title)).toContain('重庆架构方案😀.md')
 
-    // 7. Content indexing ON yields null
+    // 7. Content indexing ON keeps serving Rust NativeFileArena filename/pinyin hits
+    // (running in parallel with SQLite FTS content recall instead of disabling the arena).
     contentEnabled = true
-    await expect(
-      reloaded.search(
-        { text: 'cq', inputs: [{ type: TuffInputType.Text, content: 'cq' }] },
-        new AbortController().signal
-      )
-    ).resolves.toBeNull()
+    const withContentEnabled = await reloaded.search(
+      { text: 'cq', inputs: [{ type: TuffInputType.Text, content: 'cq' }] },
+      new AbortController().signal
+    )
+    expect(withContentEnabled?.items.map((i) => i.render.basic?.title)).toContain(
+      '重庆架构方案😀.md'
+    )
   })
 
   it('recovers cleanly from incompatible snapshot magic and checks duplicate basenames accurately', async () => {

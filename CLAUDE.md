@@ -85,13 +85,13 @@ This is a pnpm workspace monorepo with the main Electron application in `apps/co
 
 **Module Loading Order**
 
-The order is defined by `foregroundModulesToLoad` and `deferredModulesToLoad` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 50 foreground and 8 deferred.
+The order is defined by `tier1CoreModules`, `tier2DeferredModules`, and `tier3LazyModuleSpecs` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 19 Tier-1 core, 17 Tier-2 deferred, and 22 Tier-3 lazy modules.
 
 What the arrays alone don't tell you:
 
-- **Two phases.** Foreground modules load sequentially once Electron is ready. Deferred modules (`extensionLoaderModule`, `FileSystemWatcher`, `snippetsModule`, `floatingNotesModule`, `scriptRunnerModule`, `macCalendarModule`, `macShortcutsModule`, `quickCameraModule`) are scheduled via `setImmediate` after the first window is up, so they must not be depended on during startup.
-- **Optional modules.** Members of `optionalModulesToLoad` (currently `trayManagerModule`, `snippetsModule`, `floatingNotesModule`, `scriptRunnerModule`, `macCalendarModule`, `macShortcutsModule`, `quickCameraModule`) log a warning and let startup continue if they fail. Every other module failing to load aborts startup.
-- **Ordering constraints that are load-bearing**, and are marked as such in the array: `permissionModule` must precede `pluginModule`, and `flowBusModule` must follow it. `databaseModule` is first because storage and everything downstream reads through it.
+- **Three tiers.** Tier-1 core modules load sequentially once Electron is ready so CoreBox, shortcuts, storage, and plugins become interactive immediately. Tier-2 deferred modules (`trayManagerModule`, `catalogModule`, `analyticsModule`, `screenshotSessionModule`, `tdsCaptureModule`, `notificationModule`, `quickOpsModule`, `sentryModule`, `buildVerificationModule`, `updateServiceModule`, `systemUpdateModule`, `assistantModule`, `tuffDashboardModule`, `performanceReportModule`, `downloadCenterModule`, `extensionLoaderModule`, `FileSystemWatcher`) are scheduled via `setImmediate` after CoreBox is live. Tier-3 lazy modules are dynamically imported on demand (MainWindow open or feature trigger), keeping heavy modules out of the cold startup bundle.
+- **Optional modules.** Members of `optionalModulesToLoad` (currently `trayManagerModule`, `extensionLoaderModule`, `FileSystemWatcher`) plus all Tier-3 lazy modules log a warning and report into the analytics message store if they fail, letting startup continue. Every other Tier-1/Tier-2 module failing to load aborts startup.
+- **Ordering constraints that are load-bearing**, and are marked as such in the array: `permissionModule` must precede `pluginModule`, and `flowBusModule` must follow it; `clipboardModule` must precede `coreBoxModule`; `databaseModule` is first because storage and everything downstream reads through it.
 
 When inserting a module, place it by the dependency you actually have — the array position is the whole contract, and getting it wrong reproduces only at startup.
 

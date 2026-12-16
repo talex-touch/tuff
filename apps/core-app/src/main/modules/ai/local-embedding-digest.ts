@@ -113,7 +113,11 @@ async function ensureReceiptStoreLoaded(): Promise<{
     try {
       const raw = await readFile(receiptPath, 'utf8')
       const parsed = JSON.parse(raw) as Partial<SignedDigestReceipt>
-      if (parsed?.version === RECEIPT_VERSION && parsed.entries && typeof parsed.entries === 'object') {
+      if (
+        parsed?.version === RECEIPT_VERSION &&
+        parsed.entries &&
+        typeof parsed.entries === 'object'
+      ) {
         for (const [entryPath, record] of Object.entries(parsed.entries)) {
           if (
             record &&

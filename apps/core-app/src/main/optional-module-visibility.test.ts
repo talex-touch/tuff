@@ -15,14 +15,15 @@ import { describe, expect, it } from 'vitest'
 const INDEX = readFileSync(path.join(__dirname, 'index.ts'), 'utf8')
 
 describe('an optional module failing is visible, not just logged', () => {
-  it('两个 optional 失败回调都走同一个上报函数', () => {
-    // Positive control: both callbacks must still exist, or the assertions below prove nothing.
+  it('所有 startup tier 的 optional 失败回调都走同一个上报函数', () => {
+    // Positive control: Tier-1 core, Tier-2 deferred, and Tier-3 lazy callbacks must all exist,
+    // or the assertions below prove nothing.
     const callbacks = INDEX.match(/onOptionalModuleLoadFailed/g) ?? []
-    expect(callbacks).toHaveLength(2)
+    expect(callbacks).toHaveLength(3)
 
     const reports = INDEX.match(/reportOptionalModuleFailure\(/g) ?? []
-    // One definition plus both call sites.
-    expect(reports.length).toBeGreaterThanOrEqual(3)
+    // One definition plus all three tier call sites.
+    expect(reports.length).toBeGreaterThanOrEqual(4)
   })
 
   it('上报进入 analytics message store,而不是只写日志', () => {

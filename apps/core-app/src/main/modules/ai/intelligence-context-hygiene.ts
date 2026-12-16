@@ -1040,7 +1040,6 @@ export class ContextHygieneService {
   private memoryMutationEpoch = 0
   private readonly validatedPackages = new WeakMap<ContextPackage, ValidatedPackageMemoryEpoch>()
   private readonly pendingBackgroundWrites = new Set<Promise<void>>()
-  private readonly pendingPackageLogWrites = new Map<string, Promise<void>>()
 
   /**
    * Monotonically increasing counter bumped on every in-process memory/tombstone mutation.
@@ -1055,11 +1054,7 @@ export class ContextHygieneService {
     this.memoryMutationEpoch += 1
   }
 
-  private scheduleBackgroundWrite(
-    label: string,
-    operation: () => Promise<void>,
-    packageLogId?: string
-  ): void {
+  private scheduleBackgroundWrite(label: string, operation: () => Promise<void>): void {
     const task = Promise.resolve()
       .then(operation)
       .catch((error) => {
@@ -1067,14 +1062,8 @@ export class ContextHygieneService {
       })
       .finally(() => {
         this.pendingBackgroundWrites.delete(task)
-        if (packageLogId && this.pendingPackageLogWrites.get(packageLogId) === task) {
-          this.pendingPackageLogWrites.delete(packageLogId)
-        }
       })
     this.pendingBackgroundWrites.add(task)
-    if (packageLogId) {
-      this.pendingPackageLogWrites.set(packageLogId, task)
-    }
   }
 
   public async flushPendingWrites(): Promise<void> {
@@ -1872,18 +1861,20 @@ export class ContextHygieneService {
     }
 
     const memoryReadEpoch = this.memoryMutationEpoch
-    const shouldQueryRetrieval =
-      input.scope === 'retrieval' && !(isPluginActor && !contextActorId)
+    const shouldQueryRetrieval = input.scope === 'retrieval' && !(isPluginActor && !contextActorId)
     const retrievalBudgetUpperBound = Math.max(1, input.tokenBudget - tokenEstimate)
 
     // Launch all independent SQLite/knowledge reads concurrently instead of serially blocking TTFT.
     const [snapshotOutcome, recentTurns, usableMemories, retrievalResult] = await Promise.all([
       includeSessionHistory
-        ? (async (): Promise<{
-            status: 'ok'
-            snapshot: CompressionSnapshot | null
-            exclusionReason: string | null
-          } | { status: 'error' }> => {
+        ? (async (): Promise<
+            | {
+                status: 'ok'
+                snapshot: CompressionSnapshot | null
+                exclusionReason: string | null
+              }
+            | { status: 'error' }
+          > => {
             try {
               const snapshot = await this.getLatestCompressionSnapshot(input.session.id)
               if (!snapshot) {
@@ -2119,13 +2110,7 @@ export class ContextHygieneService {
       })
     }
 
-    // Move package audit log persistence off the TTFT critical path; `updatePackageLog` and
-    // `listPackageLogs` await pending log writes so ordering is strictly preserved.
-    this.scheduleBackgroundWrite(
-      'savePackageLog',
-      () => this.savePackageLog(contextPackage),
-      contextPackage.id
-    )
+    await this.savePackageLog(contextPackage)
     return contextPackage
   }
 
@@ -2229,10 +2214,6 @@ export class ContextHygieneService {
   }
 
   private async updatePackageLog(contextPackage: ContextPackage): Promise<void> {
-    const pendingInsert = this.pendingPackageLogWrites.get(contextPackage.id)
-    if (pendingInsert) {
-      await pendingInsert
-    }
     const client = this.requireClient()
     await this.withDbWrite('intelligence.context.packageLog.revalidate', async () => {
       await client.execute({
@@ -2289,7 +2270,9 @@ export class ContextHygieneService {
       continuation: continuationBoundary
     } = await this.resolveSession(input, scope, now)
     const [continuation, turn] = await Promise.all([
-      continuationBoundary ? this.resolveContinuation(continuationBoundary) : Promise.resolve(undefined),
+      continuationBoundary
+        ? this.resolveContinuation(continuationBoundary)
+        : Promise.resolve(undefined),
       this.saveTurn(session.id, input, now)
     ])
     const contextPackage = await this.buildPackage({
@@ -2567,9 +2550,6 @@ export class ContextHygieneService {
   async listPackageLogs(input: ListContextPackageLogsInput): Promise<ListContextPackageLogsResult> {
     if (!input?.sessionId && !input?.traceId) {
       throw new Error('Invalid context package log query: sessionId or traceId is required')
-    }
-    if (this.pendingPackageLogWrites.size > 0) {
-      await Promise.allSettled(Array.from(this.pendingPackageLogWrites.values()))
     }
 
     const client = this.requireClient()

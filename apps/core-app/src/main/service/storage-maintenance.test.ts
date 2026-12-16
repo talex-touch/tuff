@@ -250,11 +250,16 @@ describe('cleanupFileIndex actual storage ownership', () => {
       expect(
         (await live.search.search('file-provider', 'fileindextitle')).map((row) => row.itemId)
       ).toEqual(['file:owned'])
+      // file-provider keyword postings are retired (NativeFileArena owns filename/pinyin recall),
+      // while non-retired providers (app-provider) keep their keyword postings intact.
+      expect(await live.search.lookupByKeywords('file-provider', ['fileindextitle'])).toEqual(
+        new Map()
+      )
       expect(
-        (await live.search.lookupByKeywords('file-provider', ['fileindextitle'])).get(
-          'fileindextitle'
+        (await live.search.lookupByKeywords('app-provider', ['managedapptitle'])).get(
+          'managedapptitle'
         )
-      ).toEqual([{ itemId: 'file:owned', priority: 1.25 }])
+      ).toEqual([{ itemId: 'app:managed', priority: 1.25 }])
       expect(
         (await live.client.execute('SELECT commit_id,source_id FROM search_index_pending_commits'))
           .rows

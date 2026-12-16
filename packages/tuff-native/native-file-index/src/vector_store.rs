@@ -743,7 +743,10 @@ impl VectorStore {
     }
 
     #[inline]
-    fn resolve_filter_ids(&self, options: &VectorSearchOptions) -> Option<(Option<u16>, Option<u16>)> {
+    fn resolve_filter_ids(
+        &self,
+        options: &VectorSearchOptions,
+    ) -> Option<(Option<u16>, Option<u16>)> {
         let st_id = match options.source_type.as_deref() {
             Some(st) => match self.source_type_ids.get(st) {
                 Some(&id) => Some(id),
@@ -809,6 +812,7 @@ impl VectorStore {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_bq_slot_range(
         &self,
         q_bq: &[u64],
@@ -834,7 +838,8 @@ impl VectorStore {
             if self.slot_active[slot] == 0 {
                 continue;
             }
-            if has_filter && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
+            if has_filter
+                && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
             {
                 continue;
             }
@@ -869,6 +874,7 @@ impl VectorStore {
         (evaluated, heap.into_vec())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_slot_range(
         &self,
         q_norm: &[f32],
@@ -895,7 +901,8 @@ impl VectorStore {
             if self.slot_active[slot] == 0 {
                 continue;
             }
-            if has_filter && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
+            if has_filter
+                && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
             {
                 continue;
             }
@@ -916,6 +923,7 @@ impl VectorStore {
         (evaluated, heap)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_slot_range_deduped<'a>(
         &'a self,
         q_norm: &[f32],
@@ -978,7 +986,12 @@ impl VectorStore {
         query_vector: &[f32],
         options: &VectorSearchOptions,
     ) -> Result<VectorSearchOutcome, String> {
-        self.search_with_bq_options(query_vector, options, &VectorBqSearchOptions::default(), None)
+        self.search_with_bq_options(
+            query_vector,
+            options,
+            &VectorBqSearchOptions::default(),
+            None,
+        )
     }
 
     pub fn search_with_bq_options(
@@ -1160,7 +1173,8 @@ impl VectorStore {
                 sorted.sort_unstable();
                 sorted
             } else {
-                let mut heap: BinaryHeap<ScoredSlot> = BinaryHeap::with_capacity(limit.min(512) + 1);
+                let mut heap: BinaryHeap<ScoredSlot> =
+                    BinaryHeap::with_capacity(limit.min(512) + 1);
                 for cand in &candidates {
                     let slot = cand.slot as usize;
                     let off = slot * dims;
@@ -1176,7 +1190,14 @@ impl VectorStore {
         } else if options.dedupe_by_source_id {
             if total_slots < 2048 {
                 let (ev, best_map) = self.scan_slot_range_deduped(
-                    &q_norm, options, st_id, model_id, limit, 0, total_slots, cancel,
+                    &q_norm,
+                    options,
+                    st_id,
+                    model_id,
+                    limit,
+                    0,
+                    total_slots,
+                    cancel,
                 );
                 let mut winners: Vec<ScoredSlot> = best_map.into_values().collect();
                 winners.sort_unstable();
@@ -1231,7 +1252,14 @@ impl VectorStore {
             }
         } else if total_slots < 2048 {
             let (ev, heap) = self.scan_slot_range(
-                &q_norm, options, st_id, model_id, limit, 0, total_slots, cancel,
+                &q_norm,
+                options,
+                st_id,
+                model_id,
+                limit,
+                0,
+                total_slots,
+                cancel,
             );
             (ev, heap.into_sorted_vec())
         } else {
@@ -1251,9 +1279,8 @@ impl VectorStore {
                 if start >= end {
                     return;
                 }
-                let (ev, local_heap) = self.scan_slot_range(
-                    q_ref, options, st_id, model_id, limit, start, end, cancel,
-                );
+                let (ev, local_heap) = self
+                    .scan_slot_range(q_ref, options, st_id, model_id, limit, start, end, cancel);
                 if let Ok(mut guard) = results_ref[chunk_idx].lock() {
                     *guard = (ev, local_heap.into_vec());
                 }
@@ -1769,7 +1796,12 @@ mod tests {
 
         let cancel = AtomicBool::new(true);
         let cancelled = store
-            .search_with_bq_options(&query, &opts, &VectorBqSearchOptions::default(), Some(&cancel))
+            .search_with_bq_options(
+                &query,
+                &opts,
+                &VectorBqSearchOptions::default(),
+                Some(&cancel),
+            )
             .unwrap();
         assert!(cancelled.cancelled);
         assert!(cancelled.items.is_empty());

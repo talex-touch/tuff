@@ -508,10 +508,7 @@ impl UnifiedArenaState {
         };
 
         let title_lower = input.title.to_lowercase();
-        let title_compact: String = title_lower
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let title_compact: String = title_lower.chars().filter(|c| !c.is_whitespace()).collect();
         let title_is_ascii = input.title.is_ascii();
         let mut title_mask = compute_char_mask_bytes(title_lower.as_bytes());
         let Some((title_lower_off, title_lower_len)) = self.cold_slab.append_str(&title_lower)
@@ -547,21 +544,27 @@ impl UnifiedArenaState {
         }
 
         let raw_sub = input.subtitle.as_deref().unwrap_or("").trim();
-        let (subtitle_off, subtitle_len, subtitle_lower_off, subtitle_lower_len, subtitle_is_ascii, subtitle_mask) =
-            if !raw_sub.is_empty() && raw_sub.len() <= u16::MAX as usize {
-                let sub_lower = raw_sub.to_lowercase();
-                let sub_ascii = raw_sub.is_ascii();
-                let sub_mask = compute_char_mask_bytes(sub_lower.as_bytes());
-                match (
-                    self.text_slab.append_str(raw_sub),
-                    self.cold_slab.append_str(&sub_lower),
-                ) {
-                    (Some((so, sl)), Some((slo, sll))) => (so, sl, slo, sll, sub_ascii, sub_mask),
-                    _ => (0, 0, 0, 0, true, 0),
-                }
-            } else {
-                (0, 0, 0, 0, true, 0)
-            };
+        let (
+            subtitle_off,
+            subtitle_len,
+            subtitle_lower_off,
+            subtitle_lower_len,
+            subtitle_is_ascii,
+            subtitle_mask,
+        ) = if !raw_sub.is_empty() && raw_sub.len() <= u16::MAX as usize {
+            let sub_lower = raw_sub.to_lowercase();
+            let sub_ascii = raw_sub.is_ascii();
+            let sub_mask = compute_char_mask_bytes(sub_lower.as_bytes());
+            match (
+                self.text_slab.append_str(raw_sub),
+                self.cold_slab.append_str(&sub_lower),
+            ) {
+                (Some((so, sl)), Some((slo, sll))) => (so, sl, slo, sll, sub_ascii, sub_mask),
+                _ => (0, 0, 0, 0, true, 0),
+            }
+        } else {
+            (0, 0, 0, 0, true, 0)
+        };
 
         let mut combined_mask = title_mask | subtitle_mask;
         let alias_start = self.aliases.len() as u32;
@@ -756,7 +759,11 @@ impl UnifiedArenaState {
         if provider_bit == 0 {
             return 0;
         }
-        let prev = self.provider_counts.get(&provider_bit).copied().unwrap_or(0);
+        let prev = self
+            .provider_counts
+            .get(&provider_bit)
+            .copied()
+            .unwrap_or(0);
         if prev == 0 {
             return 0;
         }
@@ -1069,7 +1076,14 @@ impl UnifiedArenaState {
             };
         }
 
-        self.materialize_outcome(top_k, &q_lower, &q_chars, bitmap_rejected, evaluated, started)
+        self.materialize_outcome(
+            top_k,
+            &q_lower,
+            &q_chars,
+            bitmap_rejected,
+            evaluated,
+            started,
+        )
     }
 
     fn scan_range(
@@ -1540,7 +1554,7 @@ impl UnifiedArenaState {
                 if a_lower == q_lower {
                     alias_exact = true;
                     let cand = MatchEval {
-                        match_points: if is_file { 260.0 } else { 260.0 },
+                        match_points: 260.0,
                         unit_score: 0.95,
                         match_kind: "alias_exact",
                         direct_title_match,
@@ -2097,8 +2111,7 @@ fn compute_unified_ranges(
                     }
                 } else {
                     let tc: Vec<char> = tok.chars().collect();
-                    if let Some((_, ranges)) =
-                        score_fzf_subsequence(title, &tc, tok, true, scratch)
+                    if let Some((_, ranges)) = score_fzf_subsequence(title, &tc, tok, true, scratch)
                     {
                         for r in ranges {
                             if r.len() == 2 {
@@ -2317,7 +2330,11 @@ mod tests {
             .replace_provider_items(PROVIDER_BIT_COMMAND, vec![cmd])
             .unwrap();
 
-        let mut conv = mk_item("conv:arch", PROVIDER_BIT_CONVERSATION, "Wave-2 Mmap Architecture");
+        let mut conv = mk_item(
+            "conv:arch",
+            PROVIDER_BIT_CONVERSATION,
+            "Wave-2 Mmap Architecture",
+        );
         conv.subtitle = Some("Rust zero-copy snapshot discussion".into());
         engine
             .replace_provider_items(PROVIDER_BIT_CONVERSATION, vec![conv])
@@ -2420,7 +2437,11 @@ mod tests {
         let typo = engine
             .search("chrone", &UnifiedSearchOptions::default(), None)
             .unwrap();
-        assert!(typo.items.iter().any(|h| h.id == "app:chrome" && h.match_kind == "typo"));
+        assert!(
+            typo.items
+                .iter()
+                .any(|h| h.id == "app:chrome" && h.match_kind == "typo")
+        );
 
         // 7. `min_score` filter enforced strictly
         let high_min = engine
@@ -2453,7 +2474,10 @@ mod tests {
             .remove_provider_items(PROVIDER_BIT_COMMAND, &["cmd:reload".into()])
             .unwrap();
         assert_eq!(after_rm.pinned_count, 0);
-        assert_eq!(after_rm.provider_counts.get(&PROVIDER_BIT_COMMAND), Some(&1));
+        assert_eq!(
+            after_rm.provider_counts.get(&PROVIDER_BIT_COMMAND),
+            Some(&1)
+        );
         assert_eq!(after_rm.provider_counts.get(&PROVIDER_BIT_APP), Some(&3));
     }
 
@@ -2461,9 +2485,17 @@ mod tests {
     fn concurrent_lock_free_readers_and_live_provider_mutations() {
         let engine = Arc::new(SharedUnifiedSearchEngine::new());
         let initial: Vec<UnifiedItemInput> = (0..500)
-            .map(|i| mk_item(&format!("app:{i}"), PROVIDER_BIT_APP, &format!("App Item {i}")))
+            .map(|i| {
+                mk_item(
+                    &format!("app:{i}"),
+                    PROVIDER_BIT_APP,
+                    &format!("App Item {i}"),
+                )
+            })
             .collect();
-        engine.replace_provider_items(PROVIDER_BIT_APP, initial).unwrap();
+        engine
+            .replace_provider_items(PROVIDER_BIT_APP, initial)
+            .unwrap();
 
         let done = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
@@ -2477,7 +2509,9 @@ mod tests {
                 };
                 let mut queries = 0usize;
                 while !done_flag.load(AtomicOrdering::Acquire) || queries < 50 {
-                    let res = eng.search(&format!("item {}", (t + queries) % 100), &opts, None).unwrap();
+                    let res = eng
+                        .search(&format!("item {}", (t + queries) % 100), &opts, None)
+                        .unwrap();
                     assert!(!res.cancelled);
                     queries += 1;
                 }
@@ -2494,7 +2528,9 @@ mod tests {
                     )
                 })
                 .collect();
-            engine.replace_provider_items(PROVIDER_BIT_COMMAND, batch).unwrap();
+            engine
+                .replace_provider_items(PROVIDER_BIT_COMMAND, batch)
+                .unwrap();
         }
         done.store(true, AtomicOrdering::Release);
         for h in handles {
@@ -2529,7 +2565,11 @@ mod tests {
                 item.title = format!("Desktop Utility App {i}");
             }
             item.aliases = vec![
-                if i == 7 { "vscode".into() } else { format!("app{i}") },
+                if i == 7 {
+                    "vscode".into()
+                } else {
+                    format!("app{i}")
+                },
                 format!("bundle.id.app{i}"),
             ];
             item.usage_score = (i % 50) as f64;
@@ -2537,7 +2577,9 @@ mod tests {
             item.pinned = i == 7;
             apps.push(item);
         }
-        engine.replace_provider_items(PROVIDER_BIT_APP, apps).unwrap();
+        engine
+            .replace_provider_items(PROVIDER_BIT_APP, apps)
+            .unwrap();
 
         let mut features = Vec::with_capacity(500);
         for i in 0..500usize {
@@ -2614,7 +2656,9 @@ mod tests {
             item.recency_ms = now_ms - ((i as f64) * 60_000.0);
             files.push(item);
         }
-        engine.replace_provider_items(PROVIDER_BIT_FILE, files).unwrap();
+        engine
+            .replace_provider_items(PROVIDER_BIT_FILE, files)
+            .unwrap();
         assert_eq!(engine.stats().unwrap().total_items, 6_000);
 
         let queries = [

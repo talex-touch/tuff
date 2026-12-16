@@ -175,11 +175,17 @@ impl ScreenshotBackend for FakeBackend {
                 crate::model::CaptureFormat::Png => (vec![1, 2, 3], None),
                 crate::model::CaptureFormat::Rgba => (
                     Vec::new(),
-                    Some((crate::frame_cache::RawPixelFormat::Rgba8, vec![10, 20, 30, 255])),
+                    Some((
+                        crate::frame_cache::RawPixelFormat::Rgba8,
+                        vec![10, 20, 30, 255],
+                    )),
                 ),
                 crate::model::CaptureFormat::Bgra | crate::model::CaptureFormat::CachedRaw => (
                     Vec::new(),
-                    Some((crate::frame_cache::RawPixelFormat::Bgra8, vec![30, 20, 10, 255])),
+                    Some((
+                        crate::frame_cache::RawPixelFormat::Bgra8,
+                        vec![30, 20, 10, 255],
+                    )),
                 ),
             };
             Ok(BackendCapture {
@@ -552,7 +558,10 @@ async fn cached_raw_capture_crop_read_and_release_skip_png_through_protocol_v1()
         .await
         .unwrap();
     assert_eq!(cropped_png.payload["mimeType"], "image/png");
-    assert_eq!(&cropped_png.attachments[0].data[..4], &[0x89, b'P', b'N', b'G']);
+    assert_eq!(
+        &cropped_png.attachments[0].data[..4],
+        &[0x89, b'P', b'N', b'G']
+    );
 
     // 4. release_session frees memory and subsequent reads fail closed.
     let released = capability

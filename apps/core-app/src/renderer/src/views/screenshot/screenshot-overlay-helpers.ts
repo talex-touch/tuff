@@ -46,7 +46,10 @@ export function sampleRgbFromPixelBuffer(
     return null
   }
   const stride = buffer.stride ?? buffer.width * 4
-  if (stride < buffer.width * 4 || buffer.data.length < stride * (buffer.height - 1) + buffer.width * 4) {
+  if (
+    stride < buffer.width * 4 ||
+    buffer.data.length < stride * (buffer.height - 1) + buffer.width * 4
+  ) {
     return null
   }
   const scaleX = buffer.width / displayWidth

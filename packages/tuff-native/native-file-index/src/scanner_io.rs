@@ -553,10 +553,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "tuff-scan-io-meta-{}-{nanos}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("tuff-scan-io-meta-{}-{nanos}", std::process::id()));
         fs::create_dir_all(root.join("sub")).unwrap();
         let payload = b"0123456789abcdefghijklmnopqrstuvwxyz-tuff-native-size-check";
         let file_path = root.join("sample.bin");

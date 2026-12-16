@@ -116,10 +116,7 @@ interface LightweightSemanticHit {
  * Computes cosine similarity between an already L2-normalized float32 query vector and a stored
  * SQLite vector payload with zero per-row allocations on aligned little-endian Float32 BLOBs.
  */
-function scoreStoredVectorAgainstUnitQuery(
-  unitQuery: Float32Array,
-  rawStored: unknown
-): number {
+function scoreStoredVectorAgainstUnitQuery(unitQuery: Float32Array, rawStored: unknown): number {
   const dimension = unitQuery.length
   if (IS_LITTLE_ENDIAN && typeof rawStored !== 'string') {
     const bytes =

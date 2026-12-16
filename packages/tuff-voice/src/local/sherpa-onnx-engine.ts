@@ -456,15 +456,19 @@ function probeTcpPort(port: number, timeoutMs = 150): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const socket = net.createConnection({ host: '127.0.0.1', port })
     let done = false
+    let timer: NodeJS.Timeout | null = null
     const finish = (ok: boolean): void => {
       if (done)
         return
       done = true
-      clearTimeout(timer)
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       socket.destroy()
       resolve(ok)
     }
-    const timer = setTimeout(() => finish(false), timeoutMs)
+    timer = setTimeout(() => finish(false), timeoutMs)
     timer.unref?.()
     socket.once('connect', () => finish(true))
     socket.once('error', () => finish(false))
@@ -477,6 +481,7 @@ class SherpaResidentWorker {
   private readonly argsBuilder: (port: number) => string[]
   private readonly idleTtlMs: number
   private readonly startupTimeoutMs: number
+  private readonly onDispose?: (worker: SherpaResidentWorker) => void
   private child: ChildProcess | null = null
   private port = 0
   private readyPromise: Promise<void> | null = null
@@ -491,12 +496,14 @@ class SherpaResidentWorker {
     argsBuilder: (port: number) => string[]
     idleTtlMs: number
     startupTimeoutMs: number
+    onDispose?: (worker: SherpaResidentWorker) => void
   }) {
     this.key = params.key
     this.serverBinary = params.serverBinary
     this.argsBuilder = params.argsBuilder
     this.idleTtlMs = params.idleTtlMs
     this.startupTimeoutMs = params.startupTimeoutMs
+    this.onDispose = params.onDispose
   }
 
   get isAlive(): boolean {
@@ -586,7 +593,7 @@ class SherpaResidentWorker {
 
       const inspectBanner = (chunk: string): void => {
         stderrTail = (stderrTail + chunk).slice(-4_000)
-        if (!settled && /(?:Listening on:\s*\d+|Started!)/i.test(chunk)) {
+        if (!settled && /Listening on:\s*\d+|Started!/i.test(chunk)) {
           finish()
         }
       }
@@ -607,9 +614,7 @@ class SherpaResidentWorker {
       })
 
       child.once('close', (code) => {
-        if (residentWorkers.get(this.key) === this) {
-          residentWorkers.delete(this.key)
-        }
+        this.onDispose?.(this)
         this.disposed = true
         this.clearIdleTimer()
         if (!settled) {
@@ -691,6 +696,7 @@ class SherpaResidentWorker {
       const ws = new WebSocket(`ws://127.0.0.1:${this.port}`)
       let settled = false
       let timer: NodeJS.Timeout | null = null
+      let onAbort: (() => void) | null = null
 
       const finish = (
         result?: { text: string, language?: string },
@@ -703,7 +709,9 @@ class SherpaResidentWorker {
           clearTimeout(timer)
           timer = null
         }
-        signal?.removeEventListener('abort', onAbort)
+        if (onAbort) {
+          signal?.removeEventListener('abort', onAbort)
+        }
         if (error) {
           try {
             ws.terminate()
@@ -729,7 +737,7 @@ class SherpaResidentWorker {
 
       // Aborting one utterance terminates ONLY this WebSocket connection and leaves the warm
       // resident server + loaded ONNX weights intact for the next decode.
-      const onAbort = (): void => {
+      onAbort = (): void => {
         finish(
           undefined,
           new LocalEngineError('LOCAL_ENGINE_ABORTED', 'Local transcription was cancelled.'),
@@ -803,9 +811,7 @@ class SherpaResidentWorker {
       return
     this.disposed = true
     this.clearIdleTimer()
-    if (residentWorkers.get(this.key) === this) {
-      residentWorkers.delete(this.key)
-    }
+    this.onDispose?.(this)
     const child = this.child
     this.child = null
     if (child && child.exitCode === null && !child.killed) {
@@ -926,6 +932,11 @@ function acquireResidentWorker(params: {
     argsBuilder: port => buildSherpaWebsocketServerArgs(params.model, port, params.options, language),
     idleTtlMs: params.idleTtlMs,
     startupTimeoutMs: params.startupTimeoutMs,
+    onDispose: (instance) => {
+      if (residentWorkers.get(instance.key) === instance) {
+        residentWorkers.delete(instance.key)
+      }
+    },
   })
   residentWorkers.set(key, worker)
   return worker

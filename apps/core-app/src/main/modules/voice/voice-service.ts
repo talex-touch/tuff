@@ -552,7 +552,11 @@ function polishContextFromActiveApp(info: ActiveAppInfo | null): PolishContext |
  * Waits up to `ms` milliseconds, waking immediately when `stopSignal` fires (resolves cleanly)
  * or when `signal` aborts (rejects with `VOICE_OPERATION_CANCELLED`), clearing the timer on exit.
  */
-function delayUntilSignal(ms: number, signal?: AbortSignal, stopSignal?: AbortSignal): Promise<void> {
+function delayUntilSignal(
+  ms: number,
+  signal?: AbortSignal,
+  stopSignal?: AbortSignal
+): Promise<void> {
   if (signal?.aborted) return Promise.reject(voiceCancellationError())
   if (stopSignal?.aborted) return Promise.resolve()
   return new Promise((resolve, reject) => {

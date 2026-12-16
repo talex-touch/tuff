@@ -251,15 +251,13 @@ describe('official plugin manifest trust boundary', () => {
     // Full-height is plausible for AI answer panels, but that is a judgement the diff
     // should carry, not something the test should absorb quietly.
     //
-    // touch-browser-open:browser-open-settings is the plugin's settings surface: a form
-    // that manages engines, hot-search entries and the default engine, which needs the
-    // full-height view to be usable rather than a squeezed panel.
+    // json-formatter:json-formatter-format and touch-browser-open:browser-open-settings were
+    // migrated from webcontent (`forceMax: true`) to Declarative TuffView IR (`push: true`,
+    // zero WebContentsView spawns), so they no longer require the full-height webcontent contract.
     // touch-music:touch-music is the full-height Vue music player surface migrated from
     // legacy init.json onto manifest.json (sdkapi 261011).
     expect(fullHeightSurfaces.sort()).toEqual([
       'clipboard-history:clipboard-history',
-      'json-formatter:json-formatter-format',
-      'touch-browser-open:browser-open-settings',
       'touch-intelligence:intelligence-ask',
       'touch-intelligence:intelligence-command-registry',
       'touch-intelligence:intelligence-explain',

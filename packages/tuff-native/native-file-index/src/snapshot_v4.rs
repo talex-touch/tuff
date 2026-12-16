@@ -4,13 +4,11 @@ use std::mem::{align_of, size_of};
 use std::path::Path;
 use std::sync::Mutex;
 
-use crate::arena::{
-    ArenaState, ColdMeta, ExtTable, FileStatMeta, HotRecord, hash_dir_id_and_name,
-};
+use crate::arena::{ArenaState, ColdMeta, ExtTable, FileStatMeta, HotRecord, hash_dir_id_and_name};
 use crate::search_pool::SearchPool;
 use crate::snapshot::{
-    MAX_SNAPSHOT_DIR_NODES, MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_RECORDS,
-    MAX_SNAPSHOT_SLAB_BYTES, SNAPSHOT_MAGIC_V4, commit_snapshot_bytes, crc32_ieee, crc32_update,
+    MAX_SNAPSHOT_DIR_NODES, MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_RECORDS, MAX_SNAPSHOT_SLAB_BYTES,
+    SNAPSHOT_MAGIC_V4, commit_snapshot_bytes, crc32_ieee, crc32_update,
 };
 use crate::string_pool::{DirNode, EMPTY_BUCKET, FNV_OFFSET, FNV_PRIME, NO_PARENT, fnv1a_bytes};
 
@@ -247,7 +245,11 @@ impl UnixMmap {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    fn advise_willneed_range_checked(&self, offset: usize, len: usize) -> Result<(), std::io::Error> {
+    fn advise_willneed_range_checked(
+        &self,
+        offset: usize,
+        len: usize,
+    ) -> Result<(), std::io::Error> {
         if len == 0 || offset >= self.len {
             return Ok(());
         }
@@ -713,8 +715,8 @@ fn encode_clean_in_memory_v4(arena: &ArenaState) -> Result<Vec<u8>, String> {
 
     let cold_buckets = build_cold_buckets(arena);
     let ext_blob = encode_ext_table(&arena.exts);
-    let has_stat_metas = !arena.stat_metas.is_empty()
-        && arena.stat_metas.iter().any(|m| m.has_meta != 0);
+    let has_stat_metas =
+        !arena.stat_metas.is_empty() && arena.stat_metas.iter().any(|m| m.has_meta != 0);
     let padded_stats: Vec<FileStatMeta>;
     let stat_slice: &[FileStatMeta] = if !has_stat_metas {
         &[]
@@ -741,14 +743,14 @@ fn encode_clean_in_memory_v4(arena: &ArenaState) -> Result<Vec<u8>, String> {
     let estimated_bytes = MMAP_METADATA_LEN
         + arena.dirs.nodes.len() * size_of::<DirNode>()
         + arena.dirs.slab.len()
-        + dir_buckets.len() * size_of::<u32>()
+        + std::mem::size_of_val(dir_buckets)
         + arena.records.len() * size_of::<HotRecord>()
-        + stat_slice.len() * size_of::<FileStatMeta>()
+        + std::mem::size_of_val(stat_slice)
         + arena.name_slab.len()
         + arena.cold_metas.len() * size_of::<ColdMeta>()
         + arena.cold_slab.len()
         + cold_buckets.len() * size_of::<ColdBucket>()
-        + record_buckets.len() * size_of::<u32>()
+        + std::mem::size_of_val(record_buckets)
         + ext_blob.len()
         + MMAP_SECTION_COUNT * MMAP_ALIGNMENT;
 
@@ -903,7 +905,8 @@ impl MmapArenaBase {
         let header = read_header_from_bytes(bytes)?;
         if &header.magic != SNAPSHOT_MAGIC_V4 {
             return Err(
-                "Invalid or unsupported snapshot header (expected TUFFIDX4 or TUFFIDX3)".to_string(),
+                "Invalid or unsupported snapshot header (expected TUFFIDX4 or TUFFIDX3)"
+                    .to_string(),
             );
         }
         if header.version != SNAPSHOT_V4_MMAP_VERSION {
@@ -912,8 +915,7 @@ impl MmapArenaBase {
                 header.version
             ));
         }
-        let known_flags =
-            MMAP_FLAG_LITTLE_ENDIAN | MMAP_FLAG_HAS_STAT_METAS | MMAP_FLAG_HAS_COLD;
+        let known_flags = MMAP_FLAG_LITTLE_ENDIAN | MMAP_FLAG_HAS_STAT_METAS | MMAP_FLAG_HAS_COLD;
         if (header.flags & MMAP_FLAG_LITTLE_ENDIAN) == 0 {
             return Err("TUFFIDX4 mmap snapshot endianness flag mismatch".to_string());
         }
@@ -960,12 +962,24 @@ impl MmapArenaBase {
             (size_of::<DirNode>(), align_of::<DirNode>(), "dir_nodes"),
             (1, 1, "dir_slab"),
             (size_of::<u32>(), align_of::<u32>(), "dir_buckets"),
-            (size_of::<HotRecord>(), align_of::<HotRecord>(), "hot_records"),
-            (size_of::<FileStatMeta>(), align_of::<FileStatMeta>(), "stat_metas"),
+            (
+                size_of::<HotRecord>(),
+                align_of::<HotRecord>(),
+                "hot_records",
+            ),
+            (
+                size_of::<FileStatMeta>(),
+                align_of::<FileStatMeta>(),
+                "stat_metas",
+            ),
             (1, 1, "name_slab"),
             (size_of::<ColdMeta>(), align_of::<ColdMeta>(), "cold_metas"),
             (1, 1, "cold_slab"),
-            (size_of::<ColdBucket>(), align_of::<ColdBucket>(), "cold_buckets"),
+            (
+                size_of::<ColdBucket>(),
+                align_of::<ColdBucket>(),
+                "cold_buckets",
+            ),
             (size_of::<u32>(), align_of::<u32>(), "record_buckets"),
             (1, 1, "ext_table"),
             (1, 1, "reserved"),
@@ -1017,7 +1031,10 @@ impl MmapArenaBase {
                     "TUFFIDX4 mmap section '{name}' exceeds file bounds ({end_u64} > {map_len})"
                 ));
             }
-            if !base_addr.wrapping_add(desc.offset as usize).is_multiple_of(elem_align) {
+            if !base_addr
+                .wrapping_add(desc.offset as usize)
+                .is_multiple_of(elem_align)
+            {
                 return Err(format!(
                     "TUFFIDX4 mmap section '{name}' pointer is misaligned for element alignment {elem_align}"
                 ));
@@ -1408,9 +1425,7 @@ impl MmapArenaBase {
             if idx == EMPTY_BUCKET {
                 return None;
             }
-            let Some(node) = nodes.get(idx as usize) else {
-                return None;
-            };
+            let node = nodes.get(idx as usize)?;
             if node.full_hash == hash && self.dir_equals(idx, dir) {
                 return Some(idx);
             }
@@ -1552,9 +1567,7 @@ impl MmapArenaBase {
             if idx == EMPTY_BUCKET {
                 return None;
             }
-            let Some(rec) = records.get(idx as usize) else {
-                return None;
-            };
+            let rec = records.get(idx as usize)?;
             if rec.dir_id == dir_id && self.name_bytes(rec) == name_bytes {
                 return Some(idx as usize);
             }
@@ -1574,7 +1587,8 @@ impl MmapArenaBase {
 
 /// Checks if a snapshot file exists and is a flat zero-copy `TUFFIDX4` v2 snapshot.
 pub fn snapshot_file_is_v4_mmap(snapshot_path: &Path) -> bool {
-    if !fs::metadata(snapshot_path).is_ok_and(|m| m.is_file() && m.len() >= MMAP_METADATA_LEN as u64)
+    if !fs::metadata(snapshot_path)
+        .is_ok_and(|m| m.is_file() && m.len() >= MMAP_METADATA_LEN as u64)
     {
         return false;
     }
@@ -1597,7 +1611,10 @@ mod tests {
     fn unique_test_path(tag: &str) -> std::path::PathBuf {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir().join(format!("tuffidx4-mmap-{tag}-{}-{id}.bin", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "tuffidx4-mmap-{tag}-{}-{id}.bin",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -1611,8 +1628,24 @@ mod tests {
 
         let mut arena = ArenaState::new();
         arena.last_scan_ms = 7.25;
-        arena.upsert_with_meta("/Users/dev/docs", "重庆银行Report😀.pdf", false, 300, 4096, 250, true);
-        arena.upsert_with_meta("/Users/dev/src", "file-provider-search.rs", false, 400, 1024, 350, true);
+        arena.upsert_with_meta(
+            "/Users/dev/docs",
+            "重庆银行Report😀.pdf",
+            false,
+            300,
+            4096,
+            250,
+            true,
+        );
+        arena.upsert_with_meta(
+            "/Users/dev/src",
+            "file-provider-search.rs",
+            false,
+            400,
+            1024,
+            350,
+            true,
+        );
         arena.upsert_with_meta("/Users/dev/src", "stale.ts", false, 100, 512, 90, true);
         arena.upsert("/Users/dev/old", "gone.md", false, 50);
         arena.upsert("/Users/dev", "src", true, 200);
@@ -1638,7 +1671,11 @@ mod tests {
         assert_eq!(mounted.active_files, 5);
         assert_eq!(mounted.active_dirs, 1);
         assert_eq!(mounted.last_scan_ms, 7.25);
-        assert_eq!(mounted.records.len(), 0, "cold mmap load must have 0 overlay records");
+        assert_eq!(
+            mounted.records.len(),
+            0,
+            "cold mmap load must have 0 overlay records"
+        );
         assert!(mounted.has_full_path("/Users/dev/docs/重庆银行Report😀.pdf"));
         assert!(mounted.has_full_path("/Users/dev/src/file-provider-search.rs"));
         assert!(mounted.has_full_path("/Users/dev/src"));
@@ -1652,7 +1689,11 @@ mod tests {
         assert_eq!(py.items[0].matched_ranges, vec![vec![0, 4]]);
 
         let fzf = search_arena(&mounted, "fps", 10, None, None);
-        assert!(fzf.items.iter().any(|i| i.name == "file-provider-search.rs"));
+        assert!(
+            fzf.items
+                .iter()
+                .any(|i| i.name == "file-provider-search.rs")
+        );
 
         let ext_res = search_arena(&mounted, "", 10, Some(&vec!["pdf".into()]), Some("file"));
         assert_eq!(ext_res.items.len(), 1);
@@ -1677,8 +1718,24 @@ mod tests {
         let reader_snap = Arc::new(mounted.clone());
 
         // Live CoW mutations on mmap base: add new file, update existing file, delete file & prefix
-        mounted.upsert_with_meta("/Users/dev/live", "fresh-overlay.rs", false, 900, 2048, 880, true);
-        mounted.upsert_with_meta("/Users/dev/src", "file-provider-search.rs", false, 999, 8192, 950, true);
+        mounted.upsert_with_meta(
+            "/Users/dev/live",
+            "fresh-overlay.rs",
+            false,
+            900,
+            2048,
+            880,
+            true,
+        );
+        mounted.upsert_with_meta(
+            "/Users/dev/src",
+            "file-provider-search.rs",
+            false,
+            999,
+            8192,
+            950,
+            true,
+        );
         assert!(mounted.remove_full_path("/Users/dev/src/stale.ts"));
         assert_eq!(mounted.remove_prefix("/Users/dev/old"), 1);
 
@@ -1835,7 +1892,10 @@ mod tests {
         unaligned.extend_from_slice(b"1234567");
         fs::write(&path, &unaligned).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
-        assert!(err.contains("Unaligned"), "expected Unaligned error, got: {err}");
+        assert!(
+            err.contains("Unaligned"),
+            "expected Unaligned error, got: {err}"
+        );
 
         // 3. Single-bit flip in header (including spot_crc32/payload_hash at [52..64]) -> header CRC32 rejection
         for bit_off in [36usize, 52usize, 56usize] {
@@ -1862,7 +1922,10 @@ mod tests {
         bad_tail[last] ^= 0x80;
         fs::write(&path, &bad_tail).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
-        assert!(err.contains("spot CRC32"), "expected spot CRC32 error, got: {err}");
+        assert!(
+            err.contains("spot CRC32"),
+            "expected spot CRC32 error, got: {err}"
+        );
 
         // 5. Single-bit flip in middle of payload -> full payload checksum rejection
         let mut bad_mid = valid.clone();
@@ -1892,7 +1955,10 @@ mod tests {
         bad_sec[48..52].copy_from_slice(&hdr.header_crc32.to_le_bytes());
         fs::write(&path, &bad_sec).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
-        assert!(err.contains("aligned"), "expected alignment error, got: {err}");
+        assert!(
+            err.contains("aligned"),
+            "expected alignment error, got: {err}"
+        );
 
         // 7. Crafted overlapping sections with recomputed header CRC -> overlap check rejects!
         let mut overlap = valid.clone();
@@ -1904,7 +1970,10 @@ mod tests {
         overlap[48..52].copy_from_slice(&hdr2.header_crc32.to_le_bytes());
         fs::write(&path, &overlap).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
-        assert!(err.contains("overlaps"), "expected overlap error, got: {err}");
+        assert!(
+            err.contains("overlaps"),
+            "expected overlap error, got: {err}"
+        );
 
         // 8. Legacy TUFFIDX2 rejected cleanly
         fs::write(&path, b"TUFFIDX2\x00\x00\x00\x00").unwrap();
@@ -1930,7 +1999,12 @@ mod tests {
         let path = unique_test_path("corrupt-dir-sep");
         let mut arena = ArenaState::new();
         for i in 0..48 {
-            arena.upsert(&format!("/Users/dev/d{i}/中"), &format!("f{i}.txt"), false, 100 + i);
+            arena.upsert(
+                &format!("/Users/dev/d{i}/中"),
+                &format!("f{i}.txt"),
+                false,
+                100 + i,
+            );
         }
         let mut raw = encode_snapshot_v4_bytes(&arena).expect("encode valid v4");
         let sections = read_sections_from_bytes(&raw).expect("read sections");
@@ -1942,8 +2016,12 @@ mod tests {
         let clean_base = MmapArenaBase::from_aligned_bytes(&raw, MmapLoadOptions::default())
             .expect("clean mount");
         let target_dir = "/Users/dev/d24/中";
-        let target_dir_id = clean_base.lookup_dir(target_dir).expect("lookup target dir") as usize;
-        let oob_dir_id = clean_base.lookup_dir("/Users/dev/d25/中").expect("lookup oob dir") as usize;
+        let target_dir_id = clean_base
+            .lookup_dir(target_dir)
+            .expect("lookup target dir") as usize;
+        let oob_dir_id = clean_base
+            .lookup_dir("/Users/dev/d25/中")
+            .expect("lookup oob dir") as usize;
 
         let target_off = dir_start + target_dir_id * size_of::<DirNode>();
         let oob_off = dir_start + oob_dir_id * size_of::<DirNode>();
@@ -2044,7 +2122,9 @@ mod tests {
     fn benchmark_tuffidx4_mmap_cold_load_262k_records_under_2ms() {
         let dir_count = 5_243usize;
         let files_per_dir = 50usize; // 262,150 records
-        let exts = ["ts", "tsx", "rs", "md", "pdf", "json", "png", "swift", "py", "txt"];
+        let exts = [
+            "ts", "tsx", "rs", "md", "pdf", "json", "png", "swift", "py", "txt",
+        ];
         let mut groups = Vec::with_capacity(dir_count);
         for d in 0..dir_count {
             let dir = format!("/Users/dev/Workspace/org-{}/repo-{}/sub-{d}", d % 8, d % 64);

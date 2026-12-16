@@ -162,8 +162,8 @@ impl ScreenshotCapability {
             if !attachments.is_empty() {
                 return Err(ProtocolError::attachment_mismatch());
             }
-            let input: ReleaseSessionInput = serde_json::from_value(payload)
-                .map_err(|_| ProtocolError::invalid_argument())?;
+            let input: ReleaseSessionInput =
+                serde_json::from_value(payload).map_err(|_| ProtocolError::invalid_argument())?;
             let stats = self.frame_cache.release(
                 input.session_id.as_deref(),
                 input.frame_ids.as_deref(),
@@ -360,7 +360,10 @@ fn capture_output(
             } else {
                 None
             };
-            (Some((entry.frame_id.clone(), entry.session_id.clone())), wire)
+            (
+                Some((entry.frame_id.clone(), entry.session_id.clone())),
+                wire,
+            )
         } else {
             let wire = if output_opts.return_pixels {
                 Some(Arc::new(raw_bytes))

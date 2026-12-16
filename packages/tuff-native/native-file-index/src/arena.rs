@@ -1005,6 +1005,7 @@ impl ArenaState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert_with_meta(
         &mut self,
         dir: &str,
@@ -1382,8 +1383,7 @@ impl ArenaState {
             let base_dir_count = base.dir_nodes().len();
             for dir_id in 0..base_dir_count {
                 let d_id = dir_id as u32;
-                if has_root_clean
-                    && (base.dir_full_len(d_id) == 0 || base.starts_with_slash(d_id))
+                if has_root_clean && (base.dir_full_len(d_id) == 0 || base.starts_with_slash(d_id))
                 {
                     base_affected_dirs.insert(d_id);
                     continue;
@@ -1626,8 +1626,7 @@ impl ArenaState {
         snapshot_path: &Path,
         options: crate::snapshot_v4::MmapLoadOptions,
     ) -> Result<usize, String> {
-        let (next, info) =
-            crate::snapshot::load_snapshot_mmap_standalone(snapshot_path, options)?;
+        let (next, info) = crate::snapshot::load_snapshot_mmap_standalone(snapshot_path, options)?;
         *self = next;
         Ok(info.active_count)
     }

@@ -471,7 +471,9 @@ function parseCaptureOutput(value: unknown): ProtocolCaptureOutput {
     ...(typeof record.sessionId === 'string' && record.sessionId.length > 0
       ? { sessionId: record.sessionId }
       : {}),
-    ...(typeof record.stride === 'number' && Number.isSafeInteger(record.stride) && record.stride > 0
+    ...(typeof record.stride === 'number' &&
+    Number.isSafeInteger(record.stride) &&
+    record.stride > 0
       ? { stride: record.stride }
       : {}),
     ...(pixelFormat ? { pixelFormat } : {})
@@ -593,9 +595,7 @@ export class NativeScreenshotService {
   }
 
   private hasOperation(name: string): boolean {
-    return Boolean(
-      this.descriptor?.operations?.some((operation) => operation.name === name)
-    )
+    return Boolean(this.descriptor?.operations?.some((operation) => operation.name === name))
   }
 
   hasRawSessionCache(): boolean {
@@ -880,8 +880,10 @@ export class NativeScreenshotService {
               .filter(
                 (
                   entry
-                ): entry is { globalRect: ScreenshotGlobalDipRect; cached: CachedNativeFrameMeta } =>
-                  Boolean(entry.cached)
+                ): entry is {
+                  globalRect: ScreenshotGlobalDipRect
+                  cached: CachedNativeFrameMeta
+                } => Boolean(entry.cached)
               )
           : []
 

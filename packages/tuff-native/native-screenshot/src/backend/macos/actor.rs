@@ -1165,10 +1165,8 @@ fn capture_first_stream_frame(
             bgra_rows_to_packed_bgra(&frame.bgra_bytes, w, h, stride, max_bytes)
                 .map_err(map_system_error)?
         }
-        RawPixelFormat::Rgba8 => {
-            bgra_rows_to_rgba(&frame.bgra_bytes, w, h, stride, max_bytes)
-                .map_err(map_system_error)?
-        }
+        RawPixelFormat::Rgba8 => bgra_rows_to_rgba(&frame.bgra_bytes, w, h, stride, max_bytes)
+            .map_err(map_system_error)?,
     };
     Ok(MacCapturedImage {
         width: frame.width,
@@ -1209,9 +1207,15 @@ fn wait_for_image(
     let max_bytes = usize::try_from(limits.max_static_working_set_bytes())
         .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
     let (sender, receiver) = sync_channel(1);
-    request_capture_image_with_format(filter, configuration, max_bytes, pixel_format, move |result| {
-        let _ = sender.try_send(result);
-    });
+    request_capture_image_with_format(
+        filter,
+        configuration,
+        max_bytes,
+        pixel_format,
+        move |result| {
+            let _ = sender.try_send(result);
+        },
+    );
     let started = std::time::Instant::now();
     loop {
         ensure_active(cancellation)?;
@@ -1337,8 +1341,7 @@ fn composite_pixels(
         let destination_row = output
             .get_mut(output_start..output_end)
             .ok_or_else(|| ScreenshotError::BackendFailed.to_protocol_error())?;
-        destination_row
-            .copy_from_slice(&source.bytes[source_start..source_start + source_stride]);
+        destination_row.copy_from_slice(&source.bytes[source_start..source_start + source_stride]);
     }
     Ok(())
 }

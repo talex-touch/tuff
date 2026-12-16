@@ -4,7 +4,7 @@ import {
   isCloneError,
   summarizeClonePayload
 } from '@talex-touch/utils/common/utils/clone-diagnostics'
-import { hasDocument } from '@talex-touch/utils/env'
+import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { formatPayloadPreview } from '@talex-touch/utils/common/utils/payload-preview'
 import { BROWSER_CONNECTION_EVENT_PREFIX } from '@talex-touch/utils/transport/sdk/domains/browser-connection'
 import { reportPerfToMain } from '~/modules/perf/perf-report'
@@ -84,11 +84,9 @@ function shouldCaptureIpcStacks(): boolean {
   if (cachedCaptureIpcStacks !== null) {
     return cachedCaptureIpcStacks
   }
-  const preloadFlag = (
-    typeof window !== 'undefined'
-      ? (window as { api?: { captureIpcStacks?: boolean } }).api?.captureIpcStacks
-      : undefined
-  )
+  const preloadFlag = hasWindow()
+    ? (window as { api?: { captureIpcStacks?: boolean } }).api?.captureIpcStacks
+    : undefined
   cachedCaptureIpcStacks = preloadFlag === true
   return cachedCaptureIpcStacks
 }

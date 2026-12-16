@@ -54,12 +54,14 @@ export class ElectronScreenshotWindowFactory implements ScreenshotSessionWindowF
    * Prewarms a lightweight hidden overlay window so hotkey capture skips cold BrowserWindow
    * creation (~100-180 ms). Safe to call opportunistically; failures are silently ignored.
    */
-  prewarm(bounds: { x: number; y: number; width: number; height: number } = {
-    x: 0,
-    y: 0,
-    width: 1280,
-    height: 720
-  }): void {
+  prewarm(
+    bounds: { x: number; y: number; width: number; height: number } = {
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 720
+    }
+  ): void {
     if (this.disposed || this.maxWarmPoolSize === 0) return
     this.pruneDestroyedWarmWindows()
     if (this.warmPool.length >= this.maxWarmPoolSize) return
@@ -73,7 +75,10 @@ export class ElectronScreenshotWindowFactory implements ScreenshotSessionWindowF
         show: false
       })
       const browserWindow = touchWindow.window
-      if (typeof browserWindow.hide !== 'function' || typeof browserWindow.setBounds !== 'function') {
+      if (
+        typeof browserWindow.hide !== 'function' ||
+        typeof browserWindow.setBounds !== 'function'
+      ) {
         browserWindow.destroy()
         return
       }

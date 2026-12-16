@@ -48,22 +48,30 @@ describe('shipped plugin manifests', () => {
 })
 
 describe('remote prelude guard', () => {
-  const source = readFileSync(fileURLToPath(new URL('./plugin.ts', import.meta.url)), 'utf8')
+  const pluginSource = readFileSync(fileURLToPath(new URL('./plugin.ts', import.meta.url)), 'utf8')
+  const lifecycleSource = readFileSync(
+    fileURLToPath(new URL('./services/plugin-runtime-lifecycle-service.ts', import.meta.url)),
+    'utf8'
+  )
 
   it('takes the remote branch only when the app is not packaged', () => {
-    expect(source).toContain(
-      'if (!app.isPackaged && this.dev.enable && this.dev.source && this.dev.address)'
+    expect(lifecycleSource).toContain(
+      'if (!app.isPackaged && dev.enable && dev.source && dev.address)'
     )
   })
 
   it('no longer has an unguarded remote branch', () => {
-    // The exact shape it had. Asserting its absence is what catches a revert.
-    expect(source).not.toContain('if (this.dev.enable && this.dev.source && this.dev.address) {')
+    // The exact shape it had. Asserting its absence across both plugin.ts and the extracted
+    // runtime lifecycle service is what catches a revert.
+    expect(pluginSource).not.toContain(
+      'if (this.dev.enable && this.dev.source && this.dev.address) {'
+    )
+    expect(lifecycleSource).not.toContain('if (dev.enable && dev.source && dev.address) {')
   })
 
   it('says why it refused rather than failing silently', () => {
     // A packaged build with a dev manifest now loads the bundled Prelude. Without a log the
     // difference between "dev source ignored" and "dev source used" is invisible.
-    expect(source).toContain('Ignoring dev.source in a packaged build')
+    expect(lifecycleSource).toContain('Ignoring dev.source in a packaged build')
   })
 })

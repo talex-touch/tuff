@@ -16,13 +16,13 @@
     "launcher",
     "talex-touch"
   ],
-  "main": "index.ts",
-  "module": "./index.ts",
   "sideEffects": [
     "./plugin/preload.ts",
     "./plugin/sdk/hooks/bridge.ts",
     "./dist/plugin/preload.mjs"
   ],
+  "main": "index.ts",
+  "module": "./index.ts",
   "files": [
     "LICENSE",
     "account",

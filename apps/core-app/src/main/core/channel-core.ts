@@ -207,7 +207,11 @@ class TouchChannel {
     ipcMain.on(PLUGIN_VIEW_NONCE_CHANNEL, (event, payload) => {
       // Non-blocking async handoff: pushes the per-surface alias + host-bound MessagePort
       // without stalling the plugin renderer main thread.
-      if (payload && typeof payload === 'object' && (payload as { async?: boolean }).async === true) {
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        (payload as { async?: boolean }).async === true
+      ) {
         this.pushPluginViewIdentityPort(event.sender)
         return
       }
@@ -279,10 +283,7 @@ class TouchChannel {
     // Tear down any previous port bound to this WebContents (e.g. after navigation/reload).
     this.disposePluginViewPort(webContents)
 
-    if (
-      typeof MessageChannelMain === 'function' &&
-      typeof webContents.postMessage === 'function'
-    ) {
+    if (typeof MessageChannelMain === 'function' && typeof webContents.postMessage === 'function') {
       const { port1, port2 } = new MessageChannelMain()
       const portId = randomBytes(12).toString('hex')
       const onDestroyed = () => {
@@ -386,11 +387,16 @@ class TouchChannel {
     eventName: string,
     direction: string,
     suppressWarning = false
-  ): { ok: true } | { ok: false; reason: 'serialize_failed' | 'send_failed'; errorMessage: string } {
+  ):
+    | { ok: true }
+    | { ok: false; reason: 'serialize_failed' | 'send_failed'; errorMessage: string } {
     maskOutboundChannelKey(webContents, envelope)
 
     try {
-      if (rawChannel === RAW_PLUGIN_PROCESS_CHANNEL && this.postToLivePluginViewPort(webContents, envelope)) {
+      if (
+        rawChannel === RAW_PLUGIN_PROCESS_CHANNEL &&
+        this.postToLivePluginViewPort(webContents, envelope)
+      ) {
         return { ok: true }
       }
       webContents.send(rawChannel, envelope)
@@ -473,9 +479,7 @@ class TouchChannel {
         }
       }
       const errorMessage = error instanceof Error ? error.message : String(error)
-      channelLog.warn(
-        `[Channel] Error setting returnValue for ${eventName}: ${errorMessage}`
-      )
+      channelLog.warn(`[Channel] Error setting returnValue for ${eventName}: ${errorMessage}`)
     }
   }
 
@@ -828,7 +832,10 @@ class TouchChannel {
               'reply'
             )
             if (!outcome.ok) {
-              if (outcome.errorMessage.includes('EPIPE') || outcome.errorMessage.includes('write')) {
+              if (
+                outcome.errorMessage.includes('EPIPE') ||
+                outcome.errorMessage.includes('write')
+              ) {
                 channelLog.warn(
                   `[Channel] EPIPE error when sending reply for ${rawData.name}: ${outcome.errorMessage}. WebContents may have crashed.`
                 )

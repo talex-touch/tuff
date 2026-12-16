@@ -41,10 +41,7 @@ export interface LocalEmbeddingRuntime {
   isReady(): boolean
   isImageReady(): boolean
   generate(text: string, signal?: AbortSignal): Promise<LocalEmbeddingGeneration>
-  generateBatch(
-    texts: readonly string[],
-    signal?: AbortSignal
-  ): Promise<LocalEmbeddingGeneration[]>
+  generateBatch(texts: readonly string[], signal?: AbortSignal): Promise<LocalEmbeddingGeneration[]>
   generateImage(
     input: LocalEmbeddingImageInput,
     signal?: AbortSignal
@@ -639,7 +636,10 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
         await this.awaitWithAbort(this.startPromise, signal)
         if (this.child && this.ready && (!requireImage || !this.textOnly)) return
       } else {
-        await this.awaitWithAbort(this.startPromise.catch(() => undefined), signal)
+        await this.awaitWithAbort(
+          this.startPromise.catch(() => undefined),
+          signal
+        )
         if (this.child && this.ready && !this.textOnly) return
       }
     }

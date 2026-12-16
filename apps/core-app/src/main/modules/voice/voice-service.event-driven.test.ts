@@ -19,14 +19,16 @@ const mocks = vi.hoisted(() => {
       stoppedReason: 'silence' as const
     })),
     cancelCapture: vi.fn(),
-    subscribeCapture: vi.fn((sessionId: string, listener: (event: NativeAudioCapturePushEvent) => void) => {
-      listeners.set(sessionId, listener)
-      return () => {
-        if (listeners.get(sessionId) === listener) {
-          listeners.delete(sessionId)
+    subscribeCapture: vi.fn(
+      (sessionId: string, listener: (event: NativeAudioCapturePushEvent) => void) => {
+        listeners.set(sessionId, listener)
+        return () => {
+          if (listeners.get(sessionId) === listener) {
+            listeners.delete(sessionId)
+          }
         }
       }
-    }),
+    ),
     disposeSherpaOnnxWorkers: vi.fn(),
     getConfiguredAsrProvider: vi.fn(),
     audioStt: vi.fn(async () => ({

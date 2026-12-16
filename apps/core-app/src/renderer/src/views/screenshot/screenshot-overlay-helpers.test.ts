@@ -200,10 +200,22 @@ describe('screenshot-overlay-helpers', () => {
 
   it('samples RGBA and BGRA pixels directly from in-memory frame buffers without GPU readbacks', () => {
     const rgbaPixels = new Uint8ClampedArray([
-      255, 0, 128, 255, // (0,0) #FF0080
-      10, 20, 30, 255, // (1,0) #0A141E
-      0, 122, 255, 255, // (0,1) #007AFF
-      1, 2, 3, 255 // (1,1) #010203
+      255,
+      0,
+      128,
+      255, // (0,0) #FF0080
+      10,
+      20,
+      30,
+      255, // (1,0) #0A141E
+      0,
+      122,
+      255,
+      255, // (0,1) #007AFF
+      1,
+      2,
+      3,
+      255 // (1,1) #010203
     ])
     const rgba = sampleRgbFromPixelBuffer(
       { data: rgbaPixels, width: 2, height: 2, stride: 8, format: 'rgba' },
@@ -215,8 +227,14 @@ describe('screenshot-overlay-helpers', () => {
     expect(rgba).toEqual({ r: 0, g: 122, b: 255, hex: '#007AFF', rgb: '0, 122, 255' })
 
     const bgraPixels = new Uint8Array([
-      255, 122, 0, 255, // (0,0) BGRA -> RGB (0, 122, 255)
-      30, 20, 10, 255 // (1,0) BGRA -> RGB (10, 20, 30)
+      255,
+      122,
+      0,
+      255, // (0,0) BGRA -> RGB (0, 122, 255)
+      30,
+      20,
+      10,
+      255 // (1,0) BGRA -> RGB (10, 20, 30)
     ])
     const bgra = sampleRgbFromPixelBuffer(
       { data: bgraPixels, width: 2, height: 1, stride: 8, format: 'bgra' },
