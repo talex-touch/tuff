@@ -44,10 +44,15 @@ import {
   UNIFIED_RPC_INVOKE_CHANNEL,
 } from "./constants";
 import {
+  getStaticChannelId,
   isMuxFrame,
   MUX_FRAME_VERSION,
   MuxChannelTable,
   postMuxFrame,
+  type MuxNotifyFrame,
+  type MuxStreamDataFrame,
+  type MuxStreamEndFrame,
+  type MuxStreamErrorFrame,
 } from "./mux-protocol";
 import { isPortChannelEnabled } from "./port-policy";
 import {
@@ -1555,6 +1560,7 @@ export class TuffMainTransport implements ITuffTransportMain {
             );
           }
 
+          const staticCid = getStaticChannelId(eventName);
           return {
             portId: muxLookup.portId,
             send: (message: TransportPortEnvelope) => {
@@ -1563,17 +1569,23 @@ export class TuffMainTransport implements ITuffTransportMain {
                 return false;
               }
               const sid = message.streamId ?? request.streamId;
-              const { cid, ch } = table.encode(eventName);
+              const encoded =
+                staticCid !== undefined
+                  ? { cid: staticCid, ch: undefined as string | undefined }
+                  : table.encode(eventName);
               if (message.type === "data") {
                 const payload = message.payload as { chunk?: unknown } | undefined;
-                return postMuxFrame(liveRecord.port, {
+                const frame: MuxStreamDataFrame = {
                   v: MUX_FRAME_VERSION,
                   t: "s-data",
                   sid,
-                  cid,
-                  ...(ch ? { ch } : {}),
+                  cid: encoded.cid,
                   p: payload?.chunk,
-                });
+                };
+                if (encoded.ch !== undefined) {
+                  frame.ch = encoded.ch;
+                }
+                return postMuxFrame(liveRecord.port, frame);
               }
               if (message.type === "error") {
                 const errPayload = message.payload as
@@ -1581,25 +1593,31 @@ export class TuffMainTransport implements ITuffTransportMain {
                   | undefined;
                 const errMessage =
                   errPayload?.error ?? message.error?.message ?? "Stream error";
-                return postMuxFrame(liveRecord.port, {
+                const frame: MuxStreamErrorFrame = {
                   v: MUX_FRAME_VERSION,
                   t: "s-err",
                   sid,
-                  cid,
-                  ...(ch ? { ch } : {}),
+                  cid: encoded.cid,
                   err: {
                     message: errMessage,
                     ...(errPayload?.code ? { code: errPayload.code } : {}),
                   },
-                });
+                };
+                if (encoded.ch !== undefined) {
+                  frame.ch = encoded.ch;
+                }
+                return postMuxFrame(liveRecord.port, frame);
               }
-              return postMuxFrame(liveRecord.port, {
+              const frame: MuxStreamEndFrame = {
                 v: MUX_FRAME_VERSION,
                 t: "s-end",
                 sid,
-                cid,
-                ...(ch ? { ch } : {}),
-              });
+                cid: encoded.cid,
+              };
+              if (encoded.ch !== undefined) {
+                frame.ch = encoded.ch;
+              }
+              return postMuxFrame(liveRecord.port, frame);
             },
           };
         }
@@ -1975,15 +1993,18 @@ export class TuffMainTransport implements ITuffTransportMain {
     const muxLookup = resolveConfirmedMuxPort(win.webContents, "window");
     if (muxLookup && muxLookup.record.muxChannelTable) {
       const { cid, ch } = muxLookup.record.muxChannelTable.encode(eventName);
-      if (
-        postMuxFrame(muxLookup.record.port, {
-          v: MUX_FRAME_VERSION,
-          t: "notify",
-          cid,
-          ...(ch ? { ch } : {}),
-          ...(payload !== undefined ? { p: payload } : {}),
-        })
-      ) {
+      const frame: MuxNotifyFrame = {
+        v: MUX_FRAME_VERSION,
+        t: "notify",
+        cid,
+      };
+      if (ch !== undefined) {
+        frame.ch = ch;
+      }
+      if (payload !== undefined) {
+        frame.p = payload;
+      }
+      if (postMuxFrame(muxLookup.record.port, frame)) {
         return;
       }
     }
@@ -2102,15 +2123,18 @@ export class TuffMainTransport implements ITuffTransportMain {
     const muxLookup = resolveConfirmedMuxPort(webContents, muxScope, plugin);
     if (muxLookup && muxLookup.record.muxChannelTable) {
       const { cid, ch } = muxLookup.record.muxChannelTable.encode(eventName);
-      if (
-        postMuxFrame(muxLookup.record.port, {
-          v: MUX_FRAME_VERSION,
-          t: "notify",
-          cid,
-          ...(ch ? { ch } : {}),
-          ...(payload !== undefined ? { p: payload } : {}),
-        })
-      ) {
+      const frame: MuxNotifyFrame = {
+        v: MUX_FRAME_VERSION,
+        t: "notify",
+        cid,
+      };
+      if (ch !== undefined) {
+        frame.ch = ch;
+      }
+      if (payload !== undefined) {
+        frame.p = payload;
+      }
+      if (postMuxFrame(muxLookup.record.port, frame)) {
         return true;
       }
     }

@@ -79,9 +79,45 @@ export * from './port-handoff'
 
 export {
   createPluginTuffTransport,
+  createSabRingPair,
   createTuffRendererTransport,
+  isSabAvailable,
+  SAB_FRAME_KIND,
+  SabRingCorruptionError,
+  SabRingReader,
+  SabRingWriter,
+  SabStreamChannel,
   useTuffTransport,
 } from './sdk'
+export type {
+  SabAvailabilityOptions,
+  SabFrameKind,
+  SabRingCorruptionCode,
+  SabRingFrame,
+  SabRingOptions,
+  SabRingPair,
+  SabRingStats,
+  SabSpaceOutcome,
+  SabStreamChannelMode,
+  SabStreamChannelOptions,
+  SabStreamPair,
+  SabStreamPortLike,
+  SabStreamReceiver,
+  SabStreamSender,
+  SabWaitOutcome,
+} from './sdk'
+export {
+  DYNAMIC_CHANNEL_ID_START,
+  getStaticChannelId,
+  getStaticChannelName,
+  isStaticChannelId,
+  isStaticChannelName,
+  STATIC_CHANNEL_COUNT,
+  STATIC_CHANNEL_ID_MAX,
+  STATIC_CHANNEL_ID_MIN,
+  STATIC_CHANNEL_TABLE,
+} from './sdk/static-channel-ids'
+export type { StaticChannelEntry } from './sdk/static-channel-ids'
 export {
   TRANSPORT_BATCH_DISPATCH_EVENT,
   TRANSPORT_MUX_CHANNEL,

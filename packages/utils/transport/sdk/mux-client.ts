@@ -8,6 +8,15 @@ import type {
   TransportBatchResponse,
 } from '../events/types/transport'
 import type { ClientMuxStreamBridge } from './stream/client-runtime'
+import type {
+  MuxBatchRequestFrame,
+  MuxFrame,
+  MuxNotifyFrame,
+  MuxRequestFrame,
+  MuxStreamCancelFrame,
+  MuxStreamStartFrame,
+  MuxStreamStopFrame,
+} from './mux-protocol'
 import { DEFAULT_TIMEOUT } from './constants'
 import {
   collectTransferableBuffers,
@@ -125,7 +134,7 @@ export class MuxPortClient {
     }
   }
 
-  private handleMuxFrame(frame: ReturnType<typeof isMuxFrame> extends true ? never : any): void {
+  private handleMuxFrame(frame: MuxFrame): void {
     switch (frame.t) {
       case 'res': {
         const pending = this.pendingRequests.get(frame.id)
@@ -160,7 +169,7 @@ export class MuxPortClient {
         return
       }
       case 's-data': {
-        if (frame.cid !== undefined || frame.ch !== undefined) {
+        if (frame.ch !== undefined) {
           this.channelTable.decode(frame.cid, frame.ch)
         }
         const handlers = this.activeStreams.get(frame.sid)
@@ -232,18 +241,19 @@ export class MuxPortClient {
         timeout,
       })
 
-      const posted = postMuxFrame(
-        this.port,
-        {
-          v: MUX_FRAME_VERSION,
-          t: 'req',
-          id,
-          cid,
-          ...(ch ? { ch } : {}),
-          ...(payload !== undefined ? { p: payload } : {}),
-        },
-        transferables,
-      )
+      const frame: MuxRequestFrame = {
+        v: MUX_FRAME_VERSION,
+        t: 'req',
+        id,
+        cid,
+      }
+      if (ch !== undefined) {
+        frame.ch = ch
+      }
+      if (payload !== undefined) {
+        frame.p = payload
+      }
+      const posted = postMuxFrame(this.port, frame, transferables)
 
       if (!posted) {
         this.pendingRequests.delete(id)
@@ -269,17 +279,18 @@ export class MuxPortClient {
       autoTransferOwnedViews: options?.autoTransfer === true,
       explicit: options?.transfer,
     })
-    const posted = postMuxFrame(
-      this.port,
-      {
-        v: MUX_FRAME_VERSION,
-        t: 'notify',
-        cid,
-        ...(ch ? { ch } : {}),
-        ...(payload !== undefined ? { p: payload } : {}),
-      },
-      transferables,
-    )
+    const frame: MuxNotifyFrame = {
+      v: MUX_FRAME_VERSION,
+      t: 'notify',
+      cid,
+    }
+    if (ch !== undefined) {
+      frame.ch = ch
+    }
+    if (payload !== undefined) {
+      frame.p = payload
+    }
+    const posted = postMuxFrame(this.port, frame, transferables)
     if (!posted) {
       this.close('post_failed')
     }
@@ -323,19 +334,18 @@ export class MuxPortClient {
         timeout,
       })
 
-      const posted = postMuxFrame(
-        this.port,
-        {
-          v: MUX_FRAME_VERSION,
-          t: 'batch-req',
-          id,
-          cid,
-          ...(ch ? { ch } : {}),
-          strat,
-          items,
-        },
-        transferables,
-      )
+      const frame: MuxBatchRequestFrame = {
+        v: MUX_FRAME_VERSION,
+        t: 'batch-req',
+        id,
+        cid,
+        strat,
+        items,
+      }
+      if (ch !== undefined) {
+        frame.ch = ch
+      }
+      const posted = postMuxFrame(this.port, frame, transferables)
 
       if (!posted) {
         this.pendingBatches.delete(id)
@@ -364,18 +374,19 @@ export class MuxPortClient {
         const transferables = collectTransferableBuffers(payload, {
           autoTransferArrayBuffers: true,
         })
-        const posted = postMuxFrame(
-          this.port,
-          {
-            v: MUX_FRAME_VERSION,
-            t: 's-start',
-            sid: streamId,
-            cid,
-            ...(ch ? { ch } : {}),
-            ...(payload !== undefined ? { p: payload } : {}),
-          },
-          transferables,
-        )
+        const frame: MuxStreamStartFrame = {
+          v: MUX_FRAME_VERSION,
+          t: 's-start',
+          sid: streamId,
+          cid,
+        }
+        if (ch !== undefined) {
+          frame.ch = ch
+        }
+        if (payload !== undefined) {
+          frame.p = payload
+        }
+        const posted = postMuxFrame(this.port, frame, transferables)
         if (!posted) {
           this.close('post_failed')
         }
@@ -384,24 +395,30 @@ export class MuxPortClient {
       sendCancel: (eventName, streamId) => {
         if (this.closed) return false
         const { cid, ch } = this.channelTable.encode(eventName)
-        return postMuxFrame(this.port, {
+        const frame: MuxStreamCancelFrame = {
           v: MUX_FRAME_VERSION,
           t: 's-cancel',
           sid: streamId,
           cid,
-          ...(ch ? { ch } : {}),
-        })
+        }
+        if (ch !== undefined) {
+          frame.ch = ch
+        }
+        return postMuxFrame(this.port, frame)
       },
       sendStop: (eventName, streamId) => {
         if (this.closed) return false
         const { cid, ch } = this.channelTable.encode(eventName)
-        return postMuxFrame(this.port, {
+        const frame: MuxStreamStopFrame = {
           v: MUX_FRAME_VERSION,
           t: 's-stop',
           sid: streamId,
           cid,
-          ...(ch ? { ch } : {}),
-        })
+        }
+        if (ch !== undefined) {
+          frame.ch = ch
+        }
+        return postMuxFrame(this.port, frame)
       },
     }
   }
