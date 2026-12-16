@@ -6,9 +6,10 @@ import { useRoute } from 'vue-router'
 import { useBeginnerGuide } from '~/composables/useBeginnerGuide'
 import { useStartupInfo } from '~/modules/hooks/useStartupInfo'
 import { setupLanguageSync, useLanguage } from '~/modules/lang'
-import Beginner from '~/views/base/begin/Beginner.vue'
-import AppShell from '~/views/layout/AppShell.vue'
 import AppEntrance from './AppEntrance.vue'
+
+const Beginner = defineAsyncComponent(() => import('~/views/base/begin/Beginner.vue'))
+const AppShell = defineAsyncComponent(() => import('~/views/layout/AppShell.vue'))
 
 const STANDALONE_UTILITY_HASH_PREFIXES = ['#/floating-notes', '#/script-runner'] as const
 

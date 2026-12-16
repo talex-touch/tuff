@@ -9,6 +9,7 @@ import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { createRendererLogger } from '../../../../utils/renderer-log'
+import { coreBoxSummonEvent } from './summon-event'
 
 const focusLog = createRendererLogger('CoreBoxFocus')
 
@@ -86,6 +87,14 @@ export function useFocus(options: UseFocusOptions) {
         if (payload && typeof payload.summonId === 'string') setSession(payload.summonId)
       }),
       transport.on(CoreBoxEvents.ui.trigger, (payload) => {
+        if (payload?.show === false) {
+          summonId = null
+          version++
+        } else if (payload?.show === true && typeof payload.summonId === 'string') {
+          setSession(payload.summonId)
+        }
+      }),
+      transport.on(coreBoxSummonEvent, (payload) => {
         if (payload?.show === false) {
           summonId = null
           version++

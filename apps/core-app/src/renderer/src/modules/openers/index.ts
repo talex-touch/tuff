@@ -2,7 +2,7 @@ import type { ComputedRef } from 'vue'
 import { toTfileUrl } from '@talex-touch/utils/network'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { OpenerEvents } from '@talex-touch/utils/transport/events'
-import { watch } from 'vue'
+import { onBeforeUnmount, watch } from 'vue'
 import { openers } from '~/modules/storage/app-storage'
 import { createRendererLogger } from '~/utils/renderer-log'
 
@@ -67,14 +67,34 @@ async function requestOpener(extension: string, attempt = 0): Promise<void> {
 }
 
 export function useOpenerAutoResolve(extension: ComputedRef<string | null | undefined>): void {
+  let deferTimer: ReturnType<typeof setTimeout> | null = null
+  const clearDeferred = (): void => {
+    if (deferTimer !== null) {
+      clearTimeout(deferTimer)
+      deferTimer = null
+    }
+  }
+
   watch(
     extension,
     (ext) => {
+      clearDeferred()
       if (!ext) return
-      void requestOpener(ext)
+      const normalized = ext.replace(/^\./, '').toLowerCase()
+      if (!normalized || openers[normalized] || pendingResolutions.has(normalized)) {
+        return
+      }
+      // Defer uncached opener IPC lookup briefly so rapid result renders and scrolling
+      // never burst main-process LaunchServices queries for transient rows.
+      deferTimer = setTimeout(() => {
+        deferTimer = null
+        void requestOpener(normalized)
+      }, 60)
     },
     { immediate: true }
   )
+
+  onBeforeUnmount(clearDeferred)
 }
 
 export function getOpenerByExtension(extension?: string | null): RemoteOpener | undefined {

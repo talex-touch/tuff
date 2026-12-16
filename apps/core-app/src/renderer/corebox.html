@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      Fallback enforcing Content-Security-Policy matching `main/core/renderer-csp.ts` (#689).
+      Dedicated ultra-light Vue 3 CoreBox entry (`corebox.html`): loads ONLY CoreBox,
+      DivisionBox, and on-demand MetaOverlay fallback without MainWindow bloat.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="
+    default-src 'self' tfile:;
+    script-src 'self' 'unsafe-eval' blob:;
+    connect-src 'self' https://o4508024637620224.ingest.us.sentry.io blob: data: tfile:;
+    img-src 'self' https: data: blob: tfile: file:;
+    font-src 'self' data: blob:;
+    style-src 'self' 'unsafe-inline' blob: data:;
+    style-src-elem 'self' 'unsafe-inline' blob: data:;
+    media-src 'self' blob: data: tfile:;
+    object-src 'none';
+    frame-src blob:;
+    worker-src 'self' blob:;
+    base-uri 'self';
+    form-action 'self';
+  "
+    />
+    <title>Tuff CoreBox</title>
+  </head>
+
+  <body class="core-box">
+    <div id="app"></div>
+    <script type="module" src="/src/entries/corebox/main.ts"></script>
+  </body>
+</html>

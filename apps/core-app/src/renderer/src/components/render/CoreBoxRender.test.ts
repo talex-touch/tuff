@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { TuffItem } from '@talex-touch/utils'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import CoreBoxRender from './CoreBoxRender.vue'
 
@@ -11,6 +11,8 @@ vi.mock('./BoxItem.vue', () => ({
 vi.mock('./WidgetFrame.vue', () => ({
   default: {
     name: 'WidgetFrame',
+    __isTeleport: false,
+    __isKeepAlive: false,
     emits: ['host-action'],
     template:
       "<button class=\"widget-action\" @click=\"$emit('host-action', { actionId: 'select-context-mode', payload: { contextMode: 'stateless' } })\">Use stateless context</button>"
@@ -46,6 +48,7 @@ describe('coreBoxRender widget interactions', () => {
         index: 0
       }
     })
+    await flushPromises()
 
     await wrapper.get('.widget-action').trigger('click')
 

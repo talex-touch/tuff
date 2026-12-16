@@ -1,15 +1,22 @@
 <script setup lang="ts" name="CoreBox">
-// import EmptySearchStatus from '~/assets/svg/EmptySearchStatus.svg'
 import type { IProviderActivate, ITuffIcon, TuffItem } from '@talex-touch/utils'
 import type { CoreBoxPreviewCopyRequest } from '@talex-touch/utils/transport/events/types'
+import type {
+  MetaFlowSelection,
+  MetaPageChangeRequest,
+  MetaShowRequest
+} from '@talex-touch/utils/transport/events/types/meta-overlay'
 import type { ComponentPublicInstance } from 'vue'
 import type { IBoxOptions } from '../../modules/box/adapter'
 import type { IClipboardOptions } from '../../modules/box/adapter/hooks/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { AppEvents, ClipboardEvents, CoreBoxEvents } from '@talex-touch/utils/transport/events'
+import { CoreBoxEvents, FlowEvents } from '@talex-touch/utils/transport/events'
+import { MetaOverlayEvents } from '@talex-touch/utils/transport/events/meta-overlay'
 import { useElementSize } from '@vueuse/core'
 import {
   computed,
+  defineAsyncComponent,
+  effectScope,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -18,69 +25,182 @@ import {
   shallowRef,
   watch
 } from 'vue'
-import { useRouter } from 'vue-router'
-import { toast } from 'vue-sonner'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
-import { useDeferredLoading } from '@talex-touch/tuffex/skeleton'
-import { getStaggerDelay } from './stagger-delay'
-import { TxIcon as TuffIcon } from '@talex-touch/tuffex/icon'
-import { TxPrismGlow } from '@talex-touch/tuffex-fx/prism-glow'
-import { TxBaseSurface } from '@talex-touch/tuffex-fx/base-surface'
 
-import { normalizeCoreBoxIcon } from '~/components/render/icon-color-mode'
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
-import TuffItemAddon from '~/components/render/addon/TuffItemAddon.vue'
-import BoxGrid from '~/components/render/BoxGrid.vue'
 import type { TuffContainerLayout } from '@talex-touch/utils'
-import type { TuffItemSection } from '@talex-touch/utils/core-box'
 import type { CoreBoxPluginUiStatePayload } from '~/modules/plugin/plugin-declarative-ui-events'
 import { coreBoxPluginUiStateEvent } from '~/modules/plugin/plugin-declarative-ui-events'
-import PluginEmptyState from '~/components/render/PluginEmptyState.vue'
-import PluginFormView from '~/components/render/PluginFormView.vue'
-import CoreBoxActionFeedback from '~/components/render/CoreBoxActionFeedback.vue'
-import CoreBoxFooter from '~/components/render/CoreBoxFooter.vue'
-import CoreBoxRender from '~/components/render/CoreBoxRender.vue'
-import CoreBoxSelectionBlock from '~/components/render/CoreBoxSelectionBlock.vue'
 import { appSetting } from '~/modules/storage/app-storage'
-import { isDefaultWidgetRenderer } from '@talex-touch/utils/plugin/widget'
 import { isDivisionBoxMode, windowState } from '~/modules/hooks/core-box'
 import { BoxMode } from '../../modules/box/adapter'
-import { useActionPanel } from '../../modules/box/adapter/hooks/useActionPanel'
 import { useChannel } from '../../modules/box/adapter/hooks/useChannel'
-import { useClipboard } from '../../modules/box/adapter/hooks/useClipboard'
-import { useDetach } from '../../modules/box/adapter/hooks/useDetach'
 import { useFocus } from '../../modules/box/adapter/hooks/useFocus'
 import { useKeyboard } from '../../modules/box/adapter/hooks/useKeyboard'
-import { useListFlip } from '../../modules/box/adapter/hooks/useListFlip'
 import { useMotionGate } from '../../modules/box/adapter/hooks/useMotionGate'
 import {
   captureFlipSnapshot,
   playFlip,
   type FlipSnapshot
-} from '../../modules/box/adapter/hooks/flip-layout'
+} from '../../modules/box/adapter/hooks/flip-layout-loader'
 import { useSearch } from '../../modules/box/adapter/hooks/useSearch'
-import { useResultExposure } from '../../modules/box/adapter/hooks/useResultExposure'
-import { useSelectionBlock } from '../../modules/box/adapter/hooks/useSelectionBlock'
 import { useVisibility } from '../../modules/box/adapter/hooks/useVisibility'
-import {
-  useCoreBoxFooterFeedback,
-  showCoreBoxFooterFeedback
-} from '../../modules/box/meta-actions/footer-feedback'
+import { useCoreBoxFooterFeedback } from '../../modules/box/meta-actions/footer-feedback'
 import { useMetaPanelState } from '../../modules/box/meta-actions/meta-panel-fill'
-import BoxInput from './BoxInput.vue'
-import DivisionBoxHeader from './DivisionBoxHeader.vue'
-import PrefixPart from './PrefixPart.vue'
+import CoreBoxHeader from './CoreBoxHeader.vue'
+import { CoreBoxResultList, TuffItemAddon } from './corebox-result-list-loader'
 import { resolveCoreBoxCompletionDisplay } from './completion-display'
-import TagSection from './tag/TagSection.vue'
+import { ensureCoreBoxExtraIcons } from './extra-icons-loader'
 import { devLog } from '~/utils/dev-log'
 import { useI18n } from 'vue-i18n'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
-import { readPluginEntitySnapshot } from '../../../../shared/plugin-entity'
+
+const PLUGIN_ENTITY_STATES = new Set([
+  'enabled',
+  'disabled',
+  'loading',
+  'failed',
+  'crashed',
+  'dev-disconnected'
+])
+const PLUGIN_ENTITY_ACTIONS = new Set([
+  'plugin-entity:run-feature',
+  'plugin-entity:enable',
+  'plugin-entity:disable',
+  'plugin-entity:reload',
+  'plugin-entity:open-folder',
+  'plugin-entity:open-detail'
+])
+
+function readPluginEntitySnapshotLite(
+  item: TuffItem | null | undefined
+): { primaryAction: PluginEntityActionId } | null {
+  if (!item || item.kind !== 'plugin') return null
+  const candidate = item.meta?.extension?.pluginEntity as
+    | { name?: unknown; state?: unknown; primaryAction?: unknown; features?: unknown }
+    | null
+    | undefined
+  if (!candidate || typeof candidate !== 'object') return null
+  if (typeof candidate.name !== 'string' || !candidate.name) return null
+  if (typeof candidate.state !== 'string' || !PLUGIN_ENTITY_STATES.has(candidate.state)) return null
+  if (
+    typeof candidate.primaryAction !== 'string' ||
+    !PLUGIN_ENTITY_ACTIONS.has(candidate.primaryAction)
+  ) {
+    return null
+  }
+  if (!Array.isArray(candidate.features)) return null
+  return { primaryAction: candidate.primaryAction as PluginEntityActionId }
+}
+
+function normalizeDivisionBoxIcon(icon: unknown): ITuffIcon {
+  if (typeof icon === 'string') {
+    const trimmed = icon.trim()
+    if (trimmed.includes(':') && !trimmed.startsWith('i-') && !trimmed.includes('://')) {
+      return { type: 'class', value: `i-${trimmed.replace(':', '-')}` }
+    }
+    return { type: 'class', value: trimmed || 'i-carbon-application' }
+  }
+  if (icon && typeof icon === 'object' && 'value' in icon) {
+    return icon as ITuffIcon
+  }
+  return { type: 'class', value: 'i-carbon-application' }
+}
+
+type SecondaryActionsMod = typeof import('./corebox-secondary-actions')
+let secondaryActionsMod: SecondaryActionsMod | null = null
+let secondaryActionsPromise: Promise<SecondaryActionsMod> | null = null
+function loadSecondaryActions(): Promise<SecondaryActionsMod> {
+  if (secondaryActionsMod) return Promise.resolve(secondaryActionsMod)
+  if (!secondaryActionsPromise) {
+    secondaryActionsPromise = import('./corebox-secondary-actions').then((mod) => {
+      secondaryActionsMod = mod
+      return mod
+    })
+  }
+  return secondaryActionsPromise
+}
+
+const CoreBoxFooter = defineAsyncComponent(() =>
+  import('~/components/render/CoreBoxFooter.vue').then((m) => m.default)
+)
+const CoreBoxRender = defineAsyncComponent(() =>
+  import('~/components/render/CoreBoxRender.vue').then((m) => m.default)
+)
+const CoreBoxMetaDrawer = defineAsyncComponent(() =>
+  import('./CoreBoxMetaDrawer.vue').then((m) => m.default)
+)
+const BoxGrid = defineAsyncComponent(() =>
+  import('~/components/render/BoxGrid.vue').then((m) => m.default)
+)
+const PluginEmptyState = defineAsyncComponent(() =>
+  import('~/components/render/PluginEmptyState.vue').then((m) => m.default)
+)
+const PluginFormView = defineAsyncComponent(() =>
+  import('~/components/render/PluginFormView.vue').then((m) => m.default)
+)
+
+function useDeferredLoading(
+  source: import('vue').Ref<boolean>,
+  options: { delay?: number; minDuration?: number } = {}
+): import('vue').Ref<boolean> {
+  const delayMs = options.delay ?? 120
+  const minDurationMs = options.minDuration ?? 0
+  const visible = ref(false)
+  let showTimer: ReturnType<typeof setTimeout> | null = null
+  let hideTimer: ReturnType<typeof setTimeout> | null = null
+  let shownAt = 0
+
+  const clearTimers = () => {
+    if (showTimer !== null) {
+      clearTimeout(showTimer)
+      showTimer = null
+    }
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+  }
+
+  watch(
+    source,
+    (active) => {
+      clearTimers()
+      if (active) {
+        if (visible.value) return
+        if (delayMs <= 0) {
+          shownAt = Date.now()
+          visible.value = true
+        } else {
+          showTimer = setTimeout(() => {
+            showTimer = null
+            shownAt = Date.now()
+            visible.value = true
+          }, delayMs)
+        }
+        return
+      }
+      if (!visible.value) return
+      const remaining = Math.max(0, minDurationMs - (Date.now() - shownAt))
+      if (remaining <= 0) {
+        visible.value = false
+      } else {
+        hideTimer = setTimeout(() => {
+          hideTimer = null
+          visible.value = false
+        }, remaining)
+      }
+    },
+    { immediate: true }
+  )
+
+  onBeforeUnmount(clearTimers)
+  return visible
+}
 
 const scrollbar = ref()
 const boxInputRef = ref()
 const transport = useTuffTransport()
-const router = useRouter()
 const { t } = useI18n()
 const { isMac } = useRendererPlatform()
 const boxOptions = reactive<IBoxOptions>({
@@ -210,7 +330,7 @@ function isPluginWidgetRenderItem(item: TuffItem | null | undefined): item is Tu
   if (!custom || !['vue', 'webcomponent', 'arrow'].includes(custom.type) || !custom.content) {
     return false
   }
-  return !isDefaultWidgetRenderer(custom.content)
+  return custom.content !== 'core-preview-card' && custom.content !== 'core-intelligence-answer'
 }
 
 async function handleWidgetHostAction(
@@ -218,137 +338,36 @@ async function handleWidgetHostAction(
   item: TuffItem
 ): Promise<void> {
   if (!payload?.actionId) return
-
-  const meta = (item.meta ?? {}) as NonNullable<TuffItem['meta']> & {
-    payload?: Record<string, unknown>
-  }
-  const actionItem = {
-    ...item,
-    meta: {
-      ...meta,
-      actionId: payload.actionId,
-      payload: {
-        ...(meta.payload ?? {}),
-        ...(payload.payload ?? {})
-      }
-    }
-  }
-
-  const declaredAction = actionItem.actions?.find((action) => action.id === payload.actionId)
-  if (declaredAction?.type === 'navigate') {
-    await actionPanel.executeAction(payload.actionId, actionItem)
-    return
-  }
-
-  const activationState = await transport.send(CoreBoxEvents.item.execute, {
-    eventId: crypto.randomUUID(),
-    item: JSON.parse(JSON.stringify(actionItem)),
-    actionId: payload.actionId
-  })
-  if (activationState !== null && activationState !== undefined) {
-    applyCoreBoxActivationState(activationState)
-  }
-}
-
-function getCoreBoxPluginActivationKey(activation: IProviderActivate): string | null {
-  if (activation.id !== 'plugin-features') return null
-  const meta = activation.meta as Record<string, unknown> | null | undefined
-  const pluginName = typeof meta?.pluginName === 'string' ? meta.pluginName : ''
-  const featureId = typeof meta?.featureId === 'string' ? meta.featureId : ''
-  return pluginName && featureId ? `${pluginName}:${featureId}` : null
-}
-
-function mergeCoreBoxWidgetActivationState(
-  next: IProviderActivate[] | null,
-  previous: IProviderActivate[] | null
-): IProviderActivate[] | null {
-  if (!next?.length || !previous?.length) return next
-
-  return next.map((activation) => {
-    const activationKey = getCoreBoxPluginActivationKey(activation)
-    if (!activationKey) return activation
-    const previousActivation = previous.find(
-      (candidate) => getCoreBoxPluginActivationKey(candidate) === activationKey
-    )
-    if (!previousActivation) return activation
-
-    const nextMeta = (activation.meta ?? {}) as Record<string, unknown>
-    const previousMeta = (previousActivation.meta ?? {}) as Record<string, unknown>
-    const nextFeature = nextMeta.feature as TuffItem | undefined
-    const previousFeature = previousMeta.feature as TuffItem | undefined
-    const widgetFeature = isPluginWidgetRenderItem(nextFeature)
-      ? nextFeature
-      : isPluginWidgetRenderItem(previousFeature)
-        ? previousFeature
-        : null
-    if (!widgetFeature) return activation
-    const activationFeature = isPluginWidgetRenderItem(nextFeature)
-      ? (nextMeta.activationFeature ?? previousMeta.activationFeature ?? previousFeature)
-      : nextFeature
-
-    return {
-      ...previousActivation,
-      ...activation,
-      meta: {
-        ...previousMeta,
-        ...nextMeta,
-        ...(activationFeature ? { activationFeature } : {}),
-        feature: widgetFeature
-      }
-    }
+  const mod = await loadSecondaryActions()
+  await mod.executeWidgetHostAction({
+    payload,
+    item,
+    transport,
+    executeAction: actionPanel.executeAction,
+    applyActivationState: applyCoreBoxActivationState
   })
 }
 
 function applyCoreBoxActivationState(state: unknown): void {
-  const activations = mergeCoreBoxWidgetActivationState(
-    normalizeCoreBoxActivationState(state),
-    activeActivations.value
-  )
-  activeActivations.value = activations
-  const widgetFeature = activations
-    ?.map((activation) => {
-      const feature = (activation.meta as { feature?: TuffItem } | undefined)?.feature
-      return isPluginWidgetRenderItem(feature) ? feature : null
-    })
-    .find((feature): feature is TuffItem => Boolean(feature))
-  if (widgetFeature) {
-    replaceSearchResults([widgetFeature])
-    boxOptions.focus = 0
+  const applyResolved = (mod: SecondaryActionsMod) => {
+    const { activations, widgetFeature } = mod.resolveNextCoreBoxActivations(
+      state,
+      activeActivations.value
+    )
+    activeActivations.value = activations
+    if (widgetFeature) {
+      replaceSearchResults([widgetFeature])
+      boxOptions.focus = 0
+    }
   }
-}
-
-function normalizeCoreBoxActivationState(state: unknown): IProviderActivate[] | null {
-  if (!state) return null
-  if (Array.isArray(state)) return state.length > 0 ? (state as IProviderActivate[]) : null
-  if (typeof state !== 'object') return null
-
-  const activeProviders = (state as { activeProviders?: unknown }).activeProviders
-  if (!Array.isArray(activeProviders) || activeProviders.length === 0) return null
-
-  return activeProviders
-    .map<IProviderActivate | null>((provider) => {
-      if (
-        provider &&
-        typeof provider === 'object' &&
-        typeof (provider as { id?: unknown }).id === 'string'
-      ) {
-        return provider as IProviderActivate
-      }
-
-      if (typeof provider !== 'string' || provider.length === 0) {
-        return null
-      }
-
-      if (provider.startsWith('plugin-features:')) {
-        const pluginName = provider.slice('plugin-features:'.length)
-        return {
-          id: 'plugin-features',
-          meta: pluginName ? { pluginName } : undefined
-        }
-      }
-      return { id: provider }
-    })
-    .filter((activation): activation is IProviderActivate => Boolean(activation))
+  if (secondaryActionsMod) {
+    applyResolved(secondaryActionsMod)
+    return
+  }
+  if (Array.isArray(state)) {
+    activeActivations.value = state.length > 0 ? (state as IProviderActivate[]) : null
+  }
+  void loadSecondaryActions().then(applyResolved)
 }
 
 const widgetRenderItem = computed(() => {
@@ -386,12 +405,61 @@ function handleClipboardChange() {
   handleSearchImmediate()
 }
 
-const {
-  handlePaste,
-  clearClipboard,
-  resetAutoPasteState,
-  cleanup: cleanupClipboard
-} = useClipboard(boxOptions, clipboardOptions, handleClipboardChange, searchVal)
+type ClipboardRuntime = ReturnType<
+  typeof import('../../modules/box/adapter/hooks/useClipboard').useClipboard
+>
+let clipboardScope: ReturnType<typeof effectScope> | null = null
+let clipboardRuntime: ClipboardRuntime | null = null
+let clipboardRuntimePromise: Promise<ClipboardRuntime> | null = null
+
+function ensureClipboardRuntime(): Promise<ClipboardRuntime> {
+  if (clipboardRuntime) return Promise.resolve(clipboardRuntime)
+  if (!clipboardRuntimePromise) {
+    clipboardRuntimePromise = import('../../modules/box/adapter/hooks/useClipboard').then(
+      ({ useClipboard }) => {
+        clipboardScope = effectScope(true)
+        const runtime = clipboardScope.run(() =>
+          useClipboard(boxOptions, clipboardOptions, handleClipboardChange, searchVal)
+        )!
+        clipboardRuntime = runtime
+        return runtime
+      }
+    )
+  }
+  return clipboardRuntimePromise
+}
+
+function handlePaste(options?: {
+  overrideDismissed?: boolean
+  attemptAutoFill?: boolean
+  triggerSearch?: boolean
+}) {
+  return ensureClipboardRuntime().then((rt) => rt.handlePaste(options))
+}
+
+function clearClipboard(options?: { remember?: boolean; clearQuery?: boolean }) {
+  if (clipboardRuntime) {
+    clipboardRuntime.clearClipboard(options)
+    return
+  }
+  clipboardOptions.last = null
+  void ensureClipboardRuntime().then((rt) => rt.clearClipboard(options))
+}
+
+function resetAutoPasteState(): void {
+  if (clipboardRuntime) {
+    clipboardRuntime.resetAutoPasteState()
+    return
+  }
+  void ensureClipboardRuntime().then((rt) => rt.resetAutoPasteState())
+}
+
+function cleanupClipboard(): void {
+  clipboardRuntime?.cleanup?.()
+  clipboardScope?.stop()
+  clipboardScope = null
+  clipboardRuntime = null
+}
 
 const completionDisplay = computed(() => {
   if (
@@ -505,11 +573,8 @@ const divisionBoxProviders = computed<IProviderActivate[]>(() => {
 
   const meta = divisionBoxMeta.value
 
-  // `normalizeCoreBoxIcon` is the same normalizer the CoreBox pill uses: it keeps the declared
-  // icon type (a file icon must stay `file` so the renderer resolves it through `tfile://`
-  // instead of rendering an empty class icon) and repairs iconify/`ri:` class values.
   const icon = meta.icon
-    ? normalizeCoreBoxIcon(meta.icon)
+    ? normalizeDivisionBoxIcon(meta.icon)
     : { type: 'class' as const, value: 'i-carbon-application' }
 
   return [
@@ -664,15 +729,12 @@ const { focusWindowAndInput, focusInput, getSummonId } = useFocus({
 })
 
 function focusCoreBoxInput(): void {
-  if (!shouldShowInput.value) return
+  if (!shouldShowInput.value || inlineMetaVisible.value) return
 
   void nextTick(() => {
+    if (!shouldShowInput.value || inlineMetaVisible.value) return
     const owner = getSummonId()
     focusInput(owner)
-    // Native window.focus() runs shortly after the show event and can move focus back to body.
-    window.setTimeout(() => {
-      if (shouldShowInput.value) focusInput(owner)
-    }, 160)
   })
 }
 
@@ -681,23 +743,8 @@ function handleCoreBoxWindowFocus(): void {
 }
 
 const copyPreviewHandler = async (payload: CoreBoxPreviewCopyRequest) => {
-  if (payload.item) {
-    try {
-      await transport.send(CoreBoxEvents.item.execute, { item: payload.item })
-      toast.success(t('corebox.previewCopied'))
-    } catch {
-      toast.error(t('corebox.copyFailed'))
-    }
-    return
-  }
-
-  if (!payload.value) return
-  try {
-    await transport.send(ClipboardEvents.write, { text: payload.value })
-    toast.success(t('corebox.previewCopied'))
-  } catch {
-    toast.error(t('corebox.copyFailed'))
-  }
+  const mod = await loadSecondaryActions()
+  await mod.copyCoreBoxPreview({ payload, transport, t })
 }
 const unregCopyPreview = transport.on(CoreBoxEvents.preview.copy, copyPreviewHandler)
 
@@ -715,9 +762,9 @@ const handleUIModeExited = (payload?: { resetInput?: boolean }) => {
   }
 
   const owner = getSummonId()
-  setTimeout(() => {
+  void nextTick(() => {
     focusInput(owner)
-  }, 150)
+  })
 }
 const unregUIModeExited = transport.on(CoreBoxEvents.ui.uiModeExited, handleUIModeExited)
 
@@ -747,27 +794,153 @@ async function deactivateProviderVoid(id?: string): Promise<void> {
   await deactivateProvider(id)
 }
 
-// Detach & Flow hooks
-const detach = useDetach({
-  searchVal,
-  res,
-  boxOptions,
-  isUIMode,
-  activeActivations: activeActivationsList,
-  deactivateProvider: deactivateProviderVoid
+// Lazy Detach & Flow runtime (loaded on first ⌘D / Flow trigger, keeping initial CoreBox light)
+type DetachRuntime = ReturnType<
+  typeof import('../../modules/box/adapter/hooks/useDetach').useDetach
+>
+type ActionPanelRuntime = ReturnType<
+  typeof import('../../modules/box/adapter/hooks/useActionPanel').useActionPanel
+>
+
+let detachRuntimePromise: Promise<DetachRuntime> | null = null
+function ensureDetachRuntime(): Promise<DetachRuntime> {
+  if (!detachRuntimePromise) {
+    detachRuntimePromise = import('../../modules/box/adapter/hooks/useDetach').then(
+      ({ useDetach }) =>
+        useDetach({
+          searchVal,
+          res,
+          boxOptions,
+          isUIMode,
+          activeActivations: activeActivationsList,
+          deactivateProvider: deactivateProviderVoid,
+          registerListeners: false,
+          t
+        })
+    )
+  }
+  return detachRuntimePromise
+}
+
+let actionPanelRuntimePromise: Promise<ActionPanelRuntime> | null = null
+function ensureActionPanelRuntime(): Promise<ActionPanelRuntime> {
+  if (!actionPanelRuntimePromise) {
+    actionPanelRuntimePromise = import('../../modules/box/adapter/hooks/useActionPanel').then(
+      ({ useActionPanel }) =>
+        useActionPanel({
+          dispatchFlow: async (item, selection) => {
+            const detachRuntime = await ensureDetachRuntime()
+            await detachRuntime.dispatchFlow(item, selection)
+          },
+          refreshSearch: handleSearchImmediate,
+          onActivationState: applyCoreBoxActivationState,
+          onPrimaryExecute: handleExecute,
+          registerListeners: false,
+          t,
+          navigate: (path) => {
+            void loadSecondaryActions().then((mod) => mod.navigateFromCoreBox(transport, path))
+          }
+        })
+    )
+  }
+  return actionPanelRuntimePromise
+}
+
+const actionPanel = {
+  executeAction: async (actionId: string, item: TuffItem, flow?: MetaFlowSelection) => {
+    const runtime = await ensureActionPanelRuntime()
+    await runtime.executeAction(actionId, item, flow)
+  }
+}
+
+const unregDetachTrigger = transport.on(FlowEvents.triggerDetach, () => {
+  void ensureDetachRuntime().then((runtime) => runtime.handleDetachShortcut?.())
+})
+const unregFlowTrigger = transport.on(FlowEvents.triggerTransfer, () => {
+  void ensureDetachRuntime().then((runtime) => runtime.handleFlowShortcut?.())
+})
+const unregMetaOverlayAction = transport.on(
+  CoreBoxEvents.metaOverlay.itemAction,
+  (data?: { actionId?: string; item?: TuffItem; flow?: MetaFlowSelection }) => {
+    if (!data?.item || !data.actionId) return
+    void ensureActionPanelRuntime().then((runtime) => {
+      if (runtime.handleMetaOverlayAction) {
+        runtime.handleMetaOverlayAction(data)
+      } else if (data.item && data.actionId) {
+        void runtime.executeAction(data.actionId, data.item, data.flow)
+      }
+    })
+  }
+)
+
+function handleLazyDetachEvent(): void {
+  void ensureDetachRuntime().then((runtime) => runtime.handleDetachShortcut?.())
+}
+
+function handleLazyFlowEvent(event: Event): void {
+  void ensureDetachRuntime().then((runtime) => runtime.handleFlowShortcut?.(event))
+}
+
+function handleLazyMetaActionEvent(event: Event): void {
+  const detail = (event as CustomEvent<{ actionId?: string; item?: TuffItem }>).detail
+  if (!detail?.item || !detail.actionId) return
+  void actionPanel.executeAction(detail.actionId, detail.item)
+}
+
+// Inline Vue 3 ⌘K Action Panel & Flow Picker (zero 3rd WebContentsView in normal search mode)
+const inlineMetaVisible = ref(false)
+const inlineMetaRequest = shallowRef<MetaShowRequest | null>(null)
+
+const unregInlineMetaShow = transport.on(MetaOverlayEvents.ui.show, (data: MetaShowRequest) => {
+  if (!data?.item) return { accepted: false }
+  ensureCoreBoxExtraIcons()
+  inlineMetaRequest.value = data
+  inlineMetaVisible.value = true
+  return { accepted: true }
 })
 
-// Action Panel hook
-const actionPanel = useActionPanel({
-  dispatchFlow: detach.dispatchFlow,
-  refreshSearch: handleSearchImmediate,
-  onActivationState: applyCoreBoxActivationState,
-  onPrimaryExecute: handleExecute,
-  navigate: (path) => {
-    void transport.send(CoreBoxEvents.ui.hide, undefined).catch(() => {})
-    void router.push(path).catch(() => {})
-  }
+const unregInlineMetaHide = transport.on(MetaOverlayEvents.ui.hide, () => {
+  inlineMetaVisible.value = false
+  inlineMetaRequest.value = null
+  focusCoreBoxInput()
 })
+
+function handleInlineMetaPageChange(report: MetaPageChangeRequest): void {
+  void transport.send(MetaOverlayEvents.ui.page, report).catch(() => {})
+}
+
+function handleInlineMetaClose(): void {
+  inlineMetaVisible.value = false
+  inlineMetaRequest.value = null
+  void transport.send(MetaOverlayEvents.ui.hide).catch(() => {})
+  focusCoreBoxInput()
+}
+
+function handleInlineMetaExecute(payload: {
+  actionId: string
+  origin: 'builtin' | 'item' | 'plugin'
+  item: TuffItem
+  flow?: MetaFlowSelection
+}): void {
+  inlineMetaVisible.value = false
+  inlineMetaRequest.value = null
+  void transport
+    .send(MetaOverlayEvents.action.execute, {
+      actionId: payload.actionId,
+      itemId: payload.item.id ?? '',
+      item: payload.item,
+      ...(payload.flow ? { flow: payload.flow } : {})
+    })
+    .catch(() => {})
+  focusCoreBoxInput()
+}
+
+watch(
+  () => res.value.length,
+  (len) => {
+    if (len > 0) ensureCoreBoxExtraIcons()
+  }
+)
 
 // The ⌘K panel grew the window for itself: paint the space it added instead of the desktop. And
 // while the card shows a Flow page, everything of CoreBox under it goes out of focus.
@@ -812,19 +985,41 @@ onMounted(() => {
   resetAutoPasteState()
   window.addEventListener('corebox:shown', focusCoreBoxInput)
   window.addEventListener('focus', handleCoreBoxWindowFocus)
+  window.addEventListener('corebox:detach-item', handleLazyDetachEvent)
+  window.addEventListener('corebox:flow-item', handleLazyFlowEvent)
+  window.addEventListener('corebox:meta-action', handleLazyMetaActionEvent)
   focusCoreBoxInput()
+  // Warm result list, footer, clipboard & telemetry chunks right after frame-1 paint.
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      void ensureClipboardRuntime().catch(() => {})
+      void startResultExposure().catch(() => {})
+      void import('./CoreBoxResultList.vue').catch(() => {})
+      void import('~/components/render/CoreBoxFooter.vue').catch(() => {})
+    })
+  }
 })
 
 onBeforeUnmount(() => {
   cleanupClipboard()
+  resultExposureScope?.stop()
+  resultExposureScope = null
   cleanupVisibility()
   unregUIModeExited()
   unregActivationChanged()
   unregFocusInput()
   unregPluginUiState()
   unregCopyPreview()
+  unregDetachTrigger()
+  unregFlowTrigger()
+  unregMetaOverlayAction()
+  unregInlineMetaShow()
+  unregInlineMetaHide()
   window.removeEventListener('corebox:shown', focusCoreBoxInput)
   window.removeEventListener('focus', handleCoreBoxWindowFocus)
+  window.removeEventListener('corebox:detach-item', handleLazyDetachEvent)
+  window.removeEventListener('corebox:flow-item', handleLazyFlowEvent)
+  window.removeEventListener('corebox:meta-action', handleLazyMetaActionEvent)
   if (resWatchTimerId !== null) {
     clearTimeout(resWatchTimerId)
     resWatchTimerId = null
@@ -953,23 +1148,6 @@ watch(activePluginFeatureKey, (nextKey, prevKey) => {
   }
 })
 
-function shouldHideItemSourceBadge(item: TuffItem): boolean {
-  if (addonType.value) return true
-  const activePlugin = activePluginMeta.value.pluginName
-  if (!activePlugin) return false
-  return item.meta?.pluginName === activePlugin || item.source?.name === activePlugin
-}
-
-function getListSectionHeader(items: readonly TuffItem[], index: number): TuffItemSection | null {
-  const current = items[index]
-  const currentSection = current?.section ?? current?.render?.section
-  if (!currentSection?.title) return null
-  if (index === 0) return currentSection
-  const previous = items[index - 1]
-  const previousSection = previous?.section ?? previous?.render?.section
-  return previousSection?.id === currentSection.id ? null : currentSection
-}
-
 function handleDeclarativeFormSubmitted(): void {
   if (pluginUiState.value) {
     pluginUiState.value = { ...pluginUiState.value, form: null }
@@ -1028,7 +1206,7 @@ watch(
       ? undefined
       : item?.kind === 'file'
         ? 'preview'
-        : readPluginEntitySnapshot(item)
+        : readPluginEntitySnapshotLite(item)
           ? 'plugin'
           : hasDeclarativeDetail && allowDeclarativeDetail
             ? 'detail'
@@ -1107,8 +1285,8 @@ async function handlePluginEntityAction(
 function handleFooterPrimaryAction(): void {
   const target = widgetItemToRender.value ?? activeItem.value
   if (!target) return
-  if (addonType.value === 'plugin' && readPluginEntitySnapshot(target)) {
-    const snapshot = readPluginEntitySnapshot(target)
+  if (addonType.value === 'plugin') {
+    const snapshot = readPluginEntitySnapshotLite(target)
     if (snapshot && snapshot.primaryAction !== 'plugin-entity:run-feature') {
       void handlePluginEntityAction(snapshot.primaryAction, target)
       return
@@ -1132,39 +1310,8 @@ function handleFooterOpenActions(): void {
  * outcome matches every other way of opening a result from the box.
  */
 async function handlePreviewOpenWith(applicationId: string): Promise<void> {
-  const filePath = addonItem.value?.meta?.file?.path
-  if (!filePath) return
-
-  if (!applicationId) {
-    showCoreBoxFooterFeedback(t('fileInfo.deepMatchNavigationUnsupported'), 'error')
-    return
-  }
-  try {
-    const match = addonItem.value?.meta?.deepMatch
-    const result = await transport.send(AppEvents.fileIndex.openWith, {
-      path: filePath,
-      applicationId,
-      lineNumber: match?.lineNumber,
-      pageNumber: match?.pageNumber
-    })
-    if (!result.success) {
-      showCoreBoxFooterFeedback(
-        t(
-          result.errorCode === 'FILE_INDEX_OPEN_WITH_NAVIGATION_UNSUPPORTED'
-            ? 'fileInfo.deepMatchNavigationUnsupported'
-            : 'corebox.actions.failed'
-        ),
-        'error'
-      )
-      return
-    }
-  } catch (error) {
-    devLog('[CoreBox] Preview open-with failed')
-    showCoreBoxFooterFeedback(t('corebox.actions.failed'), 'error')
-    return
-  }
-
-  void transport.send(CoreBoxEvents.ui.hide, undefined).catch(() => {})
+  const mod = await loadSecondaryActions()
+  await mod.openCoreBoxPreviewWith({ item: addonItem.value, applicationId, transport, t })
 }
 
 /**
@@ -1293,19 +1440,35 @@ const COMPRESSED_RESULTS_FRACTION = 0.4
 const resultsRootRef = ref<HTMLElement | null>(null)
 const wrapperRef = ref<HTMLElement | null>(null)
 const scrollContentRef = ref<HTMLElement | null>(null)
-const listRef = ref<HTMLElement | null>(null)
-const selectionBlockRef = ref<ComponentPublicInstance | null>(null)
+const resultListRef = ref<{ listRef?: HTMLElement | null } | null>(null)
+const listRef = computed<HTMLElement | null>(() => resultListRef.value?.listRef ?? null)
 const { width: resultsRootWidth } = useElementSize(resultsRootRef)
+const listItemStaggerEnabled = computed(
+  () => appSetting.animation?.listItemStagger === true && !lowBatteryMode.value
+)
 
-useResultExposure({
-  items: res,
-  root: resultsRootRef,
-  query: searchVal,
-  kind: computed(() =>
-    !searchVal.value && !activeActivations.value?.length ? 'recommendation' : 'search'
-  ),
-  surface: () => (isDivisionBoxMode() ? 'division-box' : 'core-box')
-})
+let resultExposureScope: ReturnType<typeof effectScope> | null = null
+let resultExposureStarted = false
+function startResultExposure(): Promise<void> {
+  if (resultExposureStarted) return Promise.resolve()
+  resultExposureStarted = true
+  return import('../../modules/box/adapter/hooks/useResultExposure')
+    .then(({ useResultExposure }) => {
+      resultExposureScope = effectScope(true)
+      resultExposureScope.run(() => {
+        useResultExposure({
+          items: res,
+          root: resultsRootRef,
+          query: searchVal,
+          kind: computed(() =>
+            !searchVal.value && !activeActivations.value?.length ? 'recommendation' : 'search'
+          ),
+          surface: () => (isDivisionBoxMode() ? 'division-box' : 'core-box')
+        })
+      })
+    })
+    .catch(() => {})
+}
 
 /**
  * Width BoxGrid may lay out in, known in the same render that toggles the preview pane, so the
@@ -1348,45 +1511,19 @@ watch(addonType, captureResultsLayout, { flush: 'pre' })
 watch(gridAvailableWidth, captureResultsLayout, { flush: 'pre' })
 
 /**
- * List mode: one selection block moves between the rows (D8), and rows a result update moved
- * slide to their new place (G, behind the result-transition setting), carrying the block with
- * its row. Grid mode keeps the tile highlight and the FLIP above.
- */
-const selectionBlock = useSelectionBlock({
-  container: listRef,
-  block: () => selectionBlockRef.value?.$el as HTMLElement | undefined,
-  focus: () => boxOptions.focus,
-  items: () => res.value,
-  shouldAnimate,
-  pointerIdleHost: wrapperRef
-})
-
-useListFlip({
-  container: listRef,
-  viewport: () => scrollbar.value?.$el as HTMLElement | undefined,
-  items: () => res.value,
-  enabled: () => resultTransitionEnabled.value,
-  shouldAnimate,
-  follower: selectionBlock.follower
-})
-
-/**
  * Whether the list FLIP can play: the setting is on (never on low battery) and the motion gate is
  * open. The list opts out of scroll anchoring then (`item-list--flip`); with it off, the browser's
  * default anchoring keeps rows on screen where they are.
  */
 const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAnimate())
+const getScrollViewportEl = (): HTMLElement | undefined =>
+  scrollbar.value?.$el as HTMLElement | undefined
+const getWrapperEl = (): HTMLElement | null => wrapperRef.value
 </script>
 
 <template>
   <teleport to="body">
-    <TxBaseSurface
-      class="CoreBox-Mask"
-      system-backdrop
-      fake
-      color="var(--tx-fill-color)"
-      :opacity="0.75"
-    />
+    <div class="CoreBox-Mask CoreBox-Mask--surface" aria-hidden="true" />
   </teleport>
 
   <div
@@ -1410,116 +1547,38 @@ const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAn
     <span class="CoreBox-SearchStatus-Live sr-only" role="status" aria-live="polite">{{
       searchStatusMessage
     }}</span>
-    <div class="CoreBox" @paste="() => handlePaste({ overrideDismissed: true })">
-      <!-- DivisionBox Mode Header -->
-      <template v-if="isDivisionBox && showDivisionBoxHeader">
-        <DivisionBoxHeader
-          v-model:search-val="searchVal"
-          :box-options="boxOptions"
-          :show-input="showInput"
-          :placeholder="inputPlaceholder"
-          :providers="effectiveProviders"
-          @deactivate-provider="handleDeactivateProvider"
-        />
-      </template>
-
-      <!-- MainBox Mode Header -->
-      <template v-else>
-        <!-- The header never grows; the window does when results land, so the glow watches the
-             wrapper and retracts the moment the box expands. -->
-        <TxPrismGlow
-          class="CoreBox-SearchGlow"
-          :active="showSearchPulse"
-          :intensity="0.85"
-          :grow-target="wrapperRef"
-        />
-
-        <PrefixPart
-          :providers="activeActivations"
-          @close="handleExit"
-          @deactivate-provider="handleDeactivateProvider"
-        />
-
-        <BoxInput
-          v-if="shouldShowInput"
-          ref="boxInputRef"
-          v-model="searchVal"
-          :box-options="boxOptions"
-        >
-          <template #completion>
-            <div class="text-sm truncate">
-              {{ completionDisplay }}
-            </div>
-          </template>
-        </BoxInput>
-
-        <TagSection
-          v-if="!isUIMode"
-          :box-options="boxOptions"
-          :clipboard-options="clipboardOptions"
-        />
-
-        <div
-          class="CoreBox-Configure"
-          :class="{ 'CoreBox-Configure--input-hidden': !shouldShowInput }"
-        >
-          <!-- The footer's outcome, header-sized. Kept mounted while messages change, as there. -->
-          <Transition name="tx-status-hint">
-            <CoreBoxActionFeedback
-              v-if="headerActionFeedback"
-              class="CoreBox-ActionFeedback"
-              placement="header"
-              :feedback="headerActionFeedback"
-              :animated="shouldAnimate()"
-            />
-          </Transition>
-          <div
-            v-if="shouldShowInput && searchError"
-            class="CoreBox-SearchStatus CoreBox-SearchStatus--error"
-          >
-            <span class="sr-only" role="alert">{{ t('corebox.searchFailed') }}</span>
-            <button
-              class="CoreBox-SearchRetry"
-              type="button"
-              :aria-label="t('corebox.retrySearch')"
-              :title="t('corebox.retrySearch')"
-              @click.stop="handleRetrySearch"
-            >
-              <TuffIcon :icon="{ type: 'class', value: 'i-carbon-renew' }" />
-              <span>{{ t('corebox.searchFailed') }}</span>
-            </button>
-          </div>
-          <!-- The status texts stand in for the glow when motion is degraded (reduced motion or low
-               battery), and only then. Visual only: the announcer on the wrapper speaks for them. -->
-          <div
-            v-else-if="shouldShowInput && showSearchProgress && !searchPulseAnimated"
-            class="CoreBox-SearchStatus CoreBox-SearchStatus--progress"
-            aria-hidden="true"
-          >
-            {{ t('corebox.searching') }}
-          </div>
-          <!-- Rows are up and the files are still coming. -->
-          <div
-            v-else-if="shouldShowInput && showSearchSettling && !searchPulseAnimated"
-            class="CoreBox-SearchStatus CoreBox-SearchStatus--settling"
-            aria-hidden="true"
-          >
-            {{ t('corebox.searchingMore') }}
-          </div>
-          <button
-            v-if="isSendModeActive"
-            class="CoreBox-SendButton"
-            type="button"
-            :disabled="!canSubmitFeaturePrompt"
-            :aria-label="t('corebox.send')"
-            @click.stop="handleSubmitFeaturePrompt"
-          >
-            <TuffIcon :icon="{ type: 'class', value: 'i-ri-send-plane-2-fill' }" />
-          </button>
-          <TuffIcon v-else :icon="pinIcon" :alt="t('corebox.pin')" @click="handleTogglePin" />
-        </div>
-      </template>
-    </div>
+    <CoreBoxHeader
+      ref="boxInputRef"
+      v-model:search-val="searchVal"
+      :is-division-box="isDivisionBox"
+      :show-division-box-header="showDivisionBoxHeader"
+      :show-input="showInput"
+      :input-placeholder="inputPlaceholder"
+      :effective-providers="effectiveProviders"
+      :active-activations="activeActivations"
+      :show-search-pulse="showSearchPulse"
+      :wrapper-el="wrapperRef"
+      :should-show-input="shouldShowInput"
+      :box-options="boxOptions"
+      :clipboard-options="clipboardOptions"
+      :completion-display="completionDisplay"
+      :is-u-i-mode="isUIMode"
+      :header-action-feedback="headerActionFeedback"
+      :should-animate="shouldAnimate"
+      :search-error="searchError"
+      :show-search-progress="showSearchProgress"
+      :show-search-settling="showSearchSettling"
+      :search-pulse-animated="searchPulseAnimated"
+      :is-send-mode-active="isSendModeActive"
+      :can-submit-feature-prompt="canSubmitFeaturePrompt"
+      :pin-icon="pinIcon"
+      @paste="() => handlePaste({ overrideDismissed: true })"
+      @close="handleExit"
+      @deactivate-provider="handleDeactivateProvider"
+      @retry-search="handleRetrySearch"
+      @submit-prompt="handleSubmitFeaturePrompt"
+      @toggle-pin="handleTogglePin"
+    />
 
     <div
       ref="resultsRootRef"
@@ -1594,56 +1653,24 @@ const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAn
                 @select="handleGridSelect"
                 @update:visible-columns="handleGridColumnsChange"
               />
-              <div
+              <CoreBoxResultList
                 v-else
-                ref="listRef"
+                ref="resultListRef"
                 key="list"
-                class="item-list"
-                :class="{
-                  'result-layout-motion': resultTransitionEnabled,
-                  'item-list--flip': listFlipEnabled
-                }"
-              >
-                <template v-for="(item, index) in res" :key="item.id || index">
-                  <div
-                    v-if="getListSectionHeader(res, index)"
-                    class="CoreBox-ListSectionHeader"
-                    role="presentation"
-                    data-testid="list-section-header"
-                  >
-                    <span class="CoreBox-ListSectionTitle">
-                      {{ getListSectionHeader(res, index)?.title }}
-                    </span>
-                    <span
-                      v-if="getListSectionHeader(res, index)?.subtitle"
-                      class="CoreBox-ListSectionSubtitle"
-                    >
-                      {{ getListSectionHeader(res, index)?.subtitle }}
-                    </span>
-                  </div>
-                  <CoreBoxRender
-                    :ref="(el) => setItemRef(el, index)"
-                    :data-flip-key="item.id"
-                    data-flip="move"
-                    :active="boxOptions.focus === index"
-                    :item="item"
-                    :index="index"
-                    :compact="!!addonType"
-                    :hide-source-badge="shouldHideItemSourceBadge(item)"
-                    :class="{
-                      'is-new-item':
-                        appSetting.animation?.listItemStagger === true &&
-                        !lowBatteryMode &&
-                        newItemIds.has(item.id)
-                    }"
-                    :style="{
-                      '--stagger-delay': `${getStaggerDelay(index, res.length)}s`
-                    }"
-                    @trigger="handleItemTrigger(index, item)"
-                  />
-                </template>
-                <CoreBoxSelectionBlock ref="selectionBlockRef" />
-              </div>
+                :items="res"
+                :focus="boxOptions.focus"
+                :compact="!!addonType"
+                :result-transition-enabled="resultTransitionEnabled"
+                :list-flip-enabled="listFlipEnabled"
+                :stagger-enabled="listItemStaggerEnabled"
+                :new-item-ids="newItemIds"
+                :active-plugin-name="activePluginMeta.pluginName"
+                :should-animate="shouldAnimate"
+                :get-viewport-el="getScrollViewportEl"
+                :get-pointer-idle-host="getWrapperEl"
+                :register-item="setItemRef"
+                @trigger="handleItemTrigger"
+              />
             </div>
           </TxScroll>
         </div>
@@ -1675,6 +1702,15 @@ const listFlipEnabled = computed(() => resultTransitionEnabled.value && shouldAn
         />
       </template>
     </div>
+
+    <CoreBoxMetaDrawer
+      v-if="inlineMetaVisible"
+      :visible="inlineMetaVisible"
+      :request="inlineMetaRequest"
+      @close="handleInlineMetaClose"
+      @page-change="handleInlineMetaPageChange"
+      @execute="handleInlineMetaExecute"
+    />
   </div>
 </template>
 
@@ -1880,35 +1916,6 @@ div.CoreBoxRes {
   }
 }
 
-div.CoreBoxRes.CoreBoxRes--widget {
-  overflow: hidden;
-
-  .CoreBoxRes-Main {
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-  }
-
-  .CoreBoxRes-Widget {
-    flex: 1;
-    width: 100%;
-    height: 100%;
-    display: flex;
-  }
-
-  .CoreBoxRender-Widget {
-    width: 100%;
-    height: 100%;
-  }
-
-  .CoreBoxRender-Custom {
-    margin: 0;
-    height: 100%;
-    border-radius: 0;
-    border-color: transparent;
-  }
-}
-
 .CoreBoxFooter-Sticky {
   z-index: 10;
   position: absolute;
@@ -1917,22 +1924,12 @@ div.CoreBoxRes.CoreBoxRes--widget {
   bottom: 0;
 }
 
-// What the sticky footer frosts. CoreBox paints nothing opaque of its own, only the 75% mask over
-// the window material (`.CoreBox-Mask`), and `backdrop-filter` lays its blurred copy over the pixels
-// behind it without removing them: over that translucent backdrop the copy was as translucent, and
-// the rows stayed legible under the footer. This band, the mask's colour at full strength under the
-// rows, gives the blur something opaque to frost, as the `--meta-fill` paint does for a grown window.
-// It moves with the footer (`.CoreBoxFooter-Sticky.display`) and parks out of view with it, keyed
-// off that class through `:has()` rather than CoreBox state: a footer mounted already on screen, as
-// results arrive, shows at once, and so must the band. A class bound from `footerRef` landed a
-// render later and slid the band in under a footer that was already there.
 .CoreBoxRes::before {
   content: '';
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  // `h-44px` in `CoreBoxFooter.vue` (`META_PANEL_FOOTER_HEIGHT`).
   height: 44px;
   z-index: -1;
   background-color: var(--tx-fill-color);
@@ -1945,73 +1942,16 @@ div.CoreBoxRes.CoreBoxRes--widget {
   transition: transform 0.12s ease-out;
 }
 
-.CoreBoxRes-Main > .scroll-area .item-list {
-  // The selection block's containing block and the rows' offsetParent, and a stacking context of
-  // its own, so the block (z-index: -1) paints under every row and over nothing outside the list.
-  position: relative;
-  isolation: isolate;
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-}
-
-// No scroll anchoring on a list the FLIP moves (`useListFlip`). Rows landing above a scrolled list
-// would be held still by the browser adjusting the scroll, and the FLIP, which measures against the
-// list, would then slide them in from a place they were never drawn at. With the FLIP off, the
-// default anchoring keeps the rows on screen where they are.
-.CoreBoxRes-Main > .scroll-area .item-list.item-list--flip {
-  overflow-anchor: none;
-}
-
 .CoreBoxRes-ScrollContent {
   width: 100%;
 }
 
+.CoreBoxRes-Main > .scroll-area .item-list.item-list--flip {
+  overflow-anchor: none;
+}
+
 .CoreBoxRes-ScrollContent.has-footer {
   padding-bottom: 72px;
-}
-
-// Current results mount with the footer; motion never gates content visibility.
-.result-layout-motion {
-  animation: result-layout-in 0.12s ease-out;
-  animation-fill-mode: both;
-}
-
-@keyframes result-layout-in {
-  0% {
-    transform: translateY(8px);
-  }
-  100% {
-    transform: translateY(0);
-  }
-}
-
-// No animation by default for existing items
-.item-list > .CoreBoxRender {
-  animation: none;
-}
-
-// Animation for new items (both initial load and incremental updates)
-.item-list > .CoreBoxRender.is-new-item {
-  animation: item-stagger-in 0.14s ease-out;
-  animation-fill-mode: both;
-  animation-delay: var(--stagger-delay, 0s);
-}
-
-@keyframes item-stagger-in {
-  0% {
-    transform: translateY(10px);
-  }
-  100% {
-    transform: translateY(0);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .result-layout-motion,
-  .item-list > .CoreBoxRender.is-new-item {
-    animation: none;
-  }
 }
 
 div.CoreBox {
@@ -2071,6 +2011,11 @@ div.CoreBox {
   -webkit-app-region: none;
 }
 
+.core-box .CoreBox-Mask--surface {
+  background: var(--tx-fill-color);
+  opacity: 0.75;
+}
+
 // The ⌘K panel grew the window (`useMetaPanelState`). The results have no surface of their own,
 // only the mask above over the window material, so the space the growth added showed a blur of
 // the desktop under the panel's dim. Everything under the header takes the mask's colour at full
@@ -2113,57 +2058,5 @@ div.CoreBox {
 html[data-low-battery-motion='1'] .CoreBox-Wrapper > .CoreBox,
 html[data-low-battery-motion='1'] .CoreBox-Wrapper > .CoreBoxRes {
   transition: none;
-}
-
-// DivisionBox specific styles
-.division-box {
-  // Ensure CoreBox is visible in DivisionBox mode
-  div.CoreBox {
-    display: flex !important;
-    // Remove padding - DivisionBoxHeader handles its own spacing
-    padding: 0 !important;
-
-    // Allow window dragging in DivisionBox header area
-    -webkit-app-region: drag;
-
-    // Make interactive elements clickable
-    .BoxInput,
-    .CoreBox-Configure,
-    .PrefixPart,
-    .DivisionBox-Controls,
-    .DivisionBox-Input,
-    .ActivatedProvidersContainer {
-      -webkit-app-region: no-drag;
-    }
-  }
-
-  .CoreBoxRes {
-    display: flex !important;
-  }
-}
-
-.CoreBox-ListSectionHeader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 16px 3px;
-  user-select: none;
-  pointer-events: none;
-}
-
-.CoreBox-ListSectionTitle {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--tx-text-color-secondary);
-  letter-spacing: 0.02em;
-}
-
-.CoreBox-ListSectionSubtitle {
-  font-size: 11px;
-  color: var(--tx-text-color-placeholder);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

@@ -35,6 +35,12 @@ export interface CoreBoxFocusDiagnosticsOptions {
   readNative: () => CoreBoxFocusNativeSnapshot
   dispatchProbe: (request: CoreBoxFocusProbeRequest) => void
   emit: (record: CoreBoxFocusTelemetryRecord) => void
+  /**
+   * When `false`, disables the 10-probe 100ms timer sweep and noisy info records while still
+   * tracking summon ids and emitting immediate failure records (`failed === true`).
+   * Defaults to `true` when omitted (preserves unit test contracts).
+   */
+  probesEnabled?: boolean
 }
 
 export class CoreBoxFocusDiagnostics {
@@ -58,7 +64,9 @@ export class CoreBoxFocusDiagnostics {
       pending: new Map()
     }
     this.session = session
-    this.emit(session, 'summon', 'pending', 'COREBOX_FOCUS_SUMMON_STARTED')
+    if (this.options.probesEnabled !== false) {
+      this.emit(session, 'summon', 'pending', 'COREBOX_FOCUS_SUMMON_STARTED')
+    }
     return session.id
   }
 
@@ -77,6 +85,10 @@ export class CoreBoxFocusDiagnostics {
     const session = this.session
     if (!session || !this.isCurrent(summonId) || session.shown) return
     session.shown = true
+    if (this.options.probesEnabled === false) {
+      session.closed = true
+      return
+    }
     this.emit(session, 'show', 'success', 'COREBOX_FOCUS_SHOWN')
     session.timer = setTimeout(() => this.launchSample(session), COREBOX_FOCUS_FIRST_SAMPLE_MS)
   }
@@ -90,6 +102,7 @@ export class CoreBoxFocusDiagnostics {
   ): void {
     const session = this.session
     if (!session || session.cancelled || (summonId && session.id !== summonId)) return
+    if (!failed && this.options.probesEnabled === false) return
     this.emit(session, stage, failed ? 'failed' : 'success', code, 0, detail)
   }
 
@@ -129,6 +142,9 @@ export class CoreBoxFocusDiagnostics {
       pending.resolve({})
     }
     session.pending.clear()
+    if (this.options.probesEnabled === false) {
+      return
+    }
     const cancelled = COREBOX_FOCUS_SAMPLE_COUNT - session.completed.size
     for (let index = 1; index <= COREBOX_FOCUS_SAMPLE_COUNT; index++) {
       if (!session.completed.has(index)) {

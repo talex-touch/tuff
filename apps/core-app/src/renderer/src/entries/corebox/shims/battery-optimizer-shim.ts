@@ -1,0 +1,37 @@
+import { useTuffTransport } from '@talex-touch/utils/transport'
+import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { computed, reactive } from 'vue'
+import { appSetting } from '~/modules/storage/app-storage'
+
+const batteryStatusEvent = defineRawEvent<{ onBattery?: boolean; percent?: number }, void>(
+  'power:battery-status'
+)
+
+const batteryStatus = reactive<{ onBattery: boolean; percent: number | null }>({
+  onBattery: false,
+  percent: null
+})
+
+let bound = false
+function ensureBound(): void {
+  if (bound) return
+  bound = true
+  try {
+    useTuffTransport().on(batteryStatusEvent, (payload) => {
+      if (!payload) return
+      if (typeof payload.onBattery === 'boolean') batteryStatus.onBattery = payload.onBattery
+      if (typeof payload.percent === 'number') batteryStatus.percent = payload.percent
+    })
+  } catch {
+    // ignore
+  }
+}
+
+export function useGlobalBatteryOptimizer() {
+  ensureBound()
+  const lowBatteryMode = computed(() => {
+    if (appSetting.animation?.autoDisableOnLowBattery === false) return false
+    return batteryStatus.onBattery && batteryStatus.percent !== null && batteryStatus.percent <= 15
+  })
+  return { batteryStatus, lowBatteryMode }
+}

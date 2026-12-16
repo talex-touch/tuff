@@ -7,14 +7,22 @@ import { MetaOverlayEvents } from '@talex-touch/utils/transport/events/meta-over
 import { useDocumentVisibility } from '@vueuse/core'
 import { nextTick, ref, watch } from 'vue'
 import { appSetting } from '~/modules/storage/app-storage'
+import { setCompositorFrozen } from '~/modules/platform/compositor-freeze'
 import { BoxMode } from '..'
-import { getLatestClipboard } from './useClipboardChannel'
 import { setRendererActivity } from '~/modules/telemetry/renderer-activity'
+import { coreBoxSummonEvent } from './summon-event'
 import {
-  clearImplicitClipboardState,
-  isClipboardDismissed,
-  isClipboardFreshForAutoPaste
-} from './clipboard-autopaste'
+  getVisibilityClipboardToolsSync,
+  loadVisibilityClipboardTools
+} from './visibility-clipboard-loader'
+
+function clearImplicitClipboard(clipboardOptions: IClipboardOptions): void {
+  if (clipboardOptions.activeClipboardSource === 'manual') return
+  clipboardOptions.last = null
+  clipboardOptions.pendingAutoFillItem = null
+  clipboardOptions.detectedAt = null
+  clipboardOptions.activeClipboardSource = null
+}
 
 interface UseVisibilityOptions {
   boxOptions: IBoxOptions
@@ -59,6 +67,7 @@ export function useVisibility(options: UseVisibilityOptions) {
     if (disposed || lastVisibleState === visible) return
     lastVisibleState = visible
     setRendererActivity(visible)
+    setCompositorFrozen(!visible)
     if (visible) {
       void onShow()
     } else {
@@ -78,6 +87,17 @@ export function useVisibility(options: UseVisibilityOptions) {
     nativeVisibilityVersion += 1
     applyVisibility(show)
   })
+  const unregisterCoreBoxSummon = transport.on(coreBoxSummonEvent, (payload) => {
+    if (disposed || !payload || typeof payload !== 'object' || typeof payload.show !== 'boolean') {
+      return
+    }
+    if (payload.triggeredByShortcut) {
+      wasTriggeredByShortcut.value = true
+    }
+    hasNativeVisibilitySignal = true
+    nativeVisibilityVersion += 1
+    applyVisibility(payload.show)
+  })
 
   setRendererActivity(visibility.value === 'visible')
   const visibilityRequestVersion = nativeVisibilityVersion
@@ -96,7 +116,7 @@ export function useVisibility(options: UseVisibilityOptions) {
     clearFocusTimer()
     boxOptions.lastHidden = Date.now()
     wasTriggeredByShortcut.value = false
-    clearImplicitClipboardState(clipboardOptions)
+    clearImplicitClipboard(clipboardOptions)
   }
 
   function checkAutoClear(lastHiddenOverride?: number): void {
@@ -133,35 +153,33 @@ export function useVisibility(options: UseVisibilityOptions) {
     clearFocusTimer()
     checkAutoClear()
 
+    // Focus the search input immediately on the next Vue microtask tick (<0.1ms) without
+    // waiting on a hardcoded 120ms timer or blocking behind a clipboard IPC round-trip.
+    void nextTick(() => {
+      if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
+      boxInputRef.value?.focus?.()
+    })
+
     if (clipboardOptions.activeClipboardSource !== 'manual') {
-      const clipboard = await getLatestClipboard({ refresh: true })
+      const tools = getVisibilityClipboardToolsSync() ?? (await loadVisibilityClipboardTools())
+      if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
+      const clipboard = await tools.getLatestClipboard({ refresh: true })
       if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
       if (clipboard?.content || clipboard?.thumbnail || clipboard?.type === 'files') {
         const canAutoPaste =
-          !isClipboardDismissed(clipboard, clipboardOptions) &&
+          !tools.isClipboardDismissed(clipboard, clipboardOptions) &&
           triggeredByShortcut &&
-          isClipboardFreshForAutoPaste(clipboard, appSetting.tools.autoPaste)
+          tools.isClipboardFreshForAutoPaste(clipboard, appSetting.tools.autoPaste)
 
         if (canAutoPaste) {
           handlePaste({ triggerSearch: true, attemptAutoFill: true })
         } else {
-          clearImplicitClipboardState(clipboardOptions)
+          tools.clearImplicitClipboardState(clipboardOptions)
         }
       } else {
-        clearImplicitClipboardState(clipboardOptions)
+        tools.clearImplicitClipboardState(clipboardOptions)
       }
     }
-
-    if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
-    clearFocusTimer()
-    focusTimer = setTimeout(() => {
-      focusTimer = null
-      if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
-      void nextTick(() => {
-        if (disposed || showGeneration !== visibilityGeneration || lastVisibleState !== true) return
-        boxInputRef.value?.focus?.()
-      })
-    }, 120)
   }
 
   watch(
@@ -180,6 +198,7 @@ export function useVisibility(options: UseVisibilityOptions) {
       clearFocusTimer()
       unregisterShortcutTrigger?.()
       unregisterCoreBoxTrigger?.()
+      unregisterCoreBoxSummon?.()
     }
   }
 }

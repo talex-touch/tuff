@@ -3,7 +3,7 @@ import type { TuffItem } from '@talex-touch/utils'
 import type { IBoxOptions } from '../../modules/box/adapter'
 import type * as VueUse from '@vueuse/core'
 import type * as Vue from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, type Ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -265,7 +265,7 @@ describe('CoreBox declarative middle-layer integration', () => {
       featureId: 'palette',
       layout: { mode: 'grid', columns: 4, aspectRatio: '1:1' }
     })
-    await nextTick()
+    await flushPromises()
     expect(wrapper.get('.declarative-grid-stub').attributes('data-columns')).toBe('4')
 
     // 3. Push declarative form -> mounts PluginFormView and closes detail pane
@@ -279,7 +279,7 @@ describe('CoreBox declarative middle-layer integration', () => {
         fields: [{ key: 'secret', type: 'secret', title: 'Secret', required: true }]
       }
     })
-    await nextTick()
+    await flushPromises()
     expect(wrapper.get('.plugin-form-stub').attributes('data-form-id')).toBe('totp-add')
     expect(wrapper.get('.item-addon-stub').attributes('data-type')).toBe('none')
 
@@ -294,7 +294,7 @@ describe('CoreBox declarative middle-layer integration', () => {
         openPreferences: true
       }
     })
-    await nextTick()
+    await flushPromises()
     expect(wrapper.get('.plugin-empty-stub').attributes('data-empty-kind')).toBe('setup')
 
     wrapper.unmount()

@@ -1,5 +1,4 @@
 import type { StorageCache } from './storage-cache'
-import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { createLogger } from '../../utils/logger'
 
 const storagePollingLog = createLogger('Storage').child('Polling')
@@ -15,18 +14,20 @@ interface PersistFailureState {
 }
 
 /**
- * StoragePollingService - Periodic persistence service
+ * StoragePollingService - Demand-scheduled dirty config persistence service.
  *
- * Periodically saves dirty configs to the active primary backend
+ * Uses a single coalesced dirty timeout armed ONLY when configs are modified or awaiting retry,
+ * guaranteeing 0 Hz idle timer wakeups when storage is clean.
  */
 export class StoragePollingService {
-  private static readonly pollingService = PollingService.getInstance()
   private cache: StorageCache
   private saveFn: (name: string) => Promise<number>
   private isRunning = false
   private pollingInterval: number
-  private readonly pollingTaskId = 'storage.polling'
-  private pendingWidgetCalls = new Map<string, string>()
+  private flushTimer: NodeJS.Timeout | null = null
+  private saveInFlight = false
+  private rescheduleAfterInFlight = false
+  private pendingWidgetTimers = new Map<string, NodeJS.Timeout>()
   private persistFailures = new Map<string, PersistFailureState>()
 
   constructor(
@@ -41,10 +42,13 @@ export class StoragePollingService {
 
   notifyConfigChanged(name: string): void {
     this.persistFailures.delete(name)
+    if (this.isRunning) {
+      this.scheduleFlush(this.pollingInterval)
+    }
   }
 
   /**
-   * Start polling service
+   * Start demand-scheduled persistence (0 Hz when clean; arms only if dirty configs exist).
    */
   start(): void {
     if (this.isRunning) {
@@ -52,25 +56,17 @@ export class StoragePollingService {
     }
 
     this.isRunning = true
-    storagePollingLog.info('Started polling service', {
-      meta: { intervalSeconds: this.pollingInterval / 1000 }
+    storagePollingLog.info('Started demand-scheduled storage persistence service', {
+      meta: { coalesceDelaySeconds: this.pollingInterval / 1000 }
     })
 
-    StoragePollingService.pollingService.register(this.pollingTaskId, () => this.performSave(), {
-      interval: this.pollingInterval,
-      unit: 'milliseconds',
-      lane: 'io',
-      backpressure: 'coalesce',
-      dedupeKey: this.pollingTaskId,
-      maxInFlight: 1,
-      timeoutMs: 15_000,
-      jitterMs: 150
-    })
-    StoragePollingService.pollingService.start()
+    if (this.cache.getDirtyConfigs().length > 0) {
+      this.scheduleFlush(this.pollingInterval)
+    }
   }
 
   /**
-   * Stop polling and perform final save
+   * Stop demand-scheduled persistence and perform final save.
    */
   async stop(): Promise<void> {
     if (!this.isRunning) {
@@ -78,10 +74,75 @@ export class StoragePollingService {
     }
 
     this.isRunning = false
-
-    StoragePollingService.pollingService.unregister(this.pollingTaskId)
+    this.clearFlushTimer()
+    for (const timer of this.pendingWidgetTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.pendingWidgetTimers.clear()
 
     await this.forceSave()
+  }
+
+  private clearFlushTimer(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer)
+      this.flushTimer = null
+    }
+  }
+
+  private scheduleFlush(delayMs: number): void {
+    if (!this.isRunning) return
+    if (this.saveInFlight) {
+      this.rescheduleAfterInFlight = true
+      return
+    }
+    if (this.flushTimer) {
+      // Already armed; keep earliest pending flush.
+      return
+    }
+
+    const safeDelay = Math.max(50, Math.floor(delayMs))
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null
+      void this.runScheduledSave()
+    }, safeDelay)
+    this.flushTimer.unref?.()
+  }
+
+  private computeNextDirtyDelayMs(now: number): number | null {
+    const dirtyConfigs = this.cache.getDirtyConfigs()
+    if (dirtyConfigs.length === 0) return null
+
+    let earliestDelayMs: number | null = null
+    for (const name of dirtyConfigs) {
+      const failure = this.persistFailures.get(name)
+      if (failure?.quarantined) continue
+      const delay = failure ? Math.max(50, failure.nextRetryAt - now) : this.pollingInterval
+      if (earliestDelayMs === null || delay < earliestDelayMs) {
+        earliestDelayMs = delay
+      }
+    }
+    return earliestDelayMs
+  }
+
+  private async runScheduledSave(): Promise<void> {
+    if (!this.isRunning || this.saveInFlight) return
+    this.saveInFlight = true
+    this.rescheduleAfterInFlight = false
+    try {
+      await this.performSave()
+    } finally {
+      this.saveInFlight = false
+      if (this.isRunning) {
+        const nextDelay = this.computeNextDirtyDelayMs(Date.now())
+        if (nextDelay !== null) {
+          this.scheduleFlush(nextDelay)
+        } else if (this.rescheduleAfterInFlight && this.cache.getDirtyConfigs().length > 0) {
+          this.scheduleFlush(this.pollingInterval)
+        }
+      }
+      this.rescheduleAfterInFlight = false
+    }
   }
 
   private async performSave(): Promise<void> {
@@ -180,9 +241,10 @@ export class StoragePollingService {
   }
 
   /**
-   * Force save all dirty configs immediately
+   * Force save all dirty configs immediately.
    */
   async forceSave(): Promise<void> {
+    this.clearFlushTimer()
     const dirtyConfigs = this.cache.getDirtyConfigs()
 
     if (dirtyConfigs.length === 0) {
@@ -208,29 +270,19 @@ export class StoragePollingService {
   }
 
   /**
-   * Update polling interval
+   * Update coalesce flush delay.
    */
   setInterval(ms: number): void {
     this.pollingInterval = ms
 
-    if (this.isRunning) {
-      StoragePollingService.pollingService.unregister(this.pollingTaskId)
-      StoragePollingService.pollingService.register(this.pollingTaskId, () => this.performSave(), {
-        interval: this.pollingInterval,
-        unit: 'milliseconds',
-        lane: 'io',
-        backpressure: 'coalesce',
-        dedupeKey: this.pollingTaskId,
-        maxInFlight: 1,
-        timeoutMs: 15_000,
-        jitterMs: 150
-      })
-      StoragePollingService.pollingService.start()
+    if (this.isRunning && this.flushTimer) {
+      this.clearFlushTimer()
+      this.scheduleFlush(this.pollingInterval)
     }
   }
 
   /**
-   * Get current status (for debugging)
+   * Get current status (for debugging).
    */
   getStatus(): {
     isRunning: boolean
@@ -245,41 +297,21 @@ export class StoragePollingService {
   }
 
   /**
-   * Schedule a widget update with deduplication
-   * Short-interval calls to the same widget only execute the last one
+   * Schedule a widget update with deduplication.
+   * Short-interval calls to the same widget only execute the last one.
    */
   scheduleWidgetUpdate(widgetId: string, callback: () => void): void {
-    // Cancel previous pending call for this widget
-    const existing = this.pendingWidgetCalls.get(widgetId)
+    const existing = this.pendingWidgetTimers.get(widgetId)
     if (existing) {
-      StoragePollingService.pollingService.unregister(existing)
+      clearTimeout(existing)
     }
 
-    const taskId = `storage.widget.${widgetId}`
+    const timer = setTimeout(() => {
+      this.pendingWidgetTimers.delete(widgetId)
+      callback()
+    }, 100)
+    timer.unref?.()
 
-    StoragePollingService.pollingService.register(
-      taskId,
-      () => {
-        try {
-          callback()
-        } finally {
-          StoragePollingService.pollingService.unregister(taskId)
-          this.pendingWidgetCalls.delete(widgetId)
-        }
-      },
-      {
-        interval: 60_000,
-        unit: 'milliseconds',
-        initialDelayMs: 100,
-        lane: 'maintenance',
-        backpressure: 'latest_wins',
-        dedupeKey: taskId,
-        maxInFlight: 1,
-        timeoutMs: 5_000
-      }
-    )
-    StoragePollingService.pollingService.start()
-
-    this.pendingWidgetCalls.set(widgetId, taskId)
+    this.pendingWidgetTimers.set(widgetId, timer)
   }
 }

@@ -12,7 +12,7 @@ import {
   resolveCoreBoxIconColor,
   shouldRenderCoreBoxIconColorful
 } from './icon-color-mode'
-import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
+import { sanitizePluginSvg, validateSwatchColor } from './declarative-icon-safety'
 import ItemSubtitle from './ItemSubtitle.vue'
 import PluginHostTicker from './PluginHostTicker.vue'
 import { formatRecommendationEvidence } from './recommendation-evidence'
@@ -82,6 +82,15 @@ const matchAlias = computed(() => {
     matchResult: ranges
   }
 })
+
+const highlightedTitleHtml = computed(() =>
+  renderHighlightedTextHtml(resolvedTitle.value, props.item.meta?.extension?.matchResult)
+)
+const highlightedAliasHtml = computed(() =>
+  matchAlias.value
+    ? renderHighlightedTextHtml(matchAlias.value.text, matchAlias.value.matchResult)
+    : ''
+)
 
 const displayIcon = computed<ITuffIcon>(() => normalizeCoreBoxIcon(props.render?.basic?.icon))
 
@@ -277,15 +286,9 @@ const itemTicker = computed(() => {
       <!-- eslint-disable vue/no-v-html -->
       <h5 class="BoxItemTitle text-sm font-semibold truncate">
         <!-- eslint-disable-next-line vue/no-v-html -->
-        <span
-          v-html="renderHighlightedTextHtml(resolvedTitle, props.item.meta?.extension?.matchResult)"
-        />
+        <span v-html="highlightedTitleHtml" />
         <!-- eslint-disable-next-line vue/no-v-html -->
-        <span
-          v-if="matchAlias"
-          class="BoxItemMatchAlias"
-          v-html="renderHighlightedTextHtml(matchAlias.text, matchAlias.matchResult)"
-        />
+        <span v-if="matchAlias" class="BoxItemMatchAlias" v-html="highlightedAliasHtml" />
       </h5>
       <!-- eslint-enable vue/no-v-html -->
       <div v-if="isNoticeItem" class="BoxItemNoticeMeta">

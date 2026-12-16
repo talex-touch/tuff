@@ -9,8 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, ref } from 'vue'
 import { BoxMode } from '..'
 import { estimateFlowTargetsPanelHeight } from '../../meta-actions/meta-flow-page'
+import { buildCoreBoxMetaShowRequest } from './meta-show-request'
 import {
-  buildCoreBoxMetaShowRequest,
   clearCoreBoxAttachment,
   handleCoreBoxEscapeKey,
   hasCoreBoxAttachment,

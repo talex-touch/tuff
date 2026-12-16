@@ -58,6 +58,7 @@ import { createMainPrivacyRetentionPolicyStore } from './privacy/retention-polic
 import { getPermissionModule } from './permission'
 import { getMainConfig, isMainStorageReady, subscribeMainConfig } from './storage'
 import { activeAppService } from './system/active-app'
+import { foregroundAppSnapshotStore } from './system/foreground-app-snapshot'
 import { getLocale } from '../utils/i18n-helper'
 import { getClipboardPorts } from './clipboard/clipboard-ports'
 import {
@@ -855,6 +856,10 @@ export class ClipboardModule extends BaseModule {
   }
 
   private getActiveAppSnapshot(): Awaited<ReturnType<typeof activeAppService.getActiveApp>> | null {
+    const instantForeground = foregroundAppSnapshotStore.get()?.app
+    if (instantForeground) {
+      return instantForeground
+    }
     const now = Date.now()
     if (this.activeAppCache && now - this.activeAppCache.fetchedAt < this.activeAppCacheTtlMs) {
       return this.activeAppCache.value
@@ -995,7 +1000,9 @@ export class ClipboardModule extends BaseModule {
 
     this.updateClipboardPolling(true)
     this.ensureActiveAppRefreshTask()
-    this.scheduleActiveAppRefresh()
+    if (process.platform !== 'darwin') {
+      this.scheduleActiveAppRefresh()
+    }
     // Bounded: shouldSkipUnchangedCapture only works while the native watcher is
     // active, so a gate that never drains would leave every CoreBox-show
     // baseline doing a synchronous Electron clipboard read on the main thread --
@@ -1009,6 +1016,11 @@ export class ClipboardModule extends BaseModule {
   }
 
   private ensureActiveAppRefreshTask(): void {
+    // On macOS, frontmost application metadata is read directly via NSWorkspace snapshot
+    // on demand during clipboard capture instead of waking every 1.5s in the background.
+    if (process.platform === 'darwin') {
+      return
+    }
     if (pollingService.isRegistered(CLIPBOARD_ACTIVE_APP_REFRESH_TASK_ID)) {
       return
     }

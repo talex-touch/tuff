@@ -677,4 +677,36 @@ describe('buildMetaActionModel — declarative groups, confirm prompts, and shor
     const copyUriRow = model.rows.find((row) => row.id === 'copy-uri')
     expect(copyUriRow ? metaActionShortcutLabels(copyUriRow, true) : []).toContain('⌘⇧U')
   })
+
+  it('synthesizes stripped default file actions for folder items and merges with retained custom actions', () => {
+    const slimFolder = {
+      id: 'folder-1',
+      kind: 'folder',
+      source: { type: 'file', id: 'file-provider', name: 'Files' },
+      render: { mode: 'default', basic: { title: 'Projects', subtitle: '/Users/me/Projects' } },
+      meta: { file: { path: '/Users/me/Projects' } }
+    } as TuffItem
+
+    const folderModel = buildMetaActionModel(buildMetaShowRequest(slimFolder), {
+      platform: 'darwin'
+    })
+    expect(folderModel.rows.map((r) => r.id)).toContain('file-copy-path')
+    expect(folderModel.rows.map((r) => r.id)).toContain('open-folder')
+
+    const slimFileWithCustom = {
+      id: 'file-custom-1',
+      kind: 'file',
+      source: { type: 'file', id: 'file-provider', name: 'Files' },
+      render: { mode: 'default', basic: { title: 'notes.md', subtitle: '/Users/me/notes.md' } },
+      actions: [{ id: 'open-with:vscode', type: 'open', label: 'Open with VS Code' }],
+      meta: { file: { path: '/Users/me/notes.md' } }
+    } as TuffItem
+
+    const mergedReq = buildMetaShowRequest(slimFileWithCustom)
+    const ids = mergedReq.itemActions?.map((a) => a.id) ?? []
+    expect(ids).toContain('open-file')
+    expect(ids).toContain('open-folder')
+    expect(ids).toContain('file-copy-path')
+    expect(ids).toContain('open-with:vscode')
+  })
 })

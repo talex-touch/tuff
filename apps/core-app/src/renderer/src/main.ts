@@ -24,6 +24,8 @@ import { resolveLoadedMessageText } from '~/modules/lang/i18n'
 import { readLanguagePreference, setupI18n, setupLanguageFollow } from '~/modules/lang'
 import { registerNotificationHub } from '~/modules/notification/notification-hub'
 import { registerAccessibilitySupport } from '~/modules/platform/accessibility-support'
+import { installCompositorFreeze } from '~/modules/platform/compositor-freeze'
+import { registerLazyWidgetRegistry } from '~/modules/plugin/widget-registry-loader'
 import { waitForHydrationSoftTimeout } from '~/modules/startup/hydration-timeout'
 import { announceRendererReadyAfterRouter } from '~/modules/startup/renderer-ready'
 import { createCoreAppFormHost } from '~/modules/tuffex/form-host'
@@ -33,7 +35,6 @@ import { createRendererLogger } from '~/utils/renderer-log'
 
 import App from './App.vue'
 
-import '~/modules/plugin/widget-registry'
 import './assets/main.css'
 import '@talex-touch/tuffex/base.css'
 import '~/styles/index.scss'
@@ -44,7 +45,10 @@ import '~/styles/accessibility.scss'
 import 'vue-sonner/style.css'
 import 'uno.css'
 
-import 'virtual:unocss-devtools'
+if (import.meta.env.DEV) {
+  // @ts-expect-error virtual module injected by unocss/vite in DEV
+  void import('virtual:unocss-devtools')
+}
 
 setRuntimeEnv(import.meta.env as Record<string, string | undefined>)
 registerTuffexFxSurface()
@@ -99,8 +103,10 @@ let lifecycleEventsRegistered = false
 /** Only ever an origin for `URL` to resolve a route against; nothing is fetched from it. */
 const DESTINATION_ROUTE_BASE = 'http://tuff.local'
 
+installCompositorFreeze()
 registerNotificationHub(transport)
 registerAccessibilitySupport(transport)
+registerLazyWidgetRegistry(transport)
 registerMainWindowSideEffects()
 registerLifecycleEvents()
 reportContentSecurityPolicyViolations()
