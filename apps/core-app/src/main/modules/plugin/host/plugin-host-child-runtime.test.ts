@@ -1183,7 +1183,11 @@ describe('plugin Prelude child VM', () => {
     expect(clipboardBuild).not.toContain('__esModule')
 
     const scripts = [
-      { name: 'clipboard-history', scriptContent: clipboardBuild, methods: [] }
+      {
+        name: 'clipboard-history',
+        scriptContent: clipboardBuild,
+        methods: ['onFeatureTriggered', 'onItemAction', 'onDestroy']
+      }
     ] as const
 
     for (const script of scripts) {
