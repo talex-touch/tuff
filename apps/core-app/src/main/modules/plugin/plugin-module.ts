@@ -1,9 +1,5 @@
 import type { MaybePromise, ModuleInitContext, ModuleKey } from '@talex-touch/utils'
-import type {
-  IPluginManager,
-  ITouchPlugin,
-  PluginInstallConfirmResponse
-} from '@talex-touch/utils/plugin'
+import type { IPluginManager, ITouchPlugin } from '@talex-touch/utils/plugin'
 import type {
   PluginInstallRequest,
   PluginInstallSummary
@@ -11,8 +7,7 @@ import type {
 import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import type {
   PluginApiUninstallRequest,
-  PluginApiUninstallResponse,
-  PluginInstallSourceResponse
+  PluginApiUninstallResponse
 } from '@talex-touch/utils/transport/events/types'
 import type { PluginWithSource } from '../../service/store-api.service'
 import path from 'node:path'
@@ -22,13 +17,13 @@ import fse from 'fs-extra'
 import { sleep } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { parseManifestPermissions } from '@talex-touch/utils/permission'
-import { PluginStatus } from '@talex-touch/utils/plugin'
+import { PluginStatus, type IPluginFeature } from '@talex-touch/utils/plugin'
 import {
   createUninstallInstallSourceTracker,
   getPluginInstallSourceData,
   persistPluginInstallSourceMetadata
 } from './plugin-install-source-tracker'
-import { CoreBoxEvents, PluginEvents, StoreEvents } from '@talex-touch/utils/transport/events'
+import { PluginEvents, StoreEvents } from '@talex-touch/utils/transport/events'
 import { normalizePluginUninstallRequest } from '@talex-touch/utils/transport/events/types'
 import {
   PluginInstallCompletedEvent,
@@ -41,10 +36,8 @@ import { registerMainRuntime, resolveMainRuntime } from '../../core/runtime-acce
 import {
   reportPluginUninstall,
   startUpdateScheduler,
-  stopUpdateScheduler,
-  triggerUpdateCheck
+  stopUpdateScheduler
 } from '../../service/store-api.service'
-import { performStoreHttpRequest } from '../../service/store-http.service'
 import { createLogger } from '../../utils/logger'
 import { tempFileService } from '../../service/temp-file.service'
 import type { PluginDataDispositionCoordinator } from './plugin-data-disposition'
@@ -88,7 +81,6 @@ import { widgetManager } from './widget/widget-manager'
 import { createPluginLoadShell, createPluginLoader } from './plugin-loaders'
 import {
   applyPluginPreflightFailure,
-  applyLoadedPluginPreflightState,
   broadcastPluginPreflightState,
   buildLoaderFatalPreflightFailure,
   buildRuntimeDriftPreflightFailure
@@ -96,7 +88,6 @@ import {
 import { isReservedPrivilegedPluginName } from '../../../shared/privileged-plugins'
 import { LocalPluginProvider } from './providers/local-provider'
 
-import { inspectPluginRuntimeDrift } from './runtime/plugin-runtime-repair'
 import { registerPluginStorageTeardown } from './runtime/plugin-storage-lifecycle'
 import { getPluginSdkHardCutGate } from './sdkapi-hard-cut-gate'
 import { resolvePluginModuleIoRuntime } from './services/plugin-io-service'
@@ -114,16 +105,20 @@ import { buildPluginManagerRuntime } from './services/plugin-manager-orchestrato
 import {
   buildPluginFileTree,
   isRecord,
-  precompilePluginWidgets,
-  resolveInstallPermissionReasons,
-  warnUnusedWidgets
+  resolveInstallPermissionReasons
 } from './services/plugin-host-support-service'
 import { PluginIssueSnapshotService } from './services/plugin-issue-snapshot-service'
 import {
   createLocalPluginWatcherCallbacks,
-  createPluginWatcherLifecycle,
-  restorePersistedEnabledPlugins
+  createPluginWatcherLifecycle
 } from './services/plugin-local-watcher-service'
+import {
+  createPluginDormantLifecycleService,
+  finalizeLoadedTouchPluginPreflight,
+  inspectRuntimeDriftWithManifestCache,
+  recordLoadedPluginInManifestIndex,
+  registerCorePluginInstallAndStoreTransportHandlers
+} from './services/plugin-dormant-lifecycle-service'
 import { createPluginHostCapabilityBundle } from './services/plugin-host-capability-registry-service'
 
 const pluginLog = getLogger('plugin-system')
@@ -473,9 +468,32 @@ function createPluginModuleInternal(
     }
   }
 
+  const dormantLifecycle = createPluginDormantLifecycleService({
+    pluginPath,
+    dbUtils,
+    plugins,
+    enabledPlugins,
+    getActivePluginName: () => active,
+    enablePlugin: (name, skipPermissionCheck, options) =>
+      enablePlugin(name, skipPermissionCheck, options),
+    persistEnabledPlugins: () => persistEnabledPlugins(),
+    pluginTag,
+    log: {
+      info: logModuleInfo,
+      debug: logDebug,
+      error: logError
+    }
+  })
+  const { manifestIndex, attachPluginLifecycleHooks } = dormantLifecycle
+
   const enablePlugin = async (
     pluginName: string,
-    skipPermissionCheck = false
+    skipPermissionCheck = false,
+    options?: {
+      lazy?: boolean
+      persist?: boolean
+      cachedDynamicFeatures?: readonly IPluginFeature[]
+    }
   ): Promise<boolean> => {
     if (pluginDataDispositionCoordinator?.isBlocked(pluginName)) return false
     let plugin = plugins.get(pluginName)
@@ -515,11 +533,22 @@ function createPluginModuleInternal(
       return false
     }
 
-    const success = await plugin.enable()
+    if (plugin instanceof TouchPlugin) {
+      attachPluginLifecycleHooks(plugin)
+    }
+    const success =
+      plugin instanceof TouchPlugin
+        ? await plugin.enable({
+            lazy: options?.lazy,
+            cachedDynamicFeatures: options?.cachedDynamicFeatures
+          })
+        : await plugin.enable()
     emitIssueDelta(plugin)
     if (success) {
       enabledPlugins.add(pluginName)
-      await persistEnabledPlugins()
+      if (options?.persist !== false) {
+        await persistEnabledPlugins()
+      }
       startHealthMonitoringIfNeeded(plugin)
     }
     return success
@@ -654,7 +683,11 @@ function createPluginModuleInternal(
 
       logDebug('Ready to load plugin from disk', pluginTag(pluginName), 'path:', currentPluginPath)
 
-      const runtimeDrift = await inspectPluginRuntimeDrift({ pluginDir: currentPluginPath })
+      const { cachedIndexEntry, runtimeDrift } = await inspectRuntimeDriftWithManifestCache(
+        manifestIndex,
+        pluginName,
+        currentPluginPath
+      )
       if (runtimeDrift.status === 'drifted') {
         applyPluginPreflightFailure(loadingShell, buildRuntimeDriftPreflightFailure(runtimeDrift), {
           transport,
@@ -672,7 +705,9 @@ function createPluginModuleInternal(
 
       try {
         const loadStartTime = Date.now()
-        const loader = createPluginLoader(pluginName, currentPluginPath)
+        const loader = createPluginLoader(pluginName, currentPluginPath, {
+          indexEntry: cachedIndexEntry ?? undefined
+        })
         const touchPlugin = await loader.load()
         touchPlugin.setRuntime({
           rootPath: path.dirname(pluginPath),
@@ -681,46 +716,26 @@ function createPluginModuleInternal(
         touchPlugin.markLoadStart()
         touchPlugin._performanceMetrics.loadStartTime = loadStartTime // Set actual start time
         touchPlugin.markLoadEnd()
+        attachPluginLifecycleHooks(touchPlugin)
 
-        const manifestName = touchPlugin.name || pluginName
-        const normalizedName = manifestName.trim()
-        const existingFolderForName = pluginNameIndex.get(normalizedName)
+        recordLoadedPluginInManifestIndex({
+          manifestIndex,
+          cachedIndexEntry,
+          touchPlugin,
+          loadedManifest: loader.getLoadedManifest?.(),
+          folderName: pluginName,
+          pluginDir: currentPluginPath,
+          runtimeDriftHealthy: runtimeDrift.status === 'healthy'
+        })
 
-        if (existingFolderForName && existingFolderForName !== pluginName) {
-          logError(
-            'Duplicate plugin name detected, loading blocked.',
-            pluginTag(pluginName),
-            '| manifestName:',
-            normalizedName,
-            '| existingFolder:',
-            existingFolderForName
-          )
-          touchPlugin.issues.push({
-            type: 'error',
-            message: `Duplicate plugin '${normalizedName}' detected, already loaded in directory '${existingFolderForName}'. Please remove the duplicate plugin or modify the name and try again.`,
-            source: 'manifest.json',
-            code: 'DUPLICATE_PLUGIN_NAME',
-            suggestion: `Ensure plugin names are unique across all plugins. Directory '${existingFolderForName}' currently uses this name.`,
-            timestamp: Date.now()
-          })
-          touchPlugin.status = PluginStatus.LOAD_FAILED
-        } else {
-          pluginNameIndex.set(normalizedName, pluginName)
-        }
-
-        applyLoadedPluginPreflightState(touchPlugin)
-        if (touchPlugin.status === PluginStatus.LOAD_FAILED) {
-          touchPlugin.logger.error('[Lifecycle] load failed')
-          touchPlugin.issues
-            .filter((issue) => issue.type === 'error')
-            .forEach((issue) => {
-              touchPlugin.logger.error(`[Issue] ${issue.code ?? 'ERROR'}: ${issue.message}`, issue)
-            })
-        } else {
-          touchPlugin.logger.info(`[Lifecycle] loaded (${touchPlugin.features.length} features)`)
-          await precompilePluginWidgets(touchPlugin)
-          await warnUnusedWidgets(touchPlugin)
-        }
+        await finalizeLoadedTouchPluginPreflight({
+          touchPlugin,
+          pluginName,
+          pluginNameIndex,
+          loadingShell,
+          pluginTag,
+          logError
+        })
 
         localProvider.trackFile(path.resolve(currentPluginPath, 'README.md'))
         plugins.set(pluginName, touchPlugin)
@@ -800,6 +815,7 @@ function createPluginModuleInternal(
       clearPluginDeclaredPermissions(plugin.name)
       clearIssueSnapshot(plugin.name)
       clearPluginLocalizationEntries(plugin.name)
+      dormantLifecycle.handlePluginUnloaded(plugin.name, pluginName)
       plugins.delete(pluginName)
       enabledPlugins.delete(pluginName)
 
@@ -1071,15 +1087,7 @@ function createPluginModuleInternal(
     error: logError
   }
 
-  const loadPersistedState = (): Promise<void> =>
-    restorePersistedEnabledPlugins({
-      dbUtils,
-      plugins,
-      enabledPlugins,
-      enablePlugin,
-      pluginTag,
-      log: watcherLogger
-    })
+  const loadPersistedState = (): Promise<void> => dormantLifecycle.loadPersistedState()
 
   const watcherLifecycle = createPluginWatcherLifecycle({
     pluginPath,
@@ -1092,8 +1100,14 @@ function createPluginModuleInternal(
         getPlugins: () => plugins.values()
       })
     },
-    stopPeriodicResync: () => issueSnapshotService.stopPeriodicResync(),
-    scanPlugins: () => localProvider.scan(),
+    stopPeriodicResync: () => {
+      issueSnapshotService.stopPeriodicResync()
+      dormantLifecycle.dispose()
+    },
+    scanPlugins: () => {
+      manifestIndex.loadSync()
+      return localProvider.scan()
+    },
     loadPlugin,
     initialLoadPromises,
     startWatching: () => {
@@ -1109,6 +1123,10 @@ function createPluginModuleInternal(
           loadPlugin,
           unloadPlugin,
           loadPersistedState,
+          onInitialPluginsLoaded: () => {
+            manifestIndex.pruneRemoved(new Set(plugins.keys()))
+            void manifestIndex.flushIfDirty()
+          },
           pluginTag,
           log: watcherLogger
         })
@@ -1293,7 +1311,10 @@ export class PluginModule extends BaseModule {
     this.pluginBusinessCapabilities = capabilityBundle.pluginBusinessCapabilities
     this.runtimeService = new PluginRuntimeService({
       artifactPath: resolvePluginRuntimeArtifactPath(),
-      factory: new ElectronPluginRuntimeProcessFactory(),
+      factory: new ElectronPluginRuntimeProcessFactory({
+        standbyPool: true,
+        officialSharedHost: true
+      }),
       keyManager: ioRuntime.transport.keyManager,
       capabilityDefinitions: capabilityBundle.runtimeCapabilityDefinitions,
       authorizeCapability: capabilityBundle.authorizePluginCapability,
@@ -1552,46 +1573,10 @@ export class PluginModule extends BaseModule {
     )
 
     this.transportDisposers.push(
-      transport.on(StoreEvents.api.httpRequest, async (request) =>
-        performStoreHttpRequest(request)
-      ),
-      transport.on(StoreEvents.api.checkUpdates, async () => {
-        const updates = await triggerUpdateCheck()
-        return { updates, checkedAt: new Date().toISOString() }
-      }),
-      transport.on(
-        PluginEvents.install.source,
-        async (data): Promise<PluginInstallSourceResponse> => {
-          if (!installQueue) {
-            return { status: 'error', error: 'Install queue is not ready' }
-          }
-          if (!isRecord(data) || typeof data.source !== 'string') {
-            return { status: 'error', error: 'Invalid install request' }
-          }
-          const request: PluginInstallRequest = {
-            source: data.source,
-            hintType: data.hintType as PluginInstallRequest['hintType'],
-            metadata: isRecord(data.metadata) ? data.metadata : undefined,
-            clientMetadata: isRecord(data.clientMetadata) ? data.clientMetadata : undefined
-          }
-          return await installQueue.enqueue(request)
-        }
-      ),
-      transport.on(PluginEvents.install.confirmResponse, async (response) => {
-        if (!installQueue) {
-          return
-        }
-        installQueue.handleConfirmResponse(response as PluginInstallConfirmResponse)
-      }),
-      transport.on(CoreBoxEvents.item.clear, async (_payload, context) => {
-        const pluginName = context.plugin?.name
-        if (!pluginName) {
-          return
-        }
-        const pluginIns = manager.plugins.get(pluginName)
-        if (pluginIns instanceof TouchPlugin) {
-          pluginIns.clearCoreBoxItems()
-        }
+      ...registerCorePluginInstallAndStoreTransportHandlers({
+        transport,
+        manager,
+        installQueue
       }),
       ...(this.preferencesAndUi?.registerTransportHandlers(transport) ?? []),
       ...(this.secretCleanupService

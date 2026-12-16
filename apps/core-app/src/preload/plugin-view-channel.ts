@@ -3,7 +3,10 @@ import { RAW_PLUGIN_PROCESS_CHANNEL } from '../shared/ipc/raw-channel'
 const DATA_CODE_SUCCESS = 200
 const DATA_CODE_ERROR = 100
 const DEFAULT_TIMEOUT_MS = 60_000
+const DEFAULT_IDENTITY_TIMEOUT_MS = 10_000
 const MAX_EARLY_MESSAGES_PER_EVENT = 100
+const MAX_PENDING_OUTBOUND_BEFORE_IDENTITY = 256
+const MAX_PENDING_INBOUND_BEFORE_IDENTITY = 100
 
 export interface PluginViewIpcAdapter {
   on: (channel: string, listener: (event: unknown, payload: unknown) => void) => void
@@ -45,15 +48,28 @@ export interface PluginViewChannelEvent {
 
 export type PluginViewChannelHandler = (event: PluginViewChannelEvent) => unknown
 
+export interface PluginViewIdentityBinding {
+  uniqueKey: string
+  port?: MessagePort | null
+}
+
 export interface PluginViewChannelApi {
   regChannel: (eventName: string, callback: PluginViewChannelHandler) => () => void
   unRegChannel: (eventName: string, callback: PluginViewChannelHandler) => boolean
   send: (eventName: string, payload?: unknown) => Promise<unknown>
+  bindIdentity: (binding: PluginViewIdentityBinding) => void
+  failIdentity: (reason: string) => void
   destroy: () => void
 }
 
 export interface PluginViewChannelOptions {
-  uniqueKey: string
+  uniqueKey?: string
+  /**
+   * When true, starts without a synchronous `sendSync` alias and buffers outbound/inbound
+   * messages until the host pushes `{ uniqueKey, port }` via `bindIdentity(...)`.
+   */
+  pendingIdentity?: boolean
+  identityTimeoutMs?: number
   timeoutMs?: number
   createRequestId?: (eventName: string) => string
   /**
@@ -67,6 +83,13 @@ interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
   timeout: ReturnType<typeof setTimeout>
+}
+
+interface QueuedOutboundRequest {
+  eventName: string
+  payload: unknown
+  requestId: string
+  sync: RawChannelSync
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,25 +132,77 @@ function createChannelError(code: string, message: string): Error {
   return Object.assign(new Error(message), { code })
 }
 
+function closePortSafely(port: MessagePort | null | undefined): void {
+  if (!port) return
+  try {
+    port.close()
+  } catch {
+    // Ignore close errors.
+  }
+}
+
 export function createPluginViewChannel(
   ipc: PluginViewIpcAdapter,
   options: PluginViewChannelOptions
 ): PluginViewChannelApi {
-  const uniqueKey = options.uniqueKey.trim()
-  if (!uniqueKey) {
-    throw new Error('Plugin view channel unique key is required.')
+  let activeUniqueKey: string | null = null
+  if (!options.pendingIdentity) {
+    const initialKey = options.uniqueKey?.trim() ?? ''
+    if (!initialKey) {
+      throw new Error('Plugin view channel unique key is required.')
+    }
+    activeUniqueKey = initialKey
+  } else if (typeof options.uniqueKey === 'string' && options.uniqueKey.trim()) {
+    activeUniqueKey = options.uniqueKey.trim()
   }
 
   const handlers = new Map<string, Set<PluginViewChannelHandler>>()
   const pending = new Map<string, PendingRequest>()
   const earlyMessages = new Map<string, RawPluginChannelMessage[]>()
+  const pendingOutbound: QueuedOutboundRequest[] = []
+  const pendingRawInbound: unknown[] = []
   const answerUnhandled = new Set(options.answerUnhandled)
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const identityTimeoutMs = options.identityTimeoutMs ?? DEFAULT_IDENTITY_TIMEOUT_MS
+  let boundPort: MessagePort | null = null
+  let cleanupPortListeners: (() => void) | null = null
+  let identityTimer: ReturnType<typeof setTimeout> | null = null
+  let identityFailedReason: string | null = null
   let destroyed = false
 
+  const clearIdentityTimer = (): void => {
+    if (identityTimer !== null) {
+      clearTimeout(identityTimer)
+      identityTimer = null
+    }
+  }
+
+  const detachPort = (closePort = false): void => {
+    const port = boundPort
+    boundPort = null
+    cleanupPortListeners?.()
+    cleanupPortListeners = null
+    if (closePort) {
+      closePortSafely(port)
+    }
+  }
+
+  const sendEnvelope = (envelope: RawPluginChannelMessage): void => {
+    if (boundPort) {
+      try {
+        boundPort.postMessage(envelope)
+        return
+      } catch {
+        // Port failed or closed; drop it and fall back seamlessly to raw plugin channel.
+        detachPort(true)
+      }
+    }
+    ipc.send(RAW_PLUGIN_PROCESS_CHANNEL, envelope)
+  }
+
   const sendReply = (message: RawPluginChannelMessage, code: number, data: unknown): void => {
-    if (!message.sync || destroyed) return
-    ipc.send(RAW_PLUGIN_PROCESS_CHANNEL, {
+    if (!message.sync || destroyed || !activeUniqueKey) return
+    sendEnvelope({
       name: message.name,
       code,
       data,
@@ -140,7 +215,7 @@ export function createPluginViewChannel(
       header: {
         status: 'reply',
         type: 'plugin',
-        uniqueKey
+        uniqueKey: activeUniqueKey
       }
     })
   }
@@ -185,9 +260,16 @@ export function createPluginViewChannel(
     }
   }
 
-  const onMessage = (_event: unknown, payload: unknown): void => {
+  const handleIncomingPayload = (payload: unknown): void => {
     if (destroyed) return
-    const message = parseMessage(payload, uniqueKey)
+    if (!activeUniqueKey) {
+      if (pendingRawInbound.length < MAX_PENDING_INBOUND_BEFORE_IDENTITY) {
+        pendingRawInbound.push(payload)
+      }
+      return
+    }
+
+    const message = parseMessage(payload, activeUniqueKey)
     if (!message) return
 
     if (message.header.status === 'reply' && message.sync) {
@@ -204,12 +286,127 @@ export function createPluginViewChannel(
     }
   }
 
+  const onMessage = (_event: unknown, payload: unknown): void => {
+    handleIncomingPayload(payload)
+  }
+
+  const dispatchOutboundRequest = (item: QueuedOutboundRequest, uniqueKey: string): void => {
+    const request = pending.get(item.requestId)
+    if (!request) return
+    try {
+      sendEnvelope({
+        name: item.eventName,
+        code: DATA_CODE_SUCCESS,
+        data: item.payload,
+        sync: item.sync,
+        header: {
+          status: 'request',
+          type: 'plugin',
+          uniqueKey
+        }
+      })
+    } catch {
+      clearTimeout(request.timeout)
+      pending.delete(item.requestId)
+      request.reject(
+        createChannelError(
+          'plugin_channel_send_failed',
+          `Failed to send plugin channel request "${item.eventName}".`
+        )
+      )
+    }
+  }
+
+  const failIdentityInternal = (reason: string): void => {
+    if (destroyed || activeUniqueKey) return
+    clearIdentityTimer()
+    identityFailedReason = reason
+    destroyed = true
+    detachPort(true)
+    ipc.removeListener(RAW_PLUGIN_PROCESS_CHANNEL, onMessage)
+    handlers.clear()
+    earlyMessages.clear()
+    pendingOutbound.length = 0
+    pendingRawInbound.length = 0
+    for (const request of pending.values()) {
+      clearTimeout(request.timeout)
+      request.reject(createChannelError('plugin_channel_identity_unavailable', reason))
+    }
+    pending.clear()
+  }
+
+  if (!activeUniqueKey && identityTimeoutMs > 0) {
+    identityTimer = setTimeout(() => {
+      failIdentityInternal('Trusted plugin views require a channel alias from the host.')
+    }, identityTimeoutMs)
+  }
+
   ipc.on(RAW_PLUGIN_PROCESS_CHANNEL, onMessage)
 
   const channel: PluginViewChannelApi = {
+    bindIdentity(binding) {
+      const nextKey = typeof binding?.uniqueKey === 'string' ? binding.uniqueKey.trim() : ''
+      if (destroyed || activeUniqueKey) {
+        closePortSafely(binding?.port)
+        return
+      }
+      if (!nextKey) {
+        closePortSafely(binding?.port)
+        failIdentityInternal('Trusted plugin views require a channel alias from the host.')
+        return
+      }
+
+      clearIdentityTimer()
+      activeUniqueKey = nextKey
+
+      const port = binding.port ?? null
+      if (port) {
+        boundPort = port
+        const onPortMessage = (event: MessageEvent): void => {
+          handleIncomingPayload(event?.data)
+        }
+        const onPortClosed = (): void => {
+          if (boundPort === port) {
+            detachPort(false)
+          }
+        }
+        if (typeof port.addEventListener === 'function') {
+          port.addEventListener('message', onPortMessage)
+          port.addEventListener('close', onPortClosed)
+          port.addEventListener('messageerror', onPortClosed)
+          port.start?.()
+          cleanupPortListeners = () => {
+            port.removeEventListener('message', onPortMessage)
+            port.removeEventListener('close', onPortClosed)
+            port.removeEventListener('messageerror', onPortClosed)
+          }
+        } else {
+          port.onmessage = onPortMessage as never
+          cleanupPortListeners = () => {
+            port.onmessage = null
+          }
+        }
+      }
+
+      const queuedOut = pendingOutbound.splice(0, pendingOutbound.length)
+      for (const item of queuedOut) {
+        dispatchOutboundRequest(item, nextKey)
+      }
+
+      const queuedIn = pendingRawInbound.splice(0, pendingRawInbound.length)
+      for (const raw of queuedIn) {
+        handleIncomingPayload(raw)
+      }
+    },
+    failIdentity(reason) {
+      failIdentityInternal(reason)
+    },
     regChannel(eventName, callback) {
       if (destroyed) {
-        throw createChannelError('plugin_channel_destroyed', 'Plugin view channel is closed.')
+        throw createChannelError(
+          identityFailedReason ? 'plugin_channel_identity_unavailable' : 'plugin_channel_destroyed',
+          identityFailedReason ?? 'Plugin view channel is closed.'
+        )
       }
       const eventHandlers = handlers.get(eventName) ?? new Set()
       eventHandlers.add(callback)
@@ -235,7 +432,21 @@ export function createPluginViewChannel(
     send(eventName, payload) {
       if (destroyed) {
         return Promise.reject(
-          createChannelError('plugin_channel_destroyed', 'Plugin view channel is closed.')
+          createChannelError(
+            identityFailedReason
+              ? 'plugin_channel_identity_unavailable'
+              : 'plugin_channel_destroyed',
+            identityFailedReason ?? 'Plugin view channel is closed.'
+          )
+        )
+      }
+
+      if (!activeUniqueKey && pendingOutbound.length >= MAX_PENDING_OUTBOUND_BEFORE_IDENTITY) {
+        return Promise.reject(
+          createChannelError(
+            'plugin_channel_queue_overflow',
+            `Plugin view channel outbound queue exceeded limit for "${eventName}".`
+          )
         )
       }
 
@@ -260,36 +471,25 @@ export function createPluginViewChannel(
         }, timeoutMs)
         pending.set(requestId, { resolve, reject, timeout })
 
-        try {
-          ipc.send(RAW_PLUGIN_PROCESS_CHANNEL, {
-            name: eventName,
-            code: DATA_CODE_SUCCESS,
-            data: payload,
-            sync,
-            header: {
-              status: 'request',
-              type: 'plugin',
-              uniqueKey
-            }
-          })
-        } catch {
-          clearTimeout(timeout)
-          pending.delete(requestId)
-          reject(
-            createChannelError(
-              'plugin_channel_send_failed',
-              `Failed to send plugin channel request "${eventName}".`
-            )
-          )
+        const item: QueuedOutboundRequest = { eventName, payload, requestId, sync }
+        if (!activeUniqueKey) {
+          pendingOutbound.push(item)
+          return
         }
+
+        dispatchOutboundRequest(item, activeUniqueKey)
       })
     },
     destroy() {
       if (destroyed) return
       destroyed = true
+      clearIdentityTimer()
+      detachPort(true)
       ipc.removeListener(RAW_PLUGIN_PROCESS_CHANNEL, onMessage)
       handlers.clear()
       earlyMessages.clear()
+      pendingOutbound.length = 0
+      pendingRawInbound.length = 0
       for (const request of pending.values()) {
         clearTimeout(request.timeout)
         request.reject(

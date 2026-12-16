@@ -29,38 +29,54 @@ function moduleList(name: string): string[] {
     .filter(Boolean)
 }
 
-const foreground = moduleList('foregroundModulesToLoad')
-const deferred = moduleList('deferredModulesToLoad')
+function tier3Ids(): string[] {
+  const block = /const tier3LazyModuleSpecs[^=]*=\s*\[(.*?)\n\]/s.exec(INDEX)?.[1] ?? ''
+  if (!block) throw new Error('tier3LazyModuleSpecs not found in index.ts')
+  return [...block.matchAll(/\bid:\s*'([^']+)'/g)].map((match) => match[1]!)
+}
+
+const tier1 = moduleList('tier1CoreModules')
+const tier2 = moduleList('tier2DeferredModules')
+const tier3 = tier3Ids()
 
 describe('startup arrays', () => {
-  it('parses both phases', () => {
-    // Positive control. Every count and ordering assertion below is vacuous against an empty list,
-    // and the first version of this parser did return an empty deferred list — the array is written
-    // on one line, which a per-line regex silently truncates to its first entry.
-    expect(foreground.length).toBeGreaterThan(30)
-    expect(deferred).toEqual([
+  it('parses all three startup tiers', () => {
+    // Positive control. Every count and ordering assertion below is vacuous against an empty list.
+    expect(tier1.length).toBeGreaterThanOrEqual(15)
+    expect(tier2).toEqual([
+      'trayManagerModule',
+      'catalogModule',
+      'analyticsModule',
+      'screenshotSessionModule',
+      'tdsCaptureModule',
+      'notificationModule',
+      'quickOpsModule',
+      'sentryModule',
+      'buildVerificationModule',
+      'updateServiceModule',
+      'systemUpdateModule',
+      'assistantModule',
+      'tuffDashboardModule',
+      'performanceReportModule',
+      'downloadCenterModule',
       'extensionLoaderModule',
-      'FileSystemWatcher',
-      'snippetsModule',
-      'floatingNotesModule',
-      'scriptRunnerModule',
-      'macCalendarModule',
-      'macShortcutsModule',
-      'quickCameraModule'
+      'FileSystemWatcher'
     ])
-    expect(foreground[0]).toBe('databaseModule')
+    expect(tier3.length).toBeGreaterThanOrEqual(20)
+    expect(tier1[0]).toBe('databaseModule')
   })
 
   it('keeps the constraints the array comments call out', () => {
     // Not stylistic: permissions must be registered before plugins can be granted them, and the
     // flow bus binds to plugin-provided transports.
-    expect(foreground.indexOf('permissionModule')).toBeLessThan(foreground.indexOf('pluginModule'))
-    expect(foreground.indexOf('flowBusModule')).toBeGreaterThan(foreground.indexOf('pluginModule'))
+    expect(tier1.indexOf('permissionModule')).toBeLessThan(tier1.indexOf('pluginModule'))
+    expect(tier1.indexOf('flowBusModule')).toBeGreaterThan(tier1.indexOf('pluginModule'))
     // CoreBox creates its renderer during initialization, and that renderer starts the clipboard
     // change stream on mount. Register the main stream handler before the renderer can request it.
-    expect(foreground.indexOf('clipboardModule')).toBeLessThan(foreground.indexOf('coreBoxModule'))
-    // HerdrCore registers its universal runtime plane right before the fallback PTY terminal module.
-    expect(foreground.indexOf('herdrCoreModule')).toBe(foreground.indexOf('terminalModule') - 1)
+    expect(tier1.indexOf('clipboardModule')).toBeLessThan(tier1.indexOf('coreBoxModule'))
+    // Both HerdrCore and fallback PTY terminal stay registered in Tier-3 lazy specs.
+    expect(tier3).toContain('herdr-core')
+    expect(tier3).toContain('terminal')
   })
 })
 
@@ -69,7 +85,7 @@ describe('CLAUDE.md startup section', () => {
     // This is the assertion that fails when a module is added — which is the point. Update the
     // sentence in CLAUDE.md; do not delete the count and leave the prose vague.
     expect(CLAUDE_MD).toContain(
-      `Currently ${foreground.length} foreground and ${deferred.length} deferred.`
+      `Currently ${tier1.length} Tier-1 core, ${tier2.length} Tier-2 deferred, and ${tier3.length} Tier-3 lazy modules.`
     )
   })
 
@@ -87,22 +103,15 @@ describe('CLAUDE.md startup section', () => {
   })
 
   it('still describes the optional-module escape hatch', () => {
-    const optionalBlock = /optionalModulesToLoad = new Set\(\[(.*?)\]/s.exec(INDEX)?.[1] ?? ''
+    const optionalBlock =
+      /optionalModulesToLoad = new Set(?:<[^>]+>)?\(\[(.*?)\]/s.exec(INDEX)?.[1] ?? ''
     const optional = optionalBlock
       .replace(/\/\/[^\n]*/g, '')
       .split(',')
       .map((entry) => entry.trim())
       .filter(Boolean)
 
-    expect(optional).toEqual([
-      'trayManagerModule',
-      'snippetsModule',
-      'floatingNotesModule',
-      'scriptRunnerModule',
-      'macCalendarModule',
-      'macShortcutsModule',
-      'quickCameraModule'
-    ])
+    expect(optional).toEqual(['trayManagerModule', 'extensionLoaderModule', 'FileSystemWatcher'])
     expect(CLAUDE_MD).toContain('optionalModulesToLoad')
   })
 })

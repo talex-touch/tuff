@@ -785,3 +785,141 @@ describe('normalizeConversationId', () => {
     }
   )
 })
+
+describe('silent-start and hibernated MainWindow wake', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('wakes a silent-deferred MainWindow via ensureMainWindow and delivers queued route on ready', () => {
+    const transport = { broadcastToWindow: vi.fn() }
+    mocks.getTuffTransportMain.mockReturnValue(transport)
+
+    const hibernatedWebContents = createWebContentsFake(-1)
+    hibernatedWebContents.webContents.isDestroyed.mockReturnValue(true)
+
+    let activeWebContents = hibernatedWebContents.webContents
+    let activeWindowId = -1
+    const windowListeners = new Map<string, Set<Listener>>()
+    const windowProxy = {
+      get id() {
+        return activeWindowId
+      },
+      get webContents() {
+        return activeWebContents
+      },
+      isDestroyed: vi.fn(() => false),
+      isMinimized: vi.fn(() => false),
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+      once: vi.fn((event: string, listener: Listener) => {
+        const set = windowListeners.get(event) ?? new Set<Listener>()
+        set.add(listener)
+        windowListeners.set(event, set)
+        return windowProxy
+      }),
+      removeListener: vi.fn((event: string, listener: Listener) => {
+        windowListeners.get(event)?.delete(listener)
+        return windowProxy
+      })
+    }
+
+    const ensureMainWindow = vi.fn(() => {
+      activeWindowId = 17
+      activeWebContents = createWebContentsFake(PRIMARY_WEB_CONTENTS_ID).webContents
+      return { window: windowProxy }
+    })
+
+    const runtime: AppDestinationRuntime = {
+      window: { window: windowProxy as unknown as BrowserWindow },
+      channel: {},
+      ensureMainWindow
+    }
+    const service = getAppDestinationNavigationService(runtime)
+
+    expect(service.open('settings-general')).toEqual({
+      status: 'queued',
+      destinationId: 'settings-general'
+    })
+    expect(ensureMainWindow).toHaveBeenCalledExactlyOnceWith({ show: false, load: true })
+    expect(windowProxy.show).toHaveBeenCalledOnce()
+    expect(windowProxy.focus).toHaveBeenCalledOnce()
+    expect(transport.broadcastToWindow).not.toHaveBeenCalled()
+
+    service.markPrimaryRendererReady(PRIMARY_WEB_CONTENTS_ID)
+    expect(transport.broadcastToWindow).toHaveBeenCalledExactlyOnceWith(
+      17,
+      AppEvents.window.navigate,
+      { path: '/setting/general' }
+    )
+  })
+
+  it('wakes a post-hibernation MainWindow and queues the requested route until replacement renderer is ready', () => {
+    const transport = { broadcastToWindow: vi.fn() }
+    mocks.getTuffTransportMain.mockReturnValue(transport)
+
+    const initial = createWebContentsFake(PRIMARY_WEB_CONTENTS_ID)
+    const hibernated = createWebContentsFake(-1)
+    hibernated.webContents.isDestroyed.mockReturnValue(true)
+
+    let activeWebContents = initial.webContents
+    let activeWindowId = 7
+    const windowProxy = {
+      get id() {
+        return activeWindowId
+      },
+      get webContents() {
+        return activeWebContents
+      },
+      isDestroyed: vi.fn(() => false),
+      isMinimized: vi.fn(() => false),
+      restore: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+      once: vi.fn(() => windowProxy),
+      removeListener: vi.fn(() => windowProxy)
+    }
+
+    const ensureMainWindow = vi.fn(() => {
+      activeWindowId = 23
+      activeWebContents = createWebContentsFake(REPLACEMENT_WEB_CONTENTS_ID).webContents
+      return { window: windowProxy }
+    })
+
+    const runtime: AppDestinationRuntime = {
+      window: { window: windowProxy as unknown as BrowserWindow },
+      channel: {},
+      ensureMainWindow
+    }
+    const service = getAppDestinationNavigationService(runtime)
+
+    // Initial live MainWindow open succeeds immediately without calling ensureMainWindow
+    service.markPrimaryRendererReady(PRIMARY_WEB_CONTENTS_ID)
+    expect(service.open('settings-general')).toEqual({
+      status: 'opened',
+      destinationId: 'settings-general'
+    })
+    expect(ensureMainWindow).not.toHaveBeenCalled()
+
+    // Simulate hibernation: real webContents replaced by destroyed stub while facade stays non-destroyed
+    activeWindowId = -1
+    activeWebContents = hibernated.webContents
+
+    // Opening a plugin detail or conversation wakes the hibernated window and queues the route
+    expect(service.openPlugin('touch-notes')).toEqual({
+      status: 'queued',
+      pluginName: 'touch-notes'
+    })
+    expect(ensureMainWindow).toHaveBeenCalledExactlyOnceWith({ show: false, load: true })
+    expect(transport.broadcastToWindow).toHaveBeenCalledTimes(1)
+
+    // Old webContents id cannot flush the queued route
+    service.markPrimaryRendererReady(PRIMARY_WEB_CONTENTS_ID)
+    expect(transport.broadcastToWindow).toHaveBeenCalledTimes(1)
+
+    // Replacement renderer readiness delivers the queued route to the new window id
+    service.markPrimaryRendererReady(REPLACEMENT_WEB_CONTENTS_ID)
+    expect(transport.broadcastToWindow).toHaveBeenNthCalledWith(2, 23, AppEvents.window.navigate, {
+      path: '/plugin/touch-notes'
+    })
+  })
+})

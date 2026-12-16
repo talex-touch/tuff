@@ -5,7 +5,7 @@ import type {
   ClipboardItem
 } from '@talex-touch/utils/transport/events'
 import type { IClipboardItem } from './types'
-import { TuffInputType } from '@talex-touch/utils'
+import { TuffInputType } from '@talex-touch/utils/core-box/tuff/tuff-dsl'
 import {
   apply as applyClipboardItem,
   getLatest as getLatestClipboardItem,

@@ -221,6 +221,7 @@ const PI_EVENT_UPDATE_TYPES = new Set([
   'toolcall_end',
   'toolcall_start'
 ])
+const PI_HIGH_FREQUENCY_UPDATE_TYPES = new Set(['text_delta', 'thinking_delta', 'toolcall_delta'])
 
 function opaqueRuntimeReference(namespace: 'pi-call' | 'pi-tool', value: string): string {
   const digest = createHash('sha256').update(`${namespace}\0${value}`).digest('hex').slice(0, 32)
@@ -365,6 +366,11 @@ function projectPiEvent(
     case 'message_update': {
       const update = toRecord(record.assistantMessageEvent)
       const updateType = stableEnum(update.type, PI_EVENT_UPDATE_TYPES)
+      // Never persist high-frequency streaming deltas into SQLite; UI observers already receive
+      // them via `notifyRunObserver` / `workspaceAuthorities.onEvent` (coalesced at frame cadence).
+      if (updateType && PI_HIGH_FREQUENCY_UPDATE_TYPES.has(updateType)) {
+        return undefined
+      }
       const contentIndex = boundedIndex(update.contentIndex)
       const reason = stableEnum(update.reason, PI_EVENT_STOP_REASONS)
       return {
@@ -374,24 +380,21 @@ function projectPiEvent(
       }
     }
     case 'reasoning':
-      return { updateType: 'thinking_delta' }
     case 'text':
-      return { updateType: 'text_delta' }
+    case 'tool_execution_update':
+      // High-frequency streaming updates are delivered live to observers without SQLite WAL churn.
+      return undefined
     case 'steer_consumed':
       return { steerConsumed: true }
     case 'tool_execution_start':
-    case 'tool_execution_update':
     case 'tool_execution_end': {
       const toolCallId = typeof record.toolCallId === 'string' ? record.toolCallId : ''
       const toolName = typeof record.toolName === 'string' ? record.toolName : ''
       return {
         ...(toolCallId ? { toolCallRef: opaqueRuntimeReference('pi-call', toolCallId) } : {}),
         ...(toolName ? { toolRef: opaqueRuntimeReference('pi-tool', toolName) } : {}),
-        ...(type === 'tool_execution_start' || type === 'tool_execution_update'
+        ...(type === 'tool_execution_start'
           ? { argumentCount: Math.min(Object.keys(toRecord(record.args)).length, 10_000) }
-          : {}),
-        ...(type === 'tool_execution_update'
-          ? { hasPartialResult: Object.hasOwn(record, 'partialResult') }
           : {}),
         ...(type === 'tool_execution_end' && typeof record.isError === 'boolean'
           ? { isError: record.isError }

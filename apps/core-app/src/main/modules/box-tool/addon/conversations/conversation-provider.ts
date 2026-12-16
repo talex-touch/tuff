@@ -59,7 +59,37 @@ export class ConversationProvider implements ISearchProvider<ProviderContext> {
 
     let hits: BoxToolConversationSearchHit[]
     try {
-      hits = await searchBoxToolConversations(rawText)
+      // Race the abort signal so a cancelled keystroke settles immediately instead of waiting on a
+      // pending store read, while passing `signal` when the underlying port accepts options.
+      const searchFn = searchBoxToolConversations as (
+        term: string,
+        options?: { signal?: AbortSignal }
+      ) => Promise<BoxToolConversationSearchHit[]>
+      hits = await new Promise<BoxToolConversationSearchHit[]>((resolve, reject) => {
+        if (signal.aborted) {
+          resolve([])
+          return
+        }
+        const onAbort = (): void => {
+          signal.removeEventListener('abort', onAbort)
+          resolve([])
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        searchFn(rawText, { signal }).then(
+          (result) => {
+            signal.removeEventListener('abort', onAbort)
+            resolve(result)
+          },
+          (error) => {
+            signal.removeEventListener('abort', onAbort)
+            if (signal.aborted) {
+              resolve([])
+              return
+            }
+            reject(error)
+          }
+        )
+      })
     } catch (error) {
       // A failed source must not take the search down with it: the rest of the results are still
       // what the user asked for, and the source row says this one did not answer.

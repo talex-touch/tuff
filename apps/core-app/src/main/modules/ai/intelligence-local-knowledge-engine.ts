@@ -39,6 +39,8 @@ const DEFAULT_SEARCH_LIMIT = 8
 const DEFAULT_CONTEXT_MAX_CHUNKS = 8
 const SEMANTIC_SCAN_PAGE_SIZE = 256
 const MAX_SEMANTIC_SCAN_PAGES = 40
+const QUERY_EMBEDDING_CACHE_MAX_ENTRIES = 256
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04
 
 export interface KnowledgeEmbeddingStatus {
   readonly status: 'indexed' | 'degraded'
@@ -93,11 +95,60 @@ interface KnowledgeRow {
   score: number
 }
 
-interface SemanticKnowledgeRow extends Omit<KnowledgeRow, 'score'> {
+interface LeanSemanticRow {
   embedding_row_id: number | bigint
+  chunk_id: string
   embedding: unknown
-  embedding_model: string
   embedding_content_hash: string | null
+  chunk_hash: string
+  chunk_updated_at: number
+  chunk_metadata?: string | null
+  document_metadata?: string | null
+}
+
+interface LightweightSemanticHit {
+  readonly chunkId: string
+  readonly cosine: number
+  readonly updatedAt: number
+}
+
+/**
+ * Computes cosine similarity between an already L2-normalized float32 query vector and a stored
+ * SQLite vector payload with zero per-row allocations on aligned little-endian Float32 BLOBs.
+ */
+function scoreStoredVectorAgainstUnitQuery(unitQuery: Float32Array, rawStored: unknown): number {
+  const dimension = unitQuery.length
+  if (IS_LITTLE_ENDIAN && typeof rawStored !== 'string') {
+    const bytes =
+      rawStored instanceof ArrayBuffer
+        ? new Uint8Array(rawStored)
+        : ArrayBuffer.isView(rawStored)
+          ? new Uint8Array(rawStored.buffer, rawStored.byteOffset, rawStored.byteLength)
+          : null
+    if (
+      bytes &&
+      bytes.byteLength === dimension * Float32Array.BYTES_PER_ELEMENT &&
+      bytes.byteOffset % Float32Array.BYTES_PER_ELEMENT === 0
+    ) {
+      const vec = new Float32Array(bytes.buffer, bytes.byteOffset, dimension)
+      let dot = 0
+      let normSq = 0
+      for (let index = 0; index < dimension; index += 1) {
+        const value = vec[index]!
+        dot += unitQuery[index]! * value
+        normSq += value * value
+      }
+      if (!Number.isFinite(dot) || !Number.isFinite(normSq) || normSq <= 0) {
+        return Number.NaN
+      }
+      const score = dot / Math.sqrt(normSq)
+      return Number.isFinite(score) ? Math.min(1, Math.max(-1, score)) : Number.NaN
+    }
+  }
+
+  const storedVector = readStoredVector(rawStored, dimension)
+  if (!storedVector) return Number.NaN
+  return cosineSimilarity(unitQuery, storedVector)
 }
 
 interface GeneratedChunkEmbedding {
@@ -320,6 +371,7 @@ export class LocalKnowledgeEngine {
   private readonly resolveClient: () => Client | null
   private readonly runDbWrite: <T>(label: string, operation: () => Promise<T>) => Promise<T>
   private embeddingPort: KnowledgeEmbeddingPort | null
+  private readonly queryEmbeddingCache = new Map<string, KnowledgeEmbeddingResult>()
 
   constructor(options: LocalKnowledgeEngineOptions = {}) {
     this.resolveClient = options.getClient ?? (() => databaseModule.getClient())
@@ -335,10 +387,43 @@ export class LocalKnowledgeEngine {
 
   setEmbeddingPort(port: KnowledgeEmbeddingPort | null): void {
     this.embeddingPort = port
+    this.queryEmbeddingCache.clear()
   }
 
   getEmbeddingPort(): KnowledgeEmbeddingPort | null {
     return this.embeddingPort
+  }
+
+  private getQueryCacheKey(port: KnowledgeEmbeddingPort, query: string): string {
+    let spaceKey = 'default'
+    try {
+      const resolved = port.getSpaceKey?.()
+      if (resolved) spaceKey = resolved
+    } catch {
+      // Keep default cache namespace when port cannot synchronously disclose its space.
+    }
+    return `${spaceKey}\0${query}`
+  }
+
+  private async resolveQueryEmbedding(
+    port: KnowledgeEmbeddingPort,
+    query: string
+  ): Promise<KnowledgeEmbeddingResult> {
+    const cacheKey = this.getQueryCacheKey(port, query)
+    const cached = this.queryEmbeddingCache.get(cacheKey)
+    if (cached) {
+      this.queryEmbeddingCache.delete(cacheKey)
+      this.queryEmbeddingCache.set(cacheKey, cached)
+      return cached
+    }
+    const raw = await port.embed(query, { purpose: 'query' })
+    const normalized = normalizeEmbeddingResult(raw)
+    if (this.queryEmbeddingCache.size >= QUERY_EMBEDDING_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.queryEmbeddingCache.keys().next().value
+      if (oldestKey !== undefined) this.queryEmbeddingCache.delete(oldestKey)
+    }
+    this.queryEmbeddingCache.set(cacheKey, normalized)
+    return normalized
   }
 
   private getClient(): Client | null {
@@ -396,6 +481,27 @@ export class LocalKnowledgeEngine {
     const port = this.embeddingPort
     if (!safeIsPortAvailable(port)) {
       return { generated: [], degradedReason: 'semantic-unavailable' }
+    }
+
+    if (chunks.length > 1 && typeof port!.embedBatch === 'function') {
+      try {
+        const inputs = chunks.map((chunk) => buildChunkEmbeddingText(title, chunk.content))
+        const rawBatch = await port!.embedBatch(inputs, { purpose: 'document' })
+        if (rawBatch.length === chunks.length) {
+          const generated: GeneratedChunkEmbedding[] = chunks.map((chunk, index) => ({
+            chunk,
+            embedding: normalizeEmbeddingResult(rawBatch[index]!)
+          }))
+          return { generated }
+        }
+      } catch (error) {
+        log.warn('Local knowledge batch embedding failed; retrying per-chunk fail-soft', {
+          meta: {
+            chunkCount: chunks.length,
+            error: error instanceof Error ? error.message : String(error)
+          }
+        })
+      }
     }
 
     const generated: GeneratedChunkEmbedding[] = []
@@ -758,14 +864,59 @@ export class LocalKnowledgeEngine {
     })
   }
 
+  private async hydrateChunksByIds(
+    client: Client,
+    chunkIds: readonly string[]
+  ): Promise<Map<string, KnowledgeSearchHit>> {
+    const byId = new Map<string, KnowledgeSearchHit>()
+    if (chunkIds.length === 0) return byId
+    const placeholders = chunkIds.map(() => '?').join(', ')
+    const result = await withSqliteRetry(
+      () =>
+        client.execute({
+          sql: `
+            SELECT
+              c.id AS chunk_id,
+              c.document_id,
+              c.chunk_index,
+              c.content,
+              c.content_hash AS chunk_hash,
+              c.token_estimate,
+              c.metadata AS chunk_metadata,
+              c.created_at AS chunk_created_at,
+              c.updated_at AS chunk_updated_at,
+              d.source_type,
+              d.source_uri,
+              d.title,
+              d.content_hash AS document_hash,
+              d.permission_scope,
+              d.metadata AS document_metadata,
+              d.created_at AS document_created_at,
+              d.updated_at AS document_updated_at
+            FROM intelligence_knowledge_chunks c
+            JOIN intelligence_knowledge_documents d ON d.id = c.document_id
+            WHERE c.id IN (${placeholders})
+          `,
+          args: [...chunkIds]
+        }),
+      { label: 'intelligence.knowledge.search.hydrate' }
+    )
+    for (const row of result.rows as unknown as Omit<KnowledgeRow, 'score'>[]) {
+      byId.set(row.chunk_id, rowToHit(row))
+    }
+    return byId
+  }
+
   private async scanSemanticCandidates(
     client: Client,
     queryEmbedding: KnowledgeEmbeddingResult,
     input: KnowledgeSearchInput,
     sharedFilters: { clause: string; args: InValue[] },
     candidateLimit: number
-  ): Promise<HybridSemanticCandidate<KnowledgeSearchHit>[]> {
-    const bestByChunk = new Map<string, HybridSemanticCandidate<KnowledgeSearchHit>>()
+  ): Promise<HybridSemanticCandidate<LightweightSemanticHit>[]> {
+    const hasMetadataFilters = Boolean(input.metadata && Object.keys(input.metadata).length > 0)
+    const needsDocJoin = sharedFilters.clause.length > 0 || hasMetadataFilters
+    const bestByChunk = new Map<string, HybridSemanticCandidate<LightweightSemanticHit>>()
     let cursor = -1
 
     for (let page = 0; page < MAX_SEMANTIC_SCAN_PAGES; page += 1) {
@@ -775,29 +926,15 @@ export class LocalKnowledgeEngine {
             sql: `
               SELECT
                 e.id AS embedding_row_id,
+                e.source_id AS chunk_id,
                 e.embedding,
-                e.model AS embedding_model,
                 e.content_hash AS embedding_content_hash,
-                c.id AS chunk_id,
-                c.document_id,
-                c.chunk_index,
-                c.content,
                 c.content_hash AS chunk_hash,
-                c.token_estimate,
-                c.metadata AS chunk_metadata,
-                c.created_at AS chunk_created_at,
-                c.updated_at AS chunk_updated_at,
-                d.source_type,
-                d.source_uri,
-                d.title,
-                d.content_hash AS document_hash,
-                d.permission_scope,
-                d.metadata AS document_metadata,
-                d.created_at AS document_created_at,
-                d.updated_at AS document_updated_at
+                c.updated_at AS chunk_updated_at
+                ${hasMetadataFilters ? ', c.metadata AS chunk_metadata, d.metadata AS document_metadata' : ''}
               FROM embeddings e
               JOIN intelligence_knowledge_chunks c ON c.id = e.source_id
-              JOIN intelligence_knowledge_documents d ON d.id = c.document_id
+              ${needsDocJoin ? 'JOIN intelligence_knowledge_documents d ON d.id = c.document_id' : ''}
               WHERE e.source_type = ?
                 AND e.model = ?
                 AND e.id > ?
@@ -816,7 +953,7 @@ export class LocalKnowledgeEngine {
         { label: 'intelligence.knowledge.search.semantic' }
       )
 
-      const rows = result.rows as unknown as SemanticKnowledgeRow[]
+      const rows = result.rows as unknown as LeanSemanticRow[]
       let progressed = false
 
       for (const row of rows) {
@@ -828,14 +965,20 @@ export class LocalKnowledgeEngine {
         if (row.embedding_content_hash && row.embedding_content_hash !== row.chunk_hash) {
           continue
         }
-        if (!matchesMetadataFilters(row, input.metadata)) {
+        if (
+          hasMetadataFilters &&
+          !matchesMetadataFilters(
+            {
+              document_metadata: row.document_metadata ?? null,
+              chunk_metadata: row.chunk_metadata ?? null
+            },
+            input.metadata
+          )
+        ) {
           continue
         }
 
-        const storedVector = readStoredVector(row.embedding, queryEmbedding.dimension)
-        if (!storedVector) continue
-
-        const cosine = cosineSimilarity(queryEmbedding.vector, storedVector)
+        const cosine = scoreStoredVectorAgainstUnitQuery(queryEmbedding.vector, row.embedding)
         if (!Number.isFinite(cosine) || cosine <= MIN_KNOWLEDGE_SEMANTIC_SIMILARITY) {
           continue
         }
@@ -843,12 +986,12 @@ export class LocalKnowledgeEngine {
         const existing = bestByChunk.get(row.chunk_id)
         if (existing && cosine <= existing.cosine) continue
 
-        const hit = rowToHit({ ...row, score: cosine })
+        const updatedAt = Number(row.chunk_updated_at) || 0
         bestByChunk.set(row.chunk_id, {
           id: row.chunk_id,
-          item: hit,
+          item: { chunkId: row.chunk_id, cosine, updatedAt },
           cosine,
-          updatedAt: hit.chunk.updatedAt
+          updatedAt
         })
 
         if (bestByChunk.size > candidateLimit) {
@@ -901,12 +1044,8 @@ export class LocalKnowledgeEngine {
     const hasMetadataFilters = Boolean(input.metadata && Object.keys(input.metadata).length > 0)
     const queryLimit = hasMetadataFilters || semanticAvailable ? Math.min(50, limit * 4) : limit
 
-    let ftsHits: KnowledgeSearchHit[] = []
-    let ftsFailed = false
-
-    if (ftsQuery) {
-      try {
-        const result = await withSqliteRetry(
+    const ftsTask: Promise<{ hits: KnowledgeSearchHit[]; failed: boolean }> = ftsQuery
+      ? withSqliteRetry(
           () =>
             client.execute({
               sql: `
@@ -941,17 +1080,37 @@ export class LocalKnowledgeEngine {
             }),
           { label: 'intelligence.knowledge.search' }
         )
-        ftsHits = (result.rows as unknown as KnowledgeRow[])
-          .filter((row) => matchesMetadataFilters(row, input.metadata))
-          .slice(0, semanticAvailable ? queryLimit : limit)
-          .map(rowToHit)
-      } catch (error) {
-        ftsFailed = true
-        log.warn('Local knowledge FTS search degraded', {
-          meta: { error: error instanceof Error ? error.message : String(error) }
-        })
-      }
-    }
+          .then((result) => ({
+            hits: (result.rows as unknown as KnowledgeRow[])
+              .filter((row) => matchesMetadataFilters(row, input.metadata))
+              .slice(0, semanticAvailable ? queryLimit : limit)
+              .map(rowToHit),
+            failed: false
+          }))
+          .catch((error) => {
+            log.warn('Local knowledge FTS search degraded', {
+              meta: { error: error instanceof Error ? error.message : String(error) }
+            })
+            return { hits: [], failed: true }
+          })
+      : Promise.resolve({ hits: [], failed: false })
+
+    const embedTask: Promise<{ embedding: KnowledgeEmbeddingResult | null; failed: boolean }> =
+      semanticAvailable
+        ? this.resolveQueryEmbedding(port!, query)
+            .then((embedding) => ({ embedding, failed: false }))
+            .catch((error) => {
+              log.warn('Local knowledge query embedding failed; degrading to FTS5', {
+                meta: { error: error instanceof Error ? error.message : String(error) }
+              })
+              return { embedding: null, failed: true }
+            })
+        : Promise.resolve({ embedding: null, failed: false })
+
+    // Run FTS5 query and query embedding concurrently instead of serially.
+    const [ftsOutcome, embedOutcome] = await Promise.all([ftsTask, embedTask])
+    const ftsHits = ftsOutcome.hits
+    const ftsFailed = ftsOutcome.failed
 
     if (!semanticAvailable) {
       if (ftsFailed) {
@@ -964,14 +1123,7 @@ export class LocalKnowledgeEngine {
       }
     }
 
-    let queryEmbedding: KnowledgeEmbeddingResult
-    try {
-      const raw = await port!.embed(query, { purpose: 'query' })
-      queryEmbedding = normalizeEmbeddingResult(raw)
-    } catch (error) {
-      log.warn('Local knowledge query embedding failed; degrading to FTS5', {
-        meta: { error: error instanceof Error ? error.message : String(error) }
-      })
+    if (embedOutcome.failed || !embedOutcome.embedding) {
       if (ftsFailed) {
         return { status: 'degraded', hits: [], degradedReason: 'fts-search-failed' }
       }
@@ -982,7 +1134,9 @@ export class LocalKnowledgeEngine {
       }
     }
 
-    let semanticCandidates: HybridSemanticCandidate<KnowledgeSearchHit>[]
+    const queryEmbedding = embedOutcome.embedding
+
+    let semanticCandidates: HybridSemanticCandidate<LightweightSemanticHit>[]
     try {
       semanticCandidates = await this.scanSemanticCandidates(
         client,
@@ -1005,18 +1159,35 @@ export class LocalKnowledgeEngine {
       }
     }
 
-    const ftsCandidates: HybridFtsCandidate<KnowledgeSearchHit>[] = ftsHits.map((hit) => ({
-      id: hit.chunk.id,
-      item: hit,
-      score: hit.score,
-      updatedAt: hit.chunk.updatedAt
-    }))
+    const ftsHitsById = new Map<string, KnowledgeSearchHit>()
+    const ftsCandidates: HybridFtsCandidate<{ chunkId: string }>[] = ftsHits.map((hit) => {
+      ftsHitsById.set(hit.chunk.id, hit)
+      return {
+        id: hit.chunk.id,
+        item: { chunkId: hit.chunk.id },
+        score: hit.score,
+        updatedAt: hit.chunk.updatedAt
+      }
+    })
 
     const fused = fuseHybridCandidates(ftsCandidates, semanticCandidates, limit)
-    const hits: KnowledgeSearchHit[] = fused.map((entry) => ({
-      ...entry.item,
-      score: entry.score
-    }))
+    const missingChunkIds = fused
+      .map((entry) => entry.id)
+      .filter((chunkId) => !ftsHitsById.has(chunkId))
+    const hydratedById =
+      missingChunkIds.length > 0
+        ? await this.hydrateChunksByIds(client, missingChunkIds)
+        : new Map<string, KnowledgeSearchHit>()
+
+    const hits: KnowledgeSearchHit[] = []
+    for (const entry of fused) {
+      const base = ftsHitsById.get(entry.id) ?? hydratedById.get(entry.id)
+      if (!base) continue
+      hits.push({
+        ...base,
+        score: entry.score
+      })
+    }
 
     if (ftsFailed) {
       return { status: 'degraded', hits, degradedReason: 'fts-search-failed' }

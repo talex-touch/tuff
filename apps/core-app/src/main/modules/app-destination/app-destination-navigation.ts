@@ -24,6 +24,7 @@ import {
 export interface AppDestinationRuntime {
   readonly window: { readonly window: BrowserWindow }
   readonly channel?: unknown
+  readonly ensureMainWindow?: (options?: { show?: boolean; load?: boolean }) => unknown
 }
 
 export type AppDestinationOpenStatus = 'opened' | 'queued' | 'unavailable'
@@ -247,20 +248,39 @@ export class AppDestinationNavigationService {
     status: AppDestinationOpenStatus
     reason?: AppDestinationUnavailableReason
   } {
-    const window = this.resolveWindow()
+    let window = this.resolveWindow()
     if (!window) {
       this.resetForUnavailableWindow()
       return { status: 'unavailable', reason: 'window-unavailable' }
     }
 
-    const webContents = window.webContents
+    const beforeEffect = options?.beforeEffect
+    let webContents = window.webContents
+    if (
+      (!webContents || webContents.isDestroyed()) &&
+      typeof this.runtime.ensureMainWindow === 'function'
+    ) {
+      beforeEffect?.()
+      try {
+        this.runtime.ensureMainWindow({ show: false, load: true })
+      } catch {
+        this.resetForUnavailableRenderer()
+        return { status: 'unavailable', reason: 'renderer-unavailable' }
+      }
+      window = this.resolveWindow()
+      if (!window) {
+        this.resetForUnavailableWindow()
+        return { status: 'unavailable', reason: 'window-unavailable' }
+      }
+      webContents = window.webContents
+    }
+
     if (!webContents || webContents.isDestroyed()) {
       this.resetForUnavailableRenderer()
       return { status: 'unavailable', reason: 'renderer-unavailable' }
     }
 
     this.observeRenderer(window, webContents)
-    const beforeEffect = options?.beforeEffect
     if (!this.revealWindow(window, beforeEffect)) {
       return { status: 'unavailable', reason: 'window-unavailable' }
     }

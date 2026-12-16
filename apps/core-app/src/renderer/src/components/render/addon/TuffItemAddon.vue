@@ -1,7 +1,16 @@
 <script lang="ts" name="TuffItemAddon" setup>
 import type { TuffItem } from '@talex-touch/utils'
-import PluginDetailPane from '../PluginDetailPane.vue'
-import PluginEntityPanel from './PluginEntityPanel.vue'
+import { defineAsyncComponent } from 'vue'
+
+const TuffItemPreviewer = defineAsyncComponent(() =>
+  import('./TuffItemPreviewer.vue').then((m) => m.default)
+)
+const PluginDetailPane = defineAsyncComponent(() =>
+  import('../PluginDetailPane.vue').then((m) => m.default)
+)
+const PluginEntityPanel = defineAsyncComponent(() =>
+  import('./PluginEntityPanel.vue').then((m) => m.default)
+)
 
 withDefaults(
   defineProps<{

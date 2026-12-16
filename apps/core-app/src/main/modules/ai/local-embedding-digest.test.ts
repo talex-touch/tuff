@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cachedFileSha256, clearFileDigestCacheForTests } from './local-embedding-digest'
+import {
+  cachedFileSha256,
+  clearFileDigestCacheForTests,
+  flushFileDigestReceiptsForTests,
+  setFileDigestReceiptStoreForTests
+} from './local-embedding-digest'
 
 const reads = vi.hoisted(() => ({
   files: [] as string[],
@@ -82,6 +87,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  setFileDigestReceiptStoreForTests(undefined)
   await rm(directory, { recursive: true, force: true })
 })
 
@@ -242,5 +248,40 @@ describe('cachedFileSha256', () => {
     await expect(cachedFileSha256(file)).rejects.toMatchObject({ code: 'ENOENT' })
     await writeFile(file, 'alpha')
     expect(await cachedFileSha256(file)).toBe(sha256('alpha'))
+  })
+
+  it('persists HMAC-verified receipts across cold restarts and rejects tampered receipts', async () => {
+    const receiptDir = join(directory, 'receipts')
+    const file = join(directory, 'weights.gguf')
+    await writeFile(file, 'model-weights-v1')
+    setFileDigestReceiptStoreForTests(receiptDir)
+
+    expect(await cachedFileSha256(file)).toBe(sha256('model-weights-v1'))
+    await flushFileDigestReceiptsForTests()
+    expect(reads.files).toHaveLength(1)
+
+    // Simulate cold process restart by clearing in-memory cache while preserving receipt store.
+    clearFileDigestCacheForTests()
+    expect(await cachedFileSha256(file)).toBe(sha256('model-weights-v1'))
+    expect(reads.files).toHaveLength(1)
+
+    // Tamper with the receipt file: forged sha256 without valid HMAC must trigger a real re-hash.
+    const receiptPath = join(receiptDir, 'embedding-digest-receipts.json')
+    await writeFile(
+      receiptPath,
+      JSON.stringify({
+        version: 1,
+        entries: {
+          [file]: {
+            stamp: 'forged',
+            sha256: '0'.repeat(64),
+            mac: 'f'.repeat(64)
+          }
+        }
+      })
+    )
+    clearFileDigestCacheForTests()
+    expect(await cachedFileSha256(file)).toBe(sha256('model-weights-v1'))
+    expect(reads.files).toHaveLength(2)
   })
 })

@@ -19,6 +19,15 @@ const { nativeBinding, loadError } = loadNativeBinding({
 
 const DISABLE_FLAG = 'TUFF_DISABLE_NATIVE_FILE_INDEX'
 
+const UNIFIED_PROVIDER_BITS = Object.freeze({
+  FILE: 1,
+  APP: 2,
+  PLUGIN_FEATURE: 4,
+  PLUGIN_ENTITY: 8,
+  COMMAND: 16,
+  CONVERSATION: 32,
+})
+
 function isDisabledByEnv() {
   return process.env[DISABLE_FLAG] === '1'
 }
@@ -35,7 +44,11 @@ function getFileIndexSupport() {
       hasDeltaWal: false,
       hasUnifiedCatalog: false,
       hasVectorStore: false,
+      hasVectorIndex: false,
       hasContentIndex: false,
+      hasMmapSnapshot: false,
+      hasUnifiedSearchArena: false,
+      scannerBackend: null,
       reason: 'disabled-by-env',
     }
   }
@@ -50,7 +63,11 @@ function getFileIndexSupport() {
       hasDeltaWal: false,
       hasUnifiedCatalog: false,
       hasVectorStore: false,
+      hasVectorIndex: false,
       hasContentIndex: false,
+      hasMmapSnapshot: false,
+      hasUnifiedSearchArena: false,
+      scannerBackend: null,
       reason: loadError instanceof Error ? loadError.message : 'native-module-not-loaded',
     }
   }
@@ -127,11 +144,25 @@ function createNativeUnifiedCatalog() {
   return new binding.NativeUnifiedCatalog()
 }
 
+function createNativeCancelToken() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeCancelToken !== 'function')
+    return null
+  return new binding.NativeCancelToken()
+}
+
 function createNativeVectorStore(dims) {
   const binding = getNativeBinding()
   if (!binding || typeof binding.NativeVectorStore !== 'function')
     return null
   return new binding.NativeVectorStore(dims)
+}
+
+function createNativeVectorIndex(dims) {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeVectorIndex !== 'function')
+    return null
+  return new binding.NativeVectorIndex(dims)
 }
 
 function createNativeContentIndex() {
@@ -141,16 +172,27 @@ function createNativeContentIndex() {
   return new binding.NativeContentIndex()
 }
 
+function createUnifiedSearchArena() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.UnifiedSearchArena !== 'function')
+    return null
+  return new binding.UnifiedSearchArena()
+}
+
 module.exports = {
+  UNIFIED_PROVIDER_BITS,
   getFileIndexSupport,
   getLoadError: () => loadError,
   getFrontmostApplicationDarwin,
   querySpotlightNative,
   scanDirectoryBulk,
   getFseventsVolumeCheckpoint,
+  createNativeCancelToken,
   createNativeFileArena,
   createNativeFsEventsWatcher,
   createNativeUnifiedCatalog,
   createNativeVectorStore,
+  createNativeVectorIndex,
   createNativeContentIndex,
+  createUnifiedSearchArena,
 }

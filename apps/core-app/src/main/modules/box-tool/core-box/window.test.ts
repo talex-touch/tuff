@@ -430,8 +430,9 @@ describe('WindowManager CoreBox compact bounds', () => {
     )
   })
 
-  // The ⌘K panel keeps CoreBox painting the space it added until a height handed back has landed.
-  it('reports a resize as in flight only while an animated one is on its way', () => {
+  // Single-step discrete resize: even when legacy animation.coreBoxResize is set, bounds land
+  // synchronously in one step without spinning up a 60Hz PollingService setBounds loop.
+  it('applies single-step discrete bounds updates synchronously without leaving a resize in flight', () => {
     const manager = new WindowManager()
     const browserWindow = {
       isDestroyed: vi.fn(() => false),
@@ -446,16 +447,19 @@ describe('WindowManager CoreBox compact bounds', () => {
     manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
     expect(manager.isResizing()).toBe(false)
 
-    // Animated: the polling service (mocked, never ticking) carries the window there.
     mocks.getMainConfig.mockReturnValue({ animation: { coreBoxResize: true } })
     manager.setHeight(416)
-    expect(manager.isResizing()).toBe(true)
+    expect(manager.isResizing()).toBe(false)
     expect(manager.getSettledHeight()).toBe(416)
+    expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ height: 416 }),
+      false
+    )
 
-    // Without the animation a resize lands at once, and takes over from the one in flight.
     mocks.getMainConfig.mockReturnValue({})
     manager.setHeight(360)
     expect(manager.isResizing()).toBe(false)
+    expect(manager.getSettledHeight()).toBe(360)
     expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
       expect.objectContaining({ height: 360 }),
       false
@@ -638,10 +642,9 @@ describe('WindowManager CoreBox compact bounds', () => {
     }
   })
 
-  it('prewarms the meta overlay after the box window is revealed', () => {
+  it('does not eagerly prewarm a 3rd MetaOverlay WebContentsView on show', () => {
     const originalPlatform = process.platform
     Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
-    vi.useFakeTimers()
     try {
       const manager = new WindowManager()
       const order: string[] = []
@@ -653,41 +656,16 @@ describe('WindowManager CoreBox compact bounds', () => {
       manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
 
       manager.show(true)
+      expect(order).toEqual(['show'])
+      expect(mocks.prewarmMetaOverlay).not.toHaveBeenCalled()
 
-      // The action panel is one keystroke away from the shown box, so building its renderer must
-      // belong to the show path — and only after the window is on screen, or the construction work
-      // lands inside the reveal frame.
-      expect(order).toEqual(['show', 'prewarm'])
-    } finally {
-      mocks.prewarmMetaOverlay.mockReset()
-      Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform })
-      vi.useRealTimers()
-    }
-  })
-
-  it('prewarms the meta overlay on the non-focus show path too', () => {
-    const originalPlatform = process.platform
-    Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
-    vi.useFakeTimers()
-    try {
-      const manager = new WindowManager()
-      const order: string[] = []
-      mocks.prewarmMetaOverlay.mockImplementation(() => {
-        order.push('prewarm')
-      })
-      const browserWindow = createShowOrderWindow(order)
-
-      manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
-
+      order.length = 0
       manager.show(false)
-
-      // A box shown without focus still answers the panel keystroke, so the warm-up cannot be
-      // nested inside the focus branch without reintroducing the cold renderer there.
-      expect(order).toEqual(['show-inactive', 'prewarm'])
+      expect(order).toEqual(['show-inactive'])
+      expect(mocks.prewarmMetaOverlay).not.toHaveBeenCalled()
     } finally {
       mocks.prewarmMetaOverlay.mockReset()
       Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform })
-      vi.useRealTimers()
     }
   })
 
@@ -882,30 +860,20 @@ describe('WindowManager CoreBox compact bounds', () => {
     }
   })
 
-  it('records the delayed native focus-request failure when the post-show focus throws', () => {
+  it('does not schedule a delayed 100ms focus retry on non-focus show', () => {
     const manager = new WindowManager()
     const browserWindow = createHiddenCoreBoxWindow()
     browserWindow.isFocused = vi.fn(() => false)
-    let focusCalls = 0
-    browserWindow.focus = vi.fn(() => {
-      focusCalls++
-      throw new Error('delayed focus denied')
-    })
+    browserWindow.focus = vi.fn()
     manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
 
     vi.useFakeTimers()
     try {
-      // A non-focus show skips the immediate focus call, so only the 100ms delayed request runs.
       manager.show(false)
-      expect(focusCalls).toBe(0)
+      expect(browserWindow.focus).not.toHaveBeenCalled()
 
-      expect(() => vi.advanceTimersByTime(100)).toThrow('delayed focus denied')
-
-      const requestFailure = focusDiagnosticRecords(mocks.childLogger.error).find(
-        (record) =>
-          record.stage === 'native-focus' && record.code === 'COREBOX_FOCUS_REQUEST_FAILED'
-      )
-      expect(requestFailure).toBeDefined()
+      vi.advanceTimersByTime(150)
+      expect(browserWindow.focus).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
@@ -1234,7 +1202,7 @@ describe('WindowManager CoreBox compact bounds', () => {
     })
   })
 
-  it('cancels a pending delayed hide timer when show() is called within 100ms, and cancels delayed focus on hide()', () => {
+  it('hides synchronously with zero 100ms delay and never fires stale post-hide timers after rapid show/hide', () => {
     const manager = new WindowManager()
     const browserWindow = createHiddenCoreBoxWindow()
     manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
@@ -1242,19 +1210,21 @@ describe('WindowManager CoreBox compact bounds', () => {
     vi.useFakeTimers()
     try {
       manager.hide()
-      vi.advanceTimersByTime(50)
-      manager.show(true)
-      vi.advanceTimersByTime(100)
+      expect(browserWindow.hide).toHaveBeenCalledOnce()
 
-      // The cancelled hide timer must never hide the freshly summoned CoreBox window.
+      browserWindow.hide.mockClear()
+      manager.show(true)
+      vi.advanceTimersByTime(150)
+
+      // No stale hide timer fires after a fresh summon.
       expect(browserWindow.hide).not.toHaveBeenCalled()
 
-      // Conversely, hiding within 100ms of show() cancels the delayed focus() retry.
+      // Hiding after show(false) does not trigger any delayed focus retry.
       browserWindow.focus.mockClear()
       manager.show(false)
-      vi.advanceTimersByTime(40)
-      manager.hide({ immediate: true })
-      vi.advanceTimersByTime(100)
+      manager.hide()
+      expect(browserWindow.hide).toHaveBeenCalledOnce()
+      vi.advanceTimersByTime(150)
 
       expect(browserWindow.focus).not.toHaveBeenCalled()
     } finally {

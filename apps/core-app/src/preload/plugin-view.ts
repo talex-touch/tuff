@@ -1,6 +1,7 @@
 // The Electron sandbox exposes a restricted preload `process`, so it is read directly here
 // rather than through a global import.
-import { installTransportPortHandoff, PluginEvents } from '@talex-touch/utils/transport'
+import { installTransportPortHandoff } from '@talex-touch/utils/transport/port-handoff'
+import { PLUGIN_BEFORE_CLOSE_EVENT } from '@talex-touch/utils/transport/sdk/constants'
 import { contextBridge } from 'electron'
 import {
   PLUGIN_VIEW_ESCAPE_ACK_CHANNEL,
@@ -13,6 +14,10 @@ import {
   resolvePluginViewThemeState
 } from '../shared/plugin-view-theme'
 import { createPluginViewChannel } from './plugin-view-channel'
+
+interface PluginViewIdentityHandoffEvent {
+  ports?: readonly MessagePort[]
+}
 
 function detectPrefersDark(): boolean {
   try {
@@ -59,6 +64,20 @@ function installEscapeAckBridge(): () => void {
   }
 }
 
+function extractAliasFromHandoff(payload: unknown): string | null {
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
+  if (payload && typeof payload === 'object') {
+    const alias = (payload as { alias?: unknown }).alias
+    if (typeof alias === 'string' && alias.trim().length > 0) {
+      return alias.trim()
+    }
+  }
+  return null
+}
+
 if (!process.contextIsolated) {
   throw new Error('Trusted plugin views require context isolation.')
 }
@@ -70,26 +89,56 @@ const disposeTransportPortHandoff = installTransportPortHandoff(
 const bootstrap = parsePluginViewBootstrapArgument(process.argv)
 
 /**
- * The channel alias for this surface (#697).
+ * Non-blocking capability identity handoff (#697 + Wave-1 async overhaul).
  *
- * It is fetched rather than read out of `process.argv` because command-line arguments of a
- * renderer are readable by any unprivileged process on the machine, and this used to be the
- * plugin's real long-lived channel key. The main process mints a per-surface nonce when it
- * registers the webContents — before any content loads — so the answer is always ready here.
+ * The host mints a per-surface alias + bound MessagePort against `PluginActivationIdentity`
+ * without ever placing credentials in `process.argv` and without blocking the plugin renderer
+ * main thread on a synchronous IPC round-trip. Outbound `$channel.send` calls queue cleanly
+ * until the host handoff lands (or fail closed if the host denies identity).
  */
-const channelAlias = pluginViewRendererIpcAdapter.sendSync(PLUGIN_VIEW_NONCE_CHANNEL)
-if (typeof channelAlias !== 'string' || !channelAlias) {
-  // Not recoverable: without an alias every message this surface sends is unattributable, and
-  // continuing would leave a plugin page that silently receives nothing.
-  throw new Error('Trusted plugin views require a channel alias from the host.')
-}
-
 const channel = createPluginViewChannel(pluginViewRendererIpcAdapter, {
-  uniqueKey: channelAlias,
+  pendingIdentity: true,
   // Closing the view waits for this answer, and a page that never asked to hear it has nothing
   // to write first.
-  answerUnhandled: [PluginEvents.lifecycleSignal.beforeClose.toEventName()]
+  answerUnhandled: [PLUGIN_BEFORE_CLOSE_EVENT]
 })
+
+let identityResolved = false
+const onIdentityHandoff = (event: unknown, payload: unknown): void => {
+  const handoffEvent = event as PluginViewIdentityHandoffEvent | undefined
+  const transferredPort = handoffEvent?.ports?.length === 1 ? handoffEvent.ports[0] : null
+  if (identityResolved) {
+    if (transferredPort) {
+      try {
+        transferredPort.close()
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    return
+  }
+
+  identityResolved = true
+  pluginViewRendererIpcAdapter.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
+
+  const alias = extractAliasFromHandoff(payload)
+  if (!alias) {
+    if (transferredPort) {
+      try {
+        transferredPort.close()
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    channel.failIdentity('Trusted plugin views require a channel alias from the host.')
+    return
+  }
+
+  channel.bindIdentity({ uniqueKey: alias, port: transferredPort })
+}
+
+pluginViewRendererIpcAdapter.on(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
+pluginViewRendererIpcAdapter.send(PLUGIN_VIEW_NONCE_CHANNEL, { async: true })
 
 const publicChannel = Object.freeze({
   regChannel: channel.regChannel,
@@ -115,6 +164,7 @@ const disposeEscapeAckBridge = installEscapeAckBridge()
 window.addEventListener(
   'pagehide',
   () => {
+    pluginViewRendererIpcAdapter.removeListener(PLUGIN_VIEW_NONCE_CHANNEL, onIdentityHandoff)
     disposeEscapeAckBridge()
     disposeTransportPortHandoff()
     channel.destroy()

@@ -241,7 +241,8 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
       { onContentIndexingEnabled, onContentIndexingDisabled }
     )
     expect(bridge.ownsNonContentIndex()).toBe(false)
-    expect(bridge.isActive()).toBe(false)
+    // NativeFileArena stays always-on for filename/pinyin/fuzzy search even when content indexing is enabled.
+    expect(bridge.isActive()).toBe(true)
     expect(onContentIndexingEnabled).toHaveBeenCalledTimes(1)
     expect(onContentIndexingDisabled).not.toHaveBeenCalled()
 

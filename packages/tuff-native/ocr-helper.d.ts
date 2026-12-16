@@ -3,6 +3,8 @@
 import type { Buffer } from 'node:buffer'
 import type { NativeOcrResult } from './index'
 
+export type RustOcrQuality = 'fast' | 'accurate'
+
 export type RustOcrEngine = NativeOcrResult['engine'] | 'tesseract'
 
 export interface RustOcrResult extends Omit<NativeOcrResult, 'engine'> {
@@ -11,10 +13,11 @@ export interface RustOcrResult extends Omit<NativeOcrResult, 'engine'> {
 
 export interface RustOcrRequestOptions {
   filePath?: string
-  image?: Buffer
+  image?: Buffer | Uint8Array
   languageHint?: string
   includeLayout?: boolean
   maxBlocks?: number
+  quality?: RustOcrQuality
 }
 
 export interface RustOcrInvocationOptions {

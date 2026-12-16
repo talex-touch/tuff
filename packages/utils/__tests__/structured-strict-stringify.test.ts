@@ -91,3 +91,49 @@ describe('structuredStrictStringify other behaviour', () => {
     expect(() => structuredStrictStringify({ fn: () => 1 })).toThrow('path "root.fn": unknown type')
   })
 })
+
+describe('structuredStrictStringify binary safety', () => {
+  it('encodes Uint8Array, Buffer, Float32Array, DataView, and ArrayBuffer compactly without numeric key explosion', () => {
+    const bytes = new Uint8Array(64 * 1024)
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = i & 0xFF
+    }
+    const serialized = structuredStrictStringify({ payload: bytes })
+    expect(serialized).not.toContain('"0":')
+    expect(serialized).not.toContain('"65535":')
+    // Base64 of 64 KiB is ~87 KiB (vs ~757 KiB numeric-key JSON explosion).
+    expect(serialized.length).toBeLessThan(100_000)
+
+    const parsed = JSON.parse(serialized) as {
+      payload: { __type: string, byteLength: number, base64: string }
+    }
+    expect(parsed.payload.__type).toBe('Uint8Array')
+    expect(parsed.payload.byteLength).toBe(65_536)
+    expect(Buffer.from(parsed.payload.base64, 'base64')).toEqual(Buffer.from(bytes))
+
+    const rawBuffer = new Uint8Array([1, 2, 3, 4]).buffer
+    const subView = new DataView(rawBuffer, 1, 2)
+    const floats = new Float32Array([1.5, -2.5])
+    const nodeBuf = Buffer.from('hello')
+    const mixed = roundTrip({
+      ab: rawBuffer,
+      dv: subView,
+      f32: floats,
+      buf: nodeBuf,
+    }) as Record<string, { __type: string, byteLength: number, base64: string }>
+
+    expect(mixed.ab.__type).toBe('ArrayBuffer')
+    expect(mixed.ab.byteLength).toBe(4)
+    expect(Buffer.from(mixed.ab.base64, 'base64')).toEqual(Buffer.from([1, 2, 3, 4]))
+
+    expect(mixed.dv.__type).toBe('DataView')
+    expect(mixed.dv.byteLength).toBe(2)
+    expect(Buffer.from(mixed.dv.base64, 'base64')).toEqual(Buffer.from([2, 3]))
+
+    expect(mixed.f32.__type).toBe('Float32Array')
+    expect(mixed.f32.byteLength).toBe(8)
+
+    expect(mixed.buf.__type).toBe('Buffer')
+    expect(Buffer.from(mixed.buf.base64, 'base64').toString('utf8')).toBe('hello')
+  })
+})

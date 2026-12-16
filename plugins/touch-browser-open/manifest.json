@@ -69,6 +69,22 @@
       "defaultState": "ask",
       "requiresUserConsent": true,
       "pushesToRootResults": true
+    },
+    {
+      "id": "touch-browser-open.browser-open-settings",
+      "displayName": "浏览器打开设置",
+      "featureId": "browser-open-settings",
+      "kind": "plugin",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "defaultOrder": 72,
+      "permissionScopes": [
+        "root-results"
+      ],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
     }
   ],
   "features": [
@@ -206,19 +222,15 @@
         "热搜设置",
         "浏览器设置"
       ],
-      "push": false,
+      "push": true,
       "priority": 0,
+      "acceptedInputTypes": [
+        "text"
+      ],
       "platform": {
         "win32": true,
         "darwin": true,
         "linux": true
-      },
-      "interaction": {
-        "type": "webcontent",
-        "path": "settings.html",
-        "showInput": false,
-        "allowInput": false,
-        "forceMax": true
       },
       "commands": [
         {

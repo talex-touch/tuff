@@ -526,7 +526,9 @@ export class FileProviderBootPassService {
         .run()
         .then((result) => {
           if (result.status === 'skipped') {
-            this.deps.logDebug('File keyword schema backfill skipped', { reason: result.reason })
+            this.deps.logDebug('File keyword schema backfill skipped', {
+              reason: result.reason
+            })
           }
         })
         .catch((error) => {
@@ -1044,7 +1046,7 @@ export class FileProviderBootPassService {
         AND (
           f.id IS NULL
           OR (
-            +f.type = 'file'
+            (+f.type = 'file' OR +f.type = 'directory')
             AND (
               fe.key = 'keywords'
               OR (fe.key = 'thumbnail' AND substr(fe.value, 1, 5) = 'data:')

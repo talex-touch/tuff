@@ -2,9 +2,10 @@
 import type { TuffItem } from '@talex-touch/utils'
 import type { PreviewCardPayload } from '@talex-touch/utils/core-box'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import BoxItem from './BoxItem.vue'
-import WidgetFrame from './WidgetFrame.vue'
+
+const WidgetFrame = defineAsyncComponent(() => import('./WidgetFrame.vue').then((m) => m.default))
 
 const props = defineProps<{
   active: boolean

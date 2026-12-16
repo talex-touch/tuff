@@ -176,7 +176,7 @@ export class FileProviderEmbeddingIndexService {
     let hasText = candidates.some((candidate) => !candidate.image)
     if (hasText && !(await embeddingService.isAvailable())) {
       candidates = candidates.filter((candidate) => Boolean(candidate.image))
-      return
+      if (candidates.length === 0) return
     }
     if (
       candidates.some((candidate) => candidate.image) &&

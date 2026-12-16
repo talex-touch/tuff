@@ -3,10 +3,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 
-use crate::arena::{ArenaState, EXT_NONE, EXT_OVERFLOW, HotRecord, compute_char_mask};
+use crate::arena::{ArenaState, EXT_NONE, EXT_OVERFLOW, ExtTable, HotRecord, compute_char_mask};
 use crate::cjk_pinyin::match_pinyin_heteronym;
 use crate::fzf::{
     FzfScratch, find_ascii_ci, is_subsequence_ascii, score_fzf_ascii, score_fzf_subsequence,
@@ -14,12 +14,142 @@ use crate::fzf::{
 };
 use crate::scanner_io::is_linked_worktree_git_file;
 use crate::search_pool::SearchPool;
+use crate::snapshot_v4::MmapArenaBase;
 use crate::top_k::{HeapCandidate, build_search_outcome, heap_min_needed_score, push_top_k};
 
 pub use crate::top_k::{NativeSearchMatchItem, NativeSearchOutcome};
 
 pub const MAX_SEARCH_LIMIT: usize = 500;
 const DEFAULT_VERIFY_POOL_CAP: usize = 512;
+
+/// Zero-cost monomorphized slice view unifying pure in-memory overlay records and
+/// zero-copy `TUFFIDX4` v2 `mmap` base records with dense tombstone bitsets.
+trait ArenaSliceView: Sync {
+    fn records(&self) -> &[HotRecord];
+    fn is_record_deleted(&self, rec: &HotRecord, local_idx: usize) -> bool;
+    fn index_offset(&self) -> u32;
+    fn name_bytes(&self, rec: &HotRecord) -> &[u8];
+    fn name_str(&self, rec: &HotRecord) -> &str;
+    fn lower_str(&self, rec: &HotRecord, local_idx: usize) -> &str;
+    fn py_init_str(&self, rec: &HotRecord, local_idx: usize) -> &str;
+    fn py_full_str(&self, rec: &HotRecord, local_idx: usize) -> &str;
+    fn dir_path_mask(&self, dir_id: u32) -> u64;
+    fn write_dir_to(&self, dir_id: u32, out: &mut String);
+    fn exts(&self) -> &ExtTable;
+}
+
+struct OverlaySliceView<'a> {
+    arena: &'a ArenaState,
+    offset: u32,
+}
+
+impl ArenaSliceView for OverlaySliceView<'_> {
+    #[inline]
+    fn records(&self) -> &[HotRecord] {
+        &self.arena.records
+    }
+    #[inline]
+    fn is_record_deleted(&self, rec: &HotRecord, _local_idx: usize) -> bool {
+        rec.is_deleted()
+    }
+    #[inline]
+    fn index_offset(&self) -> u32 {
+        self.offset
+    }
+    #[inline]
+    fn name_bytes(&self, rec: &HotRecord) -> &[u8] {
+        self.arena.name_bytes(rec)
+    }
+    #[inline]
+    fn name_str(&self, rec: &HotRecord) -> &str {
+        self.arena.name_str(rec)
+    }
+    #[inline]
+    fn lower_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.arena.lower_str(rec, local_idx)
+    }
+    #[inline]
+    fn py_init_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.arena.py_init_str(rec, local_idx)
+    }
+    #[inline]
+    fn py_full_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.arena.py_full_str(rec, local_idx)
+    }
+    #[inline]
+    fn dir_path_mask(&self, dir_id: u32) -> u64 {
+        self.arena.dirs.path_mask(dir_id)
+    }
+    #[inline]
+    fn write_dir_to(&self, dir_id: u32, out: &mut String) {
+        self.arena.dirs.write_dir_to(dir_id, out);
+    }
+    #[inline]
+    fn exts(&self) -> &ExtTable {
+        &self.arena.exts
+    }
+}
+
+struct MmapSliceView<'a> {
+    base: &'a MmapArenaBase,
+    tombstones: &'a [u64],
+}
+
+impl ArenaSliceView for MmapSliceView<'_> {
+    #[inline]
+    fn records(&self) -> &[HotRecord] {
+        self.base.records()
+    }
+    #[inline]
+    fn is_record_deleted(&self, rec: &HotRecord, local_idx: usize) -> bool {
+        if rec.is_deleted() {
+            return true;
+        }
+        if !self.tombstones.is_empty() {
+            let word = local_idx >> 6;
+            if let Some(&bits) = self.tombstones.get(word) {
+                return (bits & (1u64 << (local_idx & 63))) != 0;
+            }
+        }
+        false
+    }
+    #[inline]
+    fn index_offset(&self) -> u32 {
+        0
+    }
+    #[inline]
+    fn name_bytes(&self, rec: &HotRecord) -> &[u8] {
+        self.base.name_bytes(rec)
+    }
+    #[inline]
+    fn name_str(&self, rec: &HotRecord) -> &str {
+        self.base.name_str(rec)
+    }
+    #[inline]
+    fn lower_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.base.lower_str(rec, local_idx)
+    }
+    #[inline]
+    fn py_init_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.base.py_init_str(rec, local_idx)
+    }
+    #[inline]
+    fn py_full_str(&self, rec: &HotRecord, local_idx: usize) -> &str {
+        self.base.py_full_str(rec, local_idx)
+    }
+    #[inline]
+    fn dir_path_mask(&self, dir_id: u32) -> u64 {
+        self.base.dir_path_mask(dir_id)
+    }
+    #[inline]
+    fn write_dir_to(&self, dir_id: u32, out: &mut String) {
+        self.base.write_dir_to(dir_id, out);
+    }
+    #[inline]
+    fn exts(&self) -> &ExtTable {
+        &self.base.exts
+    }
+}
 
 #[derive(Default)]
 struct SharedTierBudget {
@@ -132,12 +262,12 @@ struct ExtFilterMask<'a> {
 }
 
 impl<'a> ExtFilterMask<'a> {
-    fn from_arena(arena: &ArenaState, list: &'a [String]) -> Self {
+    fn from_exts(exts: &ExtTable, list: &'a [String]) -> Self {
         let mut bits = [0u64; 16];
         let mut has_overflow = false;
-        let arena_exts_full = arena.exts.is_full();
+        let arena_exts_full = exts.is_full();
         for ext in list {
-            if let Some(id) = arena.exts.lookup_lower(ext) {
+            if let Some(id) = exts.lookup_lower(ext) {
                 let idx = (id as usize) >> 6;
                 let bit = (id as usize) & 63;
                 bits[idx] |= 1u64 << bit;
@@ -154,7 +284,7 @@ impl<'a> ExtFilterMask<'a> {
     }
 
     #[inline]
-    fn matches(&self, arena: &ArenaState, rec: &HotRecord, rec_idx: usize) -> bool {
+    fn matches<V: ArenaSliceView>(&self, view: &V, rec: &HotRecord, rec_idx: usize) -> bool {
         if rec.is_dir() || self.is_empty {
             return false;
         }
@@ -166,7 +296,7 @@ impl<'a> ExtFilterMask<'a> {
             if !self.has_overflow {
                 return false;
             }
-            let name_lower = arena.lower_str(rec, rec_idx);
+            let name_lower = view.lower_str(rec, rec_idx);
             let ext = name_lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
             return self.list.iter().any(|allowed| allowed == ext);
         }
@@ -195,14 +325,14 @@ impl WorkerScratch {
 }
 
 #[inline]
-fn matches_record_filters(
-    arena: &ArenaState,
+fn matches_record_filters<V: ArenaSliceView>(
+    view: &V,
     rec: &HotRecord,
     rec_idx: usize,
     ext_mask: Option<&ExtFilterMask<'_>>,
     type_filter: Option<&str>,
 ) -> bool {
-    if rec.is_deleted() {
+    if view.is_record_deleted(rec, rec_idx) {
         return false;
     }
     if let Some(tf) = type_filter {
@@ -214,7 +344,7 @@ fn matches_record_filters(
         }
     }
     if let Some(mask) = ext_mask {
-        return mask.matches(arena, rec, rec_idx);
+        return mask.matches(view, rec, rec_idx);
     }
     true
 }
@@ -239,6 +369,11 @@ fn contains_ci(
 }
 
 #[inline]
+fn is_cancelled(cancel_flag: Option<&AtomicBool>) -> bool {
+    cancel_flag.is_some_and(|flag| flag.load(Ordering::Acquire))
+}
+
+#[inline]
 fn is_subsequence_ci(
     haystack: &str,
     needle_lower: &str,
@@ -251,17 +386,32 @@ fn is_subsequence_ci(
     if haystack.is_ascii() && needle_is_ascii {
         return is_subsequence_ascii(haystack.as_bytes(), needle_lower.as_bytes());
     }
-    let mut qi = 0usize;
-    let q_len = needle_chars.len();
-    if q_len == 0 {
-        return true;
+    if !needle_chars.is_empty() {
+        let mut qi = 0usize;
+        let q_len = needle_chars.len();
+        for ch in haystack.chars() {
+            for lc in ch.to_lowercase() {
+                if lc == needle_chars[qi] {
+                    qi += 1;
+                    if qi == q_len {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
+    // Defensive fallback if `needle_chars` was left empty for a non-empty `needle_lower`.
+    let mut needle_iter = needle_lower.chars();
+    let Some(mut expected) = needle_iter.next() else {
+        return true;
+    };
     for ch in haystack.chars() {
         for lc in ch.to_lowercase() {
-            if lc == needle_chars[qi] {
-                qi += 1;
-                if qi == q_len {
-                    return true;
+            if lc == expected {
+                match needle_iter.next() {
+                    Some(next) => expected = next,
+                    None => return true,
                 }
             }
         }
@@ -305,18 +455,18 @@ struct QueryScanParams<'a> {
     path_split: Option<PathSplit>,
     tokens: Vec<QueryToken>,
     limit: usize,
-    ext_mask: Option<&'a ExtFilterMask<'a>>,
     type_filter: Option<&'a str>,
     budget: SharedTierBudget,
+    cancel_flag: Option<&'a AtomicBool>,
 }
 
-fn score_pinyin_for_record(
-    arena: &ArenaState,
+fn score_pinyin_for_record<V: ArenaSliceView>(
+    view: &V,
     rec: &HotRecord,
     rec_idx: usize,
     q_lower: &str,
 ) -> Option<f64> {
-    let py_init_raw = arena.py_init_str(rec, rec_idx);
+    let py_init_raw = view.py_init_str(rec, rec_idx);
     if !py_init_raw.is_empty() {
         for variant in py_init_raw.split('|') {
             if variant.starts_with(q_lower) {
@@ -326,7 +476,7 @@ fn score_pinyin_for_record(
                 return Some(0.84);
             }
         }
-        let py_full_raw = arena.py_full_str(rec, rec_idx);
+        let py_full_raw = view.py_full_str(rec, rec_idx);
         for full_var in py_full_raw.split('|') {
             if full_var.starts_with(q_lower) {
                 return Some(0.90);
@@ -338,7 +488,7 @@ fn score_pinyin_for_record(
         // Fallback exact bounded DP for names with >4 heteronyms where stored variants were capped.
         if py_full_raw.bytes().filter(|&b| b == b'|').count() + 1
             >= crate::cjk_pinyin::MAX_PINYIN_VARIANTS
-            && let Some((score, _)) = match_pinyin_heteronym(arena.name_str(rec), q_lower, false)
+            && let Some((score, _)) = match_pinyin_heteronym(view.name_str(rec), q_lower, false)
         {
             return Some(score);
         }
@@ -347,8 +497,8 @@ fn score_pinyin_for_record(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn score_name_against_token(
-    arena: &ArenaState,
+fn score_name_against_token<V: ArenaSliceView>(
+    view: &V,
     rec: &HotRecord,
     rec_idx: usize,
     tok_lower: &str,
@@ -358,7 +508,7 @@ fn score_name_against_token(
     scratch: &mut WorkerScratch,
 ) -> Option<(f64, &'static str)> {
     if rec.is_ascii() && tok_is_ascii {
-        let name_b = arena.name_bytes(rec);
+        let name_b = view.name_bytes(rec);
         let q_b = tok_lower.as_bytes();
         let stem_b = rsplit_dot_bytes(name_b);
         if name_b.eq_ignore_ascii_case(q_b) || stem_b.eq_ignore_ascii_case(q_b) {
@@ -385,8 +535,8 @@ fn score_name_against_token(
             return Some((fzf_score * 0.85, "fuzzy"));
         }
     } else if !rec.is_ascii() {
-        let name = arena.name_str(rec);
-        let name_lower = arena.lower_str(rec, rec_idx);
+        let name = view.name_str(rec);
+        let name_lower = view.lower_str(rec, rec_idx);
         let stem_lower = name_lower
             .rsplit_once('.')
             .map(|(s, _)| s)
@@ -415,7 +565,7 @@ fn score_name_against_token(
         }
         if rec.has_pinyin()
             && tok_is_ascii
-            && let Some(py_score) = score_pinyin_for_record(arena, rec, rec_idx, tok_lower)
+            && let Some(py_score) = score_pinyin_for_record(view, rec, rec_idx, tok_lower)
         {
             return Some((py_score, "pinyin"));
         }
@@ -445,8 +595,8 @@ fn normalize_slashes_in_place(buf: &mut String) {
 }
 
 #[inline]
-fn write_search_dir_to(arena: &ArenaState, dir_id: u32, out: &mut String) {
-    arena.dirs.write_dir_to(dir_id, out);
+fn write_search_dir_to<V: ArenaSliceView>(view: &V, dir_id: u32, out: &mut String) {
+    view.write_dir_to(dir_id, out);
     normalize_slashes_in_place(out);
 }
 
@@ -502,8 +652,8 @@ fn score_dir_buffer_against_query(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_multi_token_record(
-    arena: &ArenaState,
+fn eval_multi_token_record<V: ArenaSliceView>(
+    view: &V,
     rec: &HotRecord,
     rec_idx: usize,
     params: &QueryScanParams<'_>,
@@ -516,7 +666,7 @@ fn eval_multi_token_record(
     if !params.is_path_query
         && (rec.char_mask & params.q_mask) == params.q_mask
         && let Some(hit) = score_name_against_token(
-            arena,
+            view,
             rec,
             rec_idx,
             params.q_lower,
@@ -543,7 +693,7 @@ fn eval_multi_token_record(
         if !tok.is_path
             && (rec.char_mask & tok.mask) == tok.mask
             && let Some((s, _)) = score_name_against_token(
-                arena,
+                view,
                 rec,
                 rec_idx,
                 &tok.lower,
@@ -562,7 +712,7 @@ fn eval_multi_token_record(
                 tok_score = Some(0.76);
             } else if !tok.is_path && ti >= 64 {
                 if !*dir_loaded {
-                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                     *dir_loaded = true;
                 }
                 if contains_ci(
@@ -576,11 +726,11 @@ fn eval_multi_token_record(
                 }
             } else if tok.is_path {
                 if !*dir_loaded {
-                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                     *dir_loaded = true;
                 }
                 if let Some(ps) = score_path_against_query(
-                    arena.name_str(rec),
+                    view.name_str(rec),
                     &tok.lower,
                     &tok.chars,
                     tok.is_ascii,
@@ -609,9 +759,10 @@ fn eval_multi_token_record(
     Some((final_score, "multi_token"))
 }
 
-fn scan_record_range(
-    arena: &ArenaState,
+fn scan_record_range<V: ArenaSliceView>(
+    view: &V,
     params: &QueryScanParams<'_>,
+    ext_mask: Option<&ExtFilterMask<'_>>,
     start: usize,
     end: usize,
 ) -> (usize, usize, BinaryHeap<HeapCandidate>) {
@@ -619,7 +770,8 @@ fn scan_record_range(
     let mut evaluated = 0usize;
     let mut scratch = WorkerScratch::new();
     let mut heap: BinaryHeap<HeapCandidate> = BinaryHeap::with_capacity(params.limit.min(512) + 1);
-    let records = &arena.records;
+    let records = view.records();
+    let idx_offset = view.index_offset();
 
     let is_multi_token = params.tokens.len() >= 2;
 
@@ -639,14 +791,18 @@ fn scan_record_range(
     let mut cached_dir_written: bool = false;
 
     for (idx, rec) in records.iter().enumerate().take(end).skip(start) {
-        if rec.is_deleted() {
+        if (idx & 1023) == 0 && is_cancelled(params.cancel_flag) {
+            break;
+        }
+        if view.is_record_deleted(rec, idx) {
             continue;
         }
+        let global_idx = idx_offset + (idx as u32);
 
         if is_multi_token {
             if rec.dir_id != cached_dir_id {
                 cached_dir_id = rec.dir_id;
-                cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
+                cached_dir_mask = view.dir_path_mask(rec.dir_id);
                 cached_dir_token_hits = 0;
                 cached_required_name_mask = 0;
                 cached_dir_written = false;
@@ -657,7 +813,7 @@ fn scan_record_range(
                     }
                     if (cached_dir_mask & tok.mask) == tok.mask {
                         if !cached_dir_written {
-                            write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                            write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                             cached_dir_written = true;
                         }
                         if contains_ci(
@@ -701,16 +857,16 @@ fn scan_record_range(
             }
 
             evaluated += 1;
-            let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, idx as u32)
+            let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, global_idx)
             else {
                 continue;
             };
             let min_needed = local_min.max(params.budget.floor_for(params.limit));
-            if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
+            if !matches_record_filters(view, rec, idx, ext_mask, params.type_filter) {
                 continue;
             }
             if let Some((score, match_kind)) = eval_multi_token_record(
-                arena,
+                view,
                 rec,
                 idx,
                 params,
@@ -724,7 +880,7 @@ fn scan_record_range(
                     &mut heap,
                     params.limit,
                     HeapCandidate {
-                        idx: idx as u32,
+                        idx: global_idx,
                         score,
                         mtime_sec: rec.mtime_sec,
                         name_len: rec.name_len,
@@ -738,7 +894,7 @@ fn scan_record_range(
         if params.is_path_query {
             if rec.dir_id != cached_dir_id {
                 cached_dir_id = rec.dir_id;
-                cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
+                cached_dir_mask = view.dir_path_mask(rec.dir_id);
                 cached_dir_written = false;
                 cached_dir_has_prefix = false;
                 cached_dir_matches_full = false;
@@ -750,7 +906,7 @@ fn scan_record_range(
                     if ps.dir_prefix.is_empty() {
                         cached_dir_has_prefix = (cached_dir_mask & (1u64 << 40)) != 0;
                     } else {
-                        write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                        write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                         cached_dir_written = true;
                         cached_dir_has_prefix = is_subsequence_ci(
                             &scratch.dir_buf,
@@ -764,7 +920,7 @@ fn scan_record_range(
                             // Query ends with `/` or `\` (e.g. `repo-1/`): score ONCE per directory
                             // against `dir + sep` instead of running DP per file across millions of rows.
                             if !cached_dir_written {
-                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             append_full_path_into(&scratch.dir_buf, "", &mut scratch.path_buf);
@@ -786,7 +942,7 @@ fn scan_record_range(
                             }
                         } else if (cached_dir_mask & params.q_mask) == params.q_mask {
                             if !cached_dir_written {
-                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             if is_subsequence_ci(
@@ -836,21 +992,21 @@ fn scan_record_range(
             }
 
             evaluated += 1;
-            let Some(min_needed) = heap_min_needed_score(&heap, params.limit, rec, idx as u32)
+            let Some(min_needed) = heap_min_needed_score(&heap, params.limit, rec, global_idx)
             else {
                 continue;
             };
             if min_needed > 0.72 {
                 continue;
             }
-            if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
+            if !matches_record_filters(view, rec, idx, ext_mask, params.type_filter) {
                 continue;
             }
 
             let score_opt = if tail_empty {
                 cached_dir_path_score
             } else {
-                let name = arena.name_str(rec);
+                let name = view.name_str(rec);
                 let tail_matches_name = ps_ref.is_some_and(|ps| {
                     (rec.char_mask & ps.tail_mask) == ps.tail_mask
                         && is_subsequence_ci(name, &ps.tail_part, &ps.tail_chars, ps.tail_ascii)
@@ -864,7 +1020,7 @@ fn scan_record_range(
                     }
                 } else {
                     if !cached_dir_written {
-                        write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                        write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                         cached_dir_written = true;
                     }
                     score_path_against_query(
@@ -884,7 +1040,7 @@ fn scan_record_range(
                     &mut heap,
                     params.limit,
                     HeapCandidate {
-                        idx: idx as u32,
+                        idx: global_idx,
                         score,
                         mtime_sec: rec.mtime_sec,
                         name_len: rec.name_len,
@@ -908,7 +1064,7 @@ fn scan_record_range(
             }
             if rec.dir_id != cached_dir_id {
                 cached_dir_id = rec.dir_id;
-                cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
+                cached_dir_mask = view.dir_path_mask(rec.dir_id);
                 cached_dir_contains_q = -1;
                 cached_dir_fallback_score = None;
                 cached_dir_written = false;
@@ -918,7 +1074,7 @@ fn scan_record_range(
                 continue;
             }
             if cached_dir_contains_q < 0 {
-                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                 cached_dir_written = true;
                 cached_dir_contains_q = i8::from(contains_ci(
                     &scratch.dir_buf,
@@ -934,17 +1090,17 @@ fn scan_record_range(
         }
 
         evaluated += 1;
-        let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, idx as u32) else {
+        let Some(local_min) = heap_min_needed_score(&heap, params.limit, rec, global_idx) else {
             continue;
         };
         let min_needed = local_min.max(global_floor);
-        if !matches_record_filters(arena, rec, idx, params.ext_mask, params.type_filter) {
+        if !matches_record_filters(view, rec, idx, ext_mask, params.type_filter) {
             continue;
         }
 
         let mut hit = if name_pass {
             score_name_against_token(
-                arena,
+                view,
                 rec,
                 idx,
                 params.q_lower,
@@ -960,14 +1116,14 @@ fn scan_record_range(
         if hit.is_none() && min_needed <= 0.72 {
             if rec.dir_id != cached_dir_id {
                 cached_dir_id = rec.dir_id;
-                cached_dir_mask = arena.dirs.path_mask(rec.dir_id);
+                cached_dir_mask = view.dir_path_mask(rec.dir_id);
                 cached_dir_contains_q = -1;
                 cached_dir_fallback_score = None;
                 cached_dir_written = false;
             }
             if (cached_dir_mask & params.q_mask) == params.q_mask {
                 if cached_dir_contains_q < 0 {
-                    write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                    write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                     cached_dir_written = true;
                     cached_dir_contains_q = i8::from(contains_ci(
                         &scratch.dir_buf,
@@ -983,7 +1139,7 @@ fn scan_record_range(
                         Some(s) => s,
                         None => {
                             if !cached_dir_written {
-                                write_search_dir_to(arena, rec.dir_id, &mut scratch.dir_buf);
+                                write_search_dir_to(view, rec.dir_id, &mut scratch.dir_buf);
                                 cached_dir_written = true;
                             }
                             let s = score_dir_buffer_against_query(
@@ -1013,7 +1169,7 @@ fn scan_record_range(
                 &mut heap,
                 params.limit,
                 HeapCandidate {
-                    idx: idx as u32,
+                    idx: global_idx,
                     score,
                     mtime_sec: rec.mtime_sec,
                     name_len: rec.name_len,
@@ -1027,8 +1183,8 @@ fn scan_record_range(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scan_typo_range(
-    arena: &ArenaState,
+fn scan_typo_range<V: ArenaSliceView>(
+    view: &V,
     q_lower: &str,
     q_chars: &[char],
     q_is_ascii: bool,
@@ -1038,6 +1194,7 @@ fn scan_typo_range(
     type_filter: Option<&str>,
     already_matched: &HashSet<u32>,
     remaining_limit: usize,
+    cancel_flag: Option<&AtomicBool>,
     start: usize,
     end: usize,
 ) -> (usize, BinaryHeap<HeapCandidate>) {
@@ -1046,10 +1203,14 @@ fn scan_typo_range(
         BinaryHeap::with_capacity(remaining_limit.min(256) + 1);
     let q_bytes = q_lower.as_bytes();
     let min_name_len = q_bytes.len().saturating_sub(max_dist).max(1) as u16;
-    let records = &arena.records;
+    let records = view.records();
+    let idx_offset = view.index_offset();
 
     for (idx, rec) in records.iter().enumerate().take(end).skip(start) {
-        if rec.is_deleted() || rec.name_len < min_name_len {
+        if (idx & 1023) == 0 && is_cancelled(cancel_flag) {
+            break;
+        }
+        if view.is_record_deleted(rec, idx) || rec.name_len < min_name_len {
             continue;
         }
         let min_needed = if heap.len() >= remaining_limit {
@@ -1067,26 +1228,26 @@ fn scan_typo_range(
         if (q_mask & !rec.char_mask).count_ones() as usize > eff_max_dist {
             continue;
         }
-        let idx_u32 = idx as u32;
-        if already_matched.contains(&idx_u32) {
+        let global_idx = idx_offset + (idx as u32);
+        if already_matched.contains(&global_idx) {
             continue;
         }
-        if !matches_record_filters(arena, rec, idx, ext_mask, type_filter) {
+        if !matches_record_filters(view, rec, idx, ext_mask, type_filter) {
             continue;
         }
         evaluated += 1;
         let score = if rec.is_ascii() && q_is_ascii {
-            score_typo_ascii_with_floor(arena.name_bytes(rec), q_bytes, eff_max_dist, min_needed)
+            score_typo_ascii_with_floor(view.name_bytes(rec), q_bytes, eff_max_dist, min_needed)
                 .map(|(s, _, _)| s)
         } else {
-            score_typo_unicode(arena.name_str(rec), q_chars, eff_max_dist, false).map(|(s, _)| s)
+            score_typo_unicode(view.name_str(rec), q_chars, eff_max_dist, false).map(|(s, _)| s)
         };
         if let Some(s) = score {
             push_top_k(
                 &mut heap,
                 remaining_limit,
                 HeapCandidate {
-                    idx: idx_u32,
+                    idx: global_idx,
                     score: s,
                     mtime_sec: rec.mtime_sec,
                     name_len: rec.name_len,
@@ -1096,6 +1257,195 @@ fn scan_typo_range(
         }
     }
     (evaluated, heap)
+}
+
+fn scan_view_parallel<V: ArenaSliceView>(
+    view: &V,
+    params: &QueryScanParams<'_>,
+    ext_lower: Option<&[String]>,
+    fetch_limit: usize,
+    merged_heap: &mut BinaryHeap<HeapCandidate>,
+) -> (usize, usize) {
+    let total_records = view.records().len();
+    if total_records == 0 {
+        return (0, 0);
+    }
+    let ext_mask = ext_lower.map(|list| ExtFilterMask::from_exts(view.exts(), list));
+    if total_records < 16_384 {
+        let (rejected, eval, heap) =
+            scan_record_range(view, params, ext_mask.as_ref(), 0, total_records);
+        for item in heap.into_vec() {
+            push_top_k(merged_heap, fetch_limit, item);
+        }
+        return (rejected, eval);
+    }
+
+    let num_chunks = 12usize.min((total_records / 4096).max(1));
+    let chunk_size = total_records.div_ceil(num_chunks);
+    let chunk_results: Vec<Mutex<(usize, usize, Vec<HeapCandidate>)>> = (0..num_chunks)
+        .map(|_| Mutex::new((0, 0, Vec::new())))
+        .collect();
+
+    let pool = SearchPool::init_global();
+    let chunk_results_ref = &chunk_results;
+    let ext_ref = ext_mask.as_ref();
+
+    pool.scope_chunks_cancellable(num_chunks, params.cancel_flag, &|chunk_idx| {
+        let start = chunk_idx * chunk_size;
+        let end = ((chunk_idx + 1) * chunk_size).min(total_records);
+        if start >= end {
+            return;
+        }
+        let (local_rejected, local_eval, local_heap) =
+            scan_record_range(view, params, ext_ref, start, end);
+        if let Ok(mut guard) = chunk_results_ref[chunk_idx].lock() {
+            *guard = (local_rejected, local_eval, local_heap.into_vec());
+        }
+    });
+
+    let mut total_rejected = 0usize;
+    let mut total_eval = 0usize;
+    for slot in chunk_results {
+        if let Ok(mut guard) = slot.lock() {
+            total_rejected += guard.0;
+            total_eval += guard.1;
+            for item in guard.2.drain(..) {
+                push_top_k(merged_heap, fetch_limit, item);
+            }
+        }
+    }
+    (total_rejected, total_eval)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_typo_view_parallel<V: ArenaSliceView>(
+    view: &V,
+    q_lower: &str,
+    q_chars: &[char],
+    q_is_ascii: bool,
+    q_mask: u64,
+    max_typo_dist: usize,
+    ext_lower: Option<&[String]>,
+    type_filter: Option<&str>,
+    matched_set: &HashSet<u32>,
+    remaining_limit: usize,
+    cancel_flag: Option<&AtomicBool>,
+    merged: &mut BinaryHeap<HeapCandidate>,
+) -> usize {
+    let total_records = view.records().len();
+    if total_records == 0 {
+        return 0;
+    }
+    let ext_mask = ext_lower.map(|list| ExtFilterMask::from_exts(view.exts(), list));
+    if total_records < 16_384 {
+        let (ev, h) = scan_typo_range(
+            view,
+            q_lower,
+            q_chars,
+            q_is_ascii,
+            q_mask,
+            max_typo_dist,
+            ext_mask.as_ref(),
+            type_filter,
+            matched_set,
+            remaining_limit,
+            cancel_flag,
+            0,
+            total_records,
+        );
+        for item in h.into_vec() {
+            push_top_k(merged, remaining_limit, item);
+        }
+        return ev;
+    }
+
+    let num_chunks = 12usize.min((total_records / 4096).max(1));
+    let chunk_size = total_records.div_ceil(num_chunks);
+    let chunk_results: Vec<Mutex<(usize, Vec<HeapCandidate>)>> = (0..num_chunks)
+        .map(|_| Mutex::new((0, Vec::new())))
+        .collect();
+
+    let pool = SearchPool::init_global();
+    let chunk_results_ref = &chunk_results;
+    let ext_ref = ext_mask.as_ref();
+
+    pool.scope_chunks_cancellable(num_chunks, cancel_flag, &|chunk_idx| {
+        let start = chunk_idx * chunk_size;
+        let end = ((chunk_idx + 1) * chunk_size).min(total_records);
+        if start >= end {
+            return;
+        }
+        let (ev, local_heap) = scan_typo_range(
+            view,
+            q_lower,
+            q_chars,
+            q_is_ascii,
+            q_mask,
+            max_typo_dist,
+            ext_ref,
+            type_filter,
+            matched_set,
+            remaining_limit,
+            cancel_flag,
+            start,
+            end,
+        );
+        if let Ok(mut guard) = chunk_results_ref[chunk_idx].lock() {
+            *guard = (ev, local_heap.into_vec());
+        }
+    });
+
+    let mut total_ev = 0usize;
+    for slot in chunk_results {
+        if let Ok(mut guard) = slot.lock() {
+            total_ev += guard.0;
+            for item in guard.1.drain(..) {
+                push_top_k(merged, remaining_limit, item);
+            }
+        }
+    }
+    total_ev
+}
+
+fn scan_filter_only_view<V: ArenaSliceView>(
+    view: &V,
+    ext_lower: Option<&[String]>,
+    type_filter: Option<&str>,
+    fetch_limit: usize,
+    cancel_flag: Option<&AtomicBool>,
+    heap: &mut BinaryHeap<HeapCandidate>,
+) -> (usize, bool) {
+    let ext_mask = ext_lower.map(|list| ExtFilterMask::from_exts(view.exts(), list));
+    let idx_offset = view.index_offset();
+    let mut evaluated = 0usize;
+    for (idx, rec) in view.records().iter().enumerate() {
+        if (idx & 1023) == 0 && is_cancelled(cancel_flag) {
+            return (evaluated, true);
+        }
+        if !matches_record_filters(view, rec, idx, ext_mask.as_ref(), type_filter) {
+            continue;
+        }
+        evaluated += 1;
+        if heap.len() == fetch_limit
+            && let Some(worst) = heap.peek()
+            && (rec.mtime_sec < worst.mtime_sec
+                || (rec.mtime_sec == worst.mtime_sec && rec.name_len >= worst.name_len))
+        {
+            continue;
+        }
+        push_top_k(
+            heap,
+            fetch_limit,
+            HeapCandidate {
+                idx: idx_offset + (idx as u32),
+                score: 0.4,
+                mtime_sec: rec.mtime_sec,
+                name_len: rec.name_len,
+                match_kind: "filter",
+            },
+        );
+    }
+    (evaluated, false)
 }
 
 #[inline]
@@ -1353,6 +1703,25 @@ pub fn verify_search_outcome(
     raw: NativeSearchOutcome,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
+    verify_search_outcome_cancellable(raw, options, None)
+}
+
+pub fn verify_search_outcome_cancellable(
+    raw: NativeSearchOutcome,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
+    if raw.cancelled || is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: raw.total_indexed,
+            bitmap_rejected: raw.bitmap_rejected,
+            evaluated_candidates: raw.evaluated_candidates,
+            duration_ms: raw.duration_ms,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
     let verify_started = Instant::now();
     let limit = options.limit;
     let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
@@ -1367,6 +1736,17 @@ pub fn verify_search_outcome(
     let mut policy_cache = options.verify_filter.as_ref().map(VerifyPolicyCache::new);
 
     for mut item in raw.items {
+        if is_cancelled(cancel_flag) {
+            return NativeSearchOutcome {
+                items: Vec::new(),
+                total_indexed: raw.total_indexed,
+                bitmap_rejected: raw.bitmap_rejected,
+                evaluated_candidates: raw.evaluated_candidates,
+                duration_ms: raw.duration_ms + verify_started.elapsed().as_secs_f64() * 1000.0,
+                stale_paths: Vec::new(),
+                cancelled: true,
+            };
+        }
         if items.len() >= limit {
             break;
         }
@@ -1455,6 +1835,7 @@ pub fn verify_search_outcome(
         evaluated_candidates: raw.evaluated_candidates,
         duration_ms: raw.duration_ms + verify_started.elapsed().as_secs_f64() * 1000.0,
         stale_paths,
+        cancelled: false,
     }
 }
 
@@ -1484,7 +1865,27 @@ pub fn search_arena_candidates(
     query: &str,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
+    search_arena_candidates_cancellable(arena, query, options, None)
+}
+
+pub fn search_arena_candidates_cancellable(
+    arena: &ArenaState,
+    query: &str,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
     let started = Instant::now();
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected: 0,
+            evaluated_candidates: 0,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
     let trimmed = query.trim();
     let limit = options.limit.min(MAX_SEARCH_LIMIT);
     let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
@@ -1496,7 +1897,7 @@ pub fn search_arena_candidates(
     let type_filter = options.type_filter.as_deref();
     let has_filter = ext_lower.as_ref().is_some_and(|v| !v.is_empty()) || type_filter.is_some();
 
-    if (trimmed.is_empty() && !has_filter) || limit == 0 || arena.records.is_empty() {
+    if (trimmed.is_empty() && !has_filter) || limit == 0 || arena.total_record_slots() == 0 {
         return NativeSearchOutcome {
             items: Vec::new(),
             total_indexed: arena.active_files + arena.active_dirs,
@@ -1504,6 +1905,7 @@ pub fn search_arena_candidates(
             evaluated_candidates: 0,
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
             stale_paths: Vec::new(),
+            cancelled: false,
         };
     }
 
@@ -1519,37 +1921,62 @@ pub fn search_arena_candidates(
         limit
     };
 
-    let ext_mask = ext_lower
-        .as_ref()
-        .map(|list| ExtFilterMask::from_arena(arena, list));
+    let base_len = arena.mmap_record_count();
+    let overlay_view = OverlaySliceView {
+        arena,
+        offset: base_len as u32,
+    };
+    let mmap_view = arena.mmap_base.as_deref().map(|base| MmapSliceView {
+        base,
+        tombstones: arena.mmap_tombstones.as_slice(),
+    });
+    let ext_slice = ext_lower.as_deref();
 
     if trimmed.is_empty() {
         let mut evaluated = 0usize;
         let mut heap: BinaryHeap<HeapCandidate> =
             BinaryHeap::with_capacity(fetch_limit.min(256) + 1);
-        for (idx, rec) in arena.records.iter().enumerate() {
-            if !matches_record_filters(arena, rec, idx, ext_mask.as_ref(), type_filter) {
-                continue;
-            }
-            evaluated += 1;
-            if heap.len() == fetch_limit
-                && let Some(worst) = heap.peek()
-                && (rec.mtime_sec < worst.mtime_sec
-                    || (rec.mtime_sec == worst.mtime_sec && rec.name_len >= worst.name_len))
-            {
-                continue;
-            }
-            push_top_k(
-                &mut heap,
+        if let Some(ref mv) = mmap_view {
+            let (ev, cancelled) = scan_filter_only_view(
+                mv,
+                ext_slice,
+                type_filter,
                 fetch_limit,
-                HeapCandidate {
-                    idx: idx as u32,
-                    score: 0.4,
-                    mtime_sec: rec.mtime_sec,
-                    name_len: rec.name_len,
-                    match_kind: "filter",
-                },
+                cancel_flag,
+                &mut heap,
             );
+            evaluated += ev;
+            if cancelled {
+                return NativeSearchOutcome {
+                    items: Vec::new(),
+                    total_indexed: arena.active_files + arena.active_dirs,
+                    bitmap_rejected: 0,
+                    evaluated_candidates: evaluated,
+                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    stale_paths: Vec::new(),
+                    cancelled: true,
+                };
+            }
+        }
+        let (ev, cancelled) = scan_filter_only_view(
+            &overlay_view,
+            ext_slice,
+            type_filter,
+            fetch_limit,
+            cancel_flag,
+            &mut heap,
+        );
+        evaluated += ev;
+        if cancelled {
+            return NativeSearchOutcome {
+                items: Vec::new(),
+                total_indexed: arena.active_files + arena.active_dirs,
+                bitmap_rejected: 0,
+                evaluated_candidates: evaluated,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                stale_paths: Vec::new(),
+                cancelled: true,
+            };
         }
         let top_k = heap.into_sorted_vec();
         return build_search_outcome(arena, top_k, "", &[], 0, evaluated, started);
@@ -1562,21 +1989,15 @@ pub fn search_arena_candidates(
         trimmed.to_lowercase()
     };
     let q_is_ascii = q_lower.is_ascii();
-    let q_chars: Vec<char> = if q_is_ascii {
-        Vec::new()
-    } else {
-        q_lower.chars().collect()
-    };
+    // Always populate char vectors (even for ASCII queries) so matching against non-ASCII
+    // filenames or ancestor directories never sees an empty slice in Unicode fuzzy/typo paths.
+    let q_chars: Vec<char> = q_lower.chars().collect();
 
     let tokens: Vec<QueryToken> = q_lower
         .split_whitespace()
         .map(|part| {
             let is_ascii = part.is_ascii();
-            let chars = if is_ascii {
-                Vec::new()
-            } else {
-                part.chars().collect()
-            };
+            let chars: Vec<char> = part.chars().collect();
             QueryToken {
                 lower: part.to_owned(),
                 chars,
@@ -1592,17 +2013,9 @@ pub fn search_arena_candidates(
             .rsplit_once(['/', '\\'])
             .map(|(dir_part, tail_part)| {
                 let dir_ascii = dir_part.is_ascii();
-                let dir_chars = if dir_ascii {
-                    Vec::new()
-                } else {
-                    dir_part.chars().collect()
-                };
+                let dir_chars: Vec<char> = dir_part.chars().collect();
                 let tail_ascii = tail_part.is_ascii();
-                let tail_chars = if tail_ascii {
-                    Vec::new()
-                } else {
-                    tail_part.chars().collect()
-                };
+                let tail_chars: Vec<char> = tail_part.chars().collect();
                 PathSplit {
                     dir_prefix: dir_part.to_owned(),
                     dir_prefix_chars: dir_chars,
@@ -1628,61 +2041,46 @@ pub fn search_arena_candidates(
         path_split,
         tokens,
         limit: fetch_limit,
-        ext_mask: ext_mask.as_ref(),
         type_filter,
         budget: SharedTierBudget::default(),
+        cancel_flag,
     };
 
-    let total_records = arena.records.len();
-    let (bitmap_rejected, mut evaluated, mut top_k) = if total_records < 16_384 {
-        let (rejected, eval, heap) = scan_record_range(arena, &params, 0, total_records);
-        (rejected, eval, heap.into_sorted_vec())
-    } else {
-        let num_chunks = 12usize.min((total_records / 4096).max(1));
-        let chunk_size = total_records.div_ceil(num_chunks);
-        let chunk_results: Vec<Mutex<(usize, usize, Vec<HeapCandidate>)>> = (0..num_chunks)
-            .map(|_| Mutex::new((0, 0, Vec::new())))
-            .collect();
+    let mut bitmap_rejected = 0usize;
+    let mut evaluated = 0usize;
+    let mut merged_heap = BinaryHeap::with_capacity(fetch_limit.min(256) + 1);
+    if let Some(ref mv) = mmap_view {
+        let (r, e) = scan_view_parallel(mv, &params, ext_slice, fetch_limit, &mut merged_heap);
+        bitmap_rejected += r;
+        evaluated += e;
+    }
+    if !arena.records.is_empty() && !is_cancelled(cancel_flag) {
+        let (r, e) = scan_view_parallel(
+            &overlay_view,
+            &params,
+            ext_slice,
+            fetch_limit,
+            &mut merged_heap,
+        );
+        bitmap_rejected += r;
+        evaluated += e;
+    }
+    let mut top_k = merged_heap.into_sorted_vec();
 
-        let pool = SearchPool::init_global();
-        let chunk_results_ref = &chunk_results;
-        let params_ref = &params;
-
-        pool.scope_chunks(num_chunks, &|chunk_idx| {
-            let start = chunk_idx * chunk_size;
-            let end = ((chunk_idx + 1) * chunk_size).min(total_records);
-            if start >= end {
-                return;
-            }
-            let (local_rejected, local_eval, local_heap) =
-                scan_record_range(arena, params_ref, start, end);
-            if let Ok(mut guard) = chunk_results_ref[chunk_idx].lock() {
-                *guard = (local_rejected, local_eval, local_heap.into_vec());
-            }
-        });
-
-        let mut total_rejected = 0usize;
-        let mut total_eval = 0usize;
-        let mut merged_heap = BinaryHeap::with_capacity(fetch_limit.min(256) + 1);
-        for slot in chunk_results {
-            if let Ok(mut guard) = slot.lock() {
-                total_rejected += guard.0;
-                total_eval += guard.1;
-                for item in guard.2.drain(..) {
-                    push_top_k(&mut merged_heap, fetch_limit, item);
-                }
-            }
-        }
-        (total_rejected, total_eval, merged_heap.into_sorted_vec())
-    };
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected,
+            evaluated_candidates: evaluated,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
 
     // Bounded Damerau-Levenshtein typo tolerance fallback tier when higher tiers return < fetch_limit items.
-    let q_char_len = if q_is_ascii {
-        q_lower.len()
-    } else {
-        q_chars.len()
-    };
-    let max_typo_dist = typo_budget_for_len(q_char_len);
+    let max_typo_dist = typo_budget_for_len(q_chars.len());
     if options.enable_typo
         && !is_path_query
         && params.tokens.len() < 2
@@ -1691,83 +2089,54 @@ pub fn search_arena_candidates(
     {
         let remaining_limit = fetch_limit - top_k.len();
         let matched_set: HashSet<u32> = top_k.iter().map(|c| c.idx).collect();
-        let owned_chars: Vec<char>;
-        let typo_chars: &[char] = if q_is_ascii {
-            &[]
-        } else {
-            owned_chars = q_chars.clone();
-            &owned_chars
-        };
+        let typo_chars: &[char] = &q_chars;
+        let mut merged_typo = BinaryHeap::with_capacity(remaining_limit.min(256) + 1);
 
-        let (typo_eval, typo_hits) = if total_records < 16_384 {
-            let (ev, h) = scan_typo_range(
-                arena,
+        if let Some(ref mv) = mmap_view {
+            evaluated += scan_typo_view_parallel(
+                mv,
                 &q_lower,
                 typo_chars,
                 q_is_ascii,
                 q_mask,
                 max_typo_dist,
-                ext_mask.as_ref(),
+                ext_slice,
                 type_filter,
                 &matched_set,
                 remaining_limit,
-                0,
-                total_records,
+                cancel_flag,
+                &mut merged_typo,
             );
-            (ev, h.into_sorted_vec())
-        } else {
-            let num_chunks = 12usize.min((total_records / 4096).max(1));
-            let chunk_size = total_records.div_ceil(num_chunks);
-            let chunk_results: Vec<Mutex<(usize, Vec<HeapCandidate>)>> = (0..num_chunks)
-                .map(|_| Mutex::new((0, Vec::new())))
-                .collect();
+        }
+        if !arena.records.is_empty() && !is_cancelled(cancel_flag) {
+            evaluated += scan_typo_view_parallel(
+                &overlay_view,
+                &q_lower,
+                typo_chars,
+                q_is_ascii,
+                q_mask,
+                max_typo_dist,
+                ext_slice,
+                type_filter,
+                &matched_set,
+                remaining_limit,
+                cancel_flag,
+                &mut merged_typo,
+            );
+        }
+        top_k.extend(merged_typo.into_sorted_vec());
+    }
 
-            let pool = SearchPool::init_global();
-            let chunk_results_ref = &chunk_results;
-            let ext_ref = ext_mask.as_ref();
-            let matched_ref = &matched_set;
-            let q_lower_ref = &q_lower;
-
-            pool.scope_chunks(num_chunks, &|chunk_idx| {
-                let start = chunk_idx * chunk_size;
-                let end = ((chunk_idx + 1) * chunk_size).min(total_records);
-                if start >= end {
-                    return;
-                }
-                let (ev, local_heap) = scan_typo_range(
-                    arena,
-                    q_lower_ref,
-                    typo_chars,
-                    q_is_ascii,
-                    q_mask,
-                    max_typo_dist,
-                    ext_ref,
-                    type_filter,
-                    matched_ref,
-                    remaining_limit,
-                    start,
-                    end,
-                );
-                if let Ok(mut guard) = chunk_results_ref[chunk_idx].lock() {
-                    *guard = (ev, local_heap.into_vec());
-                }
-            });
-
-            let mut total_ev = 0usize;
-            let mut merged = BinaryHeap::with_capacity(remaining_limit.min(256) + 1);
-            for slot in chunk_results {
-                if let Ok(mut guard) = slot.lock() {
-                    total_ev += guard.0;
-                    for item in guard.1.drain(..) {
-                        push_top_k(&mut merged, remaining_limit, item);
-                    }
-                }
-            }
-            (total_ev, merged.into_sorted_vec())
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected,
+            evaluated_candidates: evaluated,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
         };
-
-        evaluated += typo_eval;
-        top_k.extend(typo_hits);
     }
 
     build_search_outcome(
@@ -1786,9 +2155,18 @@ pub fn search_arena_with_options(
     query: &str,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
-    let raw = search_arena_candidates(arena, query, options);
+    search_arena_with_options_cancellable(arena, query, options, None)
+}
+
+pub fn search_arena_with_options_cancellable(
+    arena: &ArenaState,
+    query: &str,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
+    let raw = search_arena_candidates_cancellable(arena, query, options, cancel_flag);
     if options.verify_exists {
-        verify_search_outcome(raw, options)
+        verify_search_outcome_cancellable(raw, options, cancel_flag)
     } else {
         raw
     }
@@ -2288,5 +2666,101 @@ mod tests {
         let multi_tok = search_arena(&arena, "project/sub foo", 10, None, None);
         assert_eq!(multi_tok.items.len(), 1);
         assert_eq!(multi_tok.items[0].name, "foo.ts");
+    }
+
+    #[test]
+    fn ascii_queries_match_non_ascii_filenames_and_paths_with_fuzzy_typo_and_cancellation() {
+        let mut arena = ArenaState::new();
+        arena.replace_all(
+            vec![
+                RawScannedEntry {
+                    dir: "/Users/dev/文档/项目A".into(),
+                    name: "季度FooBar报告.pdf".into(),
+                    is_dir: false,
+                    mtime_sec: 100,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/中文目录/core-app".into(),
+                    name: "😀search_index_v2.ts".into(),
+                    is_dir: false,
+                    mtime_sec: 200,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/docs".into(),
+                    name: "设计-report.md".into(),
+                    is_dir: false,
+                    mtime_sec: 300,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/apps/core-app/src".into(),
+                    name: "search-index-service.ts".into(),
+                    is_dir: false,
+                    mtime_sec: 400,
+                },
+            ],
+            1.0,
+        );
+
+        // (a) ASCII fuzzy query against CJK + ASCII filename (previously returned 0 due to empty q_chars!)
+        let fb = search_arena(&arena, "fbr", 10, None, None);
+        assert!(
+            fb.items
+                .iter()
+                .any(|i| i.name == "季度FooBar报告.pdf" && i.match_kind == "fuzzy"),
+            "ASCII fuzzy 'fbr' must match non-ASCII filename '季度FooBar报告.pdf', got {:?}",
+            fb.items
+        );
+        let fb_hit = fb
+            .items
+            .iter()
+            .find(|i| i.name == "季度FooBar报告.pdf")
+            .unwrap();
+        assert!(!fb_hit.matched_ranges.is_empty());
+
+        // (a2) ASCII fuzzy against emoji-prefixed filename with exact UTF-16 ranges
+        let si = search_arena(&arena, "siv2", 10, None, None);
+        assert!(
+            si.items.iter().any(|i| i.name == "😀search_index_v2.ts"),
+            "ASCII fuzzy 'siv2' must match emoji filename, got {:?}",
+            si.items
+        );
+
+        // (a3) ASCII typo query against non-ASCII filename (previously skipped due to empty typo_chars!)
+        let typo = search_arena(&arena, "reprot", 10, None, None);
+        assert!(
+            typo.items
+                .iter()
+                .any(|i| i.name == "设计-report.md" && i.match_kind == "typo"),
+            "ASCII typo 'reprot' must match non-ASCII filename '设计-report.md', got {:?}",
+            typo.items
+        );
+
+        // (a4) ASCII path query against non-ASCII ancestor directory
+        let path_non_ascii = search_arena(&arena, "core-app/siv2", 10, None, None);
+        assert_eq!(path_non_ascii.items.len(), 1);
+        assert_eq!(path_non_ascii.items[0].name, "😀search_index_v2.ts");
+
+        // (b) Multi-segment path query across deep ancestors
+        let deep_path = search_arena(&arena, "apps/core-app/search", 10, None, None);
+        assert_eq!(deep_path.items.len(), 1);
+        assert_eq!(deep_path.items[0].name, "search-index-service.ts");
+
+        // (c) Multi-term space-separated AND matching across ASCII & non-ASCII
+        let mt = search_arena(&arena, "search index", 10, None, None);
+        assert_eq!(mt.items.len(), 2);
+        let mt_cjk = search_arena(&arena, "文档 fbr", 10, None, None);
+        assert_eq!(mt_cjk.items.len(), 1);
+        assert_eq!(mt_cjk.items[0].name, "季度FooBar报告.pdf");
+
+        // (d) Cooperative AtomicBool cancellation exits immediately
+        let cancel = AtomicBool::new(true);
+        let aborted = search_arena_with_options_cancellable(
+            &arena,
+            "search",
+            &SearchArenaOptions::default(),
+            Some(&cancel),
+        );
+        assert!(aborted.cancelled);
+        assert!(aborted.items.is_empty());
     }
 }

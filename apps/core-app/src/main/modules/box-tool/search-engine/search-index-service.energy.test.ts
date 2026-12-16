@@ -33,7 +33,7 @@ async function withIndex(
 
 const document: SearchIndexItem = {
   itemId: 'file:report',
-  providerId: 'file-provider',
+  providerId: 'app-provider',
   type: 'file',
   name: 'quarterly report',
   path: '/documents/report.txt',
@@ -125,8 +125,8 @@ describe('SearchIndexService low-work document mutations', () => {
     await withIndex(async (client, service) => {
       await client.execute(`
         INSERT INTO search_index(item_id, provider, type, title, content)
-        VALUES ('file:report', 'file-provider', 'file', 'legacy', 'legacybody'),
-          ('file:report', 'file-provider', 'file', 'legacy', 'legacybody'),
+        VALUES ('file:report', 'app-provider', 'file', 'legacy', 'legacybody'),
+          ('file:report', 'app-provider', 'file', 'legacy', 'legacybody'),
           ('file:report', 'other-provider', 'file', 'other', 'otherbody')
       `)
       await service.applyProviderItems(document.providerId, [document])
@@ -145,8 +145,8 @@ describe('SearchIndexService low-work document mutations', () => {
     await withIndex(async (client, service) => {
       await client.execute(`
         INSERT INTO search_index(item_id, provider, type, title)
-        VALUES ('file:report', 'file-provider', 'file', 'legacy'),
-          ('file:report', 'file-provider', 'file', 'legacy')
+        VALUES ('file:report', 'app-provider', 'file', 'legacy'),
+          ('file:report', 'app-provider', 'file', 'legacy')
       `)
       await expect(
         service.removeProviderItems(document.providerId, [document.itemId])
@@ -158,7 +158,7 @@ describe('SearchIndexService low-work document mutations', () => {
   it('reads actual content after an out-of-band policy clear', async () => {
     await withIndex(async (client, service) => {
       await service.applyProviderItems(document.providerId, [document])
-      await client.execute("UPDATE search_index SET content = '' WHERE provider = 'file-provider'")
+      await client.execute("UPDATE search_index SET content = '' WHERE provider = 'app-provider'")
       await expect(service.search(document.providerId, 'original')).resolves.toEqual([])
       await service.applyProviderItems(document.providerId, [document])
       await expect(service.search(document.providerId, 'original')).resolves.toEqual([
@@ -174,7 +174,7 @@ describe('SearchIndexService low-work document mutations', () => {
       await client.execute(`
         INSERT INTO search_index(item_id, provider, type, title, content)
         VALUES ('file:report', 'other-provider', 'file', 'other', 'otherbody'),
-          ('file:report', 'file-provider', 'file', 'legacy', 'legacybody')
+          ('file:report', 'app-provider', 'file', 'legacy', 'legacybody')
       `)
       const restarted = new SearchIndexService(drizzle(client) as never, {
         directMode: true,
@@ -269,7 +269,7 @@ describe('SearchIndexService low-work document mutations', () => {
       )
       await expect(service.countByProvider(document.providerId)).resolves.toBe(0)
       const orphans = await client.execute(
-        "SELECT item_id FROM search_index_meta WHERE provider_id = 'file-provider'"
+        "SELECT item_id FROM search_index_meta WHERE provider_id = 'app-provider'"
       )
       expect(orphans.rows).toEqual([])
       await expect(service.search('other-provider', 'untouched')).resolves.toEqual([
@@ -282,7 +282,7 @@ describe('SearchIndexService low-work document mutations', () => {
     await withIndex(async (client, service) => {
       await client.execute(`
         INSERT INTO search_index(item_id, provider, type, title)
-        VALUES ('file:report', 'file-provider', 'file', 'legacy')
+        VALUES ('file:report', 'app-provider', 'file', 'legacy')
       `)
       await client.execute(`
         CREATE TRIGGER reject_discovery BEFORE INSERT ON search_index_meta
@@ -294,7 +294,7 @@ describe('SearchIndexService low-work document mutations', () => {
         cause: { message: expect.stringContaining('discovery failure') }
       })
       const survivors = await client.execute(
-        "SELECT title FROM search_index WHERE provider = 'file-provider'"
+        "SELECT title FROM search_index WHERE provider = 'app-provider'"
       )
       expect(survivors.rows).toEqual([{ title: 'legacy' }])
       await client.execute('DROP TRIGGER reject_discovery')

@@ -3,6 +3,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Instant;
 
 use crate::search_pool::SearchPool;
@@ -11,6 +12,10 @@ use crate::snapshot::{crc32_ieee, crc32_update, write_atomic_durable};
 pub const VECTOR_SNAPSHOT_MAGIC: &[u8; 8] = b"TUFFVEC1";
 const VECTOR_SNAPSHOT_HEADER_LEN: usize = 24;
 const DEFAULT_VECTOR_DIMS: usize = 768;
+const FILTER_TAG_OVERFLOW: u16 = u16::MAX;
+const BQ_MIN_ACTIVE_VECTORS: usize = 2048;
+const BQ_MIN_DIMS: usize = 64;
+const CANCEL_CHECK_STRIDE: usize = 1024;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -56,6 +61,13 @@ pub struct VectorSearchHit {
     pub score: f32,
 }
 
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VectorBqSearchOptions {
+    pub rerank_candidates: Option<usize>,
+    pub exact_only: bool,
+}
+
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VectorSearchOutcome {
@@ -63,6 +75,7 @@ pub struct VectorSearchOutcome {
     pub total_vectors: usize,
     pub evaluated: usize,
     pub duration_ms: f64,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -72,6 +85,7 @@ pub struct VectorStoreStats {
     pub active_count: usize,
     pub dims: usize,
     pub slab_bytes: usize,
+    pub bq_bytes: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +301,146 @@ pub fn dot_product_f32_simd(a: &[f32], b: &[f32]) -> f32 {
 }
 
 #[inline]
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BqCandidate {
+    dist: u32,
+    slot: u32,
+}
+
+impl PartialOrd for BqCandidate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for BqCandidate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Max-heap by Hamming distance so `peek()` is the worst (largest-distance) candidate.
+        self.dist
+            .cmp(&other.dist)
+            .then_with(|| self.slot.cmp(&other.slot))
+    }
+}
+
+/// Encodes an FP32 vector into 1-bit Binary Quantization (`v[i] > 0.0 -> 1`, else `0`).
+/// Returns the number of set bits (popcount) of the encoded signature.
+#[inline]
+pub fn encode_bq_into(src: &[f32], dst: &mut [u64]) -> u32 {
+    let words = dst.len();
+    let mut popcnt = 0u32;
+    let mut word_idx = 0usize;
+    for chunk in src.chunks(64) {
+        if word_idx >= words {
+            break;
+        }
+        let mut bits = 0u64;
+        for (bit_idx, &v) in chunk.iter().enumerate() {
+            if v > 0.0 {
+                bits |= 1u64 << bit_idx;
+            }
+        }
+        dst[word_idx] = bits;
+        popcnt += bits.count_ones();
+        word_idx += 1;
+    }
+    while word_idx < words {
+        dst[word_idx] = 0;
+        word_idx += 1;
+    }
+    popcnt
+}
+
+/// Hardware-accelerated Hamming distance between two 1-bit quantized vectors.
+/// Uses ARM64 NEON (`veorq_u8` + `vcntq_u8` + `vpadalq_u8`) on Apple Silicon / aarch64
+/// and 4-wide unrolled `POPCNT` / SWAR elsewhere.
+#[inline]
+pub fn hamming_distance_bq(a: &[u64], b: &[u64]) -> u32 {
+    debug_assert_eq!(a.len(), b.len());
+    let words = a.len().min(b.len());
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON (`asimd`) is mandatory on all 64-bit ARM targets.
+        unsafe {
+            use std::arch::aarch64::{
+                vaddq_u16, vaddvq_u32, vcntq_u8, vdupq_n_u16, veorq_u8, vld1q_u8, vpadalq_u8,
+                vpaddlq_u16,
+            };
+            let byte_len = words * 8;
+            let ap = a.as_ptr().cast::<u8>();
+            let bp = b.as_ptr().cast::<u8>();
+            let mut acc0 = vdupq_n_u16(0);
+            let mut acc1 = vdupq_n_u16(0);
+            let mut i = 0usize;
+            // 32 bytes (256 bits) per loop -> 768d (96 bytes) finishes in 3 iterations.
+            while i + 32 <= byte_len {
+                let x0 = veorq_u8(vld1q_u8(ap.add(i)), vld1q_u8(bp.add(i)));
+                let x1 = veorq_u8(vld1q_u8(ap.add(i + 16)), vld1q_u8(bp.add(i + 16)));
+                acc0 = vpadalq_u8(acc0, vcntq_u8(x0));
+                acc1 = vpadalq_u8(acc1, vcntq_u8(x1));
+                i += 32;
+            }
+            if i + 16 <= byte_len {
+                let x0 = veorq_u8(vld1q_u8(ap.add(i)), vld1q_u8(bp.add(i)));
+                acc0 = vpadalq_u8(acc0, vcntq_u8(x0));
+                i += 16;
+            }
+            let sum_u32 = vpaddlq_u16(vaddq_u16(acc0, acc1));
+            let mut total = vaddvq_u32(sum_u32);
+            if i < byte_len {
+                total += (*a.get_unchecked(words - 1) ^ *b.get_unchecked(words - 1)).count_ones();
+            }
+            total
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let mut s0 = 0u32;
+        let mut s1 = 0u32;
+        let mut s2 = 0u32;
+        let mut s3 = 0u32;
+        let mut i = 0usize;
+        while i + 4 <= words {
+            s0 += (a[i] ^ b[i]).count_ones();
+            s1 += (a[i + 1] ^ b[i + 1]).count_ones();
+            s2 += (a[i + 2] ^ b[i + 2]).count_ones();
+            s3 += (a[i + 3] ^ b[i + 3]).count_ones();
+            i += 4;
+        }
+        let mut total = (s0 + s1) + (s2 + s3);
+        while i < words {
+            total += (a[i] ^ b[i]).count_ones();
+            i += 1;
+        }
+        total
+    }
+}
+
+#[inline]
+fn pack_filter_tag(source_type_id: u16, model_id: u16) -> u32 {
+    ((source_type_id as u32) << 16) | (model_id as u32)
+}
+
+#[inline]
+fn intern_filter_tag(map: &mut HashMap<String, u16>, value: &str) -> u16 {
+    if let Some(&id) = map.get(value) {
+        return id;
+    }
+    let next_id = map.len();
+    if next_id >= FILTER_TAG_OVERFLOW as usize {
+        return FILTER_TAG_OVERFLOW;
+    }
+    let id = next_id as u16;
+    map.insert(value.to_owned(), id);
+    id
+}
+
+#[inline]
 fn normalize_vector_into(src: &[f32], dst: &mut [f32]) -> bool {
     if src.len() != dst.len() || src.is_empty() {
         return false;
@@ -307,12 +461,19 @@ fn normalize_vector_into(src: &[f32], dst: &mut [f32]) -> bool {
     true
 }
 
-/// Contiguous `f32` unit-vector slab with SIMD cosine similarity and binary top-K heap.
-/// Pre-normalizes inserted vectors so search executes pure hardware FMA dot products.
+/// Contiguous `f32` unit-vector slab paired with a 1-bit Binary Quantization slab
+/// (96 bytes/vector at 768d) for sub-millisecond ARM64 NEON / SWAR Hamming pre-filtering
+/// followed by exact FP32 NEON cosine reranking.
 #[derive(Debug)]
 pub struct VectorStore {
     dims: usize,
+    bq_words: usize,
     slab: Vec<f32>,
+    bq_slab: Vec<u64>,
+    slot_active: Vec<u8>,
+    slot_filter_tags: Vec<u32>,
+    source_type_ids: HashMap<String, u16>,
+    model_ids: HashMap<String, u16>,
     metas: Vec<VectorSlotMeta>,
     id_to_slot: HashMap<String, usize>,
     free_slots: Vec<usize>,
@@ -327,9 +488,16 @@ impl Default for VectorStore {
 
 impl VectorStore {
     pub fn new(dims: usize) -> Self {
+        let dims = if dims == 0 { DEFAULT_VECTOR_DIMS } else { dims };
         Self {
-            dims: if dims == 0 { DEFAULT_VECTOR_DIMS } else { dims },
+            dims,
+            bq_words: dims.div_ceil(64),
             slab: Vec::new(),
+            bq_slab: Vec::new(),
+            slot_active: Vec::new(),
+            slot_filter_tags: Vec::new(),
+            source_type_ids: HashMap::new(),
+            model_ids: HashMap::new(),
             metas: Vec::new(),
             id_to_slot: HashMap::new(),
             free_slots: Vec::new(),
@@ -343,6 +511,11 @@ impl VectorStore {
 
     pub fn clear(&mut self) {
         self.slab.clear();
+        self.bq_slab.clear();
+        self.slot_active.clear();
+        self.slot_filter_tags.clear();
+        self.source_type_ids.clear();
+        self.model_ids.clear();
         self.metas.clear();
         self.id_to_slot.clear();
         self.free_slots.clear();
@@ -356,6 +529,7 @@ impl VectorStore {
         if entry.vector.len() != self.dims {
             if self.metas.is_empty() && !entry.vector.is_empty() {
                 self.dims = entry.vector.len();
+                self.bq_words = self.dims.div_ceil(64);
             } else {
                 return Err(format!(
                     "Vector dimension mismatch: expected {}, got {}",
@@ -365,10 +539,23 @@ impl VectorStore {
             }
         }
 
+        let st_id = intern_filter_tag(&mut self.source_type_ids, &entry.source_type);
+        let model_id = intern_filter_tag(&mut self.model_ids, &entry.model);
+        let filter_tag = pack_filter_tag(st_id, model_id);
+
         if let Some(&slot) = self.id_to_slot.get(&entry.id) {
             let offset = slot * self.dims;
+            let bq_offset = slot * self.bq_words;
             let valid_norm =
                 normalize_vector_into(&entry.vector, &mut self.slab[offset..offset + self.dims]);
+            if valid_norm {
+                encode_bq_into(
+                    &self.slab[offset..offset + self.dims],
+                    &mut self.bq_slab[bq_offset..bq_offset + self.bq_words],
+                );
+            } else {
+                self.bq_slab[bq_offset..bq_offset + self.bq_words].fill(0);
+            }
             let meta = &mut self.metas[slot];
             if meta.deleted {
                 meta.deleted = false;
@@ -379,13 +566,24 @@ impl VectorStore {
             meta.model = entry.model;
             meta.content_hash = entry.content_hash;
             meta.valid_norm = valid_norm;
+            self.slot_active[slot] = u8::from(valid_norm);
+            self.slot_filter_tags[slot] = filter_tag;
             return Ok(false);
         }
 
         let slot = if let Some(reused) = self.free_slots.pop() {
             let offset = reused * self.dims;
+            let bq_offset = reused * self.bq_words;
             let valid_norm =
                 normalize_vector_into(&entry.vector, &mut self.slab[offset..offset + self.dims]);
+            if valid_norm {
+                encode_bq_into(
+                    &self.slab[offset..offset + self.dims],
+                    &mut self.bq_slab[bq_offset..bq_offset + self.bq_words],
+                );
+            } else {
+                self.bq_slab[bq_offset..bq_offset + self.bq_words].fill(0);
+            }
             self.metas[reused] = VectorSlotMeta {
                 id: entry.id.clone(),
                 source_id: entry.source_id,
@@ -395,13 +593,23 @@ impl VectorStore {
                 deleted: false,
                 valid_norm,
             };
+            self.slot_active[reused] = u8::from(valid_norm);
+            self.slot_filter_tags[reused] = filter_tag;
             reused
         } else {
             let slot = self.metas.len();
             let offset = self.slab.len();
+            let bq_offset = self.bq_slab.len();
             self.slab.resize(offset + self.dims, 0.0);
+            self.bq_slab.resize(bq_offset + self.bq_words, 0);
             let valid_norm =
                 normalize_vector_into(&entry.vector, &mut self.slab[offset..offset + self.dims]);
+            if valid_norm {
+                encode_bq_into(
+                    &self.slab[offset..offset + self.dims],
+                    &mut self.bq_slab[bq_offset..bq_offset + self.bq_words],
+                );
+            }
             self.metas.push(VectorSlotMeta {
                 id: entry.id.clone(),
                 source_id: entry.source_id,
@@ -411,6 +619,8 @@ impl VectorStore {
                 deleted: false,
                 valid_norm,
             });
+            self.slot_active.push(u8::from(valid_norm));
+            self.slot_filter_tags.push(filter_tag);
             slot
         };
 
@@ -420,9 +630,19 @@ impl VectorStore {
     }
 
     pub fn upsert_batch(&mut self, entries: Vec<VectorEntryInput>) -> Result<usize, String> {
+        if self.metas.is_empty()
+            && let Some(first) = entries.first()
+            && !first.vector.is_empty()
+        {
+            self.dims = first.vector.len();
+            self.bq_words = self.dims.div_ceil(64);
+        }
         let extra = entries.len().saturating_sub(self.free_slots.len());
         if extra > 0 {
             self.slab.reserve(extra * self.dims);
+            self.bq_slab.reserve(extra * self.bq_words);
+            self.slot_active.reserve(extra);
+            self.slot_filter_tags.reserve(extra);
             self.metas.reserve(extra);
         }
         for entry in entries {
@@ -437,12 +657,23 @@ impl VectorStore {
             if !meta.deleted {
                 meta.deleted = true;
                 meta.valid_norm = false;
+                self.slot_active[slot] = 0;
                 self.active_count = self.active_count.saturating_sub(1);
                 self.free_slots.push(slot);
                 return true;
             }
         }
         false
+    }
+
+    pub fn remove_batch(&mut self, ids: &[String]) -> usize {
+        let mut removed = 0usize;
+        for id in ids {
+            if self.remove_by_id(id) {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     pub fn remove_by_source_id(&mut self, source_id: &str) -> usize {
@@ -452,6 +683,7 @@ impl VectorStore {
                 self.id_to_slot.remove(&meta.id);
                 meta.deleted = true;
                 meta.valid_norm = false;
+                self.slot_active[slot] = 0;
                 self.active_count = self.active_count.saturating_sub(1);
                 self.free_slots.push(slot);
                 removed += 1;
@@ -465,6 +697,11 @@ impl VectorStore {
             return;
         }
         let mut next_slab = Vec::with_capacity(self.active_count * self.dims);
+        let mut next_bq_slab = Vec::with_capacity(self.active_count * self.bq_words);
+        let mut next_active = Vec::with_capacity(self.active_count);
+        let mut next_tags = Vec::with_capacity(self.active_count);
+        let mut next_source_type_ids = HashMap::new();
+        let mut next_model_ids = HashMap::new();
         let mut next_metas = Vec::with_capacity(self.active_count);
         let mut next_map = HashMap::with_capacity(self.active_count);
         for (slot, meta) in self.metas.drain(..).enumerate() {
@@ -473,11 +710,22 @@ impl VectorStore {
             }
             let new_slot = next_metas.len();
             let offset = slot * self.dims;
+            let bq_offset = slot * self.bq_words;
             next_slab.extend_from_slice(&self.slab[offset..offset + self.dims]);
+            next_bq_slab.extend_from_slice(&self.bq_slab[bq_offset..bq_offset + self.bq_words]);
+            next_active.push(u8::from(meta.valid_norm));
+            let st_id = intern_filter_tag(&mut next_source_type_ids, &meta.source_type);
+            let m_id = intern_filter_tag(&mut next_model_ids, &meta.model);
+            next_tags.push(pack_filter_tag(st_id, m_id));
             next_map.insert(meta.id.clone(), new_slot);
             next_metas.push(meta);
         }
         self.slab = next_slab;
+        self.bq_slab = next_bq_slab;
+        self.slot_active = next_active;
+        self.slot_filter_tags = next_tags;
+        self.source_type_ids = next_source_type_ids;
+        self.model_ids = next_model_ids;
         self.metas = next_metas;
         self.id_to_slot = next_map;
         self.free_slots.clear();
@@ -490,16 +738,153 @@ impl VectorStore {
             active_count: self.active_count,
             dims: self.dims,
             slab_bytes: self.slab.capacity() * std::mem::size_of::<f32>(),
+            bq_bytes: self.bq_slab.capacity() * std::mem::size_of::<u64>(),
         }
     }
 
+    #[inline]
+    fn resolve_filter_ids(
+        &self,
+        options: &VectorSearchOptions,
+    ) -> Option<(Option<u16>, Option<u16>)> {
+        let st_id = match options.source_type.as_deref() {
+            Some(st) => match self.source_type_ids.get(st) {
+                Some(&id) => Some(id),
+                None => {
+                    if self.source_type_ids.len() < FILTER_TAG_OVERFLOW as usize {
+                        return None;
+                    }
+                    Some(FILTER_TAG_OVERFLOW)
+                }
+            },
+            None => None,
+        };
+        let model_id = match options.model.as_deref() {
+            Some(m) => match self.model_ids.get(m) {
+                Some(&id) => Some(id),
+                None => {
+                    if self.model_ids.len() < FILTER_TAG_OVERFLOW as usize {
+                        return None;
+                    }
+                    Some(FILTER_TAG_OVERFLOW)
+                }
+            },
+            None => None,
+        };
+        Some((st_id, model_id))
+    }
+
+    #[inline]
+    fn slot_matches_filter(
+        &self,
+        slot: usize,
+        st_id: Option<u16>,
+        model_id: Option<u16>,
+        src_filter: Option<&str>,
+        model_filter: Option<&str>,
+    ) -> bool {
+        if st_id.is_none() && model_id.is_none() {
+            return true;
+        }
+        let packed = self.slot_filter_tags[slot];
+        if let Some(expected_st) = st_id {
+            let tag_st = (packed >> 16) as u16;
+            if tag_st != expected_st {
+                return false;
+            }
+            if expected_st == FILTER_TAG_OVERFLOW
+                && src_filter.is_some_and(|st| self.metas[slot].source_type != st)
+            {
+                return false;
+            }
+        }
+        if let Some(expected_m) = model_id {
+            let tag_m = (packed & 0xFFFF) as u16;
+            if tag_m != expected_m {
+                return false;
+            }
+            if expected_m == FILTER_TAG_OVERFLOW
+                && model_filter.is_some_and(|m| self.metas[slot].model != m)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_bq_slot_range(
+        &self,
+        q_bq: &[u64],
+        st_id: Option<u16>,
+        model_id: Option<u16>,
+        src_filter: Option<&str>,
+        model_filter: Option<&str>,
+        cap: usize,
+        start: usize,
+        end: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> (usize, Vec<BqCandidate>) {
+        let mut evaluated = 0usize;
+        let mut heap: BinaryHeap<BqCandidate> = BinaryHeap::with_capacity(cap.min(2048) + 1);
+        let mut worst_dist = u32::MAX;
+        let bq_words = self.bq_words;
+        let has_filter = st_id.is_some() || model_id.is_some();
+
+        for slot in start..end {
+            if ((slot - start) & (CANCEL_CHECK_STRIDE - 1)) == 0 && is_cancelled(cancel) {
+                break;
+            }
+            if self.slot_active[slot] == 0 {
+                continue;
+            }
+            if has_filter
+                && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
+            {
+                continue;
+            }
+            evaluated += 1;
+            let off = slot * bq_words;
+            let dist = hamming_distance_bq(q_bq, &self.bq_slab[off..off + bq_words]);
+            if heap.len() == cap {
+                if dist >= worst_dist {
+                    continue;
+                }
+                if let Some(mut top) = heap.peek_mut() {
+                    *top = BqCandidate {
+                        dist,
+                        slot: slot as u32,
+                    };
+                }
+                if let Some(top) = heap.peek() {
+                    worst_dist = top.dist;
+                }
+            } else {
+                heap.push(BqCandidate {
+                    dist,
+                    slot: slot as u32,
+                });
+                if heap.len() == cap
+                    && let Some(top) = heap.peek()
+                {
+                    worst_dist = top.dist;
+                }
+            }
+        }
+        (evaluated, heap.into_vec())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn scan_slot_range(
         &self,
         q_norm: &[f32],
         options: &VectorSearchOptions,
+        st_id: Option<u16>,
+        model_id: Option<u16>,
         heap_cap: usize,
         start: usize,
         end: usize,
+        cancel: Option<&AtomicBool>,
     ) -> (usize, BinaryHeap<ScoredSlot>) {
         let mut evaluated = 0usize;
         let mut heap: BinaryHeap<ScoredSlot> = BinaryHeap::with_capacity(heap_cap.min(256) + 1);
@@ -507,19 +892,17 @@ impl VectorStore {
         let min_score = options.min_score;
         let src_filter = options.source_type.as_deref();
         let model_filter = options.model.as_deref();
+        let has_filter = st_id.is_some() || model_id.is_some();
 
         for slot in start..end {
-            let meta = &self.metas[slot];
-            if meta.deleted || !meta.valid_norm {
+            if ((slot - start) & (CANCEL_CHECK_STRIDE - 1)) == 0 && is_cancelled(cancel) {
+                break;
+            }
+            if self.slot_active[slot] == 0 {
                 continue;
             }
-            if let Some(st) = src_filter
-                && meta.source_type != st
-            {
-                continue;
-            }
-            if let Some(m) = model_filter
-                && meta.model != m
+            if has_filter
+                && !self.slot_matches_filter(slot, st_id, model_id, src_filter, model_filter)
             {
                 continue;
             }
@@ -540,13 +923,17 @@ impl VectorStore {
         (evaluated, heap)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_slot_range_deduped<'a>(
         &'a self,
         q_norm: &[f32],
         options: &VectorSearchOptions,
+        st_id: Option<u16>,
+        model_id: Option<u16>,
         limit: usize,
         start: usize,
         end: usize,
+        cancel: Option<&AtomicBool>,
     ) -> (usize, HashMap<&'a str, ScoredSlot>) {
         let mut evaluated = 0usize;
         let mut best_by_source: HashMap<&'a str, ScoredSlot> =
@@ -556,18 +943,17 @@ impl VectorStore {
         let source_filter = options.source_type.as_deref();
         let model_filter = options.model.as_deref();
         let min_score = options.min_score;
+        let has_filter = st_id.is_some() || model_id.is_some();
 
-        for (slot, meta) in self.metas.iter().enumerate().take(end).skip(start) {
-            if meta.deleted || !meta.valid_norm {
+        for slot in start..end {
+            if ((slot - start) & (CANCEL_CHECK_STRIDE - 1)) == 0 && is_cancelled(cancel) {
+                break;
+            }
+            if self.slot_active[slot] == 0 {
                 continue;
             }
-            if let Some(sf) = source_filter
-                && meta.source_type != sf
-            {
-                continue;
-            }
-            if let Some(mf) = model_filter
-                && meta.model != mf
+            if has_filter
+                && !self.slot_matches_filter(slot, st_id, model_id, source_filter, model_filter)
             {
                 continue;
             }
@@ -588,7 +974,7 @@ impl VectorStore {
                 &mut best_by_source,
                 &mut worst,
                 limit,
-                meta.source_id.as_str(),
+                self.metas[slot].source_id.as_str(),
                 cand,
             );
         }
@@ -600,14 +986,39 @@ impl VectorStore {
         query_vector: &[f32],
         options: &VectorSearchOptions,
     ) -> Result<VectorSearchOutcome, String> {
+        self.search_with_bq_options(
+            query_vector,
+            options,
+            &VectorBqSearchOptions::default(),
+            None,
+        )
+    }
+
+    pub fn search_with_bq_options(
+        &self,
+        query_vector: &[f32],
+        options: &VectorSearchOptions,
+        bq_options: &VectorBqSearchOptions,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<VectorSearchOutcome, String> {
         let started = Instant::now();
         let limit = options.limit.min(MAX_VECTOR_SEARCH_LIMIT);
+        if is_cancelled(cancel) {
+            return Ok(VectorSearchOutcome {
+                items: Vec::new(),
+                total_vectors: self.active_count,
+                evaluated: 0,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                cancelled: true,
+            });
+        }
         if limit == 0 || self.active_count == 0 {
             return Ok(VectorSearchOutcome {
                 items: Vec::new(),
                 total_vectors: self.active_count,
                 evaluated: 0,
                 duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                cancelled: false,
             });
         }
         if query_vector.len() != self.dims {
@@ -618,6 +1029,16 @@ impl VectorStore {
             ));
         }
 
+        let Some((st_id, model_id)) = self.resolve_filter_ids(options) else {
+            return Ok(VectorSearchOutcome {
+                items: Vec::new(),
+                total_vectors: self.active_count,
+                evaluated: 0,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                cancelled: false,
+            });
+        };
+
         let mut q_norm = vec![0.0f32; self.dims];
         if !normalize_vector_into(query_vector, &mut q_norm) {
             return Ok(VectorSearchOutcome {
@@ -625,14 +1046,159 @@ impl VectorStore {
                 total_vectors: self.active_count,
                 evaluated: 0,
                 duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                cancelled: false,
             });
         }
 
         let total_slots = self.metas.len();
-        let (evaluated, raw_sorted) = if options.dedupe_by_source_id {
+        let mut q_bq = vec![0u64; self.bq_words];
+        let q_popcnt = encode_bq_into(&q_norm, &mut q_bq) as usize;
+        let min_pop = (self.dims / 16).max(4);
+        let use_bq_prefilter = !bq_options.exact_only
+            && self.active_count > BQ_MIN_ACTIVE_VECTORS
+            && self.dims >= BQ_MIN_DIMS
+            && q_popcnt >= min_pop
+            && q_popcnt <= self.dims.saturating_sub(min_pop);
+
+        let (evaluated, raw_sorted) = if use_bq_prefilter {
+            let rerank_k = bq_options
+                .rerank_candidates
+                .unwrap_or_else(|| {
+                    if options.dedupe_by_source_id {
+                        limit.saturating_mul(32).clamp(512, 1536)
+                    } else {
+                        limit.saturating_mul(24).clamp(384, 1024)
+                    }
+                })
+                .max(limit)
+                .min(total_slots);
+
+            let num_chunks = 8usize.min((total_slots / 2048).max(1));
+            let chunk_size = total_slots.div_ceil(num_chunks);
+            let src_filter = options.source_type.as_deref();
+            let model_filter = options.model.as_deref();
+
+            let (total_eval, mut candidates) = if num_chunks <= 1 {
+                self.scan_bq_slot_range(
+                    &q_bq,
+                    st_id,
+                    model_id,
+                    src_filter,
+                    model_filter,
+                    rerank_k,
+                    0,
+                    total_slots,
+                    cancel,
+                )
+            } else {
+                let chunk_results: Vec<Mutex<(usize, Vec<BqCandidate>)>> = (0..num_chunks)
+                    .map(|_| Mutex::new((0, Vec::new())))
+                    .collect();
+                let pool = SearchPool::init_global();
+                let q_bq_ref = q_bq.as_slice();
+                let results_ref = &chunk_results;
+
+                pool.scope_chunks_cancellable(num_chunks, cancel, &|chunk_idx| {
+                    let start = chunk_idx * chunk_size;
+                    let end = ((chunk_idx + 1) * chunk_size).min(total_slots);
+                    if start >= end {
+                        return;
+                    }
+                    let (ev, local_cands) = self.scan_bq_slot_range(
+                        q_bq_ref,
+                        st_id,
+                        model_id,
+                        src_filter,
+                        model_filter,
+                        rerank_k,
+                        start,
+                        end,
+                        cancel,
+                    );
+                    if let Ok(mut guard) = results_ref[chunk_idx].lock() {
+                        *guard = (ev, local_cands);
+                    }
+                });
+
+                let mut total_eval = 0usize;
+                let mut merged = Vec::with_capacity(num_chunks * rerank_k.min(256));
+                for slot in chunk_results {
+                    if let Ok(mut guard) = slot.lock() {
+                        total_eval += guard.0;
+                        merged.append(&mut guard.1);
+                    }
+                }
+                (total_eval, merged)
+            };
+
+            if is_cancelled(cancel) {
+                return Ok(VectorSearchOutcome {
+                    items: Vec::new(),
+                    total_vectors: self.active_count,
+                    evaluated: total_eval,
+                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    cancelled: true,
+                });
+            }
+
+            if candidates.len() > rerank_k {
+                candidates.select_nth_unstable(rerank_k);
+                candidates.truncate(rerank_k);
+            }
+
+            // Stage 2: Exact FP32 NEON cosine rerank on top-`rerank_k` Hamming candidates.
+            let dims = self.dims;
+            let min_score = options.min_score;
+            let winners = if options.dedupe_by_source_id {
+                let mut best_by_source: HashMap<&str, ScoredSlot> =
+                    HashMap::with_capacity(limit.min(512));
+                let mut worst: Option<(&str, ScoredSlot)> = None;
+                for cand in &candidates {
+                    let slot = cand.slot as usize;
+                    let off = slot * dims;
+                    let score = dot_product_f32_simd(&q_norm, &self.slab[off..off + dims]);
+                    if !score.is_finite() || score <= min_score {
+                        continue;
+                    }
+                    let scored = ScoredSlot { slot, score };
+                    insert_deduped_source(
+                        &mut best_by_source,
+                        &mut worst,
+                        limit,
+                        self.metas[slot].source_id.as_str(),
+                        scored,
+                    );
+                }
+                let mut sorted: Vec<ScoredSlot> = best_by_source.into_values().collect();
+                sorted.sort_unstable();
+                sorted
+            } else {
+                let mut heap: BinaryHeap<ScoredSlot> =
+                    BinaryHeap::with_capacity(limit.min(512) + 1);
+                for cand in &candidates {
+                    let slot = cand.slot as usize;
+                    let off = slot * dims;
+                    let score = dot_product_f32_simd(&q_norm, &self.slab[off..off + dims]);
+                    if !score.is_finite() || score <= min_score {
+                        continue;
+                    }
+                    push_scored_slot(&mut heap, limit, ScoredSlot { slot, score });
+                }
+                heap.into_sorted_vec()
+            };
+            (total_eval, winners)
+        } else if options.dedupe_by_source_id {
             if total_slots < 2048 {
-                let (ev, best_map) =
-                    self.scan_slot_range_deduped(&q_norm, options, limit, 0, total_slots);
+                let (ev, best_map) = self.scan_slot_range_deduped(
+                    &q_norm,
+                    options,
+                    st_id,
+                    model_id,
+                    limit,
+                    0,
+                    total_slots,
+                    cancel,
+                );
                 let mut winners: Vec<ScoredSlot> = best_map.into_values().collect();
                 winners.sort_unstable();
                 (ev, winners)
@@ -647,14 +1213,15 @@ impl VectorStore {
                 let q_ref = q_norm.as_slice();
                 let results_ref = &chunk_results;
 
-                pool.scope_chunks(num_chunks, &|chunk_idx| {
+                pool.scope_chunks_cancellable(num_chunks, cancel, &|chunk_idx| {
                     let start = chunk_idx * chunk_size;
                     let end = ((chunk_idx + 1) * chunk_size).min(total_slots);
                     if start >= end {
                         return;
                     }
-                    let (ev, local_map) =
-                        self.scan_slot_range_deduped(q_ref, options, limit, start, end);
+                    let (ev, local_map) = self.scan_slot_range_deduped(
+                        q_ref, options, st_id, model_id, limit, start, end, cancel,
+                    );
                     if let Ok(mut guard) = results_ref[chunk_idx].lock() {
                         *guard = (ev, local_map.into_values().collect());
                     }
@@ -684,7 +1251,16 @@ impl VectorStore {
                 (total_eval, winners)
             }
         } else if total_slots < 2048 {
-            let (ev, heap) = self.scan_slot_range(&q_norm, options, limit, 0, total_slots);
+            let (ev, heap) = self.scan_slot_range(
+                &q_norm,
+                options,
+                st_id,
+                model_id,
+                limit,
+                0,
+                total_slots,
+                cancel,
+            );
             (ev, heap.into_sorted_vec())
         } else {
             let num_chunks = 12usize.min((total_slots / 512).max(1));
@@ -697,13 +1273,14 @@ impl VectorStore {
             let q_ref = q_norm.as_slice();
             let results_ref = &chunk_results;
 
-            pool.scope_chunks(num_chunks, &|chunk_idx| {
+            pool.scope_chunks_cancellable(num_chunks, cancel, &|chunk_idx| {
                 let start = chunk_idx * chunk_size;
                 let end = ((chunk_idx + 1) * chunk_size).min(total_slots);
                 if start >= end {
                     return;
                 }
-                let (ev, local_heap) = self.scan_slot_range(q_ref, options, limit, start, end);
+                let (ev, local_heap) = self
+                    .scan_slot_range(q_ref, options, st_id, model_id, limit, start, end, cancel);
                 if let Ok(mut guard) = results_ref[chunk_idx].lock() {
                     *guard = (ev, local_heap.into_vec());
                 }
@@ -721,6 +1298,16 @@ impl VectorStore {
             }
             (total_eval, merged.into_sorted_vec())
         };
+
+        if is_cancelled(cancel) {
+            return Ok(VectorSearchOutcome {
+                items: Vec::new(),
+                total_vectors: self.active_count,
+                evaluated,
+                duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                cancelled: true,
+            });
+        }
 
         let mut items = Vec::with_capacity(limit.min(raw_sorted.len()));
         for cand in raw_sorted {
@@ -743,6 +1330,7 @@ impl VectorStore {
             total_vectors: self.active_count,
             evaluated,
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            cancelled: false,
         })
     }
 
@@ -829,9 +1417,21 @@ impl VectorStore {
         let slab_floats = count
             .checked_mul(dims)
             .ok_or_else(|| "TUFFVEC1 slab capacity overflow".to_string())?;
+        let bq_total_words = count
+            .checked_mul(next.bq_words)
+            .ok_or_else(|| "TUFFVEC1 BQ slab capacity overflow".to_string())?;
         next.slab
             .try_reserve(slab_floats)
             .map_err(|e| format!("TUFFVEC1 slab allocation failed: {e}"))?;
+        next.bq_slab
+            .try_reserve(bq_total_words)
+            .map_err(|e| format!("TUFFVEC1 BQ slab allocation failed: {e}"))?;
+        next.slot_active
+            .try_reserve(count)
+            .map_err(|e| format!("TUFFVEC1 active flags allocation failed: {e}"))?;
+        next.slot_filter_tags
+            .try_reserve(count)
+            .map_err(|e| format!("TUFFVEC1 filter tags allocation failed: {e}"))?;
         next.metas
             .try_reserve(count)
             .map_err(|e| format!("TUFFVEC1 metas allocation failed: {e}"))?;
@@ -865,9 +1465,22 @@ impl VectorStore {
             cursor = end;
 
             let slot = next.metas.len();
+            let slab_start = next.slab.len();
             for &chunk in vslice.as_chunks::<4>().0 {
                 next.slab.push(f32::from_le_bytes(chunk));
             }
+            let bq_start = next.bq_slab.len();
+            next.bq_slab.resize(bq_start + next.bq_words, 0);
+            if valid_norm {
+                encode_bq_into(
+                    &next.slab[slab_start..slab_start + dims],
+                    &mut next.bq_slab[bq_start..bq_start + next.bq_words],
+                );
+            }
+            let st_id = intern_filter_tag(&mut next.source_type_ids, &source_type);
+            let m_id = intern_filter_tag(&mut next.model_ids, &model);
+            next.slot_active.push(u8::from(valid_norm));
+            next.slot_filter_tags.push(pack_filter_tag(st_id, m_id));
             next.id_to_slot.insert(id.clone(), slot);
             next.metas.push(VectorSlotMeta {
                 id,
@@ -1054,5 +1667,143 @@ mod tests {
         let high = VectorSearchOptions { limit: 500, ..opts };
         let res_high = store.search(&[1.0, 0.0, 0.0, 0.0], &high).unwrap();
         assert_eq!(res_high.items.len(), 2);
+    }
+
+    fn pseudo_unit_vec(seed: u64, dims: usize) -> Vec<f32> {
+        let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+        let mut out = Vec::with_capacity(dims);
+        for _ in 0..dims {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            // Map to [-1.0, 1.0)
+            let v = ((s >> 40) as f32) * (1.0 / (1u32 << 23) as f32) - 1.0;
+            out.push(v);
+        }
+        out
+    }
+
+    #[test]
+    fn bq_hamming_matches_scalar_reference_across_dimensions() {
+        for dims in [64usize, 128, 192, 384, 768, 777, 1024, 1536] {
+            let words = dims.div_ceil(64);
+            let a = pseudo_unit_vec(101 + dims as u64, dims);
+            let b = pseudo_unit_vec(202 + dims as u64, dims);
+            let mut ba = vec![0u64; words];
+            let mut bb = vec![0u64; words];
+            encode_bq_into(&a, &mut ba);
+            encode_bq_into(&b, &mut bb);
+            let scalar: u32 = ba
+                .iter()
+                .zip(bb.iter())
+                .map(|(x, y)| (x ^ y).count_ones())
+                .sum();
+            assert_eq!(hamming_distance_bq(&ba, &bb), scalar, "dims={dims}");
+        }
+    }
+
+    #[test]
+    fn bq_prefilter_achieves_high_recall_and_supports_remove_batch_and_cancel() {
+        let dims = 768usize;
+        let count = 50_000usize;
+        let mut store = VectorStore::new(dims);
+        let query = pseudo_unit_vec(42, dims);
+
+        let mut entries = Vec::with_capacity(count);
+        for i in 0..count {
+            let mut v = pseudo_unit_vec(10_000 + i as u64, dims);
+            // Plant 20 genuine semantic neighbors across the corpus with strong cosine similarity.
+            if i < 20 {
+                let mix = 0.55 + (i as f32) * 0.02;
+                for (dst, &q) in v.iter_mut().zip(query.iter()) {
+                    *dst = *dst * (1.0 - mix) + q * mix;
+                }
+            }
+            entries.push(VectorEntryInput {
+                id: format!("v-{i}"),
+                source_id: format!("/corpus/doc-{i}.md"),
+                source_type: "file".into(),
+                model: "gemma2".into(),
+                content_hash: None,
+                vector: v,
+            });
+        }
+        store.upsert_batch(entries).unwrap();
+        assert_eq!(store.stats().bq_bytes, count * 96);
+
+        let opts = VectorSearchOptions {
+            limit: 10,
+            min_score: 0.1,
+            source_type: Some("file".into()),
+            model: Some("gemma2".into()),
+            dedupe_by_source_id: true,
+        };
+
+        let exact = store
+            .search_with_bq_options(
+                &query,
+                &opts,
+                &VectorBqSearchOptions {
+                    rerank_candidates: None,
+                    exact_only: true,
+                },
+                None,
+            )
+            .unwrap();
+        // Warm up thread pool once, then measure median of 5 BQ searches.
+        let _ = store.search(&query, &opts).unwrap();
+        let mut durations = Vec::with_capacity(5);
+        let mut bq = None;
+        for _ in 0..5 {
+            let res = store.search(&query, &opts).unwrap();
+            durations.push(res.duration_ms);
+            bq = Some(res);
+        }
+        durations.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = durations[durations.len() / 2];
+        let bq = bq.unwrap();
+
+        let exact_ids: std::collections::HashSet<&str> =
+            exact.items.iter().map(|h| h.id.as_str()).collect();
+        let overlap = bq
+            .items
+            .iter()
+            .filter(|h| exact_ids.contains(h.id.as_str()))
+            .count();
+        let recall = overlap as f64 / exact_ids.len().max(1) as f64;
+        eprintln!(
+            "[vector_store 50k x 768d] exact={:.3}ms bq_median={:.3}ms recall@10={:.3}",
+            exact.duration_ms, median_ms, recall
+        );
+        assert!(
+            recall >= 0.99,
+            "Expected >=99% Recall@10, got {:.3} (overlap {}/{})",
+            recall,
+            overlap,
+            exact_ids.len()
+        );
+        #[cfg(not(debug_assertions))]
+        assert!(
+            median_ms < 2.0,
+            "Expected sub-millisecond (or <2ms under load) 50k x 768d BQ scan in release, got {:.3}ms",
+            median_ms
+        );
+
+        // Verify remove_batch & cooperative cancellation.
+        let removed = store.remove_batch(&["v-19".into(), "v-18".into(), "missing".into()]);
+        assert_eq!(removed, 2);
+        assert_eq!(store.stats().active_count, count - 2);
+
+        let cancel = AtomicBool::new(true);
+        let cancelled = store
+            .search_with_bq_options(
+                &query,
+                &opts,
+                &VectorBqSearchOptions::default(),
+                Some(&cancel),
+            )
+            .unwrap();
+        assert!(cancelled.cancelled);
+        assert!(cancelled.items.is_empty());
     }
 }

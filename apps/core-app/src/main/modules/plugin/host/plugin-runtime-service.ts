@@ -15,7 +15,8 @@ import {
   type PluginRuntimeCapabilityDispatcher,
   type PluginRuntimeCrashDiagnostic,
   type PluginRuntimeHostResourceLimits,
-  type PluginRuntimeProcessFactory
+  type PluginRuntimeProcessFactory,
+  type PluginRuntimeTier
 } from './plugin-runtime-host'
 import { PluginHostResourceRegistry } from './plugin-host-resources'
 import {
@@ -81,6 +82,7 @@ export interface PluginRuntimeActivationOptions {
   activation: PluginActivationIdentity
   scriptContent: string
   snapshot: PluginRuntimeSnapshot
+  runtimeTier?: PluginRuntimeTier
   capabilityDefinitions?: readonly PluginHostCapabilityDefinition[]
   closeResources?: () => void | Promise<void>
   onCrash?: (diagnostic: PluginRuntimeCrashDiagnostic) => void
@@ -116,6 +118,7 @@ interface SnapshotActivationOptions {
   activation: PluginActivationIdentity
   scriptContent: string
   snapshot: PluginRuntimeSnapshot
+  runtimeTier?: PluginRuntimeTier
   capabilityDefinitions: readonly PluginHostCapabilityDefinition[]
   closeResources?: () => void | Promise<void>
   onCrash?: (diagnostic: PluginRuntimeCrashDiagnostic) => void
@@ -201,14 +204,44 @@ function snapshotKeyManager(input: unknown): RuntimeKeyManager {
   })
 }
 
+function readOptionalMethod(
+  input: unknown,
+  key: string
+): ((...args: unknown[]) => unknown) | undefined {
+  if (!input || (typeof input !== 'object' && typeof input !== 'function')) return undefined
+  let cursor: object | null = input as object
+  try {
+    while (cursor) {
+      const descriptor = Object.getOwnPropertyDescriptor(cursor, key)
+      if (descriptor) {
+        if (!('value' in descriptor)) invalidOptions()
+        if (descriptor.value === undefined) return undefined
+        if (typeof descriptor.value !== 'function') invalidOptions()
+        return descriptor.value as (...args: unknown[]) => unknown
+      }
+      cursor = Object.getPrototypeOf(cursor)
+    }
+  } catch (error) {
+    if (error instanceof PluginRuntimeServiceError) throw error
+    invalidOptions()
+  }
+  return undefined
+}
+
 function snapshotProcessFactory(input: unknown): PluginRuntimeProcessFactory {
   const artifactExists = readMethod(input, 'artifactExists')
   const spawn = readMethod(input, 'spawn')
+  const dispose = readOptionalMethod(input, 'dispose')
   return Object.freeze<PluginRuntimeProcessFactory>({
     artifactExists: (artifactPath: string) =>
       artifactExists.call(input, artifactPath) as boolean | Promise<boolean>,
     spawn: (options) =>
-      spawn.call(input, options) as ReturnType<PluginRuntimeProcessFactory['spawn']>
+      spawn.call(input, options) as ReturnType<PluginRuntimeProcessFactory['spawn']>,
+    ...(dispose
+      ? {
+          dispose: () => dispose.call(input) as void | Promise<void>
+        }
+      : {})
   })
 }
 
@@ -438,10 +471,14 @@ function snapshotActivationOptions(
   const capabilityDefinitions = snapshotDefinitions(
     readDataProperty(input, 'capabilityDefinitions', false) ?? Object.freeze([])
   )
+  const runtimeTier = readDataProperty(input, 'runtimeTier', false)
   const closeResources = readDataProperty(input, 'closeResources', false)
   const onCrash = readDataProperty(input, 'onCrash', false)
   if (
     typeof scriptContent !== 'string' ||
+    (runtimeTier !== undefined &&
+      runtimeTier !== 'isolated' &&
+      runtimeTier !== 'official-shared') ||
     (closeResources !== undefined && typeof closeResources !== 'function') ||
     (onCrash !== undefined && typeof onCrash !== 'function')
   ) {
@@ -451,6 +488,7 @@ function snapshotActivationOptions(
     activation,
     scriptContent,
     snapshot,
+    ...(runtimeTier === undefined ? {} : { runtimeTier: runtimeTier as PluginRuntimeTier }),
     capabilityDefinitions,
     ...(closeResources === undefined
       ? {}
@@ -702,7 +740,11 @@ export class PluginRuntimeService {
       return
     }
     this.disposed = true
-    await this.stopAll()
+    try {
+      await this.stopAll()
+    } finally {
+      await safeCall(() => this.factory.dispose?.())
+    }
   }
 
   private async startActivationNow(
@@ -860,12 +902,20 @@ export class PluginRuntimeService {
       ownsCapabilityDispatcher = true
     }
 
+    // Demote any plugin with recent unexpected crashes out of the shared official tier.
+    const effectiveRuntimeTier: PluginRuntimeTier | undefined =
+      options.runtimeTier === 'official-shared' &&
+      (this.crashHistory.get(activation.name)?.length ?? 0) > 0
+        ? 'isolated'
+        : options.runtimeTier
+
     host = new PluginRuntimeHost({
       activation,
       activationHandle,
       hostGeneration: resolvedHostGeneration,
       artifactPath: this.artifactPath,
       factory: this.factory,
+      ...(effectiveRuntimeTier === undefined ? {} : { runtimeTier: effectiveRuntimeTier }),
       resourceLimits: this.resourceLimits,
       invalidateAuthority: () => {
         this.keyManager.revokeKey(activation.key)

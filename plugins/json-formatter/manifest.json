@@ -5,24 +5,41 @@
   "author": "TalexTouch Team",
   "sdkapi": 261011,
   "category": "utilities",
+  "main": "index.js",
   "icon": {
     "type": "file",
     "value": "assets/logo.svg"
   },
-  "description": "一款全平台 JSON 工具，支持格式化、压缩、校验、转换与对比。",
+  "description": "一款全平台 JSON 工具，支持格式化、压缩、校验、转换、查询与对比（Declarative TuffView 原生渲染）。",
   "dev": {
     "enable": false,
     "address": "",
     "source": false
   },
   "permissions": {
-    "required": ["clipboard.read"],
+    "required": ["clipboard.read", "search.root-results"],
     "optional": ["clipboard.write"]
   },
   "permissionReasons": {
     "clipboard.read": "读取剪贴板中的 JSON 文本作为格式化输入",
-    "clipboard.write": "将格式化后的结果复制回系统剪贴板"
+    "clipboard.write": "将格式化后的结果复制回系统剪贴板",
+    "search.root-results": "将 JSON 格式化、转换与对比结果推送到 CoreBox 声明式结果列表"
   },
+  "searchProviders": [
+    {
+      "id": "json-formatter.json-formatter-format",
+      "displayName": "JSON格式化",
+      "featureId": "json-formatter-format",
+      "kind": "plugin",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "permissionScopes": ["root-results"],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    }
+  ],
   "features": [
     {
       "id": "json-formatter-format",
@@ -34,16 +51,28 @@
         }
       },
       "desc": {
-        "default": "格式化选中的JSON文本或剪贴板内容",
+        "default": "格式化、压缩、校验、转换（YAML/XML）、查询与对比 JSON",
         "locales": {
-          "zh-CN": "格式化选中的JSON文本或剪贴板内容",
-          "en-US": "Format the selected JSON text or the clipboard"
+          "zh-CN": "格式化、压缩、校验、转换（YAML/XML）、查询与对比 JSON",
+          "en-US": "Format, minify, validate, convert (YAML/XML), query and diff JSON natively"
         }
       },
       "icon": {
         "type": "file",
         "value": "assets/logo.svg"
       },
+      "keywords": [
+        "json",
+        "format",
+        "minify",
+        "yaml",
+        "xml",
+        "diff",
+        "格式化",
+        "压缩"
+      ],
+      "push": true,
+      "priority": 8,
       "acceptedInputTypes": ["text"],
       "platform": { "win32": true, "darwin": true, "linux": true },
       "commands": [
@@ -51,14 +80,7 @@
           "type": "over",
           "value": ["json-formatter-format", "JSON格式化", "json", "格式化"]
         }
-      ],
-      "interaction": {
-        "type": "webcontent",
-        "path": "/json",
-        "showInput": true,
-        "allowInput": true,
-        "forceMax": true
-      }
+      ]
     }
   ]
 }

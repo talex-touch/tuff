@@ -52,6 +52,7 @@ import {
   type ContentCapacityDatabaseSource
 } from './file-provider-content-capacity-service'
 import { FileProviderContentIndexPolicyService } from './file-provider-content-index-policy-service'
+import { EmbeddingBatchCoordinator } from './embedding-batch-coordinator'
 import { FileProviderEmbeddingIndexService } from './file-provider-embedding-index-service'
 import { FileProviderEnrichmentResumeService } from './file-provider-enrichment-resume-service'
 import {
@@ -200,6 +201,7 @@ export interface FileProviderServiceContainerDeps {
   waitForSearchIndexDrain: (reason: string, mutationLeaseId?: string) => Promise<void>
   clearContentIndexingDataWithLease: () => Promise<void>
   publishCommittedWorkerRecords: (entries: IndexWorkerFileResult[]) => Promise<number>
+  markContentEnrichmentPending?: (files: Array<{ id: number }>) => Promise<void>
   logInfo: (message: string, meta?: Record<string, unknown>) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
@@ -220,6 +222,7 @@ export interface FileProviderServices {
   incrementalPersistSnapshotService: IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>
   ftsWriteSnapshotService: IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>
   ftsDeleteSnapshotService: IndexedWriteFlushSnapshotService<FileProviderRuntimeWriteSnapshot>
+  embeddingBatchCoordinator: EmbeddingBatchCoordinator
   embeddingIndexService: FileProviderEmbeddingIndexService
   maintenanceService: FileProviderMaintenanceService
   bootPassService: FileProviderBootPassService
@@ -280,18 +283,18 @@ export function createFileProviderServices(
 
   // AIMD adaptive batch schedulers — persist across flushes and full scans.
   services.flushBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 20,
-    targetMs: 400,
-    minSize: 2,
-    ssthresh: 10
+    initialSize: 50,
+    maxSize: 200,
+    targetMs: 120,
+    minSize: 10,
+    ssthresh: 100
   })
   services.upsertBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 10,
-    targetMs: 300,
-    minSize: 2,
-    ssthresh: 10
+    initialSize: 250,
+    maxSize: 500,
+    targetMs: 150,
+    minSize: 20,
+    ssthresh: 250
   })
 
   services.progressStream = new FileProviderProgressStreamPublisher()
@@ -329,6 +332,17 @@ export function createFileProviderServices(
     checkContentCapacity: () => services.contentIndexPolicyService.checkAdmission(),
     isPathAdmitted: (filePath) => deps.isSearchPathAdmitted(filePath),
     getEmbeddingService: () => deps.getEmbeddingService() ?? null,
+    logDebug: (message, meta) => deps.logDebug(message, meta)
+  })
+  services.embeddingBatchCoordinator = new EmbeddingBatchCoordinator({
+    isEnabled: () => services.contentIndexPolicyService.isEnabled(),
+    isShuttingDown: () => deps.isShuttingDown(),
+    indexEmbeddings: (entries) => services.embeddingIndexService.indexCommittedEntries(entries),
+    onRetryFileIds: (fileIds) =>
+      deps.markContentEnrichmentPending
+        ? deps.markContentEnrichmentPending(fileIds.map((id) => ({ id })))
+        : Promise.resolve(),
+    recordStorageFailure: (error) => services.contentIndexPolicyService.recordStorageFailure(error),
     logDebug: (message, meta) => deps.logDebug(message, meta)
   })
   services.maintenanceService = new FileProviderMaintenanceService({
@@ -801,10 +815,7 @@ export function createFileProviderServices(
     buildPersistEntries: (entries) =>
       services.contentIndexPolicyService.buildPersistEntries(entries),
     publishRecords: (entries) => deps.publishCommittedWorkerRecords(entries),
-    indexEmbeddings: (entries) =>
-      services.contentIndexPolicyService.isEnabled()
-        ? services.embeddingIndexService.indexCommittedEntries(entries)
-        : Promise.resolve(),
+    enqueueEmbeddings: (entries) => services.embeddingBatchCoordinator.enqueue(entries),
     logDebug: (message, meta) => deps.logDebug(message, meta),
     logWarn: (message, error, meta) => deps.logWarn(message, error, meta)
   })

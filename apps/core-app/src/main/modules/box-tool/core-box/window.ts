@@ -16,6 +16,7 @@ import type {
   CoreBoxFocusProbeResponse
 } from '@talex-touch/utils/core-box/focus-diagnostics'
 import type { SentryServiceModule } from '../../sentry/sentry-service'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { DivisionBoxErrorCode, sleep, StorageList } from '@talex-touch/utils'
@@ -51,6 +52,7 @@ import { isBlockedCoreBoxFunctionKey } from './key-event'
 import { coreBoxManager } from './manager'
 import { metaOverlayManager } from './meta-overlay'
 import { PluginViewController, type ExtractedCoreBoxUIView } from './plugin-view-controller'
+import { coreBoxSummonEvent } from './summon-event'
 import { CoreBoxThemeController } from './theme-controller'
 import { viewCacheManager } from './view-cache'
 
@@ -99,11 +101,10 @@ export class WindowManager {
   private readonly focusPolicy = new CoreBoxFocusPolicy()
   private appSettingUnsubscribe: (() => void) | null = null
   private creationPromise: Promise<TouchWindow> | null = null
-  private pendingHideTimer: NodeJS.Timeout | null = null
-  private pendingShowFocusTimer: NodeJS.Timeout | null = null
   private focusTelemetry: Promise<SentryServiceModule> | null = null
   private focusWindow: TouchWindow | null = null
   private readonly focusDiagnostics = new CoreBoxFocusDiagnostics({
+    probesEnabled: process.env.TUFF_FOCUS_DIAG === '1',
     readNative: () => this.readFocusSnapshot(),
     dispatchProbe: (request) => {
       const window = this.focusWindow?.window
@@ -346,9 +347,10 @@ export class WindowManager {
     windowAnimation.changeWindow(window)
 
     window.window.webContents.on('dom-ready', () => {
-      this.getTransport().broadcastToWindow(window.window.id, CoreBoxEvents.ui.trigger, {
+      this.getTransport().broadcastToWindow(window.window.id, coreBoxSummonEvent, {
         id: window.window.webContents.id,
-        show: window.window.isVisible()
+        show: window.window.isVisible(),
+        source: 'dom-ready'
       })
     })
 
@@ -375,10 +377,11 @@ export class WindowManager {
     window.window.webContents.on('did-finish-load', () => {
       // dom-ready may precede renderer transport registration; publish the authoritative native
       // state again after the page finishes loading so hidden CoreBox work is suspended.
-      this.getTransport().broadcastToWindow(window.window.id, CoreBoxEvents.ui.trigger, {
+      this.getTransport().broadcastToWindow(window.window.id, coreBoxSummonEvent, {
         id: window.window.webContents.id,
         show: wasVisibleBeforeReload || window.window.isVisible(),
-        summonId: this.focusWindow === window ? this.focusSummonId : undefined
+        summonId: this.focusWindow === window ? this.focusSummonId : undefined,
+        source: 'did-finish-load'
       })
       wasVisibleBeforeReload = false
     })
@@ -456,15 +459,20 @@ export class WindowManager {
       metaOverlayManager.updateBounds()
     })
 
-    await sleep(200)
     try {
       if (app.isPackaged || this.touchApp.version === TalexTouch.AppVersion.RELEASE) {
-        const url = path.join(__dirname, '..', 'renderer', 'index.html')
+        const coreboxHtmlPath = path.join(__dirname, '..', 'renderer', 'corebox.html')
+        const url = existsSync(coreboxHtmlPath)
+          ? coreboxHtmlPath
+          : path.join(__dirname, '..', 'renderer', 'index.html')
         await window.loadFile(url, {
           devtools: this.touchApp.version === TalexTouch.AppVersion.DEV && !isAutoDevtoolsDisabled()
         })
       } else {
-        const url = process.env.ELECTRON_RENDERER_URL as string
+        const baseUrl = process.env.ELECTRON_RENDERER_URL
+        const url = baseUrl
+          ? new URL('corebox.html', baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`).toString()
+          : (baseUrl as unknown as string)
         await window.loadURL(url)
         if (!isAutoDevtoolsDisabled()) window.openDevTools({ mode: 'detach' })
       }
@@ -519,19 +527,6 @@ export class WindowManager {
       return
     }
     this.focusWindow = window
-    try {
-      this.getTransport().broadcastToWindow(window.window.id, CoreBoxEvents.ui.focusSession, {
-        summonId
-      })
-    } catch {
-      this.focusDiagnostics.record(
-        'renderer-focus',
-        'COREBOX_FOCUS_RENDERER_INVALID_REPLY',
-        true,
-        summonId
-      )
-    }
-    this.clearPendingVisibilityTimers()
     // Before anything below takes focus: the recommendation context wants the
     // app the user was in, and every later query answers "Touch".
     captureForegroundAppSnapshot()
@@ -562,16 +557,6 @@ export class WindowManager {
       }
     }
 
-    // Native visibility can run renderer onShow before the canonical show event arrives.
-    // Publish shortcut intent before exposing the window so AutoPaste sees the correct trigger.
-    if (triggeredByShortcut) {
-      this.getTransport().broadcastToWindow(
-        window.window.id,
-        CoreBoxEvents.ui.shortcutTriggered,
-        undefined
-      )
-    }
-
     try {
       if (process.platform === 'darwin') this.applyMacPanelBehaviour(window)
       if (shouldFocus) {
@@ -591,6 +576,9 @@ export class WindowManager {
             throw error
           }
         }
+        if (coreBoxManager.isUIMode) {
+          this.pluginViewController.focusView()
+        }
       } else {
         window.window.showInactive()
       }
@@ -600,61 +588,34 @@ export class WindowManager {
       throw error
     }
     this.focusDiagnostics.shown(summonId)
-    this.getTransport().broadcastToWindow(window.window.id, CoreBoxEvents.ui.trigger, {
-      id: window.window.webContents.id,
-      show: true,
-      summonId
-    })
-    touchEventBus.emit(TalexEvents.COREBOX_WINDOW_SHOWN, new CoreBoxWindowShownEvent())
-
-    // The action panel is one keystroke away from here, and building its renderer on that
-    // keystroke gates the panel on a renderer cold start. Deferred inside prewarm() so it does not
-    // land in this frame's reveal.
-    metaOverlayManager.prewarm()
-
-    if (triggeredByShortcut) {
-      this.getTransport().broadcastToWindow(
-        window.window.id,
-        CoreBoxEvents.ui.shortcutTriggered,
-        undefined
+    // Single atomic summon notification (replaces legacy 4-IPC focusSession + 2x shortcutTriggered + trigger burst).
+    try {
+      this.getTransport().broadcastToWindow(window.window.id, coreBoxSummonEvent, {
+        id: window.window.webContents.id,
+        show: true,
+        triggeredByShortcut,
+        summonId,
+        source: triggeredByShortcut ? 'shortcut' : 'programmatic'
+      })
+    } catch {
+      this.focusDiagnostics.record(
+        'renderer-focus',
+        'COREBOX_FOCUS_RENDERER_INVALID_REPLY',
+        true,
+        summonId
       )
     }
-    this.pendingShowFocusTimer = setTimeout(() => {
-      this.pendingShowFocusTimer = null
-      if (window.window.isDestroyed()) return
-      try {
-        window.window.focus()
-        this.focusDiagnostics.record('native-focus', 'COREBOX_FOCUS_REQUESTED', false, summonId)
-        if (coreBoxManager.isUIMode) {
-          this.pluginViewController.focusView()
-        }
-      } catch (error) {
-        this.focusDiagnostics.record('native-focus', 'COREBOX_FOCUS_REQUEST_FAILED', true, summonId)
-        throw error
-      }
-    }, 100)
-  }
-
-  private clearPendingVisibilityTimers(): void {
-    if (this.pendingHideTimer) {
-      clearTimeout(this.pendingHideTimer)
-      this.pendingHideTimer = null
-    }
-    if (this.pendingShowFocusTimer) {
-      clearTimeout(this.pendingShowFocusTimer)
-      this.pendingShowFocusTimer = null
-    }
+    touchEventBus.emit(TalexEvents.COREBOX_WINDOW_SHOWN, new CoreBoxWindowShownEvent())
   }
 
   /**
-   * Hide the CoreBox window.
+   * Hide the CoreBox window synchronously with zero timer lag.
    *
    * Only the window is hidden, never the application: `show()` does not activate Tuff on macOS,
    * so the app the user came from is still frontmost and gets the keyboard back on its own.
    * Hiding the application here would instead un-hide every Tuff window on the next activation.
    */
-  public hide(options: { immediate?: boolean } = {}): void {
-    this.clearPendingVisibilityTimers()
+  public hide(_options: { immediate?: boolean } = {}): void {
     this.focusDiagnostics.cancel('hidden')
     foregroundAppSnapshotStore.clear()
     const window = this.current
@@ -662,30 +623,13 @@ export class WindowManager {
     if (window.window.isDestroyed()) return
 
     this.boundsController.stopAnimation()
-    this.getTransport().broadcastToWindow(window.window.id, CoreBoxEvents.ui.trigger, {
+    this.getTransport().broadcastToWindow(window.window.id, coreBoxSummonEvent, {
       id: window.window.webContents.id,
       show: false
     })
     touchEventBus.emit(TalexEvents.COREBOX_WINDOW_HIDDEN, new CoreBoxWindowHiddenEvent())
 
-    if (options.immediate === true) {
-      window.window.hide()
-      return
-    }
-
-    if (process.platform !== 'darwin') {
-      try {
-        window.window.setPosition(-1000000, -1000000)
-      } catch (error) {
-        coreBoxWindowLog.warn('Failed to move window offscreen before hide', { error })
-      }
-    }
-
-    this.pendingHideTimer = setTimeout(() => {
-      this.pendingHideTimer = null
-      if (window.window.isDestroyed()) return
-      window.window.hide()
-    }, 100)
+    window.window.hide()
   }
 
   public expand(
@@ -718,19 +662,16 @@ export class WindowManager {
       })
       if (!bounds) return
 
-      const settings = this.getAppSettingConfig()
-      const animationEnabled = settings.animation?.coreBoxResize === true
-
-      if (currentWindow.window.isVisible() && animationEnabled) {
-        this.boundsController.animate(currentWindow.window, bounds, { minHeight: height })
-      } else {
-        this.boundsController.stopAnimation()
-        try {
-          this.boundsController.setBounds(currentWindow.window, bounds)
-          currentWindow.window.setMinimumSize(COREBOX_WIDTH, height)
-        } catch (error) {
-          coreBoxWindowLog.error('Failed to update window bounds', { error })
-        }
+      this.boundsController.stopAnimation()
+      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+      try {
+        currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+        this.boundsController.setBounds(currentWindow.window, bounds)
+        currentWindow.window.setMinimumSize(COREBOX_WIDTH, height)
+      } catch (error) {
+        coreBoxWindowLog.error('Failed to update window bounds', { error })
+      } finally {
+        restoreResizable()
       }
     } else {
       coreBoxWindowLog.error('No current window available for expansion')
@@ -769,37 +710,29 @@ export class WindowManager {
       const settings = this.getAppSettingConfig()
       const logVerbose =
         settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
-      const animationEnabled = settings.animation?.coreBoxResize === true
 
-      if (currentWindow.window.isVisible() && animationEnabled) {
-        this.boundsController.animate(currentWindow.window, bounds, {
-          minHeight: COREBOX_MIN_HEIGHT
-        })
-        coreBoxWindowLog.debug('Shrunk window to compact mode')
-      } else {
-        this.boundsController.stopAnimation()
-        const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
-        try {
-          currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
-          this.boundsController.setBounds(currentWindow.window, bounds)
-          const [, minHeightAfter] = currentWindow.window.getMinimumSize()
-          const finalBounds = currentWindow.window.getBounds()
-          const shrinkMeta = {
-            targetHeight: bounds.height,
-            finalHeight: finalBounds.height,
-            minHeightAfter,
-            visible: currentWindow.window.isVisible()
-          }
-          if (logVerbose) {
-            coreBoxWindowLog.info('CoreBox shrink applied', { meta: shrinkMeta })
-          } else {
-            coreBoxWindowLog.debug('CoreBox shrink applied', { meta: shrinkMeta })
-          }
-        } catch (error) {
-          coreBoxWindowLog.error('Failed to update window bounds', { error })
-        } finally {
-          restoreResizable()
+      this.boundsController.stopAnimation()
+      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+      try {
+        currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+        this.boundsController.setBounds(currentWindow.window, bounds)
+        const [, minHeightAfter] = currentWindow.window.getMinimumSize()
+        const finalBounds = currentWindow.window.getBounds()
+        const shrinkMeta = {
+          targetHeight: bounds.height,
+          finalHeight: finalBounds.height,
+          minHeightAfter,
+          visible: currentWindow.window.isVisible()
         }
+        if (logVerbose) {
+          coreBoxWindowLog.info('CoreBox shrink applied', { meta: shrinkMeta })
+        } else {
+          coreBoxWindowLog.debug('CoreBox shrink applied', { meta: shrinkMeta })
+        }
+      } catch (error) {
+        coreBoxWindowLog.error('Failed to update window bounds', { error })
+      } finally {
+        restoreResizable()
       }
     } else {
       coreBoxWindowLog.debug('CoreBox window is not created yet, skipping shrink')
@@ -860,34 +793,30 @@ export class WindowManager {
     const settings = this.getAppSettingConfig()
     const logVerbose =
       settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
-    const animationEnabled = settings.animation?.coreBoxResize === true
 
-    if (isVisible && animationEnabled) {
-      this.boundsController.animate(currentWindow.window, bounds, { minHeight: safeHeight })
-    } else {
-      this.boundsController.stopAnimation()
-      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
-      try {
-        currentWindow.window.setMinimumSize(COREBOX_WIDTH, safeHeight)
-        this.boundsController.setBounds(currentWindow.window, bounds)
-        const [, minHeightAfter] = currentWindow.window.getMinimumSize()
-        const finalBounds = currentWindow.window.getBounds()
-        const setHeightMeta = {
-          targetHeight: safeHeight,
-          finalHeight: finalBounds.height,
-          minHeightAfter,
-          visible: currentWindow.window.isVisible()
-        }
-        if (logVerbose) {
-          coreBoxWindowLog.info('CoreBox setHeight applied', { meta: setHeightMeta })
-        } else {
-          coreBoxWindowLog.debug('CoreBox setHeight applied', { meta: setHeightMeta })
-        }
-      } catch (error) {
-        coreBoxWindowLog.error('Failed to set window height', { error })
-      } finally {
-        restoreResizable()
+    this.boundsController.stopAnimation()
+    const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+    try {
+      currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+      this.boundsController.setBounds(currentWindow.window, bounds)
+      currentWindow.window.setMinimumSize(COREBOX_WIDTH, safeHeight)
+      const [, minHeightAfter] = currentWindow.window.getMinimumSize()
+      const finalBounds = currentWindow.window.getBounds()
+      const setHeightMeta = {
+        targetHeight: safeHeight,
+        finalHeight: finalBounds.height,
+        minHeightAfter,
+        visible: currentWindow.window.isVisible()
       }
+      if (logVerbose) {
+        coreBoxWindowLog.info('CoreBox setHeight applied', { meta: setHeightMeta })
+      } else {
+        coreBoxWindowLog.debug('CoreBox setHeight applied', { meta: setHeightMeta })
+      }
+    } catch (error) {
+      coreBoxWindowLog.error('Failed to set window height', { error })
+    } finally {
+      restoreResizable()
     }
 
     coreBoxWindowLog.debug(`Window height set to ${safeHeight}px`)
@@ -971,7 +900,6 @@ export class WindowManager {
   }
 
   public destroy(): void {
-    this.clearPendingVisibilityTimers()
     this.focusDiagnostics.cancel('shutdown')
     metaOverlayManager.destroy()
     for (const window of this.windows) {

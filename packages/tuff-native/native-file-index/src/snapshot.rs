@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arena::{
@@ -8,6 +9,10 @@ use crate::arena::{
     HotRecord, hash_dir_id_and_name,
 };
 use crate::scanner::{RawScannedEntry, ScannedDirGroup};
+use crate::snapshot_v4::{
+    MmapArenaBase, MmapLoadOptions, is_v4_mmap_snapshot_file, save_snapshot_v4,
+    snapshot_file_is_v4_mmap,
+};
 use crate::string_pool::{NO_PARENT, compute_char_mask_bytes};
 
 pub const SNAPSHOT_MAGIC_V3: &[u8; 8] = b"TUFFIDX3";
@@ -21,12 +26,12 @@ const SNAPSHOT_V4_HEADER_LEN: usize = 44;
 const WAL_FRAME_HEADER_LEN: usize = 16;
 const WAL_FRAME_VERSION: u32 = 1;
 const WIRE_FLAG_SAME_DIR: u8 = 0x80;
-const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_WAL_FILE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WAL_FRAME_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
-const MAX_SNAPSHOT_DIR_NODES: usize = 10_000_000;
-const MAX_SNAPSHOT_RECORDS: usize = 20_000_000;
-const MAX_SNAPSHOT_SLAB_BYTES: usize = 512 * 1024 * 1024;
+pub(crate) const MAX_SNAPSHOT_DIR_NODES: usize = 10_000_000;
+pub(crate) const MAX_SNAPSHOT_RECORDS: usize = 20_000_000;
+pub(crate) const MAX_SNAPSHOT_SLAB_BYTES: usize = 512 * 1024 * 1024;
 const MIN_BYTES_PER_DIR_NODE: usize = 3;
 const MIN_BYTES_PER_RECORD: usize = 6;
 
@@ -96,6 +101,12 @@ pub struct SnapshotLoadInfo {
     pub snapshot_version: u8,
     pub wal_frames_replayed: u32,
     pub wal_truncated_tail: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mmap_backed: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub os_mmap: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub format_name: String,
 }
 
 pub fn wal_path_for_snapshot(snapshot_path: &Path) -> PathBuf {
@@ -208,9 +219,17 @@ fn read_slice<'a>(buf: &'a [u8], cursor: &mut usize, len: usize) -> Result<&'a [
     Ok(slice)
 }
 
-/// Encodes the arena into a complete `TUFFIDX4` checksummed binary buffer in memory
+/// Encodes the arena into a complete `TUFFIDX4` checksummed varint binary buffer in memory
 /// (can run under `RwLock::read` and be released before disk `sync_all` + rename).
 pub fn encode_snapshot_bytes(arena: &ArenaState) -> Vec<u8> {
+    if arena.mmap_base.is_some() {
+        let materialized = arena.materialize_compacted_copy();
+        return encode_in_memory_snapshot_bytes(&materialized);
+    }
+    encode_in_memory_snapshot_bytes(arena)
+}
+
+fn encode_in_memory_snapshot_bytes(arena: &ArenaState) -> Vec<u8> {
     let active_count = arena.active_files + arena.active_dirs;
     let estimated_bytes = SNAPSHOT_V4_HEADER_LEN
         + arena.dirs.slab.len()
@@ -261,6 +280,7 @@ pub fn encode_snapshot_bytes(arena: &ArenaState) -> Vec<u8> {
                 lower_len: 0,
                 py_init_len: 0,
                 py_full_len: 0,
+                _pad: 0,
             });
             if rec.has_lower() {
                 let lb = arena.cold_slab.get_bytes(meta.lower_off, meta.lower_len);
@@ -731,7 +751,11 @@ pub fn compact_snapshot_if_needed(
         });
     }
 
-    let written = save_snapshot(arena, snapshot_path)?;
+    let written = if snapshot_file_is_v4_mmap(snapshot_path) || arena.is_mmap_backed() {
+        save_snapshot_v4(arena, snapshot_path)?
+    } else {
+        save_snapshot(arena, snapshot_path)?
+    };
     Ok(CompactSnapshotResult {
         compacted: true,
         snapshot_bytes: written as u64,
@@ -740,9 +764,65 @@ pub fn compact_snapshot_if_needed(
     })
 }
 
-/// Reads and parses a `TUFFIDX4` (with CRC32 verification) or backward-compatible `TUFFIDX3`
-/// snapshot plus any sibling `<snapshot>.wal` frames completely outside any lock.
+/// Reads and mounts a flat zero-copy `TUFFIDX4` v2 mmap snapshot, transparently falling back
+/// to legacy varint `TUFFIDX4` v1 or `TUFFIDX3` snapshots, and replays any sibling `<snapshot>.wal`
+/// frames completely outside any lock.
+pub fn load_snapshot_mmap_standalone(
+    snapshot_path: &Path,
+    options: MmapLoadOptions,
+) -> Result<(ArenaState, SnapshotLoadInfo), String> {
+    let meta = fs::metadata(snapshot_path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Snapshot path is not a regular file".to_string());
+    }
+    if meta.len() > MAX_SNAPSHOT_FILE_BYTES {
+        return Err(format!(
+            "Snapshot file exceeds maximum size: {} > {MAX_SNAPSHOT_FILE_BYTES}",
+            meta.len()
+        ));
+    }
+
+    if is_v4_mmap_snapshot_file(snapshot_path)? {
+        let base = Arc::new(MmapArenaBase::open(snapshot_path, options)?);
+        let os_mmap = base.is_os_mmap();
+        let mut next = ArenaState::from_mmap_base(base);
+
+        // Replay any append-only WAL frames directly into the CoW delta overlay without copying
+        // the mmap base.
+        let wal_path = wal_path_for_snapshot(snapshot_path);
+        let (wal_frames_replayed, wal_truncated_tail, wal_valid_bytes) =
+            replay_wal_into(&mut next, &wal_path)?;
+        if wal_truncated_tail {
+            truncate_wal_to_valid_offset(&wal_path, wal_valid_bytes)?;
+        }
+
+        let active_count = next.active_files + next.active_dirs;
+        return Ok((
+            next,
+            SnapshotLoadInfo {
+                active_count,
+                snapshot_version: 4,
+                wal_frames_replayed,
+                wal_truncated_tail,
+                mmap_backed: true,
+                os_mmap,
+                format_name: "tuffidx4-mmap".to_string(),
+            },
+        ));
+    }
+
+    load_snapshot_varint_standalone(snapshot_path)
+}
+
+/// Reads and parses a `TUFFIDX4` (zero-copy mmap v2 OR CRC32 varint v1) or backward-compatible
+/// `TUFFIDX3` snapshot plus any sibling `<snapshot>.wal` frames completely outside any lock.
 pub fn load_snapshot_standalone(
+    snapshot_path: &Path,
+) -> Result<(ArenaState, SnapshotLoadInfo), String> {
+    load_snapshot_mmap_standalone(snapshot_path, MmapLoadOptions::default())
+}
+
+fn load_snapshot_varint_standalone(
     snapshot_path: &Path,
 ) -> Result<(ArenaState, SnapshotLoadInfo), String> {
     let meta = fs::metadata(snapshot_path).map_err(|e| e.to_string())?;
@@ -977,6 +1057,7 @@ pub fn load_snapshot_standalone(
                 lower_len,
                 py_init_len,
                 py_full_len,
+                _pad: 0,
             });
             next.cold_map.insert(next.records.len() as u32, cold_idx);
         }
@@ -1024,6 +1105,13 @@ pub fn load_snapshot_standalone(
             snapshot_version,
             wal_frames_replayed,
             wal_truncated_tail,
+            mmap_backed: false,
+            os_mmap: false,
+            format_name: if snapshot_version == 4 {
+                "tuffidx4-varint".to_string()
+            } else {
+                "tuffidx3".to_string()
+            },
         },
     ))
 }

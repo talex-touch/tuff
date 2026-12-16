@@ -3,8 +3,8 @@ import { isDivisionBox as checkIsDivisionBox } from '@talex-touch/utils/renderer
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { reactive } from 'vue'
-import { logAppEntranceMode } from '~/modules/devtools/app-entrance-log'
 import { devLog } from '~/utils/dev-log'
+import { coreBoxSummonEvent } from '~/modules/box/adapter/hooks/summon-event'
 import { useStartupInfo } from './useStartupInfo'
 
 /**
@@ -66,17 +66,13 @@ try {
     })
 
     if (type === 'division-box') {
-      logAppEntranceMode(
-        'DivisionBox',
-        {
-          sessionId,
-          title: meta?.title,
-          pluginId: meta?.pluginId,
-          keepAlive: meta?.keepAlive,
-          size: meta?.size
-        },
-        { onceKey: `division-box:${sessionId ?? 'unknown'}` }
-      )
+      devLog('[DivisionBox] entrance', {
+        sessionId,
+        title: meta?.title,
+        pluginId: meta?.pluginId,
+        keepAlive: meta?.keepAlive,
+        size: meta?.size
+      })
       windowState.type = 'division-box'
       if (sessionId && config && meta) {
         windowState.divisionBox = {
@@ -116,6 +112,22 @@ try {
     }
     // Note: We no longer remove core-box class on hide - the window visibility
     // is controlled by the main process, not by CSS class
+  })
+  transport.on(coreBoxSummonEvent, (payload) => {
+    if (!payload || typeof payload !== 'object') return
+    if (
+      typeof payload.id === 'number' &&
+      startupInfo.value?.id !== undefined &&
+      payload.id !== startupInfo.value.id
+    ) {
+      return
+    }
+    if (!document.body.classList.contains('core-box')) {
+      document.body.classList.add('core-box')
+    }
+    if (payload.show === true) {
+      window.dispatchEvent(new CustomEvent('corebox:shown'))
+    }
   })
 } catch {
   /* ignore */

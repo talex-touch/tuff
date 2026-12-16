@@ -120,11 +120,63 @@ describe('AnthropicProvider system prompt', () => {
     )
 
     expect(sentMessages()).toEqual([
-      ['system', 'Imported skills and rules.\n\nAt the start you said: which one first?'],
+      [
+        'system',
+        [
+          {
+            type: 'text',
+            text: 'Imported skills and rules.\n\nAt the start you said: which one first?',
+            cache_control: { type: 'ephemeral' }
+          }
+        ]
+      ],
       ['human', 'Tidy my downloads'],
       ['ai', 'Sorted by type.'],
       ['human', 'Now by date']
     ])
+  })
+
+  it('never hoists mid-conversation dynamic system messages into prefix 0', async () => {
+    modelMocks.invoke.mockResolvedValueOnce({ content: 'ok' })
+
+    await createProvider().chat(
+      {
+        messages: [
+          { role: 'system', content: 'Static system prefix.' },
+          { role: 'user', content: 'Turn 1' },
+          { role: 'assistant', content: 'Reply 1' },
+          { role: 'system', content: 'Dynamic RAG chunk for turn 2' },
+          { role: 'user', content: 'Turn 2' }
+        ]
+      },
+      {}
+    )
+
+    expect(sentMessages()).toEqual([
+      [
+        'system',
+        [
+          {
+            type: 'text',
+            text: 'Static system prefix.',
+            cache_control: { type: 'ephemeral' }
+          }
+        ]
+      ],
+      ['human', 'Turn 1'],
+      ['ai', 'Reply 1'],
+      ['human', '<context>\nDynamic RAG chunk for turn 2\n</context>\n\nTurn 2']
+    ])
+  })
+
+  it('pools ChatAnthropic clients across repeated requests with identical config', async () => {
+    modelMocks.invoke.mockResolvedValue({ content: 'ok' })
+    const provider = createProvider()
+
+    await provider.chat({ messages: [{ role: 'user', content: 'one' }] }, {})
+    await provider.chat({ messages: [{ role: 'user', content: 'two' }] }, {})
+
+    expect(modelMocks.construct).toHaveBeenCalledTimes(1)
   })
 
   it('sends a single system prompt, or none, exactly as before', async () => {
@@ -141,7 +193,16 @@ describe('AnthropicProvider system prompt', () => {
       {}
     )
     expect(sentMessages()).toEqual([
-      ['system', 'Be brief.'],
+      [
+        'system',
+        [
+          {
+            type: 'text',
+            text: 'Be brief.',
+            cache_control: { type: 'ephemeral' }
+          }
+        ]
+      ],
       ['human', 'Hi']
     ])
 

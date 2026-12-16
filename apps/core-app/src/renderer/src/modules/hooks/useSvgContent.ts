@@ -21,6 +21,7 @@ import { createRendererLogger } from '~/utils/renderer-log'
 const svgFileCache = new Map<string, string>()
 const svgContentCache = new Map<string, string>()
 const svgInflight = new Map<string, Promise<{ fileUrl: string; content: string }>>()
+const localSvgInflight = new Map<string, Promise<string>>()
 const REMOTE_SVG_CACHE_SUBDIR = 'temp/icons/svg-cache'
 const REMOTE_SVG_CACHE_PREFIX = 'tufficon'
 const REMOTE_SVG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
@@ -426,7 +427,15 @@ export function useSvgContent(
       }
       const tfileUrl = ensureTfileUrl(targetUrl)
       resolvedUrl.value = tfileUrl
-      return await networkSdk.readText(tfileUrl)
+      const inflight = localSvgInflight.get(tfileUrl)
+      if (inflight) {
+        return await inflight
+      }
+      const request = networkSdk.readText(tfileUrl).finally(() => {
+        localSvgInflight.delete(tfileUrl)
+      })
+      localSvgInflight.set(tfileUrl, request)
+      return await request
     }
 
     if (isApiSource(targetUrl) || !isElectronRenderer()) {

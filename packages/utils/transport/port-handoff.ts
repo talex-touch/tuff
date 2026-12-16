@@ -1,6 +1,6 @@
-import type { TransportPortConfirmPayload, TransportPortScope } from './events'
+import type { TransportPortConfirmPayload, TransportPortScope } from './events/types/transport'
 import { hasWindow } from '../env'
-import { TransportEvents } from './events'
+import { TRANSPORT_PORT_CONFIRM_EVENT } from './sdk/constants'
 
 export const TRANSPORT_PORT_HANDOFF_MARKER = 'talex-touch:transport-port-handoff:v1'
 
@@ -121,7 +121,7 @@ export function installTransportPortHandoff(
     return () => {}
   }
 
-  const eventName = TransportEvents.port.confirm.toEventName()
+  const eventName = TRANSPORT_PORT_CONFIRM_EVENT
   const handler = (event: TransportPortTransferEvent, payload: unknown): void => {
     const ports = event?.ports
     if (!isTransportPortConfirmPayload(payload) || ports?.length !== 1) {

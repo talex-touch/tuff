@@ -58,6 +58,36 @@ function getActionPayloadString(payload: unknown, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+function resolveSynthesizedFileCopyText(actionId: string, filePath: string): string | null {
+  switch (actionId) {
+    case 'file-copy-path':
+      return filePath
+    case 'file-copy-shell-path':
+      return `'${filePath.replace(/'/g, "'\\''")}'`
+    case 'file-copy-url': {
+      const normalized = filePath.replace(/\\/g, '/')
+      const prefix = normalized.startsWith('/') ? 'file://' : 'file:///'
+      return `${prefix}${encodeURI(normalized)}`
+    }
+    case 'file-copy-windows-path':
+      return filePath.replace(/\//g, '\\')
+    case 'file-copy-wsl-path': {
+      const match = /^([a-z]):[\\/](.*)$/i.exec(filePath)
+      if (!match) return filePath.replace(/\\/g, '/')
+      return `/mnt/${match[1].toLowerCase()}/${match[2].replace(/\\/g, '/')}`
+    }
+    default:
+      return null
+  }
+}
+
+function getParentDirectoryPath(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, '')
+  const lastSep = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (lastSep <= 0) return trimmed || filePath
+  return trimmed.slice(0, lastSep)
+}
+
 function getItemOpenTarget(targetItem: TuffItem): string {
   return (
     targetItem.meta?.app?.path || targetItem.meta?.file?.path || targetItem.meta?.web?.url || ''
@@ -103,11 +133,20 @@ interface UseActionPanelOptions {
    * MetaOverlay (⌘K) Enter target stays consistent with the main list.
    */
   onPrimaryExecute?: (item: TuffItem) => void | Promise<void>
+  registerListeners?: boolean
+  t?: (key: string, params?: Record<string, unknown>) => string
 }
 
 export function useActionPanel(options: UseActionPanelOptions = {}) {
-  const { dispatchFlow, refreshSearch, navigate, onActivationState, onPrimaryExecute } = options
-  const { t } = useI18n()
+  const {
+    dispatchFlow,
+    refreshSearch,
+    navigate,
+    onActivationState,
+    onPrimaryExecute,
+    registerListeners = true
+  } = options
+  const t = options.t ?? useI18n().t
   const transport = useTuffTransport()
   const appSdk = useAppSdk()
 
@@ -304,6 +343,34 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
               .pop()
           : undefined
         const value = basename || targetItem.render?.basic?.title
+        if (value) {
+          await transport.send(ClipboardEvents.write, {
+            type: 'text',
+            value
+          })
+          showCoreBoxFooterFeedback(t('corebox.copied'))
+        }
+        break
+      }
+      case 'open-folder': {
+        const filePath = targetItem.meta?.file?.path || targetItem.meta?.app?.path
+        if (filePath) {
+          await appSdk.showInFolder(getParentDirectoryPath(filePath))
+          break
+        }
+        break
+      }
+      case 'file-copy-path':
+      case 'file-copy-shell-path':
+      case 'file-copy-url':
+      case 'file-copy-windows-path':
+      case 'file-copy-wsl-path': {
+        const explicitValue =
+          getActionPayloadString(itemAction?.payload, 'value') ||
+          getActionPayloadString(itemAction?.payload, 'text')
+        const filePath = targetItem.meta?.file?.path || targetItem.meta?.app?.path || ''
+        const value =
+          explicitValue || (filePath ? resolveSynthesizedFileCopyText(actionId, filePath) : null)
         if (value) {
           await transport.send(ClipboardEvents.write, {
             type: 'text',
@@ -577,25 +644,28 @@ export function useActionPanel(options: UseActionPanelOptions = {}) {
     if (!data?.item || !data.actionId) return
     runUnawaitedAction(data.actionId, data.item, readFlowSelection(data.flow))
   }
-  const unregMetaOverlayAction = transport.on(
-    CoreBoxEvents.metaOverlay.itemAction,
-    metaOverlayActionHandler
-  )
+  if (registerListeners) {
+    const unregMetaOverlayAction = transport.on(
+      CoreBoxEvents.metaOverlay.itemAction,
+      metaOverlayActionHandler
+    )
 
-  // The same actions, from a shortcut pressed in the result list with the panel closed.
-  const resultListActionHandler = (event: Event): void => {
-    const detail = (event as CustomEvent<CoreBoxMetaActionEventDetail>).detail
-    if (!detail?.item || !detail.actionId) return
-    runUnawaitedAction(detail.actionId, detail.item)
+    // The same actions, from a shortcut pressed in the result list with the panel closed.
+    const resultListActionHandler = (event: Event): void => {
+      const detail = (event as CustomEvent<CoreBoxMetaActionEventDetail>).detail
+      if (!detail?.item || !detail.actionId) return
+      runUnawaitedAction(detail.actionId, detail.item)
+    }
+    window.addEventListener(COREBOX_META_ACTION_EVENT, resultListActionHandler)
+
+    onBeforeUnmount(() => {
+      unregMetaOverlayAction()
+      window.removeEventListener(COREBOX_META_ACTION_EVENT, resultListActionHandler)
+    })
   }
-  window.addEventListener(COREBOX_META_ACTION_EVENT, resultListActionHandler)
-
-  onBeforeUnmount(() => {
-    unregMetaOverlayAction()
-    window.removeEventListener(COREBOX_META_ACTION_EVENT, resultListActionHandler)
-  })
 
   return {
-    executeAction
+    executeAction,
+    handleMetaOverlayAction: metaOverlayActionHandler
   }
 }

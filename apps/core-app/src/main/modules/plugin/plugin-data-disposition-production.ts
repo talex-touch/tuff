@@ -28,6 +28,7 @@ import {
 } from '../privacy/privacy-secret-service'
 import { createPluginDataDispositionCoordinator } from './plugin-data-disposition'
 import { hasPluginTempNamespaceResidual, purgePluginTempNamespace } from './plugin-temp-namespace'
+import { clearPluginViewPartitionStorage } from './runtime/plugin-view-host'
 import {
   buildPluginCredentialPrefixes,
   type PluginSecretVaultBindingAdapter
@@ -400,6 +401,7 @@ export function createProductionPluginDataDispositionCoordinator(
     deleteCache: async (owner) => {
       const current = asPinnedOwner(owner)
       await assertPinnedDirectory(current.dataRootPath, current[DATA_ROOT_IDENTITY], true)
+      await clearPluginViewPartitionStorage(current.pluginName)
       return 'completed'
     },
     deleteTemp: async (owner) => {

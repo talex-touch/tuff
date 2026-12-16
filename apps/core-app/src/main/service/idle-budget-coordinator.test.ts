@@ -188,7 +188,7 @@ describe('IdleBudgetCoordinator state machine', () => {
     })
     expect(setGlobalPressure).toHaveBeenCalledWith({
       reason: IDLE_BUDGET_HIDDEN_PRESSURE_REASON,
-      pausedLanes: ['maintenance']
+      pausedLanes: ['maintenance', 'io', 'serial']
     })
 
     // Showing CoreBox immediately restores active state with 0ms delay.

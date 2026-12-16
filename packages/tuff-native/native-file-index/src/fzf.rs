@@ -10,6 +10,7 @@ pub struct FzfScratch {
     prev: Vec<f64>,
     curr: Vec<f64>,
     back: Vec<u16>,
+    query_chars: Vec<char>,
     target_chars: Vec<char>,
     target_lower: Vec<char>,
     utf16_starts: Vec<u32>,
@@ -23,6 +24,7 @@ impl FzfScratch {
             prev: Vec::with_capacity(256),
             curr: Vec::with_capacity(256),
             back: Vec::with_capacity(1024),
+            query_chars: Vec::with_capacity(64),
             target_chars: Vec::with_capacity(256),
             target_lower: Vec::with_capacity(256),
             utf16_starts: Vec::with_capacity(257),
@@ -140,7 +142,7 @@ pub fn score_fzf_ascii(
 ) -> Option<(f64, Vec<Vec<u32>>)> {
     let t_len = target.len();
     let q_len = query_lower.len();
-    if q_len == 0 || t_len == 0 || q_len > t_len || t_len > 256 {
+    if q_len == 0 || t_len == 0 || q_len > t_len || t_len > 512 {
         return None;
     }
     if !is_subsequence_ascii(target, query_lower) {
@@ -282,7 +284,18 @@ pub fn score_fzf_subsequence(
         );
     }
 
-    let q_len = query_lower.len();
+    // Defensive guard: if a caller passed an empty `query_lower` slice for an ASCII query
+    // against a non-ASCII target, materialize chars from `query_lower_str` into reusable scratch.
+    let use_scratch_query = query_lower.is_empty() && !query_lower_str.is_empty();
+    if use_scratch_query {
+        scratch.query_chars.clear();
+        scratch.query_chars.extend(query_lower_str.chars());
+    }
+    let q_len = if use_scratch_query {
+        scratch.query_chars.len()
+    } else {
+        query_lower.len()
+    };
     if q_len == 0 || target.is_empty() {
         return None;
     }
@@ -292,18 +305,23 @@ pub fn score_fzf_subsequence(
     scratch.target_lower.clear();
     let mut qi = 0usize;
     for ch in target.chars() {
-        if scratch.target_chars.len() >= 256 {
+        if scratch.target_chars.len() >= 512 {
             return None;
         }
         let lc = ch.to_lowercase().next().unwrap_or(ch);
-        if qi < q_len && lc == query_lower[qi] {
+        let q_expected = if use_scratch_query {
+            scratch.query_chars.get(qi).copied()
+        } else {
+            query_lower.get(qi).copied()
+        };
+        if qi < q_len && q_expected == Some(lc) {
             qi += 1;
         }
         scratch.target_chars.push(ch);
         scratch.target_lower.push(lc);
     }
     let t_len = scratch.target_chars.len();
-    if qi < q_len || t_len == 0 || q_len > t_len || t_len > 256 {
+    if qi < q_len || t_len == 0 || q_len > t_len || t_len > 512 {
         return None;
     }
 
@@ -316,7 +334,12 @@ pub fn score_fzf_subsequence(
         scratch.back.resize(q_len * t_len, u16::MAX);
     }
 
-    for (qi, &q_ch) in query_lower.iter().enumerate() {
+    let q_slice = if use_scratch_query {
+        &scratch.query_chars[..q_len]
+    } else {
+        &query_lower[..q_len]
+    };
+    for (qi, &q_ch) in q_slice.iter().enumerate() {
         scratch.curr.fill(f64::NEG_INFINITY);
         let mut best_gap_val = f64::NEG_INFINITY;
         let mut best_gap_idx = u16::MAX;

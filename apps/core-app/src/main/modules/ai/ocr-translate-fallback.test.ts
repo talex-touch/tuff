@@ -22,6 +22,7 @@ import {
   TuffIntelligenceSDK
 } from './intelligence-sdk'
 import {
+  clearOcrTranslateFallbackCache,
   LOCAL_SYSTEM_OCR_PROVIDER_ID,
   LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID,
   OCR_TRANSLATE_FALLBACK_MODE,
@@ -949,5 +950,82 @@ describe('ocr-translate-fallback', () => {
       expect.anything(),
       expect.objectContaining({ preferredProviderId: LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID })
     )
+  })
+
+  it('caches repeated (imageHash, targetLang) OCR-translate lookups in a bounded LRU cache', async () => {
+    clearOcrTranslateFallbackCache()
+    const invoke = vi.fn(
+      async (capabilityId: 'vision.ocr' | 'text.translate', payload: unknown) => {
+        if (capabilityId === 'vision.ocr') {
+          return {
+            result: { text: 'Cached text' },
+            model: 'system-ocr',
+            provider: IntelligenceProviderType.LOCAL,
+            traceId: 'ocr-cache-1',
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            latency: 5
+          }
+        }
+        const targetLang = (payload as IntelligenceTranslatePayload).targetLang
+        return {
+          result: `translated:${targetLang}`,
+          model: 'system-translation',
+          provider: IntelligenceProviderType.LOCAL,
+          traceId: `tr-cache-${targetLang}`,
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          latency: 4
+        }
+      }
+    )
+    const sdk = { invoke } as unknown as {
+      invoke: <T = unknown>(
+        capabilityId: 'vision.ocr' | 'text.translate',
+        payload: IntelligenceVisionOcrPayload | IntelligenceTranslatePayload
+      ) => Promise<IntelligenceInvokeResult<T>>
+    }
+    const commonOpts = {
+      sdk,
+      isLocalOcrAvailable: () => true,
+      isLocalTranslationAvailable: () => true,
+      listEnabledProvidersForCapability: (cap: 'vision.ocr' | 'text.translate') =>
+        cap === 'vision.ocr'
+          ? [LOCAL_SYSTEM_OCR_PROVIDER_ID]
+          : [LOCAL_SYSTEM_TRANSLATION_PROVIDER_ID]
+    }
+
+    const first = await translateImageWithOcrFallback(
+      { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+      commonOpts
+    )
+    expect(first.translatedText).toBe('translated:zh-CN')
+    expect(first.metadata.cacheHit).toBeUndefined()
+    expect(invoke).toHaveBeenCalledTimes(2)
+
+    // Identical (imageHash, targetLang) hits LRU cache with zero OCR or translate calls.
+    const second = await translateImageWithOcrFallback(
+      { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+      commonOpts
+    )
+    expect(second.translatedText).toBe('translated:zh-CN')
+    expect(second.metadata.cacheHit).toBe(true)
+    expect(invoke).toHaveBeenCalledTimes(2)
+
+    // Different targetLang misses the cache and runs fresh translation.
+    const third = await translateImageWithOcrFallback(
+      { source: IMAGE_SOURCE, targetLang: 'ja-JP' },
+      commonOpts
+    )
+    expect(third.translatedText).toBe('translated:ja-JP')
+    expect(third.metadata.cacheHit).toBeUndefined()
+    expect(invoke).toHaveBeenCalledTimes(4)
+
+    // Explicit clear invalidates cached entries.
+    clearOcrTranslateFallbackCache()
+    const fourth = await translateImageWithOcrFallback(
+      { source: IMAGE_SOURCE, targetLang: 'zh-CN' },
+      commonOpts
+    )
+    expect(fourth.metadata.cacheHit).toBeUndefined()
+    expect(invoke).toHaveBeenCalledTimes(6)
   })
 })

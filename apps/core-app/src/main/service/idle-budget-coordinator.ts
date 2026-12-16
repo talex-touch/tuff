@@ -80,7 +80,7 @@ export const DEFAULT_IDLE_BUDGET_HIDDEN_GRACE_MS = 15_000
 export const IDLE_BUDGET_HIDDEN_PRESSURE_REASON = 'idle-budget:background-hidden'
 export const IDLE_BUDGET_SUSPENDED_PRESSURE_REASON = 'idle-budget:system-suspended'
 
-const BACKGROUND_HIDDEN_PAUSED_LANES: PollingTaskLane[] = ['maintenance']
+const BACKGROUND_HIDDEN_PAUSED_LANES: PollingTaskLane[] = ['maintenance', 'io', 'serial']
 const SYSTEM_SUSPENDED_PAUSED_LANES: PollingTaskLane[] = ['realtime', 'io', 'maintenance', 'serial']
 
 export function isStatePausedFor(state: IdleBudgetState, level: IdlePauseLevel): boolean {

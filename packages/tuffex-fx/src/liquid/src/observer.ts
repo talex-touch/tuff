@@ -1727,9 +1727,33 @@ export class ObserveEngine {
     window.addEventListener('scroll', wake, { capture: true, passive: true })
     this.removeListeners.push(() => window.removeEventListener('scroll', wake, true))
     // Safety net for motion the wake sources can't see (e.g. WAAPI):
-    // a cheap silent check 3x/second while asleep.
-    this.interval = setInterval(() => {
-      if (!this.awake && this.measureAll()) this.wake()
-    }, 300)
+    // a cheap silent check 3x/second while asleep — paused completely while hidden.
+    const stopSafetyInterval = () => {
+      if (this.interval) {
+        clearInterval(this.interval)
+        this.interval = null
+      }
+    }
+    const startSafetyInterval = () => {
+      if (this.interval || (typeof document !== 'undefined' && document.hidden)) return
+      this.interval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (!this.awake && this.measureAll()) this.wake()
+      }, 300)
+    }
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopSafetyInterval()
+      } else {
+        startSafetyInterval()
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+      this.removeListeners.push(() =>
+        document.removeEventListener('visibilitychange', handleVisibilityChange),
+      )
+    }
+    startSafetyInterval()
   }
 }

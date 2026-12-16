@@ -135,10 +135,12 @@ import {
   awaitWithAbort,
   yieldToEventLoop
 } from './services/file-provider-async-utils'
+import { mapFileToIndexedSourceRecord } from './services/file-provider-record-mapper'
 import {
-  mapFileToIndexedSourceRecord,
-  mapWorkerResultToIndexedSourceRecord
-} from './services/file-provider-record-mapper'
+  filterWorkerResultsForNativeFts,
+  persistAndPublishFullScanBatchRecords,
+  searchFileProviderWithNativeAndContent
+} from './services/file-provider-parallel-search'
 import {
   FilePersistenceRouter,
   type FileInsertRow,
@@ -175,7 +177,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   readonly name = 'File Provider'
   readonly type = 'file' as const
   readonly supportedInputTypes = [TuffInputType.Text, TuffInputType.Files]
-  readonly priority = 'deferred' as const
+  readonly priority = 'fast' as const
 
   private dbUtils: DbUtils | null = null
   private isInitializing: Promise<FileIndexSyncStats> | null = null
@@ -215,7 +217,6 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private fileIndexSettings: FileIndexSettings = { ...DEFAULT_FILE_INDEX_SETTINGS }
   private readonly enableFileIconExtraction =
     (process.env.TALEX_FILE_PROVIDER_EXTRACT_ICONS ?? 'true').toLowerCase() !== 'false'
-
   private readonly persistenceRouter: FilePersistenceRouter
   private readonly services: FileProviderServices
 
@@ -245,6 +246,10 @@ class FileProvider implements ISearchProvider<ProviderContext> {
 
   private set contentIndexPolicyService(value: FileProviderServices['contentIndexPolicyService']) {
     this.services.contentIndexPolicyService = value
+  }
+
+  private get embeddingBatchCoordinator(): FileProviderServices['embeddingBatchCoordinator'] {
+    return this.services.embeddingBatchCoordinator
   }
 
   private get watchService(): FileProviderServices['watchService'] {
@@ -381,6 +386,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       waitForSearchIndexDrain: (reason, leaseId) => this.waitForSearchIndexDrain(reason, leaseId),
       clearContentIndexingDataWithLease: () => this.clearContentIndexingDataWithLease(),
       publishCommittedWorkerRecords: (entries) => this.publishCommittedWorkerRecords(entries),
+      markContentEnrichmentPending: (files) => this.markContentEnrichmentPending(files),
       logInfo: (message, meta) => this.logInfo(message, meta),
       logDebug: (message, meta) => this.logDebug(message, meta),
       logWarn: (message, error, meta) => this.logWarn(message, error, meta),
@@ -420,6 +426,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.shuttingDown = true
     this.contentIndexPolicyService.dispose()
     this.indexRuntimeService.dispose()
+    const embeddingCoordinatorDrain = this.embeddingBatchCoordinator.stop()
     const maintenanceDrain = this.maintenanceService.stop()
     this.indexRunAbortController?.abort(new Error('FILE_PROVIDER_SHUTTING_DOWN'))
     // Content enrichment is durably marked pending before admission. Stop accepting work and
@@ -432,6 +439,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.bootPassService.cancel()
     try {
       const producerDrains: Promise<void>[] = [
+        this.awaitShutdownProducer(embeddingCoordinatorDrain, 'embedding-batch-coordinator'),
         this.awaitShutdownProducer(
           this.services.watchSubtreeReconcileService.stop(),
           'file-watch-subtree'
@@ -584,76 +592,19 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     return await this.requireRuntimeMutationDelegate().countSource(providerId, mutationLeaseId)
   }
 
-  private async persistAndPublishFullScanBatch(
+  private persistAndPublishFullScanBatch(
     records: UpsertFileRecord[],
     options?: FileIndexRunOptions
   ): Promise<FileProviderFullScanPersistResult> {
-    if (records.length === 0) return { insertedCount: 0 }
-    if (records.length > 10) throw new Error('FILE_FULL_SCAN_SLICE_TOO_LARGE')
-    const startedAt = performance.now()
-    try {
-      const result = await this.maintenanceService.withFileMutationSlice(
-        options,
-        async (mutationLeaseId) => {
-          const acceptedRecords = await this.maintenanceService.admitScanRecords(records)
-          if (acceptedRecords.length === 0) return { persistedCount: 0, metrics: undefined }
-          const mutation = this.requireRuntimeMutationDelegate().applyBatchWithPersistence
-          return await mutation(
-            {
-              sourceId: this.id,
-              records: acceptedRecords.map((record) =>
-                mapFileToIndexedSourceRecord(record, this.id)
-              ),
-              mutationLeaseId
-            },
-            acceptedRecords
-          )
-        }
-      )
-      const persistedCount = result.persistedCount
-      const metrics = result.metrics
-      recordRuntimeWriteSnapshot(this.ftsWriteSnapshotService, {
-        entries: persistedCount,
-        reason: 'full-scan.upsert.fused',
-        durationMs: performance.now() - startedAt,
-        metadata: {
-          writeMode: 'fused',
-          requestedRows: records.length,
-          persistedRows: persistedCount,
-          indexedItems: metrics?.indexedItems,
-          removedItems: metrics?.removedItems,
-          legacyItemIds: metrics?.legacyItemIds,
-          workerDurationMs: metrics?.workerDurationMs,
-          persistDurationMs: metrics?.persistDurationMs,
-          workerCpuMicros: metrics?.workerCpuMicros,
-          applyDurationMs: metrics?.applyDurationMs,
-          roundTripDurationMs: metrics?.roundTripDurationMs,
-          visibilityDurationMs: metrics?.visibilityDurationMs,
-          storeBoundary: 'file-persistence-fts'
-        }
-      })
-      // The source lease has ended. Backpressure from the stream consumer can
-      // delay traversal here, but cannot hold watch/reset behind a long lease.
-      await this.emitCommittedScanProgress(
-        persistedCount,
-        options,
-        records[records.length - 1].path
-      )
-      return { insertedCount: persistedCount, workerCpuMicros: metrics?.workerCpuMicros }
-    } catch (error) {
-      recordRuntimeWriteFailureSnapshot(this.ftsWriteSnapshotService, {
-        error,
-        reason: 'full-scan.upsert.fused',
-        entries: records.length,
-        metadata: {
-          writeMode: 'fused',
-          requestedRows: records.length,
-          acceptedRows: records.length,
-          storeBoundary: 'file-persistence-fts'
-        }
-      })
-      throw error
-    }
+    return persistAndPublishFullScanBatchRecords(records, options, {
+      sourceId: this.id,
+      maintenanceService: this.maintenanceService,
+      requireRuntimeMutationDelegate: () => this.requireRuntimeMutationDelegate(),
+      isNativeActive: () => this.services.nativeIndexBridge.isActive(),
+      ftsWriteSnapshotService: this.ftsWriteSnapshotService,
+      emitCommittedScanProgress: (count, opts, cursor) =>
+        this.emitCommittedScanProgress(count, opts, cursor)
+    })
   }
 
   private async persistReconciledUpdates(
@@ -747,9 +698,18 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         continue
       }
       try {
+        const { recordsToPublish, clearedRecordIds } = filterWorkerResultsForNativeFts(
+          group,
+          this.id,
+          this.services.nativeIndexBridge.isActive()
+        )
+        if (recordsToPublish.length === 0 && clearedRecordIds.length === 0) {
+          continue
+        }
         const summary = await this.requireRuntimeMutationDelegate().applyBatch({
           sourceId: this.id,
-          records: group.map((entry) => mapWorkerResultToIndexedSourceRecord(entry, this.id)),
+          records: recordsToPublish,
+          ...(clearedRecordIds.length > 0 ? { deletedRecordIds: clearedRecordIds } : {}),
           mutationLeaseId
         })
         if (summary && typeof summary === 'object' && 'indexedItemCount' in summary) {
@@ -2299,9 +2259,13 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   }
 
   onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
-    return this.services.nativeIndexBridge.searchOrFallback(query, signal, (q, s) =>
-      this.services.searchResultService.search(q, s)
-    )
+    return searchFileProviderWithNativeAndContent(query, signal, {
+      isNativeActive: () => this.services.nativeIndexBridge.isActive(),
+      isContentIndexingEnabled: () => this.contentIndexPolicyService.isEnabled(),
+      searchNativeIfActive: (q, s) => this.services.nativeIndexBridge.searchIfActive(q, s),
+      searchContent: (q, s) => this.services.searchResultService.search(q, s),
+      normalizePath: (filePath) => this.normalizePath(filePath)
+    })
   }
 
   onExecute(args: IExecuteArgs): Promise<IProviderActivate | null> {

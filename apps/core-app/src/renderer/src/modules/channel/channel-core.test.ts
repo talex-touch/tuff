@@ -278,4 +278,94 @@ describe('touchChannel.send slow-IPC suspension suppression', () => {
       dispose()
     }
   })
+
+  it('emits zero phantom echo replies for main-to-renderer broadcasts without sync correlation', async () => {
+    const received: unknown[] = []
+    type BroadcastChannelEvent = {
+      data?: unknown
+      reply?: (code: number, data: unknown) => void
+    }
+    const disposeSync = touchChannel.regChannel('renderer:broadcast-only', (rawEvent) => {
+      const event = rawEvent as BroadcastChannelEvent
+      received.push(event.data)
+      // Even an explicit reply() call must be a no-op when there is no sync correlation.
+      event.reply?.(200, { phantom: true })
+      return { ignoredReturn: true }
+    })
+    const disposeAsync = touchChannel.regChannel('renderer:broadcast-only', async (rawEvent) => {
+      const event = rawEvent as BroadcastChannelEvent
+      received.push({ async: event.data })
+      return { ignoredAsync: true }
+    })
+
+    try {
+      const mainListener = mocks.ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)
+      expect(mainListener).toBeTypeOf('function')
+      mainListener?.(
+        {},
+        {
+          code: 200,
+          name: 'renderer:broadcast-only',
+          data: { revision: 9 },
+          header: { status: 'request', type: 'main' }
+        }
+      )
+
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(received).toEqual([{ revision: 9 }, { async: { revision: 9 } }])
+      expect(mocks.ipcSend).not.toHaveBeenCalled()
+    } finally {
+      disposeSync()
+      disposeAsync()
+    }
+  })
+
+  it('gates eager Error stack capture behind TUFF_IPC_CAPTURE_STACKS', async () => {
+    const prevEnv = process.env.TUFF_IPC_CAPTURE_STACKS
+    const g = globalThis as { __TUFF_IPC_CAPTURE_STACKS__?: boolean }
+    const prevGlobal = g.__TUFF_IPC_CAPTURE_STACKS__
+    delete process.env.TUFF_IPC_CAPTURE_STACKS
+    delete g.__TUFF_IPC_CAPTURE_STACKS__
+
+    let monoNow = 30_000
+    let wallNow = 1_700_000_040_000
+    vi.spyOn(performance, 'now').mockImplementation(() => monoNow)
+    vi.spyOn(Date, 'now').mockImplementation(() => wallNow)
+
+    try {
+      const first = touchChannel.send('clipboard:get-history', { page: 1 })
+      monoNow += 2_500
+      wallNow += 2_500
+      emitMainReplyForLastSend({ items: [] })
+      await first
+
+      expect(mocks.reportPerfToMain).toHaveBeenCalledTimes(1)
+      expect(mocks.reportPerfToMain.mock.calls[0]?.[0]?.stack).toBeUndefined()
+
+      mocks.reportPerfToMain.mockClear()
+      process.env.TUFF_IPC_CAPTURE_STACKS = '1'
+
+      const second = touchChannel.send('clipboard:get-history', { page: 2 })
+      monoNow += 2_500
+      wallNow += 2_500
+      emitMainReplyForLastSend({ items: [] })
+      await second
+
+      expect(mocks.reportPerfToMain).toHaveBeenCalledTimes(1)
+      expect(typeof mocks.reportPerfToMain.mock.calls[0]?.[0]?.stack).toBe('string')
+      expect(mocks.reportPerfToMain.mock.calls[0]?.[0]?.stack).toContain('Error')
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.TUFF_IPC_CAPTURE_STACKS
+      } else {
+        process.env.TUFF_IPC_CAPTURE_STACKS = prevEnv
+      }
+      if (prevGlobal === undefined) {
+        delete g.__TUFF_IPC_CAPTURE_STACKS__
+      } else {
+        g.__TUFF_IPC_CAPTURE_STACKS__ = prevGlobal
+      }
+    }
+  })
 })

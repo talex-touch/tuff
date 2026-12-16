@@ -308,8 +308,13 @@ export class DatabaseModule extends BaseModule {
     await client.execute('PRAGMA foreign_keys = ON')
     await client.execute('PRAGMA synchronous = NORMAL')
     await client.execute('PRAGMA locking_mode = NORMAL')
+    await client.execute('PRAGMA temp_store = MEMORY')
+    await client.execute('PRAGMA cache_size = -32768')
     await client.execute('PRAGMA mmap_size = 268435456')
-    if (label === 'search') await applySearchIndexSizeCap(client, this.searchIndexMaxBytes)
+    if (label === 'search') {
+      await client.execute('PRAGMA wal_autocheckpoint = 10000')
+      await applySearchIndexSizeCap(client, this.searchIndexMaxBytes)
+    }
   }
 
   private async configureSqliteClient(
@@ -501,7 +506,8 @@ export class DatabaseModule extends BaseModule {
       role: label,
       dbPath,
       onDuplicate: 'replace',
-      create: () => createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+      create: () =>
+        createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS, concurrency: 1 })
     })
     if (label === 'primary') {
       this.client = freshClient
@@ -854,7 +860,8 @@ export class DatabaseModule extends BaseModule {
         create: () =>
           createClient({
             url: `file:${this.searchDbPath}`,
-            timeout: MAIN_DB_BUSY_TIMEOUT_MS
+            timeout: MAIN_DB_BUSY_TIMEOUT_MS,
+            concurrency: 1
           })
       })
       this.searchClient = searchClient
@@ -892,6 +899,8 @@ export class DatabaseModule extends BaseModule {
       // the two correctness fixups above).
       const searchPerfIndexes = [
         'CREATE INDEX IF NOT EXISTS idx_embeddings_source ON embeddings (source_type, source_id)',
+        'CREATE INDEX IF NOT EXISTS idx_embeddings_source_model_id ON embeddings (source_type, model, id)',
+        'CREATE INDEX IF NOT EXISTS idx_embeddings_source_model_hash ON embeddings (source_type, model, content_hash)',
         'CREATE INDEX IF NOT EXISTS idx_files_type ON files (type)',
         'CREATE INDEX IF NOT EXISTS idx_files_type_embedding_status ON files (type, embedding_status)',
         'CREATE INDEX IF NOT EXISTS idx_files_is_dir_ctime ON files (is_dir, ctime)',
@@ -1017,7 +1026,8 @@ export class DatabaseModule extends BaseModule {
         create: () =>
           createClient({
             url: `file:${this.auxDbPath}`,
-            timeout: MAIN_DB_BUSY_TIMEOUT_MS
+            timeout: MAIN_DB_BUSY_TIMEOUT_MS,
+            concurrency: 1
           })
       })
       this.auxClient = auxClient
@@ -1141,7 +1151,8 @@ export class DatabaseModule extends BaseModule {
       role: 'primary',
       dbPath,
       onDuplicate: 'replace',
-      create: () => createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS })
+      create: () =>
+        createClient({ url: `file:${dbPath}`, timeout: MAIN_DB_BUSY_TIMEOUT_MS, concurrency: 1 })
     })
     this.client = primaryClient
 
@@ -1325,6 +1336,8 @@ export class DatabaseModule extends BaseModule {
       'CREATE INDEX IF NOT EXISTS idx_item_usage_execute_count ON item_usage_stats (execute_count)',
       'CREATE INDEX IF NOT EXISTS idx_item_usage_last_executed ON item_usage_stats (last_executed)',
       'CREATE INDEX IF NOT EXISTS idx_embeddings_source ON embeddings (source_type, source_id)',
+      'CREATE INDEX IF NOT EXISTS idx_embeddings_source_model_id ON embeddings (source_type, model, id)',
+      'CREATE INDEX IF NOT EXISTS idx_embeddings_source_model_hash ON embeddings (source_type, model, content_hash)',
       'CREATE INDEX IF NOT EXISTS idx_usage_logs_action_ts ON usage_logs (action, timestamp)',
       'CREATE INDEX IF NOT EXISTS idx_files_type ON files (type)',
       'CREATE INDEX IF NOT EXISTS idx_files_type_embedding_status ON files (type, embedding_status)',

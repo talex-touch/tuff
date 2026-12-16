@@ -166,25 +166,26 @@ function createTestDeps(overrides: Partial<FileProviderServiceContainerDeps> = {
 }
 
 describe('createFileProviderServices', () => {
-  it('preserves AIMD upsertBatchScheduler (maxSize: 10) and flushBatchScheduler (maxSize: 20) invariants', () => {
+  it('preserves AIMD upsertBatchScheduler (maxSize: 500) and flushBatchScheduler (maxSize: 200) invariants', () => {
     const { deps } = createTestDeps()
     const services = createFileProviderServices(deps)
 
     try {
-      expect(services.upsertBatchScheduler.currentSize).toBe(5)
-      for (let i = 0; i < 20; i += 1) {
+      expect(services.upsertBatchScheduler.currentSize).toBe(250)
+      for (let i = 0; i < 300; i += 1) {
         services.upsertBatchScheduler.recordDuration(10)
       }
-      expect(services.upsertBatchScheduler.currentSize).toBe(10)
+      expect(services.upsertBatchScheduler.currentSize).toBe(500)
 
-      expect(services.flushBatchScheduler.currentSize).toBe(5)
-      for (let i = 0; i < 30; i += 1) {
+      expect(services.flushBatchScheduler.currentSize).toBe(50)
+      for (let i = 0; i < 200; i += 1) {
         services.flushBatchScheduler.recordDuration(10)
       }
-      expect(services.flushBatchScheduler.currentSize).toBe(20)
+      expect(services.flushBatchScheduler.currentSize).toBe(200)
     } finally {
       services.contentIndexPolicyService.dispose()
       services.indexRuntimeService.dispose()
+      void services.embeddingBatchCoordinator.stop()
       services.indexSchedulerService.close()
       services.watchService.dispose()
     }

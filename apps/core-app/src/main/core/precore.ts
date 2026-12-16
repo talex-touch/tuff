@@ -39,6 +39,7 @@ import { stopWatchersBeforeQuit } from './before-quit-stop-watchers'
 import { ensureUserNormalQuitIntent, getQuitIntent, setQuitIntent } from './quit-intent'
 import { setupSingleInstanceGuard } from './single-instance-guard'
 import { finalizeBeforeQuit } from './before-quit-finalize'
+import { selectQuiesceRendererWindows } from './before-quit-quiesce'
 import {
   isIsolatedAcceptanceMode,
   isStartupBenchmarkMode,
@@ -92,10 +93,7 @@ async function quiesceRenderersBeforeQuit(timeoutMs = 1_500): Promise<void> {
   const channel = getCurrentTouchApp()?.channel
   if (!channel) return
 
-  const windows = BrowserWindow.getAllWindows().filter((window) => {
-    if (window.isDestroyed() || window.webContents.isDestroyed()) return false
-    return !window.webContents.getURL().startsWith('devtools://')
-  })
+  const windows = selectQuiesceRendererWindows(BrowserWindow.getAllWindows())
   // Plugin pages are told on their own: they sit in views, which no window list holds - a cached
   // one in no window at all - and closing them runs no `beforeunload` for them to save in.
   const pluginPages = webContents

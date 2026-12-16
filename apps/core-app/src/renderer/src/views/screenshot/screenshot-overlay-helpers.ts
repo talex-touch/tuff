@@ -7,6 +7,76 @@ import {
   type AnnotationTool
 } from './annotation'
 
+export interface InMemoryPixelBuffer {
+  readonly data: Uint8ClampedArray | Uint8Array
+  readonly width: number
+  readonly height: number
+  /** Optional row byte stride; defaults to `width * 4`. */
+  readonly stride?: number
+  /** Defaults to `'rgba'`; `'bgra'` reads channels in B,G,R,A order without swizzling the frame. */
+  readonly format?: 'rgba' | 'bgra'
+}
+
+export interface SampledPixelColor {
+  readonly r: number
+  readonly g: number
+  readonly b: number
+  readonly hex: string
+  readonly rgb: string
+}
+
+/**
+ * Samples the RGB color at a local display DIP coordinate directly from an in-memory pixel buffer
+ * in O(1) without issuing a synchronous GPU `ctx.getImageData` readback on `pointermove`.
+ */
+export function sampleRgbFromPixelBuffer(
+  buffer: InMemoryPixelBuffer | null | undefined,
+  localX: number,
+  localY: number,
+  displayWidth: number,
+  displayHeight: number
+): SampledPixelColor | null {
+  if (
+    !buffer ||
+    buffer.width <= 0 ||
+    buffer.height <= 0 ||
+    displayWidth <= 0 ||
+    displayHeight <= 0
+  ) {
+    return null
+  }
+  const stride = buffer.stride ?? buffer.width * 4
+  if (
+    stride < buffer.width * 4 ||
+    buffer.data.length < stride * (buffer.height - 1) + buffer.width * 4
+  ) {
+    return null
+  }
+  const scaleX = buffer.width / displayWidth
+  const scaleY = buffer.height / displayHeight
+  const pixelX = Math.min(
+    buffer.width - 1,
+    Math.max(0, Math.floor((Math.floor(localX) + 0.5) * scaleX))
+  )
+  const pixelY = Math.min(
+    buffer.height - 1,
+    Math.max(0, Math.floor((Math.floor(localY) + 0.5) * scaleY))
+  )
+  const offset = pixelY * stride + pixelX * 4
+  const isBgra = buffer.format === 'bgra'
+  const r = buffer.data[isBgra ? offset + 2 : offset] ?? 0
+  const g = buffer.data[offset + 1] ?? 0
+  const b = buffer.data[isBgra ? offset : offset + 2] ?? 0
+  const hex = `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`
+  return {
+    r,
+    g,
+    b,
+    hex,
+    rgb: `${r}, ${g}, ${b}`
+  }
+}
+
 export interface SafeAreaInsets {
   top: number
   right: number

@@ -1,7 +1,7 @@
 import YAML from 'yaml'
 import type { IntelligenceProviderConfig } from '@talex-touch/tuff-intelligence'
 import { IntelligenceProviderType } from '@talex-touch/tuff-intelligence'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { extname, join } from 'node:path'
 import { parseConfig, parseModelProviders } from '../ai-import-config-parser'
@@ -31,29 +31,109 @@ export interface ReusedEndpoint {
   thinkingProtocol?: 'adaptive' | 'legacy'
 }
 
+interface CachedFileText {
+  stamp: string
+  content: string | null
+}
+
+interface CachedParsedOmp {
+  stamp: string
+  config: Record<string, unknown> | null
+}
+
+interface CachedParsedCodex {
+  stamp: string
+  config: IntelligenceProviderConfig | null
+}
+
+interface CachedParsedClaude {
+  stamp: string
+  baseUrl: string
+  apiKey?: string
+}
+
+const MAX_CLI_CONFIG_CACHE_ENTRIES = 64
+const fileTextCache = new Map<string, CachedFileText>()
+const codexConfigCache = new Map<string, CachedParsedCodex>()
+const claudeConfigCache = new Map<string, CachedParsedClaude | null>()
+const ompConfigCache = new Map<string, CachedParsedOmp>()
+const reusedEndpointCache = new Map<string, ReusedEndpoint | null>()
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= MAX_CLI_CONFIG_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
+function statFileStamp(filePath: string): string {
+  try {
+    const stats = statSync(filePath, { bigint: true })
+    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`
+  } catch {
+    return 'missing'
+  }
+}
+
+export function clearCliConfigEndpointCache(): void {
+  fileTextCache.clear()
+  codexConfigCache.clear()
+  claudeConfigCache.clear()
+  ompConfigCache.clear()
+  reusedEndpointCache.clear()
+}
+
 export function resolveCliConfigEndpoint(
   cli: ThirdPartyCli,
   requestedModel: string | undefined
 ): ReusedEndpoint | null {
   if (cli === 'codex') {
-    const config = buildCodexEndpointConfig(readFile(join(codexDir(), 'config.toml')))
+    const filePath = join(codexDir(), 'config.toml')
+    const stamp = statFileStamp(filePath)
+    const endpointKey = `codex:${filePath}:${stamp}:${requestedModel ?? ''}`
+    if (reusedEndpointCache.has(endpointKey)) {
+      return reusedEndpointCache.get(endpointKey) ?? null
+    }
+    const cachedParsed = codexConfigCache.get(filePath)
+    let config: IntelligenceProviderConfig | null
+    if (cachedParsed && cachedParsed.stamp === stamp) {
+      config = cachedParsed.config
+    } else {
+      config = buildCodexEndpointConfig(readFileCached(filePath, stamp))
+      setBoundedCache(codexConfigCache, filePath, { stamp, config })
+    }
     const modelId = requestedModel || config?.defaultModel
-    return config && modelId
-      ? { providerId: config.id, modelId, provider: endpointProvider(config) }
-      : null
+    const resolved =
+      config && modelId
+        ? { providerId: config.id, modelId, provider: endpointProvider(config) }
+        : null
+    setBoundedCache(reusedEndpointCache, endpointKey, resolved)
+    return resolved
   }
   if (!requestedModel) return null
   if (cli === 'claude') {
-    const config = buildClaudeEndpointConfig(
-      readFile(join(claudeConfigDir(), 'settings.json')),
-      requestedModel
-    )
-    return config
+    const filePath = join(claudeConfigDir(), 'settings.json')
+    const stamp = statFileStamp(filePath)
+    const endpointKey = `claude:${filePath}:${stamp}:${requestedModel}`
+    if (reusedEndpointCache.has(endpointKey)) {
+      return reusedEndpointCache.get(endpointKey) ?? null
+    }
+    const config = buildClaudeEndpointConfigCached(filePath, stamp, requestedModel)
+    const resolved = config
       ? { providerId: config.id, modelId: requestedModel, provider: endpointProvider(config) }
       : null
+    setBoundedCache(reusedEndpointCache, endpointKey, resolved)
+    return resolved
   }
-  const found = buildOmpEndpoint(readOmpModelConfig(), requestedModel)
-  return found
+  const { stamp, config: ompModelConfig } = readOmpModelConfigCached()
+  const endpointKey = `omp:${stamp}:${requestedModel}`
+  if (reusedEndpointCache.has(endpointKey)) {
+    return reusedEndpointCache.get(endpointKey) ?? null
+  }
+  const found = buildOmpEndpoint(ompModelConfig, requestedModel)
+  const resolved = found
     ? {
         providerId: found.config.id,
         modelId: found.modelId,
@@ -61,15 +141,27 @@ export function resolveCliConfigEndpoint(
         ...(found.thinkingProtocol ? { thinkingProtocol: found.thinkingProtocol } : {})
       }
     : null
+  setBoundedCache(reusedEndpointCache, endpointKey, resolved)
+  return resolved
 }
 
 function claudeConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
 }
 
-function readFile(path: string): string | null {
+function readFileCached(path: string, stamp: string): string | null {
+  if (stamp === 'missing') {
+    fileTextCache.delete(path)
+    return null
+  }
+  const cached = fileTextCache.get(path)
+  if (cached && cached.stamp === stamp) {
+    return cached.content
+  }
   try {
-    return readFileSync(path, 'utf8')
+    const content = readFileSync(path, 'utf8')
+    setBoundedCache(fileTextCache, path, { stamp, content })
+    return content
   } catch {
     return null
   }
@@ -78,13 +170,73 @@ function readFile(path: string): string | null {
 /** The same files, in the same order, that the OMP model catalog reads. */
 const OMP_MODEL_FILES = ['models.yml', 'models.yaml', 'models.json'] as const
 
-function readOmpModelConfig(): Record<string, unknown> | null {
+function readOmpModelConfigCached(): { stamp: string; config: Record<string, unknown> | null } {
+  const dir = ompAgentDir()
+  const stamps: string[] = []
   for (const name of OMP_MODEL_FILES) {
-    const content = readFile(join(ompAgentDir(), name))
+    const filePath = join(dir, name)
+    const fileStamp = statFileStamp(filePath)
+    stamps.push(`${name}=${fileStamp}`)
+    if (fileStamp === 'missing') continue
+    const cached = ompConfigCache.get(filePath)
+    if (cached && cached.stamp === fileStamp) {
+      if (cached.config) {
+        return { stamp: `${dir}|${stamps.join(';')}`, config: cached.config }
+      }
+      continue
+    }
+    const content = readFileCached(filePath, fileStamp)
     const config = content === null ? null : parseOmpModelFile(content, extname(name))
-    if (config) return config
+    setBoundedCache(ompConfigCache, filePath, { stamp: fileStamp, config })
+    if (config) {
+      return { stamp: `${dir}|${stamps.join(';')}`, config }
+    }
   }
-  return null
+  return { stamp: `${dir}|${stamps.join(';')}`, config: null }
+}
+
+function buildClaudeEndpointConfigCached(
+  filePath: string,
+  stamp: string,
+  model: string
+): IntelligenceProviderConfig | null {
+  const cacheKey = `${filePath}:${stamp}`
+  let parsed = claudeConfigCache.get(cacheKey)
+  if (parsed === undefined) {
+    const content = readFileCached(filePath, stamp)
+    const env = content ? parseConfig(content, '.json')?.env : undefined
+    if (!env || typeof env !== 'object') {
+      parsed = null
+    } else {
+      const { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: token } = env as Record<
+        string,
+        unknown
+      >
+      parsed =
+        typeof baseUrl === 'string' && baseUrl.trim()
+          ? {
+              stamp,
+              baseUrl: baseUrl.trim(),
+              apiKey: typeof token === 'string' && token.trim() ? token.trim() : undefined
+            }
+          : null
+    }
+    setBoundedCache(claudeConfigCache, cacheKey, parsed)
+  }
+  if (!parsed) return null
+  return {
+    id: CLAUDE_CONFIG_PROVIDER_ID,
+    type: IntelligenceProviderType.ANTHROPIC,
+    name: 'Claude settings',
+    enabled: true,
+    priority: 5,
+    apiKey: parsed.apiKey,
+    baseUrl: parsed.baseUrl,
+    models: [{ id: model }],
+    defaultModel: model,
+    timeout: 120000,
+    capabilities: ['text.chat']
+  }
 }
 
 // parseConfig falls back to a permissive YAML reader that accepts broken files; the catalog skips them.
@@ -125,32 +277,6 @@ function buildCodexEndpointConfig(content: string | null): IntelligenceProviderC
       headers: active.headers,
       ...(active.api === 'openai-responses' ? { transport: 'responses' } : {})
     }
-  }
-}
-
-function buildClaudeEndpointConfig(
-  content: string | null,
-  model: string
-): IntelligenceProviderConfig | null {
-  const env = content ? parseConfig(content, '.json')?.env : undefined
-  if (!env || typeof env !== 'object') return null
-  const { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: token } = env as Record<
-    string,
-    unknown
-  >
-  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return null
-  return {
-    id: CLAUDE_CONFIG_PROVIDER_ID,
-    type: IntelligenceProviderType.ANTHROPIC,
-    name: 'Claude settings',
-    enabled: true,
-    priority: 5,
-    apiKey: typeof token === 'string' && token.trim() ? token.trim() : undefined,
-    baseUrl: baseUrl.trim(),
-    models: [{ id: model }],
-    defaultModel: model,
-    timeout: 120000,
-    capabilities: ['text.chat']
   }
 }
 
@@ -261,6 +387,15 @@ export class CliConfigProvider extends OpenAiCompatibleLangChainProvider {
   protected readonly defaultChatModel = 'gpt-4o-mini'
   /** These endpoints answer without the key the SDK asks for. */
   protected readonly requireApiKey = false
+
+  protected override resolveFetchCacheKey(): string {
+    const headers = this.config.metadata?.headers
+    if (!headers || typeof headers !== 'object') return 'cli:none'
+    const sortedEntries = Object.entries(headers as Record<string, string>).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0
+    )
+    return `cli:${JSON.stringify(sortedEntries)}`
+  }
 
   protected override resolveFetch(timeoutMs?: number): OpenAiClientFetch {
     const headers = this.config.metadata?.headers

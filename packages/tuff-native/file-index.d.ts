@@ -8,8 +8,18 @@ export interface FileIndexCapabilities {
   hasDeltaWal?: boolean
   hasUnifiedCatalog?: boolean
   hasVectorStore?: boolean
+  hasVectorIndex?: boolean
   hasContentIndex?: boolean
+  hasMmapSnapshot?: boolean
+  hasUnifiedSearchArena?: boolean
+  scannerBackend?: 'getattrlistbulk' | 'findfirstfileexw' | 'readdir' | string | null
   reason?: string | null
+}
+
+export interface NativeCancelTokenHandle {
+  cancel: () => void
+  isCancelled: () => boolean
+  reset: () => void
 }
 
 export interface NativeFrontmostAppInfo {
@@ -47,6 +57,8 @@ export interface NativeBulkScanEntry {
   name: string
   isDir: boolean
   mtimeSec: number
+  size?: number | null
+  ctimeSec?: number | null
 }
 
 export interface NativeBulkScanResult {
@@ -67,6 +79,19 @@ export interface NativeArenaIndexStats {
   arenaBytes: number
   lastScanMs: number
   backend: string
+  mmapBacked?: boolean
+  mmapBytes?: number
+  overlayCount?: number
+  snapshotFormat?: 'tuffidx4-mmap' | 'tuffidx4-varint' | 'tuffidx3' | string
+}
+
+export interface NativeSnapshotSaveOptions {
+  format?: 'v4' | 'mmap' | 'v3' | 'varint'
+}
+
+export interface NativeMmapLoadOptions {
+  verifyChecksum?: boolean
+  willNeed?: boolean
 }
 
 export interface NativeArenaSearchOptions {
@@ -78,6 +103,7 @@ export interface NativeArenaSearchOptions {
   watchRoots?: string[]
   verifyFilter?: NativeScanFilterOptions
   candidatePoolLimit?: number
+  searchId?: number
 }
 
 export interface NativeArenaSearchMatchItem {
@@ -102,6 +128,7 @@ export interface NativeArenaSearchResult {
   evaluatedCandidates: number
   durationMs: number
   stalePaths?: string[]
+  cancelled?: boolean
 }
 
 export interface NativeDeltaEntry {
@@ -109,6 +136,8 @@ export interface NativeDeltaEntry {
   name: string
   isDir: boolean
   mtimeSec?: number
+  size?: number
+  ctimeSec?: number
 }
 
 export interface NativeWalStats {
@@ -201,6 +230,7 @@ export interface NativeFileArenaHandle {
     removedPaths: string[],
     removedPrefixes: string[],
   ) => Promise<NativeArenaIndexStats>
+  compactIfNeededAsync?: () => Promise<NativeArenaIndexStats>
   reconcileSubtrees?: (
     dirs: string[],
     extraUpserts: NativeDeltaEntry[],
@@ -209,11 +239,24 @@ export interface NativeFileArenaHandle {
     options?: NativeArenaReconcileOptions,
   ) => Promise<NativeArenaReconcileResult>
   hasPath: (fullPath: string) => boolean
-  search: (query: string, options?: NativeArenaSearchOptions) => Promise<NativeArenaSearchResult>
-  saveSnapshot: (snapshotPath: string) => number
-  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
+  search: (
+    query: string,
+    options?: NativeArenaSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<NativeArenaSearchResult>
+  cancelSearch?: (searchId: number) => boolean
+  cancelAllSearches?: () => number
+  saveSnapshot: (snapshotPath: string, options?: NativeSnapshotSaveOptions) => number
+  saveSnapshotAsync?: (snapshotPath: string, options?: NativeSnapshotSaveOptions) => Promise<number>
+  saveSnapshotV4?: (snapshotPath: string) => number
+  saveSnapshotV4Async?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeArenaIndexStats
   loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeArenaIndexStats>
+  loadSnapshotMmap?: (snapshotPath: string, options?: NativeMmapLoadOptions) => NativeArenaIndexStats
+  loadSnapshotMmapAsync?: (
+    snapshotPath: string,
+    options?: NativeMmapLoadOptions,
+  ) => Promise<NativeArenaIndexStats>
   appendDeltaWal?: (
     snapshotPath: string,
     upserts: NativeDeltaEntry[],
@@ -337,6 +380,8 @@ export interface NativeVectorSearchOptions {
   sourceType?: string
   model?: string
   dedupeBySourceId?: boolean
+  rerankCandidates?: number
+  exactOnly?: boolean
 }
 
 export interface NativeVectorSearchHit {
@@ -353,6 +398,7 @@ export interface NativeVectorSearchResult {
   totalVectors: number
   evaluated: number
   durationMs: number
+  cancelled?: boolean
 }
 
 export interface NativeVectorStats {
@@ -360,12 +406,16 @@ export interface NativeVectorStats {
   activeCount: number
   dims: number
   slabBytes: number
+  bqBytes?: number
 }
 
 export interface NativeVectorStoreHandle {
   upsert: (item: NativeVectorEntryInput) => boolean
   upsertBatch: (items: NativeVectorEntryInput[]) => number
+  upsertBatchAsync?: (items: NativeVectorEntryInput[]) => Promise<number>
   removeById: (id: string) => boolean
+  removeBatch?: (ids: string[]) => number
+  removeBatchAsync?: (ids: string[]) => Promise<number>
   removeBySourceId: (sourceId: string) => number
   clear: () => void
   compact: () => void
@@ -376,9 +426,32 @@ export interface NativeVectorStoreHandle {
   searchAsync: (
     queryVector: Float32Array | number[],
     options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
   ) => Promise<NativeVectorSearchResult>
   saveSnapshot: (snapshotPath: string) => number
+  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeVectorStats
+  loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeVectorStats>
+  getStats: () => NativeVectorStats
+}
+
+export interface NativeVectorIndexHandle {
+  upsertBatch: (items: NativeVectorEntryInput[]) => Promise<number>
+  removeBatch: (ids: string[]) => Promise<number>
+  removeBySourceId: (sourceId: string) => Promise<number>
+  search: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<NativeVectorSearchResult>
+  searchSync: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+  ) => NativeVectorSearchResult
+  saveSnapshot: (snapshotPath: string) => Promise<number>
+  loadSnapshot: (snapshotPath: string) => Promise<NativeVectorStats>
+  compact: () => Promise<void>
+  clear: () => void
   getStats: () => NativeVectorStats
 }
 
@@ -446,6 +519,104 @@ export interface NativeContentIndexHandle {
   getStats: () => NativeContentIndexStats
 }
 
+export interface UnifiedProviderBitsMap {
+  readonly FILE: 1
+  readonly APP: 2
+  readonly PLUGIN_FEATURE: 4
+  readonly PLUGIN_ENTITY: 8
+  readonly COMMAND: 16
+  readonly CONVERSATION: 32
+}
+
+export declare const UNIFIED_PROVIDER_BITS: UnifiedProviderBitsMap
+
+export interface UnifiedSearchItemInput {
+  id: string
+  providerBit?: number
+  title: string
+  subtitle?: string | null
+  path?: string | null
+  aliases?: string[]
+  keywords?: string[]
+  kindBias?: number
+  usageScore?: number
+  recencyMs?: number
+  pinned?: boolean
+  completionCount?: number
+}
+
+export interface UnifiedSearchOptions {
+  providerMask?: number
+  limit?: number
+  minScore?: number
+  nowMs?: number
+  enableTypo?: boolean
+  pinFirst?: boolean
+  searchId?: number
+}
+
+export interface UnifiedSearchHit {
+  id: string
+  providerBit: number
+  title: string
+  subtitle: string
+  score: number
+  matchScore: number
+  matchKind: string
+  matchedRanges: number[][]
+  pinned: boolean
+  kindBias: number
+  usageScore: number
+  recencyMs: number
+}
+
+export interface UnifiedSearchResult {
+  items: UnifiedSearchHit[]
+  totalIndexed: number
+  evaluatedCandidates: number
+  bitmapRejected: number
+  durationMs: number
+  cancelled: boolean
+}
+
+export interface UnifiedSearchStats {
+  totalItems: number
+  pinnedCount: number
+  providerCounts: Record<string, number>
+  activeProviderMask: number
+  memoryBytes: number
+}
+
+export interface UnifiedSearchArenaHandle {
+  replaceProviderItemsAsync: (
+    providerBit: number,
+    items: UnifiedSearchItemInput[],
+  ) => Promise<UnifiedSearchStats>
+  upsertProviderItemsAsync: (
+    providerBit: number,
+    items: UnifiedSearchItemInput[],
+  ) => Promise<UnifiedSearchStats>
+  removeProviderItemsAsync: (
+    providerBit: number,
+    ids: string[],
+  ) => Promise<UnifiedSearchStats>
+  clearProviderAsync?: (providerBit: number) => Promise<UnifiedSearchStats>
+  clear?: () => void
+  search: (
+    query: string,
+    options?: UnifiedSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<UnifiedSearchResult>
+  searchSync?: (
+    query: string,
+    options?: UnifiedSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => UnifiedSearchResult
+  cancelSearch?: (searchId: number) => boolean
+  cancelAllSearches?: () => number
+  getStats: () => UnifiedSearchStats
+}
+
 export function getFileIndexSupport(): FileIndexCapabilities
 export function getLoadError(): unknown
 export function getFrontmostApplicationDarwin(): NativeFrontmostAppInfo | null
@@ -460,8 +631,11 @@ export function scanDirectoryBulk(
   options?: NativeScanFilterOptions,
 ): Promise<NativeBulkScanResult>
 export function getFseventsVolumeCheckpoint(rootPath: string): NativeFsEventsCheckpoint
+export function createNativeCancelToken(): NativeCancelTokenHandle | null
 export function createNativeFileArena(): NativeFileArenaHandle | null
 export function createNativeFsEventsWatcher(): NativeFsEventsWatcherHandle | null
 export function createNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null
 export function createNativeVectorStore(dims?: number): NativeVectorStoreHandle | null
+export function createNativeVectorIndex(dims?: number): NativeVectorIndexHandle | null
 export function createNativeContentIndex(): NativeContentIndexHandle | null
+export function createUnifiedSearchArena(): UnifiedSearchArenaHandle | null

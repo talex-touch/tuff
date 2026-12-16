@@ -1,0 +1,23 @@
+[workspace]
+
+[package]
+name = "tuff-native-corebox-shell"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "Optional zero-WebView macOS AppKit NSPanel thin shell for Tuff CoreBox"
+
+[lib]
+name = "tuff_native_corebox_shell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tuff-native-corebox-shell"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

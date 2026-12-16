@@ -19,10 +19,11 @@ import {
   SCAN_PROGRESS_UPSERT_CHUNK_ROWS,
   upsertSourceScopedScanProgress
 } from './scan-progress-schema'
+import { isForegroundSearchFlagActive } from './search-activity'
 import { normalizeScanProgressUpsert } from './workers/search-index-worker-scan-progress'
 
-const PERSIST_CHUNK_SIZE = 3
-const PERSIST_CHUNK_YIELD_MS = 30
+const PERSIST_CHUNK_SIZE = 500
+const PERSIST_FOREGROUND_YIELD_MS = 16
 
 export const FILE_INDEX_METADATA_UPDATE_MAX_BATCH = 100
 export const FILE_INDEX_METADATA_INVALID_CODE = 'FILE_INDEX_METADATA_INVALID'
@@ -260,7 +261,11 @@ export class SqliteFileIndexPersistenceRepository implements FileIndexPersistenc
       summary.supersededFileIds?.push(...chunkSummary.supersededFileIds)
 
       if (offset + PERSIST_CHUNK_SIZE < entries.length) {
-        await new Promise<void>((resolve) => setTimeout(resolve, PERSIST_CHUNK_YIELD_MS))
+        if (isForegroundSearchFlagActive()) {
+          await new Promise<void>((resolve) => setTimeout(resolve, PERSIST_FOREGROUND_YIELD_MS))
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
       }
     }
 

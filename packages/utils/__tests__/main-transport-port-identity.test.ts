@@ -4,6 +4,7 @@ import type {
   StreamContext,
 } from "../transport/main";
 import { TuffMainTransport } from "../transport/sdk/main-transport";
+import { UNIFIED_RPC_INVOKE_CHANNEL } from "../transport/sdk/constants";
 import { ClipboardEvents, StorageEvents, TransportEvents } from "../transport/events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -383,7 +384,7 @@ describe("TuffMainTransport plugin port identity", () => {
     const dispose = transport.on(StorageEvents.app.get, handler);
     try {
       const invokeCall = ipcHandle.mock.calls.find(
-        ([eventName]) => eventName === StorageEvents.app.get.toEventName(),
+        ([eventName]) => eventName === UNIFIED_RPC_INVOKE_CHANNEL,
       );
       expect(invokeCall).toBeDefined();
       const invokeHandler = invokeCall![1];
@@ -394,7 +395,10 @@ describe("TuffMainTransport plugin port identity", () => {
       );
 
       await expect(
-        invokeHandler({ sender: pluginSender, senderFrame: null }, {}),
+        invokeHandler(
+          { sender: pluginSender, senderFrame: null },
+          { event: StorageEvents.app.get.toEventName(), payload: {} },
+        ),
       ).rejects.toThrow("not available to plugin senders");
       expect(handler).not.toHaveBeenCalled();
     } finally {

@@ -14,6 +14,7 @@ pub mod backend;
 pub mod capability;
 pub mod compose;
 pub mod error;
+pub use compose::frame_cache;
 pub mod geometry;
 pub mod limits;
 pub mod model;

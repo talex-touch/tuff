@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import { sleep } from '@talex-touch/utils'
 import chalk from 'chalk'
 import { eq } from 'drizzle-orm'
@@ -38,7 +38,7 @@ export interface AppIndexStateStoreDeps {
   getFullSyncPersistRetry: () => number
   getConfigTimestamp?: (key: string) => Promise<number | null>
   setConfigTimestamp?: (key: string, timestamp: number) => Promise<boolean>
-  pathExists?: (targetPath: string) => boolean
+  pathExists?: (targetPath: string) => boolean | Promise<boolean>
   now?: () => number
   delay?: (ms: number) => Promise<void>
   log?: typeof logApp
@@ -53,13 +53,19 @@ export class AppIndexStateStore {
   public volatileLastBackfillTime: number | null = null
   public volatileLastFullSyncTime: number | null = null
 
-  private readonly pathExists: (targetPath: string) => boolean
+  private readonly pathExists: (targetPath: string) => boolean | Promise<boolean>
   private readonly now: () => number
   private readonly delay: (ms: number) => Promise<void>
   private readonly log: typeof logApp
 
   constructor(private readonly deps: AppIndexStateStoreDeps) {
-    this.pathExists = deps.pathExists ?? existsSync
+    this.pathExists =
+      deps.pathExists ??
+      ((targetPath: string) =>
+        fsPromises
+          .access(targetPath)
+          .then(() => true)
+          .catch(() => false))
     this.now = deps.now ?? Date.now
     this.delay =
       deps.delay ??
@@ -276,8 +282,8 @@ export class AppIndexStateStore {
     let pendingUpdated = false
 
     for (const app of missingApps) {
-      // First check if file actually exists on disk
-      if (this.pathExists(app.path)) {
+      // First check if file actually exists on disk (async to keep main thread non-blocking)
+      if (await this.pathExists(app.path)) {
         // File exists, remove from pending if present
         if (pendingDeletions.has(app.uniqueId)) {
           this.log(

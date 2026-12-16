@@ -387,6 +387,8 @@ export class LocalProvider extends OpenAiCompatibleLangChainProvider {
   ): Promise<IntelligenceInvokeResult<IntelligenceVisionOcrResult>> {
     const traceId = this.generateTraceId()
     const startedAt = Date.now()
+    const rawQuality = payload.metadata?.quality ?? options.metadata?.quality
+    const quality = rawQuality === 'fast' || rawQuality === 'accurate' ? rawQuality : undefined
 
     const nativeResult = await recognizeOcrSourceIsolated(
       {
@@ -394,6 +396,7 @@ export class LocalProvider extends OpenAiCompatibleLangChainProvider {
         languageHint: payload.language,
         includeLayout: payload.includeLayout,
         maxBlocks: 120,
+        ...(quality ? { quality } : {}),
         decodeBuffer: (source) => this.getImageBuffer(source, options)
       },
       {

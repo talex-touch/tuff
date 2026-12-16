@@ -84,6 +84,9 @@ describe('tuff-native screenshot protocol contract', () => {
         ['hit_test', 'unary'],
         ['capture', 'unary'],
         ['compose', 'unary'],
+        ['crop_cached', 'unary'],
+        ['read_cached_frame', 'unary'],
+        ['release_session', 'unary'],
         ['frames', 'stream'],
       ])
       expect(['available', 'degraded', 'unavailable']).toContain(capability?.state)

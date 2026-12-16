@@ -60,6 +60,44 @@ describe('classifySearchCacheLookup', () => {
       classifySearchCacheLookup({ ...base, now: 5_899, entry: { revision: 7, timestamp: 900 } })
     ).toBe('hit')
   })
+
+  it('evaluates per-provider sourceGenerations so unrelated provider commits keep hits alive', () => {
+    const generations = new Map<string, number>([
+      ['app-provider', 2],
+      ['file-provider', 10]
+    ])
+    const entry = {
+      revision: 7,
+      timestamp: 900,
+      sourceGenerations: { 'app-provider': 2 },
+      globalAnonymousRevision: 0
+    }
+
+    // Unrelated file-provider advanced to 10 (and global revision moved to 15), app-provider stayed at 2 -> hit!
+    expect(
+      classifySearchCacheLookup({
+        entry,
+        currentRevision: 15,
+        getSourceGeneration: (id) => generations.get(id) ?? 0,
+        currentGlobalAnonymousRevision: 0,
+        now: 1_000,
+        ttlMs: 5_000
+      })
+    ).toBe('hit')
+
+    // Participating app-provider advances -> revision-mismatch!
+    generations.set('app-provider', 3)
+    expect(
+      classifySearchCacheLookup({
+        entry,
+        currentRevision: 16,
+        getSourceGeneration: (id) => generations.get(id) ?? 0,
+        currentGlobalAnonymousRevision: 0,
+        now: 1_000,
+        ttlMs: 5_000
+      })
+    ).toBe('revision-mismatch')
+  })
 })
 
 describe('search cache telemetry', () => {

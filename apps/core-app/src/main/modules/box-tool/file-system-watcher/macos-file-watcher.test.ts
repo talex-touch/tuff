@@ -90,7 +90,20 @@ describe('MacOSFileWatcher', () => {
     })
     try {
       Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
-      const watcher = watch()
+      const watcher = watch(undefined, {
+        rustNativeBindings: {
+          getFileIndexSupport: () => ({
+            supported: false,
+            platform: 'darwin',
+            arch: 'arm64',
+            hasBulkScanner: false,
+            hasNativeFsevents: false,
+            hasNativeSpotlight: false,
+            hasNativeFrontmostApp: false,
+            reason: 'native_addon_unavailable'
+          })
+        }
+      })
       const errors = vi.fn()
       const reads = vi.spyOn(fs, 'readdir')
       watcher.on('error', errors)
@@ -613,5 +626,96 @@ describe('MacOSFileWatcher', () => {
     await fs.writeFile(created, 'new')
     backend.send(root, created, flags.created | flags.file)
     await vi.waitFor(() => expect(added).toHaveBeenCalledExactlyOnceWith(created))
+  })
+
+  it('handles synchronous events emitted during Rust NativeFsEventsWatcher.start without TDZ errors', async () => {
+    const root = await fixture()
+    const syncCreated = path.join(root, 'sync-during-start.txt')
+    await fs.writeFile(syncCreated, 'replayed synchronously')
+    const stop = vi.fn()
+    const originalPlatform = process.platform
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+    try {
+      const watcher = watch(undefined, {
+        preferRustNative: true,
+        rustNativeBindings: {
+          getFileIndexSupport: () => ({
+            supported: true,
+            platform: 'darwin',
+            arch: 'arm64',
+            hasBulkScanner: true,
+            hasNativeFsevents: true,
+            hasNativeSpotlight: true,
+            hasNativeFrontmostApp: true,
+            reason: null
+          }),
+          getFseventsVolumeCheckpoint: () => ({
+            volumeUuid: 'VOL-PROBE-UUID',
+            currentEventId: '100',
+            supported: true,
+            reason: null
+          }),
+          createNativeFsEventsWatcher: () =>
+            ({
+              start: (
+                _options: unknown,
+                onEvents: (
+                  events: Array<{
+                    path: string
+                    flags: number
+                    eventId: string
+                    action: string
+                    kind: string
+                    isHistoryDone: boolean
+                  }>
+                ) => void
+              ) => {
+                // Emit synchronously BEFORE start() returns its startResult!
+                onEvents([
+                  {
+                    path: syncCreated,
+                    flags: 0,
+                    eventId: '250',
+                    action: 'created',
+                    kind: 'file',
+                    isHistoryDone: false
+                  }
+                ])
+                return {
+                  started: true,
+                  checkpoint: {
+                    volumeUuid: 'VOL-START-UUID',
+                    currentEventId: '200',
+                    supported: true,
+                    reason: null
+                  }
+                }
+              },
+              stop
+            }) as never
+        }
+      })
+      const added = vi.fn()
+      const errors = vi.fn()
+      watcher.on('add', added).on('error', errors)
+
+      await expect(watcher.add(root)).resolves.toBe(watcher)
+      await vi.waitFor(() => expect(added).toHaveBeenCalledExactlyOnceWith(syncCreated))
+      expect(errors).not.toHaveBeenCalled()
+      // Verify the synchronous event's newer eventId ('250') is preserved alongside updated volumeUuid.
+      const checkpoints = (
+        watcher as unknown as {
+          rootCheckpoints: Map<string, { volumeUuid?: string; lastEventId?: string }>
+        }
+      ).rootCheckpoints
+      expect(checkpoints.get(root)).toEqual({
+        volumeUuid: 'VOL-START-UUID',
+        lastEventId: '250'
+      })
+      await watcher.close()
+      expect(stop).toHaveBeenCalledOnce()
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true })
+    }
   })
 })

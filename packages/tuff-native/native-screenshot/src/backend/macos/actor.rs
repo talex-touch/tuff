@@ -1,33 +1,33 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use image::{ImageFormat, RgbaImage};
 use tokio::sync::{Notify, oneshot};
 use tuff_native_core::{CancelReason, CancellationToken, ProtocolError};
 
 use super::system::{
     MacCaptureConfiguration, MacCapturedImage, MacCgWindowMetadata, MacShareableContent,
     MacStreamOptions, MacSystemDisplay, MacSystemError, MacSystemErrorKind, MacSystemWindow,
-    StaticCaptureApi, bgra_rows_to_rgba, desktop_independent_window_filter,
-    display_filter_excluding_applications, display_filter_excluding_windows, request_capture_image,
-    request_shareable_content,
+    StaticCaptureApi, bgra_rows_to_packed_bgra, bgra_rows_to_rgba,
+    desktop_independent_window_filter, display_filter_excluding_applications,
+    display_filter_excluding_windows, request_capture_image_with_format, request_shareable_content,
 };
 use crate::backend::{
     BackendCapture, BackendFrame, BackendFrameSource, BackendFuture, LatestFrameSlot,
 };
 use crate::error::ScreenshotError;
+use crate::frame_cache::{RawPixelFormat, encode_rgba_png};
 use crate::geometry::DisplayGeometry;
 use crate::limits::ScreenshotLimits;
 use crate::model::{
-    AccessibilityFallback, AccessibilityStatus, CaptureInput, CaptureOutputScale, CaptureTarget,
-    ContentSnapshot, CoordinateSpace, CursorPolicy, DescriptorId, DisplayDescriptor, FramesInput,
-    GlobalDipRect, HitTestCandidate, HitTestGranularity, HitTestInput, HitTestResult, Rotation,
-    UiElementDescriptor, WindowDescriptorKind, WindowOwnerDescriptor, WindowSnapshotDescriptor,
+    AccessibilityFallback, AccessibilityStatus, CaptureFormat, CaptureInput, CaptureOutputScale,
+    CaptureTarget, ContentSnapshot, CoordinateSpace, CursorPolicy, DescriptorId, DisplayDescriptor,
+    FramesInput, GlobalDipRect, HitTestCandidate, HitTestGranularity, HitTestInput, HitTestResult,
+    Rotation, UiElementDescriptor, WindowDescriptorKind, WindowOwnerDescriptor,
+    WindowSnapshotDescriptor,
 };
 use crate::region_plan::{RegionDisplay, RegionOutputScale, RegionPlan, RegionPlanLimits};
 use crate::window_candidates::{
@@ -614,6 +614,10 @@ impl ActorState {
             return Err(ScreenshotError::StaleGeneration.to_protocol_error());
         }
         let shows_cursor = input.cursor == CursorPolicy::System;
+        let capture_pixel_format = match input.output.format {
+            CaptureFormat::Bgra | CaptureFormat::CachedRaw => RawPixelFormat::Bgra8,
+            CaptureFormat::Rgba | CaptureFormat::Png => RawPixelFormat::Rgba8,
+        };
         let (target_kind, global_rect, output_scale, image) = match &input.target {
             CaptureTarget::Display { display_id, .. } => {
                 let descriptor = current
@@ -638,6 +642,7 @@ impl ActorState {
                     self.static_capture_api,
                     &filter,
                     &configuration,
+                    capture_pixel_format,
                     self.limits,
                     cancellation,
                 )?;
@@ -674,6 +679,7 @@ impl ActorState {
                     self.static_capture_api,
                     &filter,
                     &configuration,
+                    capture_pixel_format,
                     self.limits,
                     cancellation,
                 )?;
@@ -704,7 +710,7 @@ impl ActorState {
                         .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?,
                 )
                 .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
-                let mut rgba = vec![0_u8; output_bytes];
+                let mut canvas_bytes = vec![0_u8; output_bytes];
                 for segment in plan.segments() {
                     ensure_active(cancellation)?;
                     let display_descriptor = current
@@ -739,13 +745,14 @@ impl ActorState {
                         self.static_capture_api,
                         &filter,
                         &configuration,
+                        capture_pixel_format,
                         self.limits,
                         cancellation,
                     )?;
                     if part.width != destination.width() || part.height != destination.height() {
                         return Err(ScreenshotError::TopologyChanged.to_protocol_error());
                     }
-                    composite_rgba(&mut rgba, output_size.width(), &part, destination)?;
+                    composite_pixels(&mut canvas_bytes, output_size.width(), &part, destination)?;
                 }
                 (
                     "region",
@@ -754,7 +761,8 @@ impl ActorState {
                     MacCapturedImage {
                         width: output_size.width(),
                         height: output_size.height(),
-                        rgba_bytes: rgba,
+                        pixel_format: capture_pixel_format,
+                        bytes: canvas_bytes,
                     },
                 )
             }
@@ -766,15 +774,26 @@ impl ActorState {
         if image.width == 0 || image.height == 0 {
             return Err(ScreenshotError::FrameUnavailable.to_protocol_error());
         }
-        let png_bytes = encode_png(&image)?;
+        let width = image.width;
+        let height = image.height;
+        let (png_bytes, raw_pixels) = match input.output.format {
+            CaptureFormat::Png => (
+                encode_rgba_png(&image.bytes, width, height, input.output.compression)?,
+                None,
+            ),
+            CaptureFormat::Bgra | CaptureFormat::Rgba | CaptureFormat::CachedRaw => {
+                (Vec::new(), Some((image.pixel_format, image.bytes)))
+            }
+        };
         Ok(BackendCapture {
             generation: current.generation.clone(),
             target_kind: target_kind.to_string(),
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             output_scale,
             global_rect,
             png_bytes,
+            raw_pixels,
         })
     }
 
@@ -1079,15 +1098,16 @@ fn capture_static_image(
     api: StaticCaptureApi,
     filter: &super::system::MacContentFilter,
     configuration: &MacCaptureConfiguration,
+    pixel_format: RawPixelFormat,
     limits: ScreenshotLimits,
     cancellation: &CancellationToken,
 ) -> Result<MacCapturedImage, ProtocolError> {
     match api {
         StaticCaptureApi::ScreenshotManager => {
-            wait_for_image(filter, configuration, limits, cancellation)
+            wait_for_image(filter, configuration, pixel_format, limits, cancellation)
         }
         StaticCaptureApi::ShortLivedStream => {
-            capture_first_stream_frame(filter, configuration, limits, cancellation)
+            capture_first_stream_frame(filter, configuration, pixel_format, limits, cancellation)
         }
         StaticCaptureApi::Unsupported => Err(ScreenshotError::Unsupported.to_protocol_error()),
     }
@@ -1096,6 +1116,7 @@ fn capture_static_image(
 fn capture_first_stream_frame(
     filter: &super::system::MacContentFilter,
     configuration: &MacCaptureConfiguration,
+    pixel_format: RawPixelFormat,
     limits: ScreenshotLimits,
     cancellation: &CancellationToken,
 ) -> Result<MacCapturedImage, ProtocolError> {
@@ -1133,21 +1154,25 @@ fn capture_first_stream_frame(
         .recv_timeout(SYSTEM_CALLBACK_TIMEOUT)
         .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?;
     stop.map_err(map_system_error)?;
-    let rgba_bytes = bgra_rows_to_rgba(
-        &frame.bgra_bytes,
-        usize::try_from(frame.width)
-            .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?,
-        usize::try_from(frame.height)
-            .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?,
-        usize::try_from(frame.stride)
-            .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?,
-        max_bytes,
-    )
-    .map_err(map_system_error)?;
+    let w = usize::try_from(frame.width)
+        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let h = usize::try_from(frame.height)
+        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let stride = usize::try_from(frame.stride)
+        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let bytes = match pixel_format {
+        RawPixelFormat::Bgra8 => {
+            bgra_rows_to_packed_bgra(&frame.bgra_bytes, w, h, stride, max_bytes)
+                .map_err(map_system_error)?
+        }
+        RawPixelFormat::Rgba8 => bgra_rows_to_rgba(&frame.bgra_bytes, w, h, stride, max_bytes)
+            .map_err(map_system_error)?,
+    };
     Ok(MacCapturedImage {
         width: frame.width,
         height: frame.height,
-        rgba_bytes,
+        pixel_format,
+        bytes,
     })
 }
 
@@ -1175,15 +1200,22 @@ fn wait_for_stream_frame(
 fn wait_for_image(
     filter: &super::system::MacContentFilter,
     configuration: &MacCaptureConfiguration,
+    pixel_format: RawPixelFormat,
     limits: ScreenshotLimits,
     cancellation: &CancellationToken,
 ) -> Result<MacCapturedImage, ProtocolError> {
     let max_bytes = usize::try_from(limits.max_static_working_set_bytes())
         .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
     let (sender, receiver) = sync_channel(1);
-    request_capture_image(filter, configuration, max_bytes, move |result| {
-        let _ = sender.try_send(result);
-    });
+    request_capture_image_with_format(
+        filter,
+        configuration,
+        max_bytes,
+        pixel_format,
+        move |result| {
+            let _ = sender.try_send(result);
+        },
+    );
     let started = std::time::Instant::now();
     loop {
         ensure_active(cancellation)?;
@@ -1267,7 +1299,7 @@ fn output_dimensions(
     Ok((width, height))
 }
 
-fn composite_rgba(
+fn composite_pixels(
     output: &mut [u8],
     output_width: u32,
     source: &MacCapturedImage,
@@ -1289,7 +1321,7 @@ fn composite_rgba(
         .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
     let rows = usize::try_from(source.height)
         .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
-    if source.rgba_bytes.len()
+    if source.bytes.len()
         != source_stride
             .checked_mul(rows)
             .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?
@@ -1309,19 +1341,9 @@ fn composite_rgba(
         let destination_row = output
             .get_mut(output_start..output_end)
             .ok_or_else(|| ScreenshotError::BackendFailed.to_protocol_error())?;
-        destination_row
-            .copy_from_slice(&source.rgba_bytes[source_start..source_start + source_stride]);
+        destination_row.copy_from_slice(&source.bytes[source_start..source_start + source_stride]);
     }
     Ok(())
-}
-
-fn encode_png(image: &MacCapturedImage) -> Result<Vec<u8>, ProtocolError> {
-    let rgba = RgbaImage::from_raw(image.width, image.height, image.rgba_bytes.clone())
-        .ok_or_else(|| ScreenshotError::BackendFailed.to_protocol_error())?;
-    let mut png = Vec::new();
-    rgba.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?;
-    Ok(png)
 }
 
 fn shareable_window(

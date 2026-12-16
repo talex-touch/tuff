@@ -1283,3 +1283,89 @@ describe('path actions lead the list and order among themselves by ordinal', () 
     expect(rank([trusted, exactApp], 'downloads')).toEqual(['path-default', 'app-downloads'])
   })
 })
+
+describe('file provider ranking signals (NativeFileArena pinyin/fuzzy/path & SQLite FTS5)', () => {
+  const signal = new AbortController().signal
+
+  function createNativeFileItem(
+    id: string,
+    title: string,
+    searchMeta: { matchKind?: string; fuzzyScore?: number; ftsScore?: number }
+  ): TuffItem {
+    const dotIndex = title.lastIndexOf('.')
+    const extension = dotIndex > 0 ? title.slice(dotIndex + 1).toLowerCase() : ''
+    return {
+      id,
+      kind: 'file',
+      source: { type: 'file', id: 'file-provider', name: 'File Provider' },
+      render: { mode: 'default', basic: { title } },
+      meta: {
+        file: { path: `/Users/demo/${title}`, extension },
+        extension: { search: searchMeta }
+      }
+    }
+  }
+
+  it('preserves Rust pinyin, multi_token, path, fuzzy and SQLite FTS5 file relevance instead of collapsing to 0', () => {
+    const pinyinFile = createNativeFileItem('file-pinyin', '季度报告.pdf', {
+      matchKind: 'pinyin',
+      fuzzyScore: 0.92
+    })
+    const multiTokenFile = createNativeFileItem('file-multi', '2026_Q4_Financial_Report.pdf', {
+      matchKind: 'multi_token',
+      fuzzyScore: 0.85
+    })
+    const ftsContentFile = createNativeFileItem('file-fts', 'archive-01.pdf', {
+      ftsScore: 0.78
+    })
+    const fuzzyFile = createNativeFileItem('file-fuzzy', 'file-provider-service.ts', {
+      matchKind: 'fuzzy',
+      fuzzyScore: 0.68
+    })
+    const unmatchedFile = createNativeFileItem('file-none', 'random.bin', {})
+
+    expect(calculateSortScore(pinyinFile, 'jidubaogao')).toBeGreaterThan(
+      calculateSortScore(unmatchedFile, 'jidubaogao')
+    )
+    expect(calculateSortScore(multiTokenFile, 'q4 report')).toBeGreaterThan(
+      calculateSortScore(unmatchedFile, 'q4 report')
+    )
+    expect(calculateSortScore(ftsContentFile, 'quarterly budget')).toBeGreaterThan(
+      calculateSortScore(unmatchedFile, 'quarterly budget')
+    )
+    expect(calculateSortScore(fuzzyFile, 'fprov')).toBeGreaterThan(
+      calculateSortScore(unmatchedFile, 'fprov')
+    )
+
+    // Higher FTS5 BM25 score ranks ahead of lower FTS5 score on content matches
+    const strongFts = createNativeFileItem('file-fts-strong', 'doc-a.pdf', { ftsScore: 0.9 })
+    const weakFts = createNativeFileItem('file-fts-weak', 'doc-b.pdf', { ftsScore: 0.3 })
+    const rankedFts = tuffSorter
+      .sort([weakFts, strongFts], { text: 'quarterly budget' } as TuffQuery, signal)
+      .map((item) => item.id)
+    expect(rankedFts).toEqual(['file-fts-strong', 'file-fts-weak'])
+  })
+
+  it('keeps extension-only native hits clamped below apps and stem matches', () => {
+    const appSubstring = createItem({
+      id: 'app-monkey-tools',
+      kind: 'app',
+      title: 'Monkey Tools',
+      sourceId: 'app-provider'
+    })
+    const extOnlyFile = createNativeFileItem('file-ext-key', 'deck.key', {
+      matchKind: 'substring',
+      fuzzyScore: 0.95
+    })
+    const pinyinFile = createNativeFileItem('file-pinyin-key', '密钥.txt', {
+      matchKind: 'pinyin',
+      fuzzyScore: 0.95
+    })
+
+    const ranked = tuffSorter
+      .sort([extOnlyFile, pinyinFile, appSubstring], { text: 'key' } as TuffQuery, signal)
+      .map((item) => item.id)
+    // App substring still leads; pinyin file beats extension-only file.
+    expect(ranked).toEqual(['app-monkey-tools', 'file-pinyin-key', 'file-ext-key'])
+  })
+})

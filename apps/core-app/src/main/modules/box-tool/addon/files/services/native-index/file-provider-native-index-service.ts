@@ -220,7 +220,7 @@ export class FileProviderNativeIndexService {
   }
 
   public async listRecentArenaFiles(limit: number): Promise<NativeArenaSearchMatchItem[]> {
-    if (!this.isReady() || !this.arena || this.deps.isContentIndexingEnabled() || limit <= 0) {
+    if (!this.isReady() || !this.arena || limit <= 0) {
       return []
     }
     const outcome = await this.arena.search('', { limit, typeFilter: 'file' })
@@ -251,7 +251,7 @@ export class FileProviderNativeIndexService {
   }
 
   public start(): Promise<boolean> {
-    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+    if (this.stopping || !this.isSupported()) {
       return Promise.resolve(false)
     }
     if (this.ready && this.arena) {
@@ -280,7 +280,7 @@ export class FileProviderNativeIndexService {
   }
 
   public rebuild(): Promise<boolean> {
-    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+    if (this.stopping || !this.isSupported()) {
       return Promise.resolve(false)
     }
     this.rootsSyncVersion += 1
@@ -318,7 +318,7 @@ export class FileProviderNativeIndexService {
   }
 
   public async syncWatchRoots(): Promise<boolean> {
-    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+    if (this.stopping || !this.isSupported()) {
       return false
     }
     return await this.rebuild()
@@ -334,7 +334,7 @@ export class FileProviderNativeIndexService {
     activeCount: number
     persisted: boolean
   }> {
-    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isSupported()) {
+    if (this.stopping || !this.isSupported()) {
       throw new Error('NATIVE_FILE_INDEX_UNAVAILABLE')
     }
     if (!this.arena || !this.ready) {
@@ -396,7 +396,7 @@ export class FileProviderNativeIndexService {
   }
 
   public async upsertFile(rawPath: string): Promise<boolean> {
-    if (this.stopping || this.deps.isContentIndexingEnabled() || !this.isReady() || !this.arena) {
+    if (this.stopping || !this.isReady() || !this.arena) {
       return false
     }
     const normalized = this.deps.normalizePath(rawPath)
@@ -414,7 +414,15 @@ export class FileProviderNativeIndexService {
         dir,
         name,
         isDir: false,
-        mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000))
+        mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000)),
+        size: stat.size,
+        ctimeSec: Math.max(
+          0,
+          Math.floor(
+            ((stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs) ||
+              stat.mtimeMs) / 1000
+          )
+        )
       }
       const applied = await this.applyDeltaAndPersistWal(
         this.arena,
@@ -480,8 +488,40 @@ export class FileProviderNativeIndexService {
     this.fsEvents.resetStoppingState()
   }
 
+  public async removePaths(
+    rawPaths: readonly string[],
+    removedPrefixes: readonly string[] = []
+  ): Promise<boolean> {
+    if (this.stopping || !this.isReady() || !this.arena) return false
+    const normalizedPaths = rawPaths.map((raw) => this.deps.normalizePath(raw)).filter(Boolean)
+    const normalizedPrefixes = removedPrefixes
+      .map((raw) => this.deps.normalizePath(raw))
+      .filter(Boolean)
+    if (normalizedPaths.length === 0 && normalizedPrefixes.length === 0) return false
+    const applied = await this.applyDeltaAndPersistWal(
+      this.arena,
+      { upserts: [], removedPaths: normalizedPaths, removedPrefixes: normalizedPrefixes },
+      this.fullScanEpoch
+    )
+    if (applied) {
+      this.deps.onIndexMutated?.({
+        kind: 'delta',
+        summary: {
+          upserts: 0,
+          removedPaths: normalizedPaths.length,
+          removedPrefixes: normalizedPrefixes.length,
+          hasFreshRecommendableFile: false,
+          hasSubtreeRecommendableFile: false,
+          stormCollapsed: false,
+          mutated: true
+        }
+      })
+    }
+    return applied
+  }
+
   public async search(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult | null> {
-    if (signal.aborted || !this.isReady() || !this.arena || this.deps.isContentIndexingEnabled()) {
+    if (signal.aborted || !this.isReady() || !this.arena) {
       return null
     }
 

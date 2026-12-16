@@ -10,12 +10,16 @@ use tuff_native_core::{
 };
 
 use crate::backend::{BackendCapture, BackendFrame, BackendFrameSource, ScreenshotBackend};
-use crate::compose::{ComposedCapture, compose_region};
+use crate::compose::{
+    ComposedCapture, ReadCachedFrameOutput, ReleaseSessionInput, compose_region,
+    crop_cached_region, read_cached_frame,
+};
 use crate::error::ScreenshotError;
+use crate::frame_cache::SessionFrameCache;
 use crate::limits::ScreenshotLimits;
 use crate::model::{
-    ContentSnapshot, FramesInput, PixelSize, ScreenshotProbeResult, ScreenshotRequest,
-    decode_screenshot_request,
+    CaptureFormat, CaptureOutputOptions, ContentSnapshot, FramesInput, PixelSize,
+    ScreenshotProbeResult, ScreenshotRequest, decode_screenshot_request,
 };
 use crate::region_plan::{AttachmentChunkLimits, plan_attachment_chunks};
 
@@ -25,11 +29,16 @@ pub const SCREENSHOT_CAPABILITY_VERSION: &str = "1.1.0";
 pub struct ScreenshotCapability {
     backend: Arc<dyn ScreenshotBackend>,
     limits: ScreenshotLimits,
+    frame_cache: Arc<SessionFrameCache>,
 }
 
 impl ScreenshotCapability {
     pub fn new(backend: Arc<dyn ScreenshotBackend>, limits: ScreenshotLimits) -> Self {
-        Self { backend, limits }
+        Self {
+            backend,
+            limits,
+            frame_cache: Arc::new(SessionFrameCache::new()),
+        }
     }
 
     fn features(&self) -> Vec<String> {
@@ -86,6 +95,27 @@ impl ScreenshotCapability {
                     true,
                 ),
                 operation_descriptor(
+                    "crop_cached",
+                    OperationMode::Unary,
+                    CancellationMode::Cooperative,
+                    false,
+                    true,
+                ),
+                operation_descriptor(
+                    "read_cached_frame",
+                    OperationMode::Unary,
+                    CancellationMode::Cooperative,
+                    false,
+                    true,
+                ),
+                operation_descriptor(
+                    "release_session",
+                    OperationMode::Unary,
+                    CancellationMode::None,
+                    false,
+                    false,
+                ),
+                operation_descriptor(
                     "frames",
                     OperationMode::Stream,
                     CancellationMode::Cooperative,
@@ -110,6 +140,37 @@ impl ScreenshotCapability {
                 self.limits,
             );
         }
+        if operation == "crop_cached" {
+            if !attachments.is_empty() {
+                return Err(ProtocolError::attachment_mismatch());
+            }
+            return compose_output(
+                crop_cached_region(payload, &self.frame_cache, self.limits)?,
+                self.limits,
+            );
+        }
+        if operation == "read_cached_frame" {
+            if !attachments.is_empty() {
+                return Err(ProtocolError::attachment_mismatch());
+            }
+            return read_cached_frame_output(
+                read_cached_frame(payload, &self.frame_cache, self.limits)?,
+                self.limits,
+            );
+        }
+        if operation == "release_session" {
+            if !attachments.is_empty() {
+                return Err(ProtocolError::attachment_mismatch());
+            }
+            let input: ReleaseSessionInput =
+                serde_json::from_value(payload).map_err(|_| ProtocolError::invalid_argument())?;
+            let stats = self.frame_cache.release(
+                input.session_id.as_deref(),
+                input.frame_ids.as_deref(),
+                input.clear_all,
+            );
+            return serialize_output(stats);
+        }
         let request =
             decode_screenshot_request(operation, payload, attachments.len(), &self.limits)?;
         match request {
@@ -133,10 +194,11 @@ impl ScreenshotCapability {
             ScreenshotRequest::HitTest(input) => {
                 serialize_output(self.backend.hit_test(input, cancellation).await?)
             }
-            ScreenshotRequest::Capture(input) => capture_output(
-                self.backend.capture(input, cancellation).await?,
-                self.limits,
-            ),
+            ScreenshotRequest::Capture(input) => {
+                let output_opts = input.output.clone();
+                let captured = self.backend.capture(input, cancellation).await?;
+                capture_output(captured, &output_opts, &self.frame_cache, self.limits)
+            }
             ScreenshotRequest::Frames(_) => Err(ProtocolError::operation_not_found()),
         }
     }
@@ -178,7 +240,16 @@ impl ScreenshotCapability {
         registry: &mut CapabilityRegistry,
     ) -> Result<(), ProtocolError> {
         registry.register_capability(self.descriptor())?;
-        for operation in ["probe", "refresh", "hit_test", "capture", "compose"] {
+        for operation in [
+            "probe",
+            "refresh",
+            "hit_test",
+            "capture",
+            "compose",
+            "crop_cached",
+            "read_cached_frame",
+            "release_session",
+        ] {
             let capability = Arc::clone(self);
             registry.register_unary(
                 SCREENSHOT_CAPABILITY_ID,
@@ -236,9 +307,11 @@ async fn run_frame_stream(
 
 fn capture_output(
     capture: BackendCapture,
+    output_opts: &CaptureOutputOptions,
+    frame_cache: &SessionFrameCache,
     limits: ScreenshotLimits,
 ) -> Result<OperationOutput, ProtocolError> {
-    if capture.width == 0 || capture.height == 0 || capture.png_bytes.is_empty() {
+    if capture.width == 0 || capture.height == 0 {
         return Err(ScreenshotError::BackendFailed.to_protocol_error());
     }
     let pixel_size = PixelSize::new(capture.width, capture.height)
@@ -254,6 +327,94 @@ fn capture_output(
         capture.target_kind.as_str(),
         "display" | "window" | "region" | "ui-element"
     ) {
+        return Err(ScreenshotError::BackendFailed.to_protocol_error());
+    }
+
+    if let Some((pixel_format, raw_bytes)) = capture.raw_pixels {
+        let stride = capture
+            .width
+            .checked_mul(4)
+            .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+        let total_bytes = u64::try_from(raw_bytes.len())
+            .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+        let should_cache = output_opts.format == CaptureFormat::CachedRaw
+            || output_opts.cache_session_id.is_some();
+
+        let (cached_meta, bytes_for_wire) = if should_cache {
+            let session_id = output_opts
+                .cache_session_id
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            let entry = frame_cache.insert(
+                session_id,
+                capture.generation.clone(),
+                capture.global_rect,
+                capture.output_scale,
+                capture.width,
+                capture.height,
+                pixel_format,
+                raw_bytes,
+            )?;
+            let wire = if output_opts.return_pixels {
+                Some(Arc::clone(&entry.bytes))
+            } else {
+                None
+            };
+            (
+                Some((entry.frame_id.clone(), entry.session_id.clone())),
+                wire,
+            )
+        } else {
+            let wire = if output_opts.return_pixels {
+                Some(Arc::new(raw_bytes))
+            } else {
+                None
+            };
+            (None, wire)
+        };
+
+        let split = match bytes_for_wire.as_deref() {
+            Some(bytes) => split_attachments(
+                bytes,
+                "image",
+                "application/octet-stream",
+                "screenshot-raw-image",
+                limits,
+            )?,
+            None => SplitAttachments {
+                parts: Vec::new(),
+                attachments: Vec::new(),
+            },
+        };
+
+        let mut payload = json!({
+            "generation": capture.generation,
+            "targetKind": capture.target_kind,
+            "mimeType": "application/octet-stream",
+            "pixelFormat": pixel_format.as_protocol_str(),
+            "width": capture.width,
+            "height": capture.height,
+            "stride": stride,
+            "outputScale": capture.output_scale,
+            "globalRect": capture.global_rect,
+            "byteLength": total_bytes,
+            "imageParts": split.parts,
+        });
+        if let Some((frame_id, session_id)) = cached_meta
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("frameId".to_string(), json!(frame_id));
+            obj.insert("sessionId".to_string(), json!(session_id));
+        }
+
+        return Ok(OperationOutput {
+            payload,
+            attachments: split.attachments,
+            counters: BTreeMap::new(),
+        });
+    }
+
+    if capture.png_bytes.is_empty() {
         return Err(ScreenshotError::BackendFailed.to_protocol_error());
     }
     let total_bytes = u64::try_from(capture.png_bytes.len())
@@ -286,7 +447,7 @@ fn compose_output(
     capture: ComposedCapture,
     limits: ScreenshotLimits,
 ) -> Result<OperationOutput, ProtocolError> {
-    if capture.width == 0 || capture.height == 0 || capture.png_bytes.is_empty() {
+    if capture.width == 0 || capture.height == 0 {
         return Err(ScreenshotError::BackendFailed.to_protocol_error());
     }
     let pixel_size = PixelSize::new(capture.width, capture.height)
@@ -297,6 +458,43 @@ fn compose_output(
         > limits.max_static_output_pixels()
     {
         return Err(ScreenshotError::OutputTooLarge.to_protocol_error());
+    }
+
+    if let Some((pixel_format, raw_bytes)) = capture.raw_pixels {
+        let stride = capture
+            .width
+            .checked_mul(4)
+            .ok_or_else(|| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+        let total_bytes = u64::try_from(raw_bytes.len())
+            .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+        let split = split_attachments(
+            &raw_bytes,
+            "image",
+            "application/octet-stream",
+            "screenshot-raw-image",
+            limits,
+        )?;
+        return Ok(OperationOutput {
+            payload: json!({
+                "generation": capture.generation,
+                "targetKind": "region",
+                "mimeType": "application/octet-stream",
+                "pixelFormat": pixel_format.as_protocol_str(),
+                "width": capture.width,
+                "height": capture.height,
+                "stride": stride,
+                "outputScale": capture.output_scale,
+                "globalRect": capture.global_rect,
+                "byteLength": total_bytes,
+                "imageParts": split.parts,
+            }),
+            attachments: split.attachments,
+            counters: BTreeMap::new(),
+        });
+    }
+
+    if capture.png_bytes.is_empty() {
+        return Err(ScreenshotError::BackendFailed.to_protocol_error());
     }
     let total_bytes = u64::try_from(capture.png_bytes.len())
         .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
@@ -316,6 +514,38 @@ fn compose_output(
             "height": capture.height,
             "outputScale": capture.output_scale,
             "globalRect": capture.global_rect,
+            "byteLength": total_bytes,
+            "imageParts": split.parts,
+        }),
+        attachments: split.attachments,
+        counters: BTreeMap::new(),
+    })
+}
+
+fn read_cached_frame_output(
+    frame: ReadCachedFrameOutput,
+    limits: ScreenshotLimits,
+) -> Result<OperationOutput, ProtocolError> {
+    let total_bytes = u64::try_from(frame.bytes.len())
+        .map_err(|_| ScreenshotError::OutputTooLarge.to_protocol_error())?;
+    let split = split_attachments(
+        &frame.bytes,
+        "image",
+        "application/octet-stream",
+        "screenshot-raw-image",
+        limits,
+    )?;
+    Ok(OperationOutput {
+        payload: json!({
+            "frameId": frame.frame_id,
+            "sessionId": frame.session_id,
+            "mimeType": "application/octet-stream",
+            "pixelFormat": frame.pixel_format.as_protocol_str(),
+            "width": frame.width,
+            "height": frame.height,
+            "stride": frame.stride,
+            "outputScale": frame.output_scale,
+            "globalRect": frame.global_rect,
             "byteLength": total_bytes,
             "imageParts": split.parts,
         }),

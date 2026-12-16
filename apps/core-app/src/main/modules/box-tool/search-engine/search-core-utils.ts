@@ -304,7 +304,21 @@ function stableStringify(value: unknown): string {
     .join(',')}}`
 }
 
+const LARGE_INPUT_HASH_THRESHOLD = 4_096
+const LARGE_INPUT_HASH_SAMPLE = 1_024
+
 function hashCachePart(value: unknown): string {
+  if (typeof value === 'string' && value.length > LARGE_INPUT_HASH_THRESHOLD) {
+    // Avoid synchronously hashing multi-megabyte base64 clipboard payloads on every keystroke.
+    const mid = Math.floor((value.length - LARGE_INPUT_HASH_SAMPLE) / 2)
+    return crypto
+      .createHash('sha1')
+      .update(
+        `${value.length}:${value.slice(0, LARGE_INPUT_HASH_SAMPLE)}:${value.slice(mid, mid + LARGE_INPUT_HASH_SAMPLE)}:${value.slice(-LARGE_INPUT_HASH_SAMPLE)}`
+      )
+      .digest('hex')
+      .slice(0, 16)
+  }
   return crypto.createHash('sha1').update(stableStringify(value)).digest('hex').slice(0, 16)
 }
 

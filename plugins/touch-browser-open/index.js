@@ -28,6 +28,7 @@ const PLUGIN_NAME = 'touch-browser-open'
 const SOURCE_ID = 'plugin-features'
 const BROWSER_FEATURE_ID = 'browser-open'
 const WEB_SEARCH_FEATURE_ID = 'web-search'
+const SETTINGS_FEATURE_ID = 'browser-open-settings'
 const SEARCH_ENGINE_FEATURE_PREFIX = 'search-engine-'
 const SEARCH_OPEN_FEATURE_PREFIX = 'search-open-'
 const HOT_OPEN_FEATURE_PREFIX = 'hot-'
@@ -51,6 +52,29 @@ const MAX_ENGINES = 16
 const MAX_HOT_ENTRIES = 24
 const MAX_FEATURE_KEYWORDS = 8
 const ACTION_IDS = new Set(['copy-url', 'default-open', 'search-web', 'open-browser'])
+const SETTINGS_ACTION_IDS = new Set([
+  'settings-add-engine',
+  'settings-add-hot',
+  'settings-import-json',
+  'settings-copy-export',
+  'settings-set-default',
+  'settings-toggle-engine',
+  'settings-edit-engine',
+  'settings-duplicate-engine',
+  'settings-delete-engine',
+  'settings-toggle-hot',
+  'settings-edit-hot',
+  'settings-duplicate-hot',
+  'settings-delete-hot',
+])
+const FORM_ID_ADD_ENGINE = 'browser-open:add-engine'
+const FORM_ID_EDIT_ENGINE_PREFIX = 'browser-open:edit-engine:'
+const FORM_ID_ADD_HOT = 'browser-open:add-hot'
+const FORM_ID_EDIT_HOT_PREFIX = 'browser-open:edit-hot:'
+const FORM_ID_IMPORT_JSON = 'browser-open:import-json'
+const SETTINGS_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
+const SETTINGS_PREFIXES = ['browser-open-settings', 'browser settings', '浏览器打开设置', '搜索引擎设置', '热搜设置', '浏览器设置']
+let lastSettingsQuery = ''
 
 /**
  * Command-match scores are `1000 + priority` in `plugin-features-adapter`, so these only order the
@@ -1351,6 +1375,930 @@ async function syncDynamicFeatures() {
   await reconcileFeatures(desired)
 }
 
+// ==================== Declarative Settings (`browser-open-settings`) ====================
+
+function stripSettingsPrefix(raw) {
+  const trimmed = normalizeSearchText(raw)
+  if (!trimmed)
+    return ''
+  const lower = trimmed.toLowerCase()
+  for (const prefix of SETTINGS_PREFIXES) {
+    const lowerPrefix = prefix.toLowerCase()
+    if (lower === lowerPrefix)
+      return ''
+    if (lower.startsWith(`${lowerPrefix} `))
+      return normalizeSearchText(trimmed.slice(prefix.length))
+  }
+  return trimmed
+}
+
+function isValidHttpUrlStrict(raw) {
+  const trimmed = normalizeText(raw)
+  if (!trimmed || containsControlCharacter(trimmed) || !/^https?:\/\//i.test(trimmed))
+    return false
+  return Boolean(normalizeUrlInput(trimmed))
+}
+
+function isValidHttpUrlTemplateStrict(raw) {
+  const trimmed = normalizeText(raw)
+  if (!trimmed || containsControlCharacter(trimmed) || !/^https?:\/\//i.test(trimmed))
+    return false
+  if (!hasDynamicPlaceholder(trimmed))
+    return false
+  return Boolean(buildTemplateUrl(trimmed, 'test'))
+}
+
+function isValidQuicklinkUrlStrict(raw) {
+  return hasDynamicPlaceholder(raw) ? isValidHttpUrlTemplateStrict(raw) : isValidHttpUrlStrict(raw)
+}
+
+function makeSettingsEntryId(settings, prefix) {
+  let counter = 1
+  while (counter < 1000) {
+    const candidate = `${prefix}-${counter}`
+    const taken = settings.engines.some(e => e.id === candidate)
+      || settings.hotEntries.some(e => e.id === candidate)
+    if (!taken && SETTINGS_ID_PATTERN.test(candidate))
+      return candidate
+    counter += 1
+  }
+  return `${prefix}-${Date.now().toString(36)}`
+}
+
+function toSettingsPayload(settings) {
+  return {
+    version: 1,
+    defaultEngine: settings.defaultEngine,
+    engines: settings.engines.map(engine => ({
+      id: engine.id,
+      name: engine.name.trim(),
+      keyword: engine.keyword.trim(),
+      urlTemplate: engine.urlTemplate.trim(),
+      enabled: Boolean(engine.enabled),
+    })),
+    hotEntries: settings.hotEntries.map((entry) => {
+      const targetBrowser = normalizeTargetBrowserId(entry.targetBrowser)
+      return {
+        id: entry.id,
+        name: entry.name.trim(),
+        keyword: entry.keyword.trim(),
+        url: entry.url.trim(),
+        ...(targetBrowser ? { targetBrowser } : {}),
+        enabled: Boolean(entry.enabled),
+      }
+    }),
+  }
+}
+
+async function loadSearchSettingsStrict() {
+  if (!plugin?.storage || typeof plugin.storage.getFile !== 'function')
+    throw Object.assign(new Error('storage capability unavailable'), { code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_UNAVAILABLE' })
+  const raw = await plugin.storage.getFile(SEARCH_SETTINGS_FILE)
+  if (raw && typeof raw === 'object' && raw.error)
+    throw new Error(String(raw.error))
+  return normalizeSearchSettings(raw)
+}
+
+async function persistSearchSettings(settings) {
+  if (!plugin?.storage || typeof plugin.storage.setFile !== 'function')
+    throw Object.assign(new Error('storage capability unavailable'), { code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_UNAVAILABLE' })
+  const payload = toSettingsPayload(settings)
+  const result = await plugin.storage.setFile(SEARCH_SETTINGS_FILE, payload)
+  if (result && typeof result === 'object' && result.success === false)
+    throw new Error(String(result.error || 'storage-write-failed'))
+  await syncDynamicFeatures()
+  return normalizeSearchSettings(payload)
+}
+
+function buildEngineFormSpec(existing = null) {
+  return {
+    kind: 'form',
+    id: existing ? `${FORM_ID_EDIT_ENGINE_PREFIX}${existing.id}` : FORM_ID_ADD_ENGINE,
+    title: existing ? `编辑搜索引擎：${existing.name}` : '新增自定义搜索引擎',
+    subtitle: '模板必须为合法的 http(s):// 链接且包含 {query} 或 {argument}',
+    submitLabel: existing ? '保存并同步' : '添加并同步',
+    cancelLabel: '取消',
+    fields: [
+      {
+        key: 'name',
+        type: 'text',
+        title: '名称',
+        placeholder: '例如：Kagi',
+        required: true,
+        maxLength: 32,
+      },
+      {
+        key: 'keyword',
+        type: 'text',
+        title: '关键词',
+        placeholder: '例如：kagi',
+        required: true,
+        maxLength: 32,
+      },
+      {
+        key: 'urlTemplate',
+        type: 'text',
+        title: '搜索 URL 模板',
+        placeholder: 'https://kagi.com/search?q={query}',
+        required: true,
+        maxLength: 512,
+      },
+      {
+        key: 'enabled',
+        type: 'boolean',
+        title: '启用该搜索引擎',
+        default: true,
+      },
+    ],
+    ...(existing
+      ? {
+          initialValues: {
+            name: existing.name,
+            keyword: existing.keyword,
+            urlTemplate: existing.urlTemplate,
+            enabled: existing.enabled !== false,
+          },
+        }
+      : {}),
+  }
+}
+
+function buildHotFormSpec(existing = null) {
+  return {
+    kind: 'form',
+    id: existing ? `${FORM_ID_EDIT_HOT_PREFIX}${existing.id}` : FORM_ID_ADD_HOT,
+    title: existing ? `编辑快捷入口：${existing.name}` : '新增快捷 / 热搜入口',
+    subtitle: '支持静态 http(s):// 地址，或含 {argument} / {argument default="..."} 的动态参数模板',
+    submitLabel: existing ? '保存并同步' : '添加并同步',
+    cancelLabel: '取消',
+    fields: [
+      {
+        key: 'name',
+        type: 'text',
+        title: '名称',
+        placeholder: '例如：GitHub 仓库',
+        required: true,
+        maxLength: 32,
+      },
+      {
+        key: 'keyword',
+        type: 'text',
+        title: '触发关键词',
+        placeholder: '例如：gh',
+        required: true,
+        maxLength: 32,
+      },
+      {
+        key: 'url',
+        type: 'text',
+        title: '目标 URL 或模板',
+        placeholder: 'https://github.com/{argument}',
+        required: true,
+        maxLength: 1024,
+      },
+      {
+        key: 'targetBrowser',
+        type: 'text',
+        title: '指定浏览器 ID（可选）',
+        placeholder: '留空使用默认浏览器（如 chrome / safari）',
+        required: false,
+        maxLength: 32,
+      },
+      {
+        key: 'enabled',
+        type: 'boolean',
+        title: '启用该入口',
+        default: true,
+      },
+    ],
+    ...(existing
+      ? {
+          initialValues: {
+            name: existing.name,
+            keyword: existing.keyword,
+            url: existing.url,
+            targetBrowser: existing.targetBrowser || '',
+            enabled: existing.enabled !== false,
+          },
+        }
+      : {}),
+  }
+}
+
+function buildImportJsonFormSpec() {
+  return {
+    kind: 'form',
+    id: FORM_ID_IMPORT_JSON,
+    title: '导入浏览器打开配置（JSON）',
+    subtitle: '粘贴 search-settings.json 导出内容或快捷链接数组；非法协议或重复项将被自动过滤',
+    submitLabel: '导入并同步',
+    cancelLabel: '取消',
+    fields: [
+      {
+        key: 'json',
+        type: 'textarea',
+        title: '配置 JSON',
+        placeholder: '{"engines": [...], "hotEntries": [...]}',
+        required: true,
+        maxLength: 60_000,
+      },
+    ],
+  }
+}
+
+function countUtf8Bytes(text) {
+  const str = String(text ?? '')
+  let total = 0
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code <= 0x7F) {
+      total += 1
+    }
+    else if (code <= 0x7FF) {
+      total += 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        total += 4
+        i += 1
+      }
+      else {
+        total += 3
+      }
+    }
+    else {
+      total += 3
+    }
+  }
+  return total
+}
+
+function clipUtf8Bytes(text, maxBytes, suffix = '') {
+  const value = String(text ?? '')
+  if (countUtf8Bytes(value) <= maxBytes)
+    return value
+  const suffixBytes = countUtf8Bytes(suffix)
+  const budget = Math.max(0, maxBytes - suffixBytes)
+  let bytes = 0
+  let end = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    let charBytes = 3
+    let step = 1
+    if (code <= 0x7F) {
+      charBytes = 1
+    }
+    else if (code <= 0x7FF) {
+      charBytes = 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        charBytes = 4
+        step = 2
+      }
+    }
+    if (bytes + charBytes > budget)
+      break
+    bytes += charBytes
+    end = i + step
+    if (step === 2)
+      i += 1
+  }
+  return `${value.slice(0, end)}${suffix}`
+}
+
+function buildDeclarativeSettingsItem({ id, title, subtitle, icon, section, detail, actions, defaultAction }) {
+  return {
+    id,
+    source: { type: 'plugin', id: SOURCE_ID, name: PLUGIN_NAME },
+    section,
+    render: {
+      mode: 'default',
+      basic: {
+        title,
+        subtitle,
+        icon,
+      },
+      detail,
+    },
+    actions,
+    meta: {
+      pluginName: PLUGIN_NAME,
+      featureId: SETTINGS_FEATURE_ID,
+      defaultAction,
+    },
+  }
+}
+
+function buildSettingsItems(settings, filterText) {
+  const filter = normalizeSearchText(filterText).toLowerCase()
+  const matchesFilter = (...parts) => !filter || parts.some(p => String(p ?? '').toLowerCase().includes(filter))
+  const exportJson = JSON.stringify(toSettingsPayload(settings), null, 2)
+  const exportJsonWithinBudget = countUtf8Bytes(exportJson) <= 48 * 1024
+  const exportJsonPreview = exportJsonWithinBudget
+    ? exportJson
+    : clipUtf8Bytes(exportJson, 48 * 1024, '\n/* … truncated (use Copy JSON for full backup) */')
+  const items = []
+
+  const manageSection = { id: 'manage', title: '配置管理' }
+  const enginesSection = { id: 'engines', title: `搜索引擎（${settings.engines.length}）` }
+  const hotSection = { id: 'hot', title: `快捷与热搜入口（${settings.hotEntries.length}）` }
+
+  if (matchesFilter('新增搜索引擎', 'add engine', 'engine', 'search')) {
+    items.push(buildDeclarativeSettingsItem({
+      id: 'settings-action-add-engine',
+      title: '新增自定义搜索引擎',
+      subtitle: '打开原生表单添加含 {query} 的自定义搜索引擎',
+      icon: { type: 'class', value: 'i-ri-add-circle-line' },
+      section: manageSection,
+      defaultAction: 'settings-add-engine',
+      actions: [
+        { id: 'settings-add-engine', type: 'plugin', label: '新增搜索引擎', payload: {} },
+      ],
+      detail: {
+        title: '新增自定义搜索引擎',
+        subtitle: '原生表单零 WebView 延迟，保存后立即同步至 CoreBox 直接搜索',
+        metadata: [
+          { label: '当前引擎数', value: `${settings.engines.length} / ${MAX_ENGINES}` },
+          { label: '当前默认引擎', value: settings.defaultEngine || '无' },
+        ],
+        actionBar: {
+          actions: [
+            { id: 'settings-add-engine', label: '新增搜索引擎', kind: 'execute', actionId: 'settings-add-engine', primary: true, shortcut: '↵' },
+          ],
+        },
+      },
+    }))
+  }
+
+  if (matchesFilter('新增快捷入口', '热搜', 'add hot', 'quicklink')) {
+    items.push(buildDeclarativeSettingsItem({
+      id: 'settings-action-add-hot',
+      title: '新增快捷 / 热搜入口',
+      subtitle: '支持静态链接或 {argument} 动态参数模板与指定浏览器',
+      icon: { type: 'class', value: 'i-ri-fire-line' },
+      section: manageSection,
+      defaultAction: 'settings-add-hot',
+      actions: [
+        { id: 'settings-add-hot', type: 'plugin', label: '新增快捷入口', payload: {} },
+      ],
+      detail: {
+        title: '新增快捷 / 热搜入口',
+        subtitle: '保存后立即注册为根搜索直达入口',
+        metadata: [
+          { label: '当前快捷入口数', value: `${settings.hotEntries.length} / ${MAX_HOT_ENTRIES}` },
+        ],
+        actionBar: {
+          actions: [
+            { id: 'settings-add-hot', label: '新增快捷入口', kind: 'execute', actionId: 'settings-add-hot', primary: true, shortcut: '↵' },
+          ],
+        },
+      },
+    }))
+  }
+
+  if (matchesFilter('导出', 'export', 'json', 'backup')) {
+    items.push(buildDeclarativeSettingsItem({
+      id: 'settings-action-export-json',
+      title: '导出配置 JSON',
+      subtitle: '预览当前 search-settings.json 树形结构，回车复制备份',
+      icon: { type: 'class', value: 'i-ri-download-2-line' },
+      section: manageSection,
+      defaultAction: 'settings-copy-export',
+      actions: [
+        { id: 'settings-copy-export', type: 'plugin', label: '复制导出 JSON', payload: {} },
+        { id: 'settings-import-json', type: 'plugin', label: '导入 JSON 配置', payload: {} },
+      ],
+      detail: {
+        title: 'search-settings.json 导出预览',
+        subtitle: '与旧版设置页保持 100% 存储 schema 兼容',
+        codeBlock: {
+          title: 'search-settings.json',
+          language: 'json',
+          content: exportJsonPreview,
+          jsonTree: exportJsonWithinBudget,
+          lineNumbers: true,
+          formatMode: exportJsonWithinBudget ? 'tree' : 'raw',
+        },
+        actionBar: {
+          actions: [
+            { id: 'settings-copy-export', label: '复制 JSON', kind: 'copy', actionId: 'settings-copy-export', primary: true, shortcut: '↵' },
+            { id: 'settings-import-json', label: '导入配置', kind: 'format', actionId: 'settings-import-json' },
+          ],
+        },
+      },
+    }))
+  }
+
+  if (matchesFilter('导入', 'import', 'json')) {
+    items.push(buildDeclarativeSettingsItem({
+      id: 'settings-action-import-json',
+      title: '导入 JSON 配置',
+      subtitle: '粘贴 JSON 批量导入搜索引擎与快捷链接',
+      icon: { type: 'class', value: 'i-ri-upload-2-line' },
+      section: manageSection,
+      defaultAction: 'settings-import-json',
+      actions: [
+        { id: 'settings-import-json', type: 'plugin', label: '打开导入表单', payload: {} },
+      ],
+      detail: {
+        title: '批量导入 JSON 配置',
+        subtitle: '自动校验 http(s):// 协议与模板占位符并跳过重复项',
+        actionBar: {
+          actions: [
+            { id: 'settings-import-json', label: '打开导入表单', kind: 'execute', actionId: 'settings-import-json', primary: true, shortcut: '↵' },
+          ],
+        },
+      },
+    }))
+  }
+
+  for (const engine of settings.engines) {
+    if (!matchesFilter(engine.id, engine.name, engine.keyword, engine.urlTemplate, 'engine', '搜索引擎'))
+      continue
+    const isDefault = settings.defaultEngine === engine.id
+    const statusLabel = isDefault ? '默认 · 已启用' : (engine.enabled ? '已启用' : '已停用')
+    const defaultAction = isDefault ? 'settings-edit-engine' : (engine.enabled ? 'settings-set-default' : 'settings-toggle-engine')
+
+    const actions = [
+      { id: 'settings-set-default', type: 'plugin', label: '设为默认引擎', payload: { engineId: engine.id } },
+      { id: 'settings-toggle-engine', type: 'plugin', label: engine.enabled ? '停用引擎' : '启用引擎', payload: { engineId: engine.id } },
+      { id: 'settings-edit-engine', type: 'plugin', label: '编辑引擎', payload: { engineId: engine.id } },
+      { id: 'settings-duplicate-engine', type: 'plugin', label: '复制副本', payload: { engineId: engine.id } },
+    ]
+    const barActions = [
+      ...(!isDefault && engine.enabled
+        ? [{ id: 'set-default', label: '设为默认', kind: 'execute', actionId: 'settings-set-default', primary: true }]
+        : []),
+      { id: 'toggle', label: engine.enabled ? '停用' : '启用', kind: 'toggle', active: engine.enabled, actionId: 'settings-toggle-engine' },
+      { id: 'edit', label: '编辑', kind: 'format', actionId: 'settings-edit-engine', ...(isDefault ? { primary: true } : {}) },
+      { id: 'duplicate', label: '复制副本', kind: 'execute', actionId: 'settings-duplicate-engine' },
+    ]
+    if (!engine.builtin) {
+      actions.push({ id: 'settings-delete-engine', type: 'plugin', label: '删除自定义引擎', payload: { engineId: engine.id } })
+      barActions.push({ id: 'delete', label: '删除', kind: 'danger', actionId: 'settings-delete-engine' })
+    }
+
+    items.push(buildDeclarativeSettingsItem({
+      id: `settings-engine-${engine.id}`,
+      title: `${engine.name}${isDefault ? '（默认）' : ''}`,
+      subtitle: `${statusLabel} · 关键词：${engine.keyword} · ${truncateText(engine.urlTemplate, 48)}`,
+      icon: SEARCH_ICON,
+      section: enginesSection,
+      defaultAction,
+      actions,
+      detail: {
+        title: engine.name,
+        subtitle: statusLabel,
+        codeBlock: {
+          title: 'URL 模板',
+          language: 'text',
+          content: engine.urlTemplate,
+          wrap: true,
+        },
+        metadata: [
+          { label: 'ID', value: engine.id },
+          { label: '关键词', value: engine.keyword },
+          { label: '状态', value: statusLabel },
+          { label: '来源', value: engine.builtin ? '内置引擎' : '自定义引擎' },
+        ],
+        actionBar: { actions: barActions },
+      },
+    }))
+  }
+
+  for (const entry of settings.hotEntries) {
+    if (!matchesFilter(entry.id, entry.name, entry.keyword, entry.url, entry.targetBrowser, 'hot', 'quicklink', '热搜'))
+      continue
+    const statusLabel = entry.enabled ? '已启用' : '已停用'
+    const parameterized = hasDynamicPlaceholder(entry.url)
+    items.push(buildDeclarativeSettingsItem({
+      id: `settings-hot-${entry.id}`,
+      title: entry.name,
+      subtitle: `${statusLabel} · 关键词：${entry.keyword}${entry.targetBrowser ? ` · ${entry.targetBrowser}` : ''} · ${truncateText(entry.url, 42)}`,
+      icon: ICON,
+      section: hotSection,
+      defaultAction: 'settings-toggle-hot',
+      actions: [
+        { id: 'settings-toggle-hot', type: 'plugin', label: entry.enabled ? '停用入口' : '启用入口', payload: { hotId: entry.id } },
+        { id: 'settings-edit-hot', type: 'plugin', label: '编辑入口', payload: { hotId: entry.id } },
+        { id: 'settings-duplicate-hot', type: 'plugin', label: '复制副本', payload: { hotId: entry.id } },
+        { id: 'settings-delete-hot', type: 'plugin', label: '删除入口', payload: { hotId: entry.id } },
+      ],
+      detail: {
+        title: entry.name,
+        subtitle: `${statusLabel}${parameterized ? ' · 动态参数模板' : ' · 直达链接'}`,
+        codeBlock: {
+          title: '目标 URL',
+          language: 'text',
+          content: entry.url,
+          wrap: true,
+        },
+        metadata: [
+          { label: 'ID', value: entry.id },
+          { label: '关键词', value: entry.keyword },
+          { label: '指定浏览器', value: entry.targetBrowser || '默认浏览器' },
+          { label: '状态', value: statusLabel },
+        ],
+        actionBar: {
+          actions: [
+            { id: 'toggle', label: entry.enabled ? '停用' : '启用', kind: 'toggle', active: entry.enabled, actionId: 'settings-toggle-hot', primary: true },
+            { id: 'edit', label: '编辑', kind: 'format', actionId: 'settings-edit-hot' },
+            { id: 'duplicate', label: '复制副本', kind: 'execute', actionId: 'settings-duplicate-hot' },
+            { id: 'delete', label: '删除', kind: 'danger', actionId: 'settings-delete-hot' },
+          ],
+        },
+      },
+    }))
+  }
+
+  return items
+}
+
+async function publishSettingsView(filterText = lastSettingsQuery) {
+  const sequence = nextRequest()
+  try {
+    const settings = await loadSearchSettingsStrict()
+    if (sequence !== requestSequence)
+      return false
+    // Clear first so V2 host `feature.items.clear` does not erase `setLayout`/`setEmptyState`.
+    await plugin.feature.clearItems()
+    if (sequence !== requestSequence)
+      return false
+    if (typeof plugin?.feature?.setLayout === 'function')
+      await plugin.feature.setLayout({ mode: 'list', showDetail: true }, SETTINGS_FEATURE_ID)
+    if (typeof plugin?.feature?.setEmptyState === 'function')
+      await plugin.feature.setEmptyState(null, SETTINGS_FEATURE_ID)
+    const items = buildSettingsItems(settings, filterText)
+    await plugin.feature.pushItems(items)
+    return true
+  }
+  catch (error) {
+    if (sequence !== requestSequence)
+      return false
+    const failure = stableFailure(error, 'storage-read-failed')
+    await plugin.feature.clearItems()
+    if (sequence !== requestSequence)
+      return false
+    if (typeof plugin?.feature?.setLayout === 'function')
+      await plugin.feature.setLayout({ mode: 'list', showDetail: true }, SETTINGS_FEATURE_ID)
+    if (typeof plugin?.feature?.setEmptyState === 'function') {
+      await plugin.feature.setEmptyState({
+        kind: failure.reason === 'permission-denied' ? 'permission' : 'error',
+        title: failure.reason === 'permission-denied' ? '需要插件存储权限（storage.plugin）' : '读取设置失败',
+        description: `无法读取 ${SEARCH_SETTINGS_FILE}（${failure.reason}）。请确认 storage.plugin 权限后重试。`,
+        ...(failure.reason === 'permission-denied' ? { permissionId: 'storage.plugin' } : {}),
+      }, SETTINGS_FEATURE_ID)
+    }
+    return true
+  }
+}
+
+async function handleSettingsFeature(query) {
+  lastSettingsQuery = stripSettingsPrefix(getQueryText(query))
+  return publishSettingsView(lastSettingsQuery)
+}
+
+async function handleSettingsItemAction(item, actionId) {
+  const action = Array.isArray(item?.actions) ? item.actions.find(a => a?.id === actionId) : null
+  const payload = action?.payload && typeof action.payload === 'object' ? action.payload : {}
+
+  try {
+    if (actionId === 'settings-add-engine') {
+      if (typeof plugin?.feature?.showForm !== 'function')
+        return external({ status: 'blocked', reason: 'form-unavailable' })
+      await plugin.feature.showForm(buildEngineFormSpec(null), SETTINGS_FEATURE_ID)
+      return { externalAction: false, success: true, status: 'completed' }
+    }
+    if (actionId === 'settings-add-hot') {
+      if (typeof plugin?.feature?.showForm !== 'function')
+        return external({ status: 'blocked', reason: 'form-unavailable' })
+      await plugin.feature.showForm(buildHotFormSpec(null), SETTINGS_FEATURE_ID)
+      return { externalAction: false, success: true, status: 'completed' }
+    }
+    if (actionId === 'settings-import-json') {
+      if (typeof plugin?.feature?.showForm !== 'function')
+        return external({ status: 'blocked', reason: 'form-unavailable' })
+      await plugin.feature.showForm(buildImportJsonFormSpec(), SETTINGS_FEATURE_ID)
+      return { externalAction: false, success: true, status: 'completed' }
+    }
+
+    const settings = await loadSearchSettingsStrict()
+
+    if (actionId === 'settings-copy-export') {
+      if (!clipboard || typeof clipboard.writeText !== 'function')
+        return external({ status: 'blocked', reason: 'capability-unavailable' })
+      await clipboard.writeText(JSON.stringify(toSettingsPayload(settings), null, 2))
+      return { externalAction: true, success: true, status: 'completed', message: '已复制配置 JSON 到剪贴板' }
+    }
+
+    if (actionId === 'settings-edit-engine') {
+      const target = settings.engines.find(e => e.id === payload.engineId)
+      if (!target || typeof plugin?.feature?.showForm !== 'function')
+        return external({ status: 'blocked', reason: target ? 'form-unavailable' : 'unknown-engine' })
+      await plugin.feature.showForm(buildEngineFormSpec(target), SETTINGS_FEATURE_ID)
+      return { externalAction: false, success: true, status: 'completed' }
+    }
+
+    if (actionId === 'settings-edit-hot') {
+      const target = settings.hotEntries.find(e => e.id === payload.hotId)
+      if (!target || typeof plugin?.feature?.showForm !== 'function')
+        return external({ status: 'blocked', reason: target ? 'form-unavailable' : 'unknown-entry' })
+      await plugin.feature.showForm(buildHotFormSpec(target), SETTINGS_FEATURE_ID)
+      return { externalAction: false, success: true, status: 'completed' }
+    }
+
+    if (actionId === 'settings-set-default') {
+      const target = settings.engines.find(e => e.id === payload.engineId)
+      if (!target)
+        return external({ status: 'blocked', reason: 'unknown-engine' })
+      target.enabled = true
+      settings.defaultEngine = target.id
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已将 ${target.name} 设为默认搜索引擎` }
+    }
+
+    if (actionId === 'settings-toggle-engine') {
+      const target = settings.engines.find(e => e.id === payload.engineId)
+      if (!target)
+        return external({ status: 'blocked', reason: 'unknown-engine' })
+      if (target.enabled && settings.engines.filter(e => e.enabled).length <= 1) {
+        return { externalAction: false, success: false, status: 'blocked', reason: 'last-enabled-engine', message: '至少需要保留一个启用的搜索引擎' }
+      }
+      target.enabled = !target.enabled
+      if (!target.enabled && settings.defaultEngine === target.id)
+        settings.defaultEngine = settings.engines.find(e => e.enabled)?.id || ''
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已${target.enabled ? '启用' : '停用'} ${target.name}` }
+    }
+
+    if (actionId === 'settings-duplicate-engine') {
+      const idx = settings.engines.findIndex(e => e.id === payload.engineId)
+      if (idx === -1 || settings.engines.length >= MAX_ENGINES)
+        return external({ status: 'blocked', reason: idx === -1 ? 'unknown-engine' : 'engine-limit-reached' })
+      const source = settings.engines[idx]
+      settings.engines.splice(idx + 1, 0, {
+        id: makeSettingsEntryId(settings, 'engine'),
+        name: `${source.name} 副本`.slice(0, 32),
+        keyword: `${source.keyword}-copy`.slice(0, 32),
+        urlTemplate: source.urlTemplate,
+        enabled: true,
+        builtin: false,
+      })
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已复制 ${source.name}` }
+    }
+
+    if (actionId === 'settings-delete-engine') {
+      const targetId = payload.engineId || (typeof item?.id === 'string' && item.id.startsWith('settings-engine-') ? item.id.slice('settings-engine-'.length) : '')
+      const idx = settings.engines.findIndex(e => e.id === targetId)
+      if (idx === -1)
+        return external({ status: 'blocked', reason: 'unknown-engine' })
+      const target = settings.engines[idx]
+      if (target.builtin)
+        return { externalAction: false, success: false, status: 'blocked', reason: 'builtin-protected', message: '内置引擎不可删除，可选择停用' }
+      if (target.enabled && settings.engines.filter(e => e.enabled).length <= 1)
+        return { externalAction: false, success: false, status: 'blocked', reason: 'last-enabled-engine', message: '至少需要保留一个启用的搜索引擎' }
+      settings.engines.splice(idx, 1)
+      if (settings.defaultEngine === target.id)
+        settings.defaultEngine = settings.engines.find(e => e.enabled)?.id || ''
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已删除 ${target.name}` }
+    }
+
+    if (actionId === 'settings-toggle-hot') {
+      const target = settings.hotEntries.find(e => e.id === payload.hotId)
+      if (!target)
+        return external({ status: 'blocked', reason: 'unknown-entry' })
+      target.enabled = !target.enabled
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已${target.enabled ? '启用' : '停用'} ${target.name}` }
+    }
+
+    if (actionId === 'settings-duplicate-hot') {
+      const idx = settings.hotEntries.findIndex(e => e.id === payload.hotId)
+      if (idx === -1 || settings.hotEntries.length >= MAX_HOT_ENTRIES)
+        return external({ status: 'blocked', reason: idx === -1 ? 'unknown-entry' : 'hot-limit-reached' })
+      const source = settings.hotEntries[idx]
+      settings.hotEntries.splice(idx + 1, 0, {
+        id: makeSettingsEntryId(settings, 'hot'),
+        name: `${source.name} 副本`.slice(0, 32),
+        keyword: `${source.keyword}-copy`.slice(0, 32),
+        url: source.url,
+        ...(source.targetBrowser ? { targetBrowser: source.targetBrowser } : {}),
+        enabled: source.enabled,
+      })
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已复制 ${source.name}` }
+    }
+
+    if (actionId === 'settings-delete-hot') {
+      const idx = settings.hotEntries.findIndex(e => e.id === payload.hotId)
+      if (idx === -1)
+        return external({ status: 'blocked', reason: 'unknown-entry' })
+      const [removed] = settings.hotEntries.splice(idx, 1)
+      await persistSearchSettings(settings)
+      await publishSettingsView()
+      return { externalAction: false, success: true, status: 'completed', message: `已删除 ${removed.name}` }
+    }
+
+    return external({ status: 'blocked', reason: 'invalid-action' })
+  }
+  catch (error) {
+    const failure = stableFailure(error, 'settings-update-failed')
+    logger?.error?.(`[touch-browser-open] settings action failed: ${failure.reason}`)
+    return external(failure)
+  }
+}
+
+async function handleSettingsFormSubmit(formId, values) {
+  try {
+    const settings = await loadSearchSettingsStrict()
+
+    if (formId === FORM_ID_ADD_ENGINE || formId.startsWith(FORM_ID_EDIT_ENGINE_PREFIX)) {
+      const name = normalizeSearchText(values?.name)
+      const keyword = normalizeSearchText(values?.keyword)
+      const urlTemplate = normalizeText(values?.urlTemplate)
+      const enabled = values?.enabled !== false
+
+      if (!name || name.length > 32)
+        return { ok: false, error: '引擎名称不能为空且不超过 32 字符' }
+      if (!keyword || keyword.length > 32)
+        return { ok: false, error: '关键词不能为空且不超过 32 字符' }
+      if (!isValidHttpUrlTemplateStrict(urlTemplate))
+        return { ok: false, error: '模板必须是合法的 http(s):// 链接且包含 {query} 或 {argument}' }
+
+      if (formId === FORM_ID_ADD_ENGINE) {
+        if (settings.engines.length >= MAX_ENGINES)
+          return { ok: false, error: `最多支持 ${MAX_ENGINES} 个搜索引擎` }
+        const id = makeSettingsEntryId(settings, 'engine')
+        settings.engines.push({ id, name, keyword, urlTemplate, enabled, builtin: false })
+        if (!settings.defaultEngine && enabled)
+          settings.defaultEngine = id
+      }
+      else {
+        const engineId = formId.slice(FORM_ID_EDIT_ENGINE_PREFIX.length)
+        const target = settings.engines.find(e => e.id === engineId)
+        if (!target)
+          return { ok: false, error: '目标搜索引擎不存在' }
+        if (!enabled && target.enabled && settings.engines.filter(e => e.enabled).length <= 1)
+          return { ok: false, error: '至少需要保留一个启用的搜索引擎' }
+        if (!target.builtin)
+          target.name = name
+        target.keyword = keyword
+        target.urlTemplate = urlTemplate
+        target.enabled = enabled
+        if (!enabled && settings.defaultEngine === target.id)
+          settings.defaultEngine = settings.engines.find(e => e.enabled)?.id || ''
+      }
+
+      await persistSearchSettings(settings)
+      if (typeof plugin?.feature?.showForm === 'function')
+        await plugin.feature.showForm(null, SETTINGS_FEATURE_ID)
+      await publishSettingsView()
+      return { ok: true }
+    }
+
+    if (formId === FORM_ID_ADD_HOT || formId.startsWith(FORM_ID_EDIT_HOT_PREFIX)) {
+      const name = normalizeSearchText(values?.name)
+      const keyword = normalizeSearchText(values?.keyword)
+      const url = normalizeText(values?.url)
+      const rawBrowser = normalizeText(values?.targetBrowser).toLowerCase()
+      const enabled = values?.enabled !== false
+
+      if (!name || name.length > 32)
+        return { ok: false, error: '入口名称不能为空且不超过 32 字符' }
+      if (!keyword || keyword.length > 32)
+        return { ok: false, error: '触发关键词不能为空且不超过 32 字符' }
+      if (!isValidQuicklinkUrlStrict(url))
+        return { ok: false, error: '目标地址必须是合法的 http(s):// 链接或 {argument} 模板' }
+      if (rawBrowser && !SETTINGS_ID_PATTERN.test(rawBrowser))
+        return { ok: false, error: '指定浏览器 ID 仅支持小写字母、数字与连字符（如 chrome / safari）' }
+
+      if (formId === FORM_ID_ADD_HOT) {
+        if (settings.hotEntries.length >= MAX_HOT_ENTRIES)
+          return { ok: false, error: `最多支持 ${MAX_HOT_ENTRIES} 个快捷入口` }
+        settings.hotEntries.push({
+          id: makeSettingsEntryId(settings, 'hot'),
+          name,
+          keyword,
+          url,
+          ...(rawBrowser ? { targetBrowser: rawBrowser } : {}),
+          enabled,
+        })
+      }
+      else {
+        const hotId = formId.slice(FORM_ID_EDIT_HOT_PREFIX.length)
+        const target = settings.hotEntries.find(e => e.id === hotId)
+        if (!target)
+          return { ok: false, error: '目标快捷入口不存在' }
+        target.name = name
+        target.keyword = keyword
+        target.url = url
+        if (rawBrowser)
+          target.targetBrowser = rawBrowser
+        else
+          delete target.targetBrowser
+        target.enabled = enabled
+      }
+
+      await persistSearchSettings(settings)
+      if (typeof plugin?.feature?.showForm === 'function')
+        await plugin.feature.showForm(null, SETTINGS_FEATURE_ID)
+      await publishSettingsView()
+      return { ok: true }
+    }
+
+    if (formId === FORM_ID_IMPORT_JSON) {
+      let parsed
+      try {
+        parsed = JSON.parse(String(values?.json ?? ''))
+      }
+      catch {
+        return { ok: false, error: 'JSON 格式无效，无法导入' }
+      }
+      if (!parsed || typeof parsed !== 'object')
+        return { ok: false, error: 'JSON 根节点必须是对象或数组' }
+
+      const incomingHot = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed.hotEntries) ? parsed.hotEntries : (Array.isArray(parsed.quicklinks) ? parsed.quicklinks : []))
+      const incomingEngines = Array.isArray(parsed.engines) ? parsed.engines : []
+
+      let added = 0
+      for (const item of incomingHot) {
+        if (settings.hotEntries.length >= MAX_HOT_ENTRIES)
+          break
+        const url = normalizeText(item?.url || item?.urlTemplate || item?.link)
+        const name = normalizeSearchText(item?.name)
+        const keyword = normalizeSearchText(item?.keyword)
+        if (!name || !keyword || !isValidQuicklinkUrlStrict(url))
+          continue
+        if (settings.hotEntries.some(e => e.id === item?.id || (e.keyword === keyword && e.url === url)))
+          continue
+        const candidateId = normalizeText(item?.id)
+        const id = SETTINGS_ID_PATTERN.test(candidateId) && !settings.hotEntries.some(e => e.id === candidateId)
+          ? candidateId
+          : makeSettingsEntryId(settings, 'hot')
+        const targetBrowser = normalizeTargetBrowserId(item?.targetBrowser || item?.openWith)
+        settings.hotEntries.push({
+          id,
+          name: name.slice(0, 32),
+          keyword: keyword.slice(0, 32),
+          url,
+          ...(targetBrowser ? { targetBrowser } : {}),
+          enabled: item?.enabled !== false,
+        })
+        added += 1
+      }
+      for (const engine of incomingEngines) {
+        if (settings.engines.length >= MAX_ENGINES)
+          break
+        const urlTemplate = normalizeText(engine?.urlTemplate)
+        const name = normalizeSearchText(engine?.name)
+        const keyword = normalizeSearchText(engine?.keyword)
+        if (!name || !keyword || !isValidHttpUrlTemplateStrict(urlTemplate))
+          continue
+        if (settings.engines.some(e => e.id === engine?.id || e.urlTemplate === urlTemplate))
+          continue
+        const candidateId = normalizeText(engine?.id)
+        const id = SETTINGS_ID_PATTERN.test(candidateId) && !settings.engines.some(e => e.id === candidateId)
+          ? candidateId
+          : makeSettingsEntryId(settings, 'engine')
+        settings.engines.push({
+          id,
+          name: name.slice(0, 32),
+          keyword: keyword.slice(0, 32),
+          urlTemplate,
+          enabled: engine?.enabled !== false,
+          builtin: false,
+        })
+        added += 1
+      }
+
+      await persistSearchSettings(settings)
+      if (typeof plugin?.feature?.showForm === 'function')
+        await plugin.feature.showForm(null, SETTINGS_FEATURE_ID)
+      await publishSettingsView()
+      return { ok: true, added }
+    }
+
+    return { ok: false, error: '未知表单类型' }
+  }
+  catch (error) {
+    const failure = stableFailure(error, 'settings-save-failed')
+    return { ok: false, error: failure.reason }
+  }
+}
+
 const pluginLifecycle = {
   async onInit() {
     await syncDynamicFeatures()
@@ -1362,6 +2310,8 @@ const pluginLifecycle = {
   },
 
   async onFeatureTriggered(featureId, query, _feature, signal) {
+    if (featureId === SETTINGS_FEATURE_ID)
+      return handleSettingsFeature(query)
     if (featureId.startsWith(BROWSER_DIRECT_FEATURE_PREFIX))
       return handleDirectBrowserFeature(featureId, query)
     if (featureId.startsWith(SEARCH_OPEN_FEATURE_PREFIX))
@@ -1382,6 +2332,9 @@ const pluginLifecycle = {
   },
 
   async onItemAction(item, context = {}) {
+    const rawActionId = normalizeText(context?.actionId || item?.meta?.defaultAction)
+    if (SETTINGS_ACTION_IDS.has(rawActionId))
+      return handleSettingsItemAction(item, rawActionId)
     const selected = selectedAction(item, context)
     if (!selected)
       return external({ status: 'blocked', reason: 'invalid-action' })
@@ -1409,8 +2362,13 @@ const pluginLifecycle = {
     }
   },
 
+  async onFormSubmit(formId, values) {
+    return handleSettingsFormSubmit(formId, values)
+  },
+
   async onDestroy() {
     requestSequence += 1
+    lastSettingsQuery = ''
     browsersByToken.clear()
     directBrowserIds.clear()
     directSearchIds.clear()

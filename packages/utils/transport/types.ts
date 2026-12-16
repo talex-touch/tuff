@@ -69,6 +69,18 @@ export interface SendOptions {
     }
 
   /**
+   * Optional explicit Transferables for zero-copy transfer over the multiplexed MessagePort.
+   */
+  transfer?: Transferable[]
+
+  /**
+   * When true, automatically transfers owned full-span non-Buffer TypedArrays / DataViews
+   * across the multiplexed MessagePort without requiring `markTransferable(...)`.
+   * @defaultValue false
+   */
+  autoTransfer?: boolean
+
+  /**
    * Target window ID for main process.
    * If not specified, sends to the default window.
    * @remarks Only applicable in main process context.
@@ -276,24 +288,23 @@ export interface StreamContext<TChunk> {
 // Batch Types
 // ============================================================================
 //
-// Reserved wire format, not implemented (#867). Nothing builds or parses this envelope: the
-// transports batch on the *client* side only - they collect sends within a window and then issue
-// them individually. Turning these into a real single round-trip needs a main-process handler
-// that unpacks `requests` and answers with `results`.
-//
-// They are exported from the package's public surface, so they are documented rather than
-// deleted; do not write code that expects a peer to understand them.
+// Wire-level batching (#867): `TuffRendererTransport` packs N queued/deduped sends within a
+// window into one `BatchPayload` frame (`transport:batch:dispatch` or multiplexed `batch-req`),
+// and `TuffMainTransport` executes `queue` sequentially / `dedupe` concurrently in a single RTT.
 
 /**
- * Payload for a batched request.
- *
- * @remarks Reserved. No producer or consumer exists yet - see the note above.
+ * Payload for a wire-level batched request.
  */
 export interface BatchPayload {
   /**
    * Event name.
    */
   event: string
+
+  /**
+   * Execution ordering strategy on main (`queue` preserves strict FIFO order; `dedupe` runs concurrently).
+   */
+  mergeStrategy?: 'queue' | 'dedupe' | 'latest'
 
   /**
    * Array of individual requests.
@@ -329,6 +340,11 @@ export interface BatchResult {
    * Error message (if failed).
    */
   error?: string
+
+  /**
+   * Optional structured error code (if failed).
+   */
+  errorCode?: string
 }
 
 /**

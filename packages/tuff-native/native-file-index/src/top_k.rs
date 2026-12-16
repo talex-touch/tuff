@@ -35,6 +35,8 @@ pub struct NativeSearchOutcome {
     pub evaluated_candidates: usize,
     pub duration_ms: f64,
     pub stale_paths: Vec<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -189,15 +191,13 @@ pub fn prefix_ci_utf16_len(text: &str, prefix_lower: &str) -> u32 {
 }
 
 pub(crate) fn compute_match_ranges(
-    arena: &ArenaState,
-    rec: &HotRecord,
-    _rec_idx: usize,
+    name: &str,
+    has_pinyin: bool,
     match_kind: &'static str,
     q_lower: &str,
     q_chars: &[char],
     scratch: &mut FzfScratch,
 ) -> Vec<Vec<u32>> {
-    let name = arena.name_str(rec);
     match match_kind {
         "exact" => {
             let name_u16_len = utf16_len(name);
@@ -221,7 +221,7 @@ pub(crate) fn compute_match_ranges(
         "pinyin" => compute_pinyin_match_spans(name, q_lower),
         "fuzzy" => {
             let owned_chars: Vec<char>;
-            let chars_slice = if !q_chars.is_empty() || q_lower.is_ascii() {
+            let chars_slice = if !q_chars.is_empty() {
                 q_chars
             } else {
                 owned_chars = q_lower.chars().collect();
@@ -238,7 +238,7 @@ pub(crate) fn compute_match_ranges(
                     spans.push((s, e));
                     continue;
                 }
-                if rec.has_pinyin() && tok.is_ascii() {
+                if has_pinyin && tok.is_ascii() {
                     let py_ranges = compute_pinyin_match_spans(name, tok);
                     if !py_ranges.is_empty() {
                         for r in py_ranges {
@@ -249,11 +249,7 @@ pub(crate) fn compute_match_ranges(
                         continue;
                     }
                 }
-                let tok_chars: Vec<char> = if tok.is_ascii() {
-                    Vec::new()
-                } else {
-                    tok.chars().collect()
-                };
+                let tok_chars: Vec<char> = tok.chars().collect();
                 if let Some((_, fzf_ranges)) =
                     score_fzf_subsequence(name, &tok_chars, tok, true, scratch)
                 {
@@ -284,11 +280,7 @@ pub(crate) fn compute_match_ranges(
                 if let Some((s, e)) = find_ci_utf16_range(name, tail) {
                     return vec![vec![s, e]];
                 }
-                let tail_chars: Vec<char> = if tail.is_ascii() {
-                    Vec::new()
-                } else {
-                    tail.chars().collect()
-                };
+                let tail_chars: Vec<char> = tail.chars().collect();
                 if let Some((_, ranges)) =
                     score_fzf_subsequence(name, &tail_chars, tail, true, scratch)
                 {
@@ -312,12 +304,31 @@ pub(crate) fn build_search_outcome(
 ) -> NativeSearchOutcome {
     let mut fzf_scratch = FzfScratch::new();
     let mut items = Vec::with_capacity(top_k.len());
+    let base_len = arena.mmap_record_count();
 
     for cand in top_k {
-        let rec_idx = cand.idx as usize;
-        let rec = &arena.records[rec_idx];
-        let name_str = arena.name_str(rec);
-        let full_path = arena.dirs.build_full_path(rec.dir_id, name_str);
+        let global_idx = cand.idx as usize;
+        let (rec, name_str, full_path, stat_meta) = if global_idx < base_len {
+            let Some(ref base) = arena.mmap_base else {
+                continue;
+            };
+            let Some(rec) = base.records().get(global_idx) else {
+                continue;
+            };
+            let name_str = base.name_str(rec);
+            let full_path = base.build_full_path(rec.dir_id, name_str);
+            let stat_meta = base.stat_meta(global_idx);
+            (*rec, name_str, full_path, stat_meta)
+        } else {
+            let rec_idx = global_idx - base_len;
+            let Some(rec) = arena.records.get(rec_idx) else {
+                continue;
+            };
+            let name_str = arena.name_str(rec);
+            let full_path = arena.dirs.build_full_path(rec.dir_id, name_str);
+            let stat_meta = arena.stat_meta(rec_idx);
+            (*rec, name_str, full_path, stat_meta)
+        };
         let name = name_str.to_owned();
         let extension = if rec.is_dir() {
             String::new()
@@ -327,14 +338,24 @@ pub(crate) fn build_search_outcome(
                 .unwrap_or_default()
         };
         let matched_ranges = compute_match_ranges(
-            arena,
-            rec,
-            rec_idx,
+            name_str,
+            rec.has_pinyin(),
             cand.match_kind,
             q_lower,
             q_chars,
             &mut fzf_scratch,
         );
+        let (size, ctime_ms) = match stat_meta {
+            Some(meta) => (
+                Some(if rec.is_dir() { 0.0 } else { meta.size as f64 }),
+                Some(if meta.ctime_sec > 0 {
+                    (meta.ctime_sec as f64) * 1000.0
+                } else {
+                    (rec.mtime_sec as f64) * 1000.0
+                }),
+            ),
+            None => (None, None),
+        };
         items.push(NativeSearchMatchItem {
             path: full_path,
             name,
@@ -345,8 +366,8 @@ pub(crate) fn build_search_outcome(
             score: cand.score,
             match_kind: cand.match_kind.to_string(),
             matched_ranges,
-            size: None,
-            ctime_ms: None,
+            size,
+            ctime_ms,
             verified: false,
         });
     }
@@ -358,6 +379,7 @@ pub(crate) fn build_search_outcome(
         evaluated_candidates: evaluated,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
         stale_paths: Vec::new(),
+        cancelled: false,
     }
 }
 

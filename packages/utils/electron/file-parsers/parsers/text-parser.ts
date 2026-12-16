@@ -61,7 +61,7 @@ export class TextFileParser implements FileParser {
     context: FileParserContext,
     onProgress?: (progress: FileParserProgress) => void,
   ): Promise<FileParserResult> {
-    const { filePath, extension, size, maxBytes } = context
+    const { filePath, extension, size, maxBytes, maxOutputBytes } = context
     if (maxBytes && size > maxBytes) {
       return {
         status: 'skipped',
@@ -71,6 +71,15 @@ export class TextFileParser implements FileParser {
         warnings: [
           `File size ${(size / (1024 * 1024)).toFixed(2)}MB exceeds limit ${(maxBytes / (1024 * 1024)).toFixed(2)}MB`,
         ],
+      }
+    }
+
+    if (maxOutputBytes && size > maxOutputBytes) {
+      return {
+        status: 'skipped',
+        reason: 'content-too-long',
+        totalBytes: size,
+        processedBytes: 0,
       }
     }
 

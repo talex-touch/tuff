@@ -958,6 +958,50 @@ describe('OcrService serial background dispatch', () => {
     ])
   })
 
+  it('dispatches interactive OCR jobs immediately without 10s/5s delays across 2 warm helper slots', async () => {
+    // Background job #1 starts and sets the 10s background dispatch cooldown.
+    await ocrService.start()
+    expect(starts).toEqual([{ id: 1, at: 0 }])
+
+    // Immediately enqueue two interactive OCR jobs (priority > 0) during background cooldown.
+    at(50)
+    await db.insert(ocrJobs).values([
+      {
+        id: 10,
+        clipboardId: 201,
+        status: 'pending',
+        priority: 10,
+        attempts: 0,
+        queuedAt: new Date(50)
+      },
+      {
+        id: 11,
+        clipboardId: 202,
+        status: 'pending',
+        priority: 10,
+        attempts: 0,
+        queuedAt: new Date(51)
+      }
+    ])
+
+    // Slot 2 immediately picks up interactive job #10 despite background job #1 running and nextDispatchAt=10_000.
+    await service.processQueue()
+    expect(starts).toEqual([
+      { id: 1, at: 0 },
+      { id: 10, at: 50 }
+    ])
+
+    // Once job #10 completes, interactive job #11 starts immediately (0 ms completion cooldown).
+    at(80)
+    await finish(10)
+    await service.processQueue()
+    expect(starts).toEqual([
+      { id: 1, at: 0 },
+      { id: 10, at: 50 },
+      { id: 11, at: 80 }
+    ])
+  })
+
   it('can dispatch after an earlier disabled-queue return', async () => {
     vi.mocked(service.isQueueDisabled).mockResolvedValueOnce(true)
     await ocrService.start()
@@ -1080,6 +1124,141 @@ describe('OcrService security and reliability regressions', () => {
       )
     } finally {
       service.setTransportChannel(null)
+    }
+  })
+
+  it('spills large data URLs to a managed tfile path instead of embedding multi-MB base64 in ocrJobs.meta', async () => {
+    const largeBytes = Buffer.alloc(6 * 1024, 0x41)
+    const largeDataUrl = `data:image/png;base64,${largeBytes.toString('base64')}`
+    const service = ocrService as unknown as {
+      buildJobPayload: (payload: unknown) => Promise<{
+        source: {
+          type: string
+          filePath?: string
+          tfileUrl?: string
+          dataUrl?: string
+          managedTempFile?: boolean
+        }
+        payloadHash: string | null
+      } | null>
+    }
+
+    const built = await service.buildJobPayload({
+      clipboardId: 505,
+      item: { type: 'image', content: largeDataUrl, meta: null },
+      formats: ['public.png']
+    })
+
+    expect(built).not.toBeNull()
+    expect(built?.source.type).toBe('file')
+    expect(built?.source.dataUrl).toBeUndefined()
+    expect(built?.source.tfileUrl).toMatch(/^tfile:\/\//)
+    expect(built?.source.managedTempFile).toBe(true)
+    if (built?.source.filePath) {
+      await rm(built.source.filePath, { force: true })
+    }
+  })
+
+  it('commits OCR results immediately without blocking on async embedding generation', async () => {
+    const client = createClient({ url: ':memory:' })
+    const db = drizzle(client)
+    try {
+      await client.execute(`CREATE TABLE ocr_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        clipboard_id INTEGER,
+        status TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        attempts INTEGER NOT NULL,
+        last_error TEXT,
+        next_retry_at INTEGER,
+        payload_hash TEXT,
+        meta TEXT,
+        queued_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER
+      )`)
+      await client.execute(`CREATE TABLE ocr_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        confidence REAL,
+        language TEXT,
+        checksum TEXT,
+        extra TEXT,
+        created_at INTEGER NOT NULL
+      )`)
+      await db.insert(ocrJobs).values({
+        id: 77,
+        clipboardId: 770,
+        status: 'processing',
+        priority: 10,
+        attempts: 1,
+        payloadHash: 'hash-77',
+        queuedAt: new Date()
+      })
+
+      getCapabilityOptionsMock.mockReturnValue({
+        allowedProviderIds: ['local-embedding'],
+        modelPreference: ['embeddinggemma-2']
+      })
+
+      let resolveEmbedding!: (val: { result: number[] }) => void
+      embeddingGenerateMock.mockImplementation(
+        () =>
+          new Promise<{ result: number[] }>((resolve) => {
+            resolveEmbedding = resolve
+          })
+      )
+
+      const service = ocrService as unknown as OcrServiceTestAccess & {
+        withDbWrite: (
+          label: string,
+          op: (db: LibSQLDatabase) => Promise<unknown>
+        ) => Promise<unknown>
+        upsertConfig: (...args: unknown[]) => Promise<void>
+        flushPendingEmbeddings: () => Promise<void>
+      }
+      service.db = db
+      const metaUpdates: Array<Record<string, unknown>> = []
+      vi.spyOn(service, 'withDbWrite').mockImplementation(async (_label, op) => op(db))
+      vi.spyOn(service, 'upsertConfig').mockResolvedValue(undefined)
+      vi.spyOn(service, 'updateClipboardMeta').mockImplementation(async (_id, patch) => {
+        metaUpdates.push(patch as Record<string, unknown>)
+      })
+
+      // persistAgentSuccess MUST settle BEFORE embeddingGenerateMock resolves!
+      await service.persistAgentSuccess(
+        {
+          id: 77,
+          clipboardId: 770,
+          attempts: 1,
+          payloadHash: 'hash-77',
+          meta: null
+        },
+        {
+          result: { text: 'Instant recognized text ready before embedding finishes' },
+          provider: 'local',
+          model: 'system-ocr',
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          latency: 12,
+          traceId: 'trace-77'
+        }
+      )
+
+      const committedJob = await db.select().from(ocrJobs).where(eq(ocrJobs.id, 77))
+      expect(committedJob[0]?.status).toBe('completed')
+      expect(metaUpdates[0]).toMatchObject({
+        ocr_status: 'done',
+        ocr_embedding_status: 'pending'
+      })
+
+      // Now complete the background embedding and flush.
+      resolveEmbedding({ result: [0.1, 0.2, 0.3] })
+      await service.flushPendingEmbeddings()
+
+      expect(metaUpdates.at(-1)).toMatchObject({ ocr_embedding_status: 'generated' })
+    } finally {
+      client.close()
     }
   })
 })

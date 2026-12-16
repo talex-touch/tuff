@@ -1483,27 +1483,39 @@ describe('PluginRuntimeHost heartbeat', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('starts after activation, keeps one request in flight, and clears its timer on stop', async () => {
+  it('emits zero heartbeats when active and idle, and activates heartbeat only while business work is pending', async () => {
     vi.useFakeTimers()
     const heartbeatLimits = {
       ...limits,
       heartbeatIntervalMs: 5,
-      heartbeatTimeoutMs: 20
+      heartbeatTimeoutMs: 20,
+      lifecycleTimeoutMs: 500
     }
     const harness = createHarness({ resourceLimits: heartbeatLimits })
     await start(harness)
     const originalResponder = harness.port.responder
     harness.port.responder = (message) => {
-      if (message.type === 'heartbeat') return
+      if (message.type === 'heartbeat' || message.type === 'lifecycle-call') return
       originalResponder?.(message)
     }
 
+    // Active but idle (pendingRequests === 0) => 0 Hz, zero heartbeat timers or messages!
+    await vi.advanceTimersByTimeAsync(heartbeatLimits.heartbeatIntervalMs * 5)
     expect(harness.port.sent.some((message) => message.type === 'heartbeat')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Start a pending lifecycle request => demand-driven heartbeat arms and fires after interval
+    const inFlightCall = harness.host.callLifecycle('onLaunch')
+    const lifecycleRequest = harness.port.sent.findLast(
+      (message) => message.type === 'lifecycle-call'
+    )!
+
     await vi.advanceTimersByTimeAsync(5)
     const heartbeat = harness.port.sent.findLast((message) => message.type === 'heartbeat')
     expect(heartbeat).toMatchObject({ type: 'heartbeat' })
-    expect(harness.host.pendingCount).toBe(1)
+    expect(harness.host.pendingCount).toBe(2)
 
+    // Keeps at most one heartbeat in flight
     await vi.advanceTimersByTimeAsync(10)
     expect(harness.port.sent.filter((message) => message.type === 'heartbeat')).toHaveLength(1)
     harness.port.emit({
@@ -1512,17 +1524,34 @@ describe('PluginRuntimeHost heartbeat', () => {
       requestId: heartbeat!.requestId
     })
     await flush()
-    expect(harness.host.pendingCount).toBe(0)
+    expect(harness.host.pendingCount).toBe(1)
 
+    // While business request is still pending, sends next heartbeat
     await vi.advanceTimersByTimeAsync(5)
     expect(harness.port.sent.filter((message) => message.type === 'heartbeat')).toHaveLength(2)
-    harness.port.responder = originalResponder
     const second = harness.port.sent.findLast((message) => message.type === 'heartbeat')!
     harness.port.emit({
       ...harness.host.owner,
       type: 'heartbeat-result',
       requestId: second.requestId
     })
+
+    // Once business request completes, heartbeat disarms back to 0 Hz
+    harness.port.emit({
+      ...harness.host.owner,
+      type: 'lifecycle-result',
+      requestId: lifecycleRequest.requestId,
+      ok: true,
+      result: { __tuffHostWire: 'undefined' }
+    })
+    await inFlightCall
+    expect(harness.host.pendingCount).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(heartbeatLimits.heartbeatIntervalMs * 5)
+    expect(harness.port.sent.filter((message) => message.type === 'heartbeat')).toHaveLength(2)
+
+    harness.port.responder = originalResponder
     await harness.host.stop()
     const sentAfterStop = harness.port.sent.length
     await vi.advanceTimersByTimeAsync(heartbeatLimits.heartbeatIntervalMs * 3)
@@ -1533,14 +1562,15 @@ describe('PluginRuntimeHost heartbeat', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('terminates a hung heartbeat through cancel grace and the real exit barrier only', async () => {
+  it('terminates a hung heartbeat during pending work through cancel grace and the real exit barrier only', async () => {
     vi.useFakeTimers()
     const heartbeatLimits = {
       ...limits,
       heartbeatIntervalMs: 5,
       heartbeatTimeoutMs: 7,
       cancelGraceMs: 3,
-      shutdownTimeoutMs: 2
+      shutdownTimeoutMs: 2,
+      lifecycleTimeoutMs: 500
     }
     const hung = createHarness({ resourceLimits: heartbeatLimits })
     const healthy = createHarness(
@@ -1563,6 +1593,7 @@ describe('PluginRuntimeHost heartbeat', () => {
     hung.port.responder = (message) => {
       if (
         message.type === 'heartbeat' ||
+        message.type === 'lifecycle-call' ||
         message.type === 'cancel' ||
         message.type === 'shutdown'
       ) {
@@ -1570,6 +1601,15 @@ describe('PluginRuntimeHost heartbeat', () => {
       }
       hungResponder?.(message)
     }
+    const healthyResponder = healthy.port.responder
+    healthy.port.responder = (message) => {
+      if (message.type === 'lifecycle-call') return
+      healthyResponder?.(message)
+    }
+
+    const hungCall = hung.host.callLifecycle('onLaunch').catch((error) => error)
+    const healthyCall = healthy.host.callLifecycle('onLaunch')
+    const healthyLifecycleReq = healthy.port.sent.findLast((m) => m.type === 'lifecycle-call')!
 
     await vi.advanceTimersByTimeAsync(heartbeatLimits.heartbeatIntervalMs)
     expect(hung.port.sent.filter((message) => message.type === 'heartbeat')).toHaveLength(1)
@@ -1582,7 +1622,7 @@ describe('PluginRuntimeHost heartbeat', () => {
       type: 'cancel',
       targetRequestId: heartbeat.requestId
     })
-    expect(hung.host.pendingCount).toBe(0)
+    expect(hung.host.pendingCount).toBe(1)
 
     await vi.advanceTimersByTimeAsync(heartbeatLimits.cancelGraceMs)
     await flush()
@@ -1592,6 +1632,7 @@ describe('PluginRuntimeHost heartbeat', () => {
 
     await vi.advanceTimersByTimeAsync(heartbeatLimits.shutdownTimeoutMs)
     await hung.host.close()
+    await hungCall
     expect(hung.child.forceKillCalls).toBe(1)
     expect(hung.child.exited).toBe(true)
     expect(hung.host.state).toBe('failed')
@@ -1603,6 +1644,15 @@ describe('PluginRuntimeHost heartbeat', () => {
     })
     expect(healthy.invalidateAuthority).not.toHaveBeenCalled()
 
+    healthy.port.emit({
+      ...healthy.host.owner,
+      type: 'lifecycle-result',
+      requestId: healthyLifecycleReq.requestId,
+      ok: true,
+      result: { __tuffHostWire: 'undefined' }
+    })
+    await healthyCall
+    healthy.port.responder = healthyResponder
     await healthy.host.stop()
     expect(vi.getTimerCount()).toBe(0)
   })

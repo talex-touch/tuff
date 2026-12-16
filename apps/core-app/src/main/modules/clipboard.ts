@@ -58,6 +58,7 @@ import { createMainPrivacyRetentionPolicyStore } from './privacy/retention-polic
 import { getPermissionModule } from './permission'
 import { getMainConfig, isMainStorageReady, subscribeMainConfig } from './storage'
 import { activeAppService } from './system/active-app'
+import { foregroundAppSnapshotStore } from './system/foreground-app-snapshot'
 import { getLocale } from '../utils/i18n-helper'
 import { getClipboardPorts } from './clipboard/clipboard-ports'
 import {
@@ -184,6 +185,9 @@ export class ClipboardModule extends BaseModule {
     DEFAULT_PRIVACY_RETENTION_POLICY.categories['clipboard-history'].retentionMs
   private transport: ITuffTransportMain | null = null
   private clipboardHostServiceDisposer: (() => void) | null = null
+  private ocrStarted = false
+  private ocrStartPromise: Promise<void> | null = null
+  private disposeOcrReadyListener: (() => void) | null = null
   private readonly transportHandlers = new ClipboardTransportHandlersRegistry()
   private clipboardFreshness = new ClipboardFreshnessStore()
   private readonly autopasteAutomation = new ClipboardAutopasteAutomation({
@@ -286,7 +290,15 @@ export class ClipboardModule extends BaseModule {
     getAppLanguageHint: () => getLocale(),
     getLatestGeneration: () => this.clipboardStageBGeneration,
     enqueueOcr: async (job) => {
-      await getClipboardPorts().ocr.enqueueFromClipboard(job)
+      const ocrPort = getClipboardPorts().ocr
+      if (typeof ocrPort.isReady === 'function' && !ocrPort.isReady()) {
+        void this.ensureOcrServiceStarted('clipboard-image').catch((error) =>
+          clipboardLog.error('Failed to start OCR service', { error })
+        )
+        return
+      }
+      await this.ensureOcrServiceStarted('clipboard-image')
+      await ocrPort.enqueueFromClipboard(job)
     },
     patchCachedMeta: (clipboardId, patch) => {
       this.handleMetaPatch(clipboardId, patch)
@@ -855,6 +867,10 @@ export class ClipboardModule extends BaseModule {
   }
 
   private getActiveAppSnapshot(): Awaited<ReturnType<typeof activeAppService.getActiveApp>> | null {
+    const instantForeground = foregroundAppSnapshotStore.get()?.app
+    if (instantForeground) {
+      return instantForeground
+    }
     const now = Date.now()
     if (this.activeAppCache && now - this.activeAppCache.fetchedAt < this.activeAppCacheTtlMs) {
       return this.activeAppCache.value
@@ -995,7 +1011,9 @@ export class ClipboardModule extends BaseModule {
 
     this.updateClipboardPolling(true)
     this.ensureActiveAppRefreshTask()
-    this.scheduleActiveAppRefresh()
+    if (process.platform !== 'darwin') {
+      this.scheduleActiveAppRefresh()
+    }
     // Bounded: shouldSkipUnchangedCapture only works while the native watcher is
     // active, so a gate that never drains would leave every CoreBox-show
     // baseline doing a synchronous Electron clipboard read on the main thread --
@@ -1009,6 +1027,11 @@ export class ClipboardModule extends BaseModule {
   }
 
   private ensureActiveAppRefreshTask(): void {
+    // On macOS, frontmost application metadata is read directly via NSWorkspace snapshot
+    // on demand during clipboard capture instead of waking every 1.5s in the background.
+    if (process.platform === 'darwin') {
+      return
+    }
     if (pollingService.isRegistered(CLIPBOARD_ACTIVE_APP_REFRESH_TASK_ID)) {
       return
     }
@@ -1656,6 +1679,10 @@ export class ClipboardModule extends BaseModule {
   public destroy(): void {
     this.clipboardHostServiceDisposer?.()
     this.clipboardHostServiceDisposer = null
+    this.disposeOcrReadyListener?.()
+    this.disposeOcrReadyListener = null
+    this.ocrStarted = false
+    this.ocrStartPromise = null
     this.isDestroyed = true
     this.deferredCapture.cancel()
     pollingService.unregister(CLIPBOARD_POLL_TASK_ID)
@@ -1708,6 +1735,56 @@ export class ClipboardModule extends BaseModule {
     this.currentPollIntervalMs = CLIPBOARD_DEFAULT_POLL_INTERVAL_MS
   }
 
+  private async ensureOcrServiceStarted(
+    trigger: 'startup' | 'intelligence-ready' | 'clipboard-image'
+  ): Promise<void> {
+    if (this.isDestroyed || this.ocrStarted) return
+    if (this.ocrStartPromise) {
+      await this.ocrStartPromise
+      return
+    }
+
+    const ocrPort = getClipboardPorts().ocr
+    if (typeof ocrPort.isReady === 'function' && !ocrPort.isReady()) {
+      clipboardLog.debug('Deferring OCR service startup until Intelligence is initialized', {
+        meta: { trigger }
+      })
+      if (!this.disposeOcrReadyListener && typeof ocrPort.onReady === 'function') {
+        let settled = false
+        const dispose = ocrPort.onReady(() => {
+          settled = true
+          this.disposeOcrReadyListener = null
+          if (this.isDestroyed || this.ocrStarted) return
+          setImmediate(() => {
+            void this.ensureOcrServiceStarted('intelligence-ready').catch((error) =>
+              clipboardLog.error('Failed to start OCR service', { error })
+            )
+          })
+        })
+        if (!settled) {
+          this.disposeOcrReadyListener = dispose
+        }
+      }
+      return
+    }
+
+    const startPromise = Promise.resolve()
+      .then(() => ocrPort.start())
+      .then(() => {
+        if (!this.isDestroyed) {
+          this.ocrStarted = true
+        }
+      })
+      .finally(() => {
+        if (this.ocrStartPromise === startPromise) {
+          this.ocrStartPromise = null
+        }
+      })
+
+    this.ocrStartPromise = startPromise
+    await startPromise
+  }
+
   onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
     this.db = databaseModule.getAuxDb()
     this.historyPersistence.setDatabase(this.db)
@@ -1726,7 +1803,7 @@ export class ClipboardModule extends BaseModule {
     })
     setImmediate(() => {
       void this.waitForAppTasksBeforeStartupWork('ocr-service')
-        .then(() => getClipboardPorts().ocr.start())
+        .then(() => this.ensureOcrServiceStarted('startup'))
         .catch((error) => clipboardLog.error('Failed to start OCR service', { error }))
     })
     ocrPort.registerClipboardMetaListener(this.handleMetaPatch)

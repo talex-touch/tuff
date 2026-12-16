@@ -11,7 +11,7 @@ import { FILE_ICON_MAX_BYTES } from '../../../../../service/file-icon-artifact'
  * only index is `PRIMARY KEY (file_id, key)`. Walking PK `file_id` windows keeps each probe
  * bounded and never reads `content_chunks` payloads.
  */
-export const FILE_LEGACY_EXTENSIONS_CLEANUP_VERSION = 1
+export const FILE_LEGACY_EXTENSIONS_CLEANUP_VERSION = 2
 
 const WINDOW_LIMIT = 500
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,'

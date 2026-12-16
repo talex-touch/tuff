@@ -5,10 +5,20 @@ import type { IntelligenceVisionOcrPayload } from '@talex-touch/tuff-intelligenc
 import {
   closeRustOcrHelper,
   getRustOcrHelperStatus,
-  recognizeImageTextViaRustHelper
+  recognizeImageTextViaRustHelper,
+  type RustOcrRequestOptions
 } from '@talex-touch/tuff-native/ocr-helper'
 import { recognizeImageWithLinuxTesseract, type CoreNativeOcrResult } from './linux-tesseract-ocr'
 import { recognizeImageTextIsolated, type OcrProcessInvocation } from './ocr-process-client'
+
+/** Concurrency capacity matching the binary-framed 2-slot warm Rust OCR helper. */
+export const WARM_RUST_OCR_HELPER_SLOTS = 2
+
+export type OcrRecognitionQuality = 'fast' | 'accurate'
+
+type ExtendedRustOcrRequestOptions = RustOcrRequestOptions & {
+  quality?: OcrRecognitionQuality
+}
 
 const FALLBACK_TO_UTILITY_ERROR_CODES = new Set([
   'OCR_HELPER_UNAVAILABLE',
@@ -55,49 +65,50 @@ export interface RecognizeOcrSourceOptions {
   languageHint?: string
   includeLayout?: boolean
   maxBlocks?: number
+  /** Vision recognition level hint passed to the binary-framed warm Rust OCR helper. */
+  quality?: OcrRecognitionQuality
   decodeBuffer: (source: IntelligenceVisionOcrPayload['source']) => Promise<Buffer>
 }
 
 /**
  * Runs native OCR outside the Electron main process. Prefers the persistent Rust `tuff-native-ocr`
- * helper (direct file reads, native ImageIO/WIC resize, warm Vision/WinRT reuse); falls back to
- * the one-shot utility process only when the Rust helper binary cannot be launched.
+ * helper (binary-framed 2-slot warm Vision/WinRT reuse, in-band cancel, direct file reads, native
+ * ImageIO/WIC resize); falls back to the one-shot utility process only when the Rust helper binary
+ * cannot be launched.
  */
 export async function recognizeOcrSourceIsolated(
   options: RecognizeOcrSourceOptions,
   invocation?: OcrProcessInvocation
 ): Promise<CoreNativeOcrResult> {
-  const { source, languageHint, includeLayout, maxBlocks = 120, decodeBuffer } = options
+  const { source, languageHint, includeLayout, maxBlocks = 120, quality, decodeBuffer } = options
   const rustStatus = getRustOcrHelperStatus()
 
   if (rustStatus.available) {
     ensureQuitCleanupHook()
     try {
       if (source.type === 'file' && source.filePath) {
-        return await recognizeImageTextViaRustHelper(
-          {
-            filePath: source.filePath,
-            languageHint,
-            includeLayout,
-            maxBlocks
-          },
-          invocation
-        )
+        const request: ExtendedRustOcrRequestOptions = {
+          filePath: source.filePath,
+          languageHint,
+          includeLayout,
+          maxBlocks,
+          ...(quality ? { quality } : {})
+        }
+        return await recognizeImageTextViaRustHelper(request, invocation)
       }
 
       const image = await decodeBuffer(source)
       if (image.byteLength === 0) {
         throw createEmptyPayloadError()
       }
-      return await recognizeImageTextViaRustHelper(
-        {
-          image,
-          languageHint,
-          includeLayout,
-          maxBlocks
-        },
-        invocation
-      )
+      const request: ExtendedRustOcrRequestOptions = {
+        image,
+        languageHint,
+        includeLayout,
+        maxBlocks,
+        ...(quality ? { quality } : {})
+      }
+      return await recognizeImageTextViaRustHelper(request, invocation)
     } catch (error) {
       const allowFallback =
         process.platform === 'linux'

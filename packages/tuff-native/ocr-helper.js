@@ -11,6 +11,9 @@ const { StringDecoder } = require('node:string_decoder')
 const DEFAULT_TIMEOUT_MS = 30_000
 const DEFAULT_IDLE_TTL_MS = 180_000
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
+const MAX_CONCURRENT_SLOTS = 2
+const HEALTH_PING_GRACE_MS = 120
+const BINARY_FRAME_MAGIC = Buffer.from('TOCR', 'ascii')
 const DISABLE_NATIVE_OCR_FLAG = 'TUFF_DISABLE_NATIVE_OCR'
 const DISABLE_RUST_OCR_FLAG = 'TUFF_DISABLE_RUST_OCR'
 
@@ -23,7 +26,8 @@ const defaultHelperPath = path.join(
 )
 
 let activeProcess = null
-let activeSlot = null
+const activeSlots = new Map()
+const healthPings = new Map()
 let idleTimer = null
 const waiters = []
 
@@ -74,17 +78,130 @@ function clearIdleTimer() {
 
 function scheduleIdleShutdown(idleTtlMs) {
   clearIdleTimer()
-  if (activeSlot || waiters.length > 0 || !activeProcess || activeProcess.closed) {
+  if (
+    activeSlots.size > 0
+    || waiters.length > 0
+    || !activeProcess
+    || activeProcess.closed
+    || activeProcess.probing
+  ) {
     return
   }
   const ttl = Number.isFinite(idleTtlMs) && idleTtlMs > 0 ? idleTtlMs : DEFAULT_IDLE_TTL_MS
   idleTimer = setTimeout(() => {
     idleTimer = null
-    if (!activeSlot && waiters.length === 0 && activeProcess) {
+    if (activeSlots.size === 0 && waiters.length === 0 && activeProcess) {
       terminateProcess(activeProcess, 'OCR_PROCESS_ABORTED', 'OCR helper idle shutdown', true)
     }
   }, ttl)
   idleTimer.unref?.()
+}
+
+function writeBinaryFrame(proc, meta, rawImage, onError) {
+  const stdin = proc?.child?.stdin
+  if (!stdin || stdin.destroyed) {
+    throw createError('OCR_PROCESS_EXITED', 'OCR helper stdin closed')
+  }
+  const metaBuf = Buffer.from(JSON.stringify(meta), 'utf8')
+  const header = Buffer.allocUnsafe(8)
+  BINARY_FRAME_MAGIC.copy(header, 0)
+  header.writeUInt32LE(metaBuf.byteLength, 4)
+
+  const rawLen = rawImage ? rawImage.byteLength : 0
+  const rawLenBuf = Buffer.allocUnsafe(4)
+  rawLenBuf.writeUInt32LE(rawLen, 0)
+
+  const cb = typeof onError === 'function' ? onError : () => {}
+  stdin.cork?.()
+  try {
+    stdin.write(header)
+    stdin.write(metaBuf)
+    if (rawLen > 0) {
+      stdin.write(rawLenBuf)
+      stdin.write(rawImage, cb)
+    }
+    else {
+      stdin.write(rawLenBuf, cb)
+    }
+  }
+  finally {
+    stdin.uncork?.()
+  }
+}
+
+function sendCancelFrame(proc, targetId) {
+  if (!proc || proc.closed || !proc.child.stdin || proc.child.stdin.destroyed) {
+    return
+  }
+  try {
+    writeBinaryFrame(
+      proc,
+      { id: `cancel:${targetId}`, operation: 'cancel', targetId },
+      null,
+      () => {},
+    )
+  }
+  catch {}
+}
+
+function probeHelperHealth(proc, graceMs = HEALTH_PING_GRACE_MS) {
+  if (!proc || proc.closed || !proc.child.stdin || proc.child.stdin.destroyed) {
+    return Promise.resolve(false)
+  }
+  const pingId = `ping:${randomUUID()}`
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      healthPings.delete(pingId)
+      resolve(false)
+    }, graceMs)
+    timer.unref?.()
+    healthPings.set(pingId, {
+      proc,
+      done: (ok) => {
+        clearTimeout(timer)
+        healthPings.delete(pingId)
+        resolve(ok)
+      },
+    })
+    try {
+      writeBinaryFrame(proc, { id: pingId, operation: 'ping' }, null, (err) => {
+        if (err) {
+          const entry = healthPings.get(pingId)
+          entry?.done(false)
+        }
+      })
+    }
+    catch {
+      const entry = healthPings.get(pingId)
+      entry?.done(false)
+    }
+  })
+}
+
+function ensureHealthProbe(proc, errorMessage, idleTtlMs) {
+  if (!proc || proc.closed) {
+    return
+  }
+  if (proc.probePromise) {
+    return
+  }
+  proc.probing = true
+  const probe = probeHelperHealth(proc).then((healthy) => {
+    if (proc.probePromise === probe) {
+      proc.probePromise = null
+    }
+    proc.probing = false
+    if (proc.closed) {
+      return
+    }
+    if (!healthy) {
+      terminateProcess(proc, 'OCR_PROCESS_TIMEOUT', errorMessage)
+      return
+    }
+    scheduleIdleShutdown(idleTtlMs)
+    drainQueue()
+  })
+  proc.probePromise = probe
 }
 
 function parseNativeResult(raw) {
@@ -125,17 +242,34 @@ function terminateProcess(proc, errorCode, errorMessage, gracefulIfIdle = false)
   if (!proc || proc.closed) {
     return
   }
+  const wasProbing = Boolean(proc.probing)
   proc.closed = true
+  proc.probing = false
+  proc.probePromise = null
   if (activeProcess === proc) {
     activeProcess = null
   }
   clearIdleTimer()
 
-  const pending = activeSlot && activeSlot.proc === proc ? activeSlot : null
+  for (const [pingId, ping] of Array.from(healthPings.entries())) {
+    if (ping.proc === proc) {
+      healthPings.delete(pingId)
+      ping.done(false)
+    }
+  }
+
+  const pendingSlots = []
+  for (const [reqId, slot] of Array.from(activeSlots.entries())) {
+    if (slot.proc === proc) {
+      activeSlots.delete(reqId)
+      pendingSlots.push(slot)
+    }
+  }
 
   try {
-    if (gracefulIfIdle && !pending && proc.child.stdin && !proc.child.stdin.destroyed) {
-      proc.child.stdin.end(`${JSON.stringify({ id: 'shutdown', operation: 'shutdown' })}\n`)
+    if (gracefulIfIdle && !wasProbing && pendingSlots.length === 0 && proc.child.stdin && !proc.child.stdin.destroyed) {
+      writeBinaryFrame(proc, { id: 'shutdown', operation: 'shutdown' }, null, () => {})
+      proc.child.stdin.end()
       const forceKill = setTimeout(() => {
         if (proc.child.exitCode === null && proc.child.signalCode === null) {
           proc.child.kill('SIGKILL')
@@ -149,9 +283,11 @@ function terminateProcess(proc, errorCode, errorMessage, gracefulIfIdle = false)
   }
   catch {}
 
-  if (pending) {
-    activeSlot = null
-    pending.reject(createError(errorCode, errorMessage))
+  for (const slot of pendingSlots) {
+    slot.reject(createError(errorCode, errorMessage))
+  }
+  if (waiters.length > 0) {
+    drainQueue()
   }
 }
 
@@ -170,12 +306,19 @@ function handleLine(proc, line) {
     return
   }
 
-  const slot = activeSlot
-  if (!slot || slot.proc !== proc || slot.requestId !== payload.id) {
+  const ping = healthPings.get(payload.id)
+  if (ping && ping.proc === proc) {
+    ping.done(payload.ok === true)
     return
   }
 
-  activeSlot = null
+  const slot = activeSlots.get(payload.id)
+  if (!slot || slot.proc !== proc) {
+    // Late response for an already-cancelled/timed-out request or cancel ack: safely ignore.
+    return
+  }
+
+  activeSlots.delete(payload.id)
   if (payload.ok === true) {
     const parsed = parseNativeResult(payload)
     if (!parsed) {
@@ -215,6 +358,8 @@ function ensureHelperProcess(helperPath) {
   const proc = {
     child,
     closed: false,
+    probing: false,
+    probePromise: null,
     spawned: child.pid !== undefined,
     decoder: new StringDecoder('utf8'),
     buffer: '',
@@ -279,73 +424,71 @@ function ensureHelperProcess(helperPath) {
 }
 
 function drainQueue() {
-  if (activeSlot || waiters.length === 0) {
-    return
-  }
+  while (activeSlots.size < MAX_CONCURRENT_SLOTS && waiters.length > 0) {
+    if (activeProcess && !activeProcess.closed && activeProcess.probing) {
+      break
+    }
+    const next = waiters.shift()
+    if (!next || next.settled) {
+      continue
+    }
 
-  const next = waiters.shift()
-  if (!next || next.settled) {
-    drainQueue()
-    return
-  }
-
-  const status = getRustOcrHelperStatus()
-  if (!status.available) {
-    next.reject(
-      createError('OCR_HELPER_UNAVAILABLE', `Rust OCR helper unavailable: ${status.reason}`),
-    )
-    drainQueue()
-    return
-  }
-
-  clearIdleTimer()
-  let proc
-  try {
-    proc = ensureHelperProcess(status.helperPath)
-  }
-  catch (error) {
-    next.reject(
-      createError(
-        'OCR_HELPER_SPAWN_FAILED',
-        error instanceof Error ? error.message : 'OCR helper failed to start',
-      ),
-    )
-    drainQueue()
-    return
-  }
-  const requestId = randomUUID()
-  next.proc = proc
-  next.requestId = requestId
-  activeSlot = next
-
-  const wirePayload = {
-    id: requestId,
-    operation: 'ocr',
-    ...(next.options.filePath ? { filePath: next.options.filePath } : {}),
-    ...(next.options.imageBase64 ? { imageBase64: next.options.imageBase64 } : {}),
-    ...(typeof next.options.languageHint === 'string' && next.options.languageHint
-      ? { languageHint: next.options.languageHint }
-      : {}),
-    includeLayout: Boolean(next.options.includeLayout),
-    maxBlocks: typeof next.options.maxBlocks === 'number' ? next.options.maxBlocks : 120,
-  }
-
-  try {
-    proc.child.stdin.write(`${JSON.stringify(wirePayload)}\n`, (error) => {
-      if (error && activeSlot === next) {
-        const code = proc.spawned ? 'OCR_PROCESS_EXITED' : 'OCR_HELPER_SPAWN_FAILED'
-        terminateProcess(proc, code, error.message || 'Failed to write OCR request')
-      }
-    })
-  }
-  catch (error) {
-    if (activeSlot === next) {
-      const code = proc.spawned ? 'OCR_PROCESS_EXITED' : 'OCR_HELPER_SPAWN_FAILED'
-      terminateProcess(
-        proc,
-        code,
-        error instanceof Error ? error.message : 'Failed to write OCR request',
+    const status = getRustOcrHelperStatus()
+    if (!status.available) {
+      next.reject(
+        createError('OCR_HELPER_UNAVAILABLE', `Rust OCR helper unavailable: ${status.reason}`),
       )
+      continue
+    }
+
+    clearIdleTimer()
+    let proc
+    try {
+      proc = ensureHelperProcess(status.helperPath)
+    }
+    catch (error) {
+      next.reject(
+        createError(
+          'OCR_HELPER_SPAWN_FAILED',
+          error instanceof Error ? error.message : 'OCR helper failed to start',
+        ),
+      )
+      continue
+    }
+    const requestId = randomUUID()
+    next.proc = proc
+    next.requestId = requestId
+    activeSlots.set(requestId, next)
+
+    const wireMeta = {
+      id: requestId,
+      operation: 'ocr',
+      ...(next.options.filePath ? { filePath: next.options.filePath } : {}),
+      ...(typeof next.options.languageHint === 'string' && next.options.languageHint
+        ? { languageHint: next.options.languageHint }
+        : {}),
+      includeLayout: Boolean(next.options.includeLayout),
+      maxBlocks: typeof next.options.maxBlocks === 'number' ? next.options.maxBlocks : 120,
+      ...(next.options.quality ? { quality: next.options.quality } : {}),
+    }
+
+    try {
+      writeBinaryFrame(proc, wireMeta, next.options.rawImage ?? null, (error) => {
+        if (error && activeSlots.get(requestId) === next) {
+          const code = proc.spawned ? 'OCR_PROCESS_EXITED' : 'OCR_HELPER_SPAWN_FAILED'
+          terminateProcess(proc, code, error.message || 'Failed to write OCR request')
+        }
+      })
+    }
+    catch (error) {
+      if (activeSlots.get(requestId) === next) {
+        const code = proc.spawned ? 'OCR_PROCESS_EXITED' : 'OCR_HELPER_SPAWN_FAILED'
+        terminateProcess(
+          proc,
+          code,
+          error instanceof Error ? error.message : 'Failed to write OCR request',
+        )
+      }
     }
   }
 }
@@ -354,10 +497,19 @@ function normalizeWireOptions(options) {
   if (!options || typeof options !== 'object') {
     throw createError('ERR_OCR_INVALID_REQUEST', 'OCR options must be an object')
   }
+  let quality
+  if (options.quality !== undefined) {
+    if (options.quality !== 'fast' && options.quality !== 'accurate') {
+      throw createError('ERR_OCR_INVALID_REQUEST', `Unsupported OCR quality: ${String(options.quality)}`)
+    }
+    quality = options.quality
+  }
   const normalized = {
     languageHint: options.languageHint,
     includeLayout: options.includeLayout,
     maxBlocks: options.maxBlocks,
+    quality,
+    rawImage: null,
   }
   if (typeof options.filePath === 'string' && options.filePath.trim().length > 0) {
     normalized.filePath = options.filePath.trim()
@@ -367,10 +519,9 @@ function normalizeWireOptions(options) {
     if (options.image.byteLength === 0) {
       throw createError('ERR_OCR_DECODE_FAILED', 'Image payload is empty')
     }
-    const buf = Buffer.isBuffer(options.image)
+    normalized.rawImage = Buffer.isBuffer(options.image)
       ? options.image
       : Buffer.from(options.image.buffer, options.image.byteOffset, options.image.byteLength)
-    normalized.imageBase64 = buf.toString('base64')
     return normalized
   }
   throw createError('ERR_OCR_INVALID_REQUEST', 'OCR request requires filePath or image Buffer')
@@ -406,8 +557,10 @@ async function recognizeImageTextViaRustHelper(options, invocation = {}) {
         return
       }
       const err = createError('OCR_PROCESS_ABORTED', 'OCR process request was aborted')
-      if (entry && activeSlot === entry && entry.proc) {
-        terminateProcess(entry.proc, 'OCR_PROCESS_ABORTED', 'OCR process request was aborted')
+      if (entry && entry.requestId && activeSlots.get(entry.requestId) === entry && entry.proc) {
+        activeSlots.delete(entry.requestId)
+        sendCancelFrame(entry.proc, entry.requestId)
+        entry.reject(err)
       }
       else {
         const index = entry ? waiters.indexOf(entry) : -1
@@ -460,8 +613,15 @@ async function recognizeImageTextViaRustHelper(options, invocation = {}) {
         return
       }
       const message = `OCR process timed out after ${timeoutMs}ms`
-      if (activeSlot === entry && entry.proc) {
-        terminateProcess(entry.proc, 'OCR_PROCESS_TIMEOUT', message)
+      if (entry.requestId && activeSlots.get(entry.requestId) === entry && entry.proc) {
+        const proc = entry.proc
+        const reqId = entry.requestId
+        activeSlots.delete(reqId)
+        sendCancelFrame(proc, reqId)
+        // Gate drainQueue() before rejecting so queued/immediate followers wait for health
+        // verification instead of being dispatched onto a potentially wedged helper process.
+        ensureHealthProbe(proc, message, idleTtlMs)
+        entry.reject(createError('OCR_PROCESS_TIMEOUT', message))
       }
       else {
         const index = waiters.indexOf(entry)

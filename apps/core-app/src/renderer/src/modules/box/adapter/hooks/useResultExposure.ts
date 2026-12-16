@@ -3,7 +3,15 @@ import type { CoreBoxRecommendationExposureRequest } from '@talex-touch/utils/tr
 import type { Ref } from 'vue'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
-import { nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
+import {
+  getCurrentInstance,
+  getCurrentScope,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  onScopeDispose,
+  watch
+} from 'vue'
 import { subscribeRendererActivity } from '~/modules/telemetry/renderer-activity'
 
 interface ResultExposureOptions {
@@ -136,7 +144,8 @@ export function useResultExposure(options: ResultExposureOptions): void {
     { flush: 'post' }
   )
 
-  onMounted(() => {
+  const mount = (): void => {
+    if (mounted || disposed) return
     mounted = true
     window.addEventListener('corebox:shown', handleShown)
     document.addEventListener('visibilitychange', observe)
@@ -152,13 +161,22 @@ export function useResultExposure(options: ResultExposureOptions): void {
       })
       .catch(() => {})
     observe()
-  })
+  }
 
-  onBeforeUnmount(() => {
+  const cleanup = (): void => {
+    if (disposed) return
     disposed = true
     disconnect()
     unsubscribeActivity()
     window.removeEventListener('corebox:shown', handleShown)
     document.removeEventListener('visibilitychange', observe)
-  })
+  }
+
+  if (getCurrentScope() && !getCurrentInstance()) {
+    mount()
+    onScopeDispose(cleanup)
+  } else {
+    onMounted(mount)
+    onBeforeUnmount(cleanup)
+  }
 }

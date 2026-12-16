@@ -1,7 +1,7 @@
-const EMPTY_BUCKET: u32 = u32::MAX;
+pub const EMPTY_BUCKET: u32 = u32::MAX;
 pub const NO_PARENT: u32 = u32::MAX;
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0100_0000_01b3;
+pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+pub const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 #[inline]
 pub fn fnv1a_bytes(bytes: &[u8]) -> u64 {
@@ -134,6 +134,7 @@ impl Utf8Slab {
     }
 }
 
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct DirNode {
     pub parent: u32,
@@ -259,16 +260,17 @@ impl DirTable {
     }
 
     /// Compares a stored `dir_id` against `target` in O(depth) with zero heap allocation.
-    pub fn dir_equals(&self, mut dir_id: u32, mut target: &str) -> bool {
+    pub fn dir_equals(&self, mut dir_id: u32, target: &str) -> bool {
         let Some(first) = self.nodes.get(dir_id as usize) else {
             return false;
         };
+        let mut target = target.as_bytes();
         if first.full_len as usize != target.len() {
             return false;
         }
         loop {
             let node = &self.nodes[dir_id as usize];
-            let seg = self.slab.get_str(node.seg_off, node.seg_len);
+            let seg = self.slab.get_bytes(node.seg_off, node.seg_len);
             if !target.ends_with(seg) {
                 return false;
             }
@@ -277,7 +279,7 @@ impl DirTable {
                 return node.sep == 0 && target.is_empty();
             }
             if node.sep != 0 {
-                if target.as_bytes().last() != Some(&node.sep) {
+                if !matches!(node.sep, b'/' | b'\\') || target.last() != Some(&node.sep) {
                     return false;
                 }
                 target = &target[..target.len() - 1];

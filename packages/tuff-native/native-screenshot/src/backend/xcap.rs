@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use image::{ImageFormat, RgbaImage};
+use image::RgbaImage;
 use tuff_native_core::{CancellationToken, ProtocolError};
 
 use super::{
@@ -12,9 +11,10 @@ use super::{
     ScreenshotBackend, cancellation_error,
 };
 use crate::error::ScreenshotError;
+use crate::frame_cache::{RawPixelFormat, encode_rgba_png, swizzle_rb_in_place};
 use crate::limits::ScreenshotLimits;
 use crate::model::{
-    AccessibilityStatus, AxisScale, CaptureInput, CaptureOutputScale, CaptureTarget,
+    AccessibilityStatus, AxisScale, CaptureFormat, CaptureInput, CaptureOutputScale, CaptureTarget,
     ContentSnapshot, CoordinateSpace, CursorPolicy, DescriptorId, DisplayDescriptor, GlobalDipRect,
     PermissionStatus, PixelSize, RefreshInput, Rotation,
 };
@@ -194,18 +194,29 @@ impl<S: XcapSource> XcapBackend<S> {
             None => image,
         };
         validate_image_budget(image.width(), image.height(), self.inner.limits)?;
-        let mut png_bytes = Vec::new();
-        image
-            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
-            .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?;
+        let width = image.width();
+        let height = image.height();
+        let (png_bytes, raw_pixels) = match input.output.format {
+            CaptureFormat::Png => (
+                encode_rgba_png(image.as_raw(), width, height, input.output.compression)?,
+                None,
+            ),
+            CaptureFormat::Rgba => (Vec::new(), Some((RawPixelFormat::Rgba8, image.into_raw()))),
+            CaptureFormat::Bgra | CaptureFormat::CachedRaw => {
+                let mut raw = image.into_raw();
+                swizzle_rb_in_place(&mut raw);
+                (Vec::new(), Some((RawPixelFormat::Bgra8, raw)))
+            }
+        };
         Ok(BackendCapture {
             generation,
             target_kind: if crop.is_some() { "region" } else { "display" }.to_string(),
-            width: image.width(),
-            height: image.height(),
+            width,
+            height,
             output_scale: display.descriptor.scale,
             global_rect,
             png_bytes,
+            raw_pixels,
         })
     }
 }
@@ -530,8 +541,7 @@ mod tests {
     use tuff_native_core::{CancelReason, CancellationToken};
 
     use crate::model::{
-        CaptureFormat, CaptureOutputOptions, FramePixelFormat, FramesInput, HitTestGranularity,
-        HitTestInput,
+        CaptureOutputOptions, FramePixelFormat, FramesInput, HitTestGranularity, HitTestInput,
     };
 
     struct FakeSource {
@@ -614,10 +624,7 @@ mod tests {
             target,
             cursor: CursorPolicy::Hidden,
             include_self_window_id: None,
-            output: CaptureOutputOptions {
-                format: CaptureFormat::Png,
-                scale: CaptureOutputScale::NativeMax,
-            },
+            output: CaptureOutputOptions::png(CaptureOutputScale::NativeMax),
         }
     }
 

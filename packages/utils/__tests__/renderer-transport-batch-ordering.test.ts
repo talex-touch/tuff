@@ -8,11 +8,15 @@
  * response. Ordering is exactly what `queue` means, and it was an unwritten property of one
  * reduce() call that any latency-minded reader would remove. These make it a checked one.
  *
- * The real fix is the BatchPayload envelope (#867), which has no main-process handler. That is a
- * feature, not an audit remediation.
+ * The real fix is the wire-level BatchPayload envelope (#867) dispatched via
+ * `transport:batch:dispatch` (or `batch-req` over the persistent mux MessagePort):
+ * N queued/deduped events cross the wire in 1 single RTT, while main executes `queue` strictly
+ * sequentially and `dedupe` concurrently. When talking to a legacy channel without a batch
+ * dispatcher, the fallback path preserves the same ordering guarantees.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { defineRawEvent } from '../transport/event/builder'
+import { TRANSPORT_BATCH_DISPATCH_EVENT } from '../transport/sdk/constants'
 import { TuffRendererTransport } from '../transport/sdk/renderer-transport'
 
 let currentChannel: { send: (eventName: string, payload?: unknown) => Promise<unknown> }
@@ -33,19 +37,41 @@ const dedupeEvent = defineRawEvent<{ seq: number }, string>('test:batch:concurre
  * Each send resolves after a delay that shrinks as `seq` grows, so a concurrent dispatch finishes
  * in reverse order and a sequential one cannot.
  */
-function createTransport() {
+function createTransport(options?: { supportWireBatch?: boolean }) {
   const started: number[] = []
   const finished: number[] = []
+  const wireEvents: string[] = []
+  const runItem = async (seq: number) => {
+    started.push(seq)
+    await new Promise(resolve => setTimeout(resolve, (10 - seq) * 5))
+    finished.push(seq)
+    return `done-${seq}`
+  }
   currentChannel = {
-    send: vi.fn(async (_eventName: string, payload?: any) => {
+    send: vi.fn(async (eventName: string, payload?: any) => {
+      wireEvents.push(eventName)
+      if (eventName === TRANSPORT_BATCH_DISPATCH_EVENT) {
+        if (!options?.supportWireBatch) {
+          return undefined
+        }
+        const items = payload.requests as Array<{ id: string; payload: { seq: number } }>
+        if (payload.mergeStrategy === 'dedupe') {
+          const results = await Promise.all(
+            items.map(async item => ({ id: item.id, data: await runItem(item.payload.seq) })),
+          )
+          return { event: payload.event, results }
+        }
+        const results: Array<{ id: string; data: string }> = []
+        for (const item of items) {
+          results.push({ id: item.id, data: await runItem(item.payload.seq) })
+        }
+        return { event: payload.event, results }
+      }
       const seq = payload?.payload?.seq ?? payload?.seq
-      started.push(seq)
-      await new Promise(resolve => setTimeout(resolve, (10 - seq) * 5))
-      finished.push(seq)
-      return `done-${seq}`
+      return runItem(seq)
     }),
   }
-  return { transport: new TuffRendererTransport(), started, finished }
+  return { transport: new TuffRendererTransport(), started, finished, wireEvents }
 }
 
 describe('the queue strategy dispatches in order', () => {
@@ -75,5 +101,27 @@ describe('the queue strategy dispatches in order', () => {
     expect(started).toEqual([1, 2, 3])
     // Concurrent dispatch lets the fastest finish first, which serialised dispatch cannot produce.
     expect(finished).toEqual([3, 2, 1])
+  })
+
+  it('wire-level BatchFrame (#867) sends 3 queued items in 1 wire call while preserving order', async () => {
+    const { transport, started, finished, wireEvents } = createTransport({ supportWireBatch: true })
+
+    const results = await Promise.all([1, 2, 3].map(seq => transport.send(queueEvent, { seq })))
+
+    expect(wireEvents).toEqual([TRANSPORT_BATCH_DISPATCH_EVENT])
+    expect(started).toEqual([1, 2, 3])
+    expect(finished).toEqual([1, 2, 3])
+    expect(results).toEqual(['done-1', 'done-2', 'done-3'])
+  })
+
+  it('wire-level BatchFrame (#867) sends 3 deduped distinct items in 1 wire call concurrently', async () => {
+    const { transport, started, finished, wireEvents } = createTransport({ supportWireBatch: true })
+
+    const results = await Promise.all([1, 2, 3].map(seq => transport.send(dedupeEvent, { seq })))
+
+    expect(wireEvents).toEqual([TRANSPORT_BATCH_DISPATCH_EVENT])
+    expect(started).toEqual([1, 2, 3])
+    expect(finished).toEqual([3, 2, 1])
+    expect(results).toEqual(['done-1', 'done-2', 'done-3'])
   })
 })

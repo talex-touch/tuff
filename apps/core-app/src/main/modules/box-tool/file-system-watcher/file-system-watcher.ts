@@ -1,5 +1,4 @@
 import type { ModuleKey } from '@talex-touch/utils'
-import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import process from 'node:process'
 import path from 'node:path'
@@ -59,32 +58,75 @@ interface ProjectMarkerCacheEntry {
 }
 
 export interface FileWatchPathExclusionFilterOptions {
+  /** Optional sync reader for deterministic unit tests; omitted in production to keep main thread non-blocking. */
   readdirSync?: (directoryPath: string) => readonly string[]
+  readdirAsync?: (directoryPath: string) => Promise<readonly string[]>
   now?: () => number
   ttlMs?: number
   maxEntries?: number
 }
 
 /**
- * Synchronous exclusion filter for whole-home watchers. Drops unconditional excluded subtrees
- * and project-scoped build/output folders (`build`, `dist`, `out`, `target`, etc.) backed by a
+ * Exclusion filter for whole-home watchers. Drops unconditional excluded subtrees and
+ * project-scoped build/output folders (`build`, `dist`, `out`, `target`, etc.) backed by a
  * bounded TTL project-marker cache (with cleanup fallback for previously observed project roots),
  * while leaving personal folders such as `~/Documents/build/outputs` and `~/Documents/build/tmp`
  * observable.
+ *
+ * Uses non-blocking `fs.readdir` in production so the Electron main thread never blocks on
+ * synchronous `fs.readdirSync` during filesystem event bursts.
  */
 export class FileWatchPathExclusionFilter {
   private readonly cache = new Map<string, ProjectMarkerCacheEntry>()
   private readonly knownProjectDirs = new Map<string, number>()
-  private readonly readdirSync: (directoryPath: string) => readonly string[]
+  private readonly inFlightReads = new Map<string, Promise<boolean>>()
+  private readonly readdirSync?: (directoryPath: string) => readonly string[]
+  private readonly readdirAsync: (directoryPath: string) => Promise<readonly string[]>
   private readonly now: () => number
   private readonly ttlMs: number
   private readonly maxEntries: number
 
   constructor(options: FileWatchPathExclusionFilterOptions = {}) {
-    this.readdirSync = options.readdirSync ?? ((dir) => fsSync.readdirSync(dir))
+    this.readdirSync = options.readdirSync
+    this.readdirAsync = options.readdirAsync ?? ((dir) => fs.readdir(dir))
     this.now = options.now ?? Date.now
     this.ttlMs = options.ttlMs ?? WATCH_PROJECT_MARKER_CACHE_TTL_MS
     this.maxEntries = options.maxEntries ?? WATCH_PROJECT_MARKER_CACHE_MAX_ENTRIES
+  }
+
+  async isExcludedAsync(watchPath: string): Promise<boolean> {
+    const resolved = path.resolve(watchPath)
+    if (await this.isBuildOutputSubtreeExcludedAsync(resolved)) return true
+
+    let candidate = resolved
+    while (true) {
+      if (
+        fileFilterService.getTraversalExclusionReason(candidate, undefined, {
+          siblingNames: []
+        }) !== null
+      ) {
+        return true
+      }
+      const lowerName = path.basename(candidate).toLowerCase()
+      if (CONTEXT_DEPENDENT_BLACKLISTED_DIRS.has(lowerName)) {
+        const parentDir = path.dirname(candidate)
+        if (parentDir !== candidate && (await this.isInsideProjectAsync(parentDir))) {
+          return true
+        }
+      }
+      const parent = path.dirname(candidate)
+      if (parent === candidate) return false
+      candidate = parent
+    }
+  }
+
+  async isBuildOutputSubtreeExcludedAsync(watchPath: string): Promise<boolean> {
+    const resolved = path.resolve(watchPath)
+    const buildParents = findBuildOutputParentDirectories(resolved)
+    for (const parentDir of buildParents) {
+      if (await this.isInsideProjectAsync(parentDir)) return true
+    }
+    return false
   }
 
   isExcluded(watchPath: string): boolean {
@@ -174,6 +216,76 @@ export class FileWatchPathExclusionFilter {
     this.knownProjectDirs.set(directoryPath, expiresAt)
   }
 
+  private storeMarkerVerdict(directoryPath: string, hasMarker: boolean, now: number): boolean {
+    if (hasMarker) {
+      this.rememberKnownProject(directoryPath, now + this.ttlMs)
+    } else {
+      this.knownProjectDirs.delete(directoryPath)
+    }
+    if (this.cache.size >= this.maxEntries && !this.cache.has(directoryPath)) {
+      const oldest = this.cache.keys().next()
+      if (!oldest.done) this.cache.delete(oldest.value)
+    }
+    this.cache.set(directoryPath, { hasMarker, expiresAt: now + this.ttlMs })
+    return hasMarker
+  }
+
+  private fallbackKnownProjectVerdict(directoryPath: string, now: number): boolean {
+    const knownUntil = this.knownProjectDirs.get(directoryPath)
+    if (knownUntil !== undefined && knownUntil > now) {
+      return true
+    }
+    if (knownUntil !== undefined) this.knownProjectDirs.delete(directoryPath)
+    return false
+  }
+
+  private async isInsideProjectAsync(directoryPath: string): Promise<boolean> {
+    let current = path.resolve(directoryPath)
+    while (holdsProjectMarker(current, ['.git'])) {
+      if (await this.directoryHasProjectMarkerAsync(current)) return true
+      const parent = path.dirname(current)
+      if (parent === current) return false
+      current = parent
+    }
+    return false
+  }
+
+  private async directoryHasProjectMarkerAsync(directoryPath: string): Promise<boolean> {
+    const now = this.now()
+    const cached = this.cache.get(directoryPath)
+    if (cached && cached.expiresAt > now) {
+      return cached.hasMarker
+    }
+    if (this.readdirSync) {
+      return this.directoryHasProjectMarker(directoryPath)
+    }
+    const existing = this.inFlightReads.get(directoryPath)
+    if (existing) return await existing
+
+    const probe = this.readdirAsync(directoryPath)
+      .then((names) => {
+        const hasMarker = holdsExtendedProjectMarker(directoryPath, names)
+        return this.storeMarkerVerdict(directoryPath, hasMarker, this.now())
+      })
+      .catch(() => {
+        const fallbackNow = this.now()
+        const hasMarker = this.fallbackKnownProjectVerdict(directoryPath, fallbackNow)
+        if (this.cache.size >= this.maxEntries && !this.cache.has(directoryPath)) {
+          const oldest = this.cache.keys().next()
+          if (!oldest.done) this.cache.delete(oldest.value)
+        }
+        this.cache.set(directoryPath, { hasMarker, expiresAt: fallbackNow + this.ttlMs })
+        return hasMarker
+      })
+      .finally(() => {
+        if (this.inFlightReads.get(directoryPath) === probe) {
+          this.inFlightReads.delete(directoryPath)
+        }
+      })
+    this.inFlightReads.set(directoryPath, probe)
+    return await probe
+  }
+
   private directoryHasProjectMarker(directoryPath: string): boolean {
     const now = this.now()
     const cached = this.cache.get(directoryPath)
@@ -181,23 +293,20 @@ export class FileWatchPathExclusionFilter {
       return cached.hasMarker
     }
 
+    if (!this.readdirSync) {
+      // Never block the Electron main thread with synchronous fs.readdirSync:
+      // return the retained known-project verdict immediately and warm asynchronously.
+      void this.directoryHasProjectMarkerAsync(directoryPath)
+      return this.fallbackKnownProjectVerdict(directoryPath, now)
+    }
+
     let hasMarker = false
     try {
       const names = this.readdirSync(directoryPath)
       hasMarker = holdsExtendedProjectMarker(directoryPath, names)
-      if (hasMarker) {
-        this.rememberKnownProject(directoryPath, now + this.ttlMs)
-      } else {
-        this.knownProjectDirs.delete(directoryPath)
-      }
+      return this.storeMarkerVerdict(directoryPath, hasMarker, now)
     } catch {
-      const knownUntil = this.knownProjectDirs.get(directoryPath)
-      if (knownUntil !== undefined && knownUntil > now) {
-        hasMarker = true
-      } else {
-        if (knownUntil !== undefined) this.knownProjectDirs.delete(directoryPath)
-        hasMarker = false
-      }
+      hasMarker = this.fallbackKnownProjectVerdict(directoryPath, now)
     }
 
     if (this.cache.size >= this.maxEntries && !this.cache.has(directoryPath)) {
@@ -297,6 +406,8 @@ export class FileSystemWatcherModule extends BaseModule {
         ? new MacOSFileWatcher({
             depth,
             ignored: options.ignored,
+            isExcludedAsync: (watchPath: string) =>
+              this.pathExclusionFilter.isExcludedAsync(watchPath),
             stabilityThresholdMs: FILE_WATCH_STABILITY_THRESHOLD_MS,
             pollIntervalMs: FILE_WATCH_POLL_INTERVAL_MS
           })

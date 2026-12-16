@@ -33,10 +33,26 @@ export type {
 // Existing message types (keep for reference, actual definitions in worker.ts)
 // ============================================================================
 
+export interface SearchIndexWorkerIdleMaintenanceConfig {
+  enabled?: boolean
+  quietMs?: number
+  walCheckpointIntervalMs?: number
+  walCheckpointWriteThreshold?: number
+  ftsOptimizeIntervalMs?: number
+  ftsOptimizeWriteThreshold?: number
+}
+
 export interface InitMessage {
   type: 'init'
   dbPath: string
   taskId: string
+  /**
+   * Optional lock-free foreground search counter (`SharedArrayBuffer` from `search-activity.ts`)
+   * passed in direct `worker_threads` mode so idle WAL checkpoint & FTS5 optimize yield
+   * instantaneously without IPC whenever CoreBox has an active foreground search.
+   */
+  foregroundSearchFlag?: SharedArrayBuffer
+  idleMaintenance?: SearchIndexWorkerIdleMaintenanceConfig
 }
 
 export interface ApplyProviderItemsMessage {
@@ -271,6 +287,36 @@ export interface VacuumResult {
   durationMs: number
 }
 
+export interface IdleMaintenanceMessage {
+  type: 'idleMaintenance'
+  taskId: string
+  force?: boolean
+  reason?: string
+}
+
+export interface IdleMaintenanceResult {
+  ran: boolean
+  skippedReason?:
+    | 'not-initialized'
+    | 'foreground-active'
+    | 'queue-busy'
+    | 'not-quiet'
+    | 'no-pending-writes'
+  walCheckpoint?: {
+    ran: boolean
+    busy: number
+    logFrames: number
+    checkpointedFrames: number
+    durationMs: number
+  }
+  ftsOptimize?: {
+    ran: boolean
+    durationMs: number
+    skippedReason?: string
+  }
+  durationMs: number
+}
+
 /**
  * Union of all search-index-worker message types.
  */
@@ -298,6 +344,7 @@ export type SearchIndexWorkerMessage =
   | ShutdownMessage
   | ExecWriteMessage
   | VacuumMessage
+  | IdleMaintenanceMessage
 
 // ============================================================================
 // Shared result types

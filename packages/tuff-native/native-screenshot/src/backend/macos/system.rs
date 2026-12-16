@@ -371,13 +371,32 @@ impl MacCaptureConfiguration {
 pub struct MacCapturedImage {
     pub width: u32,
     pub height: u32,
-    pub rgba_bytes: Vec<u8>,
+    pub pixel_format: crate::frame_cache::RawPixelFormat,
+    pub bytes: Vec<u8>,
 }
 
 pub fn request_capture_image<F>(
     filter: &MacContentFilter,
     configuration: &MacCaptureConfiguration,
     max_bytes: usize,
+    completion: F,
+) where
+    F: FnOnce(Result<MacCapturedImage, MacSystemError>) + Send + 'static,
+{
+    request_capture_image_with_format(
+        filter,
+        configuration,
+        max_bytes,
+        crate::frame_cache::RawPixelFormat::Rgba8,
+        completion,
+    );
+}
+
+pub fn request_capture_image_with_format<F>(
+    filter: &MacContentFilter,
+    configuration: &MacCaptureConfiguration,
+    max_bytes: usize,
+    pixel_format: crate::frame_cache::RawPixelFormat,
     completion: F,
 ) where
     F: FnOnce(Result<MacCapturedImage, MacSystemError>) + Send + 'static,
@@ -391,7 +410,7 @@ pub fn request_capture_image<F>(
             } else {
                 // SAFETY: The callback provides a valid CGImage for the duration of invocation;
                 // extraction copies all bytes before the autorelease pool drains.
-                unsafe { copy_bgra_image(&*image, max_bytes) }
+                unsafe { copy_cg_image_pixels(&*image, max_bytes, pixel_format) }
             };
             let callback = callback_completion
                 .lock()
@@ -515,9 +534,10 @@ where
     }
 }
 
-unsafe fn copy_bgra_image(
+unsafe fn copy_cg_image_pixels(
     image: &CGImage,
     max_bytes: usize,
+    pixel_format: crate::frame_cache::RawPixelFormat,
 ) -> Result<MacCapturedImage, MacSystemError> {
     let width = CGImage::width(Some(image));
     let height = CGImage::height(Some(image));
@@ -560,12 +580,63 @@ unsafe fn copy_bgra_image(
     }
     // SAFETY: CFData guarantees `byte_ptr` covers `length` immutable bytes while `data` is retained.
     let source = unsafe { std::slice::from_raw_parts(data.byte_ptr(), data_length) };
-    let rgba = bgra_rows_to_rgba(source, width, height, bytes_per_row, max_bytes)?;
+    let bytes = match pixel_format {
+        crate::frame_cache::RawPixelFormat::Bgra8 => {
+            bgra_rows_to_packed_bgra(source, width, height, bytes_per_row, max_bytes)?
+        }
+        crate::frame_cache::RawPixelFormat::Rgba8 => {
+            bgra_rows_to_rgba(source, width, height, bytes_per_row, max_bytes)?
+        }
+    };
     Ok(MacCapturedImage {
         width: u32::try_from(width).map_err(|_| MacSystemError::invalid_data())?,
         height: u32::try_from(height).map_err(|_| MacSystemError::invalid_data())?,
-        rgba_bytes: rgba,
+        pixel_format,
+        bytes,
     })
+}
+
+pub(crate) fn bgra_rows_to_packed_bgra(
+    source: &[u8],
+    width: usize,
+    height: usize,
+    bytes_per_row: usize,
+    max_bytes: usize,
+) -> Result<Vec<u8>, MacSystemError> {
+    let packed_row_bytes = width
+        .checked_mul(4)
+        .ok_or_else(MacSystemError::invalid_data)?;
+    let output_bytes = packed_row_bytes
+        .checked_mul(height)
+        .ok_or_else(MacSystemError::invalid_data)?;
+    let source_bytes = bytes_per_row
+        .checked_mul(height)
+        .ok_or_else(MacSystemError::invalid_data)?;
+    if width == 0
+        || height == 0
+        || bytes_per_row < packed_row_bytes
+        || source.len() < source_bytes
+        || output_bytes > max_bytes
+    {
+        return Err(MacSystemError::invalid_data());
+    }
+    let mut bgra_out = vec![0_u8; output_bytes];
+    for row in 0..height {
+        let source_row = &source[row * bytes_per_row..row * bytes_per_row + packed_row_bytes];
+        let dest_row = &mut bgra_out[row * packed_row_bytes..(row + 1) * packed_row_bytes];
+        dest_row.copy_from_slice(source_row);
+        // Unpremultiply only translucent pixels so opaque display captures run at pure memcpy speed
+        // while keeping exact straight-alpha channel parity with RGBA/PNG composition.
+        for px in dest_row.as_chunks_mut::<4>().0 {
+            let alpha = px[3];
+            if alpha != u8::MAX && alpha != 0 {
+                px[0] = unpremultiply(px[0], alpha);
+                px[1] = unpremultiply(px[1], alpha);
+                px[2] = unpremultiply(px[2], alpha);
+            }
+        }
+    }
+    Ok(bgra_out)
 }
 
 pub(crate) fn bgra_rows_to_rgba(

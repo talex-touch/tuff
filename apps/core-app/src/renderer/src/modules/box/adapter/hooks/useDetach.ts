@@ -12,7 +12,6 @@ import { CoreBoxEvents, DivisionBoxEvents, FlowEvents } from '@talex-touch/utils
 import { MetaOverlayEvents } from '@talex-touch/utils/transport/events/meta-overlay'
 import { onBeforeUnmount, onMounted, reactive, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { toast } from 'vue-sonner'
 import { createRendererLogger } from '../../../../utils/renderer-log'
 import {
   buildCoreBoxFlowPayload,
@@ -20,7 +19,8 @@ import {
   resolveFeaturePluginId
 } from '../../meta-actions/core-box-flow-payload'
 import { showCoreBoxFooterFeedback } from '../../meta-actions/footer-feedback'
-import { buildCoreBoxMetaShowRequest, isCoreBoxFooterShown } from './useKeyboard'
+import { buildCoreBoxMetaShowRequest } from './meta-show-request'
+import { isCoreBoxFooterShown } from './useKeyboard'
 
 export {
   buildCoreBoxFlowPayload,
@@ -38,6 +38,8 @@ interface UseDetachOptions {
   isUIMode: ComputedRef<boolean>
   activeActivations: ComputedRef<IProviderActivate[] | undefined>
   deactivateProvider: (id?: string) => Promise<void>
+  registerListeners?: boolean
+  t?: (key: string, params?: Record<string, unknown>) => string
 }
 
 interface DetachedFeatureInteraction {
@@ -164,8 +166,16 @@ function getActiveFeature(
 }
 
 export function useDetach(options: UseDetachOptions) {
-  const { searchVal, res, boxOptions, isUIMode, activeActivations, deactivateProvider } = options
-  const { t } = useI18n()
+  const {
+    searchVal,
+    res,
+    boxOptions,
+    isUIMode,
+    activeActivations,
+    deactivateProvider,
+    registerListeners = true
+  } = options
+  const t = options.t ?? useI18n().t
   const transport = useTuffTransport()
 
   async function getCurrentCoreBoxBounds(): Promise<{
@@ -218,13 +228,13 @@ export function useDetach(options: UseDetachOptions) {
               detachLog.warn('Failed to persist widget payload:', error)
             })
         }
-        toast.success(t('corebox.detached'))
+        showCoreBoxFooterFeedback(t('corebox.detached'))
       } else {
         throw new Error(response?.error?.message || 'Failed')
       }
     } catch (error) {
       detachLog.error('Failed:', error)
-      toast.error(t('corebox.detachFailed'))
+      showCoreBoxFooterFeedback(t('corebox.detachFailed'), 'error')
     }
   }
 
@@ -237,13 +247,13 @@ export function useDetach(options: UseDetachOptions) {
         await deactivateProvider(activation.id).catch((error) => {
           detachLog.warn('Detached UI view, but failed to deactivate provider:', error)
         })
-        toast.success(t('corebox.detached'))
+        showCoreBoxFooterFeedback(t('corebox.detached'))
       } else {
         throw new Error(response?.error?.message || 'Failed')
       }
     } catch (error) {
       detachLog.error('Failed:', error)
-      toast.error(t('corebox.detachFailed'))
+      showCoreBoxFooterFeedback(t('corebox.detachFailed'), 'error')
     }
   }
 
@@ -314,7 +324,10 @@ export function useDetach(options: UseDetachOptions) {
       if (response?.success) {
         showCoreBoxFooterFeedback(t('corebox.flowSent'))
       } else {
-        const permissionMessage = getFlowPermissionMessage(response?.error, t)
+        const permissionMessage = getFlowPermissionMessage(
+          response?.error,
+          t as Parameters<typeof getFlowPermissionMessage>[1]
+        )
         if (permissionMessage) {
           showCoreBoxFooterFeedback(permissionMessage, 'error')
           return
@@ -328,23 +341,6 @@ export function useDetach(options: UseDetachOptions) {
   }
 
   // Plugin WebContentsView shortcuts arrive through typed context notifications.
-  const unregDetach = transport.on(FlowEvents.triggerDetach, () => {
-    if (isUIMode.value && activeActivations.value?.length) {
-      void detachUIMode(activeActivations.value[0])
-      return
-    }
-    const activeFeature = getActiveFeature(activeActivations.value, boxOptions.data)
-    if (activeFeature) {
-      void detachFeature(activeFeature)
-    }
-  })
-
-  const unregFlow = transport.on(FlowEvents.triggerTransfer, () => {
-    const currentItem =
-      getActiveFeature(activeActivations.value, boxOptions.data) ?? res.value[boxOptions.focus]
-    if (currentItem) void openFlowPanel(currentItem)
-  })
-
   function handleDetachShortcut(): void {
     if (isUIMode.value && activeActivations.value?.length) {
       void detachUIMode(activeActivations.value[0])
@@ -356,8 +352,8 @@ export function useDetach(options: UseDetachOptions) {
     }
   }
 
-  function handleFlowShortcut(event: Event): void {
-    const detail = (event as CustomEvent<{ item?: TuffItem }>).detail
+  function handleFlowShortcut(event?: Event): void {
+    const detail = (event as CustomEvent<{ item?: TuffItem }> | undefined)?.detail
     // The key's own item first: `useKeyboard` resolves it from the live activations, then the
     // focused result. The box data keeps the last plugin feature after its view has gone; read
     // ahead of the key's item, it sent that feature instead of the result the user had picked.
@@ -368,22 +364,34 @@ export function useDetach(options: UseDetachOptions) {
     if (currentItem) void openFlowPanel(currentItem)
   }
 
-  onMounted(() => {
-    window.addEventListener('corebox:detach-item', handleDetachShortcut)
-    window.addEventListener('corebox:flow-item', handleFlowShortcut)
-  })
+  if (registerListeners) {
+    const unregDetach = transport.on(FlowEvents.triggerDetach, () => {
+      handleDetachShortcut()
+    })
 
-  onBeforeUnmount(() => {
-    unregDetach()
-    unregFlow()
-    window.removeEventListener('corebox:detach-item', handleDetachShortcut)
-    window.removeEventListener('corebox:flow-item', handleFlowShortcut)
-  })
+    const unregFlow = transport.on(FlowEvents.triggerTransfer, () => {
+      handleFlowShortcut()
+    })
+
+    onMounted(() => {
+      window.addEventListener('corebox:detach-item', handleDetachShortcut)
+      window.addEventListener('corebox:flow-item', handleFlowShortcut)
+    })
+
+    onBeforeUnmount(() => {
+      unregDetach()
+      unregFlow()
+      window.removeEventListener('corebox:detach-item', handleDetachShortcut)
+      window.removeEventListener('corebox:flow-item', handleFlowShortcut)
+    })
+  }
 
   return reactive({
     detachFeature,
     detachUIMode,
     openFlowPanel,
-    dispatchFlow
+    dispatchFlow,
+    handleDetachShortcut,
+    handleFlowShortcut
   })
 }

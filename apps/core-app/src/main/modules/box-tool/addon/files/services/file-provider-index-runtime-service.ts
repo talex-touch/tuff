@@ -64,6 +64,8 @@ export interface FileProviderIndexRuntimeServiceDeps {
   publishRecords: (entries: IndexWorkerFileResult[]) => Promise<number>
   /** Optional embeddings writer; see `FileProviderIndexFlushExecutorServiceDeps.indexEmbeddings`. */
   indexEmbeddings?: FileProviderIndexFlushExecutorServiceDeps['indexEmbeddings']
+  /** Optional non-blocking async embedding handoff (preferred over `indexEmbeddings`). */
+  enqueueEmbeddings?: FileProviderIndexFlushExecutorServiceDeps['enqueueEmbeddings']
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   logWarn: (message: string, error?: unknown, meta?: Record<string, unknown>) => void
   now?: () => number
@@ -86,6 +88,7 @@ export class FileProviderIndexRuntimeService {
   private readonly buildPersistEntries: FileProviderIndexRuntimeServiceDeps['buildPersistEntries']
   private readonly publishRecords: FileProviderIndexRuntimeServiceDeps['publishRecords']
   private readonly indexEmbeddings: FileProviderIndexRuntimeServiceDeps['indexEmbeddings']
+  private readonly enqueueEmbeddings: FileProviderIndexRuntimeServiceDeps['enqueueEmbeddings']
   private readonly logDebug: FileProviderIndexRuntimeServiceDeps['logDebug']
   private readonly logWarn: FileProviderIndexRuntimeServiceDeps['logWarn']
   private readonly now: () => number
@@ -125,6 +128,7 @@ export class FileProviderIndexRuntimeService {
     this.buildPersistEntries = deps.buildPersistEntries
     this.publishRecords = deps.publishRecords
     this.indexEmbeddings = deps.indexEmbeddings
+    this.enqueueEmbeddings = deps.enqueueEmbeddings
     this.logDebug = deps.logDebug
     this.logWarn = deps.logWarn
     this.now = deps.now ?? Date.now
@@ -181,6 +185,7 @@ export class FileProviderIndexRuntimeService {
       buildPersistEntries: this.buildPersistEntries,
       publishRecords: this.publishRecords,
       indexEmbeddings: this.indexEmbeddings,
+      enqueueEmbeddings: this.enqueueEmbeddings,
       recordStorageFailure: deps.recordStorageFailure,
       logDebug: this.logDebug,
       config: {

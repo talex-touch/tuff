@@ -1,7 +1,13 @@
 import type { IpcMainEvent } from 'electron'
 import type { Primitive } from './logger'
 import os from 'node:os'
-import { constants as perfConstants, PerformanceObserver, performance } from 'node:perf_hooks'
+import {
+  constants as perfConstants,
+  monitorEventLoopDelay,
+  PerformanceObserver,
+  performance,
+  type IntervalHistogram
+} from 'node:perf_hooks'
 import process from 'node:process'
 import { formatPayloadPreview } from '@talex-touch/utils/common/utils/payload-preview'
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
@@ -402,7 +408,7 @@ export class PerfMonitor {
   private severeLagWindowHits: number[] = []
   private lastSevereLagBurstAt = 0
   private severeLagBurstListeners = new Set<SevereLagBurstListener>()
-  private loopMonitorTimer: NodeJS.Timeout | null = null
+  private elDelayHistogram: IntervalHistogram | null = null
   private monitorStartedAt = 0
   private started = false
   private idleBudgetUnsubscribe: (() => void) | null = null
@@ -430,8 +436,75 @@ export class PerfMonitor {
   }
 
   getRecentEventLoopLagSnapshot(): EventLoopLagSnapshot | null {
+    this.sampleEventLoopDelay()
     if (!this.lastEventLoopLag) return null
     return { ...this.lastEventLoopLag }
+  }
+
+  /**
+   * Samples Node's native `perf_hooks.monitorEventLoopDelay` histogram on demand with zero
+   * 10 Hz `setInterval` wakeups.
+   */
+  sampleEventLoopDelay(): number {
+    const histogram = this.elDelayHistogram
+    if (!histogram) return 0
+
+    const maxNs = histogram.max
+    const now = performance.now()
+    const nowAt = Date.now()
+    const prevLoopTick = this.lastLoopTick || now
+    const prevWallTick = this.lastWallTick || nowAt
+    const monoDeltaMs = Math.max(0, now - prevLoopTick)
+    const wallDeltaMs = nowAt - prevWallTick
+    const cpuNow = process.cpuUsage()
+    const prevCpu = this.lastCpuUsage ?? cpuNow
+    const cpuUserMs = Math.max(0, Math.round((cpuNow.user - prevCpu.user) / 1000))
+    const cpuSystemMs = Math.max(0, Math.round((cpuNow.system - prevCpu.system) / 1000))
+    const cpuTotalMs = cpuUserMs + cpuSystemMs
+
+    this.lastLoopTick = now
+    this.lastWallTick = nowAt
+    this.lastCpuUsage = cpuNow
+    histogram.reset()
+
+    if (!Number.isFinite(maxNs) || maxNs <= 0) {
+      return 0
+    }
+    const lag = Math.max(0, maxNs / 1e6 - 20)
+    if (this.isLagFromSystemSleep(lag)) {
+      const durationSec = Math.round(lag / 1000)
+      const shouldLogSleep = this.shouldLog(
+        'event_loop.sleep_skip',
+        LOOP_SLEEP_SKIP_LOG_THROTTLE_MS,
+        nowAt
+      )
+      if (shouldLogSleep) {
+        loopPerfLog.info(
+          `System sleep/suspend detected (${durationSec}s) — skipping event loop lag report`
+        )
+      }
+      return 0
+    }
+
+    if (
+      PerfMonitor.STARTUP_LAG_GRACE_MS > 0 &&
+      nowAt - this.monitorStartedAt < PerfMonitor.STARTUP_LAG_GRACE_MS
+    ) {
+      return 0
+    }
+
+    recordEventLoopLagSample(lag)
+    if (lag >= LOOP_LAG_WARN_MS) {
+      const severity = lag >= LOOP_LAG_ERROR_MS ? 'error' : 'warn'
+      this.recordEventLoopLag(lag, severity, {
+        wallSkewMs: Math.round(wallDeltaMs - monoDeltaMs),
+        cpuUserMs,
+        cpuSystemMs,
+        cpuTotalMs,
+        cpuRatio: Number((cpuTotalMs / Math.max(1, monoDeltaMs)).toFixed(2))
+      })
+    }
+    return lag
   }
 
   private startActiveTimers(): void {
@@ -462,62 +535,17 @@ export class PerfMonitor {
       }
     }
 
-    if (!this.loopMonitorTimer) {
+    if (!this.elDelayHistogram && typeof monitorEventLoopDelay === 'function') {
       this.lastLoopTick = performance.now()
       this.lastWallTick = Date.now()
       this.lastCpuUsage = process.cpuUsage()
-      this.loopMonitorTimer = setInterval(() => {
-        const now = performance.now()
-        const nowAt = Date.now()
-        const prevLoopTick = this.lastLoopTick
-        const prevWallTick = this.lastWallTick
-        const monoDeltaMs = Math.max(0, now - prevLoopTick)
-        const wallDeltaMs = nowAt - prevWallTick
-        const expected = prevLoopTick + 100
-        const lag = Math.max(0, now - expected)
-        const cpuNow = process.cpuUsage()
-        const prevCpu = this.lastCpuUsage ?? cpuNow
-        const cpuUserMs = Math.max(0, Math.round((cpuNow.user - prevCpu.user) / 1000))
-        const cpuSystemMs = Math.max(0, Math.round((cpuNow.system - prevCpu.system) / 1000))
-        const cpuTotalMs = cpuUserMs + cpuSystemMs
-        this.lastLoopTick = now
-        this.lastWallTick = nowAt
-        this.lastCpuUsage = cpuNow
-
-        if (this.isLagFromSystemSleep(lag)) {
-          const durationSec = Math.round(lag / 1000)
-          const shouldLogSleep = this.shouldLog(
-            'event_loop.sleep_skip',
-            LOOP_SLEEP_SKIP_LOG_THROTTLE_MS,
-            nowAt
-          )
-          if (shouldLogSleep) {
-            loopPerfLog.info(
-              `System sleep/suspend detected (${durationSec}s) — skipping event loop lag report`
-            )
-          }
-          return
-        }
-
-        if (
-          PerfMonitor.STARTUP_LAG_GRACE_MS > 0 &&
-          nowAt - this.monitorStartedAt < PerfMonitor.STARTUP_LAG_GRACE_MS
-        ) {
-          return
-        }
-        recordEventLoopLagSample(lag)
-        if (lag >= LOOP_LAG_WARN_MS) {
-          const severity = lag >= LOOP_LAG_ERROR_MS ? 'error' : 'warn'
-          this.recordEventLoopLag(lag, severity, {
-            wallSkewMs: Math.round(wallDeltaMs - monoDeltaMs),
-            cpuUserMs,
-            cpuSystemMs,
-            cpuTotalMs,
-            cpuRatio: Number((cpuTotalMs / Math.max(1, monoDeltaMs)).toFixed(2))
-          })
-        }
-      }, 100)
-      this.loopMonitorTimer.unref?.()
+      try {
+        const histogram = monitorEventLoopDelay({ resolution: 20 })
+        histogram.enable()
+        this.elDelayHistogram = histogram
+      } catch {
+        this.elDelayHistogram = null
+      }
     }
 
     if (!pollingService.isRegistered(PERF_SUMMARY_TASK_ID)) {
@@ -566,9 +594,13 @@ export class PerfMonitor {
   private pauseActiveTimers(): void {
     pollingService.unregister(PERF_SUMMARY_TASK_ID)
     pollingService.unregister(PERF_HEAP_TASK_ID)
-    if (this.loopMonitorTimer) {
-      clearInterval(this.loopMonitorTimer)
-      this.loopMonitorTimer = null
+    if (this.elDelayHistogram) {
+      try {
+        this.elDelayHistogram.disable()
+      } catch {
+        // ignore histogram cleanup errors
+      }
+      this.elDelayHistogram = null
     }
     if (this.gcObserver) {
       try {
@@ -631,11 +663,12 @@ export class PerfMonitor {
     }
     const onResume = () => {
       this.systemResumedAt = Date.now()
-      // Reset the tick baseline so the first check after wake doesn't
+      // Reset the tick baseline & histogram so the first check after wake doesn't
       // produce a false positive lag equal to the sleep duration.
       this.lastLoopTick = performance.now()
       this.lastWallTick = Date.now()
       this.lastCpuUsage = process.cpuUsage()
+      this.elDelayHistogram?.reset()
       loopPerfLog.info('System resumed (powerMonitor)')
     }
 
@@ -1275,6 +1308,7 @@ export class PerfMonitor {
   }
 
   flushSummary(): void {
+    this.sampleEventLoopDelay()
     const snapshot = this.incidents.slice()
     if (snapshot.length === 0) return
 

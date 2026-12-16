@@ -32,6 +32,12 @@ const DEFAULT_CONTENT_SIZE_LIMIT_MB = 25
  * `content` column and its page overhead).
  */
 export const FILE_CONTENT_MAX_CHARS = 50_000
+/**
+ * Zero-read byte ceiling for plain-text / source-code files: any UTF-8 plain-text file
+ * larger than 150 KB exceeds the 50k-character indexing cap (or produces oversized bodies)
+ * and is skipped before opening or reading file bytes.
+ */
+export const PLAIN_TEXT_MAX_BYTES_PREFILTER = 150 * 1024
 /** `file_index_progress.last_error` of a file skipped for exceeding {@link FILE_CONTENT_MAX_CHARS}. */
 export const FILE_CONTENT_TOO_LONG_REASON = 'content-too-long'
 /**
@@ -571,6 +577,56 @@ export const IMAGE_EMBEDDING_EXTENSIONS = new Set([
   '.webp',
   '.gif',
   '.tiff'
+])
+
+/** Source-code extensions that are FTS-searchable by body text but never embedded or chunk-persisted. */
+export const NON_EMBEDDABLE_CODE_EXTENSIONS = new Set([
+  '.c',
+  '.cpp',
+  '.cc',
+  '.m',
+  '.mm',
+  '.hpp',
+  '.swift',
+  '.php',
+  '.rb',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.fish',
+  '.bat',
+  '.ps1',
+  '.sql',
+  '.js',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.vue',
+  '.py',
+  '.go',
+  '.rs',
+  '.java',
+  '.kt',
+  '.cs'
+])
+
+/** Uncompressed plain-text & code extensions eligible for zero-read >150 KB size pre-filtering. */
+export const PLAIN_TEXT_PREFILTER_EXTENSIONS = new Set([
+  '.txt',
+  '.md',
+  '.rtf',
+  '.json',
+  '.yaml',
+  '.yml',
+  '.xml',
+  '.csv',
+  '.log',
+  '.ini',
+  '.conf',
+  '.env',
+  '.html',
+  '.htm',
+  ...NON_EMBEDDABLE_CODE_EXTENSIONS
 ])
 export function getContentSizeLimitMB(extension: string): number {
   const metadata = EXTENSION_METADATA[extension]

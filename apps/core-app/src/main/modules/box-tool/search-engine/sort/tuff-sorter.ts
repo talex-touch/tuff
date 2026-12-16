@@ -213,6 +213,103 @@ function calculateFileMatchScore(
   return 0
 }
 
+function clampUnitInterval(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  return Math.min(Math.max(value, 0), 1)
+}
+
+/**
+ * Preserve rich provider ranking signals for files — Rust `NativeFileArena` (`pinyin`,
+ * `multi_token`, `path`, `fuzzy`, `typo`, `prefix`, `substring`) and SQLite FTS5 content/title
+ * BM25 (`ftsScore`) — on the file score ladder strictly below app title substring hits
+ * (`300 + APP_TITLE_SUBSTRING_INTENT_BONUS`) so apps remain protected while non-literal file hits
+ * (pinyin, subsequence, path, multi-term, content FTS5) keep their relevance ordering instead of
+ * collapsing to 0.
+ *
+ * Extension-only literal hits (`baseFileScore === FILE_EXTENSION_ONLY_MATCH_SCORE`) stay clamped
+ * at `40` unless backed by a genuine non-extension signal (`pinyin`, `path`, `multi_token`, or
+ * content `ftsScore`).
+ */
+function calculateFileProviderMatchScore(item: TuffItem, baseFileScore: number): number {
+  const searchMeta = item.meta?.extension?.search as
+    | {
+        matchKind?: unknown
+        fuzzyScore?: unknown
+        ftsScore?: unknown
+      }
+    | undefined
+  if (!searchMeta || typeof searchMeta !== 'object') return 0
+
+  const isExtensionOnlyHit = baseFileScore === FILE_EXTENSION_ONLY_MATCH_SCORE
+  const matchKind =
+    typeof searchMeta.matchKind === 'string' ? searchMeta.matchKind.trim().toLowerCase() : ''
+  const fuzzyScore = clampUnitInterval(searchMeta.fuzzyScore)
+  const ftsScore = clampUnitInterval(searchMeta.ftsScore)
+
+  let bestScore = 0
+
+  if (ftsScore > 0) {
+    // Content / FTS5 BM25 hits rank in [120..260], preserving FTS5 order while staying below app
+    // substring matches.
+    bestScore = Math.max(bestScore, 120 + ftsScore * 140)
+  }
+
+  switch (matchKind) {
+    case 'exact':
+      if (!isExtensionOnlyHit) {
+        bestScore = Math.max(bestScore, FILE_STEM_EXACT_MATCH_SCORE)
+      }
+      break
+    case 'prefix':
+    case 'word-prefix':
+    case 'word_prefix':
+      if (!isExtensionOnlyHit) {
+        bestScore = Math.max(bestScore, 200 + fuzzyScore * 60)
+      }
+      break
+    case 'pinyin':
+      bestScore = Math.max(bestScore, 200 + fuzzyScore * 90)
+      break
+    case 'pinyin-initial':
+    case 'pinyin_initial':
+      bestScore = Math.max(bestScore, 170 + fuzzyScore * 70)
+      break
+    case 'multi_token':
+    case 'multi-token':
+    case 'multi-term':
+      bestScore = Math.max(bestScore, 180 + fuzzyScore * 90)
+      break
+    case 'path':
+      bestScore = Math.max(bestScore, 140 + fuzzyScore * 80)
+      break
+    case 'substring':
+      if (!isExtensionOnlyHit) {
+        bestScore = Math.max(bestScore, 130 + fuzzyScore * 60)
+      }
+      break
+    case 'fuzzy':
+      if (!isExtensionOnlyHit) {
+        bestScore = Math.max(bestScore, 90 + fuzzyScore * 110)
+      }
+      break
+    case 'typo':
+      if (!isExtensionOnlyHit) {
+        bestScore = Math.max(bestScore, 75 + fuzzyScore * 85)
+      }
+      break
+    case 'filter':
+      bestScore = Math.max(bestScore, FILE_EXTENSION_ONLY_MATCH_SCORE)
+      break
+    default:
+      if (!isExtensionOnlyHit && fuzzyScore > 0) {
+        bestScore = Math.max(bestScore, 80 + fuzzyScore * 100)
+      }
+      break
+  }
+
+  return bestScore
+}
+
 function calculateFileSemanticMatchScore(item: TuffItem): number {
   if (item.scoring?.match_details?.type !== 'semantic') return 0
 
@@ -358,8 +455,10 @@ function calculateMatchScoreWithPrepared(
   if (titleLower === normalizedKey) return 1000
 
   if (isFileItem(item)) {
+    const baseFileScore = calculateFileMatchScore(item, titleLower, ctx)
     return Math.max(
-      calculateFileMatchScore(item, titleLower, ctx),
+      baseFileScore,
+      calculateFileProviderMatchScore(item, baseFileScore),
       calculateFileSemanticMatchScore(item)
     )
   }

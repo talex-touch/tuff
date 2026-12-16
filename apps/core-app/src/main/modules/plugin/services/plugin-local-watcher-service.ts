@@ -84,6 +84,7 @@ export interface LocalPluginWatcherCallbacksDeps {
   loadPlugin: (pluginName: string) => Promise<boolean>
   unloadPlugin: (pluginName: string) => Promise<boolean>
   loadPersistedState: () => Promise<void>
+  onInitialPluginsLoaded?: () => void
   pluginTag: (name: string) => string
   log: LocalPluginWatcherLogger
   existsSync?: (targetPath: string) => boolean
@@ -194,7 +195,12 @@ export function createLocalPluginWatcherCallbacks(deps: LocalPluginWatcherCallba
           await plugin.enable()
         }
       } else if (baseName === 'README.md') {
-        plugin.readme = readFileSync(filePath, 'utf-8')
+        const nextReadme = readFileSync(filePath, 'utf-8')
+        if (typeof plugin.invalidateReadmeCache === 'function') {
+          plugin.invalidateReadmeCache(nextReadme)
+        } else {
+          plugin.readme = nextReadme
+        }
 
         deps.transport.broadcast(PluginEvents.push.reloadReadme, {
           source: 'disk',
@@ -257,6 +263,7 @@ export function createLocalPluginWatcherCallbacks(deps: LocalPluginWatcherCallba
         `Waiting for ${deps.initialLoadPromises.length} initial plugin load operation(s)...`
       )
       await Promise.allSettled(deps.initialLoadPromises)
+      deps.onInitialPluginsLoaded?.()
       deps.log.info('All initial plugins loaded.')
       await deps.loadPersistedState()
     },

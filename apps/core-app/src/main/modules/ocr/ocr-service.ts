@@ -12,9 +12,10 @@ import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { pollingService } from '@talex-touch/utils/common/utils/polling'
+import { resolveLocalFilePath, toTfileUrl } from '@talex-touch/utils/network'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
-import { and, desc, eq, inArray, isNull, lte, lt, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, lte, lt, or, sql } from 'drizzle-orm'
 import type { ScheduleOptions } from '../../db/db-write-scheduler'
 import { dbWriteScheduler } from '../../db/db-write-scheduler'
 import { scheduleAuxWrite } from '../../db/db-write'
@@ -32,6 +33,7 @@ import {
   getCapabilityOptions,
   getCapabilityPrompt
 } from '../ai/intelligence-config'
+import * as intelligenceSdk from '../ai/intelligence-sdk'
 import { tuffIntelligence } from '../ai/intelligence-sdk'
 import { readUsageLimitInfo, USAGE_LIMIT_REACHED_CODE } from '../ai/usage-ledger/usage-limits'
 import { windowManager } from '../box-tool/core-box/window'
@@ -40,6 +42,7 @@ import { databaseModule } from '../database'
 import { notificationModule } from '../notification'
 import { getPermissionModule } from '../permission'
 import { idleBudgetCoordinator, isStatePausedFor } from '../../service/idle-budget-coordinator'
+import { tempFileService } from '../../service/temp-file.service'
 import {
   computeOcrConfigPersistSignature,
   getOcrConfigWriteLabel,
@@ -47,12 +50,16 @@ import {
   shouldSkipOcrConfigPersist,
   type OcrConfigPersistOptions
 } from './ocr-config-policy'
+import { WARM_RUST_OCR_HELPER_SLOTS, type OcrRecognitionQuality } from './ocr-runtime'
 
 export interface ClipboardOcrPayload {
   clipboardId: number
   item: IClipboardItem
   formats: string[]
   languageHint?: string
+  /** Priority > 0 marks interactive/user-initiated OCR, bypassing background 10s/5s pacing. */
+  priority?: number
+  quality?: OcrRecognitionQuality
 }
 
 interface AgentJobPayload {
@@ -63,12 +70,15 @@ interface AgentJobPayload {
     type: 'data-url' | 'file' | 'clipboard'
     dataUrl?: string
     filePath?: string
+    tfileUrl?: string
+    managedTempFile?: boolean
   }
   options: {
     language?: string
     tesseditPagesegMode?: number
     config?: Record<string, string | number | boolean>
     prompt?: string
+    quality?: OcrRecognitionQuality
   }
 }
 
@@ -97,8 +107,15 @@ const ocrDashboardEvent = defineRawEvent<
   }
 >('ocr:dashboard')
 const WORKER_CONCURRENCY = 1
+const INTERACTIVE_WORKER_CONCURRENCY = WARM_RUST_OCR_HELPER_SLOTS
+const INTERACTIVE_OCR_PRIORITY = 10
 const OCR_MIN_START_INTERVAL_MS = 10_000
 const OCR_COMPLETION_COOLDOWN_MS = 5_000
+const OCR_TEMP_NAMESPACE = 'ocr-queue'
+const OCR_TEMP_RETENTION_MS = 24 * 60 * 60 * 1000
+// Spill data URLs larger than 4 KiB into managed temp files so SQLite `ocr_jobs.meta` never
+// embeds multi-MB base64 strings while tiny fixtures remain inline when temp storage is unavailable.
+const INLINE_DATA_URL_SPILL_THRESHOLD_BYTES = 4096
 // Cold macOS Vision warmup under startup contention routinely approaches 30s; give the
 // background clipboard queue a 45s ceiling so warmup finishes once instead of killing at 30s.
 const OCR_BACKGROUND_INVOKE_TIMEOUT_MS = 45_000
@@ -173,6 +190,33 @@ function isDataUrl(value: string): boolean {
   return /^data:[^,]+,/.test(value)
 }
 
+function decodeDataUrlToBuffer(dataUrl: string): { buffer: Buffer; ext: string } | null {
+  const match = /^data:([^;,]+)?(?:;charset=[^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl)
+  if (!match) return null
+  const mime = (match[1] ?? 'image/png').toLowerCase()
+  const isBase64 = Boolean(match[2])
+  const rawPayload = match[3] ?? ''
+  const extByMime: Record<string, string> = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/webp': 'webp',
+    'image/bmp': 'bmp',
+    'image/gif': 'gif',
+    'image/tiff': 'tiff',
+    'image/heic': 'heic'
+  }
+  const ext = extByMime[mime] ?? 'png'
+  try {
+    const buffer = isBase64
+      ? Buffer.from(rawPayload, 'base64')
+      : Buffer.from(decodeURIComponent(rawPayload), 'utf8')
+    return buffer.byteLength > 0 ? { buffer, ext } : null
+  } catch {
+    return null
+  }
+}
+
 function estimateDataUrlBytes(dataUrl: string): number {
   const prefixIndex = dataUrl.indexOf(',')
   if (prefixIndex === -1) {
@@ -217,6 +261,8 @@ class OcrService {
   private pollTaskId = 'ocr-service:dispatcher'
   private processing = false
   private activeJobs = new Map<number, Promise<void>>()
+  private pendingEmbeddings = new Set<Promise<void>>()
+  private tempNamespaceRegistered = false
   private nextDispatchAt = 0
   private queueDisabledUntil: number | null = null
   private queueDisableReason: string | null = null
@@ -288,7 +334,9 @@ class OcrService {
     this.db = databaseModule.getAuxDb()
 
     this.registerChannels()
-    ensureIntelligenceConfigLoaded()
+    if (this.isIntelligenceReady()) {
+      ensureIntelligenceConfigLoaded()
+    }
 
     if (!this.idleBudgetUnsubscribe) {
       this.idleBudgetUnsubscribe = idleBudgetCoordinator.subscribe((snapshot) => {
@@ -570,7 +618,38 @@ class OcrService {
     }
   }
 
+  public isIntelligenceReady(): boolean {
+    try {
+      const check = (
+        intelligenceSdk as { isIntelligenceProviderManagerInitialized?: () => boolean }
+      ).isIntelligenceProviderManagerInitialized
+      return typeof check === 'function' ? check() : true
+    } catch {
+      return true
+    }
+  }
+
+  public onIntelligenceReady(listener: () => void): () => void {
+    try {
+      const subscribe = (
+        intelligenceSdk as {
+          onIntelligenceProviderManagerReady?: (cb: () => void) => () => void
+        }
+      ).onIntelligenceProviderManagerReady
+      if (typeof subscribe === 'function') {
+        return subscribe(listener)
+      }
+    } catch {
+      // Partial test mocks of intelligence-sdk omit readiness hooks; treat as ready.
+    }
+    listener()
+    return () => {}
+  }
+
   async start(): Promise<void> {
+    if (!this.isIntelligenceReady()) {
+      return
+    }
     this.ensureInitialized()
     await this.processQueue()
   }
@@ -579,6 +658,78 @@ class OcrService {
     listener: (clipboardId: number, patch: Record<string, unknown>) => void
   ): void {
     this.clipboardMetaListener = listener
+  }
+
+  public async flushPendingEmbeddings(): Promise<void> {
+    while (this.pendingEmbeddings.size > 0) {
+      await Promise.allSettled(Array.from(this.pendingEmbeddings))
+    }
+  }
+
+  private ensureTempNamespace(): void {
+    if (this.tempNamespaceRegistered) return
+    try {
+      if (!tempFileService.getNamespaceConfig(OCR_TEMP_NAMESPACE)) {
+        tempFileService.registerNamespace({
+          namespace: OCR_TEMP_NAMESPACE,
+          retentionMs: OCR_TEMP_RETENTION_MS,
+          automaticCleanup: true
+        })
+      }
+      tempFileService.startCleanup()
+      this.tempNamespaceRegistered = true
+    } catch {
+      // Best-effort in isolated unit test harnesses without filesystem temp service.
+    }
+  }
+
+  private async spillDataUrlToTempFile(
+    dataUrl: string
+  ): Promise<{ filePath: string; tfileUrl: string } | null> {
+    const decoded = decodeDataUrlToBuffer(dataUrl)
+    if (!decoded) return null
+    try {
+      this.ensureTempNamespace()
+      const created = await tempFileService.createFile({
+        namespace: OCR_TEMP_NAMESPACE,
+        ext: decoded.ext,
+        buffer: decoded.buffer,
+        prefix: 'ocr-job'
+      })
+      return {
+        filePath: created.path,
+        tfileUrl: toTfileUrl(created.path)
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private cleanupManagedTempSourceFromMeta(metaJson: string | null | undefined): void {
+    if (!metaJson) return
+    try {
+      const parsed = JSON.parse(metaJson) as {
+        source?: { type?: string; filePath?: string; managedTempFile?: boolean }
+      }
+      if (parsed?.source?.managedTempFile && typeof parsed.source.filePath === 'string') {
+        void tempFileService
+          .deleteFileFromNamespaces(parsed.source.filePath, [OCR_TEMP_NAMESPACE])
+          .catch(() => false)
+      }
+    } catch {
+      // ignore malformed metadata on cleanup
+    }
+  }
+
+  async enqueueInteractive(payload: ClipboardOcrPayload): Promise<void> {
+    await this.enqueueFromClipboard({
+      ...payload,
+      priority:
+        typeof payload.priority === 'number' && payload.priority > 0
+          ? payload.priority
+          : INTERACTIVE_OCR_PRIORITY,
+      quality: payload.quality ?? 'accurate'
+    })
   }
 
   async enqueueFromClipboard(payload: ClipboardOcrPayload): Promise<void> {
@@ -630,10 +781,16 @@ class OcrService {
       }
     }
 
+    const priority =
+      typeof payload.priority === 'number' && Number.isFinite(payload.priority)
+        ? Math.max(0, Math.floor(payload.priority))
+        : 0
+
     await this.withDbWrite('ocr.jobs.enqueue', (db) =>
       db.insert(ocrJobs).values({
         clipboardId,
         status: 'pending',
+        priority,
         attempts: 0,
         payloadHash: payloadHash ?? null,
         meta: JSON.stringify({
@@ -651,6 +808,9 @@ class OcrService {
 
     if (source.type === 'file' && source.filePath) {
       initialMeta.ocr_source_file = source.filePath
+    }
+    if (source.type === 'file' && source.tfileUrl) {
+      initialMeta.ocr_source_tfile = source.tfileUrl
     }
 
     await this.updateClipboardMeta(clipboardId, initialMeta)
@@ -696,14 +856,35 @@ class OcrService {
             `[OCR] Image payload too large: ${estimatedBytes} > ${MAX_OCR_IMAGE_BYTES}`
           )
         }
+        const payloadHash = dataUrlToHash(content)
+        const baseOptions: AgentJobPayload['options'] = {
+          language: resolveClipboardOcrLanguageHint(payload.languageHint),
+          ...(payload.quality ? { quality: payload.quality } : {})
+        }
+        if (estimatedBytes > INLINE_DATA_URL_SPILL_THRESHOLD_BYTES) {
+          const spilled = await this.spillDataUrlToTempFile(content)
+          if (spilled) {
+            return {
+              clipboardId,
+              source: {
+                type: 'file',
+                filePath: spilled.filePath,
+                tfileUrl: spilled.tfileUrl,
+                managedTempFile: true
+              },
+              options: baseOptions,
+              payloadHash
+            }
+          }
+        }
         return {
           clipboardId,
           source: {
             type: 'data-url',
             dataUrl: content
           },
-          options: { language: resolveClipboardOcrLanguageHint(payload.languageHint) },
-          payloadHash: dataUrlToHash(content)
+          options: baseOptions,
+          payloadHash
         }
       }
 
@@ -716,9 +897,13 @@ class OcrService {
         clipboardId,
         source: {
           type: 'file',
-          filePath: content
+          filePath: content,
+          tfileUrl: toTfileUrl(content)
         },
-        options: { language: resolveClipboardOcrLanguageHint(payload.languageHint) },
+        options: {
+          language: resolveClipboardOcrLanguageHint(payload.languageHint),
+          ...(payload.quality ? { quality: payload.quality } : {})
+        },
         payloadHash: fileHashKey(content)
       }
     }
@@ -853,12 +1038,16 @@ class OcrService {
       throw new Error('[OCR] Clipboard payload type not supported for OCR')
     }
 
-    if (source.type === 'file' && source.filePath) {
-      await this.ensureImageFileWithinBudget(
-        source.filePath,
-        '[OCR] Clipboard image source file does not exist'
-      )
-      return { type: 'file', filePath: source.filePath }
+    if (source.type === 'file') {
+      const resolvedFilePath =
+        source.filePath || (source.tfileUrl ? resolveLocalFilePath(source.tfileUrl) : '')
+      if (resolvedFilePath) {
+        await this.ensureImageFileWithinBudget(
+          resolvedFilePath,
+          '[OCR] Clipboard image source file does not exist'
+        )
+        return { type: 'file', filePath: resolvedFilePath }
+      }
     }
 
     throw new Error('[OCR] Unsupported source payload for agent invocation')
@@ -867,7 +1056,7 @@ class OcrService {
   private async processQueue(): Promise<void> {
     if (this.processing) return
     if (!this.db) return
-    if (Date.now() < this.nextDispatchAt) return
+    if (this.activeJobs.size >= INTERACTIVE_WORKER_CONCURRENCY) return
 
     // Claimed before the first await. isQueueDisabled() reads config, so two callers arriving
     // during it both used to pass the check above and both enter the loop, dispatching the same
@@ -877,23 +1066,29 @@ class OcrService {
     try {
       if (await this.isQueueDisabled()) return
 
-      while (this.activeJobs.size < WORKER_CONCURRENCY) {
-        if (Date.now() < this.nextDispatchAt) break
+      while (this.activeJobs.size < INTERACTIVE_WORKER_CONCURRENCY) {
+        const allowBackground =
+          this.activeJobs.size < WORKER_CONCURRENCY && Date.now() >= this.nextDispatchAt
         if (await this.isQueueDisabled()) {
           break
         }
 
         const now = new Date()
+        const baseConditions = [
+          eq(ocrJobs.status, 'pending'),
+          lt(ocrJobs.attempts, MAX_ATTEMPTS),
+          or(isNull(ocrJobs.nextRetryAt), lte(ocrJobs.nextRetryAt, now))
+        ]
+        // Interactive OCR (priority > 0) bypasses artificial 10s/5s background pacing and uses
+        // the 2-slot warm binary helper capacity; background clipboard jobs preserve rate limits.
+        if (!allowBackground) {
+          baseConditions.push(gt(ocrJobs.priority, 0))
+        }
+
         const readyJobs = await this.db
           .select()
           .from(ocrJobs)
-          .where(
-            and(
-              eq(ocrJobs.status, 'pending'),
-              lt(ocrJobs.attempts, MAX_ATTEMPTS),
-              or(isNull(ocrJobs.nextRetryAt), lte(ocrJobs.nextRetryAt, now))
-            )
-          )
+          .where(and(...baseConditions))
           .orderBy(desc(ocrJobs.priority), ocrJobs.queuedAt)
           .limit(1)
 
@@ -902,7 +1097,7 @@ class OcrService {
         }
 
         const job = readyJobs[0]
-
+        const isInteractive = (job.priority ?? 0) > 0
         const attemptCount = (job.attempts ?? 0) + 1
 
         // Never skipped, however deep the write queue is. This row is what bounds retries: if the
@@ -911,8 +1106,7 @@ class OcrService {
         // native OCR child process is re-dispatched every poll, forever, across launches (#645).
         //
         // Marked critical and non-droppable rather than bypassing the scheduler, so it still
-        // queues behind ordering rules instead of jumping them. The cost is one UPDATE per
-        // dispatch, and WORKER_CONCURRENCY is 1.
+        // queues behind ordering rules instead of jumping them.
         await this.withDbWrite(
           'ocr.jobs.start',
           (db) =>
@@ -938,7 +1132,9 @@ class OcrService {
           at: new Date().toISOString()
         })
 
-        this.nextDispatchAt = Date.now() + OCR_MIN_START_INTERVAL_MS
+        if (!isInteractive) {
+          this.nextDispatchAt = Date.now() + OCR_MIN_START_INTERVAL_MS
+        }
         const task = this.runAgentJob(job.id!, job)
           .catch(async (error) => {
             await this.failJob(
@@ -950,11 +1146,13 @@ class OcrService {
           })
           .finally(() => {
             this.activeJobs.delete(job.id!)
-            // The existing dispatcher poll resumes pending jobs; no immediate drain or extra timer.
-            this.nextDispatchAt = Math.max(
-              this.nextDispatchAt,
-              Date.now() + OCR_COMPLETION_COOLDOWN_MS
-            )
+            if (!isInteractive) {
+              // The existing dispatcher poll resumes background jobs; no immediate drain or extra timer.
+              this.nextDispatchAt = Math.max(
+                this.nextDispatchAt,
+                Date.now() + OCR_COMPLETION_COOLDOWN_MS
+              )
+            }
           })
 
         this.activeJobs.set(job.id!, task)
@@ -1001,7 +1199,8 @@ class OcrService {
         metadata: {
           jobId,
           clipboardId: job.clipboardId,
-          payloadHash: job.payloadHash
+          payloadHash: job.payloadHash,
+          ...(parsed.options?.quality ? { quality: parsed.options.quality } : {})
         }
       }
 
@@ -1077,6 +1276,7 @@ class OcrService {
         ocr_next_retry_at: null
       })
     }
+    this.cleanupManagedTempSourceFromMeta(job.meta)
   }
 
   private classifyRetryableAgentError(error: unknown): string | null {
@@ -1192,7 +1392,9 @@ class OcrService {
 
     const keywords = this.normalizeKeywords(result.keywords, result.text)
     const summary = this.buildSummary(trimmedTextForDb)
-    const embedding = await this.generateEmbedding(trimmedTextForDb)
+    const shouldGenerateEmbedding =
+      trimmedTextForDb.length >= 8 &&
+      Boolean(getCapabilityOptions('embedding.generate')?.allowedProviderIds?.length)
 
     const trimmedTextForMeta =
       result.text.length > MAX_OCR_META_TEXT_CHARS
@@ -1219,7 +1421,7 @@ class OcrService {
       rawHash = createHash('sha256').update(rawSnippet).digest('hex')
     }
 
-    const extra = {
+    const extra: Record<string, unknown> = {
       keywords,
       blocks,
       summary,
@@ -1229,7 +1431,8 @@ class OcrService {
       textTruncated,
       rawHash,
       rawSnippet,
-      embedding,
+      embedding: null,
+      embeddingStatus: shouldGenerateEmbedding ? 'pending' : 'skipped',
       provider: invocation.provider,
       model: invocation.model,
       usage: invocation.usage
@@ -1258,6 +1461,8 @@ class OcrService {
       })
     )
 
+    this.cleanupManagedTempSourceFromMeta(job.meta)
+
     if (job.clipboardId) {
       const tags = detectClipboardTags({ type: 'text', content: result.text })
       await this.updateClipboardMeta(job.clipboardId, {
@@ -1275,7 +1480,7 @@ class OcrService {
         ocr_usage_completion: invocation.usage.completionTokens,
         ocr_last_error: null,
         ocr_retry_count: job.attempts ?? 0,
-        ocr_embedding_status: embedding ? 'generated' : 'skipped',
+        ocr_embedding_status: shouldGenerateEmbedding ? 'pending' : 'skipped',
         ...(tags.length > 0 ? { tags, tag_search_terms: getClipboardTagSearchTerms(tags) } : {})
       })
 
@@ -1289,6 +1494,54 @@ class OcrService {
         at: new Date().toISOString()
       })
     }
+
+    // Decouple embedding inference asynchronously off the OCR commit critical path so recognized
+    // text is immediately searchable and visible to the user without blocking on model inference.
+    if (shouldGenerateEmbedding) {
+      this.scheduleAsyncEmbedding(jobId, job.clipboardId ?? null, trimmedTextForDb, extra)
+    }
+  }
+
+  private scheduleAsyncEmbedding(
+    jobId: number,
+    clipboardId: number | null,
+    text: string,
+    baseExtra: Record<string, unknown>
+  ): void {
+    const task = (async () => {
+      const embedding = await this.generateEmbedding(text)
+      const status = embedding ? 'generated' : 'skipped'
+      if (!this.db) return
+
+      if (embedding) {
+        const updatedExtra = {
+          ...baseExtra,
+          embedding,
+          embeddingStatus: status
+        }
+        await this.withDbWrite(
+          'ocr.persist.embedding',
+          (db) =>
+            db
+              .update(ocrResults)
+              .set({ extra: JSON.stringify(updatedExtra) })
+              .where(eq(ocrResults.jobId, jobId)),
+          { dropPolicy: 'drop' }
+        ).catch(() => {})
+      }
+
+      if (clipboardId) {
+        await this.updateClipboardMeta(clipboardId, {
+          ocr_embedding_status: status
+        }).catch(() => {})
+      }
+    })()
+      .catch(() => {})
+      .finally(() => {
+        this.pendingEmbeddings.delete(task)
+      })
+
+    this.pendingEmbeddings.add(task)
   }
 
   private buildSummary(text: string): string {
@@ -1525,6 +1778,7 @@ class OcrService {
     await this.recordJobFailure(reason)
 
     if (status === 'failed') {
+      this.cleanupManagedTempSourceFromMeta(job.meta)
       void details
     } else if (!nextRetryAt || nextRetryAt.getTime() <= Date.now()) {
       setImmediate(() => {

@@ -7,6 +7,7 @@ import {
   isAuthoritativePluginContext,
 } from "../transport/security/plugin-identity";
 import { TuffMainTransport } from "../transport/sdk/main-transport";
+import { UNIFIED_RPC_INVOKE_CHANNEL } from "../transport/sdk/constants";
 import { defineRawEvent } from "../transport/event/builder";
 import { PluginEvents } from "../transport/events";
 import { TerminalEvents } from "../transport/events/terminal";
@@ -134,10 +135,16 @@ describe("TuffMainTransport caller identity", () => {
     });
 
     const invokeHandler = ipcHandle.mock.calls.find(
-      ([eventName]) => eventName === event.toEventName(),
+      ([eventName]) => eventName === UNIFIED_RPC_INVOKE_CHANNEL,
     )?.[1];
     expect(invokeHandler).toBeTypeOf("function");
-    await invokeHandler({ sender: { id: 52 } }, {});
+    expect(
+      ipcHandle.mock.calls.filter(([eventName]) => eventName === event.toEventName()),
+    ).toHaveLength(0);
+    await invokeHandler(
+      { sender: { id: 52 } },
+      { event: event.toEventName(), payload: {} },
+    );
 
     expect(keyManager.resolveSenderIdentity).toHaveBeenCalledWith(
       expect.objectContaining({ id: 52 }),

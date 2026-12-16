@@ -4,7 +4,7 @@ import { hashFileContentChunk } from './services/file-content-match'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type * as schema from '../../../../db/schema'
 import { performance } from 'node:perf_hooks'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { eq, and, gt, inArray, isNull, or, sql } from 'drizzle-orm'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import {
@@ -154,13 +154,109 @@ async function generateFileEmbedding(
   return { vector: result.result, model: result.model || 'unknown' }
 }
 
-function usableVector(vector: number[]): boolean {
-  return (
-    Array.isArray(vector) &&
-    vector.length > 0 &&
-    vector.every(Number.isFinite) &&
-    vector.some((value) => value !== 0)
-  )
+interface EmbeddingBatchPort {
+  generateBatch?: (
+    payload: { texts: string[]; model?: string },
+    options?: Record<string, unknown>
+  ) => Promise<
+    | Array<{ result?: number[]; vector?: number[]; vectorFloat32?: Float32Array; model?: string }>
+    | {
+        results?: Array<{
+          result?: number[]
+          vector?: number[]
+          vectorFloat32?: Float32Array
+          model?: string
+        }>
+        result?: number[][]
+        model?: string
+      }
+  >
+}
+
+function readStoredVectorAnyDimension(value: unknown): number[] | null {
+  if (Array.isArray(value)) {
+    return usableVector(value) ? (value as number[]) : null
+  }
+  if (typeof value === 'string') {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(value)
+    } catch {
+      return null
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) return null
+    const decoded = readStoredVector(value, parsed.length)
+    return decoded && usableVector(decoded) ? Array.from(decoded) : null
+  }
+  const byteLength =
+    value instanceof ArrayBuffer
+      ? value.byteLength
+      : ArrayBuffer.isView(value)
+        ? value.byteLength
+        : 0
+  if (
+    byteLength < Float32Array.BYTES_PER_ELEMENT ||
+    byteLength % Float32Array.BYTES_PER_ELEMENT !== 0
+  ) {
+    return null
+  }
+  const dimension = byteLength / Float32Array.BYTES_PER_ELEMENT
+  const decoded = readStoredVector(value, dimension)
+  return decoded && usableVector(decoded) ? Array.from(decoded) : null
+}
+
+async function generateFileEmbeddingsBatch(
+  texts: readonly string[],
+  signal?: AbortSignal
+): Promise<Array<{ vector: number[]; model: string }> | null> {
+  if (texts.length === 0) return []
+  const embeddingPort = requireBoxToolIntelligence().embedding as unknown as EmbeddingBatchPort
+  if (typeof embeddingPort.generateBatch !== 'function') return null
+  const options = { ...filesEmbeddingOptions(), signal }
+  const response = await embeddingPort.generateBatch({ texts: [...texts] }, options)
+  if (Array.isArray(response)) {
+    if (response.length !== texts.length) return null
+    return response.map((entry) => ({
+      vector: entry.vectorFloat32
+        ? Array.from(entry.vectorFloat32)
+        : Array.isArray(entry.vector)
+          ? entry.vector
+          : Array.isArray(entry.result)
+            ? entry.result
+            : [],
+      model: entry.model || 'unknown'
+    }))
+  }
+  if (response && typeof response === 'object') {
+    if (Array.isArray(response.results) && response.results.length === texts.length) {
+      return response.results.map((entry) => ({
+        vector: entry.vectorFloat32
+          ? Array.from(entry.vectorFloat32)
+          : Array.isArray(entry.vector)
+            ? entry.vector
+            : Array.isArray(entry.result)
+              ? entry.result
+              : [],
+        model: entry.model || response.model || 'unknown'
+      }))
+    }
+    if (Array.isArray(response.result) && response.result.length === texts.length) {
+      const model = response.model || 'unknown'
+      return response.result.map((vector) => ({ vector, model }))
+    }
+  }
+  return null
+}
+
+function usableVector(vector: ArrayLike<number> | null | undefined): boolean {
+  if (!vector || typeof vector.length !== 'number' || vector.length === 0) return false
+  let hasNonZero = false
+  for (let index = 0; index < vector.length; index++) {
+    const value = vector[index]
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false
+    if (value !== 0) hasNonZero = true
+  }
+  return hasNonZero
 }
 
 export class EmbeddingService {
@@ -398,13 +494,9 @@ export class EmbeddingService {
     try {
       if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
         return 'paused'
-      const first = await this.generate(chunks[0].text, signal)
-      if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
-        return 'paused'
-      if (!usableVector(first.vector) || !first.model)
-        throw new Error('FILE_EMBEDDING_INVALID_VECTOR')
-      this.noteActiveTextModel(first.model)
 
+      // Query existing rows BEFORE running any neural inference so unchanged files and cached
+      // chunks hit SQLite deduplication with zero wasted inference calls.
       const existing = await this.routing
         .getReadDb()
         .select({
@@ -416,58 +508,141 @@ export class EmbeddingService {
         .where(
           and(eq(embeddingsSchema.sourceId, fileId), eq(embeddingsSchema.sourceType, SOURCE_TYPE))
         )
+
+      const knownModel =
+        this.activeTextModel ??
+        (isBoxToolLocalEmbeddingReady() ? getBoxToolLocalEmbeddingModelKey() : null)
       if (
+        knownModel &&
         existing.length === hashes.length &&
         existing.every(
-          (row, index) => row.model === first.model && row.contentHash === hashes[index]
+          (row, index) => row.model === knownModel && row.contentHash === hashes[index]
         )
-      )
+      ) {
         return 'done'
-      const existingByHash = new Map<string, { vector: number[]; model: string }>()
+      }
+
+      const existingByModelAndHash = new Map<string, { vector: number[]; model: string }>()
       for (const row of existing) {
         if (row.contentHash && row.model) {
-          const decoded = Array.isArray(row.embedding)
-            ? (row.embedding as number[])
-            : readStoredVector(row.embedding, first.vector.length)
-          const vec: number[] | null = decoded
-            ? Array.isArray(decoded)
-              ? decoded
-              : Array.from(decoded)
-            : null
+          const vec = readStoredVectorAnyDimension(row.embedding)
           if (vec && usableVector(vec)) {
-            existingByHash.set(row.contentHash, { vector: vec, model: row.model })
+            existingByModelAndHash.set(`${row.model}\0${row.contentHash}`, {
+              vector: vec,
+              model: row.model
+            })
           }
         }
       }
 
-      const generated = [first]
-      for (let index = 1; index < chunks.length; index++) {
+      let activeModel = knownModel
+      let expectedDim: number | null = null
+      const generated = new Array<{ vector: number[]; model: string } | undefined>(chunks.length)
+
+      if (activeModel) {
+        for (let index = 0; index < chunks.length; index++) {
+          const cached = existingByModelAndHash.get(`${activeModel}\0${hashes[index]!}`)
+          if (cached && (expectedDim === null || cached.vector.length === expectedDim)) {
+            generated[index] = cached
+            expectedDim = cached.vector.length
+          }
+        }
+      }
+
+      // If active model isn't known yet (e.g. cold remote provider), generate chunk 0 first
+      // to identify the active model and then check full-file/chunk dedup against it.
+      if (!activeModel) {
+        if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
+          return 'paused'
+        const first = await this.generate(chunks[0].text, signal)
+        if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
+          return 'paused'
+        if (!usableVector(first.vector) || !first.model)
+          throw new Error('FILE_EMBEDDING_INVALID_VECTOR')
+        this.noteActiveTextModel(first.model)
+        activeModel = first.model
+        expectedDim = first.vector.length
+        if (
+          existing.length === hashes.length &&
+          existing.every(
+            (row, index) => row.model === activeModel && row.contentHash === hashes[index]
+          )
+        ) {
+          return 'done'
+        }
+        generated[0] = first
+        for (let index = 1; index < chunks.length; index++) {
+          const cached = existingByModelAndHash.get(`${activeModel}\0${hashes[index]!}`)
+          if (cached && cached.vector.length === expectedDim) {
+            generated[index] = cached
+          }
+        }
+      }
+
+      const missingIndices: number[] = []
+      for (let index = 0; index < chunks.length; index++) {
+        if (!generated[index]) missingIndices.push(index)
+      }
+
+      if (missingIndices.length > 0) {
         if (this.getUsageLimitPause()) return 'paused'
         if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
           return 'paused'
 
-        const cached = existingByHash.get(hashes[index]!)
-        let result: { vector: number[]; model: string }
-        if (
-          cached &&
-          cached.model === first.model &&
-          cached.vector.length === first.vector.length
-        ) {
-          result = cached
-        } else {
-          result = await this.generate(chunks[index].text, signal)
+        let batchResults: Array<{ vector: number[]; model: string }> | null = null
+        if (missingIndices.length > 1 && this.generate === generateFileEmbedding) {
+          batchResults = await generateFileEmbeddingsBatch(
+            missingIndices.map((idx) => chunks[idx].text),
+            signal
+          )
+        }
+
+        if (batchResults) {
           if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
             return 'paused'
-          if (
-            !usableVector(result.vector) ||
-            result.model !== first.model ||
-            result.vector.length !== first.vector.length
-          ) {
-            throw new Error('FILE_EMBEDDING_MODEL_CHANGED')
+          for (let i = 0; i < missingIndices.length; i++) {
+            const idx = missingIndices[i]!
+            const result = batchResults[i]!
+            if (!usableVector(result.vector) || !result.model) {
+              throw new Error('FILE_EMBEDDING_INVALID_VECTOR')
+            }
+            if (activeModel && result.model !== activeModel) {
+              throw new Error('FILE_EMBEDDING_MODEL_CHANGED')
+            }
+            if (expectedDim !== null && result.vector.length !== expectedDim) {
+              throw new Error('FILE_EMBEDDING_MODEL_CHANGED')
+            }
+            this.noteActiveTextModel(result.model)
+            activeModel = result.model
+            expectedDim = result.vector.length
+            generated[idx] = result
+          }
+        } else {
+          for (const idx of missingIndices) {
+            if (this.getUsageLimitPause()) return 'paused'
+            if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
+              return 'paused'
+            const result = await this.generate(chunks[idx].text, signal)
+            if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
+              return 'paused'
+            if (!usableVector(result.vector) || !result.model) {
+              throw new Error('FILE_EMBEDDING_INVALID_VECTOR')
+            }
+            if (activeModel && result.model !== activeModel) {
+              throw new Error('FILE_EMBEDDING_MODEL_CHANGED')
+            }
+            if (expectedDim !== null && result.vector.length !== expectedDim) {
+              throw new Error('FILE_EMBEDDING_MODEL_CHANGED')
+            }
+            this.noteActiveTextModel(result.model)
+            activeModel = result.model
+            expectedDim = result.vector.length
+            generated[idx] = result
           }
         }
-        generated.push(result)
       }
+
+      const finalVectors = generated as Array<{ vector: number[]; model: string }>
       const contentHash = sha256Hex(content)
       const fileFence = and(
         eq(filesSchema.id, Number(fileId)),
@@ -507,7 +682,7 @@ export class EmbeddingService {
                 exists
               )
             ),
-          ...generated.map((result, index) =>
+          ...finalVectors.map((result, index) =>
             writeDb.insert(embeddingsSchema).select(sql`
           SELECT NULL, ${fileId}, ${SOURCE_TYPE}, ${encodeVectorBlob(result.vector)},
             ${result.model}, ${hashes[index]}, strftime('%s', 'now')
@@ -549,16 +724,71 @@ export class EmbeddingService {
     ])
     if (operationSignal.aborted) return 'skipped'
     try {
-      const generated = await requireBoxToolIntelligence().embedding.generateLocalImage(image, {
-        signal: operationSignal,
-        metadata: { caller: 'core.files.embedding' }
-      })
-      if (operationSignal.aborted) return 'skipped'
-      if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
-        return 'paused'
       const localModelKey = getBoxToolLocalEmbeddingModelKey()
-      if (!localModelKey || generated.model !== localModelKey || !usableVector(generated.result))
-        throw new Error('FILE_EMBEDDING_IMAGE_INVALID_VECTOR')
+      if (!localModelKey) throw new Error('FILE_EMBEDDING_IMAGE_INVALID_VECTOR')
+
+      // Compute image content_hash before invoking ViT so unchanged or duplicate image files
+      // reuse existing cached vectors via idx_embeddings_source_model_hash with zero inference.
+      const preStat = await stat(image.path)
+      if (!preStat.isFile() || preStat.mtimeMs !== image.mtime || preStat.size !== image.size) {
+        return 'skipped'
+      }
+      const rawBytes = await readFile(image.path)
+      if (operationSignal.aborted) return 'skipped'
+      const imageContentHash = sha256Hex(rawBytes)
+
+      let vector: number[] | null = null
+      let model = localModelKey
+
+      const cachedRows = await this.routing
+        .getReadDb()
+        .select({
+          embedding: embeddingsSchema.embedding,
+          model: embeddingsSchema.model
+        })
+        .from(embeddingsSchema)
+        .where(
+          and(
+            eq(embeddingsSchema.sourceType, SOURCE_TYPE),
+            eq(embeddingsSchema.model, localModelKey),
+            eq(embeddingsSchema.contentHash, imageContentHash)
+          )
+        )
+        .limit(1)
+      if (cachedRows.length > 0) {
+        const decoded = readStoredVectorAnyDimension(cachedRows[0]!.embedding)
+        if (decoded && usableVector(decoded)) {
+          vector = decoded
+          model = cachedRows[0]!.model
+        }
+      }
+
+      let resolvedContentHash = imageContentHash
+      if (!vector) {
+        const generated = (await requireBoxToolIntelligence().embedding.generateLocalImage(image, {
+          signal: operationSignal,
+          metadata: { caller: 'core.files.embedding' }
+        })) as {
+          result: number[]
+          vectorFloat32?: Float32Array
+          model: string
+          contentHash?: string
+        }
+        if (operationSignal.aborted) return 'skipped'
+        if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity()))
+          return 'paused'
+        const candidateVec = generated.vectorFloat32
+          ? Array.from(generated.vectorFloat32)
+          : generated.result
+        if (generated.model !== localModelKey || !usableVector(candidateVec))
+          throw new Error('FILE_EMBEDDING_IMAGE_INVALID_VECTOR')
+        vector = candidateVec
+        model = generated.model
+        if (typeof generated.contentHash === 'string' && generated.contentHash.length > 0) {
+          resolvedContentHash = generated.contentHash
+        }
+      }
+
       const currentImage = await stat(image.path)
       if (
         !currentImage.isFile() ||
@@ -602,8 +832,8 @@ export class EmbeddingService {
               )
             ),
           writeDb.insert(embeddingsSchema).select(sql`
-            SELECT NULL, ${fileId}, ${SOURCE_TYPE}, ${encodeVectorBlob(generated.result)},
-              ${generated.model}, NULL, strftime('%s', 'now')
+            SELECT NULL, ${fileId}, ${SOURCE_TYPE}, ${encodeVectorBlob(vector)},
+              ${model}, ${resolvedContentHash}, strftime('%s', 'now')
             FROM ${filesSchema} WHERE ${fileFence}
           `),
           writeDb
@@ -641,8 +871,11 @@ export class EmbeddingService {
       return { indexed: 0, skipped: files.length, failed: 0 }
     }
     const hasText = files.some((file) => !file.image)
-    if (hasText && !(await this.isAvailable()))
+    const textAvailable = hasText ? await this.isAvailable() : false
+    const activeFiles = textAvailable ? files : files.filter((file) => Boolean(file.image))
+    if (activeFiles.length === 0) {
       return { indexed: 0, skipped: files.length, failed: 0 }
+    }
     const operationSignal = AbortSignal.any([
       this.imageOperationController.signal,
       ...(signal ? [signal] : [])
@@ -653,7 +886,7 @@ export class EmbeddingService {
     const retryFileIds: string[] = []
     // One file's vectors at a time; chunks must commit atomically, not multiply
     // the retained model buffers by concurrent files.
-    for (const file of files) {
+    for (const file of activeFiles) {
       if (operationSignal.aborted || this.getUsageLimitPause()) break
       if (this.routing.checkContentCapacity && !(await this.routing.checkContentCapacity())) break
       const outcome = await this.indexFileOutcome(file, operationSignal)

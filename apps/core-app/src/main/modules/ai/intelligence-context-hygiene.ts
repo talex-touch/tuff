@@ -1028,7 +1028,49 @@ function checkpointFromRow(row: CheckpointRow): ContextCheckpoint {
   }
 }
 
+interface ValidatedPackageMemoryEpoch {
+  readonly epoch: number
+  readonly client: Client
+  readonly itemsRef: ContextPackage['items']
+  readonly itemsLength: number
+  readonly earliestExpiryAt: number
+}
+
 export class ContextHygieneService {
+  private memoryMutationEpoch = 0
+  private readonly validatedPackages = new WeakMap<ContextPackage, ValidatedPackageMemoryEpoch>()
+  private readonly pendingBackgroundWrites = new Set<Promise<void>>()
+
+  /**
+   * Monotonically increasing counter bumped on every in-process memory/tombstone mutation.
+   * Allows `revalidatePackageMemories` to skip redundant SQLite re-queries when no mutation
+   * occurred and no injected memory's TTL has elapsed.
+   */
+  public getMemoryMutationEpoch(): number {
+    return this.memoryMutationEpoch
+  }
+
+  public invalidateMemoryMutationEpoch(): void {
+    this.memoryMutationEpoch += 1
+  }
+
+  private scheduleBackgroundWrite(label: string, operation: () => Promise<void>): void {
+    const task = Promise.resolve()
+      .then(operation)
+      .catch((error) => {
+        log.warn(`Context hygiene background write failed: ${label}`, { error })
+      })
+      .finally(() => {
+        this.pendingBackgroundWrites.delete(task)
+      })
+    this.pendingBackgroundWrites.add(task)
+  }
+
+  public async flushPendingWrites(): Promise<void> {
+    if (this.pendingBackgroundWrites.size === 0) return
+    await Promise.allSettled(Array.from(this.pendingBackgroundWrites))
+  }
+
   private getClient(): Client | null {
     return databaseModule.getClient()
   }
@@ -1776,11 +1818,24 @@ export class ContextHygieneService {
     }
 
     const includeHistory = input.metadata?.noHistory !== true
+    const includeSessionHistory =
+      includeHistory && (input.scope === 'session' || input.scope === 'retrieval')
+    const contextActorId =
+      typeof input.metadata?.contextActorId === 'string' ? input.metadata.contextActorId.trim() : ''
+    const isPluginActor =
+      input.metadata?.contextActorType === 'plugin' || contextActorId.startsWith('plugin:')
+    const memoryContextScope: MemoryContextScope = isPluginActor
+      ? {}
+      : resolveMemoryContextScope({
+          workspaceScopeRef: input.workspaceScopeRef,
+          projectScopeRef: input.projectScopeRef,
+          scopeRef: input.scopeRef,
+          metadata: input.metadata
+        })
 
     const continuationMetadata = input.continuation?.summary
     if (input.continuation && continuationMetadata) {
-      const canIncludeContinuation =
-        includeHistory && (input.scope === 'session' || input.scope === 'retrieval')
+      const canIncludeContinuation = includeSessionHistory
       if (!canIncludeContinuation && input.continuation.item) {
         continuationMetadata.status = 'excluded'
         continuationMetadata.degradedReason = 'continuation-history-disabled'
@@ -1805,67 +1860,112 @@ export class ContextHygieneService {
       }
     }
 
-    if (includeHistory && (input.scope === 'session' || input.scope === 'retrieval')) {
-      try {
-        const snapshot = await this.getLatestCompressionSnapshot(input.session.id)
-        if (snapshot) {
-          const summary = renderCompressionSnapshot(snapshot)
-          const summaryTokenEstimate = estimateContextTokens(summary)
-          const exclusionReason = await this.getCompressionSnapshotExclusionReason(snapshot)
-          const snapshotMetadata = {
-            snapshotId: snapshot.id,
-            sourceTurnFrom: snapshot.sourceTurnFrom,
-            sourceTurnTo: snapshot.sourceTurnTo,
-            checkpointId: snapshot.metadata?.checkpointId,
-            tokenEstimate: summaryTokenEstimate
-          }
-          if (exclusionReason) {
-            excluded.push({
-              sourceType: 'summary',
-              sourceId: snapshot.id,
-              reason: exclusionReason,
-              tokenEstimate: summaryTokenEstimate
-            })
-            compressionMetadata = {
-              status: 'excluded',
-              degradedReason: exclusionReason,
-              ...snapshotMetadata
+    const memoryReadEpoch = this.memoryMutationEpoch
+    const shouldQueryRetrieval = input.scope === 'retrieval' && !(isPluginActor && !contextActorId)
+    const retrievalBudgetUpperBound = Math.max(1, input.tokenBudget - tokenEstimate)
+
+    // Launch all independent SQLite/knowledge reads concurrently instead of serially blocking TTFT.
+    const [snapshotOutcome, recentTurns, usableMemories, retrievalResult] = await Promise.all([
+      includeSessionHistory
+        ? (async (): Promise<
+            | {
+                status: 'ok'
+                snapshot: CompressionSnapshot | null
+                exclusionReason: string | null
+              }
+            | { status: 'error' }
+          > => {
+            try {
+              const snapshot = await this.getLatestCompressionSnapshot(input.session.id)
+              if (!snapshot) {
+                return { status: 'ok', snapshot: null, exclusionReason: null }
+              }
+              const exclusionReason = await this.getCompressionSnapshotExclusionReason(snapshot)
+              return { status: 'ok', snapshot, exclusionReason }
+            } catch {
+              return { status: 'error' }
             }
-          } else {
-            const itemCount = items.length
-            addItem({
-              sourceType: 'summary',
-              sourceId: snapshot.id,
-              reason: 'validated compression snapshot',
-              content: summary,
-              tokenEstimate: summaryTokenEstimate,
-              metadata: snapshotMetadata
-            })
-            compressionMetadata = {
-              status: items.length > itemCount ? 'included' : 'pruned',
-              ...snapshotMetadata
-            }
-          }
-        } else if (input.session.summary && !containsSecret(input.session.summary)) {
-          addItem({
-            sourceType: 'summary',
-            sourceId: input.session.id,
-            reason: 'validated legacy session summary',
-            content: input.session.summary,
-            tokenEstimate: estimateContextTokens(input.session.summary)
+          })()
+        : Promise.resolve(null),
+      includeSessionHistory
+        ? this.listRecentTurns(input.session.id, 6)
+        : Promise.resolve<ContextTurn[]>([]),
+      includeSessionHistory
+        ? this.listUsableMemories(input.session.id, {
+            allowGlobal: !isPluginActor,
+            contextScope: memoryContextScope
           })
-          compressionMetadata = { status: 'legacy' }
-        }
-      } catch {
+        : Promise.resolve<MemoryItem[]>([]),
+      shouldQueryRetrieval
+        ? localKnowledgeEngine.buildContext({
+            query: input.turn.content,
+            tokenBudget: retrievalBudgetUpperBound,
+            maxChunks: 4,
+            dedupe: true,
+            ...(isPluginActor ? { permissionScope: contextActorId } : {})
+          })
+        : Promise.resolve(null)
+    ])
+
+    if (includeSessionHistory && snapshotOutcome) {
+      if (snapshotOutcome.status === 'error') {
         compressionMetadata = {
           status: 'degraded',
           degradedReason: 'snapshot-read-failed'
         }
+      } else if (snapshotOutcome.snapshot) {
+        const snapshot = snapshotOutcome.snapshot
+        const summary = renderCompressionSnapshot(snapshot)
+        const summaryTokenEstimate = estimateContextTokens(summary)
+        const exclusionReason = snapshotOutcome.exclusionReason
+        const snapshotMetadata = {
+          snapshotId: snapshot.id,
+          sourceTurnFrom: snapshot.sourceTurnFrom,
+          sourceTurnTo: snapshot.sourceTurnTo,
+          checkpointId: snapshot.metadata?.checkpointId,
+          tokenEstimate: summaryTokenEstimate
+        }
+        if (exclusionReason) {
+          excluded.push({
+            sourceType: 'summary',
+            sourceId: snapshot.id,
+            reason: exclusionReason,
+            tokenEstimate: summaryTokenEstimate
+          })
+          compressionMetadata = {
+            status: 'excluded',
+            degradedReason: exclusionReason,
+            ...snapshotMetadata
+          }
+        } else {
+          const itemCount = items.length
+          addItem({
+            sourceType: 'summary',
+            sourceId: snapshot.id,
+            reason: 'validated compression snapshot',
+            content: summary,
+            tokenEstimate: summaryTokenEstimate,
+            metadata: snapshotMetadata
+          })
+          compressionMetadata = {
+            status: items.length > itemCount ? 'included' : 'pruned',
+            ...snapshotMetadata
+          }
+        }
+      } else if (input.session.summary && !containsSecret(input.session.summary)) {
+        addItem({
+          sourceType: 'summary',
+          sourceId: input.session.id,
+          reason: 'validated legacy session summary',
+          content: input.session.summary,
+          tokenEstimate: estimateContextTokens(input.session.summary)
+        })
+        compressionMetadata = { status: 'legacy' }
       }
     }
 
-    if (includeHistory && (input.scope === 'session' || input.scope === 'retrieval')) {
-      for (const turn of await this.listRecentTurns(input.session.id, 6)) {
+    if (includeSessionHistory) {
+      for (const turn of recentTurns) {
         if (turn.id === input.turn.id) continue
         addItem({
           sourceType: 'recent_turn',
@@ -1878,25 +1978,10 @@ export class ContextHygieneService {
       }
     }
 
-    const contextActorId =
-      typeof input.metadata?.contextActorId === 'string' ? input.metadata.contextActorId.trim() : ''
-    const isPluginActor =
-      input.metadata?.contextActorType === 'plugin' || contextActorId.startsWith('plugin:')
-    const memoryContextScope: MemoryContextScope = isPluginActor
-      ? {}
-      : resolveMemoryContextScope({
-          workspaceScopeRef: input.workspaceScopeRef,
-          projectScopeRef: input.projectScopeRef,
-          scopeRef: input.scopeRef,
-          metadata: input.metadata
-        })
-
-    if (includeHistory && (input.scope === 'session' || input.scope === 'retrieval')) {
-      const injectedMemoryIds: string[] = []
-      for (const memory of await this.listUsableMemories(input.session.id, {
-        allowGlobal: !isPluginActor,
-        contextScope: memoryContextScope
-      })) {
+    let earliestMemoryExpiryAt = Number.POSITIVE_INFINITY
+    const injectedMemoryIds: string[] = []
+    if (includeSessionHistory) {
+      for (const memory of usableMemories) {
         const added = addItem({
           sourceType: 'memory',
           sourceId: memory.id,
@@ -1909,10 +1994,16 @@ export class ContextHygieneService {
         })
         if (added) {
           injectedMemoryIds.push(memory.id)
+          if (memory.ttl !== undefined && Number.isFinite(memory.ttl)) {
+            earliestMemoryExpiryAt = Math.min(earliestMemoryExpiryAt, memory.updatedAt + memory.ttl)
+          }
         }
       }
       if (injectedMemoryIds.length > 0) {
-        await this.touchUsedMemories(injectedMemoryIds, Date.now())
+        const usedAt = Date.now()
+        this.scheduleBackgroundWrite('touchUsedMemories', () =>
+          this.touchUsedMemories(injectedMemoryIds, usedAt)
+        )
       }
     }
 
@@ -1924,21 +2015,14 @@ export class ContextHygieneService {
           chunkCount: 0,
           citationCount: 0
         }
-      } else {
-        const retrieval = await localKnowledgeEngine.buildContext({
-          query: input.turn.content,
-          tokenBudget: Math.max(1, input.tokenBudget - tokenEstimate),
-          maxChunks: 4,
-          dedupe: true,
-          ...(isPluginActor ? { permissionScope: contextActorId } : {})
-        })
+      } else if (retrievalResult) {
         retrievalMetadata = {
-          status: retrieval.status,
-          degradedReason: retrieval.degradedReason,
-          chunkCount: retrieval.chunks.length,
-          citationCount: retrieval.citations.length
+          status: retrievalResult.status,
+          degradedReason: retrievalResult.degradedReason,
+          chunkCount: retrievalResult.chunks.length,
+          citationCount: retrievalResult.citations.length
         }
-        for (const hit of retrieval.chunks) {
+        for (const hit of retrievalResult.chunks) {
           addItem({
             sourceType: 'retrieval',
             sourceId: hit.chunk.id,
@@ -1950,8 +2034,8 @@ export class ContextHygieneService {
               documentId: hit.document.id,
               sourceType: hit.document.sourceType,
               sourceUri: hit.document.sourceUri,
-              status: retrieval.status,
-              degradedReason: retrieval.degradedReason
+              status: retrievalResult.status,
+              degradedReason: retrievalResult.degradedReason
             }
           })
         }
@@ -2011,6 +2095,21 @@ export class ContextHygieneService {
       createdAt: Date.now()
     }
 
+    const activeClient = this.getClient()
+    if (
+      injectedMemoryIds.length > 0 &&
+      activeClient &&
+      this.memoryMutationEpoch === memoryReadEpoch
+    ) {
+      this.validatedPackages.set(contextPackage, {
+        epoch: memoryReadEpoch,
+        client: activeClient,
+        itemsRef: contextPackage.items,
+        itemsLength: contextPackage.items.length,
+        earliestExpiryAt: earliestMemoryExpiryAt
+      })
+    }
+
     await this.savePackageLog(contextPackage)
     return contextPackage
   }
@@ -2029,6 +2128,17 @@ export class ContextHygieneService {
 
     const client = this.requireClient()
     const now = Date.now()
+    const validated = this.validatedPackages.get(contextPackage)
+    if (
+      validated &&
+      validated.client === client &&
+      validated.epoch === this.memoryMutationEpoch &&
+      validated.itemsRef === contextPackage.items &&
+      validated.itemsLength === contextPackage.items.length &&
+      now < validated.earliestExpiryAt
+    ) {
+      return contextPackage
+    }
     const result = await client.execute({
       sql: `
         SELECT m.*, t.memory_id AS tombstone_memory_id
@@ -2159,10 +2269,12 @@ export class ContextHygieneService {
       checkpoint,
       continuation: continuationBoundary
     } = await this.resolveSession(input, scope, now)
-    const continuation = continuationBoundary
-      ? await this.resolveContinuation(continuationBoundary)
-      : undefined
-    const turn = await this.saveTurn(session.id, input, now)
+    const [continuation, turn] = await Promise.all([
+      continuationBoundary
+        ? this.resolveContinuation(continuationBoundary)
+        : Promise.resolve(undefined),
+      this.saveTurn(session.id, input, now)
+    ])
     const contextPackage = await this.buildPackage({
       session,
       turn,
@@ -2612,6 +2724,7 @@ export class ContextHygieneService {
     const shouldAutoSupersede = input.supersedeConflicts !== false
     const explicitIds = extractExplicitSupersedesIds(input, memory.tags)
 
+    this.invalidateMemoryMutationEpoch()
     await this.withDbWrite('intelligence.context.saveMemory', async () => {
       const transaction = await client.transaction('write')
       try {
@@ -2726,6 +2839,7 @@ export class ContextHygieneService {
           })
         }
         await transaction.commit()
+        this.invalidateMemoryMutationEpoch()
       } catch (error) {
         await transaction.rollback().catch(() => undefined)
         throw error
@@ -2781,6 +2895,7 @@ export class ContextHygieneService {
     }
     const client = this.requireClient()
 
+    this.invalidateMemoryMutationEpoch()
     await this.withDbWrite('intelligence.context.replaceMemory', async () => {
       const transaction = await client.transaction('write')
       try {
@@ -2812,6 +2927,7 @@ export class ContextHygieneService {
           args: [tombstone.id, tombstone.memoryId, tombstone.reason, tombstone.createdAt]
         })
         await transaction.commit()
+        this.invalidateMemoryMutationEpoch()
       } catch (error) {
         await transaction.rollback().catch(() => undefined)
         throw error
@@ -2831,6 +2947,7 @@ export class ContextHygieneService {
 
     const client = this.requireClient()
     const updatedAt = Date.now()
+    this.invalidateMemoryMutationEpoch()
     await this.withDbWrite('intelligence.context.setMemoryEnabled', async () => {
       await client.execute({
         sql: `
@@ -2847,6 +2964,7 @@ export class ContextHygieneService {
         args: [enabled ? 1 : 0, updatedAt, normalizedMemoryId]
       })
     })
+    this.invalidateMemoryMutationEpoch()
 
     return {
       memoryId: normalizedMemoryId,
@@ -2929,6 +3047,7 @@ export class ContextHygieneService {
       createdAt: Date.now()
     }
 
+    this.invalidateMemoryMutationEpoch()
     await this.withDbWrite('intelligence.context.deleteMemory', async () => {
       await client.execute({
         sql: 'UPDATE intelligence_memory_items SET enabled = 0, updated_at = ? WHERE id = ?',
@@ -2942,6 +3061,7 @@ export class ContextHygieneService {
         args: [tombstone.id, memoryId, tombstone.reason, tombstone.createdAt]
       })
     })
+    this.invalidateMemoryMutationEpoch()
 
     log.info('Memory tombstone written', { meta: { memoryId } })
     return tombstone

@@ -41,6 +41,7 @@ impl ScreenshotBackend for StaticBackend {
                 output_scale: AxisScale::new(2.0, 2.0).unwrap(),
                 global_rect: GlobalDipRect::new(0.0, 0.0, 1.0, 0.5).unwrap(),
                 png_bytes: bytes,
+                raw_pixels: None,
             })
         })
     }

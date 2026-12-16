@@ -96,8 +96,11 @@ const MIGRATIONS = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '../../../../../../../resources/db/migrations'
 )
-/** 1,536 pages of 4 KiB, of which the reserve keeps 256; about 1,170 of these files fit. */
-const CAP_BYTES = 6 * 1024 * 1024
+/**
+ * 640 pages of 4 KiB (2.5 MiB), of which the reserve keeps 256. With retired file-provider
+ * keyword postings, each file uses ~4x less space than before, so ~1,500–2,000 files fit.
+ */
+const CAP_BYTES = Math.round(2.5 * 1024 * 1024)
 const EXTENSIONS = ['.ts', '.md', '.pdf', '.png', '.json', '.txt', '.docx', '.jpg', '.xlsx', '.py']
 const WORDS = [
   'report',

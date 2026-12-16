@@ -27,17 +27,33 @@
     }
   },
   "permissions": {
-    "required": ["clipboard.read", "clipboard.write", "fs.tfile", "system.applications"],
+    "required": ["clipboard.read", "clipboard.write", "fs.tfile", "system.applications", "search.root-results"],
     "optional": ["storage.plugin", "system.shell"]
   },
   "permissionReasons": {
     "clipboard.read": "读取剪贴板历史记录并展示详情",
     "clipboard.write": "将选中的剪贴记录重新写回系统剪贴板",
     "fs.tfile": "显示剪贴板图片原图和来源应用图标",
+    "search.root-results": "将剪贴板速览列表与预览卡片推送到 CoreBox 声明式视图",
     "storage.plugin": "保存界面展开状态与主机 IP 掩码等本地视图偏好",
     "system.applications": "按剪贴记录中的应用标识显示来源应用名称和图标",
     "system.shell": "用默认浏览器打开剪贴记录里的链接，以及在文件管理器中定位剪贴的文件"
   },
+  "searchProviders": [
+    {
+      "id": "clipboard-history.clipboard-quick-browse",
+      "displayName": "剪贴板速览",
+      "featureId": "clipboard-quick-browse",
+      "kind": "plugin",
+      "owner": "official-plugin",
+      "mode": "push",
+      "priority": "fast",
+      "permissionScopes": ["root-results"],
+      "defaultState": "ask",
+      "requiresUserConsent": true,
+      "pushesToRootResults": true
+    }
+  ],
   "features": [
     {
       "id": "clipboard-history",
@@ -79,6 +95,42 @@
         "allowInput": true,
         "forceMax": true
       }
+    },
+    {
+      "id": "clipboard-quick-browse",
+      "name": {
+        "default": "剪贴板速览",
+        "locales": {
+          "zh-CN": "剪贴板速览",
+          "en-US": "Clipboard Quick Browse"
+        }
+      },
+      "desc": {
+        "default": "零 WebView 延迟快速浏览、筛选与预览剪贴板条目（Declarative TuffView）",
+        "locales": {
+          "zh-CN": "零 WebView 延迟快速浏览、筛选与预览剪贴板条目（Declarative TuffView）",
+          "en-US": "Browse, filter, and preview clipboard entries natively inside CoreBox"
+        }
+      },
+      "icon": {
+        "type": "file",
+        "value": "assets/logo.svg"
+      },
+      "keywords": ["clip", "cb", "clipboard", "quick", "剪贴板速览", "速览剪贴板"],
+      "push": true,
+      "priority": 9,
+      "acceptedInputTypes": ["text", "image", "files", "html"],
+      "platform": {
+        "win32": true,
+        "darwin": true,
+        "linux": true
+      },
+      "commands": [
+        {
+          "type": "over",
+          "value": ["clip", "cb", "clipboard-quick", "剪贴板速览", "速览剪贴板"]
+        }
+      ]
     }
   ]
 }

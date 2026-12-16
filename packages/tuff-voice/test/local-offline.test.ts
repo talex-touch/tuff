@@ -1,21 +1,26 @@
 import type { LocalModelDescriptor, ResolvedLocalModel } from '../src/index'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildSherpaArgs,
+  buildSherpaWebsocketServerArgs,
   buildWavHeader,
   buildWhisperArgs,
   createLocalEngine,
+  disposeSherpaOnnxWorkers,
+  encodeSherpaOfflineWebsocketFrame,
+  extractPcmFromWav,
   installSpeechBundle,
   isPrimerEcho,
   listInstalledModels,
   loadInstalledModel,
   LocalOfflineVoiceProvider,
+  parseSherpaWebsocketResponse,
   pcmDurationMs,
   pickTranscript,
   readModelDescriptor,
@@ -69,6 +74,7 @@ async function makeWorkspace(): Promise<string> {
 }
 
 afterEach(async () => {
+  disposeSherpaOnnxWorkers()
   await Promise.all(createdRoots.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
@@ -616,5 +622,151 @@ describe('local decode lifecycle', () => {
         },
       ),
     ).rejects.toMatchObject({ code: 'SPEECH_BUNDLE_DIGEST_MISMATCH' })
+  })
+})
+
+describe('sherpa-onnx resident websocket worker', () => {
+  it('encodes 16-bit PCM to the 8-byte-header float32 wire format and extracts WAV PCM in memory', () => {
+    const pcm = Buffer.alloc(4)
+    pcm.writeInt16LE(16384, 0) // +0.5
+    pcm.writeInt16LE(-16384, 2) // -0.5
+
+    const frame = encodeSherpaOfflineWebsocketFrame(pcm, 16_000, 1)
+    expect(frame.readInt32LE(0)).toBe(16_000)
+    expect(frame.readInt32LE(4)).toBe(8)
+    expect(frame.readFloatLE(8)).toBeCloseTo(0.5, 4)
+    expect(frame.readFloatLE(12)).toBeCloseTo(-0.5, 4)
+
+    const wav = wrapPcmAsWav(pcm, { sampleRate: 16_000, channels: 1, bitsPerSample: 16 })
+    const extracted = extractPcmFromWav(wav)
+    expect(extracted).not.toBeNull()
+    expect(extracted?.sampleRate).toBe(16_000)
+    expect(extracted?.channels).toBe(1)
+    expect(Buffer.from(extracted!.pcm)).toEqual(pcm)
+
+    expect(parseSherpaWebsocketResponse('{"text":"你好世界","lang":"<|zh|>"}')).toEqual({
+      text: '你好世界',
+      language: 'zh',
+    })
+    expect(parseSherpaWebsocketResponse('plain fallback')).toEqual({ text: 'plain fallback' })
+  })
+
+  it('reuses one warm resident worker across utterances, survives single-request aborts, and evicts when idle', async () => {
+    const root = await makeWorkspace()
+    const descriptor = descriptorFixture({
+      engine: 'sherpa-onnx',
+      sherpa: { family: 'sense-voice' },
+      runtime: { kind: 'onnx', file: 'model.int8.onnx', bytes: 4, sha256: '0'.repeat(64) },
+      auxiliary: [{ role: 'tokenizer', file: 'tokens.txt', bytes: 2, sha256: '1'.repeat(64) }],
+      capabilities: { stream: true, upload: true, punctuation: true, itn: true },
+    })
+    const modelDir = await installFixture(root, descriptor, new Uint8Array([1, 2, 3, 4]))
+    await writeFile(join(modelDir, 'tokens.txt'), 'a b\n')
+    const model = await loadInstalledModel(root, 'fixture-model', '1.0.0')
+
+    const pkgJsonPath = join(process.cwd(), 'package.json')
+    const fakeServerPath = join(root, 'fake-sherpa-ws-server.mjs')
+    const serverScript = `#!${process.execPath}
+import { createRequire } from 'node:module'
+const require = createRequire(${JSON.stringify(pkgJsonPath)})
+const { WebSocketServer } = require('ws')
+
+const portArg = process.argv.find(a => a.startsWith('--port='))
+const port = Number(portArg ? portArg.slice('--port='.length) : 0)
+let count = 0
+const wss = new WebSocketServer({ host: '127.0.0.1', port })
+wss.on('listening', () => {
+  process.stdout.write(\`Started!\\nListening on: \${port}\\n\`)
+})
+wss.on('connection', (ws) => {
+  let expected = 0
+  let rate = 0
+  let received = 0
+  ws.on('message', (data, isBinary) => {
+    if (!isBinary) {
+      if (String(data) === 'Done') ws.close()
+      return
+    }
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
+    if (expected === 0 && buf.byteLength >= 8) {
+      rate = buf.readInt32LE(0)
+      expected = buf.readInt32LE(4)
+      received += buf.byteLength - 8
+    } else {
+      received += buf.byteLength
+    }
+    if (received >= expected) {
+      count += 1
+      // Simulate slow decode when sampleCount === 999 so abort test can cancel mid-flight.
+      const samples = expected / 4
+      const delayMs = samples === 999 ? 2000 : 1
+      setTimeout(() => {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({
+            text: \`pid=\${process.pid} call=\${count} rate=\${rate} samples=\${samples}\`,
+            lang: '<|zh|>',
+          }))
+        }
+      }, delayMs)
+    }
+  })
+})
+process.on('SIGTERM', () => {
+  wss.close(() => process.exit(0))
+})
+`
+    await writeFile(fakeServerPath, serverScript, 'utf8')
+    await chmod(fakeServerPath, 0o755)
+
+    const wsArgs = buildSherpaWebsocketServerArgs(model, 43210, { threads: 2 })
+    expect(wsArgs).toEqual(expect.arrayContaining([
+      '--port=43210',
+      '--num-threads=2',
+      `--sense-voice-model=${model.weightsPath}`,
+    ]))
+
+    const engine = new SherpaOnnxLocalEngine({
+      binaryPath: '/nonexistent/sherpa-onnx-offline',
+      websocketBinaryPath: fakeServerPath,
+      idleTtlMs: 250,
+      threads: 2,
+    })
+
+    // 1. First utterance boots resident worker once.
+    const pcm1 = Buffer.alloc(320) // 160 samples
+    const first = await engine.transcribe({ kind: 'pcm', bytes: pcm1, sampleRate: 16_000, channels: 1 }, model)
+    expect(first.language).toBe('zh')
+    expect(first.text).toContain('call=1 rate=16000 samples=160')
+    const pidMatch = /pid=(\d+)/.exec(first.text)
+    expect(pidMatch).not.toBeNull()
+    const firstPid = pidMatch![1]
+
+    // 2. Second utterance reuses the EXACT same warm PID with call=2 (no cold respawn!).
+    const wavPath = join(root, 'sample.wav')
+    await writeFile(wavPath, wrapPcmAsWav(Buffer.alloc(640), { sampleRate: 16_000, channels: 1, bitsPerSample: 16 }))
+    const second = await engine.transcribe({ kind: 'file', path: wavPath }, model)
+    expect(second.text).toBe(`pid=${firstPid} call=2 rate=16000 samples=320`)
+
+    // 3. Aborting one slow request rejects ONLY that caller and keeps the warm worker alive!
+    const abortController = new AbortController()
+    const slowPcm = Buffer.alloc(999 * 2)
+    const abortedPromise = engine.transcribe(
+      { kind: 'pcm', bytes: slowPcm, sampleRate: 16_000, channels: 1 },
+      model,
+      { signal: abortController.signal },
+    )
+    setTimeout(() => abortController.abort(), 30)
+    await expect(abortedPromise).rejects.toMatchObject({ code: 'LOCAL_ENGINE_ABORTED' })
+
+    // Next utterance STILL hits the same warm PID!
+    const third = await engine.transcribe({ kind: 'pcm', bytes: pcm1, sampleRate: 16_000, channels: 1 }, model)
+    expect(third.text).toContain(`pid=${firstPid}`)
+
+    // 4. Waiting past idleTtlMs evicts the warm worker; next call spawns a fresh PID.
+    await new Promise(resolve => setTimeout(resolve, 350))
+    const fourth = await engine.transcribe({ kind: 'pcm', bytes: pcm1, sampleRate: 16_000, channels: 1 }, model)
+    const fourthPid = /pid=(\d+)/.exec(fourth.text)?.[1]
+    expect(fourthPid).toBeDefined()
+    expect(fourthPid).not.toBe(firstPid)
   })
 })

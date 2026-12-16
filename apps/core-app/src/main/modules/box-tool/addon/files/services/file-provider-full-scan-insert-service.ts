@@ -1,4 +1,5 @@
 import { takeIndexedWriteRecordChunk } from '@talex-touch/utils/search'
+import { isForegroundSearchFlagActive } from '../../../search-engine/search-activity'
 import type { UpsertFileRecord } from '../../../search-engine/search-index-writer'
 
 export interface FileProviderFullScanInsertResult {
@@ -10,40 +11,46 @@ export interface FileProviderFullScanPersistResult {
   workerCpuMicros?: number
 }
 
-const FULL_SCAN_CHUNK_BACKOFF_MS = 250
-const FULL_SCAN_CHUNK_BACKOFF_MAX_MS = 1_000
-const FULL_SCAN_COOPERATIVE_PAUSE_MS = 250
-const FULL_SCAN_WORKER_CPU_TARGET = 0.35
+export const FULL_SCAN_BULK_BATCH_MAX = 500
+const FULL_SCAN_FOREGROUND_YIELD_MIN_MS = 50
+const FULL_SCAN_FOREGROUND_YIELD_MAX_MS = 250
+const FULL_SCAN_SLOW_BATCH_THRESHOLD_MS = 250
+const FULL_SCAN_IDLE_YIELD_MS = 16
 
-/** Retains the full-scan cooperative pause and measured worker-CPU backoff contract. */
-export function resolveFullScanPacingMs(batchMs: number, workerCpuMicros?: number): number {
-  const cooperativeMs =
-    batchMs >= FULL_SCAN_CHUNK_BACKOFF_MS
-      ? Math.min(Math.round(batchMs), FULL_SCAN_CHUNK_BACKOFF_MAX_MS)
-      : FULL_SCAN_COOPERATIVE_PAUSE_MS
-  if (
-    typeof workerCpuMicros !== 'number' ||
-    !Number.isFinite(workerCpuMicros) ||
-    workerCpuMicros <= 0
-  ) {
-    return cooperativeMs
+/**
+ * Resolves bulk-ingestion inter-chunk pacing using a lock-free foreground-search yield flag.
+ * - While a foreground CoreBox search is active, yields politely (`50..250ms`) so interactive
+ *   queries take priority over background bulk writes.
+ * - While idle, runs back-to-back 500-row transactions (`0ms` pause on fast chunks, `16ms`
+ *   event-loop breather only if a single bulk transaction exceeds 250ms), replacing the legacy
+ *   250ms mandatory sleep per 10-row chunk.
+ */
+export function resolveFullScanPacingMs(
+  batchMs: number,
+  _workerCpuMicros?: number,
+  foregroundSearchActive: boolean = isForegroundSearchFlagActive()
+): number {
+  if (foregroundSearchActive) {
+    return Math.min(
+      Math.max(FULL_SCAN_FOREGROUND_YIELD_MIN_MS, Math.round(batchMs)),
+      FULL_SCAN_FOREGROUND_YIELD_MAX_MS
+    )
   }
-  const workerCpuMs = workerCpuMicros / 1_000
-  const cpuBudgetMs = Math.max(0, workerCpuMs / FULL_SCAN_WORKER_CPU_TARGET - batchMs)
-  return Math.max(cooperativeMs, Math.ceil(cpuBudgetMs))
+  return batchMs >= FULL_SCAN_SLOW_BATCH_THRESHOLD_MS ? FULL_SCAN_IDLE_YIELD_MS : 0
 }
 
 export interface FileProviderFullScanInsertDeps<TContext> {
   getBatchSize: () => number
   recordBatchDuration: (durationMs: number) => void
   waitForIdle: (context: TContext) => Promise<void>
-  /** Includes persistence, FTS, reader visibility and publication within one short source lease. */
+  /** Includes bulk persistence and publication within one bounded source lease. */
   persistAndEmitBatch: (
     records: UpsertFileRecord[],
     context: TContext
   ) => Promise<FileProviderFullScanPersistResult>
   emitProgress: (current: number, total: number) => void
   sleep: (durationMs: number, context: TContext) => Promise<void>
+  isForegroundSearchActive?: () => boolean
   now: () => number
   formatDuration: (durationMs: number) => string
   logInfo: (message: string, meta?: Record<string, unknown>) => void
@@ -70,7 +77,7 @@ export class FileProviderFullScanInsertService<TContext> {
       const { chunk, nextOffset } = takeIndexedWriteRecordChunk(
         records,
         offset,
-        Math.min(10, this.deps.getBatchSize())
+        Math.min(FULL_SCAN_BULK_BATCH_MAX, Math.max(1, this.deps.getBatchSize()))
       )
       await this.deps.waitForIdle(context)
       const startedAt = this.deps.now()
@@ -80,14 +87,17 @@ export class FileProviderFullScanInsertService<TContext> {
       insertedCount += result.insertedCount
       offset = nextOffset
       this.deps.emitProgress(offset, records.length)
-      this.deps.logDebug('Full scan chunk committed and published', {
+      this.deps.logDebug('Full scan bulk chunk committed', {
         path: rootPath,
         size: chunk.length,
         duration: this.deps.formatDuration(batchMs)
       })
-      // Publication has completed and the producer's source lease has ended.
-      // Pacing and idle waits never occupy that lease or the worker request slot.
-      await this.deps.sleep(resolveFullScanPacingMs(batchMs, result.workerCpuMicros), context)
+      const foregroundActive =
+        this.deps.isForegroundSearchActive?.() ?? isForegroundSearchFlagActive()
+      const pacingMs = resolveFullScanPacingMs(batchMs, result.workerCpuMicros, foregroundActive)
+      if (pacingMs > 0 || offset < records.length) {
+        await this.deps.sleep(pacingMs, context)
+      }
     }
     return { insertedCount }
   }

@@ -16,7 +16,12 @@ import type { StartupInfo } from '../shared/types/startup-info'
  * back rather than failing, and the call site cannot tell the difference.
  */
 import '@sentry/electron/preload'
-import { getBooleanEnv, hasWindow } from '@talex-touch/utils/env'
+import {
+  getBooleanEnv,
+  hasNavigator,
+  hasWindow,
+  resolveRuntimePlatform
+} from '@talex-touch/utils/env'
 import { DEFAULT_APP_LOCALE } from '@talex-touch/utils/i18n/locale'
 import { PRELOAD_LOADING_CHANNEL } from '@talex-touch/utils/preload'
 import { isCoreBox, isMainWindow } from '@talex-touch/utils/renderer/hooks/arg-mapper'
@@ -25,8 +30,11 @@ import {
   parseWindowLocale,
   resolveRendererWindowMode
 } from '@talex-touch/utils/renderer/window-role'
-import { useInitialize } from '@talex-touch/utils/renderer/hooks/initialize'
-import { AppEvents, installTransportPortHandoff } from '@talex-touch/utils/transport'
+import { installTransportPortHandoff } from '@talex-touch/utils/transport/port-handoff'
+import {
+  APP_STARTUP_EVENT,
+  UNIFIED_RPC_INVOKE_CHANNEL
+} from '@talex-touch/utils/transport/sdk/constants'
 import appLogoSvgRaw from '../../public/logo.svg?raw'
 import { contextBridge, ipcRenderer } from 'electron'
 import { RAW_MAIN_PROCESS_CHANNEL, RAW_PLUGIN_PROCESS_CHANNEL } from '../shared/ipc/raw-channel'
@@ -49,6 +57,7 @@ interface CoreAppPreloadAPI {
     platform: string
     versions: Partial<NodeJS.ProcessVersions>
   }
+  captureIpcStacks?: boolean
 }
 
 const disposeTransportPortHandoff = installTransportPortHandoff(ipcRenderer, window)
@@ -61,10 +70,13 @@ window.addEventListener('pagehide', disposeTransportPortHandoff, { once: true })
  */
 async function requestStartupInfo(): Promise<StartupInfo | null> {
   try {
-    const eventName = AppEvents.system.startup.toEventName()
-    const response = await ipcRenderer.invoke(eventName, {
+    const payload = {
       rendererStartTime: performance.timeOrigin
-    } satisfies StartupHandshakePayload)
+    } satisfies StartupHandshakePayload
+    const response = await ipcRenderer.invoke(UNIFIED_RPC_INVOKE_CHANNEL, {
+      event: APP_STARTUP_EVENT,
+      payload
+    })
 
     if (response) {
       const startupInfo = response as StartupInfo
@@ -167,7 +179,8 @@ const api: CoreAppPreloadAPI = {
       platform: process.platform,
       versions: { ...process.versions }
     }
-  }
+  },
+  ...(getBooleanEnv('TUFF_IPC_CAPTURE_STACKS') ? { captureIpcStacks: true } : {})
 } satisfies CoreAppPreloadAPI
 
 /**
@@ -835,17 +848,19 @@ function useLoading(options: LoadingOptions) {
 }
 
 const detectedMode: LoadingMode = isDebugMode ? 'debug' : 'progress'
-
-const { appendLoading, removeLoading, handleEvent, updateMessage, markWindowLoaded } = useLoading({
-  mode: detectedMode
-})
+const shouldShowLoadingOverlay = hasWindow() && isMainWindow()
+const loadingController = shouldShowLoadingOverlay ? useLoading({ mode: detectedMode }) : null
 
 domReady().then(() => {
-  const info = useInitialize(process.platform)
+  const platform = resolveRuntimePlatform({
+    electronPlatform: process.platform,
+    navigatorPlatform: hasNavigator() ? navigator.platform : null,
+    userAgent: hasNavigator() ? navigator.userAgent : null
+  })
   const startupContext = startupContextSnapshot ?? resolvePreloadStartupContext(null)
 
-  if (isMainWindow()) {
-    appendLoading()
+  if (loadingController) {
+    loadingController.appendLoading()
   } else if (isCoreBox()) {
     document.body.classList.add('core-box')
   }
@@ -854,27 +869,29 @@ domReady().then(() => {
     document.body.classList.add('meta-overlay')
   }
 
-  document.body.classList.add(info.platform)
+  document.body.classList.add(platform)
 })
 
-// addEventListener rather than `window.onmessage =`: the assignment form replaces whatever the
-// page had registered, which is not this preload's call to make (#797).
-window.addEventListener('message', (ev) => {
-  if (!isTrustedPreloadMessage(ev, window)) return
-  if (!ev.data) return
-  if (ev.data.payload === 'removeLoading') {
-    removeLoading()
-    return
-  }
-  if (ev.data.channel === PRELOAD_LOADING_CHANNEL) {
-    handleEvent(ev.data.data as LoadingEvent)
-  }
-})
+if (loadingController) {
+  // addEventListener rather than `window.onmessage =`: the assignment form replaces whatever the
+  // page had registered, which is not this preload's call to make (#797).
+  window.addEventListener('message', (ev) => {
+    if (!isTrustedPreloadMessage(ev, window)) return
+    if (!ev.data) return
+    if (ev.data.payload === 'removeLoading') {
+      loadingController.removeLoading()
+      return
+    }
+    if (ev.data.channel === PRELOAD_LOADING_CHANNEL) {
+      loadingController.handleEvent(ev.data.data as LoadingEvent)
+    }
+  })
 
-window.addEventListener('DOMContentLoaded', () => {
-  updateMessage(preloadCaptions.domReady)
-})
+  window.addEventListener('DOMContentLoaded', () => {
+    loadingController.updateMessage(preloadCaptions.domReady)
+  })
 
-window.addEventListener('load', () => {
-  markWindowLoaded()
-})
+  window.addEventListener('load', () => {
+    loadingController.markWindowLoaded()
+  })
+}

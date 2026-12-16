@@ -283,17 +283,33 @@ export const fileIndexProgress = sqliteTable(
  * 内容向量表: 存储静态内容的语义向量，用于“语义搜索”。
  * 处理的是 "相关是什么" 的问题。
  */
-export const embeddings = sqliteTable('embeddings', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  sourceId: text('source_id').notNull(), // 多态关联ID, e.g., files.id
-  sourceType: text('source_type').notNull(), // 源类型, e.g., 'file', 'note'
-  embedding: embeddingVectorType('embedding').notNull(), // 内容的向量表示（float32 BLOB，兼容旧 JSON）
-  model: text('model').notNull(), // e.g., 'bge-base-zh-v1.5'
-  contentHash: text('content_hash'), // 源内容的哈希，用于检测变化以决定是否更新向量
-  createdAt: integer('created_at', { mode: 'timestamp' })
-    .notNull()
-    .default(sql`(strftime('%s', 'now'))`)
-})
+export const embeddings = sqliteTable(
+  'embeddings',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    sourceId: text('source_id').notNull(), // 多态关联ID, e.g., files.id
+    sourceType: text('source_type').notNull(), // 源类型, e.g., 'file', 'note'
+    embedding: embeddingVectorType('embedding').notNull(), // 内容的向量表示（float32 BLOB，兼容旧 JSON）
+    model: text('model').notNull(), // e.g., 'bge-base-zh-v1.5'
+    contentHash: text('content_hash'), // 源内容的哈希，用于检测变化以决定是否更新向量
+    createdAt: integer('created_at', { mode: 'timestamp' })
+      .notNull()
+      .default(sql`(strftime('%s', 'now'))`)
+  },
+  (table) => ({
+    sourceIdx: index('idx_embeddings_source').on(table.sourceType, table.sourceId),
+    sourceModelIdIdx: index('idx_embeddings_source_model_id').on(
+      table.sourceType,
+      table.model,
+      table.id
+    ),
+    sourceModelHashIdx: index('idx_embeddings_source_model_hash').on(
+      table.sourceType,
+      table.model,
+      table.contentHash
+    )
+  })
+)
 
 /**
  * 行为上下文向量表: 存储用户行为序列的语义向量，用于“意图预测”和“主动推荐”。

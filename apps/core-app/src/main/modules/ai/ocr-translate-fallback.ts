@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import type {
   IntelligenceInvokeOptions,
   IntelligenceInvokeResult,
@@ -12,6 +14,140 @@ import { getNativeOcrSupport } from '@talex-touch/tuff-native'
 import { isSystemTranslationAvailable } from '@talex-touch/tuff-native/translation'
 import { getCoreNativeOcrSupport } from '../ocr/linux-tesseract-ocr'
 import { isUsageLimitError } from './usage-ledger/usage-limits'
+
+const OCR_TRANSLATE_LRU_MAX_ENTRIES = 64
+const OCR_TRANSLATE_LRU_TTL_MS = 5 * 60 * 1000
+
+interface CachedOcrTranslateEntry {
+  readonly result: OcrTranslateFallbackResult
+  readonly cachedAt: number
+}
+
+// Scoped by invoker + provider-manager identity so production shares a persistent bounded LRU
+// cache while tests with fresh managers/invokers never leak cache entries across test cases.
+let cacheEpoch = 0
+const scopedOcrTranslateCaches = new WeakMap<
+  object,
+  { epoch: number; entries: Map<string, CachedOcrTranslateEntry> }
+>()
+
+export function clearOcrTranslateFallbackCache(): void {
+  cacheEpoch += 1
+}
+
+async function resolveCacheScopeObject(invoker: OcrTranslateFallbackInvoker): Promise<object> {
+  try {
+    const sdkModule = await import('./intelligence-sdk')
+    if (invoker === sdkModule.tuffIntelligence) {
+      return sdkModule.getIntelligenceProviderManager() as object
+    }
+  } catch {
+    // Fall back to invoker identity when provider manager is unavailable.
+  }
+  return invoker as object
+}
+
+function getScopedLruMap(scope: object): Map<string, CachedOcrTranslateEntry> {
+  const existing = scopedOcrTranslateCaches.get(scope)
+  if (existing && existing.epoch === cacheEpoch) {
+    return existing.entries
+  }
+  const fresh = new Map<string, CachedOcrTranslateEntry>()
+  scopedOcrTranslateCaches.set(scope, { epoch: cacheEpoch, entries: fresh })
+  return fresh
+}
+
+async function computeImageSourceHash(
+  source: IntelligenceVisionImageSource
+): Promise<string | null> {
+  if (source.type === 'data-url' && typeof source.dataUrl === 'string') {
+    return createHash('sha256').update('data-url:').update(source.dataUrl).digest('hex')
+  }
+  if (source.type === 'base64' && typeof source.base64 === 'string') {
+    return createHash('sha256').update('base64:').update(source.base64).digest('hex')
+  }
+  if (source.type === 'file' && typeof source.filePath === 'string') {
+    try {
+      const st = await stat(source.filePath, { bigint: true })
+      return createHash('sha256')
+        .update(
+          `file:${source.filePath}:${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+        )
+        .digest('hex')
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function buildOcrTranslateCacheKey(params: {
+  imageHash: string
+  targetLang: string
+  sourceLang?: string
+  languageHints?: string[]
+  includeLayout?: boolean
+  prompt?: string
+  preferredOcrProviderId?: string
+  preferredTranslateProviderId?: string
+  allowConfiguredFallback: boolean
+  localOcrReady: boolean
+  localTranslationReady: boolean
+  enabledOcrProviders: string[]
+  boundOcrProviders: string[]
+  enabledTranslateProviders: string[]
+  boundTranslateProviders: string[]
+}): string {
+  return JSON.stringify([
+    params.imageHash,
+    params.targetLang,
+    params.sourceLang ?? '',
+    params.languageHints ?? [],
+    Boolean(params.includeLayout),
+    params.prompt ?? '',
+    params.preferredOcrProviderId ?? '',
+    params.preferredTranslateProviderId ?? '',
+    params.allowConfiguredFallback,
+    params.localOcrReady,
+    params.localTranslationReady,
+    params.enabledOcrProviders,
+    params.boundOcrProviders,
+    params.enabledTranslateProviders,
+    params.boundTranslateProviders
+  ])
+}
+
+function getCachedTranslation(
+  cache: Map<string, CachedOcrTranslateEntry>,
+  key: string
+): OcrTranslateFallbackResult | null {
+  const entry = cache.get(key)
+  if (!entry) return null
+  if (Date.now() - entry.cachedAt > OCR_TRANSLATE_LRU_TTL_MS) {
+    cache.delete(key)
+    return null
+  }
+  // Refresh LRU recency
+  cache.delete(key)
+  cache.set(key, entry)
+  return entry.result
+}
+
+function setCachedTranslation(
+  cache: Map<string, CachedOcrTranslateEntry>,
+  key: string,
+  result: OcrTranslateFallbackResult
+): void {
+  if (cache.has(key)) {
+    cache.delete(key)
+  }
+  cache.set(key, { result, cachedAt: Date.now() })
+  while (cache.size > OCR_TRANSLATE_LRU_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value
+    if (oldestKey === undefined) break
+    cache.delete(oldestKey)
+  }
+}
 
 /** Mirrors `INTERNAL_SYSTEM_OCR_PROVIDER_ID` without importing `intelligence-config` directly. */
 export const LOCAL_SYSTEM_OCR_PROVIDER_ID = 'local-system-ocr'
@@ -563,6 +699,50 @@ export async function translateImageWithOcrFallback(
 
   await enforceStageQuota(invoker, caller, 0, 'ocr', signal)
 
+  const imageHash = await computeImageSourceHash(payload.source)
+  const cacheScope = imageHash ? await resolveCacheScopeObject(invoker) : null
+  const cacheMap = cacheScope ? getScopedLruMap(cacheScope) : null
+  const cacheKey =
+    imageHash && cacheMap
+      ? buildOcrTranslateCacheKey({
+          imageHash,
+          targetLang,
+          sourceLang: payload.sourceLang,
+          languageHints: payload.languageHints,
+          includeLayout: payload.includeLayout,
+          prompt: payload.prompt,
+          preferredOcrProviderId: options.preferredOcrProviderId,
+          preferredTranslateProviderId: options.preferredTranslateProviderId,
+          allowConfiguredFallback,
+          localOcrReady,
+          localTranslationReady,
+          enabledOcrProviders,
+          boundOcrProviders,
+          enabledTranslateProviders,
+          boundTranslateProviders
+        })
+      : null
+
+  if (cacheMap && cacheKey) {
+    const cached = getCachedTranslation(cacheMap, cacheKey)
+    if (cached) {
+      throwIfAborted(signal)
+      return {
+        ...cached,
+        latency: Date.now() - startTime,
+        metadata: {
+          ...cached.metadata,
+          ...mergedMetadata,
+          ...(caller ? { caller } : {}),
+          translationMode: OCR_TRANSLATE_FALLBACK_MODE,
+          layoutPreserved: false,
+          capabilityRoute: OCR_TRANSLATE_CAPABILITY_ROUTE,
+          cacheHit: true
+        }
+      }
+    }
+  }
+
   const primaryLanguageHint = resolvePrimaryLanguageHint(payload.languageHints)
   const ocrPayload: IntelligenceVisionOcrPayload = {
     source: payload.source,
@@ -677,7 +857,7 @@ export async function translateImageWithOcrFallback(
     )
   }
 
-  return {
+  const finalResult: OcrTranslateFallbackResult = {
     sourceText,
     translatedText: translateResult.result,
     ...(ocrResult.result.blocks ? { blocks: ocrResult.result.blocks } : {}),
@@ -700,4 +880,10 @@ export async function translateImageWithOcrFallback(
       usedLocalSystemTranslation: translateOutcome.usedLocalSystem
     }
   }
+
+  if (cacheMap && cacheKey) {
+    setCachedTranslation(cacheMap, cacheKey, finalResult)
+  }
+
+  return finalResult
 }

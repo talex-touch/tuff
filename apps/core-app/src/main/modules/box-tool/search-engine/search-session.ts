@@ -417,6 +417,20 @@ export class SearchSessionRegistry {
     return this.sessions.get(sessionId)?.cancel(caller) ?? false
   }
 
+  /**
+   * Cancels all active non-terminal sessions owned by `caller` (e.g. a superseded keystroke from
+   * the same CoreBox / DivisionBox window) without disturbing other callers or background agents.
+   */
+  cancelByCaller(caller: SearchCallerIdentity): number {
+    let cancelled = 0
+    for (const session of this.sessions.values()) {
+      if (!session.isTerminal && session.owns(caller) && session.cancel(caller)) {
+        cancelled += 1
+      }
+    }
+    return cancelled
+  }
+
   getTrace(sessionId: string): SearchSessionTrace | undefined {
     const live = this.sessions.get(sessionId)
     if (live) {

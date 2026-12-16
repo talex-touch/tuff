@@ -121,22 +121,35 @@ import {
 import type { SearchTraceSourceStat } from './search-core-utils'
 import {
   SearchSessionRegistry,
-  createCachedSearchResultSnapshot,
-  materializeCachedSearchResult,
-  type CachedSearchResultSnapshot,
   type SearchCallerIdentity,
   type SearchExecution,
   type SearchRequestContext,
   type SearchSession
 } from './search-session'
 import type { SearchCacheTelemetrySnapshot } from './search-cache-telemetry'
-import { classifySearchCacheLookup, SearchCacheTelemetry } from './search-cache-telemetry'
-
-interface SearchCacheEntry {
-  result: CachedSearchResultSnapshot
-  timestamp: number
-  revision: number
-}
+import { SearchCacheTelemetry } from './search-cache-telemetry'
+import {
+  hydrateWireTuffItemForExecute,
+  projectWireSearchResult,
+  projectWireTuffItems
+} from './wire-item-projector'
+import { UnifiedRustSearchKernel } from './unified-rust-search-kernel'
+import {
+  buildSearchCachePrefixMeta,
+  INTERACTIVE_AUTO_CANCEL_CALLERS,
+  resolveSearchCacheHitOrNarrow,
+  sortAccumulatedItemsForCache,
+  storeSearchCacheEntry,
+  type SearchCacheEntry,
+  type SearchCachePrefixMeta
+} from './search-prefix-cache-service'
+import { executeEmptyQueryRecommendations } from './search-empty-query-service'
+import {
+  initializeUnifiedRustKernelRuntime,
+  notifyUnifiedKernelItemExecuted,
+  notifyUnifiedKernelItemPinToggled,
+  resolveProvidersWithUnifiedFastPath
+} from './unified-search-fast-path'
 
 const SEARCH_CACHE_TTL_MS = 5_000
 const SEARCH_CACHE_MAX_SIZE = 100
@@ -261,6 +274,8 @@ export class SearchEngineCore
   private indexCommitUnsubscribe: (() => void) | null = null
 
   private usageChangedUnsubscribe: (() => void) | null = null
+  private appCatalogUnifiedSinkUnsubscribe: (() => void) | null = null
+  private unifiedRustKernel = new UnifiedRustSearchKernel()
   private touchApp: TouchApp | null = null
   private transport: ReturnType<typeof getTuffTransportMain> | null = null
   private startupServicesStarted = false
@@ -268,39 +283,28 @@ export class SearchEngineCore
   private initialAppScanController: AbortController | null = null
   private initialAppScanPromise: Promise<void> | null = null
 
-  private cacheSearchResult(cacheKey: string, result: TuffSearchResult, revision: number): void {
-    let snapshot: CachedSearchResultSnapshot
-    try {
-      snapshot = createCachedSearchResultSnapshot(result)
-    } catch (error) {
-      searchEngineLog.warn('Search result is not cacheable', {
-        error,
-        meta: { sessionId: result.sessionId }
-      })
-      return
+  private cacheSearchResult(
+    cacheKey: string,
+    result: TuffSearchResult,
+    revision: number,
+    meta?: {
+      sourceGenerations?: Record<string, number>
+      globalAnonymousRevision?: number
+      prefixMeta?: SearchCachePrefixMeta
     }
-
-    if (revision !== searchIndexCommitHub.getRevision()) return
-
-    if (this.searchCache.size >= SEARCH_CACHE_MAX_SIZE) {
-      let oldestKey: string | null = null
-      let oldestTime = Infinity
-      for (const [key, entry] of this.searchCache) {
-        if (entry.timestamp < oldestTime) {
-          oldestTime = entry.timestamp
-          oldestKey = key
-        }
-      }
-      if (oldestKey) {
-        this.searchCache.delete(oldestKey)
-        this.cacheTelemetry.recordInvalidation('lru-evict', 1)
-      }
-    }
-
-    this.searchCache.set(cacheKey, {
-      result: snapshot,
-      timestamp: Date.now(),
-      revision
+  ): void {
+    storeSearchCacheEntry({
+      cache: this.searchCache,
+      cacheTelemetry: this.cacheTelemetry,
+      maxSize: SEARCH_CACHE_MAX_SIZE,
+      cacheKey,
+      result,
+      revision,
+      currentRevision: searchIndexCommitHub.getRevision(),
+      currentGlobalAnonymousRevision: searchIndexCommitHub.getGlobalAnonymousRevision(),
+      getSourceGeneration: (providerId) => searchIndexCommitHub.getSourceGeneration(providerId),
+      meta,
+      logWarn: (message, details) => searchEngineLog.warn(message, details)
     })
   }
 
@@ -342,19 +346,34 @@ export class SearchEngineCore
     sources: TuffSearchResult['sources']
     activate?: IProviderActivate[]
     revision: number
+    batchCount?: number
+    sourceGenerations?: Record<string, number>
+    globalAnonymousRevision?: number
+    prefixMeta?: SearchCachePrefixMeta
   }): void {
     // An aborted session never reaches a trustworthy final state; a genuinely
     // empty one still does, and caching it keeps repeat misses cheap.
     if (params.signal.aborted) return
 
-    const { sortedItems } = this.sorter.sort(params.items, params.query, params.signal)
+    const sortedItems = sortAccumulatedItemsForCache({
+      items: params.items,
+      batchCount: params.batchCount,
+      query: params.query,
+      signal: params.signal,
+      fallbackSort: (items, q, s) => this.sorter.sort(items, q, s).sortedItems
+    })
+
     const result = new TuffSearchResultBuilder(params.query)
       .setItems(sortedItems.slice(0, SEARCH_CACHE_ITEM_LIMIT))
       .setDuration(params.duration)
       .setSources(params.sources ?? [])
       .build()
     result.activate = params.activate
-    this.cacheSearchResult(params.cacheKey, result, params.revision)
+    this.cacheSearchResult(params.cacheKey, result, params.revision, {
+      sourceGenerations: params.sourceGenerations,
+      globalAnonymousRevision: params.globalAnonymousRevision,
+      prefixMeta: params.prefixMeta
+    })
   }
 
   private getSearchProviderConfigSignature(): string {
@@ -534,6 +553,19 @@ export class SearchEngineCore
     return this.recommendationEngine
   }
 
+  /** Expose Wave-2 Unified Rust Search Kernel coordinator for incremental catalog sync & diagnostics. */
+  public getUnifiedRustSearchKernel(): UnifiedRustSearchKernel {
+    return this.unifiedRustKernel
+  }
+
+  private resolveProvidersWithUnifiedFastPath(
+    providers: ISearchProvider<ProviderContext>[],
+    query: TuffQuery,
+    session: SearchSession
+  ): ISearchProvider<ProviderContext>[] {
+    return resolveProvidersWithUnifiedFastPath(this.unifiedRustKernel, providers, query, session)
+  }
+
   public async preparePrivacyRetentionCleanup(): Promise<void> {
     await this.searchUsageService.flush()
     // Pending foreground instants land first, so the cutoff applies to them like every other row.
@@ -699,15 +731,13 @@ export class SearchEngineCore
     query,
     items,
     signal,
-    includeCompletion,
-    enrichmentMode = 'full'
+    includeCompletion
   }: {
     sessionId: string
     query: TuffQuery
     items: TuffItem[]
     signal: AbortSignal
     includeCompletion: boolean
-    enrichmentMode?: 'base' | 'full'
   }): Promise<{
     sortedItems: TuffItem[]
     sortingDuration: number
@@ -719,49 +749,45 @@ export class SearchEngineCore
     const mergeRankContext = enterPerfContext('Search.pipeline.merge-rank', {
       sessionId,
       itemCount: items.length,
-      includeCompletion,
-      enrichmentMode
+      includeCompletion
     })
 
     try {
       let usageStatsDuration = 0
       let completionDuration = 0
 
-      if (enrichmentMode === 'full') {
-        const usageStatsStartedAt = performance.now()
-        const usageStatsContext = enterPerfContext('Search.usageStats', {
+      const usageStatsStartedAt = performance.now()
+      const usageStatsContext = enterPerfContext('Search.usageStats', {
+        sessionId,
+        itemCount: items.length
+      })
+      const usageAndPinnedPromise = this._enrichUsageAndPinned(items).finally(() => {
+        usageStatsDuration = performance.now() - usageStatsStartedAt
+        usageStatsContext()
+      })
+
+      let completionPromise: Promise<void> = Promise.resolve()
+      if (includeCompletion && this.queryCompletionService) {
+        const completionStartedAt = performance.now()
+        const completionContext = enterPerfContext('Search.completion', {
           sessionId,
-          itemCount: items.length
+          queryLength: (query.text || '').length
         })
-        const usageAndPinnedPromise = this._enrichUsageAndPinned(items).finally(() => {
-          usageStatsDuration = performance.now() - usageStatsStartedAt
-          usageStatsContext()
-        })
-
-        let completionPromise: Promise<void> = Promise.resolve()
-        if (includeCompletion && this.queryCompletionService) {
-          const completionStartedAt = performance.now()
-          const completionContext = enterPerfContext('Search.completion', {
-            sessionId,
-            queryLength: (query.text || '').length
+        completionPromise = this.queryCompletionService
+          .injectCompletionWeights(query.text || '', items)
+          .finally(() => {
+            completionDuration = performance.now() - completionStartedAt
+            completionContext()
           })
-          completionPromise = this.queryCompletionService
-            .injectCompletionWeights(query.text || '', items)
-            .finally(() => {
-              completionDuration = performance.now() - completionStartedAt
-              completionContext()
-            })
-        }
-
-        await Promise.all([usageAndPinnedPromise, completionPromise])
       }
+
+      await Promise.all([usageAndPinnedPromise, completionPromise])
 
       const sortingContext = enterPerfContext(
         'Search.sort',
         {
           sessionId,
-          itemCount: items.length,
-          enrichmentMode
+          itemCount: items.length
         },
         { mode: 'blocking' }
       )
@@ -837,8 +863,7 @@ export class SearchEngineCore
         query,
         items: recallItems,
         signal,
-        includeCompletion: true,
-        enrichmentMode: 'full'
+        includeCompletion: true
       })
       if (signal.aborted) return
       sendUpdateToFrontend(sortedItems)
@@ -867,6 +892,11 @@ export class SearchEngineCore
       kind: 'background',
       id: `background:${crypto.randomUUID()}`
     }
+    // Automatically supersede any earlier in-flight session from the same interactive UI surface so
+    // rapid keystrokes cancel redundant native, worker, and semantic work immediately.
+    if (INTERACTIVE_AUTO_CANCEL_CALLERS.has(caller.kind)) {
+      this.sessionRegistry.cancelByCaller(caller)
+    }
     const activations =
       context?.activations === undefined
         ? this.providerRegistry.getActivationState()
@@ -878,21 +908,18 @@ export class SearchEngineCore
       sink: context?.sink,
       sourceAppContext: caller.kind === 'core-box' ? resolvePreviousAppContext() : undefined
     })
-    const executionQuery: TuffQuery = {
-      ...session.query,
-      ...(session.query.inputs
+    const executionQuery: TuffQuery =
+      session.query.inputs && session.query.inputs.length > 0
         ? {
-            inputs:
-              session.query.inputs.length > 0
-                ? session.query.inputs.map((input) => ({ ...input }))
-                : []
+            ...session.query,
+            inputs: session.query.inputs.map((input) => ({ ...input }))
           }
-        : {})
-    }
+        : { ...session.query }
     const result = this.executeSearch(executionQuery, session)
       .then(async (initialResult) => {
-        await session.publishSnapshot(initialResult)
-        return initialResult
+        const wireResult = projectWireSearchResult(initialResult, caller.kind)
+        await session.publishSnapshot(wireResult)
+        return wireResult
       })
       .catch((error) => {
         session.fail(error)
@@ -918,12 +945,15 @@ export class SearchEngineCore
       providerAggregationDuration: 0,
       mergeRankDuration: 0
     }
-    const { providerFilter, cacheKey, durationMs } = await this.orchestrateSearchQuery(
-      query,
-      session.activationMap
-    )
+    const { providerFilter, cacheKey, providerConfigSignature, durationMs } =
+      await this.orchestrateSearchQuery(query, session.activationMap)
     session.associateCache(cacheKey)
     pipelineDurations.parseDuration = durationMs
+    const normalizedQueryText = (query.text || '').trim().toLowerCase()
+    const activationKeys = session.activationMap
+      ? Array.from(session.activationMap.keys()).sort().join(',')
+      : ''
+    const scopeSignature = `${providerFilter ?? ''}|${providerConfigSignature}|${activationKeys}`
 
     searchLogger.searchSessionStart(query.text, sessionId)
     searchLogger.logSearchPhase(
@@ -972,37 +1002,36 @@ export class SearchEngineCore
     }
 
     const searchRevision = searchIndexCommitHub.getRevision()
-    const cachedEntry = this.searchCache.get(cacheKey)
+    const currentGlobalAnonymousRevision = searchIndexCommitHub.getGlobalAnonymousRevision()
     const cacheCheckedAt = Date.now()
-    const cachedAgeMs = cachedEntry ? cacheCheckedAt - cachedEntry.timestamp : 0
-    // The reason is the point, not the hit rate: `revision-mismatch` means an index commit denied
-    // the entry, which is a different story from a query nobody repeated (#346).
-    const cacheOutcome = classifySearchCacheLookup({
-      entry: cachedEntry,
-      currentRevision: searchRevision,
+    const cacheResolution = resolveSearchCacheHitOrNarrow({
+      cache: this.searchCache,
+      cacheTelemetry: this.cacheTelemetry,
+      cacheKey,
+      query,
+      normalizedQueryText,
+      scopeSignature,
+      sessionId,
+      signal: session.signal,
       now: cacheCheckedAt,
-      ttlMs: SEARCH_CACHE_TTL_MS
+      ttlMs: SEARCH_CACHE_TTL_MS,
+      currentRevision: searchRevision,
+      currentGlobalAnonymousRevision,
+      getSourceGeneration: (providerId) => searchIndexCommitHub.getSourceGeneration(providerId),
+      sortItems: (items, q, s) => this.sorter.sort(items, q, s).sortedItems
     })
-    if (cacheOutcome !== 'hit') {
-      this.cacheTelemetry.recordMiss(cacheOutcome)
-      // Dropped here rather than at commit time, so the reason survives to be counted.
-      // An expired entry goes the same way: whoever asked has just paid for the miss.
-      if (cachedEntry && cacheOutcome !== 'absent') {
-        this.searchCache.delete(cacheKey)
-        this.cacheTelemetry.recordInvalidation(
-          cacheOutcome === 'revision-mismatch' ? 'index-commit' : 'lru-evict',
-          1
-        )
-      }
-    }
-    if (cacheOutcome === 'hit' && cachedEntry) {
-      this.cacheTelemetry.recordHit(cachedAgeMs, cachedEntry.result.duration)
-      const cachedResult = materializeCachedSearchResult(cachedEntry.result, sessionId)
-      cachedResult.items = await dropMissingIndexedFilesAsync(
-        this.filterCurrentFileScope(cachedResult.items ?? []),
+    if (cacheResolution) {
+      const {
+        entry: servedCachedEntry,
+        result: servedCachedResult,
+        effectiveAgeMs
+      } = cacheResolution
+      this.cacheTelemetry.recordHit(effectiveAgeMs, servedCachedEntry.result.duration)
+      servedCachedResult.items = await dropMissingIndexedFilesAsync(
+        this.filterCurrentFileScope(servedCachedResult.items ?? []),
         FILE_INDEXED_SOURCE_ID
       )
-      const cachedItems = cachedResult.items.length
+      const cachedItems = servedCachedResult.items.length
       this.logSearchTrace({
         event: 'first.result',
         sessionId,
@@ -1022,7 +1051,7 @@ export class SearchEngineCore
           totalMs: pipelineDurations.parseDuration
         },
         result: { firstCount: cachedItems, totalCount: cachedItems },
-        sourceStats: (cachedResult.sources as SearchTraceSourceStat[] | undefined) ?? [],
+        sourceStats: (servedCachedResult.sources as SearchTraceSourceStat[] | undefined) ?? [],
         providerFilter,
         includeDetails: false
       })
@@ -1030,10 +1059,10 @@ export class SearchEngineCore
         `Cache hit for query len=${query.text?.length ?? 0}, hash=${toQueryHash(query.text || '')}`
       )
       session.complete({
-        activate: cachedResult.activate,
-        sources: cachedResult.sources
+        activate: servedCachedResult.activate,
+        sources: servedCachedResult.sources
       })
-      return cachedResult
+      return servedCachedResult
     }
 
     searchEngineLog.debug(`Starting search session ${sessionId}`)
@@ -1042,135 +1071,19 @@ export class SearchEngineCore
     // Empty query detection: return recommendations
     if ((!query.text || query.text === '') && (!query.inputs || query.inputs.length === 0)) {
       searchEngineLog.debug('Empty query detected, generating recommendations')
-
-      if (this.recommendationEngine) {
-        try {
-          // Accepted executes may still be in flight (a provider counted one and returned): settle
-          // them before reading, so the first grid after a use reflects the committed row rather
-          // than the database as it was before the action.
-          await this.searchUsageService.flush()
-          const recommendationResult = await this.recommendationEngine.recommend({ limit: 10 })
-          const recommendationItems = this.filterCurrentFileScope(recommendationResult.items)
-
-          searchLogger.logSearchPhase(
-            'Recommendation',
-            `Generated ${recommendationItems.length} recommendations in ${recommendationResult.duration.toFixed(2)}ms`
-          )
-
-          if (session.signal.aborted) {
-            const cancelledResult = new TuffSearchResultBuilder(query)
-              .setItems([])
-              .setDuration(0)
-              .setSources([])
-              .build()
-            cancelledResult.sessionId = sessionId
-            cancelledResult.activate = session.getActivationState() ?? undefined
-            this.logSearchTrace({
-              event: 'session.end',
-              sessionId,
-              query,
-              timings: { parseMs: pipelineDurations.parseDuration, totalMs: 0 },
-              result: { firstCount: 0, totalCount: 0 },
-              cancelled: true,
-              includeDetails: false
-            })
-            session.complete({
-              cancelled: true,
-              activate: cancelledResult.activate,
-              sources: []
-            })
-            return cancelledResult
-          }
-
-          const result = new TuffSearchResultBuilder(query)
-            .setItems(recommendationItems)
-            .setDuration(recommendationResult.duration)
-            .setSources([])
-            .build()
-
-          result.sessionId = sessionId
-          result.containerLayout = recommendationResult.containerLayout
-          result.activate = session.getActivationState() ?? undefined
-
-          if (recommendationItems.length === 0) {
-            session.publishNoResults()
-          }
-
-          const totalDuration = Date.now() - startTime
-          const detail = totalDuration >= SEARCH_TRACE_SLOW_THRESHOLD_MS
-          this.logSearchTrace({
-            event: 'first.result',
-            sessionId,
-            query,
-            timings: {
-              parseMs: pipelineDurations.parseDuration,
-              totalMs: totalDuration
-            },
-            result: {
-              firstCount: recommendationItems.length,
-              totalCount: recommendationItems.length
-            }
-          })
-          this.logSearchTrace({
-            event: 'session.end',
-            sessionId,
-            query,
-            timings: {
-              parseMs: pipelineDurations.parseDuration,
-              totalMs: totalDuration
-            },
-            result: {
-              firstCount: recommendationItems.length,
-              totalCount: recommendationItems.length
-            },
-            includeDetails: detail
-          })
-          session.complete({ activate: result.activate, sources: result.sources })
-          return result
-        } catch (error) {
-          searchEngineLog.error('Failed to generate recommendations', { error })
-          this.logSearchTrace({
-            event: 'session.error',
-            sessionId,
-            query,
-            timings: {
-              parseMs: pipelineDurations.parseDuration,
-              totalMs: Date.now() - startTime
-            },
-            includeDetails: true,
-            error
-          })
-
-          // fallback to empty result
-          const fallbackResult = new TuffSearchResultBuilder(query)
-            .setItems([])
-            .setDuration(0)
-            .setSources([])
-            .build()
-          fallbackResult.sessionId = sessionId
-          fallbackResult.activate = session.getActivationState() ?? undefined
-          session.complete({ activate: fallbackResult.activate, sources: [] })
-          return fallbackResult
-        }
-      } else {
-        const emptyResult = new TuffSearchResultBuilder(query)
-          .setItems([])
-          .setDuration(0)
-          .setSources([])
-          .build()
-        emptyResult.sessionId = sessionId
-        this.logSearchTrace({
-          event: 'session.end',
-          sessionId,
-          query,
-          timings: { parseMs: pipelineDurations.parseDuration, totalMs: Date.now() - startTime },
-          result: { firstCount: 0, totalCount: 0 },
-          includeDetails: false
-        })
-        emptyResult.activate = session.getActivationState() ?? undefined
-        session.complete({ activate: emptyResult.activate, sources: [] })
-        return emptyResult
-      }
+      return await executeEmptyQueryRecommendations({
+        query,
+        session,
+        sessionId,
+        startTime,
+        parseDuration: pipelineDurations.parseDuration,
+        slowThresholdMs: SEARCH_TRACE_SLOW_THRESHOLD_MS,
+        recommendationEngine: this.recommendationEngine,
+        flushSearchUsage: () => this.searchUsageService.flush(),
+        filterCurrentFileScope: (items) => this.filterCurrentFileScope(items),
+        logSearchTrace: (payload) => this.logSearchTrace(payload),
+        logError: (message, meta) => searchEngineLog.error(message, meta)
+      })
     }
 
     this._recordSearchUsage(sessionId, query)
@@ -1183,7 +1096,10 @@ export class SearchEngineCore
       // Everything this session published, keyed by id, so completion can cache
       // the accumulated set instead of the first batch alone.
       const publishedItems = new Map<string, TuffItem>()
+      let publishedBatchCount = 0
       const trackPublishedItems = (items: TuffItem[]): void => {
+        if (items.length === 0) return
+        publishedBatchCount += 1
         for (const item of items) publishedItems.set(item.id, item)
       }
 
@@ -1246,15 +1162,24 @@ export class SearchEngineCore
         this.tuffHelperRuntime?.wrapProvidersForDelegation(providerAggregation.providers, query) ??
         providerAggregation.providers
       pipelineDurations.providerAggregationDuration = providerAggregation.durationMs
+      const participatingProviderIds = providersToSearch.map((provider) => provider.id)
+      const capturedSourceGenerations =
+        searchIndexCommitHub.getSourceGenerations(participatingProviderIds)
+      const capturedGlobalAnonymousRevision = searchIndexCommitHub.getGlobalAnonymousRevision()
 
-      searchLogger.searchProviders(providersToSearch.map((p) => p.id))
+      searchLogger.searchProviders(participatingProviderIds)
+      const gatherProviders = this.resolveProvidersWithUnifiedFastPath(
+        providersToSearch,
+        query,
+        session
+      )
 
       const sendUpdateToFrontend = (itemsToSend: TuffItem[]): void => {
         if (gatherController?.signal.aborted || session.signal.aborted) return
 
         const frontendItems = this.limitFrontendItems(itemsToSend, SEARCH_UPDATE_ITEM_LIMIT)
         trackPublishedItems(frontendItems)
-        session.publishUpdate(frontendItems)
+        session.publishUpdate(projectWireTuffItems(frontendItems, session.caller.kind))
       }
 
       let semanticRecall: Promise<void> | undefined
@@ -1272,7 +1197,7 @@ export class SearchEngineCore
 
       searchLogger.logSearchPhase('Initialization', 'Setting up search aggregator')
 
-      gatherController = gatherAggregator(providersToSearch, query, async (update) => {
+      gatherController = gatherAggregator(gatherProviders, query, async (update) => {
         try {
           searchLogger.searchUpdate(update.isDone, update.newResults.length)
           if (update.isDone && update.cancelled) {
@@ -1344,8 +1269,7 @@ export class SearchEngineCore
                   query,
                   items: initialItems,
                   signal: gatherController!.signal,
-                  includeCompletion: true,
-                  enrichmentMode: 'full'
+                  includeCompletion: true
                 })
                 if (gatherController!.signal.aborted || session.signal.aborted) {
                   // Cancelled while merging. The sibling branches simply return, but this one
@@ -1427,6 +1351,40 @@ export class SearchEngineCore
               }
             }
 
+            session.mergeActivations(update.newResults)
+            const preSemanticActivationState = session.getActivationState() ?? undefined
+            const preSemanticDuration = Date.now() - startTime
+            const sourceStatsList = update.sourceStats ?? []
+            const cachePrefixMeta = buildSearchCachePrefixMeta({
+              normalizedQueryText,
+              scopeSignature,
+              query,
+              participatingProviderIds,
+              publishedCount: publishedItems.size,
+              frontendLimit: SEARCH_FRONTEND_ITEM_LIMIT,
+              sourceStatsList
+            })
+
+            // Cache non-semantic gather results immediately when gather finishes so repeat
+            // keystrokes hit cache right away without waiting for deferred semantic inference.
+            if (!session.signal.aborted) {
+              this.cacheAccumulatedSearchResult({
+                cacheKey,
+                query,
+                items: [...publishedItems.values()],
+                signal: gatherController!.signal,
+                duration: preSemanticDuration,
+                sources: sourceStatsList,
+                activate: preSemanticActivationState,
+                revision: searchRevision,
+                batchCount: publishedBatchCount,
+                sourceGenerations: capturedSourceGenerations,
+                globalAnonymousRevision: capturedGlobalAnonymousRevision,
+                prefixMeta: cachePrefixMeta
+              })
+            }
+
+            const preSemanticCount = publishedItems.size
             await startSemanticRecall()
 
             // Handle final state and notify frontend
@@ -1469,18 +1427,23 @@ export class SearchEngineCore
               providerFilter,
               includeDetails: totalDuration >= SEARCH_TRACE_SLOW_THRESHOLD_MS
             })
-            session.mergeActivations(update.newResults)
             const finalActivationState = session.getActivationState() ?? undefined
-            this.cacheAccumulatedSearchResult({
-              cacheKey,
-              query,
-              items: [...publishedItems.values()],
-              signal: gatherController!.signal,
-              duration: totalDuration,
-              sources: update.sourceStats ?? [],
-              activate: finalActivationState,
-              revision: searchRevision
-            })
+            if (publishedItems.size > preSemanticCount && !session.signal.aborted) {
+              this.cacheAccumulatedSearchResult({
+                cacheKey,
+                query,
+                items: [...publishedItems.values()],
+                signal: gatherController!.signal,
+                duration: totalDuration,
+                sources: sourceStatsList,
+                activate: finalActivationState,
+                revision: searchRevision,
+                batchCount: publishedBatchCount,
+                sourceGenerations: capturedSourceGenerations,
+                globalAnonymousRevision: capturedGlobalAnonymousRevision,
+                prefixMeta: cachePrefixMeta
+              })
+            }
             session.complete({
               activate: finalActivationState,
               sources: update.sourceStats
@@ -1507,8 +1470,7 @@ export class SearchEngineCore
               query,
               items: initialItems,
               signal: gatherController!.signal,
-              includeCompletion: true,
-              enrichmentMode: 'full'
+              includeCompletion: true
             })
             if (gatherController!.signal.aborted || session.signal.aborted) return
             pipelineDurations.mergeRankDuration = mergeRankDuration
@@ -1567,8 +1529,7 @@ export class SearchEngineCore
               query,
               items: subsequentItems,
               signal: gatherController!.signal,
-              includeCompletion: true,
-              enrichmentMode: 'full'
+              includeCompletion: true
             })
             if (gatherController!.signal.aborted || session.signal.aborted) return
             session.mergeActivations(update.newResults)
@@ -1654,6 +1615,8 @@ export class SearchEngineCore
         await this.queryCompletionService.recordCompletion(queryText, item)
       }
 
+      notifyUnifiedKernelItemExecuted(this.unifiedRustKernel, sourceId, itemId, item, queryText)
+
       if (searchLogger.isEnabled()) {
         searchLogger.logSearchPhase(
           'Usage Recording',
@@ -1676,6 +1639,11 @@ export class SearchEngineCore
 
   maintain(): void {
     this.providerHealthService.prune()
+    if (isIndexMaintenanceIdle()) {
+      void searchIndexWriter.runIdleMaintenance?.('periodic-maintain')?.catch((error) => {
+        searchEngineLog.debug('Idle search-index WAL/FTS5 maintenance skipped or failed', { error })
+      })
+    }
   }
 
   private startMaintenance(): void {
@@ -1750,8 +1718,18 @@ export class SearchEngineCore
       instance.indexCommitDispatcher.handleCommit(payload, options)
     })
     const searchDbPath = databaseModule.getSearchDatabaseFilePath()
-    instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(searchDbPath)
+    instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(searchDbPath, {
+      lane: 'deferred',
+      poolSize: 2
+    })
     instance.tuffHelperRuntime = createSearchCoreHelperRuntime(searchDbPath)
+    const unifiedRuntime = initializeUnifiedRustKernelRuntime(
+      instance.unifiedRustKernel,
+      instance.appCatalogUnifiedSinkUnsubscribe,
+      searchEngineLog
+    )
+    instance.unifiedRustKernel = unifiedRuntime.kernel
+    instance.appCatalogUnifiedSinkUnsubscribe = unifiedRuntime.unsubscribe
     const splitSearch = databaseModule.isSearchSplitEnabled()
     instance.searchIndexService = new SearchIndexService(searchDb, {
       logger: searchLogger,
@@ -1923,12 +1901,18 @@ export class SearchEngineCore
     })
 
     transport.on(CoreBoxEvents.item.execute, (payload) => {
-      const { item, searchResult, actionId } = payload as {
+      const {
+        item: rawItem,
+        searchResult,
+        actionId
+      } = payload as {
         item: TuffItem
         searchResult?: TuffSearchResult
         actionId?: string
         eventId?: string
       }
+      // Lazily hydrate boilerplate file actions stripped by the wire DTO projector before dispatch.
+      const item = hydrateWireTuffItemForExecute(rawItem)
       return instance.withExecuteSourceApp(searchResult?.sessionId, async () => {
         const provider = instance.providerRegistry.get(item.source.id)
 
@@ -2018,7 +2002,7 @@ export class SearchEngineCore
         const result = await instance.recommendationEngine.recommend(options)
 
         return {
-          items: result.items,
+          items: projectWireTuffItems(result.items, 'core-box'),
           duration: result.duration,
           fromCache: result.fromCache,
           containerLayout: result.containerLayout
@@ -2119,6 +2103,7 @@ export class SearchEngineCore
         const { sourceId, itemId, sourceType } = data
         const isPinned = await instance.dbUtils.togglePin(sourceId, itemId, sourceType)
         instance.invalidatePinnedCache()
+        notifyUnifiedKernelItemPinToggled(instance.unifiedRustKernel, sourceId, itemId, isPinned)
         instance.cacheTelemetry.recordInvalidation('pin-toggle', instance.searchCache.size)
         instance.searchCache.clear()
         instance.recommendationEngine?.invalidateCache()
@@ -2279,6 +2264,11 @@ export class SearchEngineCore
       this.indexCommitUnsubscribe = null
       this.usageChangedUnsubscribe?.()
       this.usageChangedUnsubscribe = null
+      this.appCatalogUnifiedSinkUnsubscribe?.()
+      this.appCatalogUnifiedSinkUnsubscribe = null
+      await this.unifiedRustKernel.dispose().catch((error) => {
+        searchEngineLog.debug('Failed to dispose UnifiedRustSearchKernel on destroy', { error })
+      })
       this.indexCommitDispatcher.disposeStreams()
 
       foregroundAppSnapshotStore.setInstantSource(null)

@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { TuffItem, TuffQuery, TuffSearchResult } from '@talex-touch/utils'
 import { TuffSearchResultBuilder } from '@talex-touch/utils'
 import { toTfileUrl } from '@talex-touch/utils/network'
+import * as fileIndexNative from '@talex-touch/tuff-native/file-index'
 import type {
   NativeArenaSearchMatchItem,
   NativeFileArenaHandle,
@@ -13,9 +14,11 @@ import { normalizeTuffItemLocalAssets } from '../../../../../../utils/local-rend
 import type { FileTypeTag } from '../../constants'
 import type { FileProviderSearchFilters } from '../file-provider-search-result-service'
 import type {
+  ExtendedFileIndexModule,
   ExtendedNativeArenaSearchMatchItem,
   ExtendedNativeArenaSearchOptions,
-  ExtendedNativeFileArenaHandle
+  ExtendedNativeFileArenaHandle,
+  NativeCancelTokenHandle
 } from './native-index-extended-types'
 import { NativeScanPolicy, isSearchableNativeEntry } from './native-scan-policy'
 
@@ -325,12 +328,48 @@ export async function executeNativeArenaSearch(
         typeFilter
       }
 
-  const outcome = await (deps.arena as ExtendedNativeFileArenaHandle).search(
-    filters.text,
-    searchOptions
-  )
+  const createCancelToken = (() => {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(fileIndexNative, 'createNativeCancelToken')) {
+        return null
+      }
+      const fn = (fileIndexNative as unknown as ExtendedFileIndexModule).createNativeCancelToken
+      return typeof fn === 'function' ? fn : null
+    } catch {
+      return null
+    }
+  })()
+  const cancelToken: NativeCancelTokenHandle | null = createCancelToken ? createCancelToken() : null
+  const onAbort = cancelToken
+    ? () => {
+        try {
+          cancelToken.cancel()
+        } catch {
+          // Ignore native cancel errors on shutdown
+        }
+      }
+    : null
+  if (onAbort) {
+    if (signal.aborted) {
+      onAbort()
+      return new TuffSearchResultBuilder(query).build()
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
 
-  if (signal.aborted) {
+  let outcome
+  try {
+    const extendedArena = deps.arena as ExtendedNativeFileArenaHandle
+    outcome = cancelToken
+      ? await extendedArena.search(filters.text, searchOptions, cancelToken)
+      : await extendedArena.search(filters.text, searchOptions)
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  if (signal.aborted || outcome.cancelled) {
     return new TuffSearchResultBuilder(query).build()
   }
 

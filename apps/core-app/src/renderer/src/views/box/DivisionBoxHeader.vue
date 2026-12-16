@@ -286,3 +286,26 @@ async function handleDebug(): Promise<void> {
   }
 }
 </style>
+
+<style lang="scss">
+.division-box {
+  div.CoreBox {
+    display: flex !important;
+    padding: 0 !important;
+    -webkit-app-region: drag;
+
+    .BoxInput,
+    .CoreBox-Configure,
+    .PrefixPart,
+    .DivisionBox-Controls,
+    .DivisionBox-Input,
+    .ActivatedProvidersContainer {
+      -webkit-app-region: no-drag;
+    }
+  }
+
+  .CoreBoxRes {
+    display: flex !important;
+  }
+}
+</style>

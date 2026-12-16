@@ -49,6 +49,7 @@ import {
 } from './index-maintenance-context'
 import type {
   ExecWriteResult,
+  IdleMaintenanceResult,
   PersistAndApplyProviderItemsMetrics,
   VacuumResult
 } from './workers/search-index-worker-types'
@@ -904,6 +905,24 @@ export class SearchIndexWriter implements SearchIndexPhysicalWriter, SearchIndex
   }
 
   /**
+   * Runs strictly idle-gated `PRAGMA wal_checkpoint(PASSIVE)` and FTS5 `optimize` on the worker.
+   * Uses background admission and skips cleanly whenever foreground search or maintenance is busy.
+   */
+  async runIdleMaintenance(
+    reason = 'periodic-idle',
+    options?: { force?: boolean }
+  ): Promise<IdleMaintenanceResult | null> {
+    if (this.readiness.state !== 'ready' || !isIndexMaintenanceIdle()) return null
+    return await this.withAdmission(async () => {
+      if (!isIndexMaintenanceIdle()) return null
+      return await this.client.runIdleMaintenance({
+        reason,
+        force: options?.force
+      })
+    }, 'background')
+  }
+
+  /**
    * Drops the indexes in `RETIRED_SEARCH_INDEX_INDEXES`. Background admission, like `compact`:
    * index writes queue behind the drop and searches keep reading their WAL snapshot. Busy index
    * maintenance skips it; `DROP INDEX IF EXISTS` is idempotent, so the next session tries again.
@@ -1394,7 +1413,7 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
     sourceId: string,
     records: UpsertFileRecord[],
     items: SearchIndexItem[],
-    options: { legacyItemIds?: readonly string[] } = {}
+    options: { legacyItemIds?: readonly string[]; skipVisibilityBarrier?: boolean } = {}
   ): Promise<SearchIndexPersistAndIndexResult> {
     const writer = this.resolveWriter(sourceId)
     if (!writer.persistAndApplyProviderItems) {
@@ -1407,10 +1426,15 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
       options.legacyItemIds
     )
     const visibilityStartedAt = performance.now()
-    const commit = await this.publishCommit(sourceId, 'index', writer.mode, result.affectedItems, [
-      ...items.map((item) => item.itemId),
-      ...(options.legacyItemIds ?? [])
-    ])
+    const isBulkIngestion = options.skipVisibilityBarrier ?? records.length >= 20
+    const commit = await this.publishCommit(
+      sourceId,
+      'index',
+      writer.mode,
+      result.affectedItems,
+      [...items.map((item) => item.itemId), ...(options.legacyItemIds ?? [])],
+      { skipVisibilityBarrier: isBulkIngestion }
+    )
     return {
       persistedCount: result.persistedCount,
       commit,
@@ -1532,13 +1556,21 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
     kind: SearchIndexMutationKind,
     writer: SearchIndexWriterMode,
     affectedItems: number,
-    itemIds: readonly string[]
+    itemIds: readonly string[],
+    options: { skipVisibilityBarrier?: boolean } = {}
   ): Promise<SearchIndexWriterCommit> {
     if (affectedItems <= 0) {
       return this.buildCommit(sourceId, kind, writer, affectedItems, null)
     }
 
     const request = { sourceId, kind, itemIds }
+    if (options.skipVisibilityBarrier) {
+      // During bulk ingestion, avoid blocking every 500-row transaction on a synchronous reader
+      // visibility probe; mark committed immediately and coalesce a non-blocking visibility check.
+      const payload = this.commitHub.markCommitted([sourceId])
+      this.scheduleVisibilityRetry(request)
+      return this.buildCommit(sourceId, kind, writer, affectedItems, payload)
+    }
     try {
       await this.options.visibilityBarrier.waitUntilReadable(request)
       return this.buildCommit(

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { TuffItem } from '@talex-touch/utils'
 import type { Ref } from 'vue'
-import { createApp, nextTick } from 'vue'
+import { createApp, effectScope, nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const transportState = vi.hoisted(() => ({
@@ -143,5 +143,29 @@ describe('useBoxItems', () => {
     }).not.toThrow()
 
     harness.cleanup()
+  })
+
+  it('binds all 8 IPC listeners immediately and cleans up via onScopeDispose inside detached effectScope(true)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const scope = effectScope(true)
+      const instance = scope.run(() => useBoxItems())!
+
+      expect(transportState.handlers.size).toBe(8)
+      expect(transportState.send).toHaveBeenCalledTimes(1)
+
+      transportState.handlers.get('box-item:upsert')?.({
+        item: createItem('push-1', 'plugin-a')
+      })
+      await nextTick()
+      expect(instance.items.value.map((item) => item.id)).toEqual(['push-1'])
+
+      scope.stop()
+      expect(transportState.handlers.size).toBe(0)
+      expect(instance.items.value).toEqual([])
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

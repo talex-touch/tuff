@@ -47,7 +47,9 @@ import {
   nextCornerRadiusPreset,
   resolveAnnotationToolShortcut,
   resolveEditSurfaceGeometry,
-  shouldDockBadgeInside
+  sampleRgbFromPixelBuffer,
+  shouldDockBadgeInside,
+  type InMemoryPixelBuffer
 } from './screenshot-overlay-helpers'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { shortcutChordLabel } from '~/modules/shortcuts/shortcut-chord'
@@ -132,9 +134,11 @@ const toolbarSize = ref({ width: 440, height: 38 })
 const frozenImageLoaded = ref(false)
 const copyConfirmed = ref(false)
 
-// Pixel Loupe State
+// Pixel Loupe State (in-memory pixel cache eliminates per-pointermove GPU getImageData readbacks)
 const loupeColorHex = ref('#007AFF')
 const loupeColorRgb = ref('0, 122, 255')
+let frozenPixelBuffer: InMemoryPixelBuffer | null = null
+let frozenPixelSourceSrc = ''
 
 // 9-grid keyboard navigation state
 const gridNavActive = ref(false)
@@ -375,8 +379,37 @@ function updateInputs(rect: ScreenshotGeometryRect | null): void {
   heightInput.value = rect ? String(Math.round(rect.height)) : ''
 }
 
+function cacheFrozenPixelBuffer(img: HTMLImageElement): void {
+  const src = img.currentSrc || img.src
+  if (frozenPixelBuffer && frozenPixelSourceSrc === src) return
+  frozenPixelBuffer = null
+  frozenPixelSourceSrc = src
+  if (img.naturalWidth <= 0 || img.naturalHeight <= 0) return
+  try {
+    const offscreen = document.createElement('canvas')
+    offscreen.width = img.naturalWidth
+    offscreen.height = img.naturalHeight
+    const offCtx = offscreen.getContext('2d', { willReadFrequently: true })
+    if (!offCtx) return
+    offCtx.drawImage(img, 0, 0)
+    const imageData = offCtx.getImageData(0, 0, img.naturalWidth, img.naturalHeight)
+    frozenPixelBuffer = {
+      data: imageData.data,
+      width: imageData.width,
+      height: imageData.height,
+      format: 'rgba'
+    }
+  } catch {
+    frozenPixelBuffer = null
+  }
+}
+
 function handleFrozenImageLoad(): void {
   frozenImageLoaded.value = true
+  const img = frozenImgRef.value
+  if (img) {
+    cacheFrozenPixelBuffer(img)
+  }
   const pt = pointerLocal.value
   if (pt) {
     void nextTick(() => updateLoupeCanvas(pt.x, pt.y))
@@ -406,7 +439,7 @@ function updateLoupeCanvas(localX: number, localY: number): void {
   if (!canvas || !img || !display) return
   if (!img.complete || img.naturalWidth === 0) return
 
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  const ctx = canvas.getContext('2d')
   if (!ctx) return
 
   const dipSampleW = 16
@@ -442,24 +475,18 @@ function updateLoupeCanvas(localX: number, localY: number): void {
     )
   }
 
-  // Sample exact target pixel color BEFORE drawing gridlines and crosshair overlays
-  try {
-    const sampleX = Math.min(
-      canvas.width - 1,
-      Math.max(0, Math.floor(projection.centerCellX + projection.cellW / 2))
-    )
-    const sampleY = Math.min(
-      canvas.height - 1,
-      Math.max(0, Math.floor(projection.centerCellY + projection.cellH / 2))
-    )
-    const pixel = ctx.getImageData(sampleX, sampleY, 1, 1).data
-    const r = pixel[0]
-    const g = pixel[1]
-    const b = pixel[2]
-    loupeColorHex.value = `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`
-    loupeColorRgb.value = `${r}, ${g}, ${b}`
-  } catch {
-    // Graceful fallback if CORS tainted
+  // Sample exact target pixel color in O(1) from the cached in-memory pixel buffer
+  // (zero GPU `ctx.getImageData` readbacks during pointer movement).
+  const sampled = sampleRgbFromPixelBuffer(
+    frozenPixelBuffer,
+    localX,
+    localY,
+    display.width,
+    display.height
+  )
+  if (sampled) {
+    loupeColorHex.value = sampled.hex
+    loupeColorRgb.value = sampled.rgb
   }
 
   // Pixel grid overlay
@@ -1349,10 +1376,17 @@ function handleKeydown(event: KeyboardEvent): void {
 // Watch frozen frame URL changes so loupe only activates once pixels are ready
 watch(
   () => state.value?.display?.frozenTfileUrl,
-  () => {
+  (nextUrl) => {
+    if (nextUrl !== frozenPixelSourceSrc) {
+      frozenPixelBuffer = null
+      frozenPixelSourceSrc = ''
+    }
     frozenImageLoaded.value = Boolean(
       frozenImgRef.value?.complete && frozenImgRef.value.naturalWidth > 0
     )
+    if (frozenImageLoaded.value) {
+      handleFrozenImageLoad()
+    }
   }
 )
 
@@ -1425,6 +1459,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  frozenPixelBuffer = null
+  frozenPixelSourceSrc = ''
   clearPendingEditCommit()
   clearError()
   if (copyConfirmTimer) {

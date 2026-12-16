@@ -9,12 +9,14 @@ import { useAppLifecycle } from './modules/hooks/useAppLifecycle'
 import { useAppState } from './modules/hooks/useAppStates'
 import { useStartupInfo } from './modules/hooks/useStartupInfo'
 import { resolvedTheme } from './modules/storage/theme-style'
-import CoreBox from './views/box/CoreBox.vue'
-import MetaOverlay from './views/meta/MetaOverlay.vue'
-import OmniPanel from './views/omni-panel/OmniPanel.vue'
 import { createRendererLogger } from './utils/renderer-log'
-import UpdateRestartOverlay from './components/update/UpdateRestartOverlay.vue'
 
+const CoreBox = defineAsyncComponent(() => import('./views/box/CoreBox.vue'))
+const MetaOverlay = defineAsyncComponent(() => import('./views/meta/MetaOverlay.vue'))
+const OmniPanel = defineAsyncComponent(() => import('./views/omni-panel/OmniPanel.vue'))
+const UpdateRestartOverlay = defineAsyncComponent(
+  () => import('./components/update/UpdateRestartOverlay.vue')
+)
 const VoiceDock = defineAsyncComponent(() => import('./views/assistant/VoiceDock.vue'))
 const ScreenshotOverlay = defineAsyncComponent(
   () => import('./views/screenshot/ScreenshotOverlay.vue')

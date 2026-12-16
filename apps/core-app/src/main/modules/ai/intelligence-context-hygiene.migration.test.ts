@@ -522,6 +522,8 @@ describe('0058_intelligence_memory_scope_ref SQLite migration & scoped memory go
       sql: `UPDATE intelligence_memory_items SET scope_ref = 'workspace:ws-beta' WHERE id = ?`,
       args: [wsAlpha.id]
     })
+    // Out-of-band raw SQL bypassed ContextHygieneService mutators; signal epoch invalidation.
+    hygiene.invalidateMemoryMutationEpoch()
     const revalidated = await hygiene.revalidatePackageMemories(prepared.package)
     expect(revalidated.items.some((item) => item.sourceId === wsAlpha.id)).toBe(false)
     expect(revalidated.metadata?.excluded).toEqual(

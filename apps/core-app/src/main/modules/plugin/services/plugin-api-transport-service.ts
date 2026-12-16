@@ -10,7 +10,9 @@ import { PluginStatus } from '@talex-touch/utils/plugin'
 import { PluginEvents } from '@talex-touch/utils/transport/events'
 import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { app, shell } from 'electron'
+import { and, eq, inArray } from 'drizzle-orm'
 import fse from 'fs-extra'
+import * as schema from '../../../db/schema'
 import { getOfficialPlugins } from '../../../service/official-plugin.service'
 import { useAliveTarget, useAliveWebContents } from '../../../hooks/use-electron-guard'
 import { viewCacheManager } from '../../box-tool/core-box/view-cache'
@@ -221,24 +223,89 @@ export function registerPluginApiTransportHandlers(
     }
   })
 
-  const readInstallSource = async (pluginName: string): Promise<unknown | null> => {
+  const parseInstallSourceValue = (raw: unknown): unknown | null => {
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      return null
+    }
     try {
-      const sourceData = await manager.dbUtils.getPluginData(pluginName, 'install_source')
-      const raw = sourceData?.value
-      if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return null
-      }
       return JSON.parse(raw)
     } catch {
       return null
     }
   }
 
+  const readInstallSource = async (pluginName: string): Promise<unknown | null> => {
+    try {
+      const sourceData = await manager.dbUtils.getPluginData(pluginName, 'install_source')
+      return parseInstallSourceValue(sourceData?.value)
+    } catch {
+      return null
+    }
+  }
+
+  const readInstallSourcesBatch = async (
+    pluginNames: readonly string[]
+  ): Promise<Map<string, unknown | null>> => {
+    const result = new Map<string, unknown | null>()
+    if (pluginNames.length === 0) {
+      return result
+    }
+
+    const dbUtilsWithDb = manager.dbUtils as typeof manager.dbUtils & {
+      getDb?: () => ReturnType<typeof import('../../../db/utils').createDbUtils> extends {
+        getDb: () => infer TDb
+      }
+        ? TDb
+        : never
+    }
+    const db = typeof dbUtilsWithDb?.getDb === 'function' ? dbUtilsWithDb.getDb() : null
+    if (db && typeof db.select === 'function') {
+      try {
+        const rows = await db
+          .select({
+            pluginId: schema.pluginData.pluginId,
+            value: schema.pluginData.value
+          })
+          .from(schema.pluginData)
+          .where(
+            and(
+              eq(schema.pluginData.key, 'install_source'),
+              inArray(schema.pluginData.pluginId, [...pluginNames])
+            )
+          )
+        for (const row of rows) {
+          result.set(row.pluginId, parseInstallSourceValue(row.value))
+        }
+        return result
+      } catch {
+        // Fall back to individual queries if mocked db handle lacks full Drizzle query support
+      }
+    }
+
+    const fallbackEntries = await Promise.all(
+      pluginNames.map(async (name) => [name, await readInstallSource(name)] as const)
+    )
+    for (const [name, value] of fallbackEntries) {
+      result.set(name, value)
+    }
+    return result
+  }
+
   const serializePluginWithInstallSource = async (
-    plugin: TouchPlugin
+    plugin: TouchPlugin,
+    options?: {
+      includeReadme?: boolean
+      preloadedInstallSource?: unknown | null
+      hasPreloaded?: boolean
+    }
   ): Promise<ITouchPlugin & { installSource?: unknown | null }> => {
     const base = plugin.toJSONObject() as ITouchPlugin & { installSource?: unknown | null }
-    base.installSource = await readInstallSource(plugin.name)
+    base.installSource = options?.hasPreloaded
+      ? (options.preloadedInstallSource ?? null)
+      : await readInstallSource(plugin.name)
+    if (options?.includeReadme && typeof plugin.loadReadme === 'function') {
+      base.readme = await plugin.loadReadme()
+    }
     return base
   }
 
@@ -259,7 +326,15 @@ export function registerPluginApiTransportHandlers(
           plugins = plugins.filter((p) => p.dev?.enable === filters.dev)
         }
 
-        return await Promise.all(plugins.map((plugin) => serializePluginWithInstallSource(plugin)))
+        const installSources = await readInstallSourcesBatch(plugins.map((plugin) => plugin.name))
+        return await Promise.all(
+          plugins.map((plugin) =>
+            serializePluginWithInstallSource(plugin, {
+              preloadedInstallSource: installSources.get(plugin.name) ?? null,
+              hasPreloaded: true
+            })
+          )
+        )
       } catch (error) {
         logIpcHandlerError('plugin:api:list', error)
         return []
@@ -278,10 +353,34 @@ export function registerPluginApiTransportHandlers(
           return null
         }
 
-        return await serializePluginWithInstallSource(plugin)
+        return await serializePluginWithInstallSource(plugin, { includeReadme: true })
       } catch (error) {
         logIpcHandlerError('plugin:api:get', error)
         return null
+      }
+    }),
+
+    transport.on(PluginEvents.api.getReadme, async (payload) => {
+      try {
+        const name = payload?.name
+        if (!name) {
+          return ''
+        }
+
+        const plugin = (manager.plugins.get(name) ?? manager.getPluginByName(name)) as
+          | TouchPlugin
+          | undefined
+        if (!plugin) {
+          return ''
+        }
+
+        if (typeof plugin.loadReadme === 'function') {
+          return await plugin.loadReadme()
+        }
+        return typeof plugin.readme === 'string' ? plugin.readme : ''
+      } catch (error) {
+        logIpcHandlerError('plugin:api:get-readme', error)
+        return ''
       }
     }),
 

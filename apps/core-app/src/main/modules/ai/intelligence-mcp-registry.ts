@@ -4,6 +4,7 @@ import { McpToolAdapter } from '@talex-touch/tuff-intelligence'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import { resolveRuntimeRootPath } from '../../utils/app-root-path'
 import { app } from 'electron'
 import { getSecureStoreValue, isSecureStoreAvailable } from '../../utils/secure-store'
@@ -75,6 +76,14 @@ type PendingMcpConnection = {
   generation: number
   promise: Promise<ConnectedMcpSession>
 }
+
+type CachedMcpToolList = {
+  generation: number
+  expiresAt: number
+  tools: AdaptedStructuredTool[]
+}
+
+const DEFAULT_TOOL_SCHEMA_CACHE_TTL_MS = 60_000
 
 function stableProfileDefinition(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -160,6 +169,12 @@ export class IntelligenceMcpRegistry {
   private readonly sessions = new Map<string, ConnectedMcpSession>()
   private readonly generations = new Map<string, number>()
   private readonly connecting = new Map<string, PendingMcpConnection>()
+  private readonly toolCache = new Map<string, CachedMcpToolList>()
+  private readonly toolCacheTtlMs: number
+
+  constructor(options: { toolCacheTtlMs?: number } = {}) {
+    this.toolCacheTtlMs = Math.max(0, options.toolCacheTtlMs ?? DEFAULT_TOOL_SCHEMA_CACHE_TTL_MS)
+  }
 
   getProfile(profileId: string): IntelligenceMcpProfile | undefined {
     const profile = this.profiles.get(profileId)
@@ -206,42 +221,92 @@ export class IntelligenceMcpRegistry {
 
   async listStructuredTools(profileIds?: string[]): Promise<AdaptedStructuredTool[]> {
     const profiles = this.getEnabledProfiles(profileIds)
-    const tools: AdaptedStructuredTool[] = []
+    if (profiles.length === 0) return []
 
-    for (const profile of profiles) {
-      const session = await this.connectProfile(profile).catch((error: unknown) => {
-        throw normalizeMcpFailure(error, 'server-unavailable')
-      })
-      const response = await this.withSessionRpc(profile.id, session, () =>
-        session.client.listTools()
-      ).catch((error: unknown) => {
-        throw normalizeMcpFailure(error, 'server-unavailable')
-      })
-      for (const tool of response.tools ?? []) {
-        tools.push(
-          McpToolAdapter.fromDefinition({
-            id: getCompositeToolId(profile.id, tool.name),
-            name: getCompositeToolId(profile.id, tool.name),
-            description: tool.description || `${profile.name} / ${tool.name}`,
-            schema: tool.inputSchema ?? {
-              type: 'object',
-              properties: {}
-            },
-            serverId: profile.id,
-            metadata: {
-              profileId: profile.id,
-              profileName: profile.name,
-              toolName: tool.name
-            },
-            riskLevel: resolveToolRisk(tool),
-            approvalRequired: ['high', 'critical'].includes(resolveToolRisk(tool)),
-            execute: async (input) => await this.callTool(profile.id, tool.name, input)
-          })
-        )
+    const settled = await Promise.allSettled(
+      profiles.map((profile) => this.listProfileStructuredTools(profile))
+    )
+    const tools: AdaptedStructuredTool[] = []
+    let firstFailure: unknown
+    let successCount = 0
+
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        successCount += 1
+        tools.push(...outcome.value)
+      } else {
+        firstFailure ??= outcome.reason
+        mcpLog.warn('MCP tool discovery failed for profile', {
+          meta: { code: 'MCP_SERVER_UNAVAILABLE' }
+        })
       }
     }
 
+    if (successCount === 0 && firstFailure !== undefined) {
+      throw firstFailure
+    }
+
     return tools
+  }
+
+  private async listProfileStructuredTools(
+    profile: IntelligenceMcpProfile
+  ): Promise<AdaptedStructuredTool[]> {
+    const generation = this.generations.get(profile.id) ?? 0
+    const cached = this.toolCache.get(profile.id)
+    if (
+      cached &&
+      cached.generation === generation &&
+      this.toolCacheTtlMs > 0 &&
+      Date.now() < cached.expiresAt
+    ) {
+      return [...cached.tools]
+    }
+
+    const session = await this.connectProfile(profile).catch((error: unknown) => {
+      throw normalizeMcpFailure(error, 'server-unavailable')
+    })
+    const response = await this.withSessionRpc(profile.id, session, () =>
+      session.client.listTools()
+    ).catch((error: unknown) => {
+      throw normalizeMcpFailure(error, 'server-unavailable')
+    })
+    const adapted: AdaptedStructuredTool[] = []
+    for (const tool of response.tools ?? []) {
+      const riskLevel = resolveToolRisk(tool)
+      adapted.push(
+        McpToolAdapter.fromDefinition({
+          id: getCompositeToolId(profile.id, tool.name),
+          name: getCompositeToolId(profile.id, tool.name),
+          description: tool.description || `${profile.name} / ${tool.name}`,
+          schema: tool.inputSchema ?? {
+            type: 'object',
+            properties: {}
+          },
+          serverId: profile.id,
+          metadata: {
+            profileId: profile.id,
+            profileName: profile.name,
+            toolName: tool.name
+          },
+          riskLevel,
+          approvalRequired: ['high', 'critical'].includes(riskLevel),
+          execute: async (input) => await this.callTool(profile.id, tool.name, input)
+        })
+      )
+    }
+    if (
+      this.toolCacheTtlMs > 0 &&
+      !session.closed &&
+      (this.generations.get(profile.id) ?? 0) === session.generation
+    ) {
+      this.toolCache.set(profile.id, {
+        generation: session.generation,
+        expiresAt: Date.now() + this.toolCacheTtlMs,
+        tools: adapted
+      })
+    }
+    return [...adapted]
   }
 
   async callTool(profileId: string, toolName: string, input: unknown): Promise<unknown> {
@@ -282,6 +347,7 @@ export class IntelligenceMcpRegistry {
   }
 
   private invalidateProfile(profileId: string): number {
+    this.toolCache.delete(profileId)
     const generation = (this.generations.get(profileId) ?? 0) + 1
     this.generations.set(profileId, generation)
     return generation
@@ -339,12 +405,18 @@ export class IntelligenceMcpRegistry {
       mcpLog.warn('MCP transport failed', { meta: { code: 'MCP_SERVER_UNAVAILABLE' } })
     }
     client.onclose = () => {
+      this.toolCache.delete(profile.id)
       if (session) {
         this.removeSession(profile.id, session)
       } else {
         closedBeforeSessionExisted = true
       }
       mcpLog.info('MCP transport disconnected')
+    }
+    if (typeof client.setNotificationHandler === 'function') {
+      client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+        this.toolCache.delete(profile.id)
+      })
     }
 
     const transport =
@@ -419,6 +491,7 @@ export class IntelligenceMcpRegistry {
 
   private removeSession(profileId: string, session: ConnectedMcpSession): void {
     session.closed = true
+    this.toolCache.delete(profileId)
     clearTimeout(session.idleTimer ?? undefined)
     session.idleTimer = null
     if (this.sessions.get(profileId) === session) this.sessions.delete(profileId)

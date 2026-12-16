@@ -1,12 +1,125 @@
 <script setup lang="ts">
-import type { FileType, TuffItem, TuffRender } from '@talex-touch/utils'
-import { getFileTypeFromPath } from '@talex-touch/utils'
+import type { TuffItem, TuffRender } from '@talex-touch/utils'
+import { FileType } from '@talex-touch/utils'
 import { displayParentName } from '@talex-touch/utils/common/utils/safe-path'
-import dayjs from 'dayjs'
 import { computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { resolveI18nText } from '~/modules/lang/resolve-i18n-text'
 import { DUPLICATE_FILE_FOLDER_LABELS } from './duplicate-file-names'
+
+const FILE_EXT_TO_TYPE: Record<string, FileType> = {
+  png: FileType.Image,
+  jpg: FileType.Image,
+  jpeg: FileType.Image,
+  gif: FileType.Image,
+  webp: FileType.Image,
+  svg: FileType.Image,
+  bmp: FileType.Image,
+  ico: FileType.Image,
+  heic: FileType.Image,
+  avif: FileType.Image,
+  tiff: FileType.Image,
+  pdf: FileType.Document,
+  doc: FileType.Document,
+  docx: FileType.Document,
+  pages: FileType.Document,
+  rtf: FileType.Document,
+  odt: FileType.Document,
+  mp3: FileType.Audio,
+  wav: FileType.Audio,
+  flac: FileType.Audio,
+  aac: FileType.Audio,
+  ogg: FileType.Audio,
+  m4a: FileType.Audio,
+  opus: FileType.Audio,
+  mp4: FileType.Video,
+  mov: FileType.Video,
+  mkv: FileType.Video,
+  avi: FileType.Video,
+  webm: FileType.Video,
+  m4v: FileType.Video,
+  zip: FileType.Archive,
+  tar: FileType.Archive,
+  gz: FileType.Archive,
+  tgz: FileType.Archive,
+  rar: FileType.Archive,
+  '7z': FileType.Archive,
+  dmg: FileType.Archive,
+  pkg: FileType.Archive,
+  ts: FileType.Code,
+  tsx: FileType.Code,
+  js: FileType.Code,
+  jsx: FileType.Code,
+  mjs: FileType.Code,
+  cjs: FileType.Code,
+  vue: FileType.Code,
+  py: FileType.Code,
+  rs: FileType.Code,
+  go: FileType.Code,
+  java: FileType.Code,
+  kt: FileType.Code,
+  swift: FileType.Code,
+  c: FileType.Code,
+  cpp: FileType.Code,
+  h: FileType.Code,
+  hpp: FileType.Code,
+  cs: FileType.Code,
+  rb: FileType.Code,
+  php: FileType.Code,
+  sh: FileType.Code,
+  zsh: FileType.Code,
+  css: FileType.Code,
+  scss: FileType.Code,
+  html: FileType.Code,
+  json: FileType.Code,
+  yaml: FileType.Code,
+  yml: FileType.Code,
+  toml: FileType.Code,
+  sql: FileType.Code,
+  xml: FileType.Code,
+  txt: FileType.Text,
+  md: FileType.Text,
+  markdown: FileType.Text,
+  log: FileType.Text,
+  csv: FileType.Text,
+  ini: FileType.Text,
+  env: FileType.Text,
+  fig: FileType.Design,
+  sketch: FileType.Design,
+  psd: FileType.Design,
+  ai: FileType.Design,
+  xd: FileType.Design,
+  obj: FileType.Model3D,
+  fbx: FileType.Model3D,
+  glb: FileType.Model3D,
+  gltf: FileType.Model3D,
+  stl: FileType.Model3D,
+  blend: FileType.Model3D,
+  ttf: FileType.Font,
+  otf: FileType.Font,
+  woff: FileType.Font,
+  woff2: FileType.Font,
+  xls: FileType.Spreadsheet,
+  xlsx: FileType.Spreadsheet,
+  numbers: FileType.Spreadsheet,
+  ods: FileType.Spreadsheet,
+  ppt: FileType.Presentation,
+  pptx: FileType.Presentation,
+  key: FileType.Presentation,
+  odp: FileType.Presentation,
+  epub: FileType.Ebook,
+  mobi: FileType.Ebook,
+  azw3: FileType.Ebook
+}
+
+function getFileTypeFromPath(filePath: string): FileType {
+  const dot = filePath.lastIndexOf('.')
+  if (dot < 0 || dot === filePath.length - 1) return FileType.Other
+  const slash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'))
+  if (dot < slash) return FileType.Other
+  const ext = filePath.slice(dot + 1).toLowerCase()
+  return FILE_EXT_TO_TYPE[ext] ?? FileType.Other
+}
 
 const props = defineProps<{
   item: TuffItem
@@ -43,6 +156,26 @@ const fileInfo = computed<FileInfo | null>(() => {
   }
   return file as FileInfo
 })
+
+function formatCompactDateTime(value: string | number | undefined): string {
+  if (value === undefined || value === null || value === '') return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = date.getMonth() + 1
+  const day = date.getDate()
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `${year}/${month}/${day} ${hours}:${minutes}`
+}
+
+const formattedFileSize = computed(() =>
+  fileInfo.value ? formatBytes(fileInfo.value.size ?? 0) : ''
+)
+
+const formattedModifiedAt = computed(() =>
+  fileInfo.value ? formatCompactDateTime(fileInfo.value.modified_at) : ''
+)
 
 const duplicateFolderLabels = inject(DUPLICATE_FILE_FOLDER_LABELS, null)
 
@@ -146,11 +279,11 @@ const badgeStyle = computed(() => {
           </span>
           <span class="opacity-50">&bull;</span>
           <span>
-            {{ formatBytes(fileInfo.size ?? 0) }}
+            {{ formattedFileSize }}
           </span>
           <span class="opacity-50">&bull;</span>
           <span>
-            {{ dayjs(fileInfo.modified_at).format('YYYY/M/D HH:mm') }}
+            {{ formattedModifiedAt }}
           </span>
           <span class="opacity-50">&bull;</span>
           <span class="flex flex-1 items-center gap-1">

@@ -5,13 +5,18 @@ import type {
 } from '../../../../search-engine/workers/search-index-read-worker-types'
 import type {
   ExtendedFileIndexModule,
+  NativeCancelTokenHandle,
   NativeVectorEntryInput,
+  NativeVectorIndexHandle,
+  NativeVectorSearchOptions,
+  NativeVectorSearchResult,
+  NativeVectorStats,
   NativeVectorStoreHandle
 } from './native-index-extended-types'
 import { readStoredVector } from '../../../../../../db/embedding-vector-codec'
 
 const SEMANTIC_SOURCE_TYPE = 'file'
-const SEMANTIC_PAGE_SIZE = 128
+const SEMANTIC_PAGE_SIZE = 512
 const SEMANTIC_MIN_SCORE = 0.3
 const LEGACY_JSON_MIN_SCORE_SLACK = 0.299
 const LEGACY_JSON_CANDIDATE_BUFFER = 8
@@ -19,8 +24,90 @@ const MAX_CACHED_STORES = 2
 const MAX_NATIVE_VECTOR_CACHE_BYTES = 256 * 1024 * 1024
 const VECTOR_META_OVERHEAD_BYTES = 128
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x11223344]).buffer)[0] === 0x44
+
+/**
+ * Zero-copy Float32Array view over an aligned little-endian SQLite BLOB embedding,
+ * avoiding per-row heap allocation and DataView loops on both native-store hydration and JS fallback.
+ * Falls back cleanly to `readStoredVector` for legacy JSON strings or unaligned byte buffers.
+ */
+function readStoredVectorZeroCopy(
+  value: unknown,
+  dimension: number
+): Float32Array | ArrayLike<number> | null {
+  if (IS_LITTLE_ENDIAN && typeof value !== 'string') {
+    const expectedBytes = dimension * Float32Array.BYTES_PER_ELEMENT
+    let buffer: ArrayBufferLike | null = null
+    let byteOffset = 0
+    let byteLength = 0
+    if (value instanceof ArrayBuffer) {
+      buffer = value
+      byteLength = value.byteLength
+    } else if (ArrayBuffer.isView(value)) {
+      buffer = value.buffer
+      byteOffset = value.byteOffset
+      byteLength = value.byteLength
+    }
+    if (
+      buffer &&
+      byteLength === expectedBytes &&
+      byteOffset % Float32Array.BYTES_PER_ELEMENT === 0
+    ) {
+      const view = new Float32Array(buffer, byteOffset, dimension)
+      // Validate finiteness in a tight linear scan without copying.
+      for (let i = 0; i < dimension; i++) {
+        if (!Number.isFinite(view[i]!)) return null
+      }
+      return view
+    }
+  }
+  return readStoredVector(value, dimension)
+}
+
+interface UnifiedNativeVectorEngine {
+  upsertBatch: (items: NativeVectorEntryInput[]) => Promise<number> | number
+  search: (
+    queryVector: Float32Array | number[],
+    options: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null
+  ) => Promise<NativeVectorSearchResult> | NativeVectorSearchResult
+  clear: () => void
+  getStats?: () => NativeVectorStats
+}
+
+function adaptVectorIndexHandle(handle: NativeVectorIndexHandle): UnifiedNativeVectorEngine {
+  return {
+    upsertBatch: (items) => handle.upsertBatch(items),
+    search: (queryVector, options, cancelToken) =>
+      cancelToken
+        ? handle.search(queryVector, options, cancelToken)
+        : handle.search(queryVector, options),
+    clear: () => handle.clear(),
+    getStats: () => handle.getStats()
+  }
+}
+
+function adaptVectorStoreHandle(handle: NativeVectorStoreHandle): UnifiedNativeVectorEngine {
+  return {
+    upsertBatch: (items) =>
+      typeof handle.upsertBatchAsync === 'function'
+        ? handle.upsertBatchAsync(items)
+        : handle.upsertBatch(items),
+    search: (queryVector, options, cancelToken) => {
+      if (typeof handle.searchAsync === 'function') {
+        return cancelToken
+          ? handle.searchAsync(queryVector, options, cancelToken)
+          : handle.searchAsync(queryVector, options)
+      }
+      return handle.search(queryVector, options)
+    },
+    clear: () => handle.clear(),
+    getStats: typeof handle.getStats === 'function' ? () => handle.getStats() : undefined
+  }
+}
+
 interface CachedVectorStoreEntry {
-  store: NativeVectorStoreHandle
+  store: UnifiedNativeVectorEngine
   dataVersion: number
   model: string
   dims: number
@@ -45,6 +132,16 @@ export interface NativeSemanticVectorCacheStats {
   cachedKeys: string[]
 }
 
+function safeGetOptionalExport<T>(mod: unknown, key: string): T | undefined {
+  if (!mod || typeof mod !== 'object') return undefined
+  try {
+    if (!Object.prototype.hasOwnProperty.call(mod, key)) return undefined
+    return (mod as Record<string, unknown>)[key] as T
+  } catch {
+    return undefined
+  }
+}
+
 let cachedNativeModulePromise: Promise<ExtendedFileIndexModule | null> | null = null
 
 async function loadNativeFileIndexModule(): Promise<ExtendedFileIndexModule | null> {
@@ -55,13 +152,18 @@ async function loadNativeFileIndexModule(): Promise<ExtendedFileIndexModule | nu
           (await import('@talex-touch/tuff-native/file-index')) as unknown as ExtendedFileIndexModule & {
             default?: ExtendedFileIndexModule
           }
-        if (typeof mod?.createNativeVectorStore === 'function') {
-          return mod
-        }
-        if (typeof mod?.default?.createNativeVectorStore === 'function') {
-          return mod.default
-        }
-        return null
+        const defaultExport = safeGetOptionalExport<ExtendedFileIndexModule>(mod, 'default')
+        const resolved =
+          typeof safeGetOptionalExport(mod, 'createNativeVectorIndex') === 'function' ||
+          typeof safeGetOptionalExport(mod, 'createNativeVectorStore') === 'function'
+            ? mod
+            : typeof safeGetOptionalExport(defaultExport, 'createNativeVectorIndex') ===
+                  'function' ||
+                typeof safeGetOptionalExport(defaultExport, 'createNativeVectorStore') ===
+                  'function'
+              ? (defaultExport ?? null)
+              : null
+        return resolved
       } catch {
         return null
       }
@@ -70,18 +172,73 @@ async function loadNativeFileIndexModule(): Promise<ExtendedFileIndexModule | nu
   return await cachedNativeModulePromise
 }
 
-async function defaultCreateNativeVectorStore(
+async function defaultCreateNativeVectorEngine(
   dims: number
-): Promise<NativeVectorStoreHandle | null> {
+): Promise<UnifiedNativeVectorEngine | null> {
   const mod = await loadNativeFileIndexModule()
-  if (!mod || typeof mod.createNativeVectorStore !== 'function') {
-    return null
-  }
+  if (!mod) return null
   try {
-    return mod.createNativeVectorStore(dims) ?? null
+    const createVectorIndex = safeGetOptionalExport<
+      ExtendedFileIndexModule['createNativeVectorIndex']
+    >(mod, 'createNativeVectorIndex')
+    if (typeof createVectorIndex === 'function') {
+      const idx = createVectorIndex(dims)
+      if (idx) return adaptVectorIndexHandle(idx)
+    }
+    const createVectorStore = safeGetOptionalExport<
+      ExtendedFileIndexModule['createNativeVectorStore']
+    >(mod, 'createNativeVectorStore')
+    if (typeof createVectorStore === 'function') {
+      const store = createVectorStore(dims)
+      if (store) return adaptVectorStoreHandle(store)
+    }
+    return null
   } catch {
     return null
   }
+}
+
+function computeCosineSimilarityFast(
+  query: Float32Array | readonly number[],
+  queryNorm: number,
+  candidate: ArrayLike<number>
+): number {
+  const len = query.length
+  let dot0 = 0
+  let dot1 = 0
+  let dot2 = 0
+  let dot3 = 0
+  let norm0 = 0
+  let norm1 = 0
+  let norm2 = 0
+  let norm3 = 0
+  let index = 0
+  const unrolledEnd = len - (len % 4)
+  for (; index < unrolledEnd; index += 4) {
+    const c0 = candidate[index]!
+    const c1 = candidate[index + 1]!
+    const c2 = candidate[index + 2]!
+    const c3 = candidate[index + 3]!
+    dot0 += query[index]! * c0
+    dot1 += query[index + 1]! * c1
+    dot2 += query[index + 2]! * c2
+    dot3 += query[index + 3]! * c3
+    norm0 += c0 * c0
+    norm1 += c1 * c1
+    norm2 += c2 * c2
+    norm3 += c3 * c3
+  }
+  let dot = dot0 + dot1 + dot2 + dot3
+  let norm = norm0 + norm1 + norm2 + norm3
+  for (; index < len; index++) {
+    const c = candidate[index]!
+    dot += query[index]! * c
+    norm += c * c
+  }
+  if (!Number.isFinite(norm) || norm <= 0) {
+    return Number.NaN
+  }
+  return dot / (queryNorm * Math.sqrt(norm))
 }
 
 function computeVectorNorm(vector: ArrayLike<number>): number {
@@ -139,23 +296,24 @@ export async function rankSemanticFilesJs(
   const limit = Number.isFinite(request.limit) ? Math.max(0, Math.floor(request.limit)) : 0
   if (!limit || !model || !vector.length || !vector.every(Number.isFinite)) return []
   const cancelled = new Int32Array(request.cancelFlag)
-  const queryNorm = computeVectorNorm(vector)
+  const queryF32 = Float32Array.from(vector)
+  const queryNorm = computeVectorNorm(queryF32)
   if (queryNorm <= 0) return []
   const bestByFile = new Map<string, SearchIndexSemanticMatch>()
   let cursor = 0
   for (;;) {
     if (Atomics.load(cancelled, 0)) return []
     const result = await client.execute({
-      sql: 'SELECT id, source_id, embedding, content_hash FROM embeddings WHERE source_type = ? AND model = ? AND id > ? ORDER BY id LIMIT 128',
-      args: [SEMANTIC_SOURCE_TYPE, model, cursor]
+      sql: 'SELECT id, source_id, embedding, content_hash FROM embeddings WHERE source_type = ? AND model = ? AND id > ? ORDER BY id LIMIT ?',
+      args: [SEMANTIC_SOURCE_TYPE, model, cursor, SEMANTIC_PAGE_SIZE]
     })
     for (const row of result.rows) {
       if (Atomics.load(cancelled, 0)) return []
       cursor = Number(row.id)
       if (typeof row.source_id !== 'string') continue
-      const candidate = readStoredVector(row.embedding, vector.length)
+      const candidate = readStoredVectorZeroCopy(row.embedding, vector.length)
       if (!candidate) continue
-      const score = computeCosineSimilarity(vector, queryNorm, candidate)
+      const score = computeCosineSimilarityFast(queryF32, queryNorm, candidate)
       if (
         !Number.isFinite(score) ||
         score <= SEMANTIC_MIN_SCORE ||
@@ -192,9 +350,7 @@ export async function rankSemanticFilesJs(
  */
 export class NativeSemanticVectorCache {
   private readonly cache = new Map<string, CachedVectorStoreEntry>()
-  private readonly createVectorStore: (
-    dims: number
-  ) => Promise<NativeVectorStoreHandle | null> | NativeVectorStoreHandle | null
+  private readonly createEngine: (dims: number) => Promise<UnifiedNativeVectorEngine | null>
   private readonly maxCachedStores: number
   private readonly maxNativeBytes: number
   private readonly isDefaultFactory: boolean
@@ -206,7 +362,12 @@ export class NativeSemanticVectorCache {
 
   constructor(options: NativeSemanticVectorCacheOptions = {}) {
     this.isDefaultFactory = !options.createVectorStore
-    this.createVectorStore = options.createVectorStore ?? defaultCreateNativeVectorStore
+    this.createEngine = options.createVectorStore
+      ? async (dims) => {
+          const store = await options.createVectorStore!(dims)
+          return store ? adaptVectorStoreHandle(store) : null
+        }
+      : defaultCreateNativeVectorEngine
     this.maxCachedStores = Math.max(1, options.maxCachedStores ?? MAX_CACHED_STORES)
     this.maxNativeBytes = Math.max(1024, options.maxNativeBytes ?? MAX_NATIVE_VECTOR_CACHE_BYTES)
   }
@@ -364,9 +525,9 @@ export class NativeSemanticVectorCache {
       // If COUNT(*) fails on a minimal mock client, proceed with streaming byte guard below.
     }
 
-    let store: NativeVectorStoreHandle | null = null
+    let store: UnifiedNativeVectorEngine | null = null
     try {
-      store = await this.createVectorStore(dims)
+      store = await this.createEngine(dims)
     } catch {
       store = null
     }
@@ -388,8 +549,8 @@ export class NativeSemanticVectorCache {
           return 'cancelled'
         }
         const result = await client.execute({
-          sql: 'SELECT id, source_id, embedding, content_hash FROM embeddings WHERE source_type = ? AND model = ? AND id > ? ORDER BY id LIMIT 128',
-          args: [SEMANTIC_SOURCE_TYPE, model, cursor]
+          sql: 'SELECT id, source_id, embedding, content_hash FROM embeddings WHERE source_type = ? AND model = ? AND id > ? ORDER BY id LIMIT ?',
+          args: [SEMANTIC_SOURCE_TYPE, model, cursor, SEMANTIC_PAGE_SIZE]
         })
         const batch: NativeVectorEntryInput[] = []
         for (const row of result.rows) {
@@ -403,7 +564,7 @@ export class NativeSemanticVectorCache {
           }
           cursor = Number(row.id)
           if (typeof row.source_id !== 'string') continue
-          const candidate = readStoredVector(row.embedding, dims)
+          const candidate = readStoredVectorZeroCopy(row.embedding, dims)
           if (!candidate || computeVectorNorm(candidate) <= 0) continue
           if ((loadedVectors + batch.length + 1) * bytesPerVector > this.maxNativeBytes) {
             try {
@@ -427,7 +588,7 @@ export class NativeSemanticVectorCache {
           })
         }
         if (batch.length > 0) {
-          store.upsertBatch(batch)
+          await store.upsertBatch(batch)
           loadedVectors += batch.length
         }
         if (result.rows.length < SEMANTIC_PAGE_SIZE) break
@@ -469,13 +630,27 @@ export class NativeSemanticVectorCache {
   ): Promise<SearchIndexSemanticMatch[]> {
     const hasLegacyJson = entry.legacyJsonIds.size > 0
     const queryF32 = Float32Array.from(vector)
-    const result = entry.store.search(queryF32, {
-      limit: hasLegacyJson ? limit + LEGACY_JSON_CANDIDATE_BUFFER : limit,
-      minScore: hasLegacyJson ? LEGACY_JSON_MIN_SCORE_SLACK : SEMANTIC_MIN_SCORE,
-      sourceType: SEMANTIC_SOURCE_TYPE,
-      model: entry.model,
-      dedupeBySourceId: true
-    })
+    const mod = await loadNativeFileIndexModule()
+    const createCancelToken = safeGetOptionalExport<
+      ExtendedFileIndexModule['createNativeCancelToken']
+    >(mod, 'createNativeCancelToken')
+    const cancelToken: NativeCancelTokenHandle | null =
+      typeof createCancelToken === 'function' ? createCancelToken() : null
+    if (cancelToken && Atomics.load(cancelled, 0)) {
+      cancelToken.cancel()
+      return []
+    }
+    const result = await entry.store.search(
+      queryF32,
+      {
+        limit: hasLegacyJson ? limit + LEGACY_JSON_CANDIDATE_BUFFER : limit,
+        minScore: hasLegacyJson ? LEGACY_JSON_MIN_SCORE_SLACK : SEMANTIC_MIN_SCORE,
+        sourceType: SEMANTIC_SOURCE_TYPE,
+        model: entry.model,
+        dedupeBySourceId: true
+      },
+      cancelToken
+    )
 
     if (Atomics.load(cancelled, 0)) return []
 

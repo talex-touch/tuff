@@ -34,7 +34,8 @@ import type {
   RunIndexMaintenanceSliceMessage,
   WorkerErrorMessage as SearchIndexWorkerErrorMessage,
   WorkerResultMessage,
-  VacuumResult
+  VacuumResult,
+  IdleMaintenanceResult
 } from './search-index-worker-types'
 import type {
   ExpectedFileRecord,
@@ -57,7 +58,7 @@ import {
 import { deserializeSearchIndexWorkerError } from './search-index-worker-error'
 import { normalizeScanProgressUpsert } from './search-index-worker-scan-progress'
 import { operationalErrorService } from '../../../observability'
-import { isIndexMaintenanceIdle } from '../search-activity'
+import { getForegroundSearchFlagBuffer, isIndexMaintenanceIdle } from '../search-activity'
 import {
   SEARCH_KERNEL_ERROR_CODES,
   SEARCH_KERNEL_TASKS,
@@ -302,7 +303,12 @@ export class SearchIndexWorkerClient {
         reject,
         startedAt: Date.now()
       })
-      worker.postMessage({ type: 'init', taskId, dbPath })
+      worker.postMessage({
+        type: 'init',
+        taskId,
+        dbPath,
+        foregroundSearchFlag: getForegroundSearchFlagBuffer()
+      })
     })
   }
 
@@ -790,6 +796,27 @@ export class SearchIndexWorkerClient {
       type: 'vacuum',
       taskId,
       reason
+    })
+    return result ?? null
+  }
+
+  /**
+   * Triggers strictly idle-gated `PRAGMA wal_checkpoint(PASSIVE)` and FTS5 `optimize` on the
+   * sole writer worker thread. Never runs when foreground search or interactive writes are active.
+   */
+  async runIdleMaintenance(options?: {
+    force?: boolean
+    reason?: string
+  }): Promise<IdleMaintenanceResult | null> {
+    if (!isIndexMaintenanceIdle()) return null
+    await this.ensureInitialized()
+    if (!isIndexMaintenanceIdle()) return null
+    const taskId = this.generateTaskId('idleMaintenance')
+    const result = await this.sendAndWaitWithResult<IdleMaintenanceResult>(taskId, {
+      type: 'idleMaintenance',
+      taskId,
+      ...(options?.force !== undefined ? { force: options.force } : {}),
+      ...(options?.reason !== undefined ? { reason: options.reason } : {})
     })
     return result ?? null
   }

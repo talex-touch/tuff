@@ -6,6 +6,7 @@ import type {
   IPluginDev,
   IPluginFeature
 } from '@talex-touch/utils/plugin'
+import type { FeatureSearchTokenInput } from '@talex-touch/utils/search'
 import { TuffItemBuilder } from '@talex-touch/utils/core-box'
 import { TuffIconImpl } from '../../core/tuff-icon'
 
@@ -60,7 +61,7 @@ export class PluginFeature implements IPluginFeature {
   omniTransfer?: IPluginFeature['omniTransfer']
   footerHints?: IPluginFeature['footerHints']
   dev: IPluginDev
-  searchTokens?: string[]
+  searchTokens?: FeatureSearchTokenInput[]
 
   constructor(pluginPath: string, options: IPluginFeature, dev: IPluginDev) {
     this.id = options.id
@@ -94,6 +95,9 @@ export class PluginFeature implements IPluginFeature {
       ? JSON.parse(JSON.stringify(options.footerHints))
       : undefined
     this.dev = dev
+    if (options.searchTokens) {
+      this.searchTokens = options.searchTokens
+    }
   }
 
   /**

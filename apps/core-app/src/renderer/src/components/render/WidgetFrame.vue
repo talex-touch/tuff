@@ -22,7 +22,8 @@ import {
   runWidgetHostAction
 } from '~/modules/plugin/widget-sandbox-policy'
 import { describePluginIssue } from '~/modules/plugin/plugin-issue-display'
-import { getWidgetFailure, getWidgetRuntimeSnippet } from '~/modules/plugin/widget-registry'
+import { getWidgetFailure, getWidgetRuntimeSnippet } from '~/modules/plugin/widget-diagnostics'
+import { ensureWidgetRegistryLoaded } from '~/modules/plugin/widget-registry-loader'
 import { devLog } from '~/utils/dev-log'
 import { createRendererLogger } from '~/utils/renderer-log'
 
@@ -134,6 +135,8 @@ function scheduleMissingRendererState(): void {
     rendererState.value = renderer.value ? 'ready' : 'missing'
     return
   }
+
+  void ensureWidgetRegistryLoaded().catch(() => {})
 
   missingRendererTimer = setTimeout(() => {
     if (!renderer.value) {

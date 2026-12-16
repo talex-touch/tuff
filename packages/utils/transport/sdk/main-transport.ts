@@ -10,6 +10,9 @@ import type {
 } from "electron";
 import type { TuffEvent } from "../event/types";
 import type {
+  TransportBatchRequest,
+  TransportBatchResponse,
+  TransportBatchResultItem,
   TransportPortConfirmPayload,
   TransportPortEnvelope,
   TransportPortScope,
@@ -31,16 +34,33 @@ import * as electron from "electron";
 import { assertTuffEvent } from "../event/builder";
 import { TransportEvents } from "../events";
 import { isPluginFacingEvent } from "../security/plugin-facing-events";
+import {
+  isAuthoritativePluginContext,
+  issuePluginSecurityContext,
+} from "../security/plugin-identity";
+import {
+  TRANSPORT_BATCH_DISPATCH_EVENT,
+  TRANSPORT_MUX_CHANNEL,
+  UNIFIED_RPC_INVOKE_CHANNEL,
+} from "./constants";
+import {
+  getStaticChannelId,
+  isMuxFrame,
+  MUX_FRAME_VERSION,
+  MuxChannelTable,
+  postMuxFrame,
+  type MuxNotifyFrame,
+  type MuxStreamDataFrame,
+  type MuxStreamEndFrame,
+  type MuxStreamErrorFrame,
+} from "./mux-protocol";
 import { isPortChannelEnabled } from "./port-policy";
 import {
   createServerStreamRuntime,
   type ServerStreamOwnerKey,
   type ServerStreamRuntime,
 } from "./stream/server-runtime";
-import {
-  isAuthoritativePluginContext,
-  issuePluginSecurityContext,
-} from "../security/plugin-identity";
+import { projectStreamError } from "./stream/protocol";
 
 const { ipcMain, MessageChannelMain } = electron;
 const BRIDGE_CHANNEL = {
@@ -48,6 +68,7 @@ const BRIDGE_CHANNEL = {
   PLUGIN: "plugin",
 } as const;
 const BRIDGE_SUCCESS_CODE = 200;
+const MAX_BATCH_REQUEST_ITEMS = 500;
 /** Stands in for a plugin-channel registration that default-deny refused to make (#688). */
 const NOOP_UNREGISTER = (): void => {};
 type BridgeChannelType = (typeof BRIDGE_CHANNEL)[keyof typeof BRIDGE_CHANNEL];
@@ -88,23 +109,46 @@ type MainChannelBridge = {
   ) => void;
 };
 
-type InvokeHandler<TReq, TRes> = (
-  payload: TReq,
-  event: IpcMainInvokeEvent,
-) => TRes | Promise<TRes>;
-
 const NORMAL_PORT_CLOSE_REASONS = new Set([
   "closed",
   "port_closed",
   "plugin_identity_invalidated",
   "sender_destroyed",
 ]);
-const invokeHandlers = new Map<string, Set<InvokeHandler<any, any>>>();
-type LocalHandler = (
-  payload: unknown,
-  context: HandlerContext,
-) => unknown | Promise<unknown>;
-const localHandlers = new Map<string, Set<LocalHandler>>();
+
+interface UnifiedHandlerEntry {
+  transport: TuffMainTransport;
+  handler: (payload: unknown, context: HandlerContext) => unknown | Promise<unknown>;
+}
+
+/**
+ * Single authoritative handler dispatch table shared across local `invoke()`,
+ * the single unified `@tuff-rpc-invoke` `ipcMain.handle` endpoint, wire-level
+ * `BatchFrame` dispatch, and the persistent multiplexed `MessagePort`.
+ */
+const unifiedHandlers = new Map<string, Set<UnifiedHandlerEntry>>();
+
+interface RegisteredStreamDispatcher {
+  handleMuxStart: (
+    streamId: string,
+    payload: unknown,
+    sender: WebContents,
+    plugin: PluginSecurityContext | undefined,
+    portId: string,
+  ) => void;
+  handleMuxCancel: (
+    streamId: string,
+    sender: WebContents,
+    plugin: PluginSecurityContext | undefined,
+  ) => void;
+  handleMuxStop: (
+    streamId: string,
+    sender: WebContents,
+    plugin: PluginSecurityContext | undefined,
+  ) => void;
+}
+
+let unifiedRpcHandlerRegisteredFor: unknown = null;
 
 /**
  * Whether an invoke arrived from a frame nested inside another document.
@@ -113,77 +157,86 @@ const localHandlers = new Map<string, Set<LocalHandler>>();
  * attack — so that case is left to the handler, which sees a dead sender anyway. Only a frame that
  * has a parent is refused.
  */
-export function isSubframeSender(event: Pick<IpcMainInvokeEvent, 'senderFrame'>): boolean {
+export function isSubframeSender(event: Pick<IpcMainInvokeEvent, "senderFrame">): boolean {
   const frame = event.senderFrame;
   return Boolean(frame && frame.parent);
 }
 
-function registerInvokeHandler<TReq, TRes>(
-  eventName: string,
-  handler: InvokeHandler<TReq, TRes>,
-): () => void {
-  let handlers = invokeHandlers.get(eventName);
-  if (!handlers) {
-    handlers = new Set();
-    invokeHandlers.set(eventName, handlers);
-
-    ipcMain.handle(eventName, async (event, payload) => {
-      // Subframes cannot invoke. Every transport event opens a global ipcMain.handle channel, so a
-      // frame that can name one reaches a privileged main-process handler directly, skipping the
-      // identity resolution the channel-core path performs (#692). Nothing legitimate invokes from
-      // a subframe: the renderer has no <iframe>, and plugin surfaces are separate WebContents
-      // whose own main frame is top-level. So this costs nothing today and closes the case where a
-      // plugin surface later embeds remote content.
-      //
-      // Not a full answer to #692 — it does not establish *which* window a top-level frame belongs
-      // to. That needs a trusted-sender registry, tracked on the issue.
-      if (isSubframeSender(event)) {
-        return undefined;
-      }
-
-      const active = invokeHandlers.get(eventName);
-      if (!active || active.size === 0) {
-        return undefined;
-      }
-
-      let result: unknown;
-      for (const fn of active) {
-        result = await fn(payload as TReq, event);
-      }
-      return result as TRes;
-    });
+/**
+ * Registers a single unified `ipcMain.handle('@tuff-rpc-invoke', ...)` endpoint instead of
+ * registering 568+ redundant per-event `ipcMain.handle` channels.
+ */
+function ensureUnifiedRpcInvokeHandler(): void {
+  const handleFn = ipcMain?.handle;
+  if (typeof handleFn !== "function") {
+    return;
   }
+  if (unifiedRpcHandlerRegisteredFor === handleFn) {
+    return;
+  }
+  unifiedRpcHandlerRegisteredFor = handleFn;
 
-  handlers.add(handler);
-
-  return () => {
-    const current = invokeHandlers.get(eventName);
-    if (!current) {
-      return;
+  handleFn.call(ipcMain, UNIFIED_RPC_INVOKE_CHANNEL, async (event: IpcMainInvokeEvent, rawRequest: unknown) => {
+    // Subframes cannot invoke. Guard MUST run before handler lookup (#692).
+    if (isSubframeSender(event)) {
+      return undefined;
     }
-    current.delete(handler);
-  };
+
+    const request =
+      rawRequest && typeof rawRequest === "object"
+        ? (rawRequest as { event?: unknown; payload?: unknown })
+        : null;
+    const eventName =
+      typeof request?.event === "string" ? request.event.trim() : "";
+    if (!eventName) {
+      return undefined;
+    }
+
+    const active = unifiedHandlers.get(eventName);
+    if (!active || active.size === 0) {
+      return undefined;
+    }
+
+    let result: unknown;
+    for (const entry of active) {
+      const plugin = entry.transport.resolveSenderPluginContextForDispatch(event.sender);
+      if (plugin && !isPluginFacingEvent(eventName)) {
+        throw new Error(
+          `Event "${eventName}" is not available to plugin senders`,
+        );
+      }
+      const context: HandlerContext = {
+        sender: event.sender as any,
+        senderFrame: event.senderFrame,
+        eventName,
+        plugin,
+      };
+      result = await entry.handler(request?.payload, context);
+    }
+    return result;
+  });
 }
 
-function registerLocalHandler(
+function registerUnifiedHandler(
   eventName: string,
-  handler: LocalHandler,
+  entry: UnifiedHandlerEntry,
 ): () => void {
-  let handlers = localHandlers.get(eventName);
+  ensureUnifiedRpcInvokeHandler();
+  let handlers = unifiedHandlers.get(eventName);
   if (!handlers) {
     handlers = new Set();
-    localHandlers.set(eventName, handlers);
+    unifiedHandlers.set(eventName, handlers);
   }
-  handlers.add(handler);
+  handlers.add(entry);
 
   return () => {
-    const current = localHandlers.get(eventName);
+    const current = unifiedHandlers.get(eventName);
     if (!current) {
       return;
     }
-    current.delete(handler);
+    current.delete(entry);
     if (current.size === 0) {
-      localHandlers.delete(eventName);
+      unifiedHandlers.delete(eventName);
     }
   };
 }
@@ -218,14 +271,21 @@ interface PortRecord {
   confirmed: boolean;
   createdAt: number;
   confirmTimeout?: NodeJS.Timeout;
+  isMux?: boolean;
+  muxChannelTable?: MuxChannelTable;
+  ownerTransport?: TuffMainTransport;
 }
 
 const PORT_CONFIRM_TIMEOUT_MS = 10000;
 const MAX_PORTS_PER_SENDER = 32;
 const portRegistry = new Map<string, PortRecord>();
 const portsBySender = new WeakMap<WebContents, Set<string>>();
+const muxPortIdBySender = new WeakMap<WebContents, string>();
 const senderCleanupRegistered = new WeakSet<WebContents>();
-let portHandlersRegistered = false;
+const keyManagerPortCleanup = new WeakMap<
+  PluginKeyManager,
+  { count: number; unsubscribe: () => void }
+>();
 
 interface PortLookup {
   portId: string;
@@ -249,6 +309,75 @@ function isSamePluginCaller(
       right.identity.activationGeneration &&
     left.uniqueKey === right.uniqueKey
   );
+}
+
+function removePortRecord(portId: string, reason?: string): void {
+  const record = portRegistry.get(portId);
+  if (!record) return;
+
+  if (record.confirmTimeout) {
+    clearTimeout(record.confirmTimeout);
+  }
+  if (record.isMux && record.confirmed) {
+    postMuxFrame(record.port, {
+      v: MUX_FRAME_VERSION,
+      t: "bye",
+      ...(reason ? { reason } : {}),
+    });
+  }
+  try {
+    record.port.close();
+  } catch {}
+
+  portRegistry.delete(portId);
+  if (record.isMux && muxPortIdBySender.get(record.sender) === portId) {
+    muxPortIdBySender.delete(record.sender);
+  }
+  record.muxChannelTable?.clear();
+
+  const senderPorts = portsBySender.get(record.sender);
+  if (senderPorts) {
+    senderPorts.delete(portId);
+    if (senderPorts.size === 0) {
+      portsBySender.delete(record.sender);
+    }
+  }
+
+  if (record.scope === "plugin" && record.ownerTransport) {
+    const km = record.ownerTransport.keyManager;
+    const tracker = keyManagerPortCleanup.get(km);
+    if (tracker) {
+      tracker.count -= 1;
+      if (tracker.count <= 0) {
+        keyManagerPortCleanup.delete(km);
+        tracker.unsubscribe();
+      }
+    }
+  }
+
+  if (reason && !NORMAL_PORT_CLOSE_REASONS.has(reason)) {
+    console.warn(`[TuffTransport] Port ${portId} closed: ${reason}`);
+  }
+}
+
+function trackPluginPortInvalidation(keyManager: PluginKeyManager): void {
+  const existing = keyManagerPortCleanup.get(keyManager);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  const unsubscribe =
+    keyManager.watchIdentityInvalidated?.((identity) => {
+      for (const [portId, record] of [...portRegistry]) {
+        if (
+          record.scope === "plugin" &&
+          record.pluginContext?.uniqueKey === identity.key
+        ) {
+          removePortRecord(portId, "plugin_identity_invalidated");
+        }
+      }
+    }) ?? NOOP_UNREGISTER;
+  keyManagerPortCleanup.set(keyManager, { count: 1, unsubscribe });
 }
 
 function resolvePortRecord(
@@ -302,6 +431,27 @@ function resolvePortRecord(
   return null;
 }
 
+function resolveConfirmedMuxPort(
+  sender: WebContents,
+  scope?: TransportPortScope,
+  pluginContext?: PluginSecurityContext,
+  requestedPortId?: string,
+): PortLookup | null {
+  const portId = requestedPortId ?? muxPortIdBySender.get(sender);
+  if (!portId) return null;
+  const record = portRegistry.get(portId);
+  if (!record || !record.confirmed || !record.isMux) return null;
+  if (record.sender !== sender) return null;
+  if (scope && record.scope !== scope) return null;
+  if (
+    record.scope === "plugin" &&
+    !isSamePluginCaller(record.pluginContext, pluginContext)
+  ) {
+    return null;
+  }
+  return { portId, record };
+}
+
 function postPortMessage(
   lookup: PortLookup,
   message: TransportPortEnvelope,
@@ -319,48 +469,7 @@ function postPortMessage(
 }
 
 function registerPortHandlers(transport: TuffMainTransport): void {
-  if (portHandlersRegistered) {
-    return;
-  }
-  portHandlersRegistered = true;
-
   const buildError = (code: string, message: string) => ({ code, message });
-
-  const removePort = (portId: string, reason?: string) => {
-    const record = portRegistry.get(portId);
-    if (!record) return;
-
-    if (record.confirmTimeout) {
-      clearTimeout(record.confirmTimeout);
-    }
-    try {
-      record.port.close();
-    } catch {}
-
-    portRegistry.delete(portId);
-    const senderPorts = portsBySender.get(record.sender);
-    if (senderPorts) {
-      senderPorts.delete(portId);
-      if (senderPorts.size === 0) {
-        portsBySender.delete(record.sender);
-      }
-    }
-
-    if (reason && !NORMAL_PORT_CLOSE_REASONS.has(reason)) {
-      console.warn(`[TuffTransport] Port ${portId} closed: ${reason}`);
-    }
-  };
-
-  transport.keyManager.watchIdentityInvalidated?.((identity) => {
-    for (const [portId, record] of [...portRegistry]) {
-      if (
-        record.scope === "plugin" &&
-        record.pluginContext?.uniqueKey === identity.key
-      ) {
-        removePort(portId, "plugin_identity_invalidated");
-      }
-    }
-  });
 
   const ensureSenderCleanup = (sender: WebContents) => {
     if (senderCleanupRegistered.has(sender)) return;
@@ -368,10 +477,11 @@ function registerPortHandlers(transport: TuffMainTransport): void {
     sender.once("destroyed", () => {
       const portIds = portsBySender.get(sender);
       if (!portIds) return;
-      for (const portId of portIds) {
-        removePort(portId, "sender_destroyed");
+      for (const portId of [...portIds]) {
+        removePortRecord(portId, "sender_destroyed");
       }
       portsBySender.delete(sender);
+      muxPortIdBySender.delete(sender);
     });
   };
 
@@ -445,7 +555,8 @@ function registerPortHandlers(transport: TuffMainTransport): void {
       } satisfies TransportPortUpgradeResponse;
     }
 
-    if (scope === "plugin" && !isPluginFacingEvent(channel)) {
+    const isMux = channel === TRANSPORT_MUX_CHANNEL;
+    if (scope === "plugin" && !isMux && !isPluginFacingEvent(channel)) {
       return {
         accepted: false,
         channel,
@@ -542,6 +653,9 @@ function registerPortHandlers(transport: TuffMainTransport): void {
           : undefined,
       confirmed: false,
       createdAt: Date.now(),
+      isMux,
+      muxChannelTable: isMux ? new MuxChannelTable() : undefined,
+      ownerTransport: transport,
     };
 
     portRegistry.set(portId, record);
@@ -549,10 +663,18 @@ function registerPortHandlers(transport: TuffMainTransport): void {
     senderPorts.add(portId);
     portsBySender.set(sender, senderPorts);
     ensureSenderCleanup(sender);
+    if (scope === "plugin") {
+      trackPluginPortInvalidation(transport.keyManager);
+    }
 
     port2.on("close", () => {
-      removePort(portId, "port_closed");
+      removePortRecord(portId, "port_closed");
     });
+    if (isMux) {
+      port2.on("message", (msgEvent) => {
+        void transport.handleIncomingMuxFrame(portId, record, msgEvent?.data);
+      });
+    }
     port2.start();
 
     const confirmPayload: TransportPortConfirmPayload = {
@@ -569,7 +691,7 @@ function registerPortHandlers(transport: TuffMainTransport): void {
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      removePort(portId, `postMessage_failed:${message}`);
+      removePortRecord(portId, `postMessage_failed:${message}`);
       return {
         accepted: false,
         channel,
@@ -580,7 +702,7 @@ function registerPortHandlers(transport: TuffMainTransport): void {
 
     record.confirmTimeout = setTimeout(() => {
       if (!record.confirmed) {
-        removePort(portId, "confirm_timeout");
+        removePortRecord(portId, "confirm_timeout");
       }
     }, PORT_CONFIRM_TIMEOUT_MS);
 
@@ -614,6 +736,13 @@ function registerPortHandlers(transport: TuffMainTransport): void {
       clearTimeout(record.confirmTimeout);
       record.confirmTimeout = undefined;
     }
+    if (record.isMux) {
+      const previousMuxId = muxPortIdBySender.get(record.sender);
+      if (previousMuxId && previousMuxId !== portId) {
+        removePortRecord(previousMuxId, "closed");
+      }
+      muxPortIdBySender.set(record.sender, portId);
+    }
   });
 
   transport.on(TransportEvents.port.close, (payload, context) => {
@@ -621,7 +750,7 @@ function registerPortHandlers(transport: TuffMainTransport): void {
     const portId = payload?.portId;
     if (portId) {
       if (!sender || portRegistry.get(portId)?.sender === sender) {
-        removePort(portId, payload?.reason ?? "closed");
+        removePortRecord(portId, payload?.reason ?? "closed");
       }
       return;
     }
@@ -629,11 +758,11 @@ function registerPortHandlers(transport: TuffMainTransport): void {
     if (!sender) return;
     const portIds = portsBySender.get(sender);
     if (!portIds) return;
-    for (const id of portIds) {
+    for (const id of [...portIds]) {
       const record = portRegistry.get(id);
       if (!record) continue;
       if (payload?.channel && record.channel !== payload.channel) continue;
-      removePort(id, payload?.reason ?? "closed");
+      removePortRecord(id, payload?.reason ?? "closed");
     }
   });
 
@@ -645,7 +774,7 @@ function registerPortHandlers(transport: TuffMainTransport): void {
     if (!portId) return;
     const sender = context.sender as WebContents | undefined;
     if (!sender || portRegistry.get(portId)?.sender === sender) {
-      removePort(portId, "error");
+      removePortRecord(portId, "error");
     }
   });
 }
@@ -664,7 +793,8 @@ function isSameActivation(
 
 /**
  * Main process transport implementation.
- * Adapts the current TouchChannel bridge to the TuffTransportMain interface.
+ * Adapts the current TouchChannel bridge and unified persistent multiplexed MessagePort
+ * to the TuffTransportMain interface.
  */
 export class TuffMainTransport implements ITuffTransportMain {
   private readonly streamOwnerCleanupsBySender = new WeakMap<
@@ -676,12 +806,380 @@ export class TuffMainTransport implements ITuffTransportMain {
     () => void
   >();
   private readonly notificationRecipients = new WeakMap<PluginCallerIdentity, WebContents>();
+  private readonly registeredStreams = new Map<string, RegisteredStreamDispatcher>();
 
   constructor(
     private channel: MainChannelBridge,
     public readonly keyManager: PluginKeyManager,
   ) {
+    ensureUnifiedRpcInvokeHandler();
     registerPortHandlers(this);
+    this.registerBatchHandler();
+  }
+
+  private registerBatchHandler(): void {
+    this.on(TransportEvents.batch.dispatch, async (payload, context) => {
+      return await this.executeBatchRequest(payload, context);
+    });
+  }
+
+  /**
+   * Executes a wire-level `BatchFrame` request in a single round-trip (#867).
+   *
+   * - `queue` (default) executes strictly sequentially so mutating pairs (e.g. upsert + delete)
+   *   cannot reorder.
+   * - `dedupe` executes concurrently via `Promise.all` with per-item result correlation.
+   */
+  private async executeBatchRequest(
+    request: TransportBatchRequest,
+    context: HandlerContext,
+  ): Promise<TransportBatchResponse> {
+    const eventName = typeof request?.event === "string" ? request.event.trim() : "";
+    const items = Array.isArray(request?.requests) ? request.requests : [];
+    if (!eventName) {
+      throw new Error("[TuffTransport] Batch event name is required");
+    }
+    if (eventName === TRANSPORT_BATCH_DISPATCH_EVENT) {
+      throw new Error("[TuffTransport] Nested batch dispatch is not allowed");
+    }
+    if (items.length > MAX_BATCH_REQUEST_ITEMS) {
+      throw new Error(
+        `[TuffTransport] Batch size ${items.length} exceeds limit ${MAX_BATCH_REQUEST_ITEMS}`,
+      );
+    }
+    if (context.plugin && !isPluginFacingEvent(eventName)) {
+      throw new Error(
+        `Event "${eventName}" is not available to plugin senders`,
+      );
+    }
+
+    const active = unifiedHandlers.get(eventName);
+    const handlerSnapshot = active
+      ? [...active].filter((entry) => entry.transport === this)
+      : [];
+    if (handlerSnapshot.length === 0) {
+      return {
+        event: eventName,
+        results: items.map((item) => ({
+          id: item.id,
+          error: `No handler registered for "${eventName}"`,
+          errorCode: "no_handler",
+        })),
+      };
+    }
+
+    const itemContext: HandlerContext = {
+      sender: context.sender,
+      senderFrame: context.senderFrame,
+      eventName,
+      plugin: context.plugin,
+    };
+
+    const runOne = async (
+      item: { id: string; payload: unknown },
+    ): Promise<TransportBatchResultItem> => {
+      try {
+        let data: unknown;
+        for (const entry of handlerSnapshot) {
+          data = await entry.handler(item.payload, itemContext);
+        }
+        return { id: item.id, data };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code =
+          error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
+            ? (error as { code: string }).code
+            : undefined;
+        return {
+          id: item.id,
+          error: message,
+          ...(code ? { errorCode: code } : {}),
+        };
+      }
+    };
+
+    const strategy = request.mergeStrategy ?? "queue";
+    if (strategy === "dedupe") {
+      const results = await Promise.all(items.map(runOne));
+      return { event: eventName, results };
+    }
+
+    const results: TransportBatchResultItem[] = [];
+    for (const item of items) {
+      results.push(await runOne(item));
+    }
+    return { event: eventName, results };
+  }
+
+  /**
+   * Handles inbound frames on a confirmed persistent multiplexed `MessagePort`.
+   * @internal
+   */
+  async handleIncomingMuxFrame(
+    portId: string,
+    record: PortRecord,
+    rawData: unknown,
+  ): Promise<void> {
+    if (!record.confirmed || portRegistry.get(portId) !== record) {
+      return;
+    }
+    if (record.sender.isDestroyed?.()) {
+      removePortRecord(portId, "sender_destroyed");
+      return;
+    }
+    if (!isMuxFrame(rawData) || !record.muxChannelTable) {
+      return;
+    }
+
+    let pluginContext: PluginSecurityContext | undefined;
+    if (record.scope === "plugin") {
+      const boundPlugin = record.pluginContext;
+      if (!isAuthoritativePluginContext(boundPlugin)) {
+        removePortRecord(portId, "plugin_identity_invalidated");
+        return;
+      }
+      const liveActivation = this.resolveActivation({
+        name: boundPlugin.identity.pluginName,
+        pluginInstanceId: boundPlugin.identity.pluginInstanceId,
+        activationGeneration: boundPlugin.identity.activationGeneration,
+        key: boundPlugin.uniqueKey,
+      });
+      if (!liveActivation) {
+        removePortRecord(portId, "plugin_identity_invalidated");
+        return;
+      }
+      pluginContext = issuePluginSecurityContext(
+        liveActivation,
+        "message-port",
+        {
+          senderId: record.sender.id,
+          portId,
+        },
+      );
+    }
+
+    switch (rawData.t) {
+      case "req": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        if (!eventName) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "res",
+            id: rawData.id,
+            ok: false,
+            err: { message: "Unknown multiplexed channel id", code: "invalid_channel" },
+          });
+          return;
+        }
+        if (pluginContext && !isPluginFacingEvent(eventName)) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "res",
+            id: rawData.id,
+            ok: false,
+            err: {
+              message: `Event "${eventName}" is not available to plugin senders`,
+              code: "channel_not_allowed",
+            },
+          });
+          return;
+        }
+        const active = unifiedHandlers.get(eventName);
+        const ownedHandlers = active
+          ? [...active].filter((entry) => entry.transport === this)
+          : [];
+        if (ownedHandlers.length === 0) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "res",
+            id: rawData.id,
+            ok: false,
+            err: {
+              message: `No handler registered for "${eventName}"`,
+              code: "no_handler",
+            },
+          });
+          return;
+        }
+        const context: HandlerContext = {
+          sender: record.sender,
+          eventName,
+          plugin: pluginContext,
+        };
+        try {
+          let result: unknown;
+          for (const entry of ownedHandlers) {
+            result = await entry.handler(rawData.p, context);
+          }
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "res",
+            id: rawData.id,
+            ok: true,
+            ...(result !== undefined ? { p: result } : {}),
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const code =
+            error && typeof error === "object" && typeof (error as { code?: unknown }).code === "string"
+              ? (error as { code: string }).code
+              : undefined;
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "res",
+            id: rawData.id,
+            ok: false,
+            err: { message, ...(code ? { code } : {}) },
+          });
+        }
+        return;
+      }
+
+      case "notify": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        if (!eventName) return;
+        if (pluginContext && !isPluginFacingEvent(eventName)) return;
+        const active = unifiedHandlers.get(eventName);
+        const ownedHandlers = active
+          ? [...active].filter((entry) => entry.transport === this)
+          : [];
+        if (ownedHandlers.length === 0) return;
+        const context: HandlerContext = {
+          sender: record.sender,
+          eventName,
+          plugin: pluginContext,
+        };
+        for (const entry of ownedHandlers) {
+          try {
+            await entry.handler(rawData.p, context);
+          } catch {
+            // One-way notifications do not return errors to sender.
+          }
+        }
+        return;
+      }
+
+      case "batch-req": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        const rawItems = Array.isArray(rawData.items) ? rawData.items : null;
+        if (!eventName || !rawItems) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "batch-res",
+            id: rawData.id,
+            results: [],
+          });
+          return;
+        }
+        const normalizedItems = rawItems.map((item, idx) => ({
+          id:
+            item && typeof item === "object" && typeof item.id === "string"
+              ? item.id
+              : String(idx),
+          payload:
+            item && typeof item === "object" ? item.p : undefined,
+        }));
+        const context: HandlerContext = {
+          sender: record.sender,
+          eventName,
+          plugin: pluginContext,
+        };
+        try {
+          const batchResponse = await this.executeBatchRequest(
+            {
+              event: eventName,
+              mergeStrategy: rawData.strat,
+              requests: normalizedItems,
+            },
+            context,
+          );
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "batch-res",
+            id: rawData.id,
+            results: batchResponse.results,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "batch-res",
+            id: rawData.id,
+            results: normalizedItems.map((item) => ({
+              id: item.id,
+              error: message,
+            })),
+          });
+        }
+        return;
+      }
+
+      case "s-start": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        if (!eventName) return;
+        if (pluginContext && !isPluginFacingEvent(eventName)) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "s-err",
+            sid: rawData.sid,
+            err: {
+              message: `Event "${eventName}" is not available to plugin senders`,
+              code: "CHANNEL_NOT_ALLOWED",
+            },
+          });
+          return;
+        }
+        const streamDispatcher = this.registeredStreams.get(eventName);
+        if (!streamDispatcher) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "s-err",
+            sid: rawData.sid,
+            err: {
+              message: `No stream handler registered for "${eventName}"`,
+              code: "NO_HANDLER",
+            },
+          });
+          return;
+        }
+        try {
+          streamDispatcher.handleMuxStart(
+            rawData.sid,
+            rawData.p,
+            record.sender,
+            pluginContext,
+            portId,
+          );
+        } catch (error) {
+          postMuxFrame(record.port, {
+            v: MUX_FRAME_VERSION,
+            t: "s-err",
+            sid: rawData.sid,
+            err: projectStreamError(error),
+          });
+        }
+        return;
+      }
+
+      case "s-cancel": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        if (!eventName) return;
+        if (pluginContext && !isPluginFacingEvent(eventName)) return;
+        this.registeredStreams
+          .get(eventName)
+          ?.handleMuxCancel(rawData.sid, record.sender, pluginContext);
+        return;
+      }
+
+      case "s-stop": {
+        const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
+        if (!eventName) return;
+        if (pluginContext && !isPluginFacingEvent(eventName)) return;
+        this.registeredStreams
+          .get(eventName)
+          ?.handleMuxStop(rawData.sid, record.sender, pluginContext);
+      }
+    }
   }
 
   private registerStreamOwnerCleanup(
@@ -774,7 +1272,8 @@ export class TuffMainTransport implements ITuffTransportMain {
     return { name: pluginName, uniqueKey };
   }
 
-  private resolveSenderPluginContext(
+  /** @internal */
+  resolveSenderPluginContextForDispatch(
     sender: WebContents,
   ): PluginSecurityContext | undefined {
     if (!this.keyManager.resolveSenderIdentity) {
@@ -816,7 +1315,7 @@ export class TuffMainTransport implements ITuffTransportMain {
   }
 
   /**
-   * Registers an event handler.
+   * Registers an event handler in the single unified dispatch table.
    */
   on<TReq, TRes>(
     event: TuffEvent<TReq, TRes>,
@@ -843,9 +1342,6 @@ export class TuffMainTransport implements ITuffTransportMain {
       }
     };
 
-    const localHandler: LocalHandler = (payload, context) =>
-      baseHandler(payload as TReq, context);
-
     const channelHandler = async (data: any) => {
       const context: HandlerContext = {
         sender: data.header?.event?.sender as any,
@@ -855,22 +1351,6 @@ export class TuffMainTransport implements ITuffTransportMain {
       };
 
       return baseHandler(data.data as TReq, context);
-    };
-
-    const invokeHandler: InvokeHandler<TReq, TRes> = (payload, event) => {
-      const plugin = this.resolveSenderPluginContext(event.sender);
-      if (plugin && !isPluginFacingEvent(eventName)) {
-        throw new Error(
-          `Event "${eventName}" is not available to plugin senders`,
-        );
-      }
-      const context: HandlerContext = {
-        sender: event.sender as any,
-        senderFrame: event.senderFrame,
-        eventName,
-        plugin,
-      };
-      return baseHandler(payload, context);
     };
 
     const unregisterMain = this.channel.regChannel(
@@ -884,22 +1364,22 @@ export class TuffMainTransport implements ITuffTransportMain {
     const unregisterPlugin = isPluginFacingEvent(eventName)
       ? this.channel.regChannel(BRIDGE_CHANNEL.PLUGIN, eventName, channelHandler)
       : NOOP_UNREGISTER;
-    const unregisterInvoke = registerInvokeHandler(eventName, invokeHandler);
-    const unregisterLocal = registerLocalHandler(eventName, localHandler);
+    const unregisterUnified = registerUnifiedHandler(eventName, {
+      transport: this,
+      handler: (payload, context) => baseHandler(payload as TReq, context),
+    });
 
     return () => {
       unregisterMain();
       unregisterPlugin();
-      unregisterInvoke();
-      unregisterLocal();
+      unregisterUnified();
     };
   }
 
   /**
-   * Registers a stream handler.
-   *
-   * @remarks
-   * Phase 1 implementation uses IPC events to simulate streaming.
+   * Registers a stream handler supporting both the unified persistent multiplexed
+   * MessagePort (for ALL streams including `core-box:search:session` and AI streams),
+   * legacy per-stream MessagePorts, and single-path channel fallback.
    */
   onStream<TReq, TChunk>(
     event: TuffEvent<TReq, AsyncIterable<TChunk>>,
@@ -911,7 +1391,6 @@ export class TuffMainTransport implements ITuffTransportMain {
     assertTuffEvent(event, "TuffMainTransport.onStream");
 
     const eventName = event.toEventName();
-    const portEnabled = isPortChannelEnabled(eventName);
     const startEventName = `${eventName}:stream:start`;
     const cancelEventName = `${eventName}:stream:cancel`;
     const stopEventName = `${eventName}:stream:stop`;
@@ -1047,7 +1526,7 @@ export class TuffMainTransport implements ITuffTransportMain {
       StreamContext<TChunk>["plugin"]
     >({
       eventName,
-      portEnabled,
+      portEnabled: true,
       handler,
       buildContext: (request, baseContext) => ({
         ...baseContext,
@@ -1057,6 +1536,96 @@ export class TuffMainTransport implements ITuffTransportMain {
       }),
       resolvePort: (request) => {
         const scope: TransportPortScope = request.plugin ? "plugin" : "window";
+
+        // 1. Check unified persistent multiplexed MessagePort when requested via mux portId.
+        const muxLookup = request.portId
+          ? resolveConfirmedMuxPort(request.sender, scope, request.plugin, request.portId)
+          : null;
+        if (muxLookup && muxLookup.record.muxChannelTable) {
+          const table = muxLookup.record.muxChannelTable;
+          if (request.plugin && muxLookup.record.pluginContext?.identity) {
+            const identity = muxLookup.record.pluginContext.identity;
+            request.plugin = issuePluginSecurityContext(
+              {
+                name: identity.pluginName,
+                pluginInstanceId: identity.pluginInstanceId,
+                activationGeneration: identity.activationGeneration,
+                key: muxLookup.record.pluginContext.uniqueKey,
+              },
+              "message-port",
+              {
+                senderId: request.sender.id,
+                portId: muxLookup.portId,
+              },
+            );
+          }
+
+          const staticCid = getStaticChannelId(eventName);
+          return {
+            portId: muxLookup.portId,
+            send: (message: TransportPortEnvelope) => {
+              const liveRecord = portRegistry.get(muxLookup.portId);
+              if (!liveRecord || !liveRecord.confirmed || !liveRecord.isMux) {
+                return false;
+              }
+              const sid = message.streamId ?? request.streamId;
+              const encoded =
+                staticCid !== undefined
+                  ? { cid: staticCid, ch: undefined as string | undefined }
+                  : table.encode(eventName);
+              if (message.type === "data") {
+                const payload = message.payload as { chunk?: unknown } | undefined;
+                const frame: MuxStreamDataFrame = {
+                  v: MUX_FRAME_VERSION,
+                  t: "s-data",
+                  sid,
+                  cid: encoded.cid,
+                  p: payload?.chunk,
+                };
+                if (encoded.ch !== undefined) {
+                  frame.ch = encoded.ch;
+                }
+                return postMuxFrame(liveRecord.port, frame);
+              }
+              if (message.type === "error") {
+                const errPayload = message.payload as
+                  | { error?: string; code?: string }
+                  | undefined;
+                const errMessage =
+                  errPayload?.error ?? message.error?.message ?? "Stream error";
+                const frame: MuxStreamErrorFrame = {
+                  v: MUX_FRAME_VERSION,
+                  t: "s-err",
+                  sid,
+                  cid: encoded.cid,
+                  err: {
+                    message: errMessage,
+                    ...(errPayload?.code ? { code: errPayload.code } : {}),
+                  },
+                };
+                if (encoded.ch !== undefined) {
+                  frame.ch = encoded.ch;
+                }
+                return postMuxFrame(liveRecord.port, frame);
+              }
+              const frame: MuxStreamEndFrame = {
+                v: MUX_FRAME_VERSION,
+                t: "s-end",
+                sid,
+                cid: encoded.cid,
+              };
+              if (encoded.ch !== undefined) {
+                frame.ch = encoded.ch;
+              }
+              return postMuxFrame(liveRecord.port, frame);
+            },
+          };
+        }
+
+        // 2. Legacy per-channel / per-stream MessagePort when channel is allowlisted.
+        if (!isPortChannelEnabled(eventName)) {
+          return null;
+        }
         const portLookup = resolvePortRecord(
           eventName,
           request.sender,
@@ -1131,6 +1700,42 @@ export class TuffMainTransport implements ITuffTransportMain {
           cancelPluginOwner(record);
         }
       }) ?? NOOP_UNREGISTER;
+
+    const streamDispatcher: RegisteredStreamDispatcher = {
+      handleMuxStart: (streamId, payload, sender, plugin, portId) => {
+        if (!registered) return;
+        const channelType = plugin ? BRIDGE_CHANNEL.PLUGIN : BRIDGE_CHANNEL.MAIN;
+        const ownerKey = resolveOwnerKey(channelType, sender, plugin, true);
+        if (!streamId || !ownerKey) {
+          throw new Error(
+            `[TuffTransport] Invalid stream start for \"${eventName}\"`,
+          );
+        }
+        runtime.handleStart({
+          streamId,
+          ownerKey,
+          portId,
+          payload: payload as TReq,
+          sender,
+          plugin,
+        });
+      },
+      handleMuxCancel: (streamId, sender, plugin) => {
+        if (!registered || !streamId) return;
+        const channelType = plugin ? BRIDGE_CHANNEL.PLUGIN : BRIDGE_CHANNEL.MAIN;
+        const ownerKey = resolveOwnerKey(channelType, sender, plugin, false);
+        if (!ownerKey) return;
+        runtime.handleCancel({ streamId, ownerKey });
+      },
+      handleMuxStop: (streamId, sender, plugin) => {
+        if (!registered || !streamId) return;
+        const channelType = plugin ? BRIDGE_CHANNEL.PLUGIN : BRIDGE_CHANNEL.MAIN;
+        const ownerKey = resolveOwnerKey(channelType, sender, plugin, false);
+        if (!ownerKey) return;
+        runtime.handleStop({ streamId, ownerKey });
+      },
+    };
+    this.registeredStreams.set(eventName, streamDispatcher);
 
     const createStartHandler =
       (channelType: BridgeChannelType) => (data: any) => {
@@ -1267,6 +1872,9 @@ export class TuffMainTransport implements ITuffTransportMain {
     return () => {
       if (!registered) return;
       registered = false;
+      if (this.registeredStreams.get(eventName) === streamDispatcher) {
+        this.registeredStreams.delete(eventName);
+      }
       unregisterIdentityInvalidation();
       for (const unregisterSenderCleanup of senderCleanupUnsubscribers) {
         unregisterSenderCleanup();
@@ -1295,8 +1903,11 @@ export class TuffMainTransport implements ITuffTransportMain {
     assertTuffEvent(event, "TuffMainTransport.invoke");
 
     const eventName = event.toEventName();
-    const handlers = localHandlers.get(eventName);
-    if (!handlers || handlers.size === 0) {
+    const active = unifiedHandlers.get(eventName);
+    const handlers = active
+      ? [...active].filter((entry) => entry.transport === this)
+      : [];
+    if (handlers.length === 0) {
       throw new Error(
         `[TuffTransport] No handler registered for "${eventName}"`,
       );
@@ -1316,8 +1927,8 @@ export class TuffMainTransport implements ITuffTransportMain {
     };
 
     let result: unknown;
-    for (const handler of handlers) {
-      result = await handler(payload as unknown, handlerContext);
+    for (const entry of handlers) {
+      result = await entry.handler(payload as unknown, handlerContext);
     }
     return result as TRes;
   }
@@ -1333,8 +1944,7 @@ export class TuffMainTransport implements ITuffTransportMain {
     assertTuffEvent(event, "TuffMainTransport.sendToWindow");
 
     const eventName = event.toEventName();
-    const { BrowserWindow } = await import("electron");
-    const win = BrowserWindow.fromId(windowId);
+    const win = electron.BrowserWindow.fromId(windowId);
     if (!win) {
       throw new Error(
         `[TuffTransport] Cannot find BrowserWindow for id=${windowId}`,
@@ -1363,6 +1973,8 @@ export class TuffMainTransport implements ITuffTransportMain {
 
   /**
    * Broadcasts a message to a specific window (fire-and-forget).
+   * Uses the window's persistent multiplexed MessagePort when confirmed,
+   * otherwise falls back cleanly to the channel bridge.
    */
   broadcastToWindow<TReq>(
     windowId: number,
@@ -1377,6 +1989,24 @@ export class TuffMainTransport implements ITuffTransportMain {
       throw new Error(
         `[TuffTransport] Cannot find BrowserWindow for id=${windowId}`,
       );
+    }
+    const muxLookup = resolveConfirmedMuxPort(win.webContents, "window");
+    if (muxLookup && muxLookup.record.muxChannelTable) {
+      const { cid, ch } = muxLookup.record.muxChannelTable.encode(eventName);
+      const frame: MuxNotifyFrame = {
+        v: MUX_FRAME_VERSION,
+        t: "notify",
+        cid,
+      };
+      if (ch !== undefined) {
+        frame.ch = ch;
+      }
+      if (payload !== undefined) {
+        frame.p = payload;
+      }
+      if (postMuxFrame(muxLookup.record.port, frame)) {
+        return;
+      }
     }
     this.channel.broadcastTo(win, BRIDGE_CHANNEL.MAIN, eventName, payload);
   }
@@ -1457,24 +2087,64 @@ export class TuffMainTransport implements ITuffTransportMain {
     if (!webContents || webContents.isDestroyed()) return false;
     let activation: PluginActivationIdentity | undefined;
     if (plugin) {
-      if (!isAuthoritativePluginContext(plugin) ||
-          this.notificationRecipients.get(plugin.identity) !== webContents) return false;
-      activation = this.resolveActivation(this.keyManager.resolveIdentity?.(plugin.uniqueKey));
-      if (!activation || activation.name !== plugin.name ||
-          activation.pluginInstanceId !== plugin.identity.pluginInstanceId ||
-          activation.activationGeneration !== plugin.identity.activationGeneration ||
-          activation.key !== plugin.uniqueKey) return false;
+      if (
+        !isAuthoritativePluginContext(plugin) ||
+        this.notificationRecipients.get(plugin.identity) !== webContents
+      ) {
+        return false;
+      }
+      activation = this.resolveActivation(
+        this.keyManager.resolveIdentity?.(plugin.uniqueKey),
+      );
+      if (
+        !activation ||
+        activation.name !== plugin.name ||
+        activation.pluginInstanceId !== plugin.identity.pluginInstanceId ||
+        activation.activationGeneration !== plugin.identity.activationGeneration ||
+        activation.key !== plugin.uniqueKey
+      ) {
+        return false;
+      }
       const recipient = this.keyManager.resolveSenderIdentity?.(webContents);
-      if (!recipient && (plugin.identity.authority === "web-contents" ||
-                         plugin.identity.authority === "message-port")) return false;
+      if (
+        !recipient &&
+        (plugin.identity.authority === "web-contents" ||
+          plugin.identity.authority === "message-port")
+      ) {
+        return false;
+      }
       if (recipient && !isSameActivation(recipient, activation)) return false;
     } else if (this.keyManager.resolveSenderIdentity?.(webContents)) {
       return false;
     }
+
+    const eventName = event.toEventName();
+    const muxScope: TransportPortScope = activation ? "plugin" : "window";
+    const muxLookup = resolveConfirmedMuxPort(webContents, muxScope, plugin);
+    if (muxLookup && muxLookup.record.muxChannelTable) {
+      const { cid, ch } = muxLookup.record.muxChannelTable.encode(eventName);
+      const frame: MuxNotifyFrame = {
+        v: MUX_FRAME_VERSION,
+        t: "notify",
+        cid,
+      };
+      if (ch !== undefined) {
+        frame.ch = ch;
+      }
+      if (payload !== undefined) {
+        frame.p = payload;
+      }
+      if (postMuxFrame(muxLookup.record.port, frame)) {
+        return true;
+      }
+    }
+
     this.channel.broadcastTo(
       { webContents } as Electron.BrowserWindow,
       activation ? BRIDGE_CHANNEL.PLUGIN : BRIDGE_CHANNEL.MAIN,
-      event.toEventName(), payload, activation,
+      eventName,
+      payload,
+      activation,
     );
     return true;
   }
@@ -1506,24 +2176,6 @@ export class TuffMainTransport implements ITuffTransportMain {
 
   /**
    * Broadcasts a message to a specific plugin's renderer (fire-and-forget).
-   *
-   * @param pluginName - Name of the target plugin
-   * @param event - Type-safe event definition or string event name
-   * @param payload - Event payload
-   *
-   * @example
-   * ```typescript
-   * import { PluginBroadcastEvents } from '@talex-touch/utils/transport/events'
-   *
-   * // Using type-safe event definition
-   * transport.broadcastPlugin('my-plugin', PluginBroadcastEvents.stateChanged, {
-   *   pluginName: 'my-plugin',
-   *   state: 'active'
-   * })
-   *
-   * // Using string event name (for backward compatibility)
-   * transport.broadcastPlugin('my-plugin', 'my-event-name', { data: 'value' })
-   * ```
    */
   broadcastPlugin<TReq>(
     pluginName: string,
