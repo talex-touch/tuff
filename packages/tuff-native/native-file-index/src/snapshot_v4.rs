@@ -411,8 +411,8 @@ fn hash_block_4lane_fnv1a(block_idx: usize, block: &[u8]) -> u64 {
     let mut h2 = FNV_OFFSET ^ seed.rotate_left(33);
     let mut h3 = FNV_OFFSET ^ seed.rotate_left(49);
 
-    let mut chunks = block.chunks_exact(32);
-    for chunk in &mut chunks {
+    let (chunks, rem) = block.as_chunks::<32>();
+    for chunk in chunks {
         let w0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
         let w1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
         let w2 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
@@ -422,7 +422,6 @@ fn hash_block_4lane_fnv1a(block_idx: usize, block: &[u8]) -> u64 {
         h2 = (h2 ^ w2).wrapping_mul(FNV_PRIME);
         h3 = (h3 ^ w3).wrapping_mul(FNV_PRIME);
     }
-    let rem = chunks.remainder();
     let mut tail = FNV_OFFSET;
     for &b in rem {
         tail = (tail ^ (b as u64)).wrapping_mul(FNV_PRIME);
