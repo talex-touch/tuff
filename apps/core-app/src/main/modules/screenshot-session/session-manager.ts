@@ -57,6 +57,19 @@ export interface ScreenshotSessionCaptureService {
   getFeatures(): string[]
   listDisplays(): NativeScreenshotDisplay[]
   capture(request?: NativeScreenshotCaptureRequest): Promise<NativeScreenshotCaptureResult>
+  captureDisplaysBatch?(
+    displays: readonly NativeScreenshotDisplay[],
+    options?: { sessionId?: string; cursor?: 'hidden' | 'system' }
+  ): Promise<Map<string, NativeScreenshotCaptureResult>>
+  copyFrozenRegionDirectToClipboard?(
+    sources: Array<{
+      display: NativeScreenshotDisplay
+      resource: NativeScreenshotCaptureResult
+    }>,
+    region: ScreenshotRect,
+    effects?: ScreenshotEffects
+  ): Promise<boolean | null>
+  releaseNativeSession?(sessionId: string): Promise<void>
   hitTestCandidates(
     point: { x: number; y: number },
     granularity: 'window' | 'ui-element'
@@ -401,19 +414,38 @@ export class ScreenshotSessionManager {
         throw codedError('No screenshot display is available', 'SCREENSHOT_SESSION_NO_DISPLAY')
       }
       session.displays = displays.map((display) => ({ ...display }))
-      for (const display of session.displays) {
-        this.assertActive(session)
-        const frozen = await this.service.capture({
-          target: 'display',
-          displayId: display.id,
-          writeClipboard: false
-        })
-        if (this.active !== session || session.terminal) {
+      this.assertActive(session)
+      const capturedMap =
+        typeof this.service.captureDisplaysBatch === 'function'
+          ? await this.service.captureDisplaysBatch(session.displays, {
+              sessionId: session.id,
+              cursor: 'hidden'
+            })
+          : new Map(
+              await Promise.all(
+                session.displays.map(
+                  async (display): Promise<[string, NativeScreenshotCaptureResult]> => [
+                    display.id,
+                    await this.service.capture({
+                      target: 'display',
+                      displayId: display.id,
+                      writeClipboard: false
+                    })
+                  ]
+                )
+              )
+            )
+      if (this.active !== session || session.terminal) {
+        for (const frozen of capturedMap.values()) {
           void this.service.releaseTempArtifact(frozen.tfileUrl).catch(() => false)
-          this.assertActive(session)
         }
-        session.frozenResources.set(display.id, frozen)
+        void this.service.releaseNativeSession?.(session.id).catch(() => undefined)
+        this.assertActive(session)
       }
+      for (const [displayId, frozen] of capturedMap.entries()) {
+        session.frozenResources.set(displayId, frozen)
+      }
+      const loadPromises: Array<Promise<void>> = []
       for (const display of session.displays) {
         this.assertActive(session)
         const frozenResource = session.frozenResources.get(display.id)
@@ -429,8 +461,9 @@ export class ScreenshotSessionManager {
           frozenResource
         })
         this.attachWindow(session, window, display.id)
-        await window.load()
+        loadPromises.push(window.load())
       }
+      await Promise.all(loadPromises)
       this.assertActive(session)
       session.phase = 'selecting'
       for (const window of session.windows) window.show()
@@ -847,6 +880,49 @@ export class ScreenshotSessionManager {
     revision: number | undefined,
     webContentsId: number
   ): Promise<ScreenshotOverlayCommandResponse> {
+    // Fast zero-PNG clipboard path: crop raw BGRA directly from native session frame cache
+    // into `nativeImage.createFromBitmap` without encoding or writing a temp PNG.
+    if (
+      action === 'copy' &&
+      session.phase === 'selecting' &&
+      session.mode === 'frozen' &&
+      !session.options.cursor &&
+      !session.output &&
+      !session.edit &&
+      typeof this.service.copyFrozenRegionDirectToClipboard === 'function'
+    ) {
+      const hovered = session.selection ? undefined : session.hover?.chain[session.hover.level]
+      const region = session.selection ?? hovered?.bounds
+      const native = session.selection ? session.target.native : hovered
+      if (region && !(native && session.targetMode === 'object')) {
+        session.phase = 'confirming'
+        try {
+          const directCopied = await this.service.copyFrozenRegionDirectToClipboard(
+            session.displays.map((display) => ({
+              display,
+              resource: session.frozenResources.get(display.id)!
+            })),
+            region,
+            this.effects(session)
+          )
+          if (this.active !== session || session.terminal) {
+            return { accepted: false, reason: 'session-busy' }
+          }
+          if (directCopied !== null) {
+            return directCopied
+              ? { accepted: true }
+              : { accepted: false, reason: 'clipboard-write-failed' }
+          }
+        } catch {
+          // Fall back to standard materialized copy path below if direct raw crop fails.
+        } finally {
+          if (this.active === session && !session.terminal && session.phase === 'confirming') {
+            session.phase = 'selecting'
+          }
+        }
+      }
+    }
+
     const resolution = await this.resolveOutput(session, revision)
     if ('reason' in resolution) return { accepted: false, reason: resolution.reason }
     const resource = resolution.resource
@@ -1118,6 +1194,7 @@ export class ScreenshotSessionManager {
       void this.service.releaseTempArtifact(frozen.tfileUrl).catch(() => false)
     }
     session.frozenResources.clear()
+    void this.service.releaseNativeSession?.(session.id).catch(() => undefined)
   }
 
   private rememberCompleted(ownerKey: string, result: ScreenshotSessionResult): void {

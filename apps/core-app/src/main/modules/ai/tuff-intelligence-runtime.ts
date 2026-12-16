@@ -408,8 +408,62 @@ function resolveRiskLevel(
   return fallback
 }
 
+const MUTATING_TOOL_NAME_PATTERN =
+  /(write|delete|remove|rm|mkdir|move|rename|copy|edit|patch|create|update|set|put|post|exec|execute|shell|run|spawn|kill|install|uninstall|download|upload|send|commit|push|reset|format|clear|truncate|drop|approve|reject)/i
+const DEFAULT_ACTION_PARALLEL_CONCURRENCY = 4
+
 function isApprovalRequired(riskLevel: TuffIntelligenceApprovalTicket['riskLevel']): boolean {
   return riskLevel === 'high' || riskLevel === 'critical'
+}
+
+function isParallelSafeReadOnlyAction(node: TuffIntelligenceActionNode): boolean {
+  if (node.type !== 'tool') return false
+  const explicitReadOnly = node.metadata?.readOnly
+  if (explicitReadOnly === false) return false
+  const toolId = node.toolId || ''
+  const riskLevel = resolveRiskLevel(
+    toolId,
+    (node.metadata?.riskLevel as TuffIntelligenceApprovalTicket['riskLevel'] | undefined) ||
+      'medium'
+  )
+  if (riskLevel !== 'low' || isApprovalRequired(riskLevel)) {
+    return false
+  }
+  if (explicitReadOnly === true) {
+    return true
+  }
+  return Boolean(toolId) && !MUTATING_TOOL_NAME_PATTERN.test(toolId)
+}
+
+function collectActionDependencies(
+  actionNodes: readonly TuffIntelligenceActionNode[],
+  edges: readonly TuffIntelligenceActionGraph['edges'][number][]
+): Map<string, Set<string>> {
+  const actionIds = new Set(actionNodes.map((node) => node.id))
+  const deps = new Map<string, Set<string>>()
+  for (const node of actionNodes) {
+    const nodeDeps = new Set<string>()
+    const rawDependsOn = node.metadata?.dependsOn
+    if (Array.isArray(rawDependsOn)) {
+      for (const dep of rawDependsOn) {
+        if (typeof dep === 'string' && dep !== node.id && actionIds.has(dep)) {
+          nodeDeps.add(dep)
+        }
+      }
+    }
+    deps.set(node.id, nodeDeps)
+  }
+  for (const edge of edges) {
+    if (
+      edge.from !== edge.to &&
+      actionIds.has(edge.from) &&
+      actionIds.has(edge.to) &&
+      (edge.kind === 'dependency' || edge.kind === 'sequence')
+    ) {
+      deps.get(edge.to)?.add(edge.from)
+    }
+  }
+  return deps
 }
 
 function isSessionTerminal(status: SessionStatus): boolean {
@@ -730,12 +784,85 @@ export class TuffIntelligenceRuntime {
       .map((id) => stored.actionGraph.nodes.find((node) => node.id === id))
       .filter((node): node is TuffIntelligenceActionNode => Boolean(node))
 
-    let executedSteps = 0
-    for (const node of actionNodes) {
-      if (executedSteps >= maxSteps) break
-      if (node.status === 'completed') continue
+    const dependencies = collectActionDependencies(actionNodes, stored.actionGraph.edges)
+    const executedIds = new Set<string>(
+      actionNodes.filter((node) => node.status === 'completed').map((node) => node.id)
+    )
+    const attemptedIds = new Set<string>(executedIds)
 
-      const result = await this.executeActionNode(stored, turn, node, {
+    let executedSteps = 0
+    while (executedSteps < maxSteps) {
+      const readyNodes = actionNodes.filter((node) => {
+        if (attemptedIds.has(node.id) || node.status === 'completed') return false
+        const nodeDeps = dependencies.get(node.id)
+        if (!nodeDeps || nodeDeps.size === 0) return true
+        for (const depId of nodeDeps) {
+          if (!executedIds.has(depId)) return false
+        }
+        return true
+      })
+      if (readyNodes.length === 0) break
+
+      const firstReady = readyNodes[0]!
+      if (isParallelSafeReadOnlyAction(firstReady)) {
+        const remainingStepBudget = maxSteps - executedSteps
+        const remainingToolBudget = Math.max(0, toolBudget - toolCalls)
+        const maxBatch = Math.min(
+          DEFAULT_ACTION_PARALLEL_CONCURRENCY,
+          remainingStepBudget,
+          Math.max(1, remainingToolBudget)
+        )
+        const batch: TuffIntelligenceActionNode[] = []
+        for (const candidate of readyNodes) {
+          if (!isParallelSafeReadOnlyAction(candidate)) continue
+          batch.push(candidate)
+          if (batch.length >= maxBatch) break
+        }
+
+        const reservedBaseToolCalls = toolCalls
+        for (const node of batch) {
+          attemptedIds.add(node.id)
+        }
+        const outcomes = await Promise.all(
+          batch.map((node, index) =>
+            this.executeActionNode(stored, turn, node, {
+              toolBudget,
+              toolCalls: reservedBaseToolCalls + index,
+              metadata: payload.metadata
+            })
+          )
+        )
+
+        let stopExecution = false
+        for (let index = 0; index < batch.length; index += 1) {
+          const node = batch[index]!
+          const result = outcomes[index]!
+          if (result.toolCall) {
+            toolCalls += 1
+          }
+          if (result.awaitingApproval) {
+            turn.status = 'waiting_approval'
+            stored.session.status = 'waiting_approval'
+            stopExecution = true
+            break
+          }
+          if (!result.success) {
+            hasFailure = true
+            if (!continueOnError) {
+              stopExecution = true
+              break
+            }
+          } else {
+            executedIds.add(node.id)
+          }
+          executedSteps += 1
+        }
+        if (stopExecution) break
+        continue
+      }
+
+      attemptedIds.add(firstReady.id)
+      const result = await this.executeActionNode(stored, turn, firstReady, {
         toolBudget,
         toolCalls,
         metadata: payload.metadata
@@ -753,6 +880,8 @@ export class TuffIntelligenceRuntime {
         if (!continueOnError) {
           break
         }
+      } else {
+        executedIds.add(firstReady.id)
       }
       executedSteps += 1
     }

@@ -39,7 +39,7 @@ import type { VoiceRecognitionMetricInput } from '../analytics'
 import type { VoiceRecognitionRecordInput } from './voice-recognition-store'
 import { randomUUID } from 'node:crypto'
 import * as nativeAudio from '@talex-touch/tuff-native/audio'
-import { assertVoiceUploadUrl } from '@talex-touch/tuff-voice'
+import * as tuffVoice from '@talex-touch/tuff-voice'
 import { VOICE_CAPTURE_UNAVAILABLE_CODES } from '@talex-touch/utils/transport/sdk/domains/voice'
 import { StorageList } from '@talex-touch/utils'
 import {
@@ -548,8 +548,41 @@ function polishContextFromActiveApp(info: ActiveAppInfo | null): PolishContext |
   }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+/**
+ * Waits up to `ms` milliseconds, waking immediately when `stopSignal` fires (resolves cleanly)
+ * or when `signal` aborts (rejects with `VOICE_OPERATION_CANCELLED`), clearing the timer on exit.
+ */
+function delayUntilSignal(ms: number, signal?: AbortSignal, stopSignal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(voiceCancellationError())
+  if (stopSignal?.aborted) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onCancel)
+      stopSignal?.removeEventListener('abort', onStop)
+    }
+    const onCancel = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(voiceCancellationError())
+    }
+    const onStop = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onCancel, { once: true })
+    stopSignal?.addEventListener('abort', onStop, { once: true })
+  })
 }
 
 function voiceCancellationError(): Error {
@@ -619,6 +652,54 @@ function getPlayAudio():
       playAudio?: (bytes: Buffer) => Promise<{ playbackId: string }> | { playbackId: string }
     }
   ).playAudio
+}
+
+export type NativeAudioCapturePushEvent =
+  | { type: 'pcm'; pcm: Buffer; sampleRate?: number; channels?: number }
+  | { type: 'stopped'; stoppedReason?: string | null }
+
+/**
+ * Optional event-driven PCM callback subscription on the native audio addon.
+ * Eliminates periodic 40ms/100ms polling sleeps when the native binding pushes PCM chunks
+ * and auto-stop notifications directly from the capture thread.
+ */
+function getSubscribeCapture():
+  | ((sessionId: string, listener: (event: NativeAudioCapturePushEvent) => void) => () => void)
+  | undefined {
+  const binding = nativeAudio as unknown as {
+    subscribeCapture?: (
+      sessionId: string,
+      listener: (event: NativeAudioCapturePushEvent) => void
+    ) => () => void
+    onCapturePcm?: (
+      sessionId: string,
+      listener: (chunk: { pcm?: Buffer; active?: boolean; stoppedReason?: string | null }) => void
+    ) => () => void
+  }
+  try {
+    if ('subscribeCapture' in binding && typeof binding.subscribeCapture === 'function') {
+      return binding.subscribeCapture
+    }
+  } catch {
+    // Vitest strict namespace mocks throw on absent exports.
+  }
+  try {
+    if ('onCapturePcm' in binding && typeof binding.onCapturePcm === 'function') {
+      const onCapturePcm = binding.onCapturePcm
+      return (sessionId, listener) =>
+        onCapturePcm(sessionId, (chunk) => {
+          if (chunk.pcm && chunk.pcm.length > 0) {
+            listener({ type: 'pcm', pcm: chunk.pcm })
+          }
+          if (chunk.active === false) {
+            listener({ type: 'stopped', stoppedReason: chunk.stoppedReason ?? null })
+          }
+        })
+    }
+  } catch {
+    // Vitest strict namespace mocks throw on absent exports.
+  }
+  return undefined
 }
 
 /** Optional native drainCapture accessor — enables true WebSocket streaming when present. */
@@ -1061,6 +1142,15 @@ export class VoiceService {
     for (const sessionId of Array.from(this.sessions.keys())) {
       this.cancelSession(sessionId)
     }
+    try {
+      if ('disposeSherpaOnnxWorkers' in tuffVoice) {
+        const disposeSherpa = (tuffVoice as { disposeSherpaOnnxWorkers?: () => void })
+          .disposeSherpaOnnxWorkers
+        disposeSherpa?.()
+      }
+    } catch {
+      // Ignore partial mocks in isolated unit tests.
+    }
   }
 
   private async finalizeCapture(
@@ -1442,7 +1532,7 @@ export class VoiceService {
     const provider = configured.provider
     const request: VoiceUploadRequest = {
       model: provider.defaultUploadModel ?? configured.model,
-      source: { kind: 'url', url: assertVoiceUploadUrl(payload.sourceUrl) },
+      source: { kind: 'url', url: tuffVoice.assertVoiceUploadUrl(payload.sourceUrl) },
       ...(payload.language ? { language: payload.language } : {}),
       ...(payload.enableTimestamps === undefined
         ? {}
@@ -1786,24 +1876,83 @@ export class VoiceService {
         wake = null
       }
 
+      const subscribeCapture = getSubscribeCapture()
+      const handlePcmChunk = async (chunk: Buffer): Promise<void> => {
+        if (chunk.length === 0) return
+        capturedBytes += chunk.length
+        if (payload.emitLevel) push({ kind: 'level', rms: pcmRms(chunk) })
+        this.appendRetryBuffer(session.id, chunk)
+        await connection!.writePcm(chunk)
+      }
+
       const pump = (async (): Promise<void> => {
-        const deadline = Date.now() + maxDurationMs + CAPTURE_HARD_TIMEOUT_GRACE_MS
-        for (;;) {
-          await awaitWithAbort(delay(100), signal)
-          throwIfCancelled(signal)
-          const active = stopSignal?.aborted
-            ? false
-            : pollCapture
-              ? pollCapture(session.nativeSessionId).active
-              : Date.now() < deadline
-          const chunk = drainCapture(session.nativeSessionId).pcm
-          if (chunk.length > 0) {
-            capturedBytes += chunk.length
-            if (payload.emitLevel) push({ kind: 'level', rms: pcmRms(chunk) })
-            this.appendRetryBuffer(session.id, chunk)
-            await connection!.writePcm(chunk)
+        const deadlineMs = maxDurationMs + CAPTURE_HARD_TIMEOUT_GRACE_MS
+        if (subscribeCapture) {
+          // Event-driven PCM callback path: zero 40ms/100ms polling sleeps.
+          const pendingChunks: Buffer[] = []
+          let captureStopped = Boolean(stopSignal?.aborted)
+          let notifyPump: (() => void) | null = null
+          const wakePump = (): void => {
+            notifyPump?.()
+            notifyPump = null
           }
-          if (!active) break
+          const unsubscribe = subscribeCapture(session.nativeSessionId, (event) => {
+            if (event.type === 'pcm' && event.pcm.length > 0) {
+              pendingChunks.push(event.pcm)
+            } else if (event.type === 'stopped') {
+              captureStopped = true
+            }
+            wakePump()
+          })
+          const onStop = (): void => {
+            captureStopped = true
+            wakePump()
+          }
+          const onCancel = (): void => wakePump()
+          const hardDeadlineTimer = setTimeout(() => {
+            captureStopped = true
+            wakePump()
+          }, deadlineMs)
+          stopSignal?.addEventListener('abort', onStop, { once: true })
+          signal?.addEventListener('abort', onCancel, { once: true })
+          try {
+            // Drain any samples already buffered while the provider connection opened.
+            await handlePcmChunk(drainCapture(session.nativeSessionId).pcm)
+            for (;;) {
+              throwIfCancelled(signal)
+              while (pendingChunks.length > 0) {
+                throwIfCancelled(signal)
+                await handlePcmChunk(pendingChunks.shift()!)
+              }
+              if (captureStopped || stopSignal?.aborted) break
+              await new Promise<void>((resolve) => {
+                notifyPump = resolve
+              })
+            }
+            // Final drain catches any tail frames buffered right before stopCapture().
+            throwIfCancelled(signal)
+            await handlePcmChunk(drainCapture(session.nativeSessionId).pcm)
+          } finally {
+            clearTimeout(hardDeadlineTimer)
+            stopSignal?.removeEventListener('abort', onStop)
+            signal?.removeEventListener('abort', onCancel)
+            unsubscribe()
+          }
+        } else {
+          // Legacy pull-only native addon fallback: wakes immediately on stopSignal / signal
+          // instead of stalling up to 100 ms after hotkey release.
+          const deadline = Date.now() + deadlineMs
+          for (;;) {
+            await delayUntilSignal(100, signal, stopSignal)
+            throwIfCancelled(signal)
+            const active = stopSignal?.aborted
+              ? false
+              : pollCapture
+                ? pollCapture(session.nativeSessionId).active
+                : Date.now() < deadline
+            await handlePcmChunk(drainCapture(session.nativeSessionId).pcm)
+            if (!active) break
+          }
         }
         nativeAudio.stopCapture(session.nativeSessionId)
         this.takeSession(sessionId)
@@ -2596,23 +2745,59 @@ export class VoiceService {
 
   /**
    * Waits for the native capture thread to auto-stop (trailing silence / max
-   * duration). Prefers the native `pollCapture` signal; falls back to a bounded
-   * max-duration wait when it's unavailable. Does NOT stop the session.
+   * duration). Prefers event-driven `subscribeCapture` stop notifications (zero
+   * polling), falling back to `pollCapture` or a bounded max-duration wait when
+   * running against a legacy pull-only native binding. Does NOT stop the session.
    */
   private async waitForAutoStop(
     sessionId: string,
     maxDurationMs: number,
     signal?: AbortSignal
   ): Promise<void> {
+    throwIfCancelled(signal)
+    const subscribeCapture = getSubscribeCapture()
     const pollCapture = getPollCapture()
     const deadline = maxDurationMs + CAPTURE_HARD_TIMEOUT_GRACE_MS
+
+    if (subscribeCapture) {
+      if (pollCapture && !pollCapture(sessionId).active) return
+      await new Promise<void>((resolve, reject) => {
+        let settled = false
+        const cleanup = (): void => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+          unsubscribe()
+        }
+        const finish = (error?: Error): void => {
+          if (settled) return
+          settled = true
+          cleanup()
+          if (error) reject(error)
+          else resolve()
+        }
+        const onAbort = (): void => finish(voiceCancellationError())
+        const unsubscribe = subscribeCapture(sessionId, (event) => {
+          if (event.type === 'stopped') finish()
+        })
+        const timer = setTimeout(() => finish(), deadline)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        if (signal?.aborted) {
+          onAbort()
+        } else if (pollCapture && !pollCapture(sessionId).active) {
+          finish()
+        }
+      })
+      throwIfCancelled(signal)
+      return
+    }
+
     let waited = 0
     while (waited < deadline) {
       throwIfCancelled(signal)
       if (pollCapture && !pollCapture(sessionId).active) {
         break
       }
-      await awaitWithAbort(delay(POLL_INTERVAL_MS), signal)
+      await delayUntilSignal(POLL_INTERVAL_MS, signal)
       waited += POLL_INTERVAL_MS
       if (!pollCapture && waited >= maxDurationMs) {
         break

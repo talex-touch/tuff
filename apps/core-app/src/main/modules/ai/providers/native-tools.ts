@@ -5,6 +5,7 @@ import type {
   IntelligencePartEvent
 } from '@talex-touch/tuff-intelligence'
 import { AIMessage, ToolMessage } from '@langchain/core/messages'
+import { canonicalizeJsonValue } from './prompt-cache'
 
 /**
  * OpenAI and Anthropic accept function names matching `^[a-zA-Z0-9_-]{1,64}$`; Tuff's tool ids
@@ -37,14 +38,22 @@ export interface LangChainFunctionTool {
 export function toLangChainTools(
   tools: IntelligenceChatTool[] | undefined
 ): LangChainFunctionTool[] {
-  return (tools ?? []).map((tool) => ({
-    type: 'function' as const,
-    function: {
-      name: toWireToolName(tool.name),
-      description: tool.description,
-      parameters: tool.parameters
-    }
-  }))
+  return (tools ?? [])
+    .map((tool) => ({
+      type: 'function' as const,
+      function: {
+        name: toWireToolName(tool.name),
+        description: tool.description,
+        parameters: canonicalizeJsonValue(tool.parameters)
+      }
+    }))
+    .sort((left, right) =>
+      left.function.name < right.function.name
+        ? -1
+        : left.function.name > right.function.name
+          ? 1
+          : 0
+    )
 }
 
 /**

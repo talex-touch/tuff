@@ -153,38 +153,51 @@ const info = ${JSON.stringify({
   })}
 info.text_only = process.env.TEST_HELPER_WRONG_MODE === '1' ? !textOnly : textOnly
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n')
-send({ ready: true, info })
-readline.createInterface({ input: process.stdin }).on('line', async line => {
-  const request = JSON.parse(line)
-  const label = request.op === 'image' ? 'image' : String(request.inputs[0])
-  note(request.op + ' ' + label)
-  const gate = process.env.TEST_HELPER_GATE
-  const held = label.startsWith('hold:') || (request.op === 'image' && process.env.TEST_HELPER_HOLD_IMAGE === '1')
-  while (gate && held && fs.existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 5))
-  if (label.startsWith('crash:')) process.exit(3)
-  try {
-    const values = new Float32Array(info.dim)
-    if (request.op === 'image') {
-      if (textOnly) throw new Error('IMAGE_SENT_TO_TEXT_ONLY_HELPER')
-      if (request.inputs[0] === process.env.TEST_ORIGINAL_IMAGE) throw new Error('UNSAFE_ORIGINAL_PATH_EXPOSED')
-      const bytes = fs.readFileSync(request.inputs[0])
-      if (!bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('NOT_A_REAL_PNG')
-      const width = bytes.readUInt32BE(16)
-      const height = bytes.readUInt32BE(20)
-      if (Math.max(width, height) > 1024) throw new Error('IMAGE_NOT_RESIZED')
-      fs.writeFileSync(process.env.TEST_IMAGE_CAPTURE, bytes)
-      values[1] = 1
-      if (process.env.TEST_REPLACE_IMAGE === '1') fs.writeFileSync(process.env.TEST_ORIGINAL_IMAGE, 'replaced during inference')
-    } else if (request.op === 'text') {
-      values[0] = 1
-    } else {
-      throw new Error('UNSUPPORTED_MODEL_OPERATION')
+const bootGate = process.env.TEST_HELPER_BOOT_GATE
+const start = async () => {
+  while (bootGate && fs.existsSync(bootGate)) await new Promise(resolve => setTimeout(resolve, 5))
+  send({ ready: true, info })
+  readline.createInterface({ input: process.stdin }).on('line', async line => {
+    const request = JSON.parse(line)
+    const label = request.op === 'image' ? 'image' : String(request.inputs[0])
+    note(request.op + ' ' + label)
+    if (request.op === 'image' && Array.isArray(request.inputs) && request.inputs[0]) {
+      note('snapshot ' + request.inputs[0])
     }
-    send({ id: request.id, ok: true, dim: info.dim, count: 1, vectors: Buffer.from(values.buffer).toString('base64') })
-  } catch (error) {
-    send({ id: request.id, ok: false, error: error.message })
-  }
-})
+    const gate = process.env.TEST_HELPER_GATE
+    const held = label.startsWith('hold:') || (request.op === 'image' && process.env.TEST_HELPER_HOLD_IMAGE === '1')
+    while (gate && held && fs.existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 5))
+    if (label.startsWith('crash:')) process.exit(3)
+    try {
+      const count = Array.isArray(request.inputs) ? request.inputs.length : 1
+      const values = new Float32Array(info.dim * count)
+      if (request.op === 'image') {
+        if (textOnly) throw new Error('IMAGE_SENT_TO_TEXT_ONLY_HELPER')
+        if (request.inputs[0] === process.env.TEST_ORIGINAL_IMAGE) throw new Error('UNSAFE_ORIGINAL_PATH_EXPOSED')
+        const bytes = fs.readFileSync(request.inputs[0])
+        if (!bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) throw new Error('NOT_A_REAL_PNG')
+        const width = bytes.readUInt32BE(16)
+        const height = bytes.readUInt32BE(20)
+        if (Math.max(width, height) > 1024) throw new Error('IMAGE_NOT_RESIZED')
+        fs.writeFileSync(process.env.TEST_IMAGE_CAPTURE, bytes)
+        values[1] = 1
+        if (process.env.TEST_REPLACE_IMAGE === '1') fs.writeFileSync(process.env.TEST_ORIGINAL_IMAGE, 'replaced during inference')
+      } else if (request.op === 'text') {
+        for (let i = 0; i < count; i += 1) {
+          values[i * info.dim] = 1
+        }
+      } else {
+        throw new Error('UNSUPPORTED_MODEL_OPERATION')
+      }
+      send({ id: request.id, ok: true, dim: info.dim, count, vectors: Buffer.from(values.buffer).toString('base64') })
+      note('done ' + request.op + ' ok')
+    } catch (error) {
+      send({ id: request.id, ok: false, error: error.message })
+      note('done ' + request.op + ' err:' + error.message)
+    }
+  })
+}
+void start()
 `
   const helper = join(directory, 'model-helper.cjs')
   await writeFile(helper, script, { mode: 0o700 })
@@ -194,8 +207,10 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   vi.stubEnv('TEST_IMAGE_CAPTURE', imageCapture)
   const log = join(directory, 'helper.log')
   const gate = join(directory, 'helper.gate')
+  const bootGate = join(directory, 'helper.boot.gate')
   vi.stubEnv('TEST_HELPER_LOG', log)
   vi.stubEnv('TEST_HELPER_GATE', gate)
+  vi.stubEnv('TEST_HELPER_BOOT_GATE', bootGate)
   vi.stubEnv('TEST_HELPER_HOLD_IMAGE', '')
   vi.stubEnv('TUFF_LOCAL_EMBEDDING_HELPER', helper)
   vi.stubEnv(
@@ -216,7 +231,8 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     launchRecord,
     imageCapture,
     log,
-    gate
+    gate,
+    bootGate
   }
 }
 
@@ -818,5 +834,108 @@ describe('LocalEmbeddingRuntime asset verification cache', () => {
     )
     expect(launches(await helperLog(log))).toHaveLength(1)
     expect(hashedFiles.paths.filter((file) => file === helper)).toHaveLength(2)
+  })
+
+  it('cancels an active request on AbortSignal without killing the warm helper', async () => {
+    const fixture = await makeRuntime(false)
+    const { runtime, log, gate } = fixture
+    await writeFile(gate, '')
+    const controller = new AbortController()
+    const active = runtime.generate('hold:cancel-me', controller.signal)
+    await eventually(
+      async () => (await helperLog(log)).includes('text hold:cancel-me'),
+      'helper to receive active request'
+    )
+
+    controller.abort()
+    await expect(active).rejects.toMatchObject({ name: 'AbortError' })
+
+    await rm(gate, { force: true })
+    const next = await runtime.generate('after-abort')
+    expect(next.vector[0]).toBe(1)
+    expect(next.vectorFloat32).toBeInstanceOf(Float32Array)
+    expect(launches(await helperLog(log))).toHaveLength(1)
+  })
+
+  it('supports packed Float32 generateBatch and returns contentHash for generateImage', async () => {
+    const { runtime, input, log } = await makeRuntime(true)
+    const batch = await runtime.generateBatch(['doc-a', 'doc-b', 'doc-c'])
+    expect(batch).toHaveLength(3)
+    for (const item of batch) {
+      expect(item.vector[0]).toBe(1)
+      expect(item.vectorFloat32).toBeInstanceOf(Float32Array)
+      expect(item.vectorFloat32?.[0]).toBe(1)
+      expect(item.modelKey).toBe(models.LOCAL_EMBEDDING_MODEL_KEY)
+    }
+    expect(textRequests(await helperLog(log))).toEqual(['doc-a'])
+
+    const image = await runtime.generateImage(input)
+    const expectedHash = createHash('sha256')
+      .update(await readFile(input.path))
+      .digest('hex')
+    expect(image.contentHash).toBe(expectedHash)
+    expect(image.vectorFloat32).toBeInstanceOf(Float32Array)
+  })
+
+  it('keeps an aborted image snapshot on disk until the warm worker finishes reading it', async () => {
+    const { runtime, input, gate, log } = await makeRuntime(true)
+    vi.stubEnv('TEST_HELPER_HOLD_IMAGE', '1')
+    await writeFile(gate, '')
+    const controller = new AbortController()
+    const pending = runtime.generateImage(input, controller.signal)
+    await eventually(
+      async () => (await helperLog(log)).some((entry) => entry.startsWith('snapshot ')),
+      'the helper to receive the snapshot path'
+    )
+    const snapshotLine = (await helperLog(log)).find((entry) => entry.startsWith('snapshot '))!
+    const snapshotPath = snapshotLine.slice('snapshot '.length)
+
+    // Abort caller while worker is paused before reading snapshotPath.
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Snapshot MUST still exist on disk so the warm worker does not hit ENOENT.
+    await expect(stat(snapshotPath)).resolves.toBeDefined()
+
+    // Release gate so the warm worker reads snapshotPath cleanly and emits its orphaned response.
+    await rm(gate, { force: true })
+    await eventually(
+      async () => (await helperLog(log)).includes('done image ok'),
+      'the warm worker to finish reading the snapshot cleanly'
+    )
+    // Orphaned cleanup removes the temp snapshot after the worker responds, without killing it.
+    await eventually(async () => {
+      try {
+        await stat(snapshotPath)
+        return false
+      } catch {
+        return true
+      }
+    }, 'deferred orphaned cleanup to remove the snapshot file')
+    expect(launches(await helperLog(log))).toHaveLength(1)
+  })
+
+  it('coalesces an in-flight cold-start boot when an earlier caller aborts after spawn', async () => {
+    const { runtime, log, bootGate } = await makeRuntime(false)
+    await writeFile(bootGate, '')
+    const controller = new AbortController()
+    const first = runtime.generate('caller-1', controller.signal)
+
+    await eventually(
+      async () => launches(await helperLog(log)).length === 1,
+      'the helper process to spawn and block on boot readiness'
+    )
+
+    // Caller 1 aborts while the helper is booting; the booting helper must stay alive.
+    controller.abort()
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Caller 2 arrives while the same helper is still booting and coalesces onto its boot.
+    const second = runtime.generate('caller-2')
+    await turns()
+    await rm(bootGate, { force: true })
+
+    expect((await second).vector[0]).toBe(1)
+    expect(launches(await helperLog(log))).toHaveLength(1)
   })
 })

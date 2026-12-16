@@ -44,6 +44,7 @@ import {
   toLangChainToolMessage,
   toLangChainTools
 } from './native-tools'
+import { buildPromptCacheKey, hashSecretForPoolKey } from './prompt-cache'
 
 const OPENAI_CHAT_SUFFIXES = ['/chat/completions', '/completions']
 const OPENAI_VERSION_SUFFIXES = ['/v1', '/api/v1', '/openai/v1', '/api/openai/v1']
@@ -65,7 +66,10 @@ async function getLangChainOpenAiModule(): Promise<LangChainOpenAiModule> {
 
 interface OpenAiChatModelCallOptions {
   readonly signal?: AbortSignal
+  readonly promptCacheKey?: string
 }
+
+const OPENAI_CLIENT_POOL_MAX_SIZE = 32
 
 /** A chat model call surface: what a model, or the same model with tools bound, can be asked. */
 interface OpenAiChatRunnable {
@@ -84,9 +88,14 @@ type CancellableIntelligenceInvokeOptions = IntelligenceInvokeOptions & {
   readonly signal?: AbortSignal
 }
 function createOpenAiChatModelCallOptions(
-  options: CancellableIntelligenceInvokeOptions
+  options: CancellableIntelligenceInvokeOptions,
+  promptCacheKey?: string
 ): OpenAiChatModelCallOptions | undefined {
-  return options.signal ? { signal: options.signal } : undefined
+  if (!options.signal && !promptCacheKey) return undefined
+  return {
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(promptCacheKey ? { promptCacheKey } : {})
+  }
 }
 
 export type OpenAiClientFetch = NonNullable<import('openai').ClientOptions['fetch']>
@@ -680,6 +689,19 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
   /** Sends `payload.tools` as OpenAI function tools; a subclass whose models may not take them says no. */
   readonly supportsNativeTools: boolean = true
 
+  private readonly chatModelPool = new Map<string, OpenAiChatModelLike>()
+  private readonly embeddingModelPool = new Map<
+    string,
+    {
+      embedDocuments: (documents: string[]) => Promise<number[][]>
+      embedQuery: (document: string) => Promise<number[]>
+    }
+  >()
+
+  protected resolveFetchCacheKey(): string {
+    return 'default'
+  }
+
   protected resolveBaseUrl(): string {
     return normalizeOpenAiCompatibleBaseUrl(this.config.baseUrl || this.defaultBaseUrl)
   }
@@ -771,32 +793,85 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
     // its default, so the caller's temperature is left out, as the Nexus adapter already does.
     const chatReasoning = toLangChainOpenAiReasoningFields(plan)
     const requestTimeoutMs = this.resolveRequestTimeout(params.options)
+    const apiKey = this.resolveApiKey()
+    const baseURL = this.resolveBaseUrl()
+    const usesResponses = this.usesResponsesApi(params.model)
+    const responsesReasoning = usesResponses
+      ? toLangChainOpenAiResponsesReasoningFields(plan)
+      : undefined
+    const temperature = chatReasoning ? undefined : params.temperature
+    const poolKey = JSON.stringify([
+      usesResponses ? 'responses' : 'completions',
+      baseURL,
+      hashSecretForPoolKey(apiKey),
+      this.resolveFetchCacheKey(),
+      params.model,
+      temperature ?? null,
+      params.maxTokens ?? null,
+      Boolean(params.streaming),
+      requestTimeoutMs,
+      usesResponses ? (responsesReasoning?.modelKwargs ?? null) : (chatReasoning?.modelKwargs ?? null)
+    ])
+    const pooled = this.chatModelPool.get(poolKey)
+    if (pooled) {
+      this.chatModelPool.delete(poolKey)
+      this.chatModelPool.set(poolKey, pooled)
+      return pooled
+    }
+
     const common = {
-      apiKey: this.resolveApiKey(),
+      apiKey,
       model: params.model,
-      temperature: chatReasoning ? undefined : params.temperature,
+      temperature,
       maxTokens: params.maxTokens,
       streaming: params.streaming,
       timeout: requestTimeoutMs,
       configuration: {
-        baseURL: this.resolveBaseUrl(),
+        baseURL,
         fetch: this.resolveFetch(requestTimeoutMs)
       }
     }
-    if (this.usesResponsesApi(params.model)) {
-      const responsesReasoning = toLangChainOpenAiResponsesReasoningFields(plan)
-      return new ChatOpenAIResponses({
-        ...common,
-        ...(responsesReasoning ? { modelKwargs: responsesReasoning.modelKwargs } : {})
-      })
+    const created: OpenAiChatModelLike = usesResponses
+      ? new ChatOpenAIResponses({
+          ...common,
+          ...(responsesReasoning ? { modelKwargs: responsesReasoning.modelKwargs } : {})
+        })
+      : // Chat Completions for everything else. `n: 1` is what LangChain 0.4 sent by default; 1.x sends nothing.
+        new ChatOpenAICompletions({
+          ...common,
+          n: 1,
+          // Spread into the body verbatim, so `minimal` / `xhigh` / `max` pass the OpenAI types untouched.
+          ...(chatReasoning ? { modelKwargs: chatReasoning.modelKwargs } : {})
+        })
+    if (this.chatModelPool.size >= OPENAI_CLIENT_POOL_MAX_SIZE) {
+      const oldestKey = this.chatModelPool.keys().next().value
+      if (oldestKey !== undefined) this.chatModelPool.delete(oldestKey)
     }
-    // Chat Completions for everything else. `n: 1` is what LangChain 0.4 sent by default; 1.x sends nothing.
-    return new ChatOpenAICompletions({
-      ...common,
-      n: 1,
-      // Spread into the body verbatim, so `minimal` / `xhigh` / `max` pass the OpenAI types untouched.
-      ...(chatReasoning ? { modelKwargs: chatReasoning.modelKwargs } : {})
-    })
+    this.chatModelPool.set(poolKey, created)
+    return created
+  }
+
+  /**
+   * Gates `prompt_cache_key` to OpenAI, Azure OpenAI, and Codex endpoints so strict third-party
+   * OpenAI-compatible gateways (DeepSeek, Siliconflow, Local/Ollama, Custom proxies) never reject
+   * an unrecognized JSON field with HTTP 400. Prefix normalization and canonical tool sorting
+   * remain active for all providers.
+   */
+  protected supportsOpenAiPromptCacheKey(): boolean {
+    if (this.config.id === 'codex-config') return true
+    try {
+      const host = new URL(this.resolveBaseUrl()).hostname.toLowerCase()
+      return (
+        host === 'api.openai.com' ||
+        host.endsWith('.openai.com') ||
+        host === 'chatgpt.com' ||
+        host.endsWith('.chatgpt.com') ||
+        host.endsWith('.openai.azure.com') ||
+        host.endsWith('.cognitiveservices.azure.com')
+      )
+    } catch {
+      return false
+    }
   }
 
   async chat(
@@ -814,9 +889,16 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
       maxTokens: payload.maxTokens
     })
 
+    const promptCacheKey = this.supportsOpenAiPromptCacheKey()
+      ? buildPromptCacheKey({
+          providerId: this.config.id,
+          model: modelName,
+          messages: payload.messages
+        })
+      : undefined
     const response = await model.invoke(
       toLangChainMessages(payload.messages),
-      createOpenAiChatModelCallOptions(options)
+      createOpenAiChatModelCallOptions(options, promptCacheKey)
     )
     const rawMessage = asRecord(response)
     const content = extractTextContent(rawMessage.content)
@@ -848,10 +930,18 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
     })
 
     const tools = toLangChainTools(payload.tools)
+    const promptCacheKey = this.supportsOpenAiPromptCacheKey()
+      ? buildPromptCacheKey({
+          providerId: this.config.id,
+          model: modelName,
+          messages: payload.messages,
+          tools
+        })
+      : undefined
     const assembler = new ToolCallAssembler()
     const stream = await (tools.length > 0 ? model.bindTools(tools) : model).stream(
       toLangChainMessages(payload.messages),
-      createOpenAiChatModelCallOptions(options)
+      createOpenAiChatModelCallOptions(options, promptCacheKey)
     )
     for await (const chunk of stream) {
       for (const partEvent of assembler.pushMessageChunk(chunk)) {
@@ -897,15 +987,36 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
     })
 
     const { OpenAIEmbeddings } = await getLangChainOpenAiModule()
-    const embeddings = new OpenAIEmbeddings({
-      apiKey: this.resolveApiKey(),
-      model: modelName,
-      timeout: this.resolveRequestTimeout(options),
-      configuration: {
-        baseURL: this.resolveBaseUrl(),
-        fetch: this.resolveFetch()
+    const apiKey = this.resolveApiKey()
+    const baseURL = this.resolveBaseUrl()
+    const requestTimeoutMs = this.resolveRequestTimeout(options)
+    const embedPoolKey = JSON.stringify([
+      baseURL,
+      hashSecretForPoolKey(apiKey),
+      this.resolveFetchCacheKey(),
+      modelName,
+      requestTimeoutMs
+    ])
+    let embeddings = this.embeddingModelPool.get(embedPoolKey)
+    if (embeddings) {
+      this.embeddingModelPool.delete(embedPoolKey)
+      this.embeddingModelPool.set(embedPoolKey, embeddings)
+    } else {
+      embeddings = new OpenAIEmbeddings({
+        apiKey,
+        model: modelName,
+        timeout: requestTimeoutMs,
+        configuration: {
+          baseURL,
+          fetch: this.resolveFetch()
+        }
+      })
+      if (this.embeddingModelPool.size >= OPENAI_CLIENT_POOL_MAX_SIZE) {
+        const oldestKey = this.embeddingModelPool.keys().next().value
+        if (oldestKey !== undefined) this.embeddingModelPool.delete(oldestKey)
       }
-    })
+      this.embeddingModelPool.set(embedPoolKey, embeddings)
+    }
 
     const textInput = payload.text
     let result: number[] = []

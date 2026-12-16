@@ -498,4 +498,31 @@ describe('LocalKnowledgeEngine L2 SQLite hybrid retrieval', () => {
     const afterDeleteSearch = await engine.search({ query: 'Completely replaced' })
     expect(afterDeleteSearch.hits).toEqual([])
   })
+
+  it('caches repeated query embeddings in the 256-entry LRU cache without re-invoking port.embed', async () => {
+    const db = await createIsolatedKnowledgeDb()
+    const embedder = createFakeEmbedder(() => [0.6, 0.8, 0, 0], { model: 'lru-test' })
+    const engine = new LocalKnowledgeEngine({
+      getClient: () => db.client,
+      withDbWrite: (_label, op) => op(),
+      embeddingPort: embedder
+    })
+
+    await engine.indexDocument({
+      id: 'doc-lru',
+      sourceType: 'manual',
+      title: 'Cache Guide',
+      content: 'Query embedding caching accelerates repeat hybrid search.',
+      permissionScope: 'default'
+    })
+    vi.mocked(embedder.embed).mockClear()
+
+    const first = await engine.search({ query: 'repeat hybrid search', limit: 3 })
+    const second = await engine.search({ query: 'repeat hybrid search', limit: 3 })
+
+    expect(first.status).toBe('ok')
+    expect(second.status).toBe('ok')
+    expect(first.hits.map((h) => h.chunk.id)).toEqual(second.hits.map((h) => h.chunk.id))
+    expect(embedder.embed).toHaveBeenCalledTimes(1)
+  })
 })

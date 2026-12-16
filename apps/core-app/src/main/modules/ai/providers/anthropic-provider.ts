@@ -35,6 +35,11 @@ import {
   toLangChainToolMessage,
   toLangChainTools
 } from './native-tools'
+import {
+  ANTHROPIC_EPHEMERAL_CACHE_CONTROL,
+  hashSecretForPoolKey,
+  normalizePrefixConversation
+} from './prompt-cache'
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1'
 
@@ -55,23 +60,40 @@ function numberFrom(...candidates: unknown[]): number {
 }
 
 /**
- * Anthropic takes one system prompt, and LangChain's adapter throws on any system message that is
- * not the first ("System messages are only permitted as the first passed message"). Callers stack
- * several legitimately — a prompt-template binding ahead of the caller's own system part, a plugin's
- * several — so they are folded, in order, into one leading prompt: what the pi CLI does with the
- * same messages. (Main already folds Home's skills/rules into a Home thread's opening note.)
+ * Anthropic takes one leading system prompt at prefix 0. Leading stacked system messages are folded
+ * in order into one cacheable `SystemMessage` carrying `cache_control: { type: 'ephemeral' }`.
+ * Any mid-conversation `role: 'system'` message is NEVER hoisted into prefix 0 (which would bust
+ * the KV/prompt cache on every turn); `normalizePrefixConversation` attaches it as a structured
+ * `<context>` block on the next/latest user turn instead.
  */
-function toLangChainMessages(messages: IntelligenceMessage[]): BaseMessage[] {
-  const system = messages.filter((message) => message.role === 'system')
-  const turns = messages
-    .filter((message) => message.role !== 'system')
-    .map((message) => {
-      if (message.role === 'assistant') return toLangChainAssistantMessage(message)
-      if (message.role === 'tool') return toLangChainToolMessage(message)
-      return toLangChainUserMessage(message)
-    })
-  if (system.length === 0) return turns
-  return [new SystemMessage(system.map((message) => message.content).join('\n\n')), ...turns]
+function toLangChainMessages(messages: IntelligenceMessage[]): {
+  messages: BaseMessage[]
+  hasLeadingSystem: boolean
+} {
+  const { leadingSystem, turns } = normalizePrefixConversation(messages)
+  const convertedTurns = turns.map((message) => {
+    if (message.role === 'assistant') return toLangChainAssistantMessage(message)
+    if (message.role === 'tool') return toLangChainToolMessage(message)
+    return toLangChainUserMessage(message)
+  })
+  if (leadingSystem === null) {
+    return { messages: convertedTurns, hasLeadingSystem: false }
+  }
+  return {
+    messages: [
+      new SystemMessage({
+        content: [
+          {
+            type: 'text',
+            text: leadingSystem,
+            cache_control: ANTHROPIC_EPHEMERAL_CACHE_CONTROL
+          }
+        ]
+      }),
+      ...convertedTurns
+    ],
+    hasLeadingSystem: true
+  }
 }
 
 function normalizeAnthropicBaseUrl(baseUrl: string): string {
@@ -177,11 +199,15 @@ const ADAPTIVE_ONLY_MODEL_PREFIXES = [
   'claude-mythos-preview'
 ]
 
+const MODEL_POOL_MAX_SIZE = 32
+
 export class AnthropicProvider extends IntelligenceProvider {
   readonly type = IntelligenceProviderType.ANTHROPIC
 
   /** Sends `payload.tools` as Anthropic tools (ChatAnthropic converts the function-tool shape). */
   readonly supportsNativeTools = true
+
+  private readonly modelPool = new Map<string, ChatAnthropic>()
 
   private createModel(params: {
     model: string
@@ -226,15 +252,37 @@ export class AnthropicProvider extends IntelligenceProvider {
           }
         : thinking?.thinking
 
+    const temperature = ADAPTIVE_ONLY_MODEL_PREFIXES.some((prefix) =>
+      params.model.startsWith(prefix)
+    )
+      ? undefined
+      : (thinking?.temperature ?? params.temperature ?? 0.7)
+    const timeout = params.options.timeout ?? this.config.timeout ?? 30_000
+    const poolKey = JSON.stringify([
+      baseUrl,
+      hashSecretForPoolKey(this.config.apiKey),
+      params.model,
+      temperature ?? null,
+      maxTokens,
+      Boolean(params.streaming),
+      timeout,
+      thinkingConfig ?? null,
+      thinking?.invocationKwargs ?? null
+    ])
+    const pooled = this.modelPool.get(poolKey)
+    if (pooled) {
+      this.modelPool.delete(poolKey)
+      this.modelPool.set(poolKey, pooled)
+      return pooled
+    }
+
     const modelConfig = {
       anthropicApiKey: this.config.apiKey,
       model: params.model,
-      temperature: ADAPTIVE_ONLY_MODEL_PREFIXES.some((prefix) => params.model.startsWith(prefix))
-        ? undefined
-        : (thinking?.temperature ?? params.temperature ?? 0.7),
+      temperature,
       maxTokens,
       streaming: params.streaming,
-      timeout: params.options.timeout ?? this.config.timeout ?? 30_000,
+      timeout,
       anthropicApiUrl: baseUrl,
       clientOptions: {
         baseURL: baseUrl
@@ -247,7 +295,13 @@ export class AnthropicProvider extends IntelligenceProvider {
         : {})
     }
 
-    return new ChatAnthropic(modelConfig as ConstructorParameters<typeof ChatAnthropic>[0])
+    const created = new ChatAnthropic(modelConfig as ConstructorParameters<typeof ChatAnthropic>[0])
+    if (this.modelPool.size >= MODEL_POOL_MAX_SIZE) {
+      const oldestKey = this.modelPool.keys().next().value
+      if (oldestKey !== undefined) this.modelPool.delete(oldestKey)
+    }
+    this.modelPool.set(poolKey, created)
+    return created
   }
 
   private resolveChatModel(options: IntelligenceInvokeOptions): string {
@@ -277,7 +331,10 @@ export class AnthropicProvider extends IntelligenceProvider {
       maxTokens: payload.maxTokens
     })
 
-    const response = await model.invoke(toLangChainMessages(payload.messages))
+    const { messages, hasLeadingSystem } = toLangChainMessages(payload.messages)
+    const response = hasLeadingSystem
+      ? await model.invoke(messages, { cache_control: ANTHROPIC_EPHEMERAL_CACHE_CONTROL })
+      : await model.invoke(messages)
     const rawMessage = asRecord(response)
     const content = extractTextContent(rawMessage.content)
 
@@ -308,10 +365,19 @@ export class AnthropicProvider extends IntelligenceProvider {
     })
 
     const tools = toLangChainTools(payload.tools)
+    const { messages, hasLeadingSystem } = toLangChainMessages(payload.messages)
+    const hasCacheablePrefix = hasLeadingSystem || tools.length > 0
+    const callOptions =
+      options.signal || hasCacheablePrefix
+        ? {
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(hasCacheablePrefix ? { cache_control: ANTHROPIC_EPHEMERAL_CACHE_CONTROL } : {})
+          }
+        : undefined
     const assembler = new ToolCallAssembler()
     const stream = await (tools.length > 0 ? model.bindTools(tools) : model).stream(
-      toLangChainMessages(payload.messages),
-      options.signal ? { signal: options.signal } : undefined
+      messages,
+      callOptions
     )
     for await (const chunk of stream) {
       for (const partEvent of assembler.pushMessageChunk(chunk)) {

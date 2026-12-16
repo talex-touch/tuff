@@ -141,4 +141,65 @@ describe('ElectronScreenshotWindowFactory', () => {
     expect(harness.browserWindow.destroy).toHaveBeenCalledOnce()
     expect(handle.isDestroyed()).toBe(true)
   })
+
+  it('reuses prewarmed hidden overlay windows across sessions and destroys them on dispose', async () => {
+    let destroyed = false
+    const browserWindow = {
+      webContents: { id: 77, loadURL: vi.fn(async () => undefined) },
+      setAlwaysOnTop: vi.fn(),
+      setVisibleOnAllWorkspaces: vi.fn(),
+      setFullScreenable: vi.fn(),
+      setSkipTaskbar: vi.fn(),
+      setBounds: vi.fn(),
+      hide: vi.fn(),
+      show: vi.fn(),
+      focus: vi.fn(),
+      destroy: vi.fn(() => {
+        destroyed = true
+      }),
+      isDestroyed: vi.fn(() => destroyed),
+      on: vi.fn(),
+      removeListener: vi.fn()
+    }
+    const touchWindow: ScreenshotTouchWindowLike = { window: browserWindow }
+    const createWindow = vi.fn(() => touchWindow)
+    const loadRenderer = vi.fn(async () => undefined)
+
+    const factory = new ElectronScreenshotWindowFactory({ createWindow, loadRenderer })
+    factory.prewarm({ x: 0, y: 0, width: 1000, height: 600 })
+    expect(createWindow).toHaveBeenCalledTimes(1)
+    expect(browserWindow.hide).toHaveBeenCalledTimes(1)
+
+    const handle1 = factory.createOverlay({
+      sessionId: 'session:1',
+      display,
+      frozenResource: resource
+    })
+    expect(createWindow).toHaveBeenCalledTimes(1)
+    expect(browserWindow.setBounds).toHaveBeenCalledWith({
+      x: display.x,
+      y: display.y,
+      width: display.width,
+      height: display.height
+    })
+
+    // Destroying handle1 recycles the window back to the warm pool and blanks it.
+    handle1.destroy()
+    expect(browserWindow.destroy).not.toHaveBeenCalled()
+    expect(browserWindow.webContents.loadURL).toHaveBeenCalledWith('about:blank')
+    expect(handle1.isDestroyed()).toBe(true)
+
+    // Next session reuses the same warm window without spawning a new BrowserWindow.
+    const handle2 = factory.createOverlay({
+      sessionId: 'session:2',
+      display,
+      frozenResource: resource
+    })
+    expect(createWindow).toHaveBeenCalledTimes(1)
+    handle2.destroy()
+
+    // Disposing the factory permanently destroys pooled warm windows.
+    factory.dispose()
+    expect(browserWindow.destroy).toHaveBeenCalledTimes(1)
+  })
 })

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { execFile, spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { constants, existsSync, statSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { lstat, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
@@ -24,7 +25,9 @@ import { resolveLocalEmbeddingAssets } from './local-embedding-assets'
 
 export interface LocalEmbeddingGeneration {
   readonly vector: number[]
+  readonly vectorFloat32?: Float32Array
   readonly modelKey: string
+  readonly contentHash?: string
 }
 
 export interface LocalEmbeddingImageInput {
@@ -38,6 +41,10 @@ export interface LocalEmbeddingRuntime {
   isReady(): boolean
   isImageReady(): boolean
   generate(text: string, signal?: AbortSignal): Promise<LocalEmbeddingGeneration>
+  generateBatch(
+    texts: readonly string[],
+    signal?: AbortSignal
+  ): Promise<LocalEmbeddingGeneration[]>
   generateImage(
     input: LocalEmbeddingImageInput,
     signal?: AbortSignal
@@ -66,15 +73,19 @@ interface WorkerResponse {
 }
 
 interface PendingRequest {
-  readonly resolve: (value: LocalEmbeddingGeneration) => void
+  readonly expectedCount: number
+  readonly resolve: (value: LocalEmbeddingGeneration[]) => void
   readonly reject: (error: unknown) => void
   readonly cleanup: () => void
   readonly timer: NodeJS.Timeout
 }
 
 const MAX_INPUT_CHARS = 32_000
+const BATCH_SUBCHUNK_SIZE = 24
 const START_TIMEOUT_MS = 20_000
 const REQUEST_TIMEOUT_MS = 120_000
+const IDLE_UNLOAD_MEDIA_MS = 5 * 60 * 1000
+const IDLE_UNLOAD_TEXT_MS = 15 * 60 * 1000
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024
 // Admit ordinary high-resolution photos, but bound decoded storage as well as pixels.
 const MAX_IMAGE_PIXELS = 64 * 1024 * 1024
@@ -113,6 +124,7 @@ function sameImageIdentity(before: Stats, after: Stats): boolean {
 
 interface ImageSnapshot {
   readonly path: string
+  readonly contentHash: string
   readonly recheck: () => Promise<void>
   readonly cleanup: () => Promise<void>
 }
@@ -168,6 +180,7 @@ async function prepareImageSnapshot(
     }
     await recheck()
     if (signal?.aborted) throw abortError()
+    const contentHash = createHash('sha256').update(bytes).digest('hex')
     let decoder = sharp(bytes, {
       failOn: 'error',
       limitInputPixels: MAX_IMAGE_PIXELS,
@@ -256,6 +269,7 @@ async function prepareImageSnapshot(
     const snapshotDirectory = directory
     return {
       path: snapshotPath,
+      contentHash,
       recheck,
       cleanup: () => rm(snapshotDirectory, { recursive: true, force: true })
     }
@@ -355,23 +369,39 @@ function parseWorkerResponse(line: string): WorkerResponse {
   }
 }
 
-function readFloat32Vector(encoded: string, dimension: number): number[] {
+function readFloat32Vectors(
+  encoded: string,
+  dimension: number,
+  expectedCount: number
+): Array<{ vector: number[]; vectorFloat32: Float32Array }> {
   if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
     throw new Error('EmbeddingGemma helper returned invalid base64')
   }
   const bytes = Buffer.from(encoded, 'base64')
-  if (bytes.byteLength !== dimension * Float32Array.BYTES_PER_ELEMENT) {
-    throw new Error(`EmbeddingGemma vector dimension mismatch: expected ${dimension}`)
+  const expectedBytes = expectedCount * dimension * Float32Array.BYTES_PER_ELEMENT
+  if (bytes.byteLength !== expectedBytes) {
+    throw new Error(
+      `EmbeddingGemma vector payload mismatch: expected ${expectedCount}x${dimension}`
+    )
   }
-  const values = new Float32Array(bytes.buffer, bytes.byteOffset, dimension)
-  const vector = Array.from(values)
-  let norm = 0
-  for (const value of vector) {
-    if (!Number.isFinite(value)) throw new Error('EmbeddingGemma returned a non-finite vector')
-    norm += value * value
+  const view = new Float32Array(bytes.buffer, bytes.byteOffset, expectedCount * dimension)
+  const results: Array<{ vector: number[]; vectorFloat32: Float32Array }> = new Array(expectedCount)
+  for (let item = 0; item < expectedCount; item += 1) {
+    const start = item * dimension
+    const slice = new Float32Array(dimension)
+    const vector = new Array<number>(dimension)
+    let norm = 0
+    for (let index = 0; index < dimension; index += 1) {
+      const value = view[start + index]!
+      if (!Number.isFinite(value)) throw new Error('EmbeddingGemma returned a non-finite vector')
+      slice[index] = value
+      vector[index] = value
+      norm += value * value
+    }
+    if (!(norm > 0)) throw new Error('EmbeddingGemma returned an empty vector')
+    results[item] = { vector, vectorFloat32: slice }
   }
-  if (!(norm > 0)) throw new Error('EmbeddingGemma returned an empty vector')
-  return vector
+  return results
 }
 
 class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
@@ -381,9 +411,13 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   private readonly jobs = new EmbeddingJobQueue(abortError)
   private stdout = ''
   private pending = new Map<number, PendingRequest>()
+  private orphanedCleanups = new Map<number, () => Promise<void>>()
+  private startPromise: Promise<void> | null = null
+  private startingRequiresImage = false
   private startResolve: (() => void) | null = null
   private startReject: ((error: unknown) => void) | null = null
   private startTimer: NodeJS.Timeout | undefined
+  private idleTimer: NodeJS.Timeout | undefined
   private stopping: Promise<void> | null = null
   private textOnly = true
   private imageController: AbortController | null = null
@@ -432,16 +466,61 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
     }
     const release = await this.jobs.acquire(currentEmbeddingPriority(), signal)
     try {
+      this.clearIdleTimer()
       await this.ensureStarted(signal)
       if (!this.child || !this.ready) throw new Error('Local EmbeddingGemma runtime is not ready')
-      return await this.request('text', text, signal)
+      const [first] = await this.request('text', [text], signal)
+      if (!first) throw new Error('EmbeddingGemma helper returned an empty batch response')
+      return first
     } finally {
       try {
         await this.stopping
       } finally {
         release()
+        this.scheduleIdleUnload()
       }
     }
+  }
+
+  async generateBatch(
+    texts: readonly string[],
+    signal?: AbortSignal
+  ): Promise<LocalEmbeddingGeneration[]> {
+    if (this.closed) throw new Error('Local EmbeddingGemma runtime is closed')
+    if (signal?.aborted) throw abortError()
+    if (texts.length === 0) return []
+    for (const text of texts) {
+      if (text.length > MAX_INPUT_CHARS) {
+        throw new Error(`Local EmbeddingGemma input exceeds ${MAX_INPUT_CHARS} characters`)
+      }
+    }
+
+    const priority = currentEmbeddingPriority()
+    const results: LocalEmbeddingGeneration[] = []
+
+    // Acquire queue slot per 24-item sub-batch so interactive search queries preempt large
+    // background indexing batches cleanly between sub-batches.
+    for (let offset = 0; offset < texts.length; offset += BATCH_SUBCHUNK_SIZE) {
+      if (signal?.aborted) throw abortError()
+      const chunk = texts.slice(offset, offset + BATCH_SUBCHUNK_SIZE)
+      const release = await this.jobs.acquire(priority, signal)
+      try {
+        this.clearIdleTimer()
+        await this.ensureStarted(signal)
+        if (!this.child || !this.ready) throw new Error('Local EmbeddingGemma runtime is not ready')
+        const generated = await this.request('text', chunk, signal)
+        results.push(...generated)
+      } finally {
+        try {
+          await this.stopping
+        } finally {
+          release()
+          this.scheduleIdleUnload()
+        }
+      }
+    }
+
+    return results
   }
 
   async generateImage(
@@ -466,21 +545,36 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
       controller.abort()
     }, REQUEST_TIMEOUT_MS)
     let snapshot: ImageSnapshot | undefined
+    let deferredCleanupOwnedByWorker = false
     try {
+      this.clearIdleTimer()
       snapshot = await prepareImageSnapshot(input, controller.signal)
       await this.ensureStarted(controller.signal, true)
       if (controller.signal.aborted) throw abortError()
       await snapshot.recheck()
-      const generated = await this.request('image', snapshot.path, controller.signal)
+      const [generated] = await this.request('image', [snapshot.path], controller.signal, {
+        onOrphaned: () => {
+          deferredCleanupOwnedByWorker = true
+        },
+        onOrphanedCleanup: () => snapshot!.cleanup()
+      })
+      if (!generated) throw new Error('EmbeddingGemma helper returned an empty image response')
       await snapshot.recheck()
       if (controller.signal.aborted) throw abortError()
-      return generated
+      return {
+        ...generated,
+        contentHash: snapshot.contentHash
+      }
     } catch (error) {
       if (controller.signal.aborted) {
         const failure = timedOut
           ? new Error('Local EmbeddingGemma image request timed out')
           : abortError()
-        this.terminate(failure)
+        // Only terminate the warm helper on an actual timeout (hung worker), never on a normal
+        // single-caller AbortSignal cancellation.
+        if (timedOut) {
+          this.terminate(failure)
+        }
         throw failure
       }
       throw error
@@ -490,23 +584,66 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
       this.imageController = null
       try {
         await this.stopping
-        await snapshot?.cleanup()
+        if (!deferredCleanupOwnedByWorker) {
+          await snapshot?.cleanup()
+        }
       } finally {
         release()
+        this.scheduleIdleUnload()
       }
     }
   }
 
   close(): void {
     this.closed = true
+    this.clearIdleTimer()
     this.jobs.close(new Error('Local EmbeddingGemma runtime closed'))
     this.imageController?.abort()
     this.terminate(new Error('Local EmbeddingGemma runtime closed'))
   }
 
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer)
+      this.idleTimer = undefined
+    }
+  }
+
+  private scheduleIdleUnload(): void {
+    this.clearIdleTimer()
+    if (
+      this.closed ||
+      !this.child ||
+      !this.ready ||
+      this.pending.size > 0 ||
+      this.orphanedCleanups.size > 0
+    ) {
+      return
+    }
+    const ttlMs = this.textOnly ? IDLE_UNLOAD_TEXT_MS : IDLE_UNLOAD_MEDIA_MS
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined
+      if (this.closed || !this.child || this.pending.size > 0 || this.orphanedCleanups.size > 0) {
+        return
+      }
+      this.terminate(new Error('Local EmbeddingGemma helper unloaded after idle TTL'))
+    }, ttlMs)
+    this.idleTimer.unref?.()
+  }
+
   private async ensureStarted(signal?: AbortSignal, requireImage = false): Promise<void> {
     if (signal?.aborted) throw abortError()
     if (this.child && this.ready && (!requireImage || !this.textOnly)) return
+    if (this.startPromise) {
+      if (!requireImage || this.startingRequiresImage) {
+        await this.awaitWithAbort(this.startPromise, signal)
+        if (this.child && this.ready && (!requireImage || !this.textOnly)) return
+      } else {
+        await this.awaitWithAbort(this.startPromise.catch(() => undefined), signal)
+        if (this.child && this.ready && !this.textOnly) return
+      }
+    }
+    if (signal?.aborted) throw abortError()
     await this.awaitWithAbort(this.start(signal, requireImage), signal)
   }
 
@@ -552,6 +689,16 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
     }
     this.child = child
     this.ready = false
+    this.startPromise = readiness
+    this.startingRequiresImage = requireImage
+    void readiness
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.startPromise === readiness) {
+          this.startPromise = null
+          this.startingRequiresImage = false
+        }
+      })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
       if (this.child === child) this.consumeOutput(chunk)
@@ -571,7 +718,7 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
 
   private consumeOutput(chunk: string): void {
     this.stdout += chunk
-    if (this.stdout.length > 4 * 1024 * 1024) {
+    if (this.stdout.length > 16 * 1024 * 1024) {
       this.terminate(new Error('EmbeddingGemma helper response exceeded the size limit'))
       return
     }
@@ -608,15 +755,28 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
         this.ready = true
         clearTimeout(this.startTimer)
         this.startTimer = undefined
+        this.startPromise = null
+        this.startingRequiresImage = false
         const resolve = this.startResolve
         this.startResolve = null
         this.startReject = null
         resolve?.()
+        this.scheduleIdleUnload()
         continue
       }
       if (typeof response.id !== 'number') continue
       const pending = this.pending.get(response.id)
-      if (!pending) continue
+      if (!pending) {
+        // Response belongs to a request whose caller aborted: quietly drain and release any
+        // deferred image snapshot cleanup without terminating the warm helper.
+        const orphanedCleanup = this.orphanedCleanups.get(response.id)
+        if (orphanedCleanup) {
+          this.orphanedCleanups.delete(response.id)
+          void orphanedCleanup().catch(() => undefined)
+        }
+        this.scheduleIdleUnload()
+        continue
+      }
       this.pending.delete(response.id)
       clearTimeout(pending.timer)
       pending.cleanup()
@@ -627,15 +787,23 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
       try {
         if (
           response.dim !== LOCAL_EMBEDDING_MODEL.dimension ||
-          response.count !== 1 ||
+          response.count !== pending.expectedCount ||
           !response.vectors
         ) {
           throw new Error('EmbeddingGemma helper returned an invalid vector payload')
         }
-        pending.resolve({
-          vector: readFloat32Vector(response.vectors, LOCAL_EMBEDDING_MODEL.dimension),
-          modelKey: LOCAL_EMBEDDING_MODEL_KEY
-        })
+        const decoded = readFloat32Vectors(
+          response.vectors,
+          LOCAL_EMBEDDING_MODEL.dimension,
+          pending.expectedCount
+        )
+        pending.resolve(
+          decoded.map(({ vector, vectorFloat32 }) => ({
+            vector,
+            vectorFloat32,
+            modelKey: LOCAL_EMBEDDING_MODEL_KEY
+          }))
+        )
       } catch (error) {
         pending.reject(error)
       }
@@ -644,17 +812,19 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
 
   private request(
     op: 'text' | 'image',
-    input: string,
-    signal?: AbortSignal
-  ): Promise<LocalEmbeddingGeneration> {
+    inputs: readonly string[],
+    signal?: AbortSignal,
+    options?: { onOrphaned?: () => void; onOrphanedCleanup?: () => Promise<void> }
+  ): Promise<LocalEmbeddingGeneration[]> {
+    // CRITICAL: NEVER call this.terminate() on a single caller's AbortSignal; keep the warm
+    // EmbeddingGemma helper process alive for subsequent requests.
     if (signal?.aborted) {
-      this.terminate(abortError())
       return Promise.reject(abortError())
     }
     const child = this.child
     if (!child) return Promise.reject(new Error('Local EmbeddingGemma helper is unavailable'))
     const id = this.nextId++
-    return new Promise<LocalEmbeddingGeneration>((resolve, reject) => {
+    return new Promise<LocalEmbeddingGeneration[]>((resolve, reject) => {
       let onAbort: () => void = () => undefined
       const cleanup = () => {
         signal?.removeEventListener('abort', onAbort)
@@ -669,13 +839,22 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
         this.pending.delete(id)
         clearTimeout(timer)
         cleanup()
-        this.terminate(abortError())
+        if (options?.onOrphanedCleanup) {
+          options.onOrphaned?.()
+          this.orphanedCleanups.set(id, options.onOrphanedCleanup)
+        }
         reject(abortError())
       }
-      this.pending.set(id, { resolve, reject, cleanup, timer })
+      this.pending.set(id, {
+        expectedCount: inputs.length,
+        resolve,
+        reject,
+        cleanup,
+        timer
+      })
       signal?.addEventListener('abort', onAbort, { once: true })
       child.stdin.write(
-        `${JSON.stringify({ id, op, inputs: [input], ...(op === 'image' ? { budget: 280 } : {}) })}\n`,
+        `${JSON.stringify({ id, op, inputs, ...(op === 'image' ? { budget: 280 } : {}) })}\n`,
         (error) => {
           if (!error) return
           this.pending.delete(id)
@@ -693,7 +872,6 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => {
         signal.removeEventListener('abort', onAbort)
-        this.terminate(abortError())
         reject(abortError())
       }
       signal.addEventListener('abort', onAbort, { once: true })
@@ -714,6 +892,8 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   private rejectStart(error: unknown): void {
     clearTimeout(this.startTimer)
     this.startTimer = undefined
+    this.startPromise = null
+    this.startingRequiresImage = false
     const reject = this.startReject
     this.startResolve = null
     this.startReject = null
@@ -721,6 +901,7 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   }
 
   private terminate(error: unknown): void {
+    this.clearIdleTimer()
     const child = this.child
     this.child = null
     this.ready = false
@@ -732,14 +913,19 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
       pending.cleanup()
       pending.reject(error)
     }
-    if (!child) return
+    const cleanups = Array.from(this.orphanedCleanups.values())
+    this.orphanedCleanups.clear()
+    if (!child) {
+      for (const cleanup of cleanups) void cleanup().catch(() => undefined)
+      return
+    }
     const stopping = new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
       }, 1_000)
       child.once('close', () => {
         clearTimeout(timer)
-        resolve()
+        void Promise.allSettled(cleanups.map((cleanup) => cleanup())).finally(resolve)
       })
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM')
     })

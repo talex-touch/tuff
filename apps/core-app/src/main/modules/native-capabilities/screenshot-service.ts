@@ -140,13 +140,115 @@ function collectScreenshotSelfContext(): ScreenshotSelfContext {
 interface ProtocolCaptureOutput {
   generation: string
   targetKind: 'display' | 'window' | 'region' | 'ui-element'
-  mimeType: 'image/png'
+  mimeType: 'image/png' | 'application/octet-stream'
   width: number
   height: number
   outputScale: ScreenshotAxisScale
   globalRect: ScreenshotGlobalDipRect
   byteLength: number
   imageParts: AttachmentPart[]
+  frameId?: string
+  sessionId?: string
+  stride?: number
+  pixelFormat?: 'bgra8' | 'rgba8'
+}
+
+interface CachedNativeFrameMeta {
+  readonly frameId: string
+  readonly sessionId: string
+  readonly globalRect: ScreenshotGlobalDipRect
+  readonly width: number
+  readonly height: number
+  readonly scaleFactor: number
+  readonly stride: number
+  readonly pixelFormat: 'bgra8' | 'rgba8'
+}
+
+/**
+ * Wraps raw tightly-packed or strided top-down BGRA8/RGBA8 pixels in a 54-byte uncompressed
+ * 32-bit BI_RGB BMP container (<1 ms, zero zlib compression) so Chromium `<img :src="tfile://...">`
+ * displays frozen native frames immediately without paying a 300-500 ms PNG encode penalty.
+ */
+function wrapRawPixelsAsBmp(
+  pixels: Buffer,
+  width: number,
+  height: number,
+  stride: number,
+  pixelFormat: 'bgra8' | 'rgba8'
+): Buffer {
+  const rowBytes = width * 4
+  const pixelBytes = rowBytes * height
+  const headerSize = 54
+  const bmp = Buffer.allocUnsafe(headerSize + pixelBytes)
+  // BITMAPFILEHEADER (14 bytes)
+  bmp.writeUInt8(0x42, 0) // 'B'
+  bmp.writeUInt8(0x4d, 1) // 'M'
+  bmp.writeUInt32LE(headerSize + pixelBytes, 2)
+  bmp.writeUInt32LE(0, 6)
+  bmp.writeUInt32LE(headerSize, 10)
+  // BITMAPINFOHEADER (40 bytes) - negative biHeight means top-down BGRA scanlines.
+  bmp.writeUInt32LE(40, 14)
+  bmp.writeInt32LE(width, 18)
+  bmp.writeInt32LE(-height, 22)
+  bmp.writeUInt16LE(1, 26) // planes
+  bmp.writeUInt16LE(32, 28) // bpp (BGRA)
+  bmp.writeUInt32LE(0, 30) // BI_RGB (uncompressed)
+  bmp.writeUInt32LE(pixelBytes, 34)
+  bmp.writeInt32LE(2835, 38)
+  bmp.writeInt32LE(2835, 42)
+  bmp.writeUInt32LE(0, 46)
+  bmp.writeUInt32LE(0, 50)
+
+  if (pixelFormat === 'bgra8' && stride === rowBytes) {
+    pixels.copy(bmp, headerSize, 0, pixelBytes)
+    return bmp
+  }
+
+  for (let y = 0; y < height; y += 1) {
+    const srcOffset = y * stride
+    const dstOffset = headerSize + y * rowBytes
+    if (pixelFormat === 'bgra8') {
+      pixels.copy(bmp, dstOffset, srcOffset, srcOffset + rowBytes)
+    } else {
+      for (let x = 0; x < rowBytes; x += 4) {
+        bmp[dstOffset + x] = pixels[srcOffset + x + 2]!
+        bmp[dstOffset + x + 1] = pixels[srcOffset + x + 1]!
+        bmp[dstOffset + x + 2] = pixels[srcOffset + x]!
+        bmp[dstOffset + x + 3] = pixels[srcOffset + x + 3]!
+      }
+    }
+  }
+  return bmp
+}
+
+function packBgraBitmap(
+  pixels: Buffer,
+  width: number,
+  height: number,
+  stride: number,
+  pixelFormat: 'bgra8' | 'rgba8'
+): Buffer {
+  const rowBytes = width * 4
+  const expectedBytes = rowBytes * height
+  if (pixelFormat === 'bgra8' && stride === rowBytes && pixels.length === expectedBytes) {
+    return pixels
+  }
+  const packed = Buffer.allocUnsafe(expectedBytes)
+  for (let y = 0; y < height; y += 1) {
+    const srcOffset = y * stride
+    const dstOffset = y * rowBytes
+    if (pixelFormat === 'bgra8') {
+      pixels.copy(packed, dstOffset, srcOffset, srcOffset + rowBytes)
+    } else {
+      for (let x = 0; x < rowBytes; x += 4) {
+        packed[dstOffset + x] = pixels[srcOffset + x + 2]!
+        packed[dstOffset + x + 1] = pixels[srcOffset + x + 1]!
+        packed[dstOffset + x + 2] = pixels[srcOffset + x]!
+        packed[dstOffset + x + 3] = pixels[srcOffset + x + 3]!
+      }
+    }
+  }
+  return packed
 }
 
 export interface ScreenshotFrozenSource {
@@ -346,7 +448,13 @@ function parseCaptureOutput(value: unknown): ProtocolCaptureOutput {
   ) {
     throw protocolError()
   }
-  if (record.mimeType !== 'image/png') throw protocolError()
+  if (record.mimeType !== 'image/png' && record.mimeType !== 'application/octet-stream') {
+    throw protocolError()
+  }
+  const pixelFormat =
+    record.pixelFormat === 'bgra8' || record.pixelFormat === 'rgba8'
+      ? record.pixelFormat
+      : undefined
   return {
     generation: requireString(record.generation),
     targetKind: record.targetKind,
@@ -355,8 +463,18 @@ function parseCaptureOutput(value: unknown): ProtocolCaptureOutput {
     height: requireSafeInteger(record.height, false),
     outputScale: parseWithGeometry(() => parseScreenshotAxisScale(record.outputScale)),
     globalRect: parseWithGeometry(() => parseScreenshotGlobalDipRect(record.globalRect)),
-    byteLength: requireSafeInteger(record.byteLength, false),
-    imageParts: requireArray(record.imageParts).map(parseAttachmentPart)
+    byteLength: requireSafeInteger(record.byteLength, true),
+    imageParts: requireArray(record.imageParts).map(parseAttachmentPart),
+    ...(typeof record.frameId === 'string' && record.frameId.length > 0
+      ? { frameId: record.frameId }
+      : {}),
+    ...(typeof record.sessionId === 'string' && record.sessionId.length > 0
+      ? { sessionId: record.sessionId }
+      : {}),
+    ...(typeof record.stride === 'number' && Number.isSafeInteger(record.stride) && record.stride > 0
+      ? { stride: record.stride }
+      : {}),
+    ...(pixelFormat ? { pixelFormat } : {})
   }
 }
 
@@ -426,11 +544,16 @@ function assembleImage(
   const attachments = new Map<string, Buffer>()
   for (const [position, descriptor] of result.attachmentDescriptors.entries()) {
     const buffer = result.attachments[position]
+    const mediaTypeValid = descriptor.mediaType === output.mimeType
+    const purposeValid =
+      output.mimeType === 'application/octet-stream'
+        ? descriptor.purpose === 'screenshot-raw-image' || descriptor.purpose === 'screenshot-image'
+        : descriptor.purpose === 'screenshot-image'
     if (
       descriptor.index !== position ||
       descriptor.byteLength !== buffer.length ||
-      descriptor.mediaType !== 'image/png' ||
-      descriptor.purpose !== 'screenshot-image' ||
+      !mediaTypeValid ||
+      !purposeValid ||
       attachments.has(descriptor.id)
     ) {
       throw protocolError()
@@ -463,9 +586,20 @@ export class NativeScreenshotService {
   private probe: ProtocolProbe | null = null
   private content: ProtocolContentSnapshot | null = null
   private tempNamespaceRegistered = false
+  private readonly cachedFramesByUrl = new Map<string, CachedNativeFrameMeta>()
 
   constructor(transport: NativeTransport) {
     this.transport = transport
+  }
+
+  private hasOperation(name: string): boolean {
+    return Boolean(
+      this.descriptor?.operations?.some((operation) => operation.name === name)
+    )
+  }
+
+  hasRawSessionCache(): boolean {
+    return this.hasOperation('crop_cached') && this.hasOperation('release_session')
   }
 
   async initialize(snapshot: NativeTransportSnapshot): Promise<void> {
@@ -736,6 +870,66 @@ export class NativeScreenshotService {
         )
       }
 
+      const cachedFrameSources =
+        purpose === 'frozen-display' && this.hasOperation('crop_cached')
+          ? relevantSources
+              .map((source) => ({
+                globalRect: source.globalRect,
+                cached: this.cachedFramesByUrl.get(source.resource.tfileUrl)
+              }))
+              .filter(
+                (
+                  entry
+                ): entry is { globalRect: ScreenshotGlobalDipRect; cached: CachedNativeFrameMeta } =>
+                  Boolean(entry.cached)
+              )
+          : []
+
+      if (cachedFrameSources.length === relevantSources.length && cachedFrameSources.length > 0) {
+        const sessionId = cachedFrameSources[0]!.cached.sessionId
+        const nativeResult = await this.transport.invoke<
+          {
+            sessionId?: string
+            generation: string
+            rect: ScreenshotGlobalDipRect
+            sources: Array<{ frameId: string; globalRect: ScreenshotGlobalDipRect }>
+            effects: { border: boolean; shadow: boolean; cornerRadius: number }
+            output: { format: 'png'; compression: 'fast' }
+          },
+          unknown
+        >(SCREENSHOT_CAPABILITY, 'crop_cached', {
+          sessionId,
+          generation: content.generation,
+          rect,
+          sources: cachedFrameSources.map(({ cached, globalRect }) => ({
+            frameId: cached.frameId,
+            globalRect
+          })),
+          effects: {
+            border: effects.border === true,
+            shadow: effects.shadow === true,
+            cornerRadius:
+              Number.isFinite(effects.cornerRadius) && (effects.cornerRadius ?? 0) > 0
+                ? Math.min(128, effects.cornerRadius!)
+                : 0
+          },
+          output: { format: 'png', compression: 'fast' }
+        })
+        const output = parseCaptureOutput(nativeResult.value)
+        if (output.generation !== content.generation || output.targetKind !== 'region') {
+          throw protocolError()
+        }
+        const imageBuffer = assembleImage(output, nativeResult)
+        const stored = await this.storeCapture(
+          output,
+          nativeResult.meta.durationMs,
+          imageBuffer,
+          this.displayForRect(content, rect),
+          false
+        )
+        return stored
+      }
+
       const attachments: Array<{
         id: string
         data: Buffer
@@ -886,6 +1080,154 @@ export class NativeScreenshotService {
       durationMs: 0,
       sizeBytes: stored.sizeBytes,
       wroteClipboard: false
+    }
+  }
+
+  /**
+   * Captures a set of displays with a SINGLE hoisted `refresh()` and parallel `Promise.all`
+   * captures. When the native addon supports raw session caching (`crop_cached` + `release_session`),
+   * requests raw BGRA frames without PNG encoding and writes an uncompressed 32-bit BGRA BMP
+   * container (<1 ms) for instant overlay rendering.
+   */
+  async captureDisplaysBatch(
+    displays: readonly NativeScreenshotDisplay[],
+    options: { sessionId?: string; cursor?: 'hidden' | 'system' } = {}
+  ): Promise<Map<string, NativeScreenshotCaptureResult>> {
+    this.ensureAvailable()
+    const content = await this.refresh()
+    const useRawCache = Boolean(options.sessionId && this.hasRawSessionCache())
+    const cursor = options.cursor === 'system' ? 'system' : 'hidden'
+
+    const entries = await Promise.all(
+      displays.map(async (display): Promise<[string, NativeScreenshotCaptureResult]> => {
+        const resolved = await this.resolveTarget(
+          { target: 'display', displayId: display.id, writeClipboard: false },
+          content
+        )
+        const outputSpec = useRawCache
+          ? {
+              format: 'bgra' as const,
+              scale: 'native-max' as const,
+              cacheSessionId: options.sessionId,
+              returnPixels: true
+            }
+          : { format: 'png' as const, scale: 'native-max' as const }
+
+        const nativeResult = await this.transport.invoke<
+          {
+            target: ProtocolCaptureTarget
+            cursor: 'hidden' | 'system'
+            output: typeof outputSpec
+          },
+          unknown
+        >(SCREENSHOT_CAPABILITY, 'capture', {
+          target: resolved.target,
+          cursor,
+          output: outputSpec
+        })
+        const output = parseCaptureOutput(nativeResult.value)
+        if (output.generation !== content.generation) throw protocolError()
+        const rawBytes = assembleImage(output, nativeResult)
+        const stored = await this.storeCapture(
+          output,
+          nativeResult.meta.durationMs,
+          rawBytes,
+          resolved.display,
+          false,
+          options.sessionId
+        )
+        return [display.id, stored]
+      })
+    )
+    return new Map(entries)
+  }
+
+  /**
+   * Zero-PNG clipboard copy: crops the frozen region directly in Rust's raw BGRA session frame
+   * cache via `crop_cached` (`output.format = 'bgra'`) and writes the raw bitmap directly to the
+   * OS clipboard via `nativeImage.createFromBitmap`. Returns `null` when raw cache is unavailable
+   * so callers fall back cleanly to the standard PNG compose path.
+   */
+  async copyFrozenRegionDirectToClipboard(
+    sources: ScreenshotFrozenSource[],
+    region: ScreenshotGlobalDipRect,
+    effects: ScreenshotComposeEffects = {}
+  ): Promise<boolean | null> {
+    if (!this.hasOperation('crop_cached') || typeof nativeImage.createFromBitmap !== 'function') {
+      return null
+    }
+    this.ensureAvailable()
+    const content = this.content
+    if (!content) return null
+    const rect = parseWithGeometry(() => parseScreenshotGlobalDipRect(region))
+    const relevant = sources
+      .map(({ display, resource }) => ({
+        globalRect: { x: display.x, y: display.y, width: display.width, height: display.height },
+        cached: this.cachedFramesByUrl.get(resource.tfileUrl)
+      }))
+      .filter(({ globalRect }) => intersects(globalRect, rect))
+
+    if (relevant.length === 0 || relevant.some((item) => !item.cached)) {
+      return null
+    }
+
+    const sessionId = relevant[0]!.cached!.sessionId
+    const nativeResult = await this.transport.invoke<
+      {
+        sessionId?: string
+        generation: string
+        rect: ScreenshotGlobalDipRect
+        sources: Array<{ frameId: string; globalRect: ScreenshotGlobalDipRect }>
+        effects: { border: boolean; shadow: boolean; cornerRadius: number }
+        output: { format: 'bgra' }
+      },
+      unknown
+    >(SCREENSHOT_CAPABILITY, 'crop_cached', {
+      sessionId,
+      generation: content.generation,
+      rect,
+      sources: relevant.map(({ cached, globalRect }) => ({
+        frameId: cached!.frameId,
+        globalRect
+      })),
+      effects: {
+        border: effects.border === true,
+        shadow: effects.shadow === true,
+        cornerRadius:
+          Number.isFinite(effects.cornerRadius) && (effects.cornerRadius ?? 0) > 0
+            ? Math.min(128, effects.cornerRadius!)
+            : 0
+      },
+      output: { format: 'bgra' }
+    })
+
+    const output = parseCaptureOutput(nativeResult.value)
+    if (output.generation !== content.generation) throw protocolError()
+    const rawBytes = assembleImage(output, nativeResult)
+    const pixelFormat = output.pixelFormat ?? 'bgra8'
+    const stride = output.stride ?? output.width * 4
+    const bgra = packBgraBitmap(rawBytes, output.width, output.height, stride, pixelFormat)
+    const scaleFactor = Math.max(output.outputScale.x, output.outputScale.y)
+    return this.writeClipboardBitmap(bgra, {
+      width: output.width,
+      height: output.height,
+      scaleFactor: scaleFactor > 0 ? scaleFactor : 1
+    })
+  }
+
+  async releaseNativeSession(sessionId: string): Promise<void> {
+    for (const [url, meta] of this.cachedFramesByUrl.entries()) {
+      if (meta.sessionId === sessionId) {
+        this.cachedFramesByUrl.delete(url)
+      }
+    }
+    if (!this.hasOperation('release_session') || !this.descriptor || !this.support.supported) {
+      return
+    }
+    try {
+      await this.transport.invoke(SCREENSHOT_CAPABILITY, 'release_session', { sessionId })
+    } catch {
+      // Best-effort cleanup; bounded native LRU also evicts old frames automatically.
     }
   }
 
@@ -1086,25 +1428,46 @@ export class NativeScreenshotService {
     durationMs: number,
     imageBuffer: Buffer,
     display: ProtocolDisplay | null,
-    wroteClipboard: boolean
+    wroteClipboard: boolean,
+    sessionId?: string
   ): Promise<NativeScreenshotCaptureResult> {
     this.ensureTempNamespace()
+    const isRawFrame = output.mimeType === 'application/octet-stream'
+    const pixelFormat = output.pixelFormat ?? 'bgra8'
+    const stride = output.stride ?? output.width * 4
+    const diskBuffer = isRawFrame
+      ? wrapRawPixelsAsBmp(imageBuffer, output.width, output.height, stride, pixelFormat)
+      : imageBuffer
     const stored = await tempFileService.createFile({
       namespace: SCREENSHOT_NAMESPACE,
-      ext: 'png',
-      buffer: imageBuffer,
+      ext: isRawFrame ? 'bmp' : 'png',
+      buffer: diskBuffer,
       prefix: 'screenshot'
     })
+    const tfileUrl = toTfileUrl(stored.path)
+    const scaleFactor = Math.max(output.outputScale.x, output.outputScale.y)
+    if (output.frameId && (output.sessionId || sessionId)) {
+      this.cachedFramesByUrl.set(tfileUrl, {
+        frameId: output.frameId,
+        sessionId: output.sessionId ?? sessionId!,
+        globalRect: output.globalRect,
+        width: output.width,
+        height: output.height,
+        scaleFactor: scaleFactor > 0 ? scaleFactor : 1,
+        stride,
+        pixelFormat
+      })
+    }
     return {
-      tfileUrl: toTfileUrl(stored.path),
-      mimeType: output.mimeType,
+      tfileUrl,
+      mimeType: isRawFrame ? 'image/bmp' : output.mimeType,
       width: output.width,
       height: output.height,
       displayId: display ? publicDisplayId(display) : '',
       displayName: display?.name ?? '',
       x: output.globalRect.x,
       y: output.globalRect.y,
-      scaleFactor: Math.max(output.outputScale.x, output.outputScale.y),
+      scaleFactor,
       durationMs,
       sizeBytes: stored.sizeBytes,
       wroteClipboard
@@ -1190,7 +1553,23 @@ export class NativeScreenshotService {
     return true
   }
 
+  private writeClipboardBitmap(
+    bgraBuffer: Buffer,
+    options: { width: number; height: number; scaleFactor?: number }
+  ): boolean {
+    if (typeof nativeImage.createFromBitmap !== 'function') return false
+    const image = nativeImage.createFromBitmap(bgraBuffer, {
+      width: options.width,
+      height: options.height,
+      ...(options.scaleFactor ? { scaleFactor: options.scaleFactor } : {})
+    })
+    if (image.isEmpty()) return false
+    clipboard.writeImage(image)
+    return true
+  }
+
   async releaseTempArtifact(tfileUrl: string): Promise<boolean> {
+    this.cachedFramesByUrl.delete(tfileUrl)
     this.ensureTempNamespace()
     const artifactPath = await this.resolveCaptureResourcePath(tfileUrl)
     return await tempFileService.deleteFileFromNamespaces(artifactPath, [SCREENSHOT_NAMESPACE])
