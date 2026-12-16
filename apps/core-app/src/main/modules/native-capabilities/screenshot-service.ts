@@ -544,15 +544,16 @@ function assembleImage(
   const attachments = new Map<string, Buffer>()
   for (const [position, descriptor] of result.attachmentDescriptors.entries()) {
     const buffer = result.attachments[position]
-    const mediaTypeValid =
-      descriptor.mediaType === output.mimeType ||
-      descriptor.mediaType === 'image/png' ||
-      descriptor.mediaType === 'application/octet-stream'
+    const mediaTypeValid = descriptor.mediaType === output.mimeType
+    const purposeValid =
+      output.mimeType === 'application/octet-stream'
+        ? descriptor.purpose === 'screenshot-raw-image' || descriptor.purpose === 'screenshot-image'
+        : descriptor.purpose === 'screenshot-image'
     if (
       descriptor.index !== position ||
       descriptor.byteLength !== buffer.length ||
       !mediaTypeValid ||
-      descriptor.purpose !== 'screenshot-image' ||
+      !purposeValid ||
       attachments.has(descriptor.id)
     ) {
       throw protocolError()

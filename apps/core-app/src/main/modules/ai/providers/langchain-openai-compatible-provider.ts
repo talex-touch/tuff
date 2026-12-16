@@ -851,6 +851,29 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
     return created
   }
 
+  /**
+   * Gates `prompt_cache_key` to OpenAI, Azure OpenAI, and Codex endpoints so strict third-party
+   * OpenAI-compatible gateways (DeepSeek, Siliconflow, Local/Ollama, Custom proxies) never reject
+   * an unrecognized JSON field with HTTP 400. Prefix normalization and canonical tool sorting
+   * remain active for all providers.
+   */
+  protected supportsOpenAiPromptCacheKey(): boolean {
+    if (this.config.id === 'codex-config') return true
+    try {
+      const host = new URL(this.resolveBaseUrl()).hostname.toLowerCase()
+      return (
+        host === 'api.openai.com' ||
+        host.endsWith('.openai.com') ||
+        host === 'chatgpt.com' ||
+        host.endsWith('.chatgpt.com') ||
+        host.endsWith('.openai.azure.com') ||
+        host.endsWith('.cognitiveservices.azure.com')
+      )
+    } catch {
+      return false
+    }
+  }
+
   async chat(
     payload: IntelligenceChatPayload,
     options: CancellableIntelligenceInvokeOptions
@@ -866,11 +889,13 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
       maxTokens: payload.maxTokens
     })
 
-    const promptCacheKey = buildPromptCacheKey({
-      providerId: this.config.id,
-      model: modelName,
-      messages: payload.messages
-    })
+    const promptCacheKey = this.supportsOpenAiPromptCacheKey()
+      ? buildPromptCacheKey({
+          providerId: this.config.id,
+          model: modelName,
+          messages: payload.messages
+        })
+      : undefined
     const response = await model.invoke(
       toLangChainMessages(payload.messages),
       createOpenAiChatModelCallOptions(options, promptCacheKey)
@@ -905,12 +930,14 @@ export abstract class OpenAiCompatibleLangChainProvider extends IntelligenceProv
     })
 
     const tools = toLangChainTools(payload.tools)
-    const promptCacheKey = buildPromptCacheKey({
-      providerId: this.config.id,
-      model: modelName,
-      messages: payload.messages,
-      tools
-    })
+    const promptCacheKey = this.supportsOpenAiPromptCacheKey()
+      ? buildPromptCacheKey({
+          providerId: this.config.id,
+          model: modelName,
+          messages: payload.messages,
+          tools
+        })
+      : undefined
     const assembler = new ToolCallAssembler()
     const stream = await (tools.length > 0 ? model.bindTools(tools) : model).stream(
       toLangChainMessages(payload.messages),

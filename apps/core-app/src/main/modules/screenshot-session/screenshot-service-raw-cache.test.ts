@@ -156,7 +156,7 @@ describe('NativeScreenshotService zero-PNG raw session cache path', () => {
               generation: contentSnapshot.generation,
               targetKind: 'display',
               mimeType: 'application/octet-stream',
-              pixelFormat: 'bgra8-premultiplied',
+              pixelFormat: 'bgra8',
               stride: 8,
               frameId: `frame:${displayId}`,
               sessionId: 'sess-raw-1',
@@ -177,7 +177,7 @@ describe('NativeScreenshotService zero-PNG raw session cache path', () => {
                 index: 0,
                 byteLength: rawPixels.length,
                 mediaType: 'application/octet-stream',
-                purpose: 'screenshot-image'
+                purpose: 'screenshot-raw-image'
               }
             ]
           )
@@ -188,7 +188,7 @@ describe('NativeScreenshotService zero-PNG raw session cache path', () => {
               generation: contentSnapshot.generation,
               targetKind: 'region',
               mimeType: 'application/octet-stream',
-              pixelFormat: 'bgra8-premultiplied',
+              pixelFormat: 'bgra8',
               stride: 8,
               width: 2,
               height: 1,
@@ -204,7 +204,7 @@ describe('NativeScreenshotService zero-PNG raw session cache path', () => {
                 index: 0,
                 byteLength: rawPixels.length,
                 mediaType: 'application/octet-stream',
-                purpose: 'screenshot-image'
+                purpose: 'screenshot-raw-image'
               }
             ]
           )

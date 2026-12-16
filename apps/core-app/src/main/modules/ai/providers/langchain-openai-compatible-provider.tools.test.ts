@@ -275,4 +275,55 @@ describe('OpenAI-compatible native tools over HTTP', () => {
       await responsesServer.close()
     }
   })
+
+  it('omits prompt_cache_key on third-party OpenAI-compatible gateways while emitting it on codex/OpenAI endpoints', async () => {
+    const server = await startLoopback([chunk({ content: 'ok' }, 'stop')])
+    try {
+      await collect(
+        createProvider(server.baseUrl).chatStream(
+          {
+            messages: [
+              { role: 'system', content: 'You are a helpful assistant.' },
+              { role: 'user', content: 'hello' }
+            ]
+          },
+          {}
+        )
+      )
+      expect(server.bodies[0]).not.toHaveProperty('prompt_cache_key')
+    } finally {
+      await server.close()
+    }
+
+    const codexServer = await startLoopback([chunk({ content: 'ok' }, 'stop')])
+    try {
+      const codexProvider = new CustomProvider({
+        id: 'codex-config',
+        type: IntelligenceProviderType.CUSTOM,
+        name: 'Codex Config',
+        enabled: true,
+        apiKey: 'test-only-key',
+        baseUrl: codexServer.baseUrl,
+        defaultModel: 'gpt-5',
+        models: [{ id: 'gpt-5' }],
+        capabilities: ['text.chat'],
+        priority: 1
+      })
+      await collect(
+        codexProvider.chatStream(
+          {
+            messages: [
+              { role: 'system', content: 'You are a helpful assistant.' },
+              { role: 'user', content: 'hello' }
+            ]
+          },
+          {}
+        )
+      )
+      expect(codexServer.bodies[0]).toHaveProperty('prompt_cache_key')
+      expect(typeof codexServer.bodies[0].prompt_cache_key).toBe('string')
+    } finally {
+      await codexServer.close()
+    }
+  })
 })

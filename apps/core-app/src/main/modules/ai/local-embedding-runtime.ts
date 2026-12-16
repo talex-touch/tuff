@@ -412,6 +412,8 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   private stdout = ''
   private pending = new Map<number, PendingRequest>()
   private orphanedCleanups = new Map<number, () => Promise<void>>()
+  private startPromise: Promise<void> | null = null
+  private startingRequiresImage = false
   private startResolve: (() => void) | null = null
   private startReject: ((error: unknown) => void) | null = null
   private startTimer: NodeJS.Timeout | undefined
@@ -551,10 +553,10 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
       if (controller.signal.aborted) throw abortError()
       await snapshot.recheck()
       const [generated] = await this.request('image', [snapshot.path], controller.signal, {
-        onOrphanedCleanup: () => {
+        onOrphaned: () => {
           deferredCleanupOwnedByWorker = true
-          return snapshot!.cleanup()
-        }
+        },
+        onOrphanedCleanup: () => snapshot!.cleanup()
       })
       if (!generated) throw new Error('EmbeddingGemma helper returned an empty image response')
       await snapshot.recheck()
@@ -632,6 +634,16 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   private async ensureStarted(signal?: AbortSignal, requireImage = false): Promise<void> {
     if (signal?.aborted) throw abortError()
     if (this.child && this.ready && (!requireImage || !this.textOnly)) return
+    if (this.startPromise) {
+      if (!requireImage || this.startingRequiresImage) {
+        await this.awaitWithAbort(this.startPromise, signal)
+        if (this.child && this.ready && (!requireImage || !this.textOnly)) return
+      } else {
+        await this.awaitWithAbort(this.startPromise.catch(() => undefined), signal)
+        if (this.child && this.ready && !this.textOnly) return
+      }
+    }
+    if (signal?.aborted) throw abortError()
     await this.awaitWithAbort(this.start(signal, requireImage), signal)
   }
 
@@ -677,6 +689,16 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
     }
     this.child = child
     this.ready = false
+    this.startPromise = readiness
+    this.startingRequiresImage = requireImage
+    void readiness
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.startPromise === readiness) {
+          this.startPromise = null
+          this.startingRequiresImage = false
+        }
+      })
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
       if (this.child === child) this.consumeOutput(chunk)
@@ -733,10 +755,13 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
         this.ready = true
         clearTimeout(this.startTimer)
         this.startTimer = undefined
+        this.startPromise = null
+        this.startingRequiresImage = false
         const resolve = this.startResolve
         this.startResolve = null
         this.startReject = null
         resolve?.()
+        this.scheduleIdleUnload()
         continue
       }
       if (typeof response.id !== 'number') continue
@@ -789,7 +814,7 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
     op: 'text' | 'image',
     inputs: readonly string[],
     signal?: AbortSignal,
-    options?: { onOrphanedCleanup?: () => Promise<void> }
+    options?: { onOrphaned?: () => void; onOrphanedCleanup?: () => Promise<void> }
   ): Promise<LocalEmbeddingGeneration[]> {
     // CRITICAL: NEVER call this.terminate() on a single caller's AbortSignal; keep the warm
     // EmbeddingGemma helper process alive for subsequent requests.
@@ -815,6 +840,7 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
         clearTimeout(timer)
         cleanup()
         if (options?.onOrphanedCleanup) {
+          options.onOrphaned?.()
           this.orphanedCleanups.set(id, options.onOrphanedCleanup)
         }
         reject(abortError())
@@ -866,6 +892,8 @@ class DigUpEmbeddingRuntime implements LocalEmbeddingRuntime {
   private rejectStart(error: unknown): void {
     clearTimeout(this.startTimer)
     this.startTimer = undefined
+    this.startPromise = null
+    this.startingRequiresImage = false
     const reject = this.startReject
     this.startResolve = null
     this.startReject = null
