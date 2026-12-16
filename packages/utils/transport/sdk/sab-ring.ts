@@ -285,14 +285,9 @@ function validateAndBindHeader(buffer: SharedArrayBuffer): ValidatedHeader {
   return { ctrl, capacity, maxPayloadBytes, dataOffset }
 }
 
-/**
- * Allocates and initializes a 64-byte cache-line-aligned `SharedArrayBuffer` backing a ring.
- */
-export function allocateSabRingBuffer(options: SabRingOptions = {}): SharedArrayBuffer {
-  if (!isSabAvailable()) {
-    throw new Error('[SabRing] SharedArrayBuffer + Atomics are unavailable in this runtime')
-  }
-
+function resolveValidatedRingGeometry(
+  options: Pick<SabRingOptions, 'capacity' | 'maxPayloadBytes'> = {},
+): { capacity: number, maxPayloadBytes: number } {
   const rawCapacity = options.capacity ?? SAB_DEFAULT_CAPACITY
   if (!Number.isFinite(rawCapacity) || rawCapacity < SAB_MIN_CAPACITY || rawCapacity > SAB_MAX_CAPACITY) {
     throw new RangeError(
@@ -306,15 +301,29 @@ export function allocateSabRingBuffer(options: SabRingOptions = {}): SharedArray
   }
 
   const maxAllowedPayload = (capacity >>> 1) - SAB_FRAME_HEADER_BYTES
-  const maxPayloadBytes = options.maxPayloadBytes !== undefined
-    ? Math.floor(options.maxPayloadBytes)
-    : maxAllowedPayload
+  if (options.maxPayloadBytes === undefined) {
+    return { capacity, maxPayloadBytes: maxAllowedPayload }
+  }
 
-  if (!Number.isFinite(maxPayloadBytes) || maxPayloadBytes < 0 || maxPayloadBytes > maxAllowedPayload) {
+  const rawMaxPayload = options.maxPayloadBytes
+  if (!Number.isInteger(rawMaxPayload) || rawMaxPayload < 0 || rawMaxPayload > maxAllowedPayload) {
     throw new RangeError(
-      `[SabRing] maxPayloadBytes must be in [0, ${maxAllowedPayload}] for capacity=${capacity} (got ${maxPayloadBytes})`,
+      `[SabRing] maxPayloadBytes must be an integer in [0, ${maxAllowedPayload}] for capacity=${capacity} (got ${rawMaxPayload})`,
     )
   }
+
+  return { capacity, maxPayloadBytes: rawMaxPayload }
+}
+
+/**
+ * Allocates and initializes a 64-byte cache-line-aligned `SharedArrayBuffer` backing a ring.
+ */
+export function allocateSabRingBuffer(options: SabRingOptions = {}): SharedArrayBuffer {
+  if (!isSabAvailable()) {
+    throw new Error('[SabRing] SharedArrayBuffer + Atomics are unavailable in this runtime')
+  }
+
+  const { capacity, maxPayloadBytes } = resolveValidatedRingGeometry(options)
 
   const sab = new SharedArrayBuffer(SAB_RING_HEADER_BYTES + capacity)
   const ctrl = new Int32Array(sab, 0, SAB_RING_HEADER_BYTES >>> 2)
@@ -505,9 +514,9 @@ export class SabRingWriter {
    * (or the ring closes / times out).
    */
   async waitForSpaceAsync(byteLength: number, timeoutMs?: number): Promise<SabSpaceOutcome> {
-    if (byteLength > this.maxPayloadBytes) {
+    if (!Number.isInteger(byteLength) || byteLength < 0 || byteLength > this.maxPayloadBytes) {
       throw new RangeError(
-        `[SabRingWriter] Requested payload (${byteLength}B) exceeds maxPayloadBytes (${this.maxPayloadBytes}B)`,
+        `[SabRingWriter] Requested payload (${byteLength}B) must be an integer in [0, ${this.maxPayloadBytes}]`,
       )
     }
 
@@ -596,6 +605,12 @@ export class SabRingWriter {
 
   private hasSpaceForFrame(frameSize: number): boolean {
     const r = Atomics.load(this.ctrl, SAB_CTRL_INDEX.READ_POS)
+    if (r < 0 || r >= this.capacity || (r & (SAB_FRAME_ALIGN - 1)) !== 0) {
+      throw new SabRingCorruptionError(
+        'CORRUPT_CURSOR',
+        `Corrupt READ_POS observed while checking space (${r}, capacity=${this.capacity})`,
+      )
+    }
     this.cachedReadPos = r
     const w = this.writePos
     if (w >= r) {
@@ -687,6 +702,12 @@ export class SabRingReader {
       return true
     }
     const w = Atomics.load(this.ctrl, SAB_CTRL_INDEX.WRITE_POS)
+    if (w < 0 || w >= this.capacity || (w & (SAB_FRAME_ALIGN - 1)) !== 0) {
+      throw new SabRingCorruptionError(
+        'CORRUPT_CURSOR',
+        `Corrupt WRITE_POS observed during hasData (${w}, capacity=${this.capacity})`,
+      )
+    }
     this.cachedWritePos = w
     return this.readPos !== w
   }
@@ -1319,7 +1340,12 @@ function createPortSenderAdapter(
         }
       }
     },
-    async waitForSpace() {
+    async waitForSpace(byteLength: number) {
+      if (!Number.isInteger(byteLength) || byteLength < 0 || byteLength > maxPayloadBytes) {
+        throw new RangeError(
+          `[SabStreamChannel] Requested payload (${byteLength}B) must be an integer in [0, ${maxPayloadBytes}]`,
+        )
+      }
       return closed ? 'closed' : 'ready'
     },
     close(error = false) {
@@ -1428,7 +1454,24 @@ function createPortReceiverAdapter(
     }
 
     if (data.t === 'tuff-sab-frame') {
-      const payload = data.buf instanceof ArrayBuffer ? new Uint8Array(data.buf) : EMPTY_UINT8
+      if (
+        !(data.buf instanceof ArrayBuffer)
+        || typeof data.kind !== 'number'
+        || !Number.isInteger(data.kind)
+        || data.kind < 0
+        || data.kind > SAB_MAX_KIND
+        || typeof data.flags !== 'number'
+        || !Number.isInteger(data.flags)
+        || data.flags < 0
+        || data.flags > SAB_MAX_FLAGS
+        || typeof data.seq !== 'number'
+        || !Number.isInteger(data.seq)
+        || data.seq < 0
+      ) {
+        droppedFrames += 1
+        return
+      }
+      const payload = new Uint8Array(data.buf)
       if (payload.byteLength > maxPayloadBytes) {
         droppedFrames += 1
         return
@@ -1547,11 +1590,7 @@ export const SabStreamChannel = {
    * Automatically falls back to `MessageChannel` Transferables when SAB is unavailable.
    */
   createPair(options: SabStreamChannelOptions = {}): SabStreamPair {
-    const rawCapacity = options.capacity ?? SAB_DEFAULT_CAPACITY
-    const capacity = alignUp(Math.max(SAB_MIN_CAPACITY, Math.floor(rawCapacity)), SAB_CACHE_LINE_BYTES)
-    const maxPayloadBytes = options.maxPayloadBytes !== undefined
-      ? Math.floor(options.maxPayloadBytes)
-      : (capacity >>> 1) - SAB_FRAME_HEADER_BYTES
+    const { capacity, maxPayloadBytes } = resolveValidatedRingGeometry(options)
 
     if (
       options.forceFallback !== true
@@ -1597,8 +1636,7 @@ export const SabStreamChannel = {
     port: SabStreamPortLike,
     options: Pick<SabRingOptions, 'capacity' | 'maxPayloadBytes'> = {},
   ): SabStreamSender {
-    const capacity = alignUp(Math.max(SAB_MIN_CAPACITY, options.capacity ?? SAB_DEFAULT_CAPACITY), SAB_CACHE_LINE_BYTES)
-    const maxPayloadBytes = options.maxPayloadBytes ?? ((capacity >>> 1) - SAB_FRAME_HEADER_BYTES)
+    const { capacity, maxPayloadBytes } = resolveValidatedRingGeometry(options)
     return createPortSenderAdapter(port, capacity, maxPayloadBytes)
   },
 
@@ -1607,8 +1645,7 @@ export const SabStreamChannel = {
     port: SabStreamPortLike,
     options: Pick<SabStreamChannelOptions, 'capacity' | 'maxPayloadBytes' | 'fallbackMaxQueuedFrames'> = {},
   ): SabStreamReceiver {
-    const capacity = alignUp(Math.max(SAB_MIN_CAPACITY, options.capacity ?? SAB_DEFAULT_CAPACITY), SAB_CACHE_LINE_BYTES)
-    const maxPayloadBytes = options.maxPayloadBytes ?? ((capacity >>> 1) - SAB_FRAME_HEADER_BYTES)
+    const { capacity, maxPayloadBytes } = resolveValidatedRingGeometry(options)
     return createPortReceiverAdapter(port, capacity, maxPayloadBytes, options.fallbackMaxQueuedFrames)
   },
 
@@ -1623,11 +1660,7 @@ export const SabStreamChannel = {
     port: SabStreamPortLike,
     options: SabStreamChannelOptions = {},
   ): { mode: SabStreamChannelMode, sender: SabStreamSender, buffer?: SharedArrayBuffer } {
-    const rawCapacity = options.capacity ?? SAB_DEFAULT_CAPACITY
-    const capacity = alignUp(Math.max(SAB_MIN_CAPACITY, Math.floor(rawCapacity)), SAB_CACHE_LINE_BYTES)
-    const maxPayloadBytes = options.maxPayloadBytes !== undefined
-      ? Math.floor(options.maxPayloadBytes)
-      : (capacity >>> 1) - SAB_FRAME_HEADER_BYTES
+    const { capacity, maxPayloadBytes } = resolveValidatedRingGeometry(options)
 
     if (
       options.forceFallback !== true
@@ -1700,11 +1733,36 @@ export const SabStreamChannel = {
           settled = true
           clearTimeout(timer)
           detach()
+          const cap = data.capacity
+          const maxPayload = data.maxPayloadBytes
+          const maxAllowedPayload
+            = typeof cap === 'number' && Number.isInteger(cap)
+              ? (cap >>> 1) - SAB_FRAME_HEADER_BYTES
+              : -1
+          if (
+            typeof cap !== 'number'
+            || !Number.isInteger(cap)
+            || cap < SAB_MIN_CAPACITY
+            || cap > SAB_MAX_CAPACITY
+            || (cap & (SAB_CACHE_LINE_BYTES - 1)) !== 0
+            || typeof maxPayload !== 'number'
+            || !Number.isInteger(maxPayload)
+            || maxPayload < 0
+            || maxPayload > maxAllowedPayload
+          ) {
+            reject(
+              new SabRingCorruptionError(
+                'INVALID_HEADER',
+                `Corrupt fallback geometry (capacity=${String(cap)}, maxPayloadBytes=${String(maxPayload)})`,
+              ),
+            )
+            return
+          }
           resolve(
             createPortReceiverAdapter(
               port,
-              data.capacity,
-              data.maxPayloadBytes,
+              cap,
+              maxPayload,
               options.fallbackMaxQueuedFrames,
             ),
           )

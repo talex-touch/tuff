@@ -313,6 +313,68 @@ describe('Lock-Free SharedArrayBuffer SPSC Binary Ring Buffer', () => {
     // Next write refreshes READ_POS from SAB; corrupting READ_POS to unaligned 7 must fail closed!
     Atomics.store(new Int32Array(rawBuf), SAB_CTRL_INDEX.READ_POS, 7)
     expect(() => directWriter.tryWrite(big, 3)).toThrow(/CORRUPT_CURSOR/)
+
+    // Reader hasData() also fails closed on corrupt WRITE_POS
+    const pair6 = createSabRingPair({ capacity: 1024 })
+    Atomics.store(new Int32Array(pair6.buffer), SAB_CTRL_INDEX.WRITE_POS, 2048)
+    expect(() => pair6.reader.hasData()).toThrow(/CORRUPT_CURSOR/)
+  })
+
+  it('enforces fail-closed bounds in waitForSpaceAsync, hasSpaceForFrame, and SabStreamChannel fallback geometry', async () => {
+    // 1. Regression: hasSpaceForFrame must validate READ_POS before caching it (never poison cachedReadPos)
+    const pair = createSabRingPair({ capacity: 1024 })
+    const chunk = new Uint8Array(304) // frameSize = 320
+    expect(pair.writer.tryWrite(chunk, 1)).toBe(true) // W=320
+    expect(pair.writer.tryWrite(chunk, 2)).toBe(true) // W=640
+    expect(pair.writer.tryWrite(chunk, 3)).toBe(true) // W=960
+    Atomics.store(new Int32Array(pair.buffer), SAB_CTRL_INDEX.READ_POS, 2048) // >= capacity
+    await expect(pair.writer.waitForSpaceAsync(304, 10)).rejects.toThrow(/CORRUPT_CURSOR/)
+    // Subsequent tryWrite must STILL fail closed (cachedReadPos was never poisoned to 2048)
+    expect(() => pair.writer.tryWrite(new Uint8Array(48), 4)).toThrow(/CORRUPT_CURSOR/)
+
+    // 2. Regression: waitForSpaceAsync rejects NaN, negative, non-integer, and oversized byteLength
+    const pair2 = createSabRingPair({ capacity: 1024 })
+    for (const badLen of [Number.NaN, -1, -100, 1.5, Number.POSITIVE_INFINITY, pair2.writer.maxPayloadBytes + 1]) {
+      await expect(pair2.writer.waitForSpaceAsync(badLen, 10)).rejects.toThrow(RangeError)
+    }
+    const fallbackPair = SabStreamChannel.createPair({ capacity: 1024, forceFallback: true })
+    await expect(fallbackPair.sender.waitForSpace!(Number.NaN, 10)).rejects.toThrow(RangeError)
+    await expect(fallbackPair.sender.waitForSpace!(-10, 10)).rejects.toThrow(RangeError)
+    fallbackPair.sender.close()
+    fallbackPair.receiver.close()
+
+    // 3. Regression: SabStreamChannel validates capacity & maxPayloadBytes consistently in fallback mode
+    expect(() => SabStreamChannel.createPair({ capacity: Number.NaN, forceFallback: true })).toThrow(RangeError)
+    expect(() => SabStreamChannel.createPair({ capacity: 128, forceFallback: true })).toThrow(RangeError)
+    expect(() => SabStreamChannel.createPair({ capacity: 1024, maxPayloadBytes: Number.NaN, forceFallback: true })).toThrow(RangeError)
+    expect(() => SabStreamChannel.createPair({ capacity: 1024, maxPayloadBytes: 900, forceFallback: true })).toThrow(RangeError)
+    expect(() => SabStreamChannel.createPair({ capacity: 1024, maxPayloadBytes: -1, forceFallback: true })).toThrow(RangeError)
+    expect(() => SabStreamChannel.createPair({ capacity: 1024, maxPayloadBytes: 12.5, forceFallback: true })).toThrow(RangeError)
+
+    const mcBad = new MessageChannel()
+    expect(() => SabStreamChannel.fromPortSender(mcBad.port1, { capacity: Number.NaN })).toThrow(RangeError)
+    expect(() => SabStreamChannel.fromPortReceiver(mcBad.port2, { capacity: 1024, maxPayloadBytes: Number.NaN })).toThrow(RangeError)
+    expect(() => SabStreamChannel.negotiateOverPort(mcBad.port1, { capacity: 1024, maxPayloadBytes: 900, forceFallback: true })).toThrow(RangeError)
+    mcBad.port1.close()
+    mcBad.port2.close()
+
+    // 4. Regression: acceptOverPort rejects corrupt tuff-sab-fallback envelopes with INVALID_HEADER
+    const badFallbacks = [
+      { t: 'tuff-sab-fallback', capacity: Number.NaN, maxPayloadBytes: Number.NaN },
+      { t: 'tuff-sab-fallback', capacity: 1024, maxPayloadBytes: Number.NaN },
+      { t: 'tuff-sab-fallback', capacity: 512, maxPayloadBytes: 128 }, // below SAB_MIN_CAPACITY
+      { t: 'tuff-sab-fallback', capacity: 1025, maxPayloadBytes: 128 }, // unaligned
+      { t: 'tuff-sab-fallback', capacity: 1024, maxPayloadBytes: 900 }, // > (capacity/2) - 16
+      { t: 'tuff-sab-fallback', capacity: 1024, maxPayloadBytes: -1 },
+    ]
+    for (const payload of badFallbacks) {
+      const mc = new MessageChannel()
+      const accepting = SabStreamChannel.acceptOverPort(mc.port2, { timeoutMs: 1000 })
+      mc.port1.postMessage(payload)
+      await expect(accepting).rejects.toThrow(/INVALID_HEADER/)
+      mc.port1.close()
+      mc.port2.close()
+    }
   })
 
   it('transfers 12,000+ variable-sized frames across real worker_threads with zero byte corruption and heavy wrap-around', async () => {
