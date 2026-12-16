@@ -309,11 +309,6 @@ export function registerPluginApiTransportHandlers(
     return base
   }
 
-  const getReadmeEvent =
-    ((PluginEvents.api as Record<string, unknown>).getReadme as
-      | ReturnType<typeof defineRawEvent<{ name: string }, string>>
-      | undefined) ?? defineRawEvent<{ name: string }, string>('plugin:api:get-readme')
-
   disposers.push(
     transport.on(PluginEvents.api.list, async (payload) => {
       try {
@@ -365,7 +360,7 @@ export function registerPluginApiTransportHandlers(
       }
     }),
 
-    transport.on(getReadmeEvent, async (payload) => {
+    transport.on(PluginEvents.api.getReadme, async (payload) => {
       try {
         const name = payload?.name
         if (!name) {

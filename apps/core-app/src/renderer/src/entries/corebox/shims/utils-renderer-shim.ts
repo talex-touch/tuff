@@ -1,5 +1,5 @@
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { makeEvent } from './event-factory'
 
 type ArgMapper = Record<string, string | undefined>
 
@@ -97,45 +97,40 @@ export function isVoiceDockWindow(): boolean {
 export function useAppSdk() {
   const transport = useTuffTransport()
   return {
-    openExternal: (url: string) =>
-      transport.send(defineRawEvent<unknown, unknown>('app:system:open-external'), { url }),
+    openExternal: (url: string) => transport.send(makeEvent('app:system:open-external'), { url }),
     showInFolder: (filePath: string, options?: { reveal?: boolean }) =>
-      transport.send(defineRawEvent<unknown, unknown>('app:system:show-in-folder'), {
+      transport.send(makeEvent('app:system:show-in-folder'), {
         path: filePath,
         ...(options?.reveal !== undefined ? { reveal: options.reveal } : {})
       }),
     openApp: (options: { appName?: string; path?: string }) =>
-      transport.send(defineRawEvent<unknown, unknown>('app:system:open-app'), options),
+      transport.send(makeEvent('app:system:open-app'), options),
     readFile: (filePath: string) =>
-      transport.send(defineRawEvent<unknown, unknown>('app:system:read-file'), { source: filePath })
+      transport.send(makeEvent('app:system:read-file'), { source: filePath })
   }
 }
 
 export function usePermissionSdk() {
   const transport = useTuffTransport()
   return {
-    grant: (payload: unknown) =>
-      transport.send(defineRawEvent<unknown, unknown>('permission:grant'), payload),
-    revoke: (payload: unknown) =>
-      transport.send(defineRawEvent<unknown, unknown>('permission:revoke'), payload),
-    check: (payload: unknown) =>
-      transport.send(defineRawEvent<unknown, unknown>('permission:check'), payload)
+    grant: (payload: unknown) => transport.send(makeEvent('permission:grant'), payload),
+    revoke: (payload: unknown) => transport.send(makeEvent('permission:revoke'), payload),
+    check: (payload: unknown) => transport.send(makeEvent('permission:check'), payload)
   }
 }
 
 export function useDownloadSdk() {
   const transport = useTuffTransport()
   return {
-    addTask: (request: unknown) =>
-      transport.send(defineRawEvent<unknown, unknown>('download:task:add'), request),
+    addTask: (request: unknown) => transport.send(makeEvent('download:task:add'), request),
     getTaskStatus: (payload: unknown) =>
-      transport.send(defineRawEvent<unknown, unknown>('download:task:get-status'), payload),
+      transport.send(makeEvent('download:task:get-status'), payload),
     onTaskCompleted: (handler: (task: unknown) => void) =>
-      transport.on(defineRawEvent<unknown, void>('download:push:task-completed'), handler),
+      transport.on(makeEvent<unknown, void>('download:push:task-completed'), handler),
     onTaskFailed: (handler: (task: unknown) => void) =>
-      transport.on(defineRawEvent<unknown, void>('download:push:task-failed'), handler),
+      transport.on(makeEvent<unknown, void>('download:push:task-failed'), handler),
     onTaskUpdated: (handler: (task: unknown) => void) =>
-      transport.on(defineRawEvent<unknown, void>('download:push:task-updated'), handler)
+      transport.on(makeEvent<unknown, void>('download:push:task-updated'), handler)
   }
 }
 
@@ -143,9 +138,9 @@ export function useNetworkSdk() {
   const transport = useTuffTransport()
   return {
     request: <T = unknown>(req: unknown) =>
-      transport.send(defineRawEvent<unknown, T>('network:request'), req),
+      transport.send(makeEvent<unknown, T>('network:request'), req),
     readText: (source: string, options?: Record<string, unknown>) =>
-      transport.send(defineRawEvent<unknown, unknown>('network:read-text'), {
+      transport.send(makeEvent('network:read-text'), {
         source,
         ...(options ?? {})
       })
@@ -156,8 +151,7 @@ export function useSettingsSdk() {
   const transport = useTuffTransport()
   return {
     deviceIdle: {
-      getSettings: () =>
-        transport.send(defineRawEvent<void, unknown>('app:device-idle:settings.get'))
+      getSettings: () => transport.send(makeEvent<void, unknown>('app:device-idle:settings.get'))
     }
   }
 }

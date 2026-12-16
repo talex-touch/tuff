@@ -1,18 +1,19 @@
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { reactive, toRaw, unref } from 'vue'
+import { makeEvent } from './event-factory'
 
 const STORAGE_APP_SETTING = 'app-setting.ini'
 const STORAGE_OPENERS = 'openers.json'
 
-const storageAppGet = defineRawEvent<{ key: string }, unknown>('storage:app:get')
-const storageAppSave = defineRawEvent<{ key: string; value: unknown; clear?: boolean }, void>(
-  'storage:app:save'
-)
-const storageAppUpdated = defineRawEvent<void, AsyncIterable<{ name?: string; key?: string }>>(
-  'storage:app:updated',
-  { stream: { enabled: true } }
-)
+const storageAppGet = /*#__PURE__*/ makeEvent<{ key: string }, unknown>('storage:app:get')
+const storageAppSave = /*#__PURE__*/ makeEvent<
+  { key: string; value: unknown; clear?: boolean },
+  void
+>('storage:app:save')
+const storageAppUpdated = /*#__PURE__*/ makeEvent<
+  void,
+  AsyncIterable<{ name?: string; key?: string }>
+>('storage:app:updated', { stream: { enabled: true } })
 
 function mergeDeep(target: Record<string, unknown>, source: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(source)) {

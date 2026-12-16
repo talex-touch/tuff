@@ -1,7 +1,6 @@
 import { setRuntimeEnv } from '@talex-touch/utils/env'
 import { useArgMapper } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { TX_ICON_CONFIG_KEY } from '@talex-touch/tuffex/icon'
 import { createApp } from 'vue'
 import { installCompositorFreeze } from '~/modules/platform/compositor-freeze'
@@ -10,17 +9,18 @@ import { createCoreAppIconConfig } from '~/modules/tuffex/icon-config'
 import { createRendererLogger } from '~/utils/renderer-log'
 import CoreBoxShell from '~/views/box/CoreBoxShell.vue'
 import { setupCoreBoxI18n } from './corebox-i18n'
+import { makeEvent } from './shims/event-factory'
 
 import './corebox.scss'
 import 'uno.css'
 
-const reportCspViolationEvent = defineRawEvent<Record<string, unknown>, void>(
+const reportCspViolationEvent = /*#__PURE__*/ makeEvent<Record<string, unknown>, void>(
   'app:security:report-csp-violation'
 )
-const reportComponentErrorEvent = defineRawEvent<Record<string, unknown>, void>(
+const reportComponentErrorEvent = /*#__PURE__*/ makeEvent<Record<string, unknown>, void>(
   'app:security:report-component-error'
 )
-const beforeQuitEvent = defineRawEvent<void, void>('app:lifecycle:before-quit')
+const beforeQuitEvent = /*#__PURE__*/ makeEvent<void, void>('app:lifecycle:before-quit')
 
 setRuntimeEnv(import.meta.env as Record<string, string | undefined>)
 

@@ -1,7 +1,7 @@
 import { hasDocument } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { computed, reactive, watchEffect } from 'vue'
+import { makeEvent } from './event-factory'
 import { useDark, usePreferredDark } from './vueuse-shim'
 
 export type ThemeWindowPreference = 'pure' | 'refraction' | 'filter'
@@ -19,11 +19,11 @@ export interface ThemeStyleState {
 }
 
 const STORAGE_THEME_STYLE = 'theme-style.ini'
-const storageAppGet = defineRawEvent<{ key: string }, unknown>('storage:app:get')
-const storageAppUpdated = defineRawEvent<void, AsyncIterable<{ name?: string; key?: string }>>(
-  'storage:app:updated',
-  { stream: { enabled: true } }
-)
+const storageAppGet = /*#__PURE__*/ makeEvent<{ key: string }, unknown>('storage:app:get')
+const storageAppUpdated = /*#__PURE__*/ makeEvent<
+  void,
+  AsyncIterable<{ name?: string; key?: string }>
+>('storage:app:updated', { stream: { enabled: true } })
 
 export function normalizeWindowPreference(value: unknown): ThemeWindowPreference {
   const n = typeof value === 'string' ? value.trim().toLowerCase() : ''

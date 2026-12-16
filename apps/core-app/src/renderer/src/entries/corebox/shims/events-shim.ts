@@ -1,4 +1,5 @@
-import type { EventOptions, TuffEvent } from '@talex-touch/utils/transport/event/types'
+import type { EventOptions } from '@talex-touch/utils/transport/event/types'
+import { groupEvents as group } from './event-factory'
 export {
   AppEvents,
   AuthEvents,
@@ -15,35 +16,6 @@ export {
 } from './extra-events-shim'
 
 const S1: EventOptions = { stream: { enabled: true } }
-
-function ev(name: string, options?: EventOptions): TuffEvent<unknown, unknown> {
-  const parts = name.split(':')
-  return Object.freeze({
-    __brand: 'TuffEvent' as const,
-    namespace: parts[0] || 'raw',
-    module: parts[1] || 'event',
-    action: parts.slice(2).join(':') || name,
-    _batch: options?.batch,
-    _stream: options?.stream,
-    _request: undefined,
-    _response: undefined,
-    toString: () => name,
-    toEventName: () => name
-  }) as unknown as TuffEvent<unknown, unknown>
-}
-
-type Spec = Record<string, string | [string, EventOptions]>
-function group<T extends Spec>(
-  prefix: string,
-  spec: T
-): Record<keyof T, TuffEvent<unknown, unknown>> {
-  const out: Record<string, TuffEvent<unknown, unknown>> = {}
-  for (const [k, v] of Object.entries(spec)) {
-    const [suffix, opts] = Array.isArray(v) ? v : [v, undefined]
-    out[k] = ev(prefix ? `${prefix}:${suffix}` : suffix, opts)
-  }
-  return out as Record<keyof T, TuffEvent<unknown, unknown>>
-}
 
 export const CoreBoxEvents = {
   beginner: /*#__PURE__*/ group('beginner:shortcut', { shortcutTriggered: 'triggered' }),

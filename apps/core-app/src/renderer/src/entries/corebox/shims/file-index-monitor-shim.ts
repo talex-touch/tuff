@@ -1,9 +1,9 @@
 import type { FileIndexProgress } from '@talex-touch/utils/transport/events/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { ref } from 'vue'
+import { makeEvent } from './event-factory'
 
-const fileIndexProgressEvent = defineRawEvent<void, AsyncIterable<FileIndexProgress>>(
+const fileIndexProgressEvent = /*#__PURE__*/ makeEvent<void, AsyncIterable<FileIndexProgress>>(
   'app:file-index:progress',
   { stream: { enabled: true } }
 )

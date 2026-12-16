@@ -1,20 +1,11 @@
 <script lang="ts" setup>
 import type { IPlatform, ITouchPlugin } from '@talex-touch/utils/plugin'
-import type { TuffEvent } from '@talex-touch/utils/transport/event/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
 import { PluginEvents } from '@talex-touch/utils/transport/events'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { TxMarkdownView } from '@talex-touch/tuffex/markdown-view'
 import OSIcon from '~/components/icon/OSIcon.vue'
-
-const pluginGetReadmeEvent: TuffEvent<{ name: string }, string> =
-  (
-    PluginEvents.api as typeof PluginEvents.api & {
-      getReadme?: TuffEvent<{ name: string }, string>
-    }
-  ).getReadme ?? defineRawEvent<{ name: string }, string>('plugin:api:get-readme')
 
 const props = defineProps<{
   plugin: ITouchPlugin
@@ -36,7 +27,7 @@ watch(
     lazyReadme.value = ''
     if (!name) return
     try {
-      const fetched = await transport.send(pluginGetReadmeEvent, { name })
+      const fetched = await transport.send(PluginEvents.api.getReadme, { name })
       if (version === readmeRequestVersion && typeof fetched === 'string') {
         lazyReadme.value = fetched
       }
