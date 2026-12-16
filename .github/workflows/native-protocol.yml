@@ -55,7 +55,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.native == 'true' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
