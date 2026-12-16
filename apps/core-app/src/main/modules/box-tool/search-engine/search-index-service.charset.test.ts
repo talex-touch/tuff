@@ -88,9 +88,9 @@ async function lookupItemIds(
 describe('SearchIndexService keyword charset', () => {
   it('keeps keywords from scripts the old veto dropped', async () => {
     const keywords = await prepareKeywords({
-      itemId: 'file:/tmp/i18n',
-      providerId: 'file-provider',
-      type: 'file',
+      itemId: 'app:/tmp/i18n',
+      providerId: 'app-provider',
+      type: 'application',
       name: 'ひらがな',
       keywords: [
         { value: '한글', priority: 1.1 },
@@ -141,9 +141,9 @@ describe('SearchIndexService keyword charset', () => {
 
   it('stores a diacritic-folded twin for accented keywords', async () => {
     const keywords = await prepareKeywords({
-      itemId: 'file:/tmp/resume',
-      providerId: 'file-provider',
-      type: 'file',
+      itemId: 'app:/tmp/resume',
+      providerId: 'app-provider',
+      type: 'application',
       name: 'Résumé',
       keywords: [{ value: 'café', priority: 1.1 }]
     })
@@ -169,9 +169,9 @@ describe('SearchIndexService keyword charset', () => {
 
   it('stops emitting a single-character keyword for multi-word titles', async () => {
     const multiWord = await prepareKeywords({
-      itemId: 'file:/tmp/my-document.txt',
-      providerId: 'file-provider',
-      type: 'file',
+      itemId: 'app:/tmp/my-document',
+      providerId: 'app-provider',
+      type: 'application',
       name: 'My Document'
     })
 
@@ -179,9 +179,9 @@ describe('SearchIndexService keyword charset', () => {
     expect(multiWord).not.toContain('m')
 
     const singleWord = await prepareKeywords({
-      itemId: 'file:/tmp/notes.txt',
-      providerId: 'file-provider',
-      type: 'file',
+      itemId: 'app:/tmp/notes',
+      providerId: 'app-provider',
+      type: 'application',
       name: 'Notes'
     })
 
@@ -202,19 +202,19 @@ describe('SearchIndexService keyword charset', () => {
     await withIndexService(async (service) => {
       await service.indexItems([
         {
-          itemId: 'file:/tmp/café.pdf',
-          providerId: 'file-provider',
-          type: 'file',
-          name: 'café.pdf',
+          itemId: 'app:/tmp/café',
+          providerId: 'app-provider',
+          type: 'application',
+          name: 'café',
           keywords: [{ value: 'café', priority: 1.1 }]
         }
       ])
 
-      await expect(lookupItemIds(service, 'file-provider', 'café')).resolves.toContain(
-        'file:/tmp/café.pdf'
+      await expect(lookupItemIds(service, 'app-provider', 'café')).resolves.toContain(
+        'app:/tmp/café'
       )
-      await expect(lookupItemIds(service, 'file-provider', 'cafe')).resolves.toContain(
-        'file:/tmp/café.pdf'
+      await expect(lookupItemIds(service, 'app-provider', 'cafe')).resolves.toContain(
+        'app:/tmp/café'
       )
     })
   })
@@ -286,17 +286,17 @@ describe('SearchIndexService keyword charset', () => {
     })
   })
 
-  it('emits n-gram entries for filename tokens and recovers typos via lookupByNgrams (B9)', async () => {
+  it('emits n-gram entries for non-file provider tokens and recovers typos via lookupByNgrams (B9)', async () => {
     const keywords = await prepareKeywords({
-      itemId: 'file:/tmp/budget.xlsx',
-      providerId: 'file-provider',
-      type: 'file',
-      name: 'budget.xlsx',
-      extension: '.xlsx'
+      itemId: 'app:/Applications/budget.app',
+      providerId: 'app-provider',
+      type: 'application',
+      name: 'budget.app',
+      extension: '.app'
     })
 
     expect(keywords).toContain('budget')
-    expect(keywords).toContain('budgetxlsx')
+    expect(keywords).toContain('budgetapp')
     // Bigrams for 'budget': bu, ud, dg, ge, et
     expect(keywords).toContain('ng:bu')
     expect(keywords).toContain('ng:ud')
@@ -307,19 +307,52 @@ describe('SearchIndexService keyword charset', () => {
     await withIndexService(async (service) => {
       await service.indexItems([
         {
-          itemId: 'file:/tmp/budget.xlsx',
-          providerId: 'file-provider',
-          type: 'file',
-          name: 'budget.xlsx',
-          extension: '.xlsx'
+          itemId: 'app:/Applications/budget.app',
+          providerId: 'app-provider',
+          type: 'application',
+          name: 'budget.app',
+          extension: '.app'
         }
       ])
 
       // Typo search: 'budgte' (transposed 't' and 'e') shares 'bu', 'ud', 'dg' with 'budget'
-      const ngramResults = await service.lookupByNgrams('file-provider', 'budgte')
+      const ngramResults = await service.lookupByNgrams('app-provider', 'budgte')
       expect(ngramResults).toHaveLength(1)
-      expect(ngramResults[0].itemId).toBe('file:/tmp/budget.xlsx')
+      expect(ngramResults[0].itemId).toBe('app:/Applications/budget.app')
       expect(ngramResults[0].overlapCount).toBeGreaterThanOrEqual(2)
+    })
+  })
+
+  it('retires keyword postings writes completely for file-provider while retaining FTS5', async () => {
+    const keywords = await prepareKeywords({
+      itemId: 'file:/tmp/budget.xlsx',
+      providerId: 'file-provider',
+      type: 'file',
+      name: 'budget.xlsx',
+      extension: '.xlsx',
+      content: 'quarterly budget forecast'
+    })
+    expect(keywords).toEqual([])
+
+    await withIndexService(async (service) => {
+      await service.indexItems([
+        {
+          itemId: 'file:/tmp/budget.xlsx',
+          providerId: 'file-provider',
+          type: 'file',
+          name: 'budget.xlsx',
+          extension: '.xlsx',
+          content: 'quarterly budget forecast'
+        }
+      ])
+
+      await expect(service.lookupByNgrams('file-provider', 'budget')).resolves.toEqual([])
+      await expect(
+        service.listItemKeywords('file-provider', ['file:/tmp/budget.xlsx'])
+      ).resolves.toEqual([])
+      await expect(service.search('file-provider', 'forecast')).resolves.toEqual([
+        expect.objectContaining({ itemId: 'file:/tmp/budget.xlsx' })
+      ])
     })
   })
 })

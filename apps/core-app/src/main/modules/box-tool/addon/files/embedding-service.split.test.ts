@@ -1328,6 +1328,10 @@ describe('EmbeddingService failed text vectors', () => {
     setBroken(false)
     expect(await service.indexFiles([input])).toEqual({ indexed: 1, skipped: 0, failed: 0 })
     setBroken(true)
+    // Unchanged content hits SQLite pre-dedup with zero inference calls.
+    expect(await service.indexFiles([input])).toEqual({ indexed: 1, skipped: 0, failed: 0 })
+    // Once the cached embedding is removed, inference runs again with a fresh retry budget (1 of 3).
+    await service.removeFiles(['1'])
     expect(await service.indexFiles([input])).toEqual({ ...FAILED, retryFileIds: ['1'] })
   })
 

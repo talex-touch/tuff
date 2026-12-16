@@ -144,8 +144,6 @@ describe('FileProviderKeywordBackfillService paging', () => {
 })
 
 describe('FileProviderKeywordBackfillService end-to-end', () => {
-  const providerId = 'file-provider'
-
   async function withSearchIndex(
     run: (service: SearchIndexService, client: Client) => Promise<void>
   ): Promise<void> {
@@ -184,6 +182,7 @@ describe('FileProviderKeywordBackfillService end-to-end', () => {
   }
 
   it('makes keywords the old charset dropped reachable, and rewrites nothing on a retry', async () => {
+    const providerId = 'custom-provider'
     await withSearchIndex(async (searchIndex, client) => {
       const filePath = '/home/me/café rapport.pdf'
       const row = {
@@ -266,6 +265,76 @@ describe('FileProviderKeywordBackfillService end-to-end', () => {
       }
       await expect(service.run()).resolves.toMatchObject({ emitted: 1, failed: 0 })
       expect((await client.execute('SELECT n FROM posting_writes')).rows[0]?.n).toBe(0)
+    })
+  })
+
+  it('drains legacy file-provider keyword_mappings to zero while preserving FTS recall', async () => {
+    const providerId = 'file-provider'
+    await withSearchIndex(async (searchIndex, client) => {
+      const filePath = '/home/me/café rapport.pdf'
+      const row = {
+        id: 1,
+        path: filePath,
+        name: 'café rapport.pdf',
+        displayName: null,
+        extension: '.pdf',
+        type: 'file',
+        isDir: false,
+        mtime: new Date(0),
+        ctime: new Date(0)
+      }
+
+      for (const keyword of ['rapport', 'pdf']) {
+        await client.execute({
+          sql: 'INSERT INTO keyword_mappings (keyword, item_id, provider_id, priority) VALUES (?,?,?,?)',
+          args: [keyword, filePath, providerId, 1.1]
+        })
+      }
+      await client.execute({
+        sql: 'INSERT INTO search_index_meta (provider_id, item_id, keyword_hash) VALUES (?,?,?)',
+        args: [providerId, filePath, 'legacy-charset-hash']
+      })
+
+      const emitRows = async (rows: Array<typeof row>): Promise<void> => {
+        const items = rows
+          .map((entry) =>
+            mapIndexedSourceRecordToSearchIndexItem(
+              mapIndexedFileSourceRecord(entry as never, { sourceId: providerId })
+            )
+          )
+          .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        await searchIndex.indexItems(items)
+      }
+
+      const service = new FileProviderKeywordBackfillService<typeof row>({
+        getAppliedVersion: async () => null,
+        setAppliedVersion: async () => {},
+        isReady: () => true,
+        loadRowsPage: async (afterId) => (afterId === 0 ? [row] : []),
+        emitRows,
+        waitForWriteCapacity: async () => {},
+        logInfo: () => {},
+        logWarn: () => {}
+      })
+
+      await expect(service.run()).resolves.toMatchObject({
+        status: 'completed',
+        scanned: 1,
+        emitted: 1,
+        failed: 0
+      })
+
+      const legacyCount = await client.execute(
+        "SELECT COUNT(*) AS cnt FROM keyword_mappings WHERE provider_id = 'file-provider'"
+      )
+      const postingsCount = await client.execute(
+        "SELECT COUNT(*) AS cnt FROM search_keyword_postings WHERE provider_id = 'file-provider'"
+      )
+      expect(Number(legacyCount.rows[0]?.cnt)).toBe(0)
+      expect(Number(postingsCount.rows[0]?.cnt)).toBe(0)
+      expect(
+        (await searchIndex.search(providerId, 'rapport')).map((entry) => entry.itemId)
+      ).toEqual([filePath])
     })
   })
 })

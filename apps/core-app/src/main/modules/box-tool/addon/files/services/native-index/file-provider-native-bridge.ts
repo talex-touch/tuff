@@ -138,14 +138,15 @@ export class FileProviderNativeBridge {
   }
 
   public isActive(): boolean {
-    return !this.options.isContentIndexingEnabled() && this.service.isReady()
+    return this.service.isReady()
   }
 
   /**
    * True whenever the Rust native arena owns non-content file indexing AND live native incremental
-   * watching (macOS FSEvents), so SQLite full scans, boot passes, and JS `FileSystemWatcher`
-   * streams stay off. Returns false on Windows/Linux or after a native watcher failure so JS
-   * incremental watching remains active.
+   * watching (macOS FSEvents) with content indexing disabled, so SQLite full scans, boot passes,
+   * and JS `FileSystemWatcher` streams stay off. When content indexing is enabled (or on platforms
+   * without native FSEvents), `NativeFileArena` stays active for fast filename/pinyin/fuzzy search
+   * while SQLite/JS watcher pipelines handle content enrichment and live deltas.
    */
   public ownsNonContentIndex(): boolean {
     return !this.options.isContentIndexingEnabled() && this.service.canOwnNonContentIndex()
@@ -156,11 +157,7 @@ export class FileProviderNativeBridge {
   }
 
   public startIfSupported(): Promise<boolean> {
-    if (
-      !this.options.isShuttingDown() &&
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported()
-    ) {
+    if (!this.options.isShuttingDown() && this.service.isSupported()) {
       this.ensureCoverageBridgeRegistered()
       return this.service.start()
     }
@@ -168,11 +165,7 @@ export class FileProviderNativeBridge {
   }
 
   public rebuildIfSupported(): Promise<boolean> {
-    if (
-      !this.options.isShuttingDown() &&
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported()
-    ) {
+    if (!this.options.isShuttingDown() && this.service.isSupported()) {
       this.ensureCoverageBridgeRegistered()
       return this.service.rebuild()
     }
@@ -180,11 +173,7 @@ export class FileProviderNativeBridge {
   }
 
   public syncWatchRootsIfSupported(): Promise<boolean> {
-    if (
-      !this.options.isShuttingDown() &&
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported()
-    ) {
+    if (!this.options.isShuttingDown() && this.service.isSupported()) {
       this.ensureCoverageBridgeRegistered()
       return this.service.syncWatchRoots()
     }
@@ -192,20 +181,26 @@ export class FileProviderNativeBridge {
   }
 
   public upsertFileIfSupported(rawPath: string): Promise<boolean> {
-    if (
-      !this.options.isShuttingDown() &&
-      !this.options.isContentIndexingEnabled() &&
-      this.service.isSupported()
-    ) {
+    if (!this.options.isShuttingDown() && this.service.isSupported()) {
       return this.service.upsertFile(rawPath)
     }
     return Promise.resolve(false)
   }
 
-  public async syncContentIndexingSetting(contentIndexingEnabled: boolean): Promise<void> {
-    if (contentIndexingEnabled) {
-      await this.service.stop()
-    } else if (!this.options.isShuttingDown() && this.service.isSupported()) {
+  public removePathsIfSupported(
+    rawPaths: readonly string[],
+    removedPrefixes: readonly string[] = []
+  ): Promise<boolean> {
+    if (!this.options.isShuttingDown() && this.service.isSupported()) {
+      return this.service.removePaths(rawPaths, removedPrefixes)
+    }
+    return Promise.resolve(false)
+  }
+
+  public async syncContentIndexingSetting(_contentIndexingEnabled: boolean): Promise<void> {
+    // Rust NativeFileArena stays always-on for filename/pinyin/fuzzy search regardless of whether
+    // SQLite content & vector indexing is toggled on or off.
+    if (!this.options.isShuttingDown() && this.service.isSupported() && !this.service.isReady()) {
       this.ensureCoverageBridgeRegistered()
       void this.service.start()
     }
@@ -251,6 +246,10 @@ export class FileProviderNativeBridge {
         hooks.markStartupReady()
         return
       }
+    } else if (this.service.isSupported()) {
+      // Content indexing enabled or non-FSEvents platform: keep NativeFileArena warm in parallel
+      // so filename/pinyin/fuzzy search stays always-on while SQLite handles content/watcher sync.
+      void this.startIfSupported()
     }
     await hooks.runSqliteStartup()
   }
@@ -367,7 +366,7 @@ export class FileProviderNativeBridge {
   public async computeEnrichedIndexStats(
     computeBase: () => Promise<FileIndexStats>
   ): Promise<FileIndexStats> {
-    if (this.isActive()) {
+    if (this.isActive() && !this.options.isContentIndexingEnabled()) {
       const nativeStats = this.service.getStats()
       if (nativeStats) {
         return {
@@ -380,7 +379,17 @@ export class FileProviderNativeBridge {
         }
       }
     }
-    return this.enrichIndexStats(await computeBase())
+    const base = await computeBase()
+    if (this.isActive()) {
+      const nativeStats = this.service.getStats()
+      if (nativeStats && nativeStats.fileCount > base.totalFiles) {
+        return {
+          ...base,
+          totalFiles: nativeStats.fileCount
+        }
+      }
+    }
+    return this.enrichIndexStats(base)
   }
 
   public async searchIfActive(
@@ -405,7 +414,7 @@ export class FileProviderNativeBridge {
   }
 
   private handleIndexMutated(mutation: NativeIndexMutation): void {
-    if (this.options.isShuttingDown() || this.options.isContentIndexingEnabled()) return
+    if (this.options.isShuttingDown()) return
     const commitHub = this.options.commitHub ?? searchIndexCommitHub
 
     if (mutation.kind === 'full-scan') {

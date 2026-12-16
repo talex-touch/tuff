@@ -263,26 +263,7 @@ export function mapFileToTuffItem(
         icon
       }
     },
-    actions: [
-      {
-        id: 'open-file',
-        type: 'open',
-        label: 'Open',
-        primary: true,
-        payload: {
-          path: file.path
-        }
-      },
-      {
-        id: 'open-folder',
-        type: 'open',
-        label: 'Open Folder',
-        payload: {
-          path: path.dirname(file.path)
-        }
-      },
-      ...buildFilePathCopyActions(file.path)
-    ],
+    actions: buildFileItemActions(file.path),
     meta: {
       file: {
         path: file.path,
@@ -297,6 +278,29 @@ export function mapFileToTuffItem(
       }
     }
   }
+}
+
+export function buildFileItemActions(filePath: string): NonNullable<TuffItem['actions']> {
+  return [
+    {
+      id: 'open-file',
+      type: 'open',
+      label: 'Open',
+      primary: true,
+      payload: {
+        path: filePath
+      }
+    },
+    {
+      id: 'open-folder',
+      type: 'open',
+      label: 'Open Folder',
+      payload: {
+        path: path.dirname(filePath)
+      }
+    },
+    ...buildFilePathCopyActions(filePath)
+  ]
 }
 
 function buildFilePathCopyActions(filePath: string): NonNullable<TuffItem['actions']> {

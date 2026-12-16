@@ -27,6 +27,7 @@ import type {
 import type { SearchIndexService } from '../../search-engine/search-index-service'
 import type { ProviderContext } from '../../search-engine/types'
 import { existsSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
@@ -3589,8 +3590,12 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     let pendingUpdated = false
 
     for (const app of missingApps) {
-      // First check if file actually exists on disk
-      if (existsSync(app.path)) {
+      // First check if file actually exists on disk (async to keep main thread non-blocking)
+      const appExists = await fsPromises
+        .access(app.path)
+        .then(() => true)
+        .catch(() => false)
+      if (appExists) {
         // File exists, remove from pending if present
         if (pendingDeletions.has(app.uniqueId)) {
           logApp(

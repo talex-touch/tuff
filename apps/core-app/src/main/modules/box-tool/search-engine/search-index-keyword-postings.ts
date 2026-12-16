@@ -20,6 +20,12 @@ import type { SearchIndexWriteTx } from './search-index-document-store'
 const PRIORITY_EPSILON = 0.0001
 const INSERT_CHUNK_ROWS = 200
 /** Progress rows of the current pass of `moveLegacyKeywords`; a reset of the index forgets them. */
+export const RETIRED_KEYWORD_POSTINGS_PROVIDERS: ReadonlySet<string> = new Set(['file-provider'])
+
+export function isKeywordPostingsRetiredProvider(providerId: string): boolean {
+  return RETIRED_KEYWORD_POSTINGS_PROVIDERS.has(providerId)
+}
+
 export const LEGACY_MOVE_TASKS = {
   lastDocId: 'legacy-keyword-move:doc-id',
   lastRowId: 'legacy-keyword-move:row-id'
@@ -223,6 +229,9 @@ export async function moveLegacyKeywords(
     { providerId: string; itemId: string; keywords: Map<string, number> }
   >()
   for (const row of rows) {
+    // Retired providers (file-provider) no longer store keyword postings — Rust NativeFileArena
+    // owns filename/pinyin/fuzzy recall. Drop legacy rows directly without copying into postings.
+    if (isKeywordPostingsRetiredProvider(row.providerId)) continue
     const key = JSON.stringify([row.providerId, row.itemId])
     let document = documents.get(key)
     if (document === undefined) {

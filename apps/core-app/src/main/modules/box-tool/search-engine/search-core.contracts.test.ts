@@ -2058,7 +2058,7 @@ describe('SearchEngineCore facade contracts', () => {
     expect(harness.searchCache.has('stale-search-revision')).toBe(false)
   })
 
-  it('does not reuse an identical query cache entry after an index commit revision advances', async () => {
+  it('preserves query cache across unrelated provider commits and invalidates when a participating provider commits', async () => {
     const search = vi.fn(
       async () =>
         ({ items: [buildItem('revision-item', 'revision-provider', 'Revision result')] }) as never
@@ -2070,13 +2070,104 @@ describe('SearchEngineCore facade contracts', () => {
     const first = core.startSearch(query, { caller: { kind: 'core-box', id: 'revision-first' } })
     await first.result
     await first.completed
-    searchIndexCommitHub.markCommitted(['file-provider'])
 
-    const second = core.startSearch(query, { caller: { kind: 'core-box', id: 'revision-second' } })
-    await second.result
-    await second.completed
+    // Background file-provider commits must not evict an unrelated provider's cached query.
+    searchIndexCommitHub.markCommitted(['file-provider'])
+    const stillCached = core.startSearch(query, {
+      caller: { kind: 'core-box', id: 'revision-still-cached' }
+    })
+    await stillCached.result
+    await stillCached.completed
+    expect(search).toHaveBeenCalledTimes(1)
+
+    // Committing a participating provider invalidates the cache entry immediately.
+    searchIndexCommitHub.markCommitted(['revision-provider'])
+    const afterCommit = core.startSearch(query, {
+      caller: { kind: 'core-box', id: 'revision-second' }
+    })
+    await afterCommit.result
+    await afterCommit.completed
 
     expect(search).toHaveBeenCalledTimes(2)
+  })
+
+  it('auto-cancels a superseded in-flight search from the same interactive caller', async () => {
+    const firstEntered = Promise.withResolvers<void>()
+    const firstAborted = Promise.withResolvers<void>()
+    const provider = {
+      id: 'cancel-contract-provider',
+      name: 'cancel-contract-provider',
+      priority: 'fast' as const,
+      supportedInputTypes: ['text'],
+      type: 'app',
+      onSearch: vi.fn(async (query: TuffQuery, signal: AbortSignal) => {
+        if (query.text === 'first-keystroke') {
+          firstEntered.resolve()
+          return await new Promise<TuffSearchResult>((resolve) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                firstAborted.resolve()
+                resolve(new TuffSearchResultBuilder(query).setItems([]).build())
+              },
+              { once: true }
+            )
+          })
+        }
+        return new TuffSearchResultBuilder(query)
+          .setItems([buildItem('second-item', 'cancel-contract-provider', 'Second keystroke')])
+          .build()
+      })
+    }
+    core.registerProvider(provider as never)
+    core.activateProviders([{ id: 'cancel-contract-provider' }] as IProviderActivate[])
+
+    const caller = { kind: 'core-box' as const, id: 'core-box:rapid-typer', senderId: 42 }
+    const first = core.startSearch({ inputs: [], text: 'first-keystroke' } as TuffQuery, { caller })
+    await firstEntered.promise
+
+    const second = core.startSearch({ inputs: [], text: 'second-keystroke' } as TuffQuery, {
+      caller
+    })
+    await firstAborted.promise
+    const secondResult = await second.result
+    await Promise.all([first.completed, second.completed])
+
+    expect(secondResult.items.map((item) => item.id)).toEqual(['second-item'])
+  })
+
+  it('narrows a non-truncated monotonic prefix cache entry without re-running providers', async () => {
+    const appSearch = vi.fn(async (query: TuffQuery) =>
+      new TuffSearchResultBuilder(query)
+        .setItems([
+          buildItem('app-chrome', 'app-provider', 'Google Chrome'),
+          buildItem('app-chromium', 'app-provider', 'Chromium')
+        ])
+        .build()
+    )
+    core.unregisterProvider('app-provider')
+    core.registerProvider(buildProvider('app-provider', appSearch as never) as never)
+    core.activateProviders([{ id: 'app-provider' }] as IProviderActivate[])
+
+    const parent = core.startSearch({ inputs: [], text: 'chrom' } as TuffQuery, {
+      caller: { kind: 'core-box', id: 'prefix-parent' }
+    })
+    expect((await parent.result).items.map((item) => item.id).sort()).toEqual([
+      'app-chrome',
+      'app-chromium'
+    ])
+    await parent.completed
+    expect(appSearch).toHaveBeenCalledTimes(1)
+
+    // Typing 'chrome' narrows the cached 'chrom' result set with zero extra provider calls.
+    const narrowed = core.startSearch({ inputs: [], text: 'chrome' } as TuffQuery, {
+      caller: { kind: 'core-box', id: 'prefix-child' }
+    })
+    const narrowedResult = await narrowed.result
+    await narrowed.completed
+
+    expect(appSearch).toHaveBeenCalledTimes(1)
+    expect(narrowedResult.items.map((item) => item.id)).toEqual(['app-chrome'])
   })
 
   /**

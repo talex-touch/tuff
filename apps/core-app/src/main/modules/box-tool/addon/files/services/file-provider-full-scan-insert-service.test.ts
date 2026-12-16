@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { UpsertFileRecord } from '../../../search-engine/search-index-writer'
 import {
+  FULL_SCAN_BULK_BATCH_MAX,
   FileProviderFullScanInsertService,
   resolveFullScanPacingMs
 } from './file-provider-full-scan-insert-service'
@@ -17,58 +18,46 @@ const records: UpsertFileRecord[] = Array.from({ length: 21 }, (_, index) => ({
 }))
 
 describe('full scan insertion ownership and pacing', () => {
-  it('caps an oversized adaptive batch and does not persist another slice before publication and pacing', async () => {
-    const persisted: string[] = []
-    const publicationEntered = Promise.withResolvers<void>()
-    const publicationReleased = Promise.withResolvers<void>()
+  it('supports up to 500-row bulk transactions and caps oversized batches cleanly', async () => {
+    const bulkRecords: UpsertFileRecord[] = Array.from({ length: 520 }, (_, index) => ({
+      path: `/root/${index}.txt`,
+      name: `${index}.txt`,
+      size: index,
+      mtime: new Date(1000),
+      ctime: new Date(1000),
+      lastIndexedAt: new Date(2000),
+      isDir: false,
+      type: 'file'
+    }))
+    const chunkSizes: number[] = []
     let clock = 0
-    let needsPause = false
     const service = new FileProviderFullScanInsertService<undefined>({
-      getBatchSize: () => 50,
+      getBatchSize: () => 800,
       recordBatchDuration: () => undefined,
       waitForIdle: async () => undefined,
+      isForegroundSearchActive: () => false,
       persistAndEmitBatch: async (chunk) => {
-        if (chunk.length > 10) throw new Error('worker transaction exceeds source slice limit')
-        if (needsPause) throw new Error('next write arrived before cooperative pause')
-        const admitted = chunk.filter((record) => record.path !== '/root/6.txt')
-        persisted.push(...admitted.map((record) => record.path))
-        clock += 10
-        if (chunk[0].path === '/root/0.txt') {
-          publicationEntered.resolve()
-          await publicationReleased.promise
+        if (chunk.length > FULL_SCAN_BULK_BATCH_MAX) {
+          throw new Error('worker transaction exceeds bulk slice limit')
         }
-        needsPause = true
-        return { insertedCount: admitted.length, workerCpuMicros: 1000 }
+        chunkSizes.push(chunk.length)
+        clock += 10
+        return { insertedCount: chunk.length, workerCpuMicros: 1000 }
       },
       emitProgress: () => undefined,
       sleep: async (duration) => {
         clock += duration
-        needsPause = false
       },
       now: () => clock,
       formatDuration: (duration) => `${duration}ms`,
       logInfo: () => undefined,
       logDebug: () => undefined
     })
-    const operation = service.execute('/root', records, undefined)
-    try {
-      await publicationEntered.promise
-      expect(persisted).toEqual(
-        records
-          .slice(0, 10)
-          .filter((record) => record.path !== '/root/6.txt')
-          .map((record) => record.path)
-      )
-      publicationReleased.resolve()
-      expect(await operation).toEqual({ insertedCount: 20 })
-      expect(persisted).toEqual(
-        records.filter((record) => record.path !== '/root/6.txt').map((record) => record.path)
-      )
-      expect(clock).toBe(780)
-    } finally {
-      publicationReleased.resolve()
-      await operation
-    }
+
+    expect(await service.execute('/root', bulkRecords, undefined)).toEqual({ insertedCount: 520 })
+    expect(chunkSizes).toEqual([500, 20])
+    // Zero artificial 250ms sleep when idle and batches are fast.
+    expect(clock).toBe(20)
   })
 
   it('stops at the committed boundary when cooperative pacing is cancelled', async () => {
@@ -78,6 +67,7 @@ describe('full scan insertion ownership and pacing', () => {
       getBatchSize: () => 10,
       recordBatchDuration: () => undefined,
       waitForIdle: async () => undefined,
+      isForegroundSearchActive: () => false,
       persistAndEmitBatch: async (chunk) => {
         persisted.push(...chunk.map((record) => record.path))
         return { insertedCount: chunk.length, workerCpuMicros: 1000 }
@@ -106,6 +96,7 @@ describe('full scan insertion ownership and pacing', () => {
         idleEntered.resolve()
         await idleReleased.promise
       },
+      isForegroundSearchActive: () => false,
       persistAndEmitBatch: async (chunk) => {
         persisted.push(...chunk.map((record) => record.path))
         return { insertedCount: chunk.length, workerCpuMicros: 1000 }
@@ -131,28 +122,27 @@ describe('full scan insertion ownership and pacing', () => {
   })
 
   it.each([
-    { name: 'fast transaction still cooperates', batchMs: 20, cpu: 1000, expected: 250 },
-    { name: 'just below proportional backoff', batchMs: 249, cpu: 1000, expected: 250 },
-    { name: 'at proportional backoff boundary', batchMs: 250, cpu: 1000, expected: 250 },
-    { name: 'slow transaction proportional gap', batchMs: 350, cpu: 1000, expected: 350 },
-    { name: 'proportional gap cap', batchMs: 1500, cpu: 1000, expected: 1000 },
     {
-      name: 'CPU duty budget dominates gap',
-      batchMs: 100,
-      cpu: 350_000,
-      expected: 900,
-      tolerance: 1
+      name: 'idle fast bulk transaction runs at full speed (0ms sleep)',
+      batchMs: 20,
+      fg: false,
+      expected: 0
     },
     {
-      name: 'CPU budget is not truncated by proportional cap',
-      batchMs: 100,
-      cpu: 700_000,
-      expected: 1900,
-      tolerance: 1
-    }
-  ])('preserves $name', (row) => {
-    const pause = resolveFullScanPacingMs(row.batchMs, row.cpu)
-    expect(pause).toBeGreaterThanOrEqual(row.expected)
-    expect(pause).toBeLessThanOrEqual(row.expected + (row.tolerance ?? 0))
+      name: 'idle slow bulk transaction gets a 16ms breather',
+      batchMs: 300,
+      fg: false,
+      expected: 16
+    },
+    { name: 'foreground search triggers minimum 50ms yield', batchMs: 10, fg: true, expected: 50 },
+    {
+      name: 'foreground search scales proportionally up to 250ms',
+      batchMs: 120,
+      fg: true,
+      expected: 120
+    },
+    { name: 'foreground search yield caps at 250ms', batchMs: 1500, fg: true, expected: 250 }
+  ])('resolves $name', (row) => {
+    expect(resolveFullScanPacingMs(row.batchMs, 1000, row.fg)).toBe(row.expected)
   })
 })

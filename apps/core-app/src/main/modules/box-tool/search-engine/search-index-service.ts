@@ -27,7 +27,9 @@ import {
   type SearchIndexWriteTx
 } from './search-index-document-store'
 import {
+  deleteKeywordPostings,
   deleteProviderKeywordPostings,
+  isKeywordPostingsRetiredProvider,
   keywordRowsSource,
   writeKeywordPostings
 } from './search-index-keyword-postings'
@@ -144,6 +146,22 @@ export interface LoadedFileCandidateRow {
   file: typeof schema.files.$inferSelect
   extensionKey: string | null
   extensionValue: string | null
+}
+
+interface RawLoadedFileRow {
+  id: number
+  path: string
+  name: string
+  displayName: string | null
+  extension: string | null
+  size: number | null
+  mtime: number | string
+  ctime: number | string
+  lastIndexedAt: number | string
+  isDir: number | boolean
+  type: string
+  content: string | null
+  embeddingStatus: string
 }
 
 /** A `files` row as deferred enrichment recovery hands it to the indexing scheduler. */
@@ -833,6 +851,9 @@ export class SearchIndexService {
     return await this.scheduleWrite('search-index.orphan-keywords', async () => {
       if (this.canRunMaintenance?.() === false) return 0
       await this.ensureInitialized()
+      if (isKeywordPostingsRetiredProvider(sourceId)) {
+        return (await this.documentStore.cleanupRetiredProviderPostings(sourceId, limit)).removed
+      }
       return (await this.documentStore.cleanupOrphanKeywords(sourceId, limit)).removed
     })
   }
@@ -846,6 +867,17 @@ export class SearchIndexService {
       const pending = await this.documentStore.pendingMaintenanceNotifications()
       if (pending.length > 0)
         return { processed: 0, done: false, deferred: false, notifications: pending }
+      if (isKeywordPostingsRetiredProvider(sourceId)) {
+        const retired = await this.documentStore.cleanupRetiredProviderPostings(sourceId, limit)
+        if (!retired.done || retired.processed > 0) {
+          return {
+            processed: retired.processed,
+            done: false,
+            deferred: false,
+            notifications: await this.documentStore.pendingMaintenanceNotifications()
+          }
+        }
+      }
       const mapping = await this.documentStore.backfill(limit)
       if (mapping.done) this.providerMetaCoverageComplete.clear()
       if (!mapping.done || mapping.processed > 0) {
@@ -1109,7 +1141,9 @@ export class SearchIndexService {
 
   /**
    * Offload candidate file row hydration from Electron main thread to read worker.
-   * Performs LEFT JOIN on files and file_extensions within the search database read home.
+   * Splits `files` (+ FTS content) from `file_extensions` into two bounded queries so
+   * `files.content` is read and serialized over worker IPC once per file instead of once
+   * per extension row.
    */
   async loadFileCandidatesByPaths(
     paths: string[],
@@ -1135,11 +1169,8 @@ export class SearchIndexService {
         f.is_dir AS isDir,
         f.type AS type,
         COALESCE(f.content, NULLIF(si.content, '')) AS content,
-        f.embedding_status AS embeddingStatus,
-        fe.key AS extensionKey,
-        fe.value AS extensionValue
+        f.embedding_status AS embeddingStatus
       FROM files f
-      LEFT JOIN file_extensions fe ON f.id = fe.file_id
       LEFT JOIN search_index_meta sim ON sim.provider_id = 'file-provider' AND sim.item_id = f.path
       LEFT JOIN search_index si ON si.rowid = sim.fts_rowid
       WHERE (+f.type = 'file' OR +f.type = 'directory')
@@ -1148,48 +1179,13 @@ export class SearchIndexService {
           sql`, `
         )})
     `
-    const rows = await this.readAll<{
-      id: number
-      path: string
-      name: string
-      displayName: string | null
-      extension: string | null
-      size: number | null
-      mtime: number | string
-      ctime: number | string
-      lastIndexedAt: number | string
-      isDir: number | boolean
-      type: string
-      content: string | null
-      embeddingStatus: string
-      extensionKey: string | null
-      extensionValue: string | null
-    }>(query, signal)
-
-    signal?.throwIfAborted()
-    return rows.map((row) => ({
-      file: {
-        id: row.id,
-        path: row.path,
-        name: row.name,
-        displayName: row.displayName ?? null,
-        extension: row.extension ?? null,
-        size: row.size ?? null,
-        mtime: fileTimestampFromSeconds(row.mtime),
-        ctime: fileTimestampFromSeconds(row.ctime),
-        lastIndexedAt: fileTimestampFromSeconds(row.lastIndexedAt),
-        isDir: Boolean(row.isDir),
-        type: row.type,
-        content: row.content ?? null,
-        embeddingStatus: (row.embeddingStatus as 'none' | 'pending' | 'completed') || 'none'
-      },
-      extensionKey: row.extensionKey ?? null,
-      extensionValue: row.extensionValue ?? null
-    }))
+    const fileRows = await this.readAll<RawLoadedFileRow>(query, signal)
+    return await this.hydrateFileCandidateExtensions(fileRows, signal)
   }
 
   /**
    * Offload semantic recall candidate row hydration from Electron main thread to read worker.
+   * Splits `files` (+ FTS content) from `file_extensions` to avoid N-way content duplication.
    */
   async loadFileCandidatesByIds(
     ids: number[],
@@ -1215,11 +1211,8 @@ export class SearchIndexService {
         f.is_dir AS isDir,
         f.type AS type,
         COALESCE(f.content, NULLIF(si.content, '')) AS content,
-        f.embedding_status AS embeddingStatus,
-        fe.key AS extensionKey,
-        fe.value AS extensionValue
+        f.embedding_status AS embeddingStatus
       FROM files f
-      LEFT JOIN file_extensions fe ON f.id = fe.file_id
       LEFT JOIN search_index_meta sim ON sim.provider_id = 'file-provider' AND sim.item_id = f.path
       LEFT JOIN search_index si ON si.rowid = sim.fts_rowid
       WHERE +f.type = 'file'
@@ -1228,27 +1221,58 @@ export class SearchIndexService {
           sql`, `
         )})
     `
-    const rows = await this.readAll<{
-      id: number
-      path: string
-      name: string
-      displayName: string | null
-      extension: string | null
-      size: number | null
-      mtime: number | string
-      ctime: number | string
-      lastIndexedAt: number | string
-      isDir: number | boolean
-      type: string
-      content: string | null
-      embeddingStatus: string
+    const fileRows = await this.readAll<RawLoadedFileRow>(query, signal)
+    return await this.hydrateFileCandidateExtensions(fileRows, signal)
+  }
+
+  private async hydrateFileCandidateExtensions(
+    fileRows: RawLoadedFileRow[],
+    signal?: AbortSignal
+  ): Promise<LoadedFileCandidateRow[]> {
+    signal?.throwIfAborted()
+    if (fileRows.length === 0) return []
+
+    const fileIds = Array.from(new Set(fileRows.map((row) => row.id)))
+    const extensionRows = await this.readAll<{
+      fileId: number
       extensionKey: string | null
       extensionValue: string | null
-    }>(query, signal)
-
+    }>(
+      sql`
+        SELECT
+          fe.file_id AS fileId,
+          fe.key AS extensionKey,
+          fe.value AS extensionValue
+        FROM file_extensions fe
+        WHERE fe.file_id IN (${sql.join(
+          fileIds.map((id) => sql`${id}`),
+          sql`, `
+        )})
+      `,
+      signal
+    )
     signal?.throwIfAborted()
-    return rows.map((row) => ({
-      file: {
+
+    const extensionsByFileId = new Map<
+      number,
+      Array<{ extensionKey: string | null; extensionValue: string | null }>
+    >()
+    for (const extRow of extensionRows) {
+      const id = Number(extRow.fileId)
+      let bucket = extensionsByFileId.get(id)
+      if (!bucket) {
+        bucket = []
+        extensionsByFileId.set(id, bucket)
+      }
+      bucket.push({
+        extensionKey: extRow.extensionKey ?? null,
+        extensionValue: extRow.extensionValue ?? null
+      })
+    }
+
+    const hydrated: LoadedFileCandidateRow[] = []
+    for (const row of fileRows) {
+      const file: LoadedFileCandidateRow['file'] = {
         id: row.id,
         path: row.path,
         name: row.name,
@@ -1262,10 +1286,25 @@ export class SearchIndexService {
         type: row.type,
         content: row.content ?? null,
         embeddingStatus: (row.embeddingStatus as 'none' | 'pending' | 'completed') || 'none'
-      },
-      extensionKey: row.extensionKey ?? null,
-      extensionValue: row.extensionValue ?? null
-    }))
+      }
+      const exts = extensionsByFileId.get(row.id)
+      if (exts && exts.length > 0) {
+        for (const ext of exts) {
+          hydrated.push({
+            file,
+            extensionKey: ext.extensionKey,
+            extensionValue: ext.extensionValue
+          })
+        }
+      } else {
+        hydrated.push({
+          file,
+          extensionKey: null,
+          extensionValue: null
+        })
+      }
+    }
+    return hydrated
   }
 
   /**
@@ -1558,32 +1597,41 @@ export class SearchIndexService {
     await this.ensureInitialized()
     signal?.throwIfAborted()
 
-    const overlapByItem = new Map<string, number>()
-    for (const seed of seeds) {
-      // The legacy arm stays pinned: without statistics SQLite walked the provider's rows on the
-      // three-column index instead. Retiring that index has to wait for the table to drain.
-      const rows = await this.readAll<{ itemId: string }>(
-        sql`SELECT m.item_id AS itemId
-            FROM search_keyword_postings p
-            JOIN search_index_meta m ON m.doc_id = p.doc_id AND m.provider_id = p.provider_id
-            WHERE p.provider_id = ${providerId}
-              AND p.keyword = ${seed}
-            UNION ALL
-            SELECT item_id AS itemId
-            FROM keyword_mappings INDEXED BY idx_keyword_mappings_provider_keyword
-            WHERE provider_id = ${providerId}
-              AND keyword = ${seed}
-            LIMIT ${resultLimit}`,
-        signal
-      )
-      for (const row of rows) {
-        overlapByItem.set(row.itemId, (overlapByItem.get(row.itemId) ?? 0) + 1)
+    const seedParams = sql.join(
+      seeds.map((seed) => sql`${seed}`),
+      sql`, `
+    )
+    const rowLimit = Math.max(resultLimit, resultLimit * seeds.length)
+    // Batched single-roundtrip multi-seek: SQLite evaluates `keyword IN (?, ...)` directly through
+    // the postings PK and pinned legacy index with zero table/subquery scan or temp B-trees.
+    const rows = await this.readAll<{ itemId: string; seed: string }>(
+      sql`SELECT m.item_id AS itemId, p.keyword AS seed
+          FROM search_keyword_postings p
+          JOIN search_index_meta m ON m.doc_id = p.doc_id AND m.provider_id = p.provider_id
+          WHERE p.provider_id = ${providerId}
+            AND p.keyword IN (${seedParams})
+          UNION ALL
+          SELECT item_id AS itemId, keyword AS seed
+          FROM keyword_mappings INDEXED BY idx_keyword_mappings_provider_keyword
+          WHERE provider_id = ${providerId}
+            AND keyword IN (${seedParams})
+          LIMIT ${rowLimit}`,
+      signal
+    )
+    signal?.throwIfAborted()
+
+    const matchedSeedsByItem = new Map<string, Set<string>>()
+    for (const row of rows) {
+      let matched = matchedSeedsByItem.get(row.itemId)
+      if (!matched) {
+        matched = new Set()
+        matchedSeedsByItem.set(row.itemId, matched)
       }
-      signal?.throwIfAborted()
+      matched.add(row.seed)
     }
 
-    return [...overlapByItem]
-      .map(([itemId, overlapCount]) => ({ itemId, overlapCount }))
+    return [...matchedSeedsByItem]
+      .map(([itemId, matched]) => ({ itemId, overlapCount: matched.size }))
       .sort(
         (left, right) =>
           right.overlapCount - left.overlapCount || left.itemId.localeCompare(right.itemId)
@@ -1758,6 +1806,7 @@ export class SearchIndexService {
       tags,
       path,
       content,
+      prefix = '2 3',
       tokenize = 'unicode61 remove_diacritics 2'
     )`)
     return tableInfo.length === 0
@@ -1854,8 +1903,19 @@ export class SearchIndexService {
     doc: PreparedIndexDocument,
     state: SearchIndexDocumentState
   ): Promise<void> {
-    const shouldUpdateKeywords = state.meta?.keywordHash !== doc.keywordHash
+    const retiredPostings = isKeywordPostingsRetiredProvider(doc.providerId)
+    const hadLegacyKeywordHash = Boolean(state.meta?.keywordHash)
+    const shouldUpdateKeywords = !retiredPostings && state.meta?.keywordHash !== doc.keywordHash
     const docId = await this.documentStore.apply(tx, doc, state)
+    if (retiredPostings) {
+      if (hadLegacyKeywordHash) {
+        await deleteKeywordPostings(tx, [docId])
+        await tx.run(
+          sql`DELETE FROM keyword_mappings WHERE provider_id = ${doc.providerId} AND item_id = ${doc.itemId}`
+        )
+      }
+      return
+    }
     if (shouldUpdateKeywords) {
       await writeKeywordPostings(
         tx,
@@ -1971,6 +2031,51 @@ export class SearchIndexService {
     if (nameCompact.length > 1) {
       // Compact form without spaces receives 1.1 >= NGRAM_SOURCE_MIN_PRIORITY to generate bigrams across token boundaries
       this.appendKeyword(keywordMap, nameCompact, 1.1)
+    }
+
+    const retiredPostings = isKeywordPostingsRetiredProvider(item.providerId)
+
+    // For retired-postings providers (file-provider), Rust NativeFileArena owns filename/pinyin/fuzzy
+    // recall; skip SQLite keyword posting & n-gram expansion completely while preserving FTS5 fields.
+    if (retiredPostings) {
+      const ftsKeywordTerms: string[] = []
+      if (item.extension) {
+        const ext = item.extension.trim().toLowerCase()
+        if (ext) {
+          ftsKeywordTerms.push(ext)
+          const extNoDot = ext.replace(/^\./, '')
+          if (extNoDot && extNoDot !== ext) ftsKeywordTerms.push(extNoDot)
+        }
+      }
+      if (item.aliases) {
+        for (const alias of item.aliases) {
+          const normalized = alias.value.trim().toLowerCase()
+          if (normalized) ftsKeywordTerms.push(normalized)
+        }
+      }
+      if (item.keywords) {
+        for (const keyword of item.keywords) {
+          const normalized = keyword.value.trim().toLowerCase()
+          if (normalized) ftsKeywordTerms.push(normalized)
+        }
+      }
+      const tags = (item.tags || []).map((tag) => tag.toLowerCase()).join(' ')
+      const document: PreparedIndexDocument = {
+        itemId: item.itemId,
+        providerId: item.providerId,
+        type: item.type,
+        title: titleSource,
+        titleCompact: nameCompact,
+        keywords: ftsKeywordTerms.join(' '),
+        tags,
+        path: item.path?.toLowerCase() ?? '',
+        content: item.content?.toLowerCase() ?? '',
+        keywordEntries: [],
+        keywordHash: '',
+        documentHash: ''
+      }
+      document.documentHash = buildSearchIndexDocumentHash(document)
+      return document
     }
 
     const acronym = this.generateAcronym(titleSource)

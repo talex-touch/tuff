@@ -4,7 +4,23 @@ import { appTaskGate } from '../../../service/app-task-gate'
 const foregroundSearches = new Set<string>()
 const MAINTENANCE_IDLE_POLL_MS = 100
 
+/**
+ * Lock-free foreground-search counter backed by SharedArrayBuffer/Atomics so bulk ingestion
+ * loops (main thread or worker threads) can yield immediately without IPC or locks whenever
+ * the user is actively typing in CoreBox.
+ */
+const foregroundSearchFlagBuffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+const foregroundSearchFlagView = new Int32Array(foregroundSearchFlagBuffer)
+
 let lastSearchActivityAt = 0
+
+export function getForegroundSearchFlagBuffer(): SharedArrayBuffer {
+  return foregroundSearchFlagBuffer
+}
+
+export function isForegroundSearchFlagActive(view: Int32Array = foregroundSearchFlagView): boolean {
+  return Atomics.load(view, 0) > 0
+}
 
 export function markSearchActivity(at = Date.now()): void {
   lastSearchActivityAt = at
@@ -20,16 +36,24 @@ export function getLastSearchActivityAt(): number {
 }
 
 export function beginForegroundSearchActivity(sessionId: string): void {
-  foregroundSearches.add(sessionId)
+  if (!foregroundSearches.has(sessionId)) {
+    foregroundSearches.add(sessionId)
+    Atomics.add(foregroundSearchFlagView, 0, 1)
+  }
   markSearchActivity()
 }
 
 export function endForegroundSearchActivity(sessionId: string): void {
-  foregroundSearches.delete(sessionId)
+  if (foregroundSearches.delete(sessionId)) {
+    const prev = Atomics.sub(foregroundSearchFlagView, 0, 1)
+    if (prev <= 1) {
+      Atomics.store(foregroundSearchFlagView, 0, foregroundSearches.size)
+    }
+  }
 }
 
 export function hasActiveForegroundSearches(): boolean {
-  return foregroundSearches.size > 0
+  return Atomics.load(foregroundSearchFlagView, 0) > 0 || foregroundSearches.size > 0
 }
 
 export function isIndexMaintenanceIdle(): boolean {

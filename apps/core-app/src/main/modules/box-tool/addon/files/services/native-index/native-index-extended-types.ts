@@ -22,7 +22,15 @@ export interface ExtendedFileIndexCapabilities extends FileIndexCapabilities {
   hasDeltaWal?: boolean
   hasUnifiedCatalog?: boolean
   hasVectorStore?: boolean
+  hasVectorIndex?: boolean
   hasContentIndex?: boolean
+  scannerBackend?: 'getattrlistbulk' | 'findfirstfileexw' | 'readdir'
+}
+
+export interface NativeCancelTokenHandle {
+  cancel: () => void
+  isCancelled: () => boolean
+  reset: () => void
 }
 
 export interface NativeWalStats {
@@ -52,6 +60,7 @@ export interface ExtendedNativeArenaSearchOptions extends NativeArenaSearchOptio
   watchRoots?: string[]
   verifyFilter?: NativeScanFilterOptions
   candidatePoolLimit?: number
+  searchId?: number
 }
 
 export interface ExtendedNativeArenaSearchMatchItem extends NativeArenaSearchMatchItem {
@@ -63,6 +72,7 @@ export interface ExtendedNativeArenaSearchMatchItem extends NativeArenaSearchMat
 export interface ExtendedNativeArenaSearchResult extends Omit<NativeArenaSearchResult, 'items'> {
   items: ExtendedNativeArenaSearchMatchItem[]
   stalePaths?: string[]
+  cancelled?: boolean
 }
 
 export interface ExtendedNativeArenaReconcileOptions extends NativeArenaReconcileOptions {
@@ -81,8 +91,12 @@ export interface ExtendedNativeFileArenaHandle extends Omit<
 > {
   search: (
     query: string,
-    options?: ExtendedNativeArenaSearchOptions
+    options?: ExtendedNativeArenaSearchOptions,
+    cancelToken?: NativeCancelTokenHandle
   ) => Promise<ExtendedNativeArenaSearchResult>
+  cancelSearch?: (searchId: number) => boolean
+  cancelAllSearches?: () => number
+  compactIfNeededAsync?: () => Promise<boolean>
   reconcileSubtrees?: (
     dirs: string[],
     extraUpserts: NativeDeltaEntry[],
@@ -204,6 +218,8 @@ export interface NativeVectorSearchOptions {
   sourceType?: string
   model?: string
   dedupeBySourceId?: boolean
+  rerankCandidates?: number
+  exactOnly?: boolean
 }
 
 export interface NativeVectorSearchHit {
@@ -227,12 +243,16 @@ export interface NativeVectorStats {
   activeCount: number
   dims: number
   slabBytes: number
+  bqBytes?: number
 }
 
 export interface NativeVectorStoreHandle {
   upsert: (item: NativeVectorEntryInput) => boolean
   upsertBatch: (items: NativeVectorEntryInput[]) => number
+  upsertBatchAsync?: (items: NativeVectorEntryInput[]) => Promise<number>
   removeById: (id: string) => boolean
+  removeBatch?: (ids: string[]) => number
+  removeBatchAsync?: (ids: string[]) => Promise<number>
   removeBySourceId: (sourceId: string) => number
   clear: () => void
   compact?: () => void
@@ -242,15 +262,40 @@ export interface NativeVectorStoreHandle {
   ) => NativeVectorSearchResult
   searchAsync?: (
     queryVector: Float32Array | number[],
-    options?: NativeVectorSearchOptions
+    options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle
   ) => Promise<NativeVectorSearchResult>
   saveSnapshot?: (snapshotPath: string) => number
+  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot?: (snapshotPath: string) => NativeVectorStats
+  loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeVectorStats>
+  getStats: () => NativeVectorStats
+}
+
+export interface NativeVectorIndexHandle {
+  upsertBatch: (items: NativeVectorEntryInput[]) => Promise<number>
+  removeBatch: (ids: string[]) => Promise<number>
+  removeBySourceId: (sourceId: string) => Promise<number> | number
+  search: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle
+  ) => Promise<NativeVectorSearchResult>
+  searchSync: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions
+  ) => NativeVectorSearchResult
+  saveSnapshot: (snapshotPath: string) => Promise<number>
+  loadSnapshot: (snapshotPath: string) => Promise<NativeVectorStats>
+  compact: () => Promise<void> | void
+  clear: () => void
   getStats: () => NativeVectorStats
 }
 
 export interface ExtendedFileIndexModule {
   getFileIndexSupport?: () => ExtendedFileIndexCapabilities
+  createNativeCancelToken?: () => NativeCancelTokenHandle | null
   createNativeUnifiedCatalog?: () => NativeUnifiedCatalogHandle | null
   createNativeVectorStore?: (dims?: number) => NativeVectorStoreHandle | null
+  createNativeVectorIndex?: (dims?: number) => NativeVectorIndexHandle | null
 }

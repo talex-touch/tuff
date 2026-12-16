@@ -105,6 +105,12 @@ beforeEach(async () => {
       path
     }
   ])
+  // Seed a legacy keyword_mappings row for file-provider (which no longer writes new postings)
+  // to verify transactional deletion and rollback of any remaining pre-migration rows.
+  await client.execute({
+    sql: 'INSERT INTO keyword_mappings (keyword, item_id, provider_id, priority) VALUES (?, ?, ?, ?)',
+    args: ['indexedtitle', observed.itemId, 'file-provider', 1.25]
+  })
   const meta = (
     await client.execute(`SELECT fts_rowid, document_hash, updated_at FROM search_index_meta
     WHERE provider_id = 'file-provider' AND item_id = 'file:1'`)
@@ -669,6 +675,10 @@ describe('same-provider numeric legacy identity fencing', () => {
           path: pathMatches ? observed.path : '/different/home/Foreign.txt'
         }
       ])
+      await client.execute({
+        sql: 'INSERT INTO keyword_mappings (keyword, item_id, provider_id, priority) VALUES (?, ?, ?, ?)',
+        args: ['legacyaliastitle', '1', 'file-provider', 1.25]
+      })
       if (!located)
         await client.execute(
           "UPDATE search_index_meta SET fts_rowid = NULL WHERE provider_id = 'file-provider' AND item_id = '1'"

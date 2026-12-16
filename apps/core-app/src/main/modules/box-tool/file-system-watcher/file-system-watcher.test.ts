@@ -203,10 +203,11 @@ describe('FileSystemWatcherModule', () => {
       '/Users/demo/Workspace/android/sdk/vsing': ['build'],
       '/Users/demo/Workspace/android/app': ['build.gradle', 'build']
     }
-    const readdirSyncSpy = vi.spyOn(fsSync, 'readdirSync').mockImplementation((dir) => {
+    const readdirSyncSpy = vi.spyOn(fsSync, 'readdirSync')
+    fsReaddir.mockImplementation(async (dir: unknown) => {
       const entries = tree[String(dir)]
       if (!entries) throw Object.assign(new Error(`ENOENT ${String(dir)}`), { code: 'ENOENT' })
-      return entries as unknown as ReturnType<typeof fsSync.readdirSync>
+      return entries
     })
 
     try {
@@ -214,8 +215,9 @@ describe('FileSystemWatcherModule', () => {
 
       await watcher.addPath('/Users/demo', FILE_SCAN_MAX_DEPTH)
 
-      const { ignored } = nativeWatcher.mock.calls[0]?.[0] as {
+      const { ignored, isExcludedAsync } = nativeWatcher.mock.calls[0]?.[0] as {
         ignored: (watchPath: string) => boolean
+        isExcludedAsync: (watchPath: string) => Promise<boolean>
       }
 
       // Chokidar asks about each directory before descending, so the subtree root is cut; the walk
@@ -232,32 +234,40 @@ describe('FileSystemWatcherModule', () => {
         ignored('/Users/demo/Workspace/repo/node_modules/x')
       ]).toEqual([true, true, true])
 
-      // Gradle/Android build output subtrees inside projects and .gradle caches are ignored, while
+      // Gradle/Android build output subtrees inside projects and .gradle caches are ignored
+      // asynchronously without blocking the Electron main thread on fs.readdirSync, while
       // personal non-project `build/outputs` and `build/tmp` folders stay observable.
-      expect([
-        ignored(
-          '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST.xml'
-        ),
-        ignored(
-          '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
-        ),
-        ignored(
-          '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/a.jar'
-        ),
-        ignored('/Users/demo/Workspace/android/app/build/generated/source/r/R.java'),
-        ignored('/Users/demo/Workspace/android/app/build/tmp/compileJava/data.bin'),
-        ignored('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk'),
-        ignored('/Users/demo/Workspace/android/.gradle/8.7/fileHashes/fileHashes.bin')
-      ]).toEqual([true, true, true, true, true, true, true])
+      expect(
+        await Promise.all([
+          isExcludedAsync(
+            '/Users/demo/Workspace/android/sdk/vsing/build/test-results/testDebugUnitTest/TEST.xml'
+          ),
+          isExcludedAsync(
+            '/Users/demo/Workspace/android/sdk/vsing/build/reports/tests/testDebugUnitTest/index.html'
+          ),
+          isExcludedAsync(
+            '/Users/demo/Workspace/android/app/build/intermediates/compressed_assets/release/out/a.jar'
+          ),
+          isExcludedAsync('/Users/demo/Workspace/android/app/build/generated/source/r/R.java'),
+          isExcludedAsync('/Users/demo/Workspace/android/app/build/tmp/compileJava/data.bin'),
+          isExcludedAsync('/Users/demo/Workspace/android/app/build/outputs/apk/debug/app.apk'),
+          isExcludedAsync('/Users/demo/Workspace/android/.gradle/8.7/fileHashes/fileHashes.bin')
+        ])
+      ).toEqual([true, true, true, true, true, true, true])
 
       // Personal `build` folders (including `outputs` and `tmp`) and ordinary project files stay observable.
-      expect([
-        ignored('/Users/demo/Workspace/Projects/file.txt'),
-        ignored('/Users/demo/Documents/build/note.txt'),
-        ignored('/Users/demo/Documents/build/2026/report.pdf'),
-        ignored('/Users/demo/Documents/build/outputs/invoice.pdf'),
-        ignored('/Users/demo/Documents/build/tmp/notes.txt')
-      ]).toEqual([false, false, false, false, false])
+      expect(
+        await Promise.all([
+          isExcludedAsync('/Users/demo/Workspace/Projects/file.txt'),
+          isExcludedAsync('/Users/demo/Documents/build/note.txt'),
+          isExcludedAsync('/Users/demo/Documents/build/2026/report.pdf'),
+          isExcludedAsync('/Users/demo/Documents/build/outputs/invoice.pdf'),
+          isExcludedAsync('/Users/demo/Documents/build/tmp/notes.txt')
+        ])
+      ).toEqual([false, false, false, false, false])
+
+      // Synchronous fs.readdirSync must never run on the Electron main thread.
+      expect(readdirSyncSpy).not.toHaveBeenCalled()
     } finally {
       readdirSyncSpy.mockRestore()
     }

@@ -6,6 +6,7 @@ import type { IndexMaintenanceNotification } from './index-maintenance-context'
 import {
   allocateKeywordDocId,
   deleteKeywordPostings,
+  isKeywordPostingsRetiredProvider,
   LEGACY_MOVE_TASKS,
   moveLegacyKeywords
 } from './search-index-keyword-postings'
@@ -529,6 +530,67 @@ export class SearchIndexDocumentStore {
       await tx.run(sql`INSERT INTO search_index_maintenance_progress(task,cursor) VALUES(${task},${next})
         ON CONFLICT(task) DO UPDATE SET cursor=excluded.cursor`)
       return { removed, processed: docIds.length, done: next === 0 }
+    })
+  }
+
+  /**
+   * Drains retired keyword postings (`search_keyword_postings` + legacy `keyword_mappings`)
+   * for providers like `file-provider` whose filename/fuzzy/pinyin search moved to NativeFileArena.
+   * Bounded per slice so background cleanup never holds the write lock for long.
+   */
+  async cleanupRetiredProviderPostings(
+    sourceId: string,
+    limit = 64
+  ): Promise<{ removed: number; processed: number; done: boolean }> {
+    if (!isKeywordPostingsRetiredProvider(sourceId)) {
+      return { removed: 0, processed: 0, done: true }
+    }
+    const docLimit = Math.max(1, Math.min(256, Math.floor(limit) * 4))
+    const legacyRowLimit = docLimit * 16
+    return await this.db.transaction(async (tx) => {
+      const legacyIds = (
+        await tx.all<{ id: number }>(sql`
+          SELECT id FROM keyword_mappings
+          WHERE provider_id = ${sourceId}
+          ORDER BY id ASC
+          LIMIT ${legacyRowLimit}
+        `)
+      ).map((row) => Number(row.id))
+      if (legacyIds.length > 0) {
+        await tx.run(
+          sql`DELETE FROM keyword_mappings WHERE id IN (${sql.join(
+            legacyIds.map((id) => sql`${id}`),
+            sql`, `
+          )})`
+        )
+      }
+
+      const postingDocIds = (
+        await tx.all<{ docId: number }>(sql`
+          SELECT doc_id AS docId FROM search_keyword_postings
+          WHERE provider_id = ${sourceId}
+          GROUP BY doc_id
+          ORDER BY doc_id ASC
+          LIMIT ${docLimit}
+        `)
+      ).map((row) => Number(row.docId))
+      if (postingDocIds.length > 0) {
+        await tx.run(sql`DELETE FROM search_keyword_postings
+          WHERE provider_id = ${sourceId} AND doc_id IN (${sql.join(
+            postingDocIds.map((id) => sql`${id}`),
+            sql`, `
+          )})`)
+        await tx.run(sql`UPDATE search_index_meta
+          SET keyword_hash = ''
+          WHERE provider_id = ${sourceId} AND doc_id IN (${sql.join(
+            postingDocIds.map((id) => sql`${id}`),
+            sql`, `
+          )})`)
+      }
+
+      const removed = legacyIds.length + postingDocIds.length
+      const done = legacyIds.length < legacyRowLimit && postingDocIds.length < docLimit
+      return { removed, processed: removed, done }
     })
   }
 

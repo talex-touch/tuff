@@ -193,7 +193,7 @@ describe('SearchIndexService complete document contract', () => {
 describe('file keywords come from the name', () => {
   const filePath = '/home/projects/alpha/notes.md'
   const file: SearchIndexItem = {
-    providerId: 'file-provider',
+    providerId: 'custom-file-provider',
     itemId: filePath,
     type: 'file',
     name: 'notes.md',
@@ -204,8 +204,8 @@ describe('file keywords come from the name', () => {
     indexPathKeywords: false
   }
 
-  async function keywordsOf(itemId: string): Promise<string[]> {
-    const rows = await service.listItemKeywords(file.providerId, [itemId], 10_000)
+  async function keywordsOf(providerId: string, itemId: string): Promise<string[]> {
+    const rows = await service.listItemKeywords(providerId, [itemId], 10_000)
     return rows.map((row) => row.keyword).sort()
   }
 
@@ -214,7 +214,7 @@ describe('file keywords come from the name', () => {
 
     expect(await searchIds(file.providerId, 'alpha')).toEqual([filePath])
     expect(await searchIds(file.providerId, 'markdown')).toEqual([filePath])
-    const keywords = await keywordsOf(filePath)
+    const keywords = await keywordsOf(file.providerId, filePath)
     expect(keywords).toContain('notes')
     expect(keywords).not.toContain('alpha')
     expect(keywords).not.toContain('projects')
@@ -228,7 +228,19 @@ describe('file keywords come from the name', () => {
   it('still writes path keywords for an item that keeps them', async () => {
     await service.indexItems([{ ...file, indexPathKeywords: undefined }])
 
-    expect(await keywordsOf(filePath)).toEqual(expect.arrayContaining(['alpha', 'projects']))
+    expect(await keywordsOf(file.providerId, filePath)).toEqual(
+      expect.arrayContaining(['alpha', 'projects'])
+    )
+  })
+
+  it('retires keyword postings for file-provider while keeping FTS recall intact', async () => {
+    await service.indexItems([{ ...file, providerId: 'file-provider' }])
+
+    expect(await searchIds('file-provider', 'notes')).toEqual([filePath])
+    expect(await searchIds('file-provider', 'alpha')).toEqual([filePath])
+    expect(await searchIds('file-provider', 'markdown')).toEqual([filePath])
+    expect(await keywordsOf('file-provider', filePath)).toEqual([])
+    expect((await service.lookupByKeywords('file-provider', ['notes'])).size).toBe(0)
   })
 })
 

@@ -12,7 +12,9 @@ import { describe, expect, it, vi } from 'vitest'
  */
 
 const mocks = vi.hoisted(() => ({
-  scheduleDbWrite: vi.fn(async () => undefined),
+  scheduleDbWrite: vi.fn(
+    async (_label?: string, _fn?: () => Promise<void>, _options?: unknown) => undefined
+  ),
   queuedWrites: 0
 }))
 
@@ -122,5 +124,65 @@ describe('UsageStatsQueue display-count flush bookkeeping', () => {
     await queue.flushSearchQueue()
 
     expect(queue.searchQueue.size).toBe(1)
+  })
+
+  it('batches search usage logs through scheduleDbWrite and drops cleared batches', async () => {
+    const insertedBatches: unknown[] = []
+    const fakeDb = {
+      insert: () => ({
+        values: async (batch: unknown) => {
+          insertedBatches.push(batch)
+        }
+      })
+    }
+    mocks.scheduleDbWrite.mockImplementation(async (_label?: string, fn?: () => Promise<void>) => {
+      if (fn) await fn()
+      return undefined
+    })
+
+    const queue = new UsageStatsQueue(fakeDb as never, {
+      searchFlushIntervalMs: 60_000,
+      searchLogFlushDelayMs: 60_000,
+      searchLogFlushBatchSize: 32
+    })
+    queue.enqueueSearchLog({
+      sessionId: 's1',
+      itemId: 'search_session',
+      source: 'system',
+      action: 'search',
+      keyword: 'vscode',
+      timestamp: new Date(),
+      context: '{}'
+    })
+    queue.enqueueSearchLog({
+      sessionId: 's2',
+      itemId: 'search_session',
+      source: 'system',
+      action: 'search',
+      keyword: 'safari',
+      timestamp: new Date(),
+      context: '{}'
+    })
+    expect(queue.getSearchLogQueueSize()).toBe(2)
+    expect(insertedBatches).toHaveLength(0)
+
+    await queue.forceFlush()
+    expect(queue.getSearchLogQueueSize()).toBe(0)
+    expect(insertedBatches).toHaveLength(1)
+    expect(insertedBatches[0]).toHaveLength(2)
+
+    // clear() discards buffered search logs without writing them
+    queue.enqueueSearchLog({
+      sessionId: 's3',
+      itemId: 'search_session',
+      source: 'system',
+      action: 'search',
+      keyword: 'private',
+      timestamp: new Date(),
+      context: '{}'
+    })
+    queue.clear()
+    await queue.forceFlush()
+    expect(insertedBatches).toHaveLength(1)
   })
 })

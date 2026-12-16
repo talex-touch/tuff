@@ -18,6 +18,7 @@ const log = getLogger('search-index-commit')
 
 export class SearchIndexCommitHub {
   private revision = 0
+  private globalAnonymousRevision = 0
   private readonly listeners = new Set<SearchIndexCommitListener>()
   private readonly sourceGenerations = new Map<string, number>()
 
@@ -27,10 +28,14 @@ export class SearchIndexCommitHub {
   ): CoreBoxSearchIndexCommitPayload {
     const normalizedProviderIds = Array.from(new Set(providerIds)).filter(Boolean).sort()
     const sourceGenerations: Record<string, number> = {}
-    for (const providerId of normalizedProviderIds) {
-      const generation = (this.sourceGenerations.get(providerId) ?? 0) + 1
-      this.sourceGenerations.set(providerId, generation)
-      sourceGenerations[providerId] = generation
+    if (normalizedProviderIds.length === 0) {
+      this.globalAnonymousRevision += 1
+    } else {
+      for (const providerId of normalizedProviderIds) {
+        const generation = (this.sourceGenerations.get(providerId) ?? 0) + 1
+        this.sourceGenerations.set(providerId, generation)
+        sourceGenerations[providerId] = generation
+      }
     }
     const payload: CoreBoxSearchIndexCommitPayload = {
       revision: ++this.revision,
@@ -56,6 +61,10 @@ export class SearchIndexCommitHub {
 
   getRevision(): number {
     return this.revision
+  }
+
+  getGlobalAnonymousRevision(): number {
+    return this.globalAnonymousRevision
   }
 
   getSourceGeneration(sourceId: string): number {

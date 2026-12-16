@@ -775,6 +775,13 @@ describe('initSearchDatabase size cap', () => {
       await writer.warmup()
       await writer.indexItems([
         {
+          providerId: 'app-provider',
+          itemId: '/Applications/Budget.app',
+          type: 'app',
+          name: 'Budget',
+          path: '/Applications'
+        },
+        {
           providerId: 'file-provider',
           itemId: '/tmp/budget.xlsx',
           type: 'file',
@@ -814,9 +821,11 @@ describe('initSearchDatabase size cap', () => {
       expect(afterRetirement).toContain('idx_keyword_mappings_provider_keyword')
       expect(afterRetirement).toContain('idx_keyword_mappings_provider_item_keyword')
       expect(afterRetirement).toContain('idx_search_index_meta_doc_id')
-      expect(await reopenedWriter.lookupByNgrams('file-provider', 'budgte')).toEqual([
-        { itemId: '/tmp/budget.xlsx', overlapCount: expect.any(Number) }
+      expect(await reopenedWriter.lookupByNgrams('app-provider', 'budgte')).toEqual([
+        { itemId: '/Applications/Budget.app', overlapCount: expect.any(Number) }
       ])
+      // File-provider keyword postings are retired in favor of Rust NativeFileArena.
+      expect(await reopenedWriter.lookupByNgrams('file-provider', 'budgte')).toEqual([])
     } finally {
       internals.searchClient?.close()
     }

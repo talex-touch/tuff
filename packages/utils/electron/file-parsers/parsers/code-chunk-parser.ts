@@ -103,6 +103,25 @@ export class CodeFileParser implements FileParser {
         throw parserError('file-changed-during-read', 'FILE_CHANGED')
       }
       const content = buffer.toString('utf8', 0, processedBytes)
+
+      // When callers explicitly disable chunk persistence (maxChunks === 0 for non-embeddable
+      // source files), skip overlapping 40-line chunk generation to avoid GC & JSON overhead.
+      if (maxChunks === 0) {
+        const truncated = processedBytes > maxOutputBytes
+        return {
+          status: 'success',
+          content: truncated ? content.slice(0, maxOutputBytes) : content,
+          chunks: [],
+          ...(truncated ? { truncated } : {}),
+          metadata: {
+            chunkCount: 0,
+            basename: path.basename(filePath),
+          },
+          processedBytes,
+          totalBytes,
+        }
+      }
+
       // A newline-dense file must not allocate millions of line entries: no more
       // lines than this fit in the allowed number of 40-line chunks.
       const maxLines = CHUNK_LINE_SIZE * maxChunks

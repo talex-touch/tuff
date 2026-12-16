@@ -80,16 +80,47 @@ export type SearchCacheLookupOutcome = 'hit' | SearchCacheMissReason
  * denied the entry, the other says the user waited longer than the TTL.
  */
 export function classifySearchCacheLookup(input: {
-  entry: { revision: number; timestamp: number } | undefined
+  entry:
+    | {
+        revision: number
+        timestamp: number
+        sourceGenerations?: Readonly<Record<string, number>>
+        globalAnonymousRevision?: number
+      }
+    | undefined
   currentRevision: number
+  getSourceGeneration?: (providerId: string) => number
+  currentGlobalAnonymousRevision?: number
   now: number
   ttlMs: number
 }): SearchCacheLookupOutcome {
-  const { entry, currentRevision, now, ttlMs } = input
+  const {
+    entry,
+    currentRevision,
+    getSourceGeneration,
+    currentGlobalAnonymousRevision,
+    now,
+    ttlMs
+  } = input
   if (!entry) return 'absent'
   // Revision first: an entry can be both stale and expired, and reporting it as expired would
   // hide the invalidation policy behind the TTL.
-  if (entry.revision !== currentRevision) return 'revision-mismatch'
+  if (entry.sourceGenerations && getSourceGeneration) {
+    if (
+      currentGlobalAnonymousRevision !== undefined &&
+      entry.globalAnonymousRevision !== undefined &&
+      entry.globalAnonymousRevision !== currentGlobalAnonymousRevision
+    ) {
+      return 'revision-mismatch'
+    }
+    for (const [providerId, cachedGeneration] of Object.entries(entry.sourceGenerations)) {
+      if (getSourceGeneration(providerId) !== cachedGeneration) {
+        return 'revision-mismatch'
+      }
+    }
+  } else if (entry.revision !== currentRevision) {
+    return 'revision-mismatch'
+  }
   if (now - entry.timestamp >= ttlMs) return 'expired'
   return 'hit'
 }

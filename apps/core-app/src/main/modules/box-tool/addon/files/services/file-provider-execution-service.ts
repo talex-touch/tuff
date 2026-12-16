@@ -25,10 +25,14 @@ export async function executeIndexedFile(
   try {
     // Avoid an OS dialog for a file that disappeared after search.
     await fs.access(filePath)
-    const openError = await shell.openPath(filePath)
-    if (openError) {
-      logger.error('Failed to open file', { path: filePath, error: new Error(openError) })
-      return null
+    if (args.actionId === 'open-folder') {
+      shell.showItemInFolder(filePath)
+    } else {
+      const openError = await shell.openPath(filePath)
+      if (openError) {
+        logger.error('Failed to open file', { path: filePath, error: new Error(openError) })
+        return null
+      }
     }
     recordAcceptedExecute({
       item: args.item,
