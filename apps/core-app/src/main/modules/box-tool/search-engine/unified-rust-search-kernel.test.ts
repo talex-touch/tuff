@@ -951,4 +951,147 @@ describe('UnifiedRustSearchKernel & TUFFIDX4 mmap lifecycle', () => {
     expect(p50).toBeLessThan(2)
     await kernel.dispose()
   })
+
+  it('never emits JS null optional fields across N-API replace/upsert calls (napi-rs v3 Option<String> contract)', async () => {
+    const observedReplacePayloads: UnifiedSearchItemInput[][] = []
+    const observedUpsertPayloads: UnifiedSearchItemInput[][] = []
+    const baseArena = new FakeUnifiedSearchArena()
+    const strictNapiArena: UnifiedSearchArenaHandle = {
+      replaceProviderItemsAsync: async (providerBit, items) => {
+        for (const item of items) {
+          for (const [key, value] of Object.entries(item)) {
+            if (value === null) {
+              throw new Error(
+                `Failed to convert JavaScript value 'Null' into rust type 'String' on JsUnifiedItemInput.${key}`
+              )
+            }
+          }
+        }
+        observedReplacePayloads.push(items)
+        return await baseArena.replaceProviderItemsAsync(providerBit, items)
+      },
+      upsertProviderItemsAsync: async (providerBit, items) => {
+        for (const item of items) {
+          for (const [key, value] of Object.entries(item)) {
+            if (value === null) {
+              throw new Error(
+                `Failed to convert JavaScript value 'Null' into rust type 'String' on JsUnifiedItemInput.${key}`
+              )
+            }
+          }
+        }
+        observedUpsertPayloads.push(items)
+        return await baseArena.upsertProviderItemsAsync(providerBit, items)
+      },
+      removeProviderItemsAsync: (providerBit, ids) =>
+        baseArena.removeProviderItemsAsync(providerBit, ids),
+      clearProviderAsync: (providerBit) => baseArena.clearProviderAsync(providerBit),
+      clear: () => baseArena.clear(),
+      search: (query, options, cancelToken) => baseArena.search(query, options, cancelToken),
+      getStats: () => baseArena.getStats()
+    }
+
+    const kernel = new UnifiedRustSearchKernel({
+      createArena: () => strictNapiArena
+    })
+    await kernel.initialize()
+
+    // 1. Initial replace with explicit null & omitted subtitle/path (apps, commands, files)
+    await kernel.syncAppCatalogEntries([
+      {
+        catalogId: 'app:no-bundle',
+        title: 'Standalone App',
+        subtitle: null,
+        path: null,
+        nativeKeywords: ['standalone']
+      },
+      {
+        catalogId: 'app:omitted',
+        title: 'Omitted Fields App',
+        nativeKeywords: ['omitted']
+      },
+      {
+        catalogId: 'app:populated',
+        title: 'Populated App',
+        subtitle: 'com.example.populated',
+        path: '/Applications/Populated.app',
+        nativeKeywords: ['populated']
+      }
+    ])
+
+    await kernel.syncDivisionBoxCommands([
+      {
+        id: 'division-box:no-sub',
+        title: 'No Subtitle Command',
+        subtitle: null,
+        keywords: ['nosub']
+      },
+      {
+        id: 'division-box:omitted-sub',
+        title: 'Omitted Subtitle Command',
+        keywords: ['omitted']
+      }
+    ])
+
+    // 2. Incremental upsert (delta < 50% churn) with explicit null & omitted subtitle/path
+    await kernel.syncAppCatalogEntries([
+      {
+        catalogId: 'app:no-bundle',
+        title: 'Standalone App Updated',
+        subtitle: null,
+        path: null,
+        nativeKeywords: ['standalone']
+      },
+      {
+        catalogId: 'app:omitted',
+        title: 'Omitted Fields App',
+        nativeKeywords: ['omitted']
+      },
+      {
+        catalogId: 'app:populated',
+        title: 'Populated App',
+        subtitle: 'com.example.populated',
+        path: '/Applications/Populated.app',
+        nativeKeywords: ['populated']
+      }
+    ])
+
+    // 3. File delta upsert + signal patch
+    await kernel.syncFileEntries([
+      {
+        id: 'file:null-meta',
+        title: 'readme.md',
+        subtitle: null,
+        path: null,
+        keywords: ['readme']
+      }
+    ])
+    await kernel.updateItemSignals(UNIFIED_PROVIDER_BITS.APP, [
+      { id: 'app:no-bundle', pinned: true, usageScore: 2 }
+    ])
+
+    expect(observedReplacePayloads.length).toBeGreaterThanOrEqual(2)
+    expect(observedUpsertPayloads.length).toBeGreaterThanOrEqual(3)
+
+    const allEmitted = [...observedReplacePayloads.flat(), ...observedUpsertPayloads.flat()]
+    for (const item of allEmitted) {
+      expect(Object.values(item)).not.toContain(null)
+    }
+
+    const noBundle = observedReplacePayloads[0]!.find((item) => item.id === 'app:no-bundle')
+    expect(noBundle).toBeDefined()
+    expect('subtitle' in noBundle!).toBe(false)
+    expect('path' in noBundle!).toBe(false)
+
+    const populated = observedReplacePayloads[0]!.find((item) => item.id === 'app:populated')
+    expect(populated?.subtitle).toBe('com.example.populated')
+    expect(populated?.path).toBe('/Applications/Populated.app')
+
+    const updatedNoBundle = observedUpsertPayloads[0]!.find((item) => item.id === 'app:no-bundle')
+    expect(updatedNoBundle).toBeDefined()
+    expect('subtitle' in updatedNoBundle!).toBe(false)
+    expect('path' in updatedNoBundle!).toBe(false)
+
+    await kernel.dispose()
+  })
 })

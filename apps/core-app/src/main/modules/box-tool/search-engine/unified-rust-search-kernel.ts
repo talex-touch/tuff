@@ -321,8 +321,8 @@ function toUnifiedInput(
     id: record.id,
     providerBit,
     title: record.title,
-    ...(record.subtitle !== undefined ? { subtitle: record.subtitle } : {}),
-    ...(record.path !== undefined ? { path: record.path } : {}),
+    ...(typeof record.subtitle === 'string' ? { subtitle: record.subtitle } : {}),
+    ...(typeof record.path === 'string' ? { path: record.path } : {}),
     ...(aliases.length > 0 ? { aliases } : {}),
     ...(keywords.length > 0 ? { keywords } : {}),
     ...(typeof record.kindBias === 'number' && Number.isFinite(record.kindBias)
@@ -561,8 +561,8 @@ export class UnifiedRustSearchKernel {
       id: entry.catalogId,
       providerId: entry.providerId ?? 'app-provider',
       title: entry.title,
-      subtitle: entry.subtitle ?? null,
-      path: entry.path ?? null,
+      subtitle: entry.subtitle ?? undefined,
+      path: entry.path ?? undefined,
       aliases: entry.aliases,
       keywords: Array.from(entry.nativeKeywords),
       kindBias: 20,
@@ -626,7 +626,7 @@ export class UnifiedRustSearchKernel {
       id: command.id,
       providerId: command.providerId ?? 'division-box',
       title: command.title,
-      subtitle: command.subtitle ?? null,
+      subtitle: command.subtitle ?? undefined,
       aliases: command.aliases,
       keywords: command.keywords,
       kindBias: 12 + (command.priority ?? 0),
@@ -911,10 +911,16 @@ export class UnifiedRustSearchKernel {
         if (!existing) continue
         const updatedInput: UnifiedSearchItemInput = {
           ...existing.input,
-          ...(patch.usageScore !== undefined ? { usageScore: patch.usageScore } : {}),
-          ...(patch.recencyMs !== undefined ? { recencyMs: patch.recencyMs } : {}),
-          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
-          ...(patch.completionCount !== undefined ? { completionCount: patch.completionCount } : {})
+          ...(typeof patch.usageScore === 'number' && Number.isFinite(patch.usageScore)
+            ? { usageScore: patch.usageScore }
+            : {}),
+          ...(typeof patch.recencyMs === 'number' && Number.isFinite(patch.recencyMs)
+            ? { recencyMs: patch.recencyMs }
+            : {}),
+          ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {}),
+          ...(typeof patch.completionCount === 'number' && Number.isFinite(patch.completionCount)
+            ? { completionCount: patch.completionCount }
+            : {})
         }
         const fingerprint = computeInputFingerprint(updatedInput)
         if (fingerprint === existing.fingerprint) continue
@@ -999,8 +1005,12 @@ export class UnifiedRustSearchKernel {
           enableTypo: options.enableTypo ?? true,
           pinFirst: options.pinFirst ?? true,
           searchId,
-          ...(options.providerMask !== undefined ? { providerMask: options.providerMask } : {}),
-          ...(options.minScore !== undefined ? { minScore: options.minScore } : {})
+          ...(typeof options.providerMask === 'number' && Number.isFinite(options.providerMask)
+            ? { providerMask: options.providerMask }
+            : {}),
+          ...(typeof options.minScore === 'number' && Number.isFinite(options.minScore)
+            ? { minScore: options.minScore }
+            : {})
         },
         signal
       )

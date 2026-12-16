@@ -2230,7 +2230,7 @@ export class SearchEngineCore
             title: entry.title,
             nativeKeywords: entry.nativeKeywords,
             path: entry.row.path,
-            subtitle: entry.row.extensions.bundleId ?? null
+            subtitle: entry.row.extensions.bundleId ?? undefined
           })
         }
         void instance.unifiedRustKernel.syncAppCatalogEntries(records).catch((error) => {

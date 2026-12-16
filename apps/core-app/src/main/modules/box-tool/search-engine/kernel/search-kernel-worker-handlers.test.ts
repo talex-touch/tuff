@@ -748,10 +748,18 @@ describe('createSearchKernelWorkerHandlers — Wave-2 preemptive sub-lanes, Unif
       activeProviderMask: 2,
       memoryBytes: 256
     }
+    let lastReplacedItems: unknown[] = []
+    let lastUpsertedItems: unknown[] = []
     const bundle = createSearchKernelWorkerHandlers({
       createUnifiedSearchArena: () => ({
-        replaceProviderItemsAsync: async () => stats,
-        upsertProviderItemsAsync: async () => stats,
+        replaceProviderItemsAsync: async (_providerBit, items) => {
+          lastReplacedItems = items
+          return stats
+        },
+        upsertProviderItemsAsync: async (_providerBit, items) => {
+          lastUpsertedItems = items
+          return stats
+        },
         removeProviderItemsAsync: async () => stats,
         clear: clearSpy,
         search: () =>
@@ -773,11 +781,28 @@ describe('createSearchKernelWorkerHandlers — Wave-2 preemptive sub-lanes, Unif
 
     await expect(
       bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REPLACE](
-        { providerBit: 2, items: [{ id: 'app:1', title: 'Finder' }] },
+        {
+          providerBit: 2,
+          items: [{ id: 'app:1', title: 'Finder', subtitle: null, path: null }]
+        },
         createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REPLACE).context
       )
     ).resolves.toEqual(stats)
     expect(bundle.hasActiveUnifiedArena()).toBe(true)
+    expect(lastReplacedItems).toEqual([{ id: 'app:1', title: 'Finder' }])
+
+    await expect(
+      bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_UPSERT](
+        {
+          providerBit: 2,
+          items: [{ id: 'app:2', title: 'Notes', subtitle: null, path: '/Applications/Notes.app' }]
+        },
+        createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_UPSERT).context
+      )
+    ).resolves.toEqual(stats)
+    expect(lastUpsertedItems).toEqual([
+      { id: 'app:2', title: 'Notes', path: '/Applications/Notes.app' }
+    ])
 
     const searchPromise = bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH](
       { query: 'fin', requestId: 'u-req-1' },

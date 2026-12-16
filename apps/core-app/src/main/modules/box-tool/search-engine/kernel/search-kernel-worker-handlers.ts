@@ -1183,6 +1183,36 @@ export function createSearchKernelWorkerHandlers(
   const isValidProviderBit = (value: unknown): value is number =>
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 
+  const sanitizeUnifiedItemInputs = (items: UnifiedSearchItemInput[]): UnifiedSearchItemInput[] =>
+    items.map((item) => {
+      if (!isRecord(item)) return item
+      const sanitized: UnifiedSearchItemInput = {
+        id: item.id,
+        title: item.title,
+        ...(typeof item.providerBit === 'number' && Number.isFinite(item.providerBit)
+          ? { providerBit: item.providerBit }
+          : {}),
+        ...(typeof item.subtitle === 'string' ? { subtitle: item.subtitle } : {}),
+        ...(typeof item.path === 'string' ? { path: item.path } : {}),
+        ...(Array.isArray(item.aliases) ? { aliases: item.aliases } : {}),
+        ...(Array.isArray(item.keywords) ? { keywords: item.keywords } : {}),
+        ...(typeof item.kindBias === 'number' && Number.isFinite(item.kindBias)
+          ? { kindBias: item.kindBias }
+          : {}),
+        ...(typeof item.usageScore === 'number' && Number.isFinite(item.usageScore)
+          ? { usageScore: item.usageScore }
+          : {}),
+        ...(typeof item.recencyMs === 'number' && Number.isFinite(item.recencyMs)
+          ? { recencyMs: item.recencyMs }
+          : {}),
+        ...(typeof item.pinned === 'boolean' ? { pinned: item.pinned } : {}),
+        ...(typeof item.completionCount === 'number' && Number.isFinite(item.completionCount)
+          ? { completionCount: item.completionCount }
+          : {})
+      }
+      return sanitized
+    })
+
   const handleUnifiedArenaReplace: SearchKernelTaskHandler<
     SearchKernelUnifiedArenaReplacePayload,
     UnifiedSearchStats
@@ -1199,7 +1229,10 @@ export function createSearchKernelWorkerHandlers(
       )
     }
     const arena = await requireUnifiedArena()
-    return await arena.replaceProviderItemsAsync(payload.providerBit, payload.items)
+    return await arena.replaceProviderItemsAsync(
+      payload.providerBit,
+      sanitizeUnifiedItemInputs(payload.items)
+    )
   }
 
   const handleUnifiedArenaUpsert: SearchKernelTaskHandler<
@@ -1218,7 +1251,10 @@ export function createSearchKernelWorkerHandlers(
       )
     }
     const arena = await requireUnifiedArena()
-    return await arena.upsertProviderItemsAsync(payload.providerBit, payload.items)
+    return await arena.upsertProviderItemsAsync(
+      payload.providerBit,
+      sanitizeUnifiedItemInputs(payload.items)
+    )
   }
 
   const handleUnifiedArenaRemove: SearchKernelTaskHandler<
