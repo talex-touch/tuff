@@ -798,9 +798,20 @@ pub enum CursorPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum CaptureFormat {
     Png,
+    Bgra,
+    Rgba,
+    CachedRaw,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PngCompression {
+    #[default]
+    Fast,
+    Default,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -809,10 +820,25 @@ pub enum CaptureOutputScale {
     Explicit(f64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CaptureOutputOptions {
     pub format: CaptureFormat,
     pub scale: CaptureOutputScale,
+    pub cache_session_id: Option<String>,
+    pub return_pixels: bool,
+    pub compression: PngCompression,
+}
+
+impl CaptureOutputOptions {
+    pub fn png(scale: CaptureOutputScale) -> Self {
+        Self {
+            format: CaptureFormat::Png,
+            scale,
+            cache_session_id: None,
+            return_pixels: true,
+            compression: PngCompression::Fast,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -882,9 +908,16 @@ struct CaptureInputWire {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CaptureOutputOptionsWire {
     format: CaptureFormat,
     scale: Value,
+    #[serde(default)]
+    cache_session_id: Option<String>,
+    #[serde(default)]
+    return_pixels: Option<bool>,
+    #[serde(default)]
+    compression: Option<PngCompression>,
 }
 
 #[derive(Deserialize)]
@@ -981,13 +1014,26 @@ fn decode_capture(
 ) -> Result<CaptureInput, ProtocolError> {
     let input = decode_payload::<CaptureInputWire>(payload)
         .map_err(|error| map_capture_decode_error(payload, error))?;
+    if let Some(ref sid) = input.output.cache_session_id
+        && !valid_bundle_id(sid, MAX_DESCRIPTOR_ID_BYTES)
+    {
+        return Err(ProtocolError::invalid_argument());
+    }
+    let format = input.output.format;
+    let return_pixels = input
+        .output
+        .return_pixels
+        .unwrap_or(format != CaptureFormat::CachedRaw);
     Ok(CaptureInput {
         target: input.target,
         cursor: input.cursor,
         include_self_window_id: input.include_self_window_id,
         output: CaptureOutputOptions {
-            format: input.output.format,
+            format,
             scale: decode_output_scale(&input.output.scale, limits)?,
+            cache_session_id: input.output.cache_session_id,
+            return_pixels,
+            compression: input.output.compression.unwrap_or_default(),
         },
     })
 }

@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-// Low-level `getattrlistbulk` (`FSOPT_NOFOLLOW`) and `readdir` directory readers live in `scanner_io`.
+// Low-level `getattrlistbulk` (`FSOPT_NOFOLLOW`), Windows `FindFirstFileExW`, and `readdir` readers live in `scanner_io`.
 use crate::scanner_io::{
     ChildKind, DirScratch, build_child_path, is_linked_worktree_git_file, list_directory_fast,
-    write_lowercase_into,
+    scanner_backend_name, write_lowercase_into,
 };
 
 pub const DEFAULT_SCAN_MIN_WORKERS: usize = 2;
@@ -83,7 +83,10 @@ struct PackedGroupEntry {
     name_off: u32,
     name_len: u16,
     is_dir: bool,
+    has_meta: bool,
     mtime_sec: u32,
+    ctime_sec: u32,
+    size: u64,
 }
 
 /// Directory-grouped scan batch with names packed in a single contiguous UTF-8 buffer
@@ -119,6 +122,31 @@ impl ScannedDirGroup {
 
     #[inline]
     pub fn push(&mut self, name: &str, is_dir: bool, mtime_sec: u32) {
+        self.push_internal(name, is_dir, mtime_sec, 0, 0, false);
+    }
+
+    #[inline]
+    pub fn push_with_meta(
+        &mut self,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+        size: u64,
+        ctime_sec: u32,
+    ) {
+        self.push_internal(name, is_dir, mtime_sec, size, ctime_sec, true);
+    }
+
+    #[inline]
+    fn push_internal(
+        &mut self,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+        size: u64,
+        ctime_sec: u32,
+        has_meta: bool,
+    ) {
         if name.is_empty() || name.len() > u16::MAX as usize {
             return;
         }
@@ -138,7 +166,10 @@ impl ScannedDirGroup {
             name_off,
             name_len: name.len() as u16,
             is_dir,
+            has_meta,
             mtime_sec,
+            ctime_sec,
+            size,
         });
     }
 
@@ -169,11 +200,34 @@ impl ScannedDirGroup {
             (&self.name_buf[start..end], entry.is_dir, entry.mtime_sec)
         })
     }
+
+    pub fn iter_with_meta(&self) -> impl Iterator<Item = (&str, bool, u32, u64, u32, bool)> {
+        self.entries.iter().map(|entry| {
+            let start = entry.name_off as usize;
+            let end = start + entry.name_len as usize;
+            (
+                &self.name_buf[start..end],
+                entry.is_dir,
+                entry.mtime_sec,
+                entry.size,
+                entry.ctime_sec,
+                entry.has_meta,
+            )
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanEntryMeta {
+    pub size: u64,
+    pub ctime_sec: u32,
+    pub has_meta: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ScanOutcome {
     pub entries: Vec<RawScannedEntry>,
+    pub entry_metas: Vec<ScanEntryMeta>,
     pub file_count: usize,
     pub dir_count: usize,
     pub skipped_count: usize,
@@ -353,7 +407,7 @@ fn process_dir_task(
             }
 
             if config.include_dirs {
-                group.push(name, true, meta.mtime_sec);
+                group.push_with_meta(name, true, meta.mtime_sec, 0, meta.ctime_sec);
                 acc.dir_count += 1;
             }
 
@@ -370,7 +424,7 @@ fn process_dir_task(
                 acc.skipped_count += 1;
                 continue;
             }
-            group.push(name, false, meta.mtime_sec);
+            group.push_with_meta(name, false, meta.mtime_sec, meta.size, meta.ctime_sec);
             acc.file_count += 1;
         }
     }
@@ -429,11 +483,7 @@ pub fn scan_roots_bulk_grouped(
             error_count: init_errors,
             failed_roots: Vec::new(),
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
-            backend: if cfg!(target_os = "macos") {
-                "getattrlistbulk"
-            } else {
-                "readdir"
-            },
+            backend: scanner_backend_name(),
         };
     }
 
@@ -545,11 +595,7 @@ pub fn scan_roots_bulk_grouped(
         error_count,
         failed_roots,
         duration_ms: started.elapsed().as_secs_f64() * 1000.0,
-        backend: if cfg!(target_os = "macos") {
-            "getattrlistbulk"
-        } else {
-            "readdir"
-        },
+        backend: scanner_backend_name(),
     }
 }
 
@@ -559,19 +605,27 @@ pub fn scan_roots_bulk(
     cancel_flag: Option<&Arc<AtomicBool>>,
 ) -> ScanOutcome {
     let grouped = scan_roots_bulk_grouped(roots, config, cancel_flag);
-    let mut entries = Vec::with_capacity(grouped.file_count + grouped.dir_count);
+    let total = grouped.file_count + grouped.dir_count;
+    let mut entries = Vec::with_capacity(total);
+    let mut entry_metas = Vec::with_capacity(total);
     for group in grouped.groups {
-        for (name, is_dir, mtime_sec) in group.iter() {
+        for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
             entries.push(RawScannedEntry {
                 dir: group.dir.clone(),
                 name: name.to_owned(),
                 is_dir,
                 mtime_sec,
             });
+            entry_metas.push(ScanEntryMeta {
+                size,
+                ctime_sec,
+                has_meta,
+            });
         }
     }
     ScanOutcome {
         entries,
+        entry_metas,
         file_count: grouped.file_count,
         dir_count: grouped.dir_count,
         skipped_count: grouped.skipped_count,

@@ -45,6 +45,7 @@ pub fn touch_linkedit_align_pad() -> u8 {
 
 #[cfg(feature = "napi-bindings")]
 mod napi_exports {
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, RwLock};
@@ -60,29 +61,74 @@ mod napi_exports {
     use crate::darwin_app::get_frontmost_application;
     use crate::fsevents::{NativeStreamHandle, get_volume_checkpoint};
     use crate::napi_types::{
-        ArenaAppendWalTask, ArenaApplyDeltaTask, ArenaCompactSnapshotTask, ArenaIndexTask,
-        ArenaLoadSnapshotTask, ArenaReconcileSubtreesTask, ArenaSaveSnapshotTask, ArenaSearchTask,
-        BulkScanTask, CatalogSearchTask, ContentSearchTask, FileIndexCapabilities,
-        FsEventsOverflowCounters, JsArenaIndexStats, JsArenaReconcileOptions, JsCatalogItemInput,
-        JsCatalogSearchOptions, JsCatalogSearchResult, JsCatalogStats, JsContentChunkInput,
-        JsContentIndexStats, JsContentSearchOptions, JsContentSearchResult, JsDeltaEntry,
-        JsFrontmostAppInfo, JsFsEventItem, JsFsEventsCheckpoint, JsFsEventsOverflowStats,
-        JsFsEventsStartOptions, JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions,
-        JsVectorEntryInput, JsVectorSearchOptions, JsVectorSearchResult, JsVectorStats,
-        JsWalCompactOptions, JsWalStats, NoveltyEligibilityFilter, SpotlightQueryTask,
-        VectorSearchTask, apply_arena_delta, arena_read, arena_write, delta_to_raw,
-        either_vec_to_f32, start_fsevents_watcher, stats_from_arena, stop_fsevents_watcher,
-        to_catalog_input, to_catalog_search_options, to_content_chunk_input,
-        to_content_search_options, to_js_catalog_result, to_js_catalog_stats, to_js_checkpoint,
-        to_js_content_result, to_js_content_stats, to_js_frontmost_app, to_js_vector_result,
-        to_js_vector_stats, to_js_wal_stats, to_scan_config, to_search_options, to_vector_input,
-        to_vector_search_options,
+        ActiveSearchMap, ArenaAppendWalTask, ArenaApplyDeltaTask, ArenaCompactSnapshotTask,
+        ArenaCompactTask, ArenaIndexTask, ArenaLoadSnapshotTask, ArenaReconcileSubtreesTask,
+        ArenaSaveSnapshotTask, ArenaSearchTask, BulkScanTask, CatalogSearchTask,
+        ContentSearchTask, FileIndexCapabilities, FsEventsOverflowCounters, JsArenaIndexStats,
+        JsArenaReconcileOptions, JsCatalogItemInput, JsCatalogSearchOptions, JsCatalogSearchResult,
+        JsCatalogStats, JsContentChunkInput, JsContentIndexStats, JsContentSearchOptions,
+        JsContentSearchResult, JsDeltaEntry, JsFrontmostAppInfo, JsFsEventItem,
+        JsFsEventsCheckpoint, JsFsEventsOverflowStats, JsFsEventsStartOptions,
+        JsFsEventsStartResult, JsScanFilterOptions, JsSearchOptions, JsVectorEntryInput,
+        JsVectorSearchOptions, JsVectorSearchResult, JsVectorStats, JsWalCompactOptions,
+        JsWalStats, NoveltyEligibilityFilter, SharedArena, SpotlightQueryTask, VectorCompactTask,
+        VectorLoadSnapshotTask, VectorRemoveBatchTask, VectorRemoveBySourceTask,
+        VectorSaveSnapshotTask, VectorSearchTask, VectorUpsertBatchTask, apply_arena_delta_cow,
+        arena_snapshot, arena_swap, delta_to_raw, either_vec_to_f32, start_fsevents_watcher,
+        stats_from_arena, stop_fsevents_watcher, to_catalog_input, to_catalog_search_options,
+        to_content_chunk_input, to_content_search_options, to_js_catalog_result,
+        to_js_catalog_stats, to_js_checkpoint, to_js_content_result, to_js_content_stats,
+        to_js_frontmost_app, to_js_vector_result, to_js_vector_stats, to_js_wal_stats,
+        to_scan_config, to_search_options, to_vector_input, to_vector_search_options,
     };
+    use crate::scanner_io::scanner_backend_name;
     use crate::snapshot::{
         append_delta_wal, commit_snapshot_bytes, encode_snapshot_bytes, get_wal_stats,
         load_snapshot_standalone, write_atomic_durable,
     };
     use crate::vector_store::VectorStore;
+
+    #[napi]
+    pub struct NativeCancelToken {
+        flag: Arc<AtomicBool>,
+    }
+
+    impl Default for NativeCancelToken {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl NativeCancelToken {
+        pub(crate) fn shared_flag(&self) -> Arc<AtomicBool> {
+            Arc::clone(&self.flag)
+        }
+    }
+
+    #[napi]
+    impl NativeCancelToken {
+        #[napi(constructor)]
+        pub fn new() -> Self {
+            Self {
+                flag: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        #[napi]
+        pub fn cancel(&self) {
+            self.flag.store(true, Ordering::Release);
+        }
+
+        #[napi]
+        pub fn is_cancelled(&self) -> bool {
+            self.flag.load(Ordering::Acquire)
+        }
+
+        #[napi]
+        pub fn reset(&self) {
+            self.flag.store(false, Ordering::Release);
+        }
+    }
 
     #[napi]
     pub fn get_file_index_capabilities() -> FileIndexCapabilities {
@@ -91,7 +137,8 @@ mod napi_exports {
         FileIndexCapabilities {
             supported: true,
             platform: std::env::consts::OS.to_string(),
-            // Rust multi-threaded bulk scanner runs on all platforms (`getattrlistbulk` on macOS, `readdir` elsewhere).
+            // Rust multi-threaded bulk scanner runs on all platforms
+            // (`getattrlistbulk` on macOS, `FindFirstFileExW` on Windows, parallel `readdir` on Linux).
             has_bulk_scanner: true,
             has_native_fsevents: is_mac,
             has_native_spotlight: is_mac,
@@ -99,7 +146,9 @@ mod napi_exports {
             has_delta_wal: true,
             has_unified_catalog: true,
             has_vector_store: true,
+            has_vector_index: true,
             has_content_index: true,
+            scanner_backend: scanner_backend_name().to_string(),
         }
     }
 
@@ -141,8 +190,10 @@ mod napi_exports {
 
     #[napi]
     pub struct NativeFileArena {
-        state: Arc<RwLock<ArenaState>>,
+        state: SharedArena,
+        write_lock: Arc<Mutex<()>>,
         wal_io_lock: Arc<Mutex<()>>,
+        active_searches: ActiveSearchMap,
     }
 
     impl Default for NativeFileArena {
@@ -156,8 +207,10 @@ mod napi_exports {
         #[napi(constructor)]
         pub fn new() -> Self {
             Self {
-                state: Arc::new(RwLock::new(ArenaState::new())),
+                state: Arc::new(RwLock::new(Arc::new(ArenaState::new()))),
+                write_lock: Arc::new(Mutex::new(())),
                 wal_io_lock: Arc::new(Mutex::new(())),
+                active_searches: Arc::new(Mutex::new(HashMap::new())),
             }
         }
 
@@ -169,6 +222,7 @@ mod napi_exports {
         ) -> AsyncTask<ArenaIndexTask> {
             AsyncTask::new(ArenaIndexTask {
                 state: Arc::clone(&self.state),
+                write_lock: Arc::clone(&self.write_lock),
                 wal_io_lock: Arc::clone(&self.wal_io_lock),
                 roots,
                 config: to_scan_config(options),
@@ -181,10 +235,29 @@ mod napi_exports {
             entries: Vec<JsDeltaEntry>,
             scan_ms: Option<f64>,
         ) -> Result<JsArenaIndexStats> {
+            let total_name_bytes: usize = entries.iter().map(|e| e.name.len()).sum();
+            let mut built = ArenaState::with_exact_capacity(entries.len(), total_name_bytes, 64);
+            built.last_scan_ms = scan_ms.unwrap_or(0.0);
+            for e in entries {
+                if e.size.is_some() || e.ctime_sec.is_some() {
+                    built.upsert_with_meta(
+                        &e.dir,
+                        &e.name,
+                        e.is_dir,
+                        e.mtime_sec.unwrap_or(0),
+                        e.size.unwrap_or(0.0).max(0.0) as u64,
+                        e.ctime_sec.unwrap_or(0),
+                        true,
+                    );
+                } else {
+                    built.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
+                }
+            }
+            built.shrink_to_fit();
             let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut guard = arena_write(&self.state)?;
-            guard.replace_all(delta_to_raw(entries), scan_ms.unwrap_or(0.0));
-            Ok(stats_from_arena(&guard, "memory"))
+            let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let installed = arena_swap(&self.state, built)?;
+            Ok(stats_from_arena(&installed, "memory"))
         }
 
         #[napi]
@@ -195,13 +268,13 @@ mod napi_exports {
             removed_prefixes: Vec<String>,
         ) -> Result<JsArenaIndexStats> {
             let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut guard = arena_write(&self.state)?;
-            Ok(apply_arena_delta(
-                &mut guard,
+            apply_arena_delta_cow(
+                &self.state,
+                &self.write_lock,
                 upserts,
                 removed_paths,
                 removed_prefixes,
-            ))
+            )
         }
 
         #[napi]
@@ -213,10 +286,19 @@ mod napi_exports {
         ) -> AsyncTask<ArenaApplyDeltaTask> {
             AsyncTask::new(ArenaApplyDeltaTask {
                 state: Arc::clone(&self.state),
+                write_lock: Arc::clone(&self.write_lock),
                 wal_io_lock: Arc::clone(&self.wal_io_lock),
                 upserts,
                 removed_paths,
                 removed_prefixes,
+            })
+        }
+
+        #[napi]
+        pub fn compact_if_needed_async(&self) -> AsyncTask<ArenaCompactTask> {
+            AsyncTask::new(ArenaCompactTask {
+                state: Arc::clone(&self.state),
+                write_lock: Arc::clone(&self.write_lock),
             })
         }
 
@@ -266,6 +348,7 @@ mod napi_exports {
             }
             AsyncTask::new(ArenaReconcileSubtreesTask {
                 state: Arc::clone(&self.state),
+                write_lock: Arc::clone(&self.write_lock),
                 wal_io_lock: Arc::clone(&self.wal_io_lock),
                 dirs,
                 extra_upserts,
@@ -282,8 +365,8 @@ mod napi_exports {
 
         #[napi]
         pub fn has_path(&self, full_path: String) -> Result<bool> {
-            let guard = arena_read(&self.state)?;
-            Ok(guard.has_full_path(&full_path))
+            let snap = arena_snapshot(&self.state)?;
+            Ok(snap.has_full_path(&full_path))
         }
 
         #[napi]
@@ -291,21 +374,72 @@ mod napi_exports {
             &self,
             query: String,
             options: Option<JsSearchOptions>,
+            cancel_token: Option<&NativeCancelToken>,
         ) -> AsyncTask<ArenaSearchTask> {
+            let search_id = options
+                .as_ref()
+                .and_then(|o| o.search_id)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v as u64);
+            let cancel = match (cancel_token, search_id) {
+                (Some(tok), _) => Some(tok.shared_flag()),
+                (None, Some(_)) => Some(Arc::new(AtomicBool::new(false))),
+                (None, None) => None,
+            };
+            let active_searches = if let (Some(id), Some(flag)) = (search_id, cancel.as_ref()) {
+                if let Ok(mut guard) = self.active_searches.lock()
+                    && let Some(prev) = guard.insert(id, Arc::clone(flag))
+                    && !Arc::ptr_eq(&prev, flag)
+                {
+                    prev.store(true, Ordering::Release);
+                }
+                Some(Arc::clone(&self.active_searches))
+            } else {
+                None
+            };
             AsyncTask::new(ArenaSearchTask {
                 state: Arc::clone(&self.state),
                 query,
                 options: to_search_options(options),
+                cancel,
+                search_id,
+                active_searches,
             })
+        }
+
+        #[napi]
+        pub fn cancel_search(&self, search_id: f64) -> bool {
+            if !search_id.is_finite() || search_id < 0.0 {
+                return false;
+            }
+            let id = search_id as u64;
+            if let Ok(mut guard) = self.active_searches.lock()
+                && let Some(flag) = guard.remove(&id)
+            {
+                flag.store(true, Ordering::Release);
+                return true;
+            }
+            false
+        }
+
+        #[napi]
+        pub fn cancel_all_searches(&self) -> u32 {
+            if let Ok(mut guard) = self.active_searches.lock() {
+                let count = guard.len() as u32;
+                for (_, flag) in guard.drain() {
+                    flag.store(true, Ordering::Release);
+                }
+                return count;
+            }
+            0
         }
 
         #[napi]
         pub fn save_snapshot(&self, snapshot_path: String) -> Result<u32> {
             let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let encoded = {
-                let guard = arena_read(&self.state)?;
-                encode_snapshot_bytes(&guard)
-            };
+            let snap = arena_snapshot(&self.state)?;
+            let encoded = encode_snapshot_bytes(&snap);
+            drop(snap);
             let bytes = commit_snapshot_bytes(&encoded, &PathBuf::from(snapshot_path))
                 .map_err(|e| Error::new(Status::GenericFailure, e))?;
             Ok(bytes as u32)
@@ -328,9 +462,9 @@ mod napi_exports {
             let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
             let (loaded, _info) = load_snapshot_standalone(&PathBuf::from(snapshot_path))
                 .map_err(|e| Error::new(Status::GenericFailure, e))?;
-            let mut guard = arena_write(&self.state)?;
-            *guard = loaded;
-            Ok(stats_from_arena(&guard, "snapshot"))
+            let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let installed = arena_swap(&self.state, loaded)?;
+            Ok(stats_from_arena(&installed, "snapshot"))
         }
 
         #[napi]
@@ -340,6 +474,7 @@ mod napi_exports {
         ) -> AsyncTask<ArenaLoadSnapshotTask> {
             AsyncTask::new(ArenaLoadSnapshotTask {
                 state: Arc::clone(&self.state),
+                write_lock: Arc::clone(&self.write_lock),
                 wal_io_lock: Arc::clone(&self.wal_io_lock),
                 snapshot_path: PathBuf::from(snapshot_path),
             })
@@ -425,8 +560,8 @@ mod napi_exports {
 
         #[napi]
         pub fn get_stats(&self) -> Result<JsArenaIndexStats> {
-            let guard = arena_read(&self.state)?;
-            Ok(stats_from_arena(&guard, "memory"))
+            let snap = arena_snapshot(&self.state)?;
+            Ok(stats_from_arena(&snap, "memory"))
         }
     }
 
@@ -702,12 +837,40 @@ mod napi_exports {
         }
 
         #[napi]
+        pub fn upsert_batch_async(
+            &self,
+            items: Vec<JsVectorEntryInput>,
+        ) -> AsyncTask<VectorUpsertBatchTask> {
+            AsyncTask::new(VectorUpsertBatchTask {
+                state: Arc::clone(&self.state),
+                entries: items.into_iter().map(to_vector_input).collect(),
+            })
+        }
+
+        #[napi]
         pub fn remove_by_id(&self, id: String) -> Result<bool> {
             let mut guard = self
                 .state
                 .write()
                 .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
             Ok(guard.remove_by_id(&id))
+        }
+
+        #[napi]
+        pub fn remove_batch(&self, ids: Vec<String>) -> Result<u32> {
+            let mut guard = self
+                .state
+                .write()
+                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+            Ok(guard.remove_batch(&ids) as u32)
+        }
+
+        #[napi]
+        pub fn remove_batch_async(&self, ids: Vec<String>) -> AsyncTask<VectorRemoveBatchTask> {
+            AsyncTask::new(VectorRemoveBatchTask {
+                state: Arc::clone(&self.state),
+                ids,
+            })
         }
 
         #[napi]
@@ -750,9 +913,9 @@ mod napi_exports {
                 .read()
                 .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
             let qv = either_vec_to_f32(query_vector);
-            let opts = to_vector_search_options(options);
+            let (opts, bq_opts) = to_vector_search_options(options);
             let outcome = guard
-                .search(&qv, &opts)
+                .search_with_bq_options(&qv, &opts, &bq_opts, None)
                 .map_err(|e| Error::new(Status::GenericFailure, e))?;
             Ok(to_js_vector_result(outcome))
         }
@@ -762,11 +925,15 @@ mod napi_exports {
             &self,
             query_vector: Either<Float32Array, Vec<f64>>,
             options: Option<JsVectorSearchOptions>,
+            cancel_token: Option<&NativeCancelToken>,
         ) -> AsyncTask<VectorSearchTask> {
+            let (opts, bq_opts) = to_vector_search_options(options);
             AsyncTask::new(VectorSearchTask {
                 state: Arc::clone(&self.state),
                 query_vector: either_vec_to_f32(query_vector),
-                options: to_vector_search_options(options),
+                options: opts,
+                bq_options: bq_opts,
+                cancel: cancel_token.map(NativeCancelToken::shared_flag),
             })
         }
 
@@ -785,6 +952,17 @@ mod napi_exports {
         }
 
         #[napi]
+        pub fn save_snapshot_async(
+            &self,
+            snapshot_path: String,
+        ) -> AsyncTask<VectorSaveSnapshotTask> {
+            AsyncTask::new(VectorSaveSnapshotTask {
+                state: Arc::clone(&self.state),
+                snapshot_path: PathBuf::from(snapshot_path),
+            })
+        }
+
+        #[napi]
         pub fn load_snapshot(&self, snapshot_path: String) -> Result<JsVectorStats> {
             let mut next = VectorStore::new(768);
             let stats = next
@@ -796,6 +974,139 @@ mod napi_exports {
                 .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
             *guard = next;
             Ok(to_js_vector_stats(stats))
+        }
+
+        #[napi]
+        pub fn load_snapshot_async(
+            &self,
+            snapshot_path: String,
+        ) -> AsyncTask<VectorLoadSnapshotTask> {
+            AsyncTask::new(VectorLoadSnapshotTask {
+                state: Arc::clone(&self.state),
+                snapshot_path: PathBuf::from(snapshot_path),
+            })
+        }
+
+        #[napi]
+        pub fn get_stats(&self) -> Result<JsVectorStats> {
+            let guard = self
+                .state
+                .read()
+                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+            Ok(to_js_vector_stats(guard.stats()))
+        }
+    }
+
+    #[napi]
+    pub struct NativeVectorIndex {
+        state: Arc<RwLock<VectorStore>>,
+    }
+
+    #[napi]
+    impl NativeVectorIndex {
+        #[napi(constructor)]
+        pub fn new(dims: Option<u32>) -> Self {
+            Self {
+                state: Arc::new(RwLock::new(VectorStore::new(dims.unwrap_or(768) as usize))),
+            }
+        }
+
+        #[napi]
+        pub fn upsert_batch(
+            &self,
+            items: Vec<JsVectorEntryInput>,
+        ) -> AsyncTask<VectorUpsertBatchTask> {
+            AsyncTask::new(VectorUpsertBatchTask {
+                state: Arc::clone(&self.state),
+                entries: items.into_iter().map(to_vector_input).collect(),
+            })
+        }
+
+        #[napi]
+        pub fn remove_batch(&self, ids: Vec<String>) -> AsyncTask<VectorRemoveBatchTask> {
+            AsyncTask::new(VectorRemoveBatchTask {
+                state: Arc::clone(&self.state),
+                ids,
+            })
+        }
+
+        #[napi]
+        pub fn remove_by_source_id(
+            &self,
+            source_id: String,
+        ) -> AsyncTask<VectorRemoveBySourceTask> {
+            AsyncTask::new(VectorRemoveBySourceTask {
+                state: Arc::clone(&self.state),
+                source_id,
+            })
+        }
+
+        #[napi]
+        pub fn search(
+            &self,
+            query_vector: Either<Float32Array, Vec<f64>>,
+            options: Option<JsVectorSearchOptions>,
+            cancel_token: Option<&NativeCancelToken>,
+        ) -> AsyncTask<VectorSearchTask> {
+            let (opts, bq_opts) = to_vector_search_options(options);
+            AsyncTask::new(VectorSearchTask {
+                state: Arc::clone(&self.state),
+                query_vector: either_vec_to_f32(query_vector),
+                options: opts,
+                bq_options: bq_opts,
+                cancel: cancel_token.map(NativeCancelToken::shared_flag),
+            })
+        }
+
+        #[napi]
+        pub fn search_sync(
+            &self,
+            query_vector: Either<Float32Array, Vec<f64>>,
+            options: Option<JsVectorSearchOptions>,
+        ) -> Result<JsVectorSearchResult> {
+            let guard = self
+                .state
+                .read()
+                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+            let qv = either_vec_to_f32(query_vector);
+            let (opts, bq_opts) = to_vector_search_options(options);
+            let outcome = guard
+                .search_with_bq_options(&qv, &opts, &bq_opts, None)
+                .map_err(|e| Error::new(Status::GenericFailure, e))?;
+            Ok(to_js_vector_result(outcome))
+        }
+
+        #[napi]
+        pub fn save_snapshot(&self, snapshot_path: String) -> AsyncTask<VectorSaveSnapshotTask> {
+            AsyncTask::new(VectorSaveSnapshotTask {
+                state: Arc::clone(&self.state),
+                snapshot_path: PathBuf::from(snapshot_path),
+            })
+        }
+
+        #[napi]
+        pub fn load_snapshot(&self, snapshot_path: String) -> AsyncTask<VectorLoadSnapshotTask> {
+            AsyncTask::new(VectorLoadSnapshotTask {
+                state: Arc::clone(&self.state),
+                snapshot_path: PathBuf::from(snapshot_path),
+            })
+        }
+
+        #[napi]
+        pub fn compact(&self) -> AsyncTask<VectorCompactTask> {
+            AsyncTask::new(VectorCompactTask {
+                state: Arc::clone(&self.state),
+            })
+        }
+
+        #[napi]
+        pub fn clear(&self) -> Result<()> {
+            let mut guard = self
+                .state
+                .write()
+                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+            guard.clear();
+            Ok(())
         }
 
         #[napi]

@@ -1,11 +1,14 @@
 'use strict'
 
 const assert = require('node:assert/strict')
+const { Buffer } = require('node:buffer')
 const test = require('node:test')
 const golden = require('./fixtures/protocol-v1/golden.json')
 const { NativeCarrierError } = require('./protocol')
 const {
+  SCREENSHOT_CAPABILITY_ID,
   SCREENSHOT_PROTOCOL_EXPORTS,
+  assembleScreenshotAttachmentBytes,
   createScreenshotCarrier,
   loadScreenshotCarrier,
 } = require('./screenshot-protocol')
@@ -92,8 +95,60 @@ test('creates a full NapiCarrier and caches its handshake', () => {
     clientVersion: '2.4.13',
   })
 
+  assert.equal(SCREENSHOT_CAPABILITY_ID, 'screenshot.capture')
   assert.equal(SCREENSHOT_PROTOCOL_EXPORTS.length, 6)
   assert.equal(carrier.id, 'screenshot')
   assert.equal(carrier.handshake(), carrier.handshake())
   assert.equal(handshakes, 1)
+})
+
+test('assembles single-part zero-copy and multi-part raw screenshot attachments safely', () => {
+  const single = Buffer.from([1, 2, 3, 4])
+  const assembledSingle = assembleScreenshotAttachmentBytes(
+    [{ attachmentId: 'image:0', offset: 0, byteLength: 4 }],
+    { attachments: [{ id: 'image:0', data: single }] },
+  )
+  assert.equal(assembledSingle, single)
+
+  const multi = assembleScreenshotAttachmentBytes(
+    [
+      { attachmentId: 'image:0', offset: 0, byteLength: 3 },
+      { attachmentId: 'image:1', offset: 3, byteLength: 2 },
+    ],
+    {
+      attachments: [
+        { id: 'image:0', data: Buffer.from([10, 20, 30]) },
+        { id: 'image:1', data: new Uint8Array([40, 50]) },
+      ],
+    },
+  )
+  assert.deepEqual(multi, Buffer.from([10, 20, 30, 40, 50]))
+
+  const carrierSingle = Buffer.from([9, 8, 7, 6])
+  assert.equal(
+    assembleScreenshotAttachmentBytes(
+      [{ attachmentId: 'image:0', offset: 0, byteLength: 4 }],
+      {
+        control: { attachments: [{ id: 'image:0', index: 0, byteLength: 4 }] },
+        attachments: [carrierSingle],
+      },
+    ),
+    carrierSingle,
+  )
+  assert.equal(assembleScreenshotAttachmentBytes([], { attachments: [] }).length, 0)
+
+  assert.throws(
+    () => assembleScreenshotAttachmentBytes(
+      [{ attachmentId: 'image:0', offset: 1, byteLength: 3 }],
+      { attachments: [{ id: 'image:0', data: Buffer.from([1, 2, 3]) }] },
+    ),
+    /offset\/length/,
+  )
+  assert.throws(
+    () => assembleScreenshotAttachmentBytes(
+      [{ attachmentId: 'image:missing', offset: 0, byteLength: 3 }],
+      { attachments: [] },
+    ),
+    /Missing or truncated/,
+  )
 })

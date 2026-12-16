@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
-use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use image::{ImageFormat, Rgba, RgbaImage};
 use tuff_native_core::{CancelReason, CancellationToken, ProtocolError};
 
 use crate::backend::{
@@ -11,10 +9,11 @@ use crate::backend::{
     ScreenshotBackend,
 };
 use crate::error::ScreenshotError;
+use crate::frame_cache::{RawPixelFormat, encode_rgba_png};
 use crate::model::{
-    AccessibilityStatus, AxisScale, CaptureInput, CaptureTarget, ContentSnapshot, CoordinateSpace,
-    DescriptorId, DisplayDescriptor, FramesInput, GlobalDipRect, HitTestInput, HitTestResult,
-    PermissionStatus, PixelSize, RefreshInput, Rotation,
+    AccessibilityStatus, AxisScale, CaptureFormat, CaptureInput, CaptureTarget, ContentSnapshot,
+    CoordinateSpace, DescriptorId, DisplayDescriptor, FramesInput, GlobalDipRect, HitTestInput,
+    HitTestResult, PermissionStatus, PixelSize, PngCompression, RefreshInput, Rotation,
 };
 
 pub struct DeterministicBackend {
@@ -117,6 +116,17 @@ impl ScreenshotBackend for DeterministicBackend {
         let result = self
             .ensure_generation(input.target.generation())
             .and_then(|()| {
+                let (png_bytes, raw_pixels) = match input.output.format {
+                    CaptureFormat::Png => (deterministic_png(input.output.compression)?, None),
+                    CaptureFormat::Rgba => (
+                        Vec::new(),
+                        Some((RawPixelFormat::Rgba8, vec![0x11, 0x22, 0x33, 0xff])),
+                    ),
+                    CaptureFormat::Bgra | CaptureFormat::CachedRaw => (
+                        Vec::new(),
+                        Some((RawPixelFormat::Bgra8, vec![0x33, 0x22, 0x11, 0xff])),
+                    ),
+                };
                 Ok(BackendCapture {
                     generation: input.target.generation().clone(),
                     target_kind: target_kind(&input.target).to_string(),
@@ -126,7 +136,8 @@ impl ScreenshotBackend for DeterministicBackend {
                         .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?,
                     global_rect: GlobalDipRect::new(0.0, 0.0, 1.0, 1.0)
                         .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?,
-                    png_bytes: deterministic_png()?,
+                    png_bytes,
+                    raw_pixels,
                 })
             });
         Box::pin(async move { result })
@@ -205,13 +216,8 @@ fn target_kind(target: &CaptureTarget) -> &'static str {
     }
 }
 
-fn deterministic_png() -> Result<Vec<u8>, ProtocolError> {
-    let image = RgbaImage::from_pixel(1, 1, Rgba([0x11, 0x22, 0x33, 0xff]));
-    let mut bytes = Vec::new();
-    image
-        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
-        .map_err(|_| ScreenshotError::BackendFailed.to_protocol_error())?;
-    Ok(bytes)
+fn deterministic_png(compression: PngCompression) -> Result<Vec<u8>, ProtocolError> {
+    encode_rgba_png(&[0x11, 0x22, 0x33, 0xff], 1, 1, compression)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -171,6 +171,17 @@ impl ScreenshotBackend for FakeBackend {
             if !state.retained_displays.contains(display_id.as_str()) {
                 return Err(ScreenshotError::DisplayNotFound.to_protocol_error());
             }
+            let (png_bytes, raw_pixels) = match input.output.format {
+                crate::model::CaptureFormat::Png => (vec![1, 2, 3], None),
+                crate::model::CaptureFormat::Rgba => (
+                    Vec::new(),
+                    Some((crate::frame_cache::RawPixelFormat::Rgba8, vec![10, 20, 30, 255])),
+                ),
+                crate::model::CaptureFormat::Bgra | crate::model::CaptureFormat::CachedRaw => (
+                    Vec::new(),
+                    Some((crate::frame_cache::RawPixelFormat::Bgra8, vec![30, 20, 10, 255])),
+                ),
+            };
             Ok(BackendCapture {
                 generation: generation.clone(),
                 target_kind: "display".to_string(),
@@ -178,7 +189,8 @@ impl ScreenshotBackend for FakeBackend {
                 height: 1,
                 output_scale: AxisScale::new(1.0, 1.0).unwrap(),
                 global_rect: GlobalDipRect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-                png_bytes: vec![1, 2, 3],
+                png_bytes,
+                raw_pixels,
             })
         })
     }
@@ -227,10 +239,7 @@ async fn backend_refresh_swap_is_atomic_and_stale_ids_fail_closed() {
         },
         cursor: CursorPolicy::Hidden,
         include_self_window_id: None,
-        output: crate::model::CaptureOutputOptions {
-            format: crate::model::CaptureFormat::Png,
-            scale: CaptureOutputScale::NativeMax,
-        },
+        output: crate::model::CaptureOutputOptions::png(CaptureOutputScale::NativeMax),
     };
     assert_eq!(
         backend
@@ -281,10 +290,7 @@ async fn topology_change_and_element_cap_are_backend_owned_and_refresh_clears_el
         },
         cursor: CursorPolicy::Hidden,
         include_self_window_id: None,
-        output: crate::model::CaptureOutputOptions {
-            format: crate::model::CaptureFormat::Png,
-            scale: CaptureOutputScale::NativeMax,
-        },
+        output: crate::model::CaptureOutputOptions::png(CaptureOutputScale::NativeMax),
     };
     assert_eq!(
         backend
@@ -451,4 +457,124 @@ async fn probe_includes_only_allowlisted_limits_and_backend_permission_states() 
     );
     assert_eq!(payload["limits"]["maxWindowCandidates"], 16);
     assert!(payload["limits"].get("maxSelfProcessIds").is_none());
+}
+
+#[tokio::test]
+async fn cached_raw_capture_crop_read_and_release_skip_png_through_protocol_v1() {
+    let limits = ScreenshotLimits::default();
+    let backend = Arc::new(FakeBackend::new(
+        BackendSupport::macos(AccessibilityStatus::Granted),
+        limits,
+    ));
+    let capability = ScreenshotCapability::new(backend, limits);
+
+    let descriptor = capability.descriptor();
+    let op_names: Vec<&str> = descriptor
+        .operations
+        .iter()
+        .map(|op| op.name.as_str())
+        .collect();
+    assert!(op_names.contains(&"crop_cached"));
+    assert!(op_names.contains(&"read_cached_frame"));
+    assert!(op_names.contains(&"release_session"));
+
+    capability
+        .invoke_unary("refresh", empty_refresh(), vec![], CancellationToken::new())
+        .await
+        .unwrap();
+
+    // 1. Capture cached-raw: zero wire pixel attachments, returns frameId & sessionId.
+    let cap = capability
+        .invoke_unary(
+            "capture",
+            json!({
+                "target": { "kind": "display", "generation": "generation:1", "displayId": "display:1" },
+                "cursor": "hidden",
+                "output": { "format": "cached-raw", "scale": "native-max", "cacheSessionId": "session:1" }
+            }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(cap.attachments.is_empty());
+    assert_eq!(cap.payload["mimeType"], "application/octet-stream");
+    assert_eq!(cap.payload["pixelFormat"], "bgra8");
+    assert_eq!(cap.payload["sessionId"], "session:1");
+    let frame_id = cap.payload["frameId"].as_str().unwrap().to_string();
+
+    // 2. read_cached_frame returns raw RGBA pixels without PNG encode/decode.
+    let read = capability
+        .invoke_unary(
+            "read_cached_frame",
+            json!({ "frameId": frame_id, "pixelFormat": "rgba" }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read.payload["pixelFormat"], "rgba8");
+    assert_eq!(read.attachments.len(), 1);
+    assert_eq!(read.attachments[0].data, vec![10, 20, 30, 255]);
+
+    // 3. crop_cached returns BGRA directly or PNG on Save.
+    let cropped_bgra = capability
+        .invoke_unary(
+            "crop_cached",
+            json!({
+                "sessionId": "session:1",
+                "generation": "generation:1",
+                "rect": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 },
+                "sources": [{ "frameId": frame_id }],
+                "output": { "format": "bgra" }
+            }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cropped_bgra.payload["pixelFormat"], "bgra8");
+    assert_eq!(cropped_bgra.attachments[0].data, vec![30, 20, 10, 255]);
+
+    let cropped_png = capability
+        .invoke_unary(
+            "crop_cached",
+            json!({
+                "sessionId": "session:1",
+                "generation": "generation:1",
+                "rect": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0 },
+                "sources": [{ "frameId": frame_id }],
+                "output": { "format": "png", "compression": "fast" }
+            }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cropped_png.payload["mimeType"], "image/png");
+    assert_eq!(&cropped_png.attachments[0].data[..4], &[0x89, b'P', b'N', b'G']);
+
+    // 4. release_session frees memory and subsequent reads fail closed.
+    let released = capability
+        .invoke_unary(
+            "release_session",
+            json!({ "sessionId": "session:1" }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(released.payload["releasedFrames"], 1);
+    assert_eq!(released.payload["remainingFrames"], 0);
+
+    let after_release = capability
+        .invoke_unary(
+            "read_cached_frame",
+            json!({ "frameId": frame_id }),
+            vec![],
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(after_release.code, "SCREENSHOT_FRAME_UNAVAILABLE");
 }

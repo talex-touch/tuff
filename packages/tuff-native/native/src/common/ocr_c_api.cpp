@@ -35,15 +35,43 @@ extern "C" bool tuff_ocr_is_supported(void) {
 #endif
 }
 
-extern "C" void tuff_ocr_perform(
+#if defined(__APPLE__)
+namespace tuff::native {
+bool PerformPlatformOcrSpan(
+    const uint8_t* imagePtr,
+    size_t imageLen,
+    const std::string& languageHint,
+    bool includeLayout,
+    int maxBlocks,
+    int qualityLevel,
+    bool (*isCancelled)(const void*),
+    const void* cancelCtx,
+    OcrResult& result,
+    OcrError& error);
+} // namespace tuff::native
+#endif
+
+typedef bool (*TuffOcrCancelCheckFn)(const void* ctx);
+
+extern "C" void tuff_ocr_perform_v2(
     const uint8_t* image_ptr,
     size_t image_len,
     const char* language_hint,
     bool include_layout,
     int32_t max_blocks,
+    int32_t quality_level,
+    TuffOcrCancelCheckFn is_cancelled,
+    const void* cancel_ctx,
     TuffOcrCResult* out) {
   if (!out) return;
   ZeroResult(out);
+
+  if (is_cancelled != nullptr && is_cancelled(cancel_ctx)) {
+    out->ok = false;
+    out->error_code = DupCString("OCR_PROCESS_ABORTED");
+    out->error_message = DupCString("OCR request was cancelled");
+    return;
+  }
 
   if (!image_ptr || image_len == 0) {
     out->ok = false;
@@ -53,18 +81,48 @@ extern "C" void tuff_ocr_perform(
   }
 
   try {
-    tuff::native::OcrOptions options;
-    options.image.assign(image_ptr, image_ptr + image_len);
+    std::string languageHint;
     if (language_hint && language_hint[0] != '\0') {
-      options.languageHint = language_hint;
+      languageHint = language_hint;
     }
-    options.includeLayout = include_layout;
-    options.maxBlocks = max_blocks > 0 ? max_blocks : 0;
+    const int clampedMaxBlocks = max_blocks > 0 ? max_blocks : 0;
 
     tuff::native::OcrResult result;
     tuff::native::OcrError error;
     const auto startedAt = std::chrono::steady_clock::now();
-    if (!tuff::native::PerformPlatformOcr(options, result, error)) {
+
+    bool ok = false;
+#if defined(__APPLE__)
+    // Zero-copy pointer+len span straight into Apple Vision (`dataWithBytesNoCopy`).
+    ok = tuff::native::PerformPlatformOcrSpan(
+        image_ptr,
+        image_len,
+        languageHint,
+        include_layout,
+        clampedMaxBlocks,
+        quality_level,
+        is_cancelled,
+        cancel_ctx,
+        result,
+        error);
+#else
+    (void)quality_level;
+    tuff::native::OcrOptions options;
+    options.image.assign(image_ptr, image_ptr + image_len);
+    options.languageHint = std::move(languageHint);
+    options.includeLayout = include_layout;
+    options.maxBlocks = clampedMaxBlocks;
+    ok = tuff::native::PerformPlatformOcr(options, result, error);
+#endif
+
+    if (is_cancelled != nullptr && is_cancelled(cancel_ctx)) {
+      out->ok = false;
+      out->error_code = DupCString("OCR_PROCESS_ABORTED");
+      out->error_message = DupCString("OCR request was cancelled");
+      return;
+    }
+
+    if (!ok) {
       out->ok = false;
       out->error_code = DupCString(error.code.empty() ? "ERR_OCR_RECOGNIZE_FAILED" : error.code);
       out->error_message =
@@ -119,6 +177,25 @@ extern "C" void tuff_ocr_perform(
     out->error_code = DupCString("ERR_OCR_RECOGNIZE_FAILED");
     out->error_message = DupCString("Native OCR recognition failed");
   }
+}
+
+extern "C" void tuff_ocr_perform(
+    const uint8_t* image_ptr,
+    size_t image_len,
+    const char* language_hint,
+    bool include_layout,
+    int32_t max_blocks,
+    TuffOcrCResult* out) {
+  tuff_ocr_perform_v2(
+      image_ptr,
+      image_len,
+      language_hint,
+      include_layout,
+      max_blocks,
+      0,
+      nullptr,
+      nullptr,
+      out);
 }
 
 extern "C" void tuff_ocr_free_result(TuffOcrCResult* result) {

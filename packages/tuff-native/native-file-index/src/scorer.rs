@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
 
 use crate::arena::{ArenaState, EXT_NONE, EXT_OVERFLOW, HotRecord, compute_char_mask};
@@ -239,6 +239,11 @@ fn contains_ci(
 }
 
 #[inline]
+fn is_cancelled(cancel_flag: Option<&AtomicBool>) -> bool {
+    cancel_flag.is_some_and(|flag| flag.load(Ordering::Acquire))
+}
+
+#[inline]
 fn is_subsequence_ci(
     haystack: &str,
     needle_lower: &str,
@@ -251,17 +256,32 @@ fn is_subsequence_ci(
     if haystack.is_ascii() && needle_is_ascii {
         return is_subsequence_ascii(haystack.as_bytes(), needle_lower.as_bytes());
     }
-    let mut qi = 0usize;
-    let q_len = needle_chars.len();
-    if q_len == 0 {
-        return true;
+    if !needle_chars.is_empty() {
+        let mut qi = 0usize;
+        let q_len = needle_chars.len();
+        for ch in haystack.chars() {
+            for lc in ch.to_lowercase() {
+                if lc == needle_chars[qi] {
+                    qi += 1;
+                    if qi == q_len {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
+    // Defensive fallback if `needle_chars` was left empty for a non-empty `needle_lower`.
+    let mut needle_iter = needle_lower.chars();
+    let Some(mut expected) = needle_iter.next() else {
+        return true;
+    };
     for ch in haystack.chars() {
         for lc in ch.to_lowercase() {
-            if lc == needle_chars[qi] {
-                qi += 1;
-                if qi == q_len {
-                    return true;
+            if lc == expected {
+                match needle_iter.next() {
+                    Some(next) => expected = next,
+                    None => return true,
                 }
             }
         }
@@ -308,6 +328,7 @@ struct QueryScanParams<'a> {
     ext_mask: Option<&'a ExtFilterMask<'a>>,
     type_filter: Option<&'a str>,
     budget: SharedTierBudget,
+    cancel_flag: Option<&'a AtomicBool>,
 }
 
 fn score_pinyin_for_record(
@@ -639,6 +660,9 @@ fn scan_record_range(
     let mut cached_dir_written: bool = false;
 
     for (idx, rec) in records.iter().enumerate().take(end).skip(start) {
+        if (idx & 1023) == 0 && is_cancelled(params.cancel_flag) {
+            break;
+        }
         if rec.is_deleted() {
             continue;
         }
@@ -1038,6 +1062,7 @@ fn scan_typo_range(
     type_filter: Option<&str>,
     already_matched: &HashSet<u32>,
     remaining_limit: usize,
+    cancel_flag: Option<&AtomicBool>,
     start: usize,
     end: usize,
 ) -> (usize, BinaryHeap<HeapCandidate>) {
@@ -1049,6 +1074,9 @@ fn scan_typo_range(
     let records = &arena.records;
 
     for (idx, rec) in records.iter().enumerate().take(end).skip(start) {
+        if (idx & 1023) == 0 && is_cancelled(cancel_flag) {
+            break;
+        }
         if rec.is_deleted() || rec.name_len < min_name_len {
             continue;
         }
@@ -1353,6 +1381,25 @@ pub fn verify_search_outcome(
     raw: NativeSearchOutcome,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
+    verify_search_outcome_cancellable(raw, options, None)
+}
+
+pub fn verify_search_outcome_cancellable(
+    raw: NativeSearchOutcome,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
+    if raw.cancelled || is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: raw.total_indexed,
+            bitmap_rejected: raw.bitmap_rejected,
+            evaluated_candidates: raw.evaluated_candidates,
+            duration_ms: raw.duration_ms,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
     let verify_started = Instant::now();
     let limit = options.limit;
     let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
@@ -1367,6 +1414,17 @@ pub fn verify_search_outcome(
     let mut policy_cache = options.verify_filter.as_ref().map(VerifyPolicyCache::new);
 
     for mut item in raw.items {
+        if is_cancelled(cancel_flag) {
+            return NativeSearchOutcome {
+                items: Vec::new(),
+                total_indexed: raw.total_indexed,
+                bitmap_rejected: raw.bitmap_rejected,
+                evaluated_candidates: raw.evaluated_candidates,
+                duration_ms: raw.duration_ms + verify_started.elapsed().as_secs_f64() * 1000.0,
+                stale_paths: Vec::new(),
+                cancelled: true,
+            };
+        }
         if items.len() >= limit {
             break;
         }
@@ -1455,6 +1513,7 @@ pub fn verify_search_outcome(
         evaluated_candidates: raw.evaluated_candidates,
         duration_ms: raw.duration_ms + verify_started.elapsed().as_secs_f64() * 1000.0,
         stale_paths,
+        cancelled: false,
     }
 }
 
@@ -1484,7 +1543,27 @@ pub fn search_arena_candidates(
     query: &str,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
+    search_arena_candidates_cancellable(arena, query, options, None)
+}
+
+pub fn search_arena_candidates_cancellable(
+    arena: &ArenaState,
+    query: &str,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
     let started = Instant::now();
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected: 0,
+            evaluated_candidates: 0,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
     let trimmed = query.trim();
     let limit = options.limit.min(MAX_SEARCH_LIMIT);
     let ext_lower: Option<Vec<String>> = options.extensions.as_ref().map(|list| {
@@ -1504,6 +1583,7 @@ pub fn search_arena_candidates(
             evaluated_candidates: 0,
             duration_ms: started.elapsed().as_secs_f64() * 1000.0,
             stale_paths: Vec::new(),
+            cancelled: false,
         };
     }
 
@@ -1528,6 +1608,17 @@ pub fn search_arena_candidates(
         let mut heap: BinaryHeap<HeapCandidate> =
             BinaryHeap::with_capacity(fetch_limit.min(256) + 1);
         for (idx, rec) in arena.records.iter().enumerate() {
+            if (idx & 1023) == 0 && is_cancelled(cancel_flag) {
+                return NativeSearchOutcome {
+                    items: Vec::new(),
+                    total_indexed: arena.active_files + arena.active_dirs,
+                    bitmap_rejected: 0,
+                    evaluated_candidates: evaluated,
+                    duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    stale_paths: Vec::new(),
+                    cancelled: true,
+                };
+            }
             if !matches_record_filters(arena, rec, idx, ext_mask.as_ref(), type_filter) {
                 continue;
             }
@@ -1562,21 +1653,15 @@ pub fn search_arena_candidates(
         trimmed.to_lowercase()
     };
     let q_is_ascii = q_lower.is_ascii();
-    let q_chars: Vec<char> = if q_is_ascii {
-        Vec::new()
-    } else {
-        q_lower.chars().collect()
-    };
+    // Always populate char vectors (even for ASCII queries) so matching against non-ASCII
+    // filenames or ancestor directories never sees an empty slice in Unicode fuzzy/typo paths.
+    let q_chars: Vec<char> = q_lower.chars().collect();
 
     let tokens: Vec<QueryToken> = q_lower
         .split_whitespace()
         .map(|part| {
             let is_ascii = part.is_ascii();
-            let chars = if is_ascii {
-                Vec::new()
-            } else {
-                part.chars().collect()
-            };
+            let chars: Vec<char> = part.chars().collect();
             QueryToken {
                 lower: part.to_owned(),
                 chars,
@@ -1592,17 +1677,9 @@ pub fn search_arena_candidates(
             .rsplit_once(['/', '\\'])
             .map(|(dir_part, tail_part)| {
                 let dir_ascii = dir_part.is_ascii();
-                let dir_chars = if dir_ascii {
-                    Vec::new()
-                } else {
-                    dir_part.chars().collect()
-                };
+                let dir_chars: Vec<char> = dir_part.chars().collect();
                 let tail_ascii = tail_part.is_ascii();
-                let tail_chars = if tail_ascii {
-                    Vec::new()
-                } else {
-                    tail_part.chars().collect()
-                };
+                let tail_chars: Vec<char> = tail_part.chars().collect();
                 PathSplit {
                     dir_prefix: dir_part.to_owned(),
                     dir_prefix_chars: dir_chars,
@@ -1631,6 +1708,7 @@ pub fn search_arena_candidates(
         ext_mask: ext_mask.as_ref(),
         type_filter,
         budget: SharedTierBudget::default(),
+        cancel_flag,
     };
 
     let total_records = arena.records.len();
@@ -1648,7 +1726,7 @@ pub fn search_arena_candidates(
         let chunk_results_ref = &chunk_results;
         let params_ref = &params;
 
-        pool.scope_chunks(num_chunks, &|chunk_idx| {
+        pool.scope_chunks_cancellable(num_chunks, cancel_flag, &|chunk_idx| {
             let start = chunk_idx * chunk_size;
             let end = ((chunk_idx + 1) * chunk_size).min(total_records);
             if start >= end {
@@ -1676,13 +1754,20 @@ pub fn search_arena_candidates(
         (total_rejected, total_eval, merged_heap.into_sorted_vec())
     };
 
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected,
+            evaluated_candidates: evaluated,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
+
     // Bounded Damerau-Levenshtein typo tolerance fallback tier when higher tiers return < fetch_limit items.
-    let q_char_len = if q_is_ascii {
-        q_lower.len()
-    } else {
-        q_chars.len()
-    };
-    let max_typo_dist = typo_budget_for_len(q_char_len);
+    let max_typo_dist = typo_budget_for_len(q_chars.len());
     if options.enable_typo
         && !is_path_query
         && params.tokens.len() < 2
@@ -1691,13 +1776,7 @@ pub fn search_arena_candidates(
     {
         let remaining_limit = fetch_limit - top_k.len();
         let matched_set: HashSet<u32> = top_k.iter().map(|c| c.idx).collect();
-        let owned_chars: Vec<char>;
-        let typo_chars: &[char] = if q_is_ascii {
-            &[]
-        } else {
-            owned_chars = q_chars.clone();
-            &owned_chars
-        };
+        let typo_chars: &[char] = &q_chars;
 
         let (typo_eval, typo_hits) = if total_records < 16_384 {
             let (ev, h) = scan_typo_range(
@@ -1711,6 +1790,7 @@ pub fn search_arena_candidates(
                 type_filter,
                 &matched_set,
                 remaining_limit,
+                cancel_flag,
                 0,
                 total_records,
             );
@@ -1728,7 +1808,7 @@ pub fn search_arena_candidates(
             let matched_ref = &matched_set;
             let q_lower_ref = &q_lower;
 
-            pool.scope_chunks(num_chunks, &|chunk_idx| {
+            pool.scope_chunks_cancellable(num_chunks, cancel_flag, &|chunk_idx| {
                 let start = chunk_idx * chunk_size;
                 let end = ((chunk_idx + 1) * chunk_size).min(total_records);
                 if start >= end {
@@ -1745,6 +1825,7 @@ pub fn search_arena_candidates(
                     type_filter,
                     matched_ref,
                     remaining_limit,
+                    cancel_flag,
                     start,
                     end,
                 );
@@ -1770,6 +1851,18 @@ pub fn search_arena_candidates(
         top_k.extend(typo_hits);
     }
 
+    if is_cancelled(cancel_flag) {
+        return NativeSearchOutcome {
+            items: Vec::new(),
+            total_indexed: arena.active_files + arena.active_dirs,
+            bitmap_rejected,
+            evaluated_candidates: evaluated,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            stale_paths: Vec::new(),
+            cancelled: true,
+        };
+    }
+
     build_search_outcome(
         arena,
         top_k,
@@ -1786,9 +1879,18 @@ pub fn search_arena_with_options(
     query: &str,
     options: &SearchArenaOptions,
 ) -> NativeSearchOutcome {
-    let raw = search_arena_candidates(arena, query, options);
+    search_arena_with_options_cancellable(arena, query, options, None)
+}
+
+pub fn search_arena_with_options_cancellable(
+    arena: &ArenaState,
+    query: &str,
+    options: &SearchArenaOptions,
+    cancel_flag: Option<&AtomicBool>,
+) -> NativeSearchOutcome {
+    let raw = search_arena_candidates_cancellable(arena, query, options, cancel_flag);
     if options.verify_exists {
-        verify_search_outcome(raw, options)
+        verify_search_outcome_cancellable(raw, options, cancel_flag)
     } else {
         raw
     }
@@ -2288,5 +2390,93 @@ mod tests {
         let multi_tok = search_arena(&arena, "project/sub foo", 10, None, None);
         assert_eq!(multi_tok.items.len(), 1);
         assert_eq!(multi_tok.items[0].name, "foo.ts");
+    }
+
+    #[test]
+    fn ascii_queries_match_non_ascii_filenames_and_paths_with_fuzzy_typo_and_cancellation() {
+        let mut arena = ArenaState::new();
+        arena.replace_all(
+            vec![
+                RawScannedEntry {
+                    dir: "/Users/dev/文档/项目A".into(),
+                    name: "季度FooBar报告.pdf".into(),
+                    is_dir: false,
+                    mtime_sec: 100,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/中文目录/core-app".into(),
+                    name: "😀search_index_v2.ts".into(),
+                    is_dir: false,
+                    mtime_sec: 200,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/docs".into(),
+                    name: "设计-report.md".into(),
+                    is_dir: false,
+                    mtime_sec: 300,
+                },
+                RawScannedEntry {
+                    dir: "/Users/dev/apps/core-app/src".into(),
+                    name: "search-index-service.ts".into(),
+                    is_dir: false,
+                    mtime_sec: 400,
+                },
+            ],
+            1.0,
+        );
+
+        // (a) ASCII fuzzy query against CJK + ASCII filename (previously returned 0 due to empty q_chars!)
+        let fb = search_arena(&arena, "fbr", 10, None, None);
+        assert!(
+            fb.items.iter().any(|i| i.name == "季度FooBar报告.pdf" && i.match_kind == "fuzzy"),
+            "ASCII fuzzy 'fbr' must match non-ASCII filename '季度FooBar报告.pdf', got {:?}",
+            fb.items
+        );
+        let fb_hit = fb.items.iter().find(|i| i.name == "季度FooBar报告.pdf").unwrap();
+        assert!(!fb_hit.matched_ranges.is_empty());
+
+        // (a2) ASCII fuzzy against emoji-prefixed filename with exact UTF-16 ranges
+        let si = search_arena(&arena, "siv2", 10, None, None);
+        assert!(
+            si.items.iter().any(|i| i.name == "😀search_index_v2.ts"),
+            "ASCII fuzzy 'siv2' must match emoji filename, got {:?}",
+            si.items
+        );
+
+        // (a3) ASCII typo query against non-ASCII filename (previously skipped due to empty typo_chars!)
+        let typo = search_arena(&arena, "reprot", 10, None, None);
+        assert!(
+            typo.items.iter().any(|i| i.name == "设计-report.md" && i.match_kind == "typo"),
+            "ASCII typo 'reprot' must match non-ASCII filename '设计-report.md', got {:?}",
+            typo.items
+        );
+
+        // (a4) ASCII path query against non-ASCII ancestor directory
+        let path_non_ascii = search_arena(&arena, "core-app/siv2", 10, None, None);
+        assert_eq!(path_non_ascii.items.len(), 1);
+        assert_eq!(path_non_ascii.items[0].name, "😀search_index_v2.ts");
+
+        // (b) Multi-segment path query across deep ancestors
+        let deep_path = search_arena(&arena, "apps/core-app/search", 10, None, None);
+        assert_eq!(deep_path.items.len(), 1);
+        assert_eq!(deep_path.items[0].name, "search-index-service.ts");
+
+        // (c) Multi-term space-separated AND matching across ASCII & non-ASCII
+        let mt = search_arena(&arena, "search index", 10, None, None);
+        assert_eq!(mt.items.len(), 2);
+        let mt_cjk = search_arena(&arena, "文档 fbr", 10, None, None);
+        assert_eq!(mt_cjk.items.len(), 1);
+        assert_eq!(mt_cjk.items[0].name, "季度FooBar报告.pdf");
+
+        // (d) Cooperative AtomicBool cancellation exits immediately
+        let cancel = AtomicBool::new(true);
+        let aborted = search_arena_with_options_cancellable(
+            &arena,
+            "search",
+            &SearchArenaOptions::default(),
+            Some(&cancel),
+        );
+        assert!(aborted.cancelled);
+        assert!(aborted.items.is_empty());
     }
 }
