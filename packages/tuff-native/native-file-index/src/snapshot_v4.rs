@@ -176,6 +176,22 @@ impl Drop for UnixMmap {
 }
 
 #[cfg(unix)]
+fn unix_page_size() -> usize {
+    static PAGE_SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PAGE_SIZE.get_or_init(|| {
+        // SAFETY: `sysconf(_SC_PAGESIZE)` is thread-safe and has no preconditions.
+        let raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if raw > 0 {
+            let sz = raw as usize;
+            if sz.is_power_of_two() && sz >= 4096 {
+                return sz;
+            }
+        }
+        4096
+    })
+}
+
+#[cfg(unix)]
 impl UnixMmap {
     fn open_readonly(path: &Path) -> Result<Self, String> {
         use std::os::fd::AsRawFd;
@@ -231,20 +247,32 @@ impl UnixMmap {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    fn advise_willneed_range(&self, offset: usize, len: usize) {
+    fn advise_willneed_range_checked(&self, offset: usize, len: usize) -> Result<(), std::io::Error> {
         if len == 0 || offset >= self.len {
-            return;
+            return Ok(());
         }
         let clamped_len = len.min(self.len - offset);
-        // Align start down to 4096-byte page boundary for POSIX `madvise` portability.
-        let aligned_off = offset & !4095;
+        // Align start down to the runtime OS page size (e.g. 16 KiB on Apple Silicon,
+        // 4 KiB on x86_64 Linux, 64 KiB on aarch64 64K kernels) so POSIX `madvise` never
+        // fails with `EINVAL`.
+        let page_mask = unix_page_size() - 1;
+        let aligned_off = offset & !page_mask;
         let aligned_len = clamped_len + (offset - aligned_off);
-        // SAFETY: `[self.ptr + aligned_off .. + aligned_len]` lies within `0..self.len` (since
-        // `self.ptr` is page-aligned and `aligned_off <= offset`). `madvise` is strictly advisory.
-        unsafe {
+        // SAFETY: `self.ptr` was returned by `libc::mmap` (OS-page-aligned) and
+        // `aligned_off + aligned_len == offset + clamped_len <= self.len`.
+        let rc = unsafe {
             let addr = self.ptr.add(aligned_off).cast::<libc::c_void>();
-            let _ = libc::madvise(addr, aligned_len, libc::MADV_WILLNEED);
+            libc::madvise(addr, aligned_len, libc::MADV_WILLNEED)
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
         }
+    }
+
+    fn advise_willneed_range(&self, offset: usize, len: usize) {
+        let _ = self.advise_willneed_range_checked(offset, len);
     }
 }
 
@@ -468,6 +496,16 @@ fn compute_spot_crc32(bytes: &[u8], sections: &[SectionDesc; MMAP_SECTION_COUNT]
         crc = crc32_update(crc, &bytes[bytes.len() - 64..]);
     }
     crc
+}
+
+#[inline]
+fn compute_header_crc32(metadata: &[u8]) -> u32 {
+    debug_assert!(metadata.len() >= MMAP_METADATA_LEN);
+    // Covers every byte of the 256-byte metadata block except `header_crc32` itself at [48..52]:
+    // primary header [0..48], integrity fields [52..64] (`spot_crc32` + `payload_hash`), and
+    // section directory [64..256].
+    let crc = crc32_ieee(&metadata[0..48]);
+    crc32_update(crc, &metadata[52..MMAP_METADATA_LEN])
 }
 
 fn read_header_from_bytes(bytes: &[u8]) -> Result<MmapHeaderV4, String> {
@@ -798,12 +836,9 @@ fn encode_clean_in_memory_v4(arena: &ArenaState) -> Result<Vec<u8>, String> {
         payload_hash,
     };
 
-    // Write header + sections, compute header_crc32 over [0..48] + [64..256], then patch [48..52].
+    // Write header + sections, compute header_crc32 over [0..48] + [52..256], then patch [48..52].
     write_header_and_sections(&mut out[0..MMAP_METADATA_LEN], &header, &sections);
-    let header_crc32 = crc32_update(
-        crc32_ieee(&out[0..48]),
-        &out[MMAP_PRIMARY_HEADER_LEN..MMAP_METADATA_LEN],
-    );
+    let header_crc32 = compute_header_crc32(&out[0..MMAP_METADATA_LEN]);
     out[48..52].copy_from_slice(&header_crc32.to_le_bytes());
     Ok(out)
 }
@@ -899,10 +934,7 @@ impl MmapArenaBase {
         }
 
         // 1. Header + Section Directory CRC32 check (<1us)
-        let computed_header_crc = crc32_update(
-            crc32_ieee(&bytes[0..48]),
-            &bytes[MMAP_PRIMARY_HEADER_LEN..MMAP_METADATA_LEN],
-        );
+        let computed_header_crc = compute_header_crc32(&bytes[0..MMAP_METADATA_LEN]);
         if computed_header_crc != header.header_crc32 {
             return Err(format!(
                 "TUFFIDX4 mmap header CRC32 mismatch (stored=0x{:08x}, computed=0x{computed_header_crc:08x})",
@@ -1288,12 +1320,15 @@ impl MmapArenaBase {
     }
 
     #[inline]
-    fn dir_seg_bytes(&self, node: &DirNode) -> &[u8] {
+    fn dir_seg_bytes_checked(&self, node: &DirNode) -> Option<&[u8]> {
         let start = node.seg_off as usize;
-        let Some(end) = start.checked_add(node.seg_len as usize) else {
-            return &[];
-        };
-        self.dir_slab().get(start..end).unwrap_or(&[])
+        let end = start.checked_add(node.seg_len as usize)?;
+        self.dir_slab().get(start..end)
+    }
+
+    #[inline]
+    fn dir_seg_bytes(&self, node: &DirNode) -> &[u8] {
+        self.dir_seg_bytes_checked(node).unwrap_or(&[])
     }
 
     #[inline]
@@ -1325,11 +1360,12 @@ impl MmapArenaBase {
         matches!(self.dir_seg_bytes(node).last(), Some(b'/') | Some(b'\\'))
     }
 
-    pub fn dir_equals(&self, mut dir_id: u32, mut target: &str) -> bool {
+    pub fn dir_equals(&self, mut dir_id: u32, target: &str) -> bool {
         let nodes = self.dir_nodes();
         let Some(first) = nodes.get(dir_id as usize) else {
             return false;
         };
+        let mut target = target.as_bytes();
         if first.full_len as usize != target.len() {
             return false;
         }
@@ -1337,7 +1373,9 @@ impl MmapArenaBase {
             let Some(node) = nodes.get(dir_id as usize) else {
                 return false;
             };
-            let seg = self.dir_seg_str(node);
+            let Some(seg) = self.dir_seg_bytes_checked(node) else {
+                return false;
+            };
             if !target.ends_with(seg) {
                 return false;
             }
@@ -1346,7 +1384,7 @@ impl MmapArenaBase {
                 return node.sep == 0 && target.is_empty();
             }
             if node.sep != 0 {
-                if target.as_bytes().last() != Some(&node.sep) {
+                if !matches!(node.sep, b'/' | b'\\') || target.last() != Some(&node.sep) {
                     return false;
                 }
                 target = &target[..target.len() - 1];
@@ -1420,7 +1458,7 @@ impl MmapArenaBase {
         };
         for &id in chain.iter().rev() {
             if let Some(node) = nodes.get(id as usize) {
-                if node.sep != 0 {
+                if matches!(node.sep, b'/' | b'\\') {
                     out.push(node.sep as char);
                 }
                 out.push_str(self.dir_seg_str(node));
@@ -1434,7 +1472,11 @@ impl MmapArenaBase {
             return name.to_owned();
         }
         let ends_sep = self.dir_ends_with_sep(dir_id);
-        let mut out = String::with_capacity(dir_len + usize::from(!ends_sep) + name.len());
+        let cap = dir_len
+            .min(65_536)
+            .saturating_add(usize::from(!ends_sep))
+            .saturating_add(name.len());
+        let mut out = String::with_capacity(cap);
         self.write_dir_to(dir_id, &mut out);
         if !ends_sep {
             let sep = if out.contains('\\') && !out.contains('/') {
@@ -1795,12 +1837,24 @@ mod tests {
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
         assert!(err.contains("Unaligned"), "expected Unaligned error, got: {err}");
 
-        // 3. Single-bit flip in header -> header CRC32 rejection
-        let mut bad_hdr = valid.clone();
-        bad_hdr[36] ^= 0x01;
-        fs::write(&path, &bad_hdr).unwrap();
-        let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
-        assert!(err.contains("CRC32"), "expected header CRC32 error, got: {err}");
+        // 3. Single-bit flip in header (including spot_crc32/payload_hash at [52..64]) -> header CRC32 rejection
+        for bit_off in [36usize, 52usize, 56usize] {
+            let mut bad_hdr = valid.clone();
+            bad_hdr[bit_off] ^= 0x01;
+            fs::write(&path, &bad_hdr).unwrap();
+            let err = load_snapshot_mmap_standalone(
+                &path,
+                MmapLoadOptions {
+                    verify_checksum: false,
+                    will_need: false,
+                },
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("CRC32"),
+                "expected header CRC32 error at byte {bit_off}, got: {err}"
+            );
+        }
 
         // 4. Single-bit flip in file tail -> spot CRC32 rejection
         let mut bad_tail = valid.clone();
@@ -1834,10 +1888,7 @@ mod tests {
         sections[SEC_HOT_RECORDS].offset += 8; // breaks 64-byte alignment
         let mut hdr = read_header_from_bytes(&bad_sec).unwrap();
         write_header_and_sections(&mut bad_sec[0..MMAP_METADATA_LEN], &hdr, &sections);
-        hdr.header_crc32 = crc32_update(
-            crc32_ieee(&bad_sec[0..48]),
-            &bad_sec[MMAP_PRIMARY_HEADER_LEN..MMAP_METADATA_LEN],
-        );
+        hdr.header_crc32 = compute_header_crc32(&bad_sec[0..MMAP_METADATA_LEN]);
         bad_sec[48..52].copy_from_slice(&hdr.header_crc32.to_le_bytes());
         fs::write(&path, &bad_sec).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
@@ -1849,10 +1900,7 @@ mod tests {
         sections2[SEC_NAME_SLAB].offset = sections2[SEC_HOT_RECORDS].offset;
         let mut hdr2 = read_header_from_bytes(&overlap).unwrap();
         write_header_and_sections(&mut overlap[0..MMAP_METADATA_LEN], &hdr2, &sections2);
-        hdr2.header_crc32 = crc32_update(
-            crc32_ieee(&overlap[0..48]),
-            &overlap[MMAP_PRIMARY_HEADER_LEN..MMAP_METADATA_LEN],
-        );
+        hdr2.header_crc32 = compute_header_crc32(&overlap[0..MMAP_METADATA_LEN]);
         overlap[48..52].copy_from_slice(&hdr2.header_crc32.to_le_bytes());
         fs::write(&path, &overlap).unwrap();
         let err = load_snapshot_mmap_standalone(&path, MmapLoadOptions::default()).unwrap_err();
@@ -1873,6 +1921,121 @@ mod tests {
         assert!(empty_info.mmap_backed);
         assert_eq!(empty_loaded.active_files, 0);
         assert_eq!(empty_loaded.active_dirs, 0);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn corrupted_middle_dir_node_non_ascii_sep_never_panics_in_demand_paged_mode() {
+        let path = unique_test_path("corrupt-dir-sep");
+        let mut arena = ArenaState::new();
+        for i in 0..48 {
+            arena.upsert(&format!("/Users/dev/d{i}/中"), &format!("f{i}.txt"), false, 100 + i);
+        }
+        let mut raw = encode_snapshot_v4_bytes(&arena).expect("encode valid v4");
+        let sections = read_sections_from_bytes(&raw).expect("read sections");
+        let dir_sec = sections[SEC_DIR_NODES];
+        let dir_start = dir_sec.offset as usize;
+        let dir_end = dir_start + dir_sec.byte_len as usize;
+
+        // Locate middle DirNodes strictly outside the first/last 64-byte spot-CRC windows.
+        let clean_base = MmapArenaBase::from_aligned_bytes(&raw, MmapLoadOptions::default())
+            .expect("clean mount");
+        let target_dir = "/Users/dev/d24/中";
+        let target_dir_id = clean_base.lookup_dir(target_dir).expect("lookup target dir") as usize;
+        let oob_dir_id = clean_base.lookup_dir("/Users/dev/d25/中").expect("lookup oob dir") as usize;
+
+        let target_off = dir_start + target_dir_id * size_of::<DirNode>();
+        let oob_off = dir_start + oob_dir_id * size_of::<DirNode>();
+        assert!(target_off >= dir_start + 64 && target_off + size_of::<DirNode>() <= dir_end - 64);
+        assert!(oob_off >= dir_start + 64 && oob_off + size_of::<DirNode>() <= dir_end - 64);
+
+        // 1. Corrupt target DirNode: seg_len = 0, sep = 0xAD (trailing UTF-8 byte of '中').
+        //    Previously `MmapArenaBase::dir_equals` sliced `&target[..target.len() - 1]` inside
+        //    '中', causing a UTF-8 char-boundary panic / SIGABRT across FFI!
+        raw[target_off + 12..target_off + 14].copy_from_slice(&0u16.to_le_bytes()); // seg_len = 0
+        raw[target_off + 14] = 0xAD; // trailing byte of '中' (E4 B8 AD)
+
+        // 2. Corrupt second middle DirNode with huge full_len and OOB seg_off/seg_len.
+        raw[oob_off + 4..oob_off + 8].copy_from_slice(&u32::MAX.to_le_bytes()); // seg_off = OOB
+        raw[oob_off + 8..oob_off + 12].copy_from_slice(&u32::MAX.to_le_bytes()); // full_len = 4 GiB
+        raw[oob_off + 12..oob_off + 14].copy_from_slice(&16u16.to_le_bytes()); // seg_len = 16
+
+        fs::write(&path, &raw).unwrap();
+
+        // Demand-paged mount (`verify_checksum: false`) succeeds because mid-section bytes are
+        // outside header + spot-CRC windows, and every query must fail safely with ZERO panic.
+        let (mounted, info) = load_snapshot_mmap_standalone(
+            &path,
+            MmapLoadOptions {
+                verify_checksum: false,
+                will_need: false,
+            },
+        )
+        .expect("demand-paged mount succeeds");
+        assert!(info.mmap_backed);
+        assert!(!mounted.has_full_path("/Users/dev/d24/中/f24.txt"));
+        assert!(!mounted.has_full_path("/Users/dev/d25/中/f25.txt"));
+
+        let base = mounted.mmap_base.as_ref().expect("mmap base present");
+        assert!(base.lookup_dir(target_dir).is_none());
+        assert!(!base.dir_equals(target_dir_id as u32, target_dir));
+        assert!(!base.dir_equals(oob_dir_id as u32, "/Users/dev/d25/中"));
+
+        // Reconstructing corrupted paths must not OOM or panic.
+        let mut dir_buf = String::new();
+        base.write_dir_to(target_dir_id as u32, &mut dir_buf);
+        let built = base.build_full_path(oob_dir_id as u32, "f25.txt");
+        assert!(built.ends_with("f25.txt"));
+
+        // Search across the corrupted demand-paged arena must also complete without panic.
+        let _ = search_arena(&mounted, "f24", 10, None, None);
+
+        // Full checksum verification still rejects the mid-section corruption immediately.
+        assert!(
+            load_snapshot_mmap_standalone(
+                &path,
+                MmapLoadOptions {
+                    verify_checksum: true,
+                    will_need: false,
+                },
+            )
+            .is_err()
+        );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_madvise_willneed_aligns_to_runtime_os_page_size() {
+        let path = unique_test_path("madvise-pagesize");
+        let mut arena = ArenaState::new();
+        for d in 0..80 {
+            for f in 0..10 {
+                arena.upsert(
+                    &format!("/Users/dev/workspace/module-{d}"),
+                    &format!("source-file-{f}.rs"),
+                    false,
+                    100 + d * 10 + f,
+                );
+            }
+        }
+        save_snapshot_v4(&arena, &path).expect("save v4");
+        let mmap = UnixMmap::open_readonly(&path).expect("open unix mmap");
+        let page_size = unix_page_size();
+        assert!(page_size.is_power_of_two() && page_size >= 4096);
+
+        let sections = read_sections_from_bytes(mmap.as_bytes()).expect("read sections");
+        let hot = sections[SEC_HOT_RECORDS];
+        assert!(hot.byte_len > 0);
+        // Verify unaligned-to-16KiB offsets (e.g. 4096 and section offsets) succeed without EINVAL!
+        if mmap.len > 4096 {
+            mmap.advise_willneed_range_checked(4096, 128)
+                .expect("madvise on 4096-byte offset must align to OS page size without EINVAL");
+        }
+        mmap.advise_willneed_range_checked(hot.offset as usize, hot.byte_len as usize)
+            .expect("madvise on SEC_HOT_RECORDS must succeed without EINVAL");
 
         let _ = fs::remove_file(&path);
     }
