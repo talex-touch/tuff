@@ -56,9 +56,16 @@ function resolveIpcRenderer(): IpcRendererLike | null {
     return electron.ipcRenderer as IpcRendererLike
   }
 
-  const requireFn = typeof g.require === 'function'
+  const hasInjectedRequire = typeof g.require === 'function'
+  const isElectronRuntime = Boolean(
+    typeof process !== 'undefined'
+    && (process.versions as Record<string, string | undefined> | undefined)?.electron,
+  )
+  // Guard bare Node `require('electron')` on `process.versions?.electron` so plain Node / Vitest
+  // workers never load the npm `electron` package stub (which downloads the Electron binary).
+  const requireFn = hasInjectedRequire
     ? g.require
-    : typeof require === 'function'
+    : isElectronRuntime && typeof require === 'function'
       ? require
       : null
   if (!requireFn) {
