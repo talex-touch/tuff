@@ -74,6 +74,8 @@ globalThis.plugin = {
   feature: {
     async clearItems() {
       state.items.length = 0
+      state.layout = null
+      state.emptyState = null
     },
     async pushItems(items) {
       state.items.push(...items)
@@ -654,6 +656,19 @@ test('migrates browser-open-settings to declarative push mode with zero webconte
   assert.equal(ok, true)
   assert.deepEqual(state.layout, { mode: 'list', showDetail: true })
   assert.equal(state.emptyState, null)
+
+  // Every pushed settings item must conform strictly to V2 host ITEM_KEYS, source.id, and action.type === 'plugin'
+  const allowedItemKeys = new Set(['id', 'source', 'kind', 'actions', 'meta', 'render', 'scoring', 'section'])
+  for (const item of state.items) {
+    for (const key of Object.keys(item)) {
+      assert.ok(allowedItemKeys.has(key), `unexpected top-level TuffItem key: ${key}`)
+    }
+    assert.equal(item.source.id, 'plugin-features')
+    assert.equal(item.source.type, 'plugin')
+    for (const action of item.actions || []) {
+      assert.equal(action.type, 'plugin', `unexpected action.type on ${item.id}.${action.id}`)
+    }
+  }
 
   const exportCard = state.items.find(i => i.id === 'settings-action-export-json')
   assert.ok(exportCard)

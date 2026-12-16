@@ -10,10 +10,11 @@
  */
 
 const PLUGIN_NAME = 'json-formatter'
+const SOURCE_ID = 'plugin-features'
 const FEATURE_ID = 'json-formatter-format'
 const FORM_ID_INPUT = 'json-formatter-input'
 const FORM_ID_DIFF = 'json-formatter-diff'
-const MAX_CODE_CHARS = 60 * 1024
+const MAX_CODE_BYTES = 48 * 1024
 const MAX_PARSE_DEPTH = 64
 
 const COMMAND_PREFIXES = [
@@ -85,7 +86,31 @@ function classifyPermissionError(error) {
 }
 
 function utf8Bytes(text) {
-  return new TextEncoder().encode(String(text ?? '')).byteLength
+  const value = String(text ?? '')
+  let bytes = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x7F) {
+      bytes += 1
+    }
+    else if (code <= 0x7FF) {
+      bytes += 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        bytes += 4
+        i += 1
+      }
+      else {
+        bytes += 3
+      }
+    }
+    else {
+      bytes += 3
+    }
+  }
+  return bytes
 }
 
 function formatByteSize(bytes) {
@@ -96,10 +121,56 @@ function formatByteSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
+function stripControlChars(text, allowNewlines = false) {
+  const value = String(text ?? '')
+  return allowNewlines
+    // eslint-disable-next-line no-control-regex
+    ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    // eslint-disable-next-line no-control-regex
+    : value.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function clipUtf8(text, maxBytes, suffix = '') {
+  const value = String(text ?? '')
+  if (utf8Bytes(value) <= maxBytes)
+    return value
+  const suffixBytes = utf8Bytes(suffix)
+  const budget = Math.max(0, maxBytes - suffixBytes)
+  let bytes = 0
+  let end = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    let charBytes = 3
+    let step = 1
+    if (code <= 0x7F) {
+      charBytes = 1
+    }
+    else if (code <= 0x7FF) {
+      charBytes = 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        charBytes = 4
+        step = 2
+      }
+    }
+    if (bytes + charBytes > budget)
+      break
+    bytes += charBytes
+    end = i + step
+    if (step === 2)
+      i += 1
+  }
+  return `${value.slice(0, end)}${suffix}`
+}
+
 function clipCode(text) {
-  if (text.length <= MAX_CODE_CHARS)
-    return text
-  return `${text.slice(0, MAX_CODE_CHARS - 32)}\n/* … truncated (${text.length} chars) */`
+  const clean = stripControlChars(text, true)
+  const totalBytes = utf8Bytes(clean)
+  if (totalBytes <= MAX_CODE_BYTES)
+    return clean
+  return clipUtf8(clean, MAX_CODE_BYTES, `\n/* … truncated (${totalBytes} bytes) */`)
 }
 
 function stripCommandPrefix(rawText) {
@@ -763,19 +834,21 @@ function registerCopyValue(key, text) {
 }
 
 function buildItem({ id, title, subtitle, icon, section, detail, actions, defaultAction }) {
+  const safeTitle = clipUtf8(stripControlChars(title, false) || id, 512)
+  const safeSubtitle = subtitle ? clipUtf8(stripControlChars(subtitle, false), 1024) : undefined
   return {
     id,
     source: {
       type: 'plugin',
-      id: PLUGIN_NAME,
+      id: SOURCE_ID,
       name: 'JSON Formatter',
     },
     section,
     render: {
       mode: 'default',
       basic: {
-        title,
-        subtitle,
+        title: safeTitle,
+        ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
         icon: { type: 'class', value: icon },
       },
       detail,
@@ -884,8 +957,8 @@ function buildDiffItems(leftText, rightText) {
       section,
       defaultAction: 'copy-diff',
       actions: [
-        { id: 'copy-diff', type: 'execute', label: '复制差异报告', payload: { copyKey } },
-        { id: 'open-diff-form', type: 'execute', label: '重新对比', payload: {} },
+        { id: 'copy-diff', type: 'plugin', label: '复制差异报告', payload: { copyKey } },
+        { id: 'open-diff-form', type: 'plugin', label: '重新对比', payload: {} },
       ],
       detail: {
         title: '结构差异对比结果',
@@ -960,11 +1033,11 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
       section: formatSection,
       defaultAction: 'copy-query',
       actions: [
-        { id: 'copy-query', type: 'execute', label: '复制查询结果', payload: { copyKey: queryKey } },
+        { id: 'copy-query', type: 'plugin', label: '复制查询结果', payload: { copyKey: queryKey } },
       ],
       detail: {
-        title: `查询：${queryExpr}`,
-        subtitle: queryError || '安全只读路径求值（无 eval）',
+        title: clipUtf8(`查询：${stripControlChars(queryExpr, false)}`, 256),
+        subtitle: clipUtf8(stripControlChars(queryError || '安全只读路径求值（无 eval）', false), 512),
         codeBlock: {
           title: 'Query Result',
           language: 'json',
@@ -990,10 +1063,10 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: formatSection,
     defaultAction: 'copy-pretty',
     actions: [
-      { id: 'copy-pretty', type: 'execute', label: '复制格式化 JSON', payload: { copyKey: prettyKey } },
-      { id: 'copy-minified', type: 'execute', label: '复制压缩 JSON', payload: { copyKey: minifiedKey } },
-      { id: 'open-input-form', type: 'execute', label: '编辑多行 JSON / 查询', payload: {} },
-      { id: 'open-diff-form', type: 'execute', label: 'JSON 差异对比', payload: {} },
+      { id: 'copy-pretty', type: 'plugin', label: '复制格式化 JSON', payload: { copyKey: prettyKey } },
+      { id: 'copy-minified', type: 'plugin', label: '复制压缩 JSON', payload: { copyKey: minifiedKey } },
+      { id: 'open-input-form', type: 'plugin', label: '编辑多行 JSON / 查询', payload: {} },
+      { id: 'open-diff-form', type: 'plugin', label: 'JSON 差异对比', payload: {} },
     ],
     detail: {
       title: 'Formatted JSON',
@@ -1032,7 +1105,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: formatSection,
     defaultAction: 'copy-minified',
     actions: [
-      { id: 'copy-minified', type: 'execute', label: '复制压缩 JSON', payload: { copyKey: minifiedKey } },
+      { id: 'copy-minified', type: 'plugin', label: '复制压缩 JSON', payload: { copyKey: minifiedKey } },
     ],
     detail: {
       title: 'Minified JSON',
@@ -1061,7 +1134,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: formatSection,
     defaultAction: 'copy-sorted',
     actions: [
-      { id: 'copy-sorted', type: 'execute', label: '复制排序 JSON', payload: { copyKey: sortedKey } },
+      { id: 'copy-sorted', type: 'plugin', label: '复制排序 JSON', payload: { copyKey: sortedKey } },
     ],
     detail: {
       title: 'Sorted Keys JSON',
@@ -1090,7 +1163,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: convertSection,
     defaultAction: 'copy-yaml',
     actions: [
-      { id: 'copy-yaml', type: 'execute', label: '复制 YAML', payload: { copyKey: yamlKey } },
+      { id: 'copy-yaml', type: 'plugin', label: '复制 YAML', payload: { copyKey: yamlKey } },
     ],
     detail: {
       title: 'YAML 输出',
@@ -1117,7 +1190,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: convertSection,
     defaultAction: 'copy-xml',
     actions: [
-      { id: 'copy-xml', type: 'execute', label: '复制 XML', payload: { copyKey: xmlKey } },
+      { id: 'copy-xml', type: 'plugin', label: '复制 XML', payload: { copyKey: xmlKey } },
     ],
     detail: {
       title: 'XML 输出',
@@ -1147,7 +1220,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
       section: convertSection,
       defaultAction: 'copy-flattened',
       actions: [
-        { id: 'copy-flattened', type: 'execute', label: '复制扁平化 JSON', payload: { copyKey: flattenedKey } },
+        { id: 'copy-flattened', type: 'plugin', label: '复制扁平化 JSON', payload: { copyKey: flattenedKey } },
       ],
       detail: {
         title: 'Flattened Object',
@@ -1177,7 +1250,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
       section: convertSection,
       defaultAction: 'copy-unescaped',
       actions: [
-        { id: 'copy-unescaped', type: 'execute', label: '复制反转义文本', payload: { copyKey: unescapedKey } },
+        { id: 'copy-unescaped', type: 'plugin', label: '复制反转义文本', payload: { copyKey: unescapedKey } },
       ],
       detail: {
         title: '反转义结果',
@@ -1204,7 +1277,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: convertSection,
     defaultAction: 'copy-escaped',
     actions: [
-      { id: 'copy-escaped', type: 'execute', label: '复制转义字符串', payload: { copyKey: escapedKey } },
+      { id: 'copy-escaped', type: 'plugin', label: '复制转义字符串', payload: { copyKey: escapedKey } },
     ],
     detail: {
       title: '转义字符串',
@@ -1231,7 +1304,7 @@ function buildFormatItems(rawText, sourceLabel, queryExpr = '') {
     section: toolSection,
     defaultAction: 'open-diff-form',
     actions: [
-      { id: 'open-diff-form', type: 'execute', label: '打开对比表单', payload: {} },
+      { id: 'open-diff-form', type: 'plugin', label: '打开对比表单', payload: {} },
     ],
     detail: {
       title: 'JSON 差异对比',
@@ -1266,14 +1339,15 @@ async function publishDeclarativeResult(items, emptyState = null) {
   const { plugin } = getRuntime()
   if (!plugin?.feature)
     return
+  // Clear previous items FIRST because V2 host `feature.items.clear` also resets declarative UI state.
+  if (typeof plugin.feature.clearItems === 'function') {
+    await plugin.feature.clearItems()
+  }
   if (typeof plugin.feature.setLayout === 'function') {
     await plugin.feature.setLayout({ mode: 'list', showDetail: true }, FEATURE_ID)
   }
   if (typeof plugin.feature.setEmptyState === 'function') {
     await plugin.feature.setEmptyState(emptyState, FEATURE_ID)
-  }
-  if (typeof plugin.feature.clearItems === 'function') {
-    await plugin.feature.clearItems()
   }
   if (items.length > 0 && typeof plugin.feature.pushItems === 'function') {
     await plugin.feature.pushItems(items)
@@ -1309,7 +1383,7 @@ const pluginLifecycle = {
             icon: 'i-ri-edit-box-line',
             section: { id: 'input', title: '开始使用' },
             defaultAction: 'open-input-form',
-            actions: [{ id: 'open-input-form', type: 'execute', label: '打开输入表单', payload: {} }],
+            actions: [{ id: 'open-input-form', type: 'plugin', label: '打开输入表单', payload: {} }],
             detail: {
               title: 'JSON 格式化工具',
               subtitle: '支持格式化、树形查看、压缩、排序、YAML/XML 转换、路径查询与结构对比',
@@ -1334,7 +1408,7 @@ const pluginLifecycle = {
             icon: 'i-ri-edit-box-line',
             section: { id: 'input', title: '开始使用' },
             defaultAction: 'open-input-form',
-            actions: [{ id: 'open-input-form', type: 'execute', label: '打开输入表单', payload: {} }],
+            actions: [{ id: 'open-input-form', type: 'plugin', label: '打开输入表单', payload: {} }],
             detail: {
               title: '等待 JSON 输入',
               subtitle: '支持标准 JSON、JS/JSON5 对象、管道查询（JSON | $.path）与对比（A === B）',
@@ -1372,7 +1446,7 @@ const pluginLifecycle = {
       return true
     }
     catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
+      const reason = clipUtf8(stripControlChars(error instanceof Error ? error.message : String(error), false) || 'Syntax error', 512)
       const escapedKey = registerCopyValue('escaped-raw', JSON.stringify(rawText))
       await publishDeclarativeResult([
         buildItem({
@@ -1383,8 +1457,8 @@ const pluginLifecycle = {
           section: { id: 'error', title: '语法校验' },
           defaultAction: 'open-input-form',
           actions: [
-            { id: 'open-input-form', type: 'execute', label: '在表单中编辑修复', payload: {} },
-            { id: 'copy-escaped', type: 'execute', label: '转义为 JSON 字符串', payload: { copyKey: escapedKey } },
+            { id: 'open-input-form', type: 'plugin', label: '在表单中编辑修复', payload: {} },
+            { id: 'copy-escaped', type: 'plugin', label: '转义为 JSON 字符串', payload: { copyKey: escapedKey } },
           ],
           detail: {
             title: 'JSON 语法校验未通过',

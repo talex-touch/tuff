@@ -1606,11 +1606,72 @@ function buildImportJsonFormSpec() {
   }
 }
 
+function countUtf8Bytes(text) {
+  const str = String(text ?? '')
+  let total = 0
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code <= 0x7F) {
+      total += 1
+    }
+    else if (code <= 0x7FF) {
+      total += 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        total += 4
+        i += 1
+      }
+      else {
+        total += 3
+      }
+    }
+    else {
+      total += 3
+    }
+  }
+  return total
+}
+
+function clipUtf8Bytes(text, maxBytes, suffix = '') {
+  const value = String(text ?? '')
+  if (countUtf8Bytes(value) <= maxBytes)
+    return value
+  const suffixBytes = countUtf8Bytes(suffix)
+  const budget = Math.max(0, maxBytes - suffixBytes)
+  let bytes = 0
+  let end = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    let charBytes = 3
+    let step = 1
+    if (code <= 0x7F) {
+      charBytes = 1
+    }
+    else if (code <= 0x7FF) {
+      charBytes = 2
+    }
+    else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        charBytes = 4
+        step = 2
+      }
+    }
+    if (bytes + charBytes > budget)
+      break
+    bytes += charBytes
+    end = i + step
+    if (step === 2)
+      i += 1
+  }
+  return `${value.slice(0, end)}${suffix}`
+}
+
 function buildDeclarativeSettingsItem({ id, title, subtitle, icon, section, detail, actions, defaultAction }) {
   return {
     id,
-    title,
-    subtitle,
     source: { type: 'plugin', id: SOURCE_ID, name: PLUGIN_NAME },
     section,
     render: {
@@ -1635,6 +1696,10 @@ function buildSettingsItems(settings, filterText) {
   const filter = normalizeSearchText(filterText).toLowerCase()
   const matchesFilter = (...parts) => !filter || parts.some(p => String(p ?? '').toLowerCase().includes(filter))
   const exportJson = JSON.stringify(toSettingsPayload(settings), null, 2)
+  const exportJsonWithinBudget = countUtf8Bytes(exportJson) <= 48 * 1024
+  const exportJsonPreview = exportJsonWithinBudget
+    ? exportJson
+    : clipUtf8Bytes(exportJson, 48 * 1024, '\n/* … truncated (use Copy JSON for full backup) */')
   const items = []
 
   const manageSection = { id: 'manage', title: '配置管理' }
@@ -1650,7 +1715,7 @@ function buildSettingsItems(settings, filterText) {
       section: manageSection,
       defaultAction: 'settings-add-engine',
       actions: [
-        { id: 'settings-add-engine', type: 'execute', label: '新增搜索引擎', payload: {} },
+        { id: 'settings-add-engine', type: 'plugin', label: '新增搜索引擎', payload: {} },
       ],
       detail: {
         title: '新增自定义搜索引擎',
@@ -1677,7 +1742,7 @@ function buildSettingsItems(settings, filterText) {
       section: manageSection,
       defaultAction: 'settings-add-hot',
       actions: [
-        { id: 'settings-add-hot', type: 'execute', label: '新增快捷入口', payload: {} },
+        { id: 'settings-add-hot', type: 'plugin', label: '新增快捷入口', payload: {} },
       ],
       detail: {
         title: '新增快捷 / 热搜入口',
@@ -1703,8 +1768,8 @@ function buildSettingsItems(settings, filterText) {
       section: manageSection,
       defaultAction: 'settings-copy-export',
       actions: [
-        { id: 'settings-copy-export', type: 'execute', label: '复制导出 JSON', payload: {} },
-        { id: 'settings-import-json', type: 'execute', label: '导入 JSON 配置', payload: {} },
+        { id: 'settings-copy-export', type: 'plugin', label: '复制导出 JSON', payload: {} },
+        { id: 'settings-import-json', type: 'plugin', label: '导入 JSON 配置', payload: {} },
       ],
       detail: {
         title: 'search-settings.json 导出预览',
@@ -1712,10 +1777,10 @@ function buildSettingsItems(settings, filterText) {
         codeBlock: {
           title: 'search-settings.json',
           language: 'json',
-          content: exportJson,
-          jsonTree: true,
+          content: exportJsonPreview,
+          jsonTree: exportJsonWithinBudget,
           lineNumbers: true,
-          formatMode: 'tree',
+          formatMode: exportJsonWithinBudget ? 'tree' : 'raw',
         },
         actionBar: {
           actions: [
@@ -1736,7 +1801,7 @@ function buildSettingsItems(settings, filterText) {
       section: manageSection,
       defaultAction: 'settings-import-json',
       actions: [
-        { id: 'settings-import-json', type: 'execute', label: '打开导入表单', payload: {} },
+        { id: 'settings-import-json', type: 'plugin', label: '打开导入表单', payload: {} },
       ],
       detail: {
         title: '批量导入 JSON 配置',
@@ -1758,10 +1823,10 @@ function buildSettingsItems(settings, filterText) {
     const defaultAction = isDefault ? 'settings-edit-engine' : (engine.enabled ? 'settings-set-default' : 'settings-toggle-engine')
 
     const actions = [
-      { id: 'settings-set-default', type: 'execute', label: '设为默认引擎', payload: { engineId: engine.id } },
-      { id: 'settings-toggle-engine', type: 'execute', label: engine.enabled ? '停用引擎' : '启用引擎', payload: { engineId: engine.id } },
-      { id: 'settings-edit-engine', type: 'execute', label: '编辑引擎', payload: { engineId: engine.id } },
-      { id: 'settings-duplicate-engine', type: 'execute', label: '复制副本', payload: { engineId: engine.id } },
+      { id: 'settings-set-default', type: 'plugin', label: '设为默认引擎', payload: { engineId: engine.id } },
+      { id: 'settings-toggle-engine', type: 'plugin', label: engine.enabled ? '停用引擎' : '启用引擎', payload: { engineId: engine.id } },
+      { id: 'settings-edit-engine', type: 'plugin', label: '编辑引擎', payload: { engineId: engine.id } },
+      { id: 'settings-duplicate-engine', type: 'plugin', label: '复制副本', payload: { engineId: engine.id } },
     ]
     const barActions = [
       ...(!isDefault && engine.enabled
@@ -1772,7 +1837,7 @@ function buildSettingsItems(settings, filterText) {
       { id: 'duplicate', label: '复制副本', kind: 'execute', actionId: 'settings-duplicate-engine' },
     ]
     if (!engine.builtin) {
-      actions.push({ id: 'settings-delete-engine', type: 'execute', label: '删除自定义引擎', payload: { engineId: engine.id } })
+      actions.push({ id: 'settings-delete-engine', type: 'plugin', label: '删除自定义引擎', payload: { engineId: engine.id } })
       barActions.push({ id: 'delete', label: '删除', kind: 'danger', actionId: 'settings-delete-engine' })
     }
 
@@ -1817,10 +1882,10 @@ function buildSettingsItems(settings, filterText) {
       section: hotSection,
       defaultAction: 'settings-toggle-hot',
       actions: [
-        { id: 'settings-toggle-hot', type: 'execute', label: entry.enabled ? '停用入口' : '启用入口', payload: { hotId: entry.id } },
-        { id: 'settings-edit-hot', type: 'execute', label: '编辑入口', payload: { hotId: entry.id } },
-        { id: 'settings-duplicate-hot', type: 'execute', label: '复制副本', payload: { hotId: entry.id } },
-        { id: 'settings-delete-hot', type: 'execute', label: '删除入口', payload: { hotId: entry.id } },
+        { id: 'settings-toggle-hot', type: 'plugin', label: entry.enabled ? '停用入口' : '启用入口', payload: { hotId: entry.id } },
+        { id: 'settings-edit-hot', type: 'plugin', label: '编辑入口', payload: { hotId: entry.id } },
+        { id: 'settings-duplicate-hot', type: 'plugin', label: '复制副本', payload: { hotId: entry.id } },
+        { id: 'settings-delete-hot', type: 'plugin', label: '删除入口', payload: { hotId: entry.id } },
       ],
       detail: {
         title: entry.name,
@@ -1854,19 +1919,31 @@ function buildSettingsItems(settings, filterText) {
 
 async function publishSettingsView(filterText = lastSettingsQuery) {
   const sequence = nextRequest()
-  if (typeof plugin?.feature?.setLayout === 'function')
-    await plugin.feature.setLayout({ mode: 'list', showDetail: true }, SETTINGS_FEATURE_ID)
-
   try {
     const settings = await loadSearchSettingsStrict()
+    if (sequence !== requestSequence)
+      return false
+    // Clear first so V2 host `feature.items.clear` does not erase `setLayout`/`setEmptyState`.
+    await plugin.feature.clearItems()
+    if (sequence !== requestSequence)
+      return false
+    if (typeof plugin?.feature?.setLayout === 'function')
+      await plugin.feature.setLayout({ mode: 'list', showDetail: true }, SETTINGS_FEATURE_ID)
     if (typeof plugin?.feature?.setEmptyState === 'function')
       await plugin.feature.setEmptyState(null, SETTINGS_FEATURE_ID)
     const items = buildSettingsItems(settings, filterText)
-    await publishItems(items, sequence)
+    await plugin.feature.pushItems(items)
     return true
   }
   catch (error) {
+    if (sequence !== requestSequence)
+      return false
     const failure = stableFailure(error, 'storage-read-failed')
+    await plugin.feature.clearItems()
+    if (sequence !== requestSequence)
+      return false
+    if (typeof plugin?.feature?.setLayout === 'function')
+      await plugin.feature.setLayout({ mode: 'list', showDetail: true }, SETTINGS_FEATURE_ID)
     if (typeof plugin?.feature?.setEmptyState === 'function') {
       await plugin.feature.setEmptyState({
         kind: failure.reason === 'permission-denied' ? 'permission' : 'error',
@@ -1875,7 +1952,6 @@ async function publishSettingsView(filterText = lastSettingsQuery) {
         ...(failure.reason === 'permission-denied' ? { permissionId: 'storage.plugin' } : {}),
       }, SETTINGS_FEATURE_ID)
     }
-    await publishItems([], sequence)
     return true
   }
 }

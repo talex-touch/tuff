@@ -12,6 +12,7 @@ const state = {
   layout: null as any,
   emptyState: null as any,
   form: null as any,
+  callOrder: [] as string[],
   clipboardText: '',
   clipboardWrites: [] as string[],
   readError: null as Error | null,
@@ -21,18 +22,25 @@ const state = {
 ;(globalThis as any).plugin = {
   feature: {
     async clearItems() {
+      state.callOrder.push('clearItems')
       state.items.length = 0
+      state.layout = null
+      state.emptyState = null
     },
     async pushItems(items: any[]) {
+      state.callOrder.push('pushItems')
       state.items.push(...items)
     },
     async setLayout(layout: any) {
+      state.callOrder.push('setLayout')
       state.layout = layout
     },
     async setEmptyState(spec: any) {
+      state.callOrder.push('setEmptyState')
       state.emptyState = spec
     },
     async showForm(spec: any) {
+      state.callOrder.push('showForm')
       state.form = spec
     },
   },
@@ -70,6 +78,7 @@ describe('json-formatter declarative-first Prelude', () => {
     state.layout = null
     state.emptyState = null
     state.form = null
+    state.callOrder.length = 0
     state.clipboardText = ''
     state.clipboardWrites.length = 0
     state.readError = null
@@ -214,5 +223,36 @@ describe('json-formatter declarative-first Prelude', () => {
     expect(copyRes.success).toBe(false)
     expect(copyRes.status).toBe('blocked')
     expect(copyRes.reason).toBe('permission-denied')
+  })
+
+  it('conforms to V2 host TuffItem schema (source.id, action.type, clearItems ordering, UTF-8 byte budget)', async () => {
+    const cjkPayload = JSON.stringify({ text: '中文测试内容'.repeat(12_000) })
+    await pluginModule.onFeatureTriggered('json-formatter-format', { text: cjkPayload })
+
+    expect(state.items.length).toBeGreaterThan(0)
+    // clearItems runs before setLayout/setEmptyState so V2 host clear does not wipe declarative layout
+    expect(state.callOrder.indexOf('clearItems')).toBeLessThan(state.callOrder.indexOf('setLayout'))
+    expect(state.layout).toEqual({ mode: 'list', showDetail: true })
+
+    const allowedItemKeys = new Set(['id', 'source', 'kind', 'actions', 'meta', 'render', 'scoring', 'section'])
+    const encoder = new TextEncoder()
+    for (const item of state.items) {
+      for (const key of Object.keys(item)) {
+        expect(allowedItemKeys.has(key)).toBe(true)
+      }
+      expect(item.source).toEqual({
+        type: 'plugin',
+        id: 'plugin-features',
+        name: 'JSON Formatter',
+      })
+      for (const action of item.actions ?? []) {
+        expect(action.type).toBe('plugin')
+      }
+      const codeContent = item.render?.detail?.codeBlock?.content
+      if (typeof codeContent === 'string') {
+        expect(encoder.encode(codeContent).byteLength).toBeLessThanOrEqual(48 * 1024)
+      }
+      expect(encoder.encode(JSON.stringify(item)).byteLength).toBeLessThan(128 * 1024)
+    }
   })
 })
