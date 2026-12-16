@@ -5,10 +5,23 @@ import type {
   ConversationWorkspaceMode,
   ConversationWorkspaceSettings,
   ConversationWorkspaceState,
+  WorkspaceExternalCliCommand,
+  WorkspaceExternalCliConfigOption,
+  WorkspaceExternalCliConfigOptionChoice,
+  WorkspaceExternalCliMode,
+  WorkspaceExternalCliModeState,
+  WorkspaceExternalCliPendingPermission,
+  WorkspaceExternalCliPlanEntry,
+  WorkspaceExternalCliProtocol,
+  WorkspaceExternalCliState,
   WorkspaceForkRequest,
+  WorkspaceHandoffToTerminalRequest,
+  WorkspaceHandoffToTerminalResult,
   WorkspaceMessageUpdate,
   WorkspaceQueueDeliveryMode,
   WorkspaceQueuedInput,
+  WorkspaceSetExternalCliConfigOptionRequest,
+  WorkspaceSetExternalCliModeRequest,
   WorkspaceSubmitDisposition
 } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import type { AiAgentProfile } from '@talex-touch/utils/types/ai-orchestrator'
@@ -22,150 +35,37 @@ import type {
 } from './useHomeConversation'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { defineEvent } from '@talex-touch/utils/transport/event/builder'
 import { createAgentWorkspaceSdk } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, toRaw, watch } from 'vue'
 import { createRendererLogger } from '~/utils/renderer-log'
 import {
   cliProviderIdForProfile,
-  DEFAULT_COORDINATOR_ID,
-  type ExternalCliChannelProtocol
+  DEFAULT_COORDINATOR_ID
 } from '~/views/base/home/workspace/scheduler'
 import { toModelAttachments } from './attachment-payload'
 import { createLatestOnly } from './latest-only'
 import { applyWorkspaceUpdate, fromHostMessage } from './workspace-message-stream'
 
+export type {
+  WorkspaceExternalCliCommand,
+  WorkspaceExternalCliConfigOption,
+  WorkspaceExternalCliConfigOptionChoice,
+  WorkspaceExternalCliMode,
+  WorkspaceExternalCliModeState,
+  WorkspaceExternalCliPendingPermission,
+  WorkspaceExternalCliPlanEntry,
+  WorkspaceExternalCliProtocol,
+  WorkspaceExternalCliState,
+  WorkspaceHandoffToTerminalRequest,
+  WorkspaceHandoffToTerminalResult,
+  WorkspaceSetExternalCliConfigOptionRequest,
+  WorkspaceSetExternalCliModeRequest
+}
+
 const workspaceLog = createRendererLogger('AgentWorkspace')
 
 /** Persisted scheduler profile id for blank Home sessions so the user's pick survives reloads. */
 export const LAST_SCHEDULER_PROFILE_KEY = 'tuff.home.lastSchedulerProfileId'
-
-export type WorkspaceExternalCliProtocol = ExternalCliChannelProtocol
-
-export interface WorkspaceExternalCliConfigOptionChoice {
-  value: string
-  name: string
-  description?: string
-}
-
-export interface WorkspaceExternalCliConfigOption {
-  id: string
-  name: string
-  category?: string
-  type: 'select' | 'boolean' | 'text'
-  currentValue: string | boolean
-  options?: WorkspaceExternalCliConfigOptionChoice[]
-}
-
-export interface WorkspaceExternalCliMode {
-  id: string
-  name?: string
-  description?: string
-}
-
-export interface WorkspaceExternalCliModeState {
-  currentModeId?: string
-  availableModes: WorkspaceExternalCliMode[]
-}
-
-export interface WorkspaceExternalCliCommand {
-  name: string
-  description?: string
-  inputHint?: string
-}
-
-export interface WorkspaceExternalCliPlanEntry {
-  content: string
-  status?: 'pending' | 'in_progress' | 'completed' | string
-  priority?: 'low' | 'medium' | 'high' | string
-}
-
-export interface WorkspaceExternalCliPendingPermission {
-  requestId: string
-  toolCallId?: string
-  toolName: string
-  summary?: string
-  risk: 'read' | 'write' | 'execute'
-  options: Array<{ optionId: string; name: string; kind: string }>
-}
-
-export interface WorkspaceExternalCliState {
-  kind: string
-  protocol: WorkspaceExternalCliProtocol
-  hasAcpAdapter: boolean
-  supportsSteering: boolean
-  sessionActive: boolean
-  nativeSessionId?: string
-  configOptions: WorkspaceExternalCliConfigOption[]
-  modes?: WorkspaceExternalCliModeState
-  availableCommands: WorkspaceExternalCliCommand[]
-  plan?: WorkspaceExternalCliPlanEntry[]
-  pendingPermission?: WorkspaceExternalCliPendingPermission | null
-  updatedAt: number
-}
-
-export interface WorkspaceHandoffToTerminalRequest {
-  conversationId: string
-  cols?: number
-  rows?: number
-}
-
-export interface WorkspaceHandoffToTerminalResult {
-  address: string
-  mode: 'herdr' | 'local-pty'
-  kind: string
-  cwd: string
-  nativeSessionId?: string
-}
-
-export interface WorkspaceSetExternalCliConfigOptionRequest {
-  conversationId: string
-  configId: string
-  value: string | boolean
-}
-
-export interface WorkspaceSetExternalCliModeRequest {
-  conversationId: string
-  modeId: string
-}
-
-type WorkspaceStateWithExternalCli = ConversationWorkspaceState & {
-  externalCli?: WorkspaceExternalCliState | null
-}
-
-type ExternalCliWorkspaceSdk = AgentWorkspaceSdk & {
-  handoffToTerminal?: (
-    request: WorkspaceHandoffToTerminalRequest
-  ) => Promise<WorkspaceHandoffToTerminalResult>
-  getExternalCliState?: (request: {
-    conversationId: string
-  }) => Promise<WorkspaceExternalCliState | null>
-  setExternalCliConfigOption?: (
-    request: WorkspaceSetExternalCliConfigOptionRequest
-  ) => Promise<WorkspaceExternalCliState>
-  setExternalCliMode?: (
-    request: WorkspaceSetExternalCliModeRequest
-  ) => Promise<WorkspaceExternalCliState>
-}
-
-const ExternalCliWorkspaceEvents = {
-  handoffToTerminal: defineEvent('agent-workspace')
-    .module('api')
-    .event('cli:handoff-terminal')
-    .define<WorkspaceHandoffToTerminalRequest, WorkspaceHandoffToTerminalResult>(),
-  getExternalCliState: defineEvent('agent-workspace')
-    .module('api')
-    .event('cli:state')
-    .define<{ conversationId: string }, WorkspaceExternalCliState | null>(),
-  setExternalCliConfigOption: defineEvent('agent-workspace')
-    .module('api')
-    .event('cli:set-config-option')
-    .define<WorkspaceSetExternalCliConfigOptionRequest, WorkspaceExternalCliState>(),
-  setExternalCliMode: defineEvent('agent-workspace')
-    .module('api')
-    .event('cli:set-mode')
-    .define<WorkspaceSetExternalCliModeRequest, WorkspaceExternalCliState>()
-} as const
 
 function readPersistedProfileId(): string | undefined {
   try {
@@ -371,11 +271,10 @@ export interface UseAgentWorkspaceReturn {
  * `useHomeConversation` delegates to, so the stream, the top bar and the panel all read Main.
  */
 export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWorkspaceReturn {
-  const transport = options.sdk ? null : useTuffTransport()
-  const sdk = (options.sdk ?? createAgentWorkspaceSdk(transport!)) as ExternalCliWorkspaceSdk
+  const sdk: AgentWorkspaceSdk = options.sdk ?? createAgentWorkspaceSdk(useTuffTransport())
   const intelligence = useIntelligenceSdk()
 
-  const state = shallowRef<WorkspaceStateWithExternalCli | null>(null)
+  const state = shallowRef<ConversationWorkspaceState | null>(null)
   const externalCliOverride = shallowRef<WorkspaceExternalCliState | null>(null)
   /** The rows as they render: Main's history with this turn's streamed frames applied. */
   const messages = ref<ConversationMessage[]>([])
@@ -434,7 +333,7 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
    * Takes a state if it belongs to the thread on screen and is newer than the one held. Ordering is
    * Main's revision: a slow reply to an earlier call must not roll back a broadcast that overtook it.
    */
-  function applyState(next: WorkspaceStateWithExternalCli | null | undefined): void {
+  function applyState(next: ConversationWorkspaceState | null | undefined): void {
     if (!next || next.conversationId !== currentId()) return
     const held = state.value
     if (held && held.conversationId === next.conversationId && next.revision < held.revision) return
@@ -843,15 +742,9 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
   async function refreshExternalCliState(): Promise<WorkspaceExternalCliState | null> {
     const conversationId = currentId()
     if (!conversationId || state.value?.conversationId !== conversationId) return null
+    if (typeof sdk.getExternalCliState !== 'function') return null
     try {
-      const next =
-        typeof sdk.getExternalCliState === 'function'
-          ? await sdk.getExternalCliState({ conversationId })
-          : transport
-            ? await transport.send(ExternalCliWorkspaceEvents.getExternalCliState, {
-                conversationId
-              })
-            : null
+      const next = await sdk.getExternalCliState({ conversationId })
       return applyExternalCliUpdate(conversationId, next)
     } catch (error) {
       workspaceLog.warn('Failed to refresh external CLI state', String(error))
@@ -865,7 +758,9 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
   ): Promise<WorkspaceExternalCliState | null> {
     const conversationId = currentId()
     if (!conversationId || state.value?.conversationId !== conversationId) return null
-    if (externalCliConfigSaving.value) return null
+    if (externalCliConfigSaving.value || typeof sdk.setExternalCliConfigOption !== 'function') {
+      return null
+    }
     externalCliConfigSaving.value = configId
     try {
       const payload: WorkspaceSetExternalCliConfigOptionRequest = {
@@ -873,12 +768,7 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
         configId,
         value
       }
-      const next =
-        typeof sdk.setExternalCliConfigOption === 'function'
-          ? await sdk.setExternalCliConfigOption(payload)
-          : transport
-            ? await transport.send(ExternalCliWorkspaceEvents.setExternalCliConfigOption, payload)
-            : null
+      const next = await sdk.setExternalCliConfigOption(payload)
       return applyExternalCliUpdate(conversationId, next)
     } catch (error) {
       const failure = toAgentWorkspaceError(error)
@@ -895,16 +785,11 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
   async function setExternalCliMode(modeId: string): Promise<WorkspaceExternalCliState | null> {
     const conversationId = currentId()
     if (!conversationId || state.value?.conversationId !== conversationId) return null
-    if (externalCliConfigSaving.value) return null
+    if (externalCliConfigSaving.value || typeof sdk.setExternalCliMode !== 'function') return null
     externalCliConfigSaving.value = 'mode'
     try {
       const payload: WorkspaceSetExternalCliModeRequest = { conversationId, modeId }
-      const next =
-        typeof sdk.setExternalCliMode === 'function'
-          ? await sdk.setExternalCliMode(payload)
-          : transport
-            ? await transport.send(ExternalCliWorkspaceEvents.setExternalCliMode, payload)
-            : null
+      const next = await sdk.setExternalCliMode(payload)
       return applyExternalCliUpdate(conversationId, next)
     } catch (error) {
       const failure = toAgentWorkspaceError(error)
@@ -928,18 +813,15 @@ export function useAgentWorkspace(options: UseAgentWorkspaceOptions): UseAgentWo
     }
     handoffPending.value = true
     try {
+      if (typeof sdk.handoffToTerminal !== 'function') {
+        throw new Error('EXTERNAL_CLI_HANDOFF_UNAVAILABLE')
+      }
       const payload: WorkspaceHandoffToTerminalRequest = {
         conversationId,
         ...(dims?.cols ? { cols: dims.cols } : {}),
         ...(dims?.rows ? { rows: dims.rows } : {})
       }
-      if (typeof sdk.handoffToTerminal === 'function') {
-        return await sdk.handoffToTerminal(payload)
-      }
-      if (transport) {
-        return await transport.send(ExternalCliWorkspaceEvents.handoffToTerminal, payload)
-      }
-      throw new Error('EXTERNAL_CLI_HANDOFF_UNAVAILABLE')
+      return await sdk.handoffToTerminal(payload)
     } catch (error) {
       const failure = toAgentWorkspaceError(error)
       workspaceLog.warn('Workspace handoffToTerminal failed', failure.detail)

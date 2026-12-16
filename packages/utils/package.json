@@ -85,9 +85,9 @@
   "devDependencies": {
     "@talex-touch/pi-desktop-reuse": "workspace:*",
     "@types/fs-extra": "^11.0.4",
-    "@vitest/coverage-v8": "^3.2.7",
+    "@vitest/coverage-v8": "^4.1.12",
     "tsup": "^8.5.1",
-    "vitest": "^3.2.7",
+    "vitest": "^4.1.12",
     "vue": "catalog:frontend"
   },
   "publishConfig": {
@@ -291,6 +291,11 @@
         "import": "./dist/transport/sdk/domains/herdr.mjs",
         "default": "./dist/transport/sdk/domains/herdr.mjs"
       },
+      "./transport/sdk/domains/session-orchestration": {
+        "types": "./dist/transport/sdk/domains/session-orchestration.d.mts",
+        "import": "./dist/transport/sdk/domains/session-orchestration.mjs",
+        "default": "./dist/transport/sdk/domains/session-orchestration.mjs"
+      },
       "./types/intelligence": {
         "types": "./dist/types/intelligence.d.mts",
         "import": "./dist/types/intelligence.mjs",
@@ -300,6 +305,11 @@
         "types": "./dist/types/ai-orchestrator.d.mts",
         "import": "./dist/types/ai-orchestrator.mjs",
         "default": "./dist/types/ai-orchestrator.mjs"
+      },
+      "./types/session-orchestration": {
+        "types": "./dist/types/session-orchestration.d.mts",
+        "import": "./dist/types/session-orchestration.mjs",
+        "default": "./dist/types/session-orchestration.mjs"
       },
       "./types": {
         "types": "./dist/types/index.d.mts",

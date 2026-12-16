@@ -646,7 +646,8 @@ async function verifyJournaledMigration(
   )
 
   const upgradeFolder = path.join(workspace, 'upgrade-migrations')
-  const upgradeDatabase = await openDatabase(path.join(workspace, 'upgrade.sqlite'))
+  const upgradeDatabasePath = path.join(workspace, 'upgrade.sqlite')
+  const upgradeDatabase = await openDatabase(upgradeDatabasePath)
   let upgraded = false
   let migrationCascade = false
   try {
@@ -689,10 +690,19 @@ async function verifyJournaledMigration(
       ])
     assertAcceptance(authoritativeIndexColumns, 'MIGRATION_INDEX_COLUMNS')
 
-    const queryPlan = await upgradeDatabase.client.execute(
-      `EXPLAIN QUERY PLAN ${ORCHESTRATOR_RETENTION_QUERY}`
-    )
-    const queryPlanDetail = queryPlan.rows.map((row) => String(row.detail)).join(' ')
+    // Run EXPLAIN QUERY PLAN on an isolated read handle: @libsql/client leaves EXPLAIN cursors
+    // open on the connection, which causes subsequent DROP INDEX migrations (e.g. 0060) on the
+    // same handle to fail with SQLITE_LOCKED.
+    const queryPlanDatabase = await openDatabase(upgradeDatabasePath)
+    let queryPlanDetail = ''
+    try {
+      const queryPlan = await queryPlanDatabase.client.execute(
+        `EXPLAIN QUERY PLAN ${ORCHESTRATOR_RETENTION_QUERY}`
+      )
+      queryPlanDetail = queryPlan.rows.map((row) => String(row.detail)).join(' ')
+    } finally {
+      queryPlanDatabase.client.close()
+    }
     const authoritativeQueryPlan =
       queryPlanDetail.includes(ORCHESTRATOR_RETENTION_INDEX) &&
       !queryPlanDetail.includes('USE TEMP B-TREE')

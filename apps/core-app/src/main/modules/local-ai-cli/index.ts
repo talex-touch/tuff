@@ -103,8 +103,8 @@ import {
 import {
   forgetLocalAiCliSession,
   getLocalAiCliSession,
-  getLocalAiCliSessionForConversation,
   listLocalAiCliSessions,
+  listLocalAiCliSessionsForConversation,
   markLocalAiCliSessionState,
   subscribeLocalAiCliSessionMutations,
   touchLocalAiCliSession,
@@ -768,16 +768,19 @@ export class LocalAiCliModule extends BaseModule {
           typeof payload?.conversationId === 'string' ? payload.conversationId.trim() : ''
         if (!conversationId || conversationId.length > 128 || conversationId.includes('\0'))
           throw new Error('LOCAL_AI_CLI_SESSION_INVALID')
-        const pointer = await getLocalAiCliSessionForConversation(conversationId)
-        if (!pointer) return { revealed: false }
-        const filePath = await findNativeSessionFile(
-          pointer.provider,
-          pointer.nativeSessionId,
-          pointer.projectRoot
-        )
-        if (!filePath) return { revealed: false }
-        shell.showItemInFolder(filePath)
-        return { revealed: true }
+        const pointers = await listLocalAiCliSessionsForConversation(conversationId)
+        for (const pointer of pointers) {
+          const filePath = await findNativeSessionFile(
+            pointer.provider,
+            pointer.nativeSessionId,
+            pointer.projectRoot
+          )
+          if (filePath) {
+            shell.showItemInFolder(filePath)
+            return { revealed: true }
+          }
+        }
+        return { revealed: false }
       }),
       transport.on(LocalAiCliEvents.session.forget, async (payload, context) => {
         assertHostContext(context)

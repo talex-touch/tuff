@@ -33,7 +33,11 @@ import type {
   AiDelegationNode,
   AiDelegationPlan
 } from '@talex-touch/utils/types/ai-orchestrator'
-import type { PiWorkspaceAuthority } from './pi-agent-runtime-host'
+import type { SessionPermissionLevel } from '@talex-touch/utils/types/session-orchestration'
+import type { IssuedOrchestrationSessionEndpoint } from '../mcp-host'
+import type { OrchestrationMcpDispatcher } from '../mcp-host/orchestrator-mcp-tools'
+import type { SessionTokenScope } from '../mcp-host/session-token-registry'
+import type { PiExecuteRuntimeOptions, PiWorkspaceAuthority } from './pi-agent-runtime-host'
 import type {
   PiRuntimeResume,
   PiRuntimeRunEvent,
@@ -105,6 +109,7 @@ import { gitWorktreeManager } from './worktree'
 import { toolGatewayModule } from '../tool-gateway'
 import {
   PiAgentRuntimeHost,
+  resolveOrchestrationPiRuntimeToolSpecs,
   resolvePiRuntimeToolSpecs,
   sanitizeToolOutputForRuntime
 } from './pi-agent-runtime-host'
@@ -122,6 +127,53 @@ import {
   readRunFailureDetail
 } from './pi-agent-runtime-control-error'
 import { formatStableToolError, projectToolErrorCode } from './tool-error-projection'
+
+export interface AiOrchestrationDelegatedNodeResult {
+  nodeId: string
+  taskId?: string
+  childSessionId?: string | null
+  status?: string
+  runId: string
+  output: string
+}
+
+export interface AiOrchestrationBridge {
+  isEnabled: () => boolean
+  resolveSessionScope: (params: {
+    sessionId: string
+    runId: string
+    fallbackPermissionCeiling: SessionPermissionLevel
+  }) => Promise<SessionTokenScope> | SessionTokenScope
+  issueSessionEndpoint: (
+    scope: SessionTokenScope
+  ) => Promise<IssuedOrchestrationSessionEndpoint | null>
+  getDispatcher: () => OrchestrationMcpDispatcher | null
+  delegatePlanAsync?: (params: {
+    parentRun: AiOrchestratorRunRecord
+    plan: AiDelegationPlan
+    permissionCeiling: SessionPermissionLevel
+  }) => Promise<AiOrchestrationDelegatedNodeResult[] | null>
+}
+
+const MAX_DELEGATION_UPSTREAM_SUMMARY_CHARS = 4_096
+
+function summarizeDelegationOutput(output: string): string {
+  const trimmed = output.trim()
+  if (!trimmed) return '(empty output)'
+  if (trimmed.length <= MAX_DELEGATION_UPSTREAM_SUMMARY_CHARS) return trimmed
+  return `${trimmed.slice(0, MAX_DELEGATION_UPSTREAM_SUMMARY_CHARS)}… [truncated]`
+}
+
+function buildDelegationNodeObjective(
+  objective: string,
+  upstreamDependencies: ReadonlyArray<{ nodeId: string; runId: string; summary: string }>
+): string {
+  if (upstreamDependencies.length === 0) return objective
+  const lines = upstreamDependencies.map(
+    (item) => `- [${item.nodeId}] (run ${item.runId}): ${item.summary}`
+  )
+  return `${objective}\n\nUpstream dependency outputs:\n${lines.join('\n')}`
+}
 
 const orchestratorLog = createLogger('Intelligence').child('AiCliOrchestrator')
 
@@ -623,6 +675,56 @@ export class AiCliOrchestrator {
   private readonly cancelledRecoveryRunIds = new Set<string>()
   /** Per-run lock serializing recovery admission against persisted cancellation. */
   private readonly runLifecycleLocks = new Map<string, Promise<void>>()
+  /** Optional L2 Session Control Plane bridge registered by `orchestration-wiring.ts`. */
+  private orchestrationBridge: AiOrchestrationBridge | null = null
+  /** Main-only trusted orchestration scope per run (never accepted from renderer/plugin metadata). */
+  private readonly orchestrationAuthorities = new Map<
+    string,
+    Omit<SessionTokenScope, 'callerRunId'>
+  >()
+  /** Active per-session ephemeral Orchestrator MCP endpoints revoked in `finally` or on cancel. */
+  private readonly activeOrchestrationEndpoints = new Map<
+    string,
+    IssuedOrchestrationSessionEndpoint
+  >()
+  /** Tracks plugin-originated runs so orchestration tokens are never issued to plugins. */
+  private readonly pluginCallerRunIds = new Set<string>()
+
+  setOrchestrationBridge(bridge: AiOrchestrationBridge | null): void {
+    this.orchestrationBridge = bridge
+  }
+
+  getLiveCliCapabilitiesByKind(): Partial<
+    Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
+  > {
+    return this.cliRuntimeHost.getLiveCliCapabilitiesByKind()
+  }
+
+  /**
+   * Internal-only accessor for active in-memory orchestration Bearer tokens so
+   * `StreamSecretRedactor` can scrub them before artifacts/board/inbox persistence.
+   * Never logged, serialized, or exposed over IPC.
+   */
+  getActiveOrchestrationTokenSecrets(): string[] {
+    const tokens: string[] = []
+    for (const endpoint of this.activeOrchestrationEndpoints.values()) {
+      if (endpoint.token) {
+        tokens.push(endpoint.token)
+      }
+    }
+    return tokens
+  }
+
+  private revokeRunOrchestrationEndpoint(runId: string): void {
+    const endpoint = this.activeOrchestrationEndpoints.get(runId)
+    if (!endpoint) return
+    this.activeOrchestrationEndpoints.delete(runId)
+    try {
+      endpoint.revoke()
+    } catch {
+      // Token revocation must remain idempotent and non-throwing.
+    }
+  }
 
   /**
    * The scheduler decides the executor (`AGENTS.md`): ONLY registered `profile:cli:<id>` external
@@ -695,32 +797,51 @@ export class AiCliOrchestrator {
   >()
 
   private async resolveExternalCliMcpServers(payload: {
+    run?: { id: string }
     request: AiOrchestratorExecuteRequest
   }): Promise<AcpMcpServerConfig[]> {
     const metadata = toRecord(payload.request.metadata)
-    // Zero-Interference: never force-inject Tuff MCP into external CLIs unless explicitly opted in.
-    if (metadata.bridgeTuffMcp !== true) {
-      return []
-    }
     const automationPolicy = metadata.automationPolicy as AiAutomationPolicy | undefined
-    if (automationPolicy && !automationPolicy.allowedMcpServerIds.includes('tuff-host')) {
-      return []
+    const servers: AcpMcpServerConfig[] = []
+
+    const activeOrchestration = payload.run?.id
+      ? this.activeOrchestrationEndpoints.get(payload.run.id)
+      : undefined
+    if (
+      activeOrchestration &&
+      (!automationPolicy ||
+        automationPolicy.allowedMcpServerIds.includes('tuff-orchestrator') ||
+        automationPolicy.allowedMcpServerIds.includes('tuff-host'))
+    ) {
+      servers.push({
+        name: 'tuff-orchestrator',
+        type: 'http',
+        url: activeOrchestration.url,
+        headers: [{ name: 'Authorization', value: `Bearer ${activeOrchestration.token}` }]
+      })
     }
-    try {
-      const { mcpHostModule } = await import('../mcp-host')
-      const active = mcpHostModule.getActiveServerConfig()
-      if (!active) return []
-      return [
-        {
-          name: 'tuff-host',
-          type: 'http',
-          url: active.url,
-          headers: [{ name: 'Authorization', value: `Bearer ${active.token}` }]
+
+    // Zero-Interference: never force-inject external Tuff host MCP unless explicitly opted in.
+    if (metadata.bridgeTuffMcp === true) {
+      if (!automationPolicy || automationPolicy.allowedMcpServerIds.includes('tuff-host')) {
+        try {
+          const { mcpHostModule } = await import('../mcp-host')
+          const active = mcpHostModule.getActiveServerConfig()
+          if (active) {
+            servers.push({
+              name: 'tuff-host',
+              type: 'http',
+              url: active.url,
+              headers: [{ name: 'Authorization', value: `Bearer ${active.token}` }]
+            })
+          }
+        } catch {
+          // Host MCP unavailable; keep any scoped orchestration server intact.
         }
-      ]
-    } catch {
-      return []
+      }
     }
+
+    return servers
   }
 
   private async handleExternalCliPermissionRequest(
@@ -1155,6 +1276,11 @@ export class AiCliOrchestrator {
     }
     if (this.initialized) return
     this.closing = false
+    for (const runId of Array.from(this.activeOrchestrationEndpoints.keys())) {
+      this.revokeRunOrchestrationEndpoint(runId)
+    }
+    this.orchestrationAuthorities.clear()
+    this.pluginCallerRunIds.clear()
     this.suspendedForRestartRunIds.clear()
     await aiOrchestratorStore.initialize()
     await aiImportedConfigRuntime.initialize()
@@ -1609,6 +1735,11 @@ export class AiCliOrchestrator {
     } catch (error) {
       failures.push(error)
     }
+    for (const runId of Array.from(this.activeOrchestrationEndpoints.keys())) {
+      this.revokeRunOrchestrationEndpoint(runId)
+    }
+    this.orchestrationAuthorities.clear()
+    this.pluginCallerRunIds.clear()
     this.suspendedForRestartRunIds.clear()
     this.recoveryWorktreeIds.clear()
     this.resumedExternalRunIds.clear()
@@ -1650,6 +1781,9 @@ export class AiCliOrchestrator {
   }
 
   private clearInMemoryRunState(runId: string): void {
+    this.revokeRunOrchestrationEndpoint(runId)
+    this.orchestrationAuthorities.delete(runId)
+    this.pluginCallerRunIds.delete(runId)
     this.volatileRunInputs.delete(runId)
     this.trustedAllowedToolIds.delete(runId)
     this.trustedAutomationPolicies.delete(runId)
@@ -1791,6 +1925,28 @@ export class AiCliOrchestrator {
     return { profile, allowedToolIds, automationPolicy, input }
   }
 
+  /** Main-only orchestrated session dispatch with authoritative server-derived scope. */
+  executeOrchestrated(
+    request: AiOrchestratorExecuteRequest,
+    scope: Omit<SessionTokenScope, 'callerRunId'>,
+    options?: { runId?: string }
+  ): Promise<AiOrchestratorRunRecord> {
+    if (request.sessionId && request.sessionId !== scope.callerSessionId) {
+      throw new Error(AI_RUN_AUTHORITY_CHANGED)
+    }
+    return this.trackExecution(() =>
+      this.executeWithAuthority(
+        { ...request, sessionId: scope.callerSessionId },
+        undefined,
+        undefined,
+        undefined,
+        options?.runId,
+        undefined,
+        scope
+      )
+    )
+  }
+
   /** Workspace authority is supplied only by the Main conversation controller. */
   executeWorkspace(
     request: AiOrchestratorExecuteRequest,
@@ -1851,7 +2007,8 @@ export class AiCliOrchestrator {
     automationPolicy?: AiAutomationPolicy,
     automationAuthorityVersion?: number,
     admittedRunId?: string,
-    workspace?: PiWorkspaceAuthority
+    workspace?: PiWorkspaceAuthority,
+    orchestrationScope?: Omit<SessionTokenScope, 'callerRunId'>
   ): Promise<AiOrchestratorRunRecord> {
     if (this.closing) throw createRunInterruptedError()
     if (!this.initialized) throw new Error('AI CLI orchestrator is not initialized')
@@ -1935,6 +2092,10 @@ export class AiCliOrchestrator {
     this.trustedAllowedToolIds.set(run.id, Object.freeze([...allowedToolIds]))
     if (automationPolicy) this.trustedAutomationPolicies.set(run.id, automationPolicy)
     if (workspace) this.workspaceAuthorities.set(run.id, workspace)
+    if (isPluginCaller) this.pluginCallerRunIds.add(run.id)
+    else if (orchestrationScope) {
+      this.orchestrationAuthorities.set(run.id, { ...orchestrationScope })
+    }
     await this.withRunWriteLease(run.id, async () => {
       try {
         await aiOrchestratorStore.createOrchestratorRun(run)
@@ -2147,18 +2308,73 @@ export class AiCliOrchestrator {
                 ...(resumedFromInterruption ? { resumedFromInterruption } : {})
               }
             : undefined
+
+        let issuedOrchestrationEndpoint: IssuedOrchestrationSessionEndpoint | null = null
+        let piRuntimeOptions: PiExecuteRuntimeOptions | undefined
+        const bridge = this.orchestrationBridge
+        const requestMeta = toRecord(request.metadata)
+        const activeAutomationPolicy = requestMeta.automationPolicy as
+          | AiAutomationPolicy
+          | undefined
+        const isPluginRun = this.pluginCallerRunIds.has(run.id)
+        const automationAllowsOrchestration =
+          !activeAutomationPolicy ||
+          activeAutomationPolicy.allowedMcpServerIds.includes('tuff-orchestrator') ||
+          activeAutomationPolicy.allowedMcpServerIds.includes('tuff-host')
+        if (
+          !isPluginRun &&
+          automationAllowsOrchestration &&
+          bridge &&
+          (bridge.isEnabled() || requestMeta.bridgeTuffMcp === true)
+        ) {
+          const explicitAuthority = this.orchestrationAuthorities.get(run.id)
+          const fallbackCeiling: SessionPermissionLevel =
+            toolGatewayModule.getGatewayState().mode === 'full' ? 'full' : 'review'
+          const scope: SessionTokenScope = explicitAuthority
+            ? { ...explicitAuthority, callerRunId: run.id }
+            : await bridge.resolveSessionScope({
+                sessionId: run.sessionId,
+                runId: run.id,
+                fallbackPermissionCeiling: fallbackCeiling
+              })
+          issuedOrchestrationEndpoint = await bridge.issueSessionEndpoint(scope)
+          if (issuedOrchestrationEndpoint) {
+            this.activeOrchestrationEndpoints.set(run.id, issuedOrchestrationEndpoint)
+          }
+        }
+
+        const piTools = useExternalCliRuntime ? [] : resolvePiRuntimeToolSpecs(allowedToolIds)
+        if (!useExternalCliRuntime && issuedOrchestrationEndpoint && bridge) {
+          const dispatcher = bridge.getDispatcher()
+          if (dispatcher) {
+            const existingIds = new Set(piTools.map((tool) => tool.id))
+            for (const spec of resolveOrchestrationPiRuntimeToolSpecs()) {
+              if (!existingIds.has(spec.id)) {
+                piTools.push(spec)
+                existingIds.add(spec.id)
+              }
+            }
+            piRuntimeOptions = {
+              orchestration: {
+                scope: issuedOrchestrationEndpoint.scope,
+                dispatcher
+              }
+            }
+          }
+        }
+
         const startPayload = {
           run: { ...run, status: 'running' as const, startedAt, updatedAt: startedAt },
           request,
           profile: runtimeProfile,
-          tools: useExternalCliRuntime ? [] : resolvePiRuntimeToolSpecs(allowedToolIds),
+          tools: piTools,
           history,
           ...(resume ? { resume } : {}),
           budget
         }
         const result = useExternalCliRuntime
           ? await this.cliRuntimeHost.execute(startPayload, workspace, cliRuntimeOptions)
-          : await this.runtimeHost.execute(startPayload, workspace)
+          : await this.runtimeHost.execute(startPayload, workspace, piRuntimeOptions)
         const completedAt = Date.now()
         const persisted = await aiOrchestratorStore.getOrchestratorRun(run.id)
         const metadata = projectPersistedRunMetadata(persisted?.metadata ?? run.metadata)
@@ -2297,6 +2513,9 @@ export class AiCliOrchestrator {
         }
       }
     } finally {
+      this.revokeRunOrchestrationEndpoint(run.id)
+      this.orchestrationAuthorities.delete(run.id)
+      this.pluginCallerRunIds.delete(run.id)
       releaseWriteLease()
     }
   }
@@ -2312,6 +2531,7 @@ export class AiCliOrchestrator {
     return results.filter(Boolean).length
   }
   cancel(runId: string): boolean {
+    this.revokeRunOrchestrationEndpoint(runId)
     if (this.cliRuntimeHost.cancel(runId) || this.runtimeHost.cancel(runId)) {
       return true
     }
@@ -2322,12 +2542,26 @@ export class AiCliOrchestrator {
     return false
   }
 
-  /** Sync pending mid-turn steer items into an active Pi runtime run (next tool/step boundary). */
+  async cancelRun(runId: string): Promise<boolean> {
+    this.revokeRunOrchestrationEndpoint(runId)
+    const cancelledPersisted = await this.cancelPersistedRun(runId)
+    if (cancelledPersisted) return true
+    return this.cancel(runId)
+  }
+
+  /**
+   * Sync pending mid-turn steer items into an active run.
+   * Routes to `CliAgentRuntimeHost` when the run is active on an external CLI,
+   * otherwise delegates to `PiAgentRuntimeHost`.
+   */
   syncRunSteers(
     runId: string,
     items: PiRuntimeSteerItem[],
     attachmentsById?: ReadonlyMap<string, IntelligenceMessageAttachment[]>
   ): boolean {
+    if (this.cliRuntimeHost.isRunActive(runId)) {
+      return this.cliRuntimeHost.syncSteers(runId, items, attachmentsById)
+    }
     return this.runtimeHost.syncSteers(runId, items, attachmentsById)
   }
 
@@ -2397,6 +2631,7 @@ export class AiCliOrchestrator {
   private async cancelPersistedRunTree(runId: string, visited: Set<string>): Promise<boolean> {
     if (visited.has(runId)) return false
     visited.add(runId)
+    this.revokeRunOrchestrationEndpoint(runId)
     let cancelledAdmittedRecovery = this.admittedRecoveryRunIds.has(runId)
     if (cancelledAdmittedRecovery) {
       this.cancelledRecoveryRunIds.add(runId)
@@ -3348,13 +3583,54 @@ export class AiCliOrchestrator {
   private async executeDelegationPlan(
     plan: AiDelegationPlan,
     parentRun: AiOrchestratorRunRecord
-  ): Promise<Array<{ nodeId: string; runId: string; output: string }>> {
+  ): Promise<AiOrchestrationDelegatedNodeResult[]> {
+    const bridge = this.orchestrationBridge
+    const canBridgeToTaskDag =
+      Boolean(bridge?.isEnabled() && bridge.delegatePlanAsync) &&
+      !this.trustedAutomationPolicies.has(parentRun.id) &&
+      plan.nodes.every(
+        (node) =>
+          node.profileId === DEFAULT_PROFILE_ID ||
+          node.profileId === 'default-pi' ||
+          resolveCliProfileKind(node.profileId) !== null
+      )
+
+    if (canBridgeToTaskDag && bridge?.delegatePlanAsync) {
+      for (const node of plan.nodes) {
+        const profile = await aiOrchestratorStore.getProfile(node.profileId)
+        if (!profile || !profile.enabled) {
+          throw new Error(`Delegation profile ${node.profileId} is unavailable`)
+        }
+        const disallowedTools = node.requestedTools.filter(
+          (toolId) => !profile.allowedToolIds.includes(toolId)
+        )
+        if (disallowedTools.length > 0) {
+          throw new Error(`Delegation profile ${node.profileId} disallows requested tools`)
+        }
+      }
+      const authority = this.orchestrationAuthorities.get(parentRun.id)
+      const permissionCeiling: SessionPermissionLevel =
+        authority?.permissionCeiling ??
+        (toolGatewayModule.getGatewayState().mode === 'full' ? 'full' : 'review')
+      const delegated = await bridge.delegatePlanAsync({
+        parentRun,
+        plan,
+        permissionCeiling
+      })
+      if (delegated) {
+        return delegated
+      }
+    }
+
     const pending = new Map(plan.nodes.map((node) => [node.nodeId, node]))
-    const completed = new Set<string>()
-    const results: Array<{ nodeId: string; runId: string; output: string }> = []
+    const completedOutputs = new Map<
+      string,
+      { nodeId: string; runId: string; output: string; summary: string }
+    >()
+    const results: AiOrchestrationDelegatedNodeResult[] = []
     while (pending.size > 0) {
       const ready = Array.from(pending.values())
-        .filter((node) => node.dependsOn.every((dependency) => completed.has(dependency)))
+        .filter((node) => node.dependsOn.every((dependency) => completedOutputs.has(dependency)))
         .slice(0, plan.maxConcurrency)
       if (ready.length === 0) throw new Error('Delegation plan cannot make progress')
       const batch = await Promise.all(
@@ -3372,9 +3648,30 @@ export class AiCliOrchestrator {
             { profileId: node.profileId, cwd: parentRun.cwd },
             this.childAutomationPolicy(parentRun, node) as Partial<AiAutomationPolicy>
           )
+          const upstreamDependencies = node.dependsOn
+            .map((dependencyId) => completedOutputs.get(dependencyId))
+            .filter(
+              (
+                entry
+              ): entry is { nodeId: string; runId: string; output: string; summary: string } =>
+                Boolean(entry)
+            )
+          const childObjective = buildDelegationNodeObjective(node.objective, upstreamDependencies)
           const child = await this.executeWithAuthority(
             {
-              objective: node.objective,
+              objective: childObjective,
+              ...(upstreamDependencies.length > 0
+                ? {
+                    input: {
+                      upstreamDependencies: upstreamDependencies.map((entry) => ({
+                        nodeId: entry.nodeId,
+                        runId: entry.runId,
+                        summary: entry.summary,
+                        output: entry.output
+                      }))
+                    }
+                  }
+                : {}),
               profileId: node.profileId,
               cwd: parentRun.cwd,
               approved: false,
@@ -3392,7 +3689,12 @@ export class AiCliOrchestrator {
       )
       for (const result of batch) {
         pending.delete(result.nodeId)
-        completed.add(result.nodeId)
+        completedOutputs.set(result.nodeId, {
+          nodeId: result.nodeId,
+          runId: result.runId,
+          output: result.output,
+          summary: summarizeDelegationOutput(result.output)
+        })
         results.push(result)
       }
     }

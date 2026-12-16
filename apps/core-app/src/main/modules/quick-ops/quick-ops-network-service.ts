@@ -24,6 +24,11 @@ import {
 import { createServer, isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { promisify } from 'node:util'
+import {
+  osAdapterDegraded,
+  withOSAdapterResult,
+  type OSAdapterResult
+} from '@talex-touch/utils/electron'
 import { t } from '../../utils/i18n-helper'
 import type { QuickOpsDegradedResult, QuickOpsPublicIpInfo } from './quick-ops-runtime-types'
 
@@ -324,26 +329,118 @@ export function getProxyEnvironmentInfo(env: NodeJS.ProcessEnv = process.env): Q
   })
 }
 
-export async function createSystemProxyInfo(): Promise<QuickOpsSystemProxyInfo> {
-  const environment = getProxyEnvironmentInfo()
-  try {
-    const system = await getSystemProxyEntries()
+export const QUICK_OPS_SYSTEM_PROXY_UNSUPPORTED_REASON_CODE =
+  'QUICK_OPS_SYSTEM_PROXY_UNSUPPORTED_PLATFORM'
+export const QUICK_OPS_SYSTEM_PROXY_PROBE_FAILED_REASON_CODE = 'QUICK_OPS_SYSTEM_PROXY_PROBE_FAILED'
+export const QUICK_OPS_PORT_PROCESS_UNSUPPORTED_REASON_CODE =
+  'QUICK_OPS_PORT_PROCESS_UNSUPPORTED_PLATFORM'
+export const QUICK_OPS_PORT_PROCESS_INVALID_PORT_REASON_CODE = 'QUICK_OPS_PORT_PROCESS_INVALID_PORT'
+export const QUICK_OPS_PORT_PROCESS_PROBE_FAILED_REASON_CODE = 'QUICK_OPS_PORT_PROCESS_PROBE_FAILED'
+
+export interface QuickOpsSystemProxyProbePlan {
+  strategy: 'macos-scutil' | 'windows-registry' | 'linux-gsettings'
+  read: () => Promise<QuickOpsSystemProxyEntry[]>
+}
+
+export interface QuickOpsPortProcessProbePlan {
+  strategy: 'windows-nettcpconnection' | 'lsof'
+  command: string
+  args: string[]
+  timeoutMs: number
+  windowsHide?: boolean
+  parse: (stdout: string) => QuickOpsPortProcessInfo | null
+}
+
+export function resolveSystemProxyProbe(
+  platform?: NodeJS.Platform
+): OSAdapterResult<QuickOpsSystemProxyProbePlan> {
+  return withOSAdapterResult<void, QuickOpsSystemProxyProbePlan>({
+    platform,
+    darwin: () => ({
+      strategy: 'macos-scutil',
+      read: getMacSystemProxyEntries
+    }),
+    win32: () => ({
+      strategy: 'windows-registry',
+      read: getWindowsSystemProxyEntries
+    }),
+    linux: () => ({
+      strategy: 'linux-gsettings',
+      read: getLinuxSystemProxyEntries
+    }),
+    unsupportedReasonCode: QUICK_OPS_SYSTEM_PROXY_UNSUPPORTED_REASON_CODE,
+    unsupportedRecovery:
+      'System proxy inspection is only supported on macOS, Windows, and Linux; environment proxy variables remain readable.'
+  })
+}
+
+export async function readSystemProxyResult(options?: {
+  platform?: NodeJS.Platform
+}): Promise<OSAdapterResult<QuickOpsSystemProxyEntry[]>> {
+  const probe = resolveSystemProxyProbe(options?.platform)
+  if (probe.status === 'unsupported') {
+    return probe
+  }
+  if (probe.status === 'degraded') {
     return {
-      platform: process.platform,
-      status: environment.length + system.length > 0 ? 'detected' : 'not-detected',
-      environment,
-      system
+      status: 'degraded',
+      platform: probe.platform,
+      reasonCode: probe.reasonCode,
+      ...(probe.recovery !== undefined ? { recovery: probe.recovery } : {})
+    }
+  }
+
+  try {
+    const entries = await probe.value.read()
+    return {
+      status: 'supported',
+      platform: probe.platform,
+      value: entries
     }
   } catch (error) {
     return {
-      platform: process.platform,
+      status: 'degraded',
+      platform: probe.platform,
+      reasonCode: QUICK_OPS_SYSTEM_PROXY_PROBE_FAILED_REASON_CODE,
+      ...(error instanceof Error ? { recovery: error.message } : {})
+    }
+  }
+}
+
+export async function createSystemProxyInfo(options?: {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+}): Promise<QuickOpsSystemProxyInfo> {
+  const environment = getProxyEnvironmentInfo(options?.env)
+  const result = await readSystemProxyResult({ platform: options?.platform })
+  if (result.status === 'supported') {
+    return {
+      platform: result.platform,
+      status: environment.length + result.value.length > 0 ? 'detected' : 'not-detected',
+      environment,
+      system: result.value
+    }
+  }
+
+  if (result.status === 'unsupported') {
+    return {
+      platform: result.platform,
       status: 'degraded',
       environment,
       system: [],
-      degradedReason: 'system-proxy-probe-failed',
-      // The reason already says the proxy couldn't be read; only the error's own text adds to it.
-      degradedMessage: error instanceof Error ? error.message : undefined
+      degradedReason: 'system-proxy-unsupported-platform',
+      degradedMessage: result.recovery
     }
+  }
+
+  return {
+    platform: result.platform,
+    status: 'degraded',
+    environment,
+    system: [],
+    degradedReason: 'system-proxy-probe-failed',
+    // The reason already says the proxy couldn't be read; only the error's own text adds to it.
+    degradedMessage: result.recovery
   }
 }
 
@@ -373,13 +470,6 @@ export function formatSystemProxyInfo(info: QuickOpsSystemProxyInfo): string {
     '',
     'Safety: read-only local proxy settings; credentials redacted; no external connectivity check'
   ].join('\n')
-}
-
-async function getSystemProxyEntries(): Promise<QuickOpsSystemProxyEntry[]> {
-  if (process.platform === 'darwin') return getMacSystemProxyEntries()
-  if (process.platform === 'win32') return getWindowsSystemProxyEntries()
-  if (process.platform === 'linux') return getLinuxSystemProxyEntries()
-  return []
 }
 
 async function getMacSystemProxyEntries(): Promise<QuickOpsSystemProxyEntry[]> {
@@ -578,39 +668,113 @@ export function probeLocalTcpPort(
   })
 }
 
-export async function getPortProcessInfo(port: number): Promise<QuickOpsPortProcessInfo | null> {
-  if (!isValidTcpPort(port)) return null
-
-  if (process.platform === 'win32') {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        [
-          `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue`,
-          '$connections | Select-Object -First 1 -ExpandProperty OwningProcess | ForEach-Object {',
-          '$p = Get-Process -Id $_ -ErrorAction SilentlyContinue',
-          '[PSCustomObject]@{ Pid = $_; Name = $p.ProcessName; Path = $p.Path } | ConvertTo-Json -Compress',
-          '}'
-        ].join('; ')
-      ],
-      { timeout: 1200, windowsHide: true }
+export function resolvePortProcessProbe(
+  port: number,
+  platform?: NodeJS.Platform
+): OSAdapterResult<QuickOpsPortProcessProbePlan> {
+  const buildInvalidPortOutcome = () =>
+    osAdapterDegraded<QuickOpsPortProcessProbePlan>(
+      QUICK_OPS_PORT_PROCESS_INVALID_PORT_REASON_CODE,
+      {
+        recovery: 'Provide an integer TCP port between 1 and 65535.'
+      }
     )
-    return parseWindowsPortProcessInfo(stdout)
+
+  const buildLsofPlan = (): QuickOpsPortProcessProbePlan => ({
+    strategy: 'lsof',
+    command: 'lsof',
+    args: ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pc'],
+    timeoutMs: 1200,
+    parse: parseLsofPortProcessInfo
+  })
+
+  return withOSAdapterResult<boolean, QuickOpsPortProcessProbePlan>({
+    platform,
+    onBeforeExecute: () => isValidTcpPort(port),
+    win32: (valid) =>
+      valid
+        ? {
+            strategy: 'windows-nettcpconnection',
+            command: 'powershell.exe',
+            args: [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              [
+                `$connections = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue`,
+                '$connections | Select-Object -First 1 -ExpandProperty OwningProcess | ForEach-Object {',
+                '$p = Get-Process -Id $_ -ErrorAction SilentlyContinue',
+                '[PSCustomObject]@{ Pid = $_; Name = $p.ProcessName; Path = $p.Path } | ConvertTo-Json -Compress',
+                '}'
+              ].join('; ')
+            ],
+            timeoutMs: 1200,
+            windowsHide: true,
+            parse: parseWindowsPortProcessInfo
+          }
+        : buildInvalidPortOutcome(),
+    darwin: (valid) => (valid ? buildLsofPlan() : buildInvalidPortOutcome()),
+    linux: (valid) => (valid ? buildLsofPlan() : buildInvalidPortOutcome()),
+    unsupportedReasonCode: QUICK_OPS_PORT_PROCESS_UNSUPPORTED_REASON_CODE,
+    unsupportedRecovery:
+      'Local TCP port owner inspection is only supported on macOS, Windows, and Linux.'
+  })
+}
+
+async function runPortProcessProbe(
+  plan: QuickOpsPortProcessProbePlan
+): Promise<QuickOpsPortProcessInfo | null> {
+  const { stdout } = await execFileAsync(plan.command, plan.args, {
+    timeout: plan.timeoutMs,
+    ...(plan.windowsHide ? { windowsHide: true } : {})
+  })
+  return plan.parse(stdout)
+}
+
+export async function getPortProcessInfoResult(
+  port: number,
+  options?: { platform?: NodeJS.Platform }
+): Promise<OSAdapterResult<QuickOpsPortProcessInfo | null>> {
+  const plan = resolvePortProcessProbe(port, options?.platform)
+  if (plan.status === 'unsupported') {
+    return plan
+  }
+  if (plan.status === 'degraded') {
+    return {
+      status: 'degraded',
+      platform: plan.platform,
+      reasonCode: plan.reasonCode,
+      ...(plan.recovery !== undefined ? { recovery: plan.recovery } : {})
+    }
   }
 
-  if (process.platform === 'darwin' || process.platform === 'linux') {
-    const { stdout } = await execFileAsync(
-      'lsof',
-      ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-F', 'pc'],
-      { timeout: 1200 }
-    )
-    return parseLsofPortProcessInfo(stdout)
+  try {
+    return {
+      status: 'supported',
+      platform: plan.platform,
+      value: await runPortProcessProbe(plan.value)
+    }
+  } catch (error) {
+    return {
+      status: 'degraded',
+      platform: plan.platform,
+      reasonCode: QUICK_OPS_PORT_PROCESS_PROBE_FAILED_REASON_CODE,
+      recovery:
+        error instanceof Error
+          ? error.message
+          : 'Failed to inspect process listening on the local TCP port.'
+    }
   }
+}
 
-  return null
+export async function getPortProcessInfo(
+  port: number,
+  options?: { platform?: NodeJS.Platform }
+): Promise<QuickOpsPortProcessInfo | null> {
+  const plan = resolvePortProcessProbe(port, options?.platform)
+  if (plan.status !== 'supported') return null
+
+  return await runPortProcessProbe(plan.value)
 }
 
 export function parseLsofPortProcessInfo(output: string): QuickOpsPortProcessInfo | null {

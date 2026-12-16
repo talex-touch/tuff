@@ -20,6 +20,67 @@ import type { MarkedExtension, TokenizerAndRendererExtension } from 'marked'
 /** KaTeX is happy to grow without bound; a runaway `$` should not hang the render. */
 export const MAX_TEX_LENGTH = 2000
 
+/**
+ * Class added by KaTeX 0.18 (`katex/dist/katex.min.css`) with `display: inline-block`.
+ * Legacy KaTeX 0.16 stylesheets used `.base` instead and lack this rule, causing
+ * KaTeX 0.18 HTML output to collapse or misalign if paired with a 0.16 stylesheet.
+ */
+export const KATEX_018_BASE_CLASS = 'katex-base'
+
+export interface KatexStylesheetProbeElement {
+  className: string
+  style: { cssText: string }
+  appendChild: (child: KatexStylesheetProbeElement) => unknown
+  remove: () => void
+}
+
+export interface KatexStylesheetProbeDocument {
+  body: { appendChild: (child: KatexStylesheetProbeElement) => unknown } | null
+  createElement: (tagName: 'span') => KatexStylesheetProbeElement
+}
+
+export type KatexComputedStyleReader = (
+  element: KatexStylesheetProbeElement,
+) => Pick<CSSStyleDeclaration, 'fontFamily' | 'display'>
+
+/**
+ * Detects whether the active document loaded a compatible KaTeX 0.18 stylesheet.
+ *
+ * Returns `false` in SSR/non-DOM environments, when no KaTeX stylesheet is loaded,
+ * or when only a legacy KaTeX 0.16 stylesheet (lacking `.katex .katex-base { display: inline-block }`)
+ * is present. Zero runtime dependency on `katex` so Layer 1 (`@talex-touch/tuffex/utils`)
+ * stays clean for all Layer 2 packages (`tuffex-ai`, `tuffex-editors`).
+ */
+export function hasKatex018Stylesheet(
+  doc: KatexStylesheetProbeDocument | undefined = typeof document !== 'undefined'
+    ? (document as unknown as KatexStylesheetProbeDocument)
+    : undefined,
+  readComputedStyle: KatexComputedStyleReader | undefined = typeof getComputedStyle === 'function'
+    ? (element => getComputedStyle(element as unknown as Element))
+    : undefined,
+): boolean {
+  if (!doc?.body || !readComputedStyle)
+    return false
+
+  const probe = doc.createElement('span')
+  probe.className = 'katex'
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
+
+  const base = doc.createElement('span')
+  base.className = KATEX_018_BASE_CLASS
+  probe.appendChild(base)
+  doc.body.appendChild(probe)
+
+  try {
+    const family = readComputedStyle(probe).fontFamily
+    const baseDisplay = readComputedStyle(base).display
+    return /katex/i.test(family) && baseDisplay === 'inline-block'
+  }
+  finally {
+    probe.remove()
+  }
+}
+
 export interface MathToken {
   type: 'mathInline' | 'mathBlock'
   raw: string

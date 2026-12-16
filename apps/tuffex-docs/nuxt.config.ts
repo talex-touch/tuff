@@ -131,6 +131,46 @@ const tuffexLayer2TsPaths: Record<string, string[]> = Object.fromEntries(
   }),
 )
 
+const tuffexV1VerticalSlugs = ['fx', 'ai', 'charts', 'editors', 'terminal'] as const
+
+const tuffexV1ViteAliases = [
+  { find: /^@tuffex-v1-machines$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts') },
+  { find: /^@talex-touch\/tuffex-v1-tokens\/tokens\.css$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/tokens/dist/tokens.css') },
+  { find: /^@talex-touch\/tuffex-v1-styles\/style\.css$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/styles/dist/style.css') },
+  { find: /^@talex-touch\/tuffex-v1-machines$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts') },
+  { find: /^@talex-touch\/tuffex-v1-vue$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/vue/src/index.ts') },
+  ...tuffexV1VerticalSlugs.flatMap(slug => [
+    { find: new RegExp(`^@talex-touch/tuffex-v1-${slug}/style\\.css$`), replacement: resolve(currentDir, `../../packages/tuffex-v1/${slug}/src/style.css`) },
+    { find: new RegExp(`^@talex-touch/tuffex-v1-${slug}$`), replacement: resolve(currentDir, `../../packages/tuffex-v1/${slug}/src/index.ts`) },
+  ]),
+]
+
+const tuffexV1NitroAliases: Record<string, string> = {
+  '@tuffex-v1-machines': resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts'),
+  '@talex-touch/tuffex-v1-machines': resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts'),
+  '@talex-touch/tuffex-v1-vue': resolve(currentDir, '../../packages/tuffex-v1/vue/src/index.ts'),
+  ...Object.fromEntries(
+    tuffexV1VerticalSlugs.map(slug => [
+      `@talex-touch/tuffex-v1-${slug}`,
+      resolve(currentDir, `../../packages/tuffex-v1/${slug}/src/index.ts`),
+    ]),
+  ),
+}
+
+const tuffexV1TsPaths: Record<string, string[]> = {
+  '@tuffex-v1-machines': [resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts')],
+  '@talex-touch/tuffex-v1-tokens/tokens.css': [resolve(currentDir, '../../packages/tuffex-v1/tokens/dist/tokens.css')],
+  '@talex-touch/tuffex-v1-styles/style.css': [resolve(currentDir, '../../packages/tuffex-v1/styles/dist/style.css')],
+  '@talex-touch/tuffex-v1-machines': [resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts')],
+  '@talex-touch/tuffex-v1-vue': [resolve(currentDir, '../../packages/tuffex-v1/vue/src/index.ts')],
+  ...Object.fromEntries(
+    tuffexV1VerticalSlugs.flatMap((slug): Array<[string, string[]]> => [
+      [`@talex-touch/tuffex-v1-${slug}`, [resolve(currentDir, `../../packages/tuffex-v1/${slug}/src/index.ts`)]],
+      [`@talex-touch/tuffex-v1-${slug}/style.css`, [resolve(currentDir, `../../packages/tuffex-v1/${slug}/src/style.css`)]],
+    ]),
+  ),
+}
+
 const DEFERRED_CHUNK_PATTERN = /(?:^|\/)components\/content\/demos\/|demo-|Demo\.|demo-icons|tuffex-wc-|vendor-three|vendor-echarts|vendor-mermaid|vendor-react|echarts|mermaid|(?:^|[-_/])react(?:[-_./]|$)|Gallery.*Suite|katex/i
 
 const rawAppBaseUrl = (process.env.NUXT_APP_BASE_URL || '/').trim()
@@ -199,7 +239,7 @@ export default defineNuxtConfig({
 
   components: {
     transform: {
-      exclude: [/[/\\]packages[/\\]tuffex[/\\]/],
+      exclude: [/[/\\]packages[/\\]tuffex(?:-v1)?[/\\]/],
     },
     dirs: [
       {
@@ -271,6 +311,7 @@ export default defineNuxtConfig({
     preset: 'static',
     alias: {
       ...tuffexUtilsDirectNitroAliases,
+      ...tuffexV1NitroAliases,
       '@talex-touch/tuffex/utils': tuffexDistUtilsEntry,
     },
     prerender: {
@@ -323,7 +364,7 @@ export default defineNuxtConfig({
     resolve: {
       alias: [
         ...tuffexLayer2ViteAliases,
-        { find: /^@tuffex-v1-machines$/, replacement: resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts') },
+        ...tuffexV1ViteAliases,
         { find: /^@tuffex-components\/(.+)$/, replacement: tuffexComponentEntry },
         { find: /^@talex-touch\/tuffex$/, replacement: useTuffexSource ? tuffexSourceEntry : tuffexDistEntry },
         { find: /^@talex-touch\/tuffex\/mixins\.scss$/, replacement: resolve(currentDir, '../../packages/tuffex/packages/components/style/mixins.scss') },
@@ -356,7 +397,7 @@ export default defineNuxtConfig({
       compilerOptions: {
         paths: {
           ...tuffexLayer2TsPaths,
-          '@tuffex-v1-machines': [resolve(currentDir, '../../packages/tuffex-v1/machines/src/index.ts')],
+          ...tuffexV1TsPaths,
           '@tuffex-components/*': [tuffexComponentTypePathEntry],
           '@talex-touch/tuffex': [useTuffexSource ? tuffexSourceEntry : tuffexDistEntry],
           '@talex-touch/tuffex/base.css': [tuffexBaseStyleEntry],

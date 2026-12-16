@@ -11,6 +11,7 @@ import { readdir, readFile, stat, statfs } from 'node:fs/promises'
 import { cpus, freemem, homedir, loadavg, release, totalmem, type, uptime } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { withOSAdapterResult, type OSAdapterResult } from '@talex-touch/utils/electron'
 import { app } from 'electron'
 import { t } from '../../utils/i18n-helper'
 import { formatDuration } from './quick-ops-session-manager'
@@ -397,26 +398,89 @@ async function scanDirectoryUsageDeep(
   }
 }
 
-export async function createBatteryStatusInfo(): Promise<
+export const QUICK_OPS_BATTERY_UNSUPPORTED_REASON_CODE = 'QUICK_OPS_BATTERY_UNSUPPORTED_PLATFORM'
+export const QUICK_OPS_BATTERY_READ_FAILED_REASON_CODE = 'QUICK_OPS_BATTERY_READ_FAILED'
+
+export interface QuickOpsBatteryProbePlan {
+  strategy: 'macos-pmset' | 'windows-cim' | 'linux-sysfs'
+  read: () => Promise<QuickOpsBatteryStatusInfo>
+}
+
+export function resolveBatteryStatusProbe(
+  platform?: NodeJS.Platform
+): OSAdapterResult<QuickOpsBatteryProbePlan> {
+  return withOSAdapterResult<void, QuickOpsBatteryProbePlan>({
+    platform,
+    darwin: () => ({
+      strategy: 'macos-pmset',
+      read: createMacBatteryStatusInfo
+    }),
+    win32: () => ({
+      strategy: 'windows-cim',
+      read: createWindowsBatteryStatusInfo
+    }),
+    linux: () => ({
+      strategy: 'linux-sysfs',
+      read: createLinuxBatteryStatusInfo
+    }),
+    unsupportedReasonCode: QUICK_OPS_BATTERY_UNSUPPORTED_REASON_CODE,
+    unsupportedRecovery: 'Battery status inspection is only supported on macOS, Windows, and Linux.'
+  })
+}
+
+export async function readBatteryStatusResult(options?: {
+  platform?: NodeJS.Platform
+}): Promise<OSAdapterResult<QuickOpsBatteryStatusInfo>> {
+  const probe = resolveBatteryStatusProbe(options?.platform)
+  if (probe.status === 'unsupported') {
+    return probe
+  }
+  if (probe.status === 'degraded') {
+    return {
+      status: 'degraded',
+      platform: probe.platform,
+      reasonCode: probe.reasonCode,
+      ...(probe.recovery !== undefined ? { recovery: probe.recovery } : {})
+    }
+  }
+
+  try {
+    const info = await probe.value.read()
+    return {
+      status: 'supported',
+      platform: probe.platform,
+      value: info
+    }
+  } catch {
+    return {
+      status: 'degraded',
+      platform: probe.platform,
+      reasonCode: QUICK_OPS_BATTERY_READ_FAILED_REASON_CODE,
+      recovery: t('quickOps.errors.batteryReadFailed')
+    }
+  }
+}
+
+export async function createBatteryStatusInfo(options?: { platform?: NodeJS.Platform }): Promise<
   | QuickOpsBatteryStatusInfo
   | {
       degradedReason: string
       message: string
     }
 > {
-  try {
-    if (process.platform === 'darwin') return await createMacBatteryStatusInfo()
-    if (process.platform === 'win32') return await createWindowsBatteryStatusInfo()
-    if (process.platform === 'linux') return await createLinuxBatteryStatusInfo()
+  const result = await readBatteryStatusResult(options)
+  if (result.status === 'supported') {
+    return result.value
+  }
+  if (result.status === 'unsupported') {
     return {
       degradedReason: 'battery-status-unsupported-platform',
       message: t('quickOps.errors.batteryUnsupported')
     }
-  } catch {
-    return {
-      degradedReason: 'battery-status-read-failed',
-      message: t('quickOps.errors.batteryReadFailed')
-    }
+  }
+  return {
+    degradedReason: 'battery-status-read-failed',
+    message: result.recovery ?? t('quickOps.errors.batteryReadFailed')
   }
 }
 async function createMacBatteryStatusInfo(): Promise<QuickOpsBatteryStatusInfo> {

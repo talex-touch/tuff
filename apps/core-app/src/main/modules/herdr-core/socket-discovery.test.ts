@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import type { Socket } from 'node:net'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import type { Mock } from 'vitest'
 import { describe, expect, it, vi } from 'vitest'
 import {
   discoverAndConnectHerdrSocket,
@@ -13,16 +14,16 @@ import {
 function createFakeChild(): ChildProcess & {
   stdout: PassThrough
   stderr: PassThrough
-  unref: ReturnType<typeof vi.fn>
+  unref: Mock<() => void>
 } {
   const child = new EventEmitter() as ChildProcess & {
     stdout: PassThrough
     stderr: PassThrough
-    unref: ReturnType<typeof vi.fn>
+    unref: Mock<() => void>
   }
   child.stdout = new PassThrough()
   child.stderr = new PassThrough()
-  child.unref = vi.fn()
+  child.unref = vi.fn<() => void>()
   return child
 }
 

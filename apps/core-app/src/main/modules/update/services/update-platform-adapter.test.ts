@@ -1,13 +1,16 @@
 import type { PlatformInstallSpecInput } from './update-platform-adapter'
 import type { PreviousUpdateAsset } from './update-recovery-store'
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   assertPlatformInstallPreflight,
   buildPlatformInstallSpec,
-  preparePlatformPackage
+  preparePlatformPackage,
+  resolveLinuxAppImageDestination,
+  resolveLinuxDebInstallCommand,
+  resolveLinuxRpmInstallCommand
 } from './update-platform-adapter'
 
 const temporaryRoots: string[] = []
@@ -281,6 +284,138 @@ describe('update platform handoff adapter', () => {
     await preparePlatformPackage('linux', appImagePath)
 
     expect((await stat(appImagePath)).mode & 0o777).toBe(0o755)
+  })
+
+  it('rejects symlink AppImage update packages during preparation', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'tuff-update-symlink-'))
+    temporaryRoots.push(directory)
+    const realFile = path.join(directory, 'real.AppImage')
+    const linkPath = path.join(directory, 'link.AppImage')
+    await writeFile(realFile, 'fixture')
+    await symlink(realFile, linkPath)
+
+    await expect(preparePlatformPackage('linux', linkPath)).rejects.toThrow(
+      'regular non-symlink file'
+    )
+  })
+
+  it('resolves Linux .rpm and .deb installer fallback priority (pkexec dnf/zypper/rpm/apt-get/dpkg -> xdg-open)', () => {
+    expect(
+      resolveLinuxRpmInstallCommand('/updates/tuff-2.4.10.rpm', (cmd) =>
+        ['pkexec', 'dnf'].includes(cmd)
+      )
+    ).toEqual({
+      command: 'pkexec',
+      args: ['dnf', 'install', '-y', '/updates/tuff-2.4.10.rpm'],
+      waitForExit: true
+    })
+
+    expect(
+      resolveLinuxRpmInstallCommand('/updates/tuff-2.4.10.rpm', (cmd) =>
+        ['pkexec', 'zypper'].includes(cmd)
+      )
+    ).toEqual({
+      command: 'pkexec',
+      args: ['zypper', '--non-interactive', 'install', '/updates/tuff-2.4.10.rpm'],
+      waitForExit: true
+    })
+
+    expect(
+      resolveLinuxRpmInstallCommand('/updates/tuff-2.4.10.rpm', (cmd) =>
+        ['pkexec', 'rpm'].includes(cmd)
+      )
+    ).toEqual({
+      command: 'pkexec',
+      args: ['rpm', '-Uvh', '/updates/tuff-2.4.10.rpm'],
+      waitForExit: true
+    })
+
+    expect(
+      resolveLinuxRpmInstallCommand('/updates/tuff-2.4.10.rpm', (cmd) => cmd === 'xdg-open')
+    ).toEqual({
+      command: 'xdg-open',
+      args: ['/updates/tuff-2.4.10.rpm'],
+      waitForExit: false
+    })
+
+    expect(() => resolveLinuxRpmInstallCommand('/updates/tuff-2.4.10.rpm', () => false)).toThrow(
+      /Unable to install Linux \.rpm/
+    )
+
+    expect(
+      resolveLinuxDebInstallCommand('/updates/tuff_2.4.10.deb', (cmd) =>
+        ['pkexec', 'apt-get'].includes(cmd)
+      )
+    ).toEqual({
+      command: 'pkexec',
+      args: ['apt-get', 'install', '-y', '/updates/tuff_2.4.10.deb'],
+      waitForExit: true
+    })
+
+    expect(
+      resolveLinuxDebInstallCommand('/updates/tuff_2.4.10.deb', (cmd) =>
+        ['pkexec', 'dpkg'].includes(cmd)
+      )
+    ).toEqual({
+      command: 'pkexec',
+      args: ['dpkg', '-i', '/updates/tuff_2.4.10.deb'],
+      waitForExit: true
+    })
+
+    expect(
+      resolveLinuxDebInstallCommand('/updates/tuff_2.4.10.deb', (cmd) => cmd === 'xdg-open')
+    ).toEqual({
+      command: 'xdg-open',
+      args: ['/updates/tuff_2.4.10.deb'],
+      waitForExit: false
+    })
+  })
+
+  it('builds Linux .rpm handoff with recovery and resolves $APPIMAGE destination cleanly', () => {
+    const rpmSpec = buildPlatformInstallSpec(
+      input({
+        platform: 'linux',
+        packagePath: '/updates/tuff-2.4.10.rpm',
+        allowRecovery: true,
+        rollbackFromVersion: '2.4.9',
+        previousAsset: previousAsset('/updates/tuff-2.4.9.rpm', 'linux'),
+        hasCommand: (cmd) => ['pkexec', 'dnf'].includes(cmd)
+      })
+    )
+
+    expect(rpmSpec).toMatchObject({
+      handoff: {
+        command: 'pkexec',
+        args: ['dnf', 'install', '-y', '/updates/tuff-2.4.10.rpm'],
+        waitForExit: true
+      },
+      recovery: {
+        command: 'pkexec',
+        args: ['dnf', 'install', '-y', '/updates/tuff-2.4.9.rpm'],
+        waitForExit: true
+      },
+      previousVersion: '2.4.9',
+      recoveryAvailable: true
+    })
+
+    expect(
+      resolveLinuxAppImageDestination({ APPIMAGE: '  /opt/Tuff.AppImage  ' }, '/usr/bin/tuff')
+    ).toBe('/opt/Tuff.AppImage')
+    expect(resolveLinuxAppImageDestination({ APPIMAGE: '   ' }, '/usr/bin/tuff')).toBe(
+      '/usr/bin/tuff'
+    )
+
+    const appImageWithEnv = buildPlatformInstallSpec(
+      input({
+        platform: 'linux',
+        packagePath: '/updates/tuff-2.4.10.AppImage',
+        env: { APPIMAGE: '/home/tester/Applications/Tuff.AppImage' }
+      })
+    )
+    expect(appImageWithEnv.handoff.args).toContain('/home/tester/Applications/Tuff.AppImage')
+    expect(appImageWithEnv.cleanupPaths).toEqual([
+      '/updates/attempts/attempt-1/linux-backup.AppImage'
+    ])
   })
   it('allows a trusted macOS build only when the current app can be replaced directly', () => {
     const access = vi.fn()

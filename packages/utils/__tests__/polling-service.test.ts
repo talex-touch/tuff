@@ -427,3 +427,93 @@ describe('PollingService pausedLanes idle budget', () => {
     expect(runs).toBe(1)
   })
 })
+
+describe('PollingService Electron quit listener guard', () => {
+  beforeEach(() => {
+    resetServiceState()
+  })
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).electron
+    resetServiceState()
+    vi.restoreAllMocks()
+  })
+
+  it('does not require("electron") in plain Node runtimes where process.versions.electron is absent', async () => {
+    const moduleBuiltin = await import('node:module')
+    const ModuleInternal = moduleBuiltin.default as unknown as {
+      _load: (...args: unknown[]) => unknown
+    }
+    const loadSpy = vi.spyOn(ModuleInternal, '_load')
+
+    expect(process.versions.electron).toBeUndefined()
+
+    const service = PollingService.getInstance()
+    service.start()
+
+    const electronRequests = loadSpy.mock.calls.filter(([request]) => request === 'electron')
+    expect(electronRequests).toEqual([])
+  })
+
+  it('attaches and cleans up before-quit listener when globalThis.electron.app is provided', () => {
+    const on = vi.fn()
+    const removeListener = vi.fn()
+    ;(globalThis as Record<string, unknown>).electron = {
+      app: { on, removeListener },
+    }
+
+    const service = PollingService.getInstance()
+    service.start()
+
+    expect(on).toHaveBeenCalledTimes(1)
+    expect(on).toHaveBeenCalledWith('before-quit', expect.any(Function))
+
+    const quitHandler = on.mock.calls[0]?.[1]
+    service.stop('test stop')
+
+    expect(removeListener).toHaveBeenCalledTimes(1)
+    expect(removeListener).toHaveBeenCalledWith('before-quit', quitHandler)
+  })
+
+  it('resolves require("electron") when process.versions.electron is present', async () => {
+    const on = vi.fn()
+    const removeListener = vi.fn()
+    const originalVersions = Object.getOwnPropertyDescriptor(process, 'versions')
+    const moduleBuiltin = await import('node:module')
+    const ModuleInternal = moduleBuiltin.default as unknown as {
+      _load: (...args: unknown[]) => unknown
+    }
+    const originalLoad = ModuleInternal._load
+    const loadSpy = vi.spyOn(ModuleInternal, '_load').mockImplementation((...args) => {
+      if (args[0] === 'electron') {
+        return { app: { on, removeListener } }
+      }
+      return originalLoad.apply(ModuleInternal, args)
+    })
+
+    Object.defineProperty(process, 'versions', {
+      configurable: true,
+      value: { ...process.versions, electron: '43.8.13' },
+    })
+
+    try {
+      const service = PollingService.getInstance()
+      service.start()
+
+      const electronRequests = loadSpy.mock.calls.filter(([request]) => request === 'electron')
+      expect(electronRequests).toHaveLength(1)
+      expect(on).toHaveBeenCalledTimes(1)
+      expect(on).toHaveBeenCalledWith('before-quit', expect.any(Function))
+
+      const quitHandler = on.mock.calls[0]?.[1]
+      service.stop('test stop')
+
+      expect(removeListener).toHaveBeenCalledTimes(1)
+      expect(removeListener).toHaveBeenCalledWith('before-quit', quitHandler)
+    } finally {
+      if (originalVersions) {
+        Object.defineProperty(process, 'versions', originalVersions)
+      }
+    }
+  })
+})

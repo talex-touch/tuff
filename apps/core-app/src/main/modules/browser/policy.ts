@@ -1,6 +1,12 @@
 import type { HandlerContext } from '@talex-touch/utils/transport/main'
 import type { BrowserViewportRequest } from '@talex-touch/utils/transport/sdk/domains/browser'
-import type { BrowserWindow, Rectangle } from 'electron'
+import type {
+  BrowserWindow,
+  Event as ElectronEvent,
+  OnBeforeRequestListenerDetails,
+  Rectangle,
+  Session
+} from 'electron'
 
 export const MAX_BROWSER_TABS = 16
 export const MAX_BROWSER_RECENT = 60
@@ -123,4 +129,42 @@ export function assertBrowserOwner(context: HandlerContext, owner: BrowserWindow
     frame.isDestroyed()
   )
     throw new Error('BROWSER_HOST_ONLY')
+}
+
+export interface SecureBrowserSessionOptions {
+  /**
+   * Optional secondary request filter (e.g. ad/tracker blocker). Runs strictly AFTER
+   * `isAllowedGuestNavigationUrl` navigation enforcement so session security policy
+   * is never bypassed or overwritten by a second `webRequest.onBeforeRequest` call.
+   */
+  shouldBlockRequest?: (details: OnBeforeRequestListenerDetails) => boolean
+}
+
+/** A fresh, unprivileged session never inherits application protocols, storage or permissions. */
+export function secureBrowserSession(
+  browserSession: Session,
+  options?: SecureBrowserSessionOptions
+): () => void {
+  browserSession.setPermissionRequestHandler((_webContents, _permission, callback) =>
+    callback(false)
+  )
+  browserSession.setPermissionCheckHandler(() => false)
+  browserSession.setDevicePermissionHandler(() => false)
+  browserSession.setDisplayMediaRequestHandler((_request, callback) => callback({}))
+  browserSession.webRequest.onBeforeRequest((details, callback) => {
+    const navigation = details.resourceType === 'mainFrame' || details.resourceType === 'subFrame'
+    if (navigation && !isAllowedGuestNavigationUrl(details.url)) {
+      callback({ cancel: true })
+      return
+    }
+    const blocked = options?.shouldBlockRequest?.(details) === true
+    callback({ cancel: blocked })
+  })
+  const download = (event: ElectronEvent) => event.preventDefault()
+  browserSession.on('will-download', download)
+  return () => {
+    browserSession.removeListener('will-download', download)
+    browserSession.webRequest.onBeforeRequest(null)
+    // Permission callbacks remain deny-by-default until this session is released by Electron.
+  }
 }

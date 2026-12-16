@@ -26,14 +26,31 @@ import type {
   McpHostToolView
 } from '@talex-touch/utils/transport/sdk/domains/mcp-host'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
-import type { McpCallOutcome, McpToolDescriptor } from './mcp-host-protocol'
-import type { McpHostServerHandle } from './mcp-host-server'
+import type {
+  McpCallOutcome,
+  McpResourceContent,
+  McpResourceDescriptor,
+  McpToolDescriptor
+} from './mcp-host-protocol'
+import type {
+  McpHostAuthContext,
+  McpHostServerHandle,
+  McpHostServerOptions
+} from './mcp-host-server'
 import type { McpHostSettings } from './mcp-host-settings'
+import type { OrchestrationMcpDispatcher } from './orchestrator-mcp-tools'
+import type { SessionTokenScope } from './session-token-registry'
 import type { ToolResult } from '../tool-gateway/tool-registry'
 import { randomBytes, createHash } from 'node:crypto'
 import { McpHostEvents } from '@talex-touch/utils/transport/sdk/domains/mcp-host'
 import { StorageList } from '@talex-touch/utils/common/storage/constants'
+import {
+  ORCHESTRATION_GUIDE_RESOURCE_URI,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  SessionOrchestrationErrorCode
+} from '@talex-touch/utils/types/session-orchestration'
 import { app } from 'electron'
+import { isSessionOrchestrationEnabled } from '../../../shared/beta-features'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
 import {
   McpHostFailureCode,
@@ -60,11 +77,21 @@ import {
 } from './mcp-host-settings'
 import { startMcpHostServer } from './mcp-host-server'
 import { createMcpHostToolset, stableStringify } from './mcp-host-tools'
+import {
+  executeOrchestrationMcpTool,
+  isOrchestrationMcpTool,
+  listOrchestrationResources,
+  ORCHESTRATION_MCP_TOOL_SPECS,
+  readOrchestrationResource
+} from './orchestrator-mcp-tools'
+import { SessionTokenRegistry, validateSessionTokenScope } from './session-token-registry'
 
 export * from './mcp-host-protocol'
 export * from './mcp-host-server'
 export * from './mcp-host-settings'
 export * from './mcp-host-tools'
+export * from './orchestrator-mcp-tools'
+export * from './session-token-registry'
 
 const mcpHostLog = createLogger('mcp-host')
 
@@ -72,6 +99,37 @@ const mcpHostLog = createLogger('mcp-host')
 const MCP_HOST_INSTRUCTIONS =
   "Tools run on the user's machine through Tuff, and every call is shown to them for approval first. " +
   'A call can therefore come back saying the user declined — that is a normal answer, not a transport failure.'
+
+/** Told to internal managed sessions on `initialize`; points to the versioned guide resource. */
+const ORCHESTRATION_MCP_INSTRUCTIONS =
+  `Tuff Orchestrator MCP (v${ORCHESTRATION_PROTOCOL_VERSION}). ` +
+  `Read ${ORCHESTRATION_GUIDE_RESOURCE_URI} via resources/read for the active orchestration contract. ` +
+  'Use async delegation (tuff_task_delegate) and wait for reactive wakeup instead of polling tuff_task_status. ' +
+  'Caller identity and permission ceiling are enforced server-side from your session token.'
+
+export interface McpHostModuleOptions {
+  /** Optional preferred port for internal on-demand orchestration starts (e.g. `0` in tests). */
+  internalPort?: number
+  /** Optional override for reading the `sessionOrchestration` beta flag. */
+  isSessionOrchestrationEnabled?: () => boolean
+}
+
+export interface IssuedOrchestrationSessionEndpoint {
+  url: string
+  port: number
+  token: string
+  tokenId: string
+  scope: Readonly<SessionTokenScope>
+  revoke: () => void
+}
+
+function isAddrInUseError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'EADDRINUSE'
+  )
+}
 
 export class McpHostModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('McpHost')
@@ -106,9 +164,122 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   private token = ''
   private lastError: string | undefined
   private toolset: ReturnType<typeof createMcpHostToolset> | null = null
+  private readonly sessionTokens = new SessionTokenRegistry()
+  private orchestrationDispatcher: OrchestrationMcpDispatcher | null = null
+  private sessionOrchestrationEnabledCheck: (() => boolean) | null = null
+  private readonly internalPortOverride?: number
 
-  constructor() {
+  constructor(options: McpHostModuleOptions = {}) {
     super(McpHostModule.key, { create: false })
+    this.internalPortOverride = options.internalPort
+    this.sessionOrchestrationEnabledCheck = options.isSessionOrchestrationEnabled ?? null
+  }
+
+  setOrchestrationDispatcher(dispatcher: OrchestrationMcpDispatcher | null): void {
+    this.orchestrationDispatcher = dispatcher
+  }
+
+  getOrchestrationDispatcher(): OrchestrationMcpDispatcher | null {
+    return this.orchestrationDispatcher
+  }
+
+  setSessionOrchestrationEnabledCheck(check: (() => boolean) | null): void {
+    this.sessionOrchestrationEnabledCheck = check
+  }
+
+  isSessionOrchestrationEnabled(): boolean {
+    if (this.sessionOrchestrationEnabledCheck) {
+      return this.sessionOrchestrationEnabledCheck() === true
+    }
+    try {
+      const settings = getMainConfig(StorageList.APP_SETTING) as Record<string, unknown>
+      return isSessionOrchestrationEnabled(settings)
+    } catch {
+      return false
+    }
+  }
+
+  isOrchestrationAvailable(): boolean {
+    return this.isSessionOrchestrationEnabled() && this.orchestrationDispatcher !== null
+  }
+
+  getActiveOrchestrationTokenCount(): number {
+    return this.sessionTokens.size
+  }
+
+  /**
+   * Issues a memory-only ephemeral Bearer token bound to `scope` and ensures the
+   * loopback HTTP server is listening (starting it on-demand even when the external
+   * MCP Host toggle is off). Fails closed when `sessionOrchestration` is disabled
+   * or no {@link OrchestrationMcpDispatcher} is bound.
+   */
+  async issueOrchestrationSessionToken(
+    scope: SessionTokenScope
+  ): Promise<IssuedOrchestrationSessionEndpoint> {
+    if (!this.isSessionOrchestrationEnabled()) {
+      throw new Error(
+        `${SessionOrchestrationErrorCode.Disabled}: Session orchestration beta feature is disabled`
+      )
+    }
+    if (!this.orchestrationDispatcher) {
+      throw new Error(
+        `${SessionOrchestrationErrorCode.Disabled}: Orchestration MCP dispatcher is not registered`
+      )
+    }
+
+    const validatedScope = validateSessionTokenScope(scope)
+    // Register the token BEFORE starting/reusing the listener so a concurrent
+    // revocation of another session cannot race and close the listener out from under us.
+    const issued = this.sessionTokens.issueToken(validatedScope)
+    let handle: McpHostServerHandle | null
+    try {
+      handle = await this.startListener('internal')
+    } catch (error) {
+      issued.revoke()
+      throw error
+    }
+    if (!handle) {
+      issued.revoke()
+      throw new Error('Failed to start loopback MCP host listener for orchestration session')
+    }
+
+    const revoke = (): void => {
+      issued.revoke()
+      void this.maybeStopIdleInternalListener()
+    }
+
+    return {
+      url: handle.url,
+      port: handle.port,
+      token: issued.token,
+      tokenId: issued.tokenId,
+      scope: issued.scope,
+      revoke
+    }
+  }
+
+  revokeOrchestrationSessionTokens(sessionId: string): number {
+    const revoked = this.sessionTokens.revokeBySession(sessionId)
+    if (revoked > 0) {
+      void this.maybeStopIdleInternalListener()
+    }
+    return revoked
+  }
+
+  revokeOrchestrationRunTokens(runId: string): number {
+    const revoked = this.sessionTokens.revokeByRun(runId)
+    if (revoked > 0) {
+      void this.maybeStopIdleInternalListener()
+    }
+    return revoked
+  }
+
+  revokeAllOrchestrationTokens(): number {
+    const revoked = this.sessionTokens.revokeAll()
+    if (revoked > 0) {
+      void this.maybeStopIdleInternalListener()
+    }
+    return revoked
   }
 
   private ensureToolset(): ReturnType<typeof createMcpHostToolset> {
@@ -136,11 +307,14 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   }
 
   /**
-   * The tools this host currently offers. Read per request so switching one off
-   * stops it being listed on the client's next refresh — and so the toolset
-   * picks up plugins installed after the listener started.
+   * The tools this host currently offers for `auth`. Read per request so
+   * switching a tool or beta flag off takes effect immediately, and external
+   * static-token callers NEVER see internal orchestration tools.
    */
-  private listExposedTools(): McpToolDescriptor[] {
+  private listExposedTools(auth?: McpHostAuthContext): McpToolDescriptor[] {
+    if (auth?.kind === 'orchestration-session') {
+      return this.isOrchestrationAvailable() ? [...ORCHESTRATION_MCP_TOOL_SPECS] : []
+    }
     const toolset = this.ensureToolset()
     return toolset.specs
       .filter((spec) => this.isToolEnabled(spec.name, spec.defaultEnabled))
@@ -149,6 +323,34 @@ export class McpHostModule extends BaseModule<TalexEvents> {
         description: spec.description,
         inputSchema: spec.inputSchema
       }))
+  }
+
+  private listExposedResources(auth: McpHostAuthContext): McpResourceDescriptor[] | undefined {
+    if (auth.kind === 'orchestration-session' && this.isOrchestrationAvailable()) {
+      return listOrchestrationResources()
+    }
+    return undefined
+  }
+
+  private async readExposedResource(
+    uri: string,
+    signal: AbortSignal,
+    auth: McpHostAuthContext
+  ): Promise<McpResourceContent | null> {
+    if (
+      auth.kind !== 'orchestration-session' ||
+      !this.isOrchestrationAvailable() ||
+      !this.orchestrationDispatcher
+    ) {
+      return null
+    }
+    return await readOrchestrationResource(uri, auth.scope, this.orchestrationDispatcher, signal)
+  }
+
+  private getInstructions(auth: McpHostAuthContext): string {
+    return auth.kind === 'orchestration-session'
+      ? ORCHESTRATION_MCP_INSTRUCTIONS
+      : MCP_HOST_INSTRUCTIONS
   }
 
   private isToolEnabled(name: string, fallback: boolean): boolean {
@@ -161,15 +363,39 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   }
 
   /**
-   * Runs one call after the shared gate has settled. A denied call is an
-   * `isError` result rather than a transport failure, matching what the home
-   * conversation sees: the model should be able to read the refusal and stop.
+   * Runs one call for the authenticated caller. Internal orchestration tokens
+   * route strictly to {@link executeOrchestrationMcpTool} with their server-bound
+   * scope; external static tokens route strictly to the user-enabled host tools.
    */
   private async callTool(
     name: string,
     args: Record<string, unknown>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    auth?: McpHostAuthContext
   ): Promise<McpCallOutcome> {
+    if (auth?.kind === 'orchestration-session') {
+      if (!this.isOrchestrationAvailable() || !this.orchestrationDispatcher) {
+        return {
+          output: `${SessionOrchestrationErrorCode.Disabled}: Session orchestration is unavailable.`,
+          isError: true
+        }
+      }
+      if (!isOrchestrationMcpTool(name)) {
+        return { output: `Unknown tool: ${name}`, isError: true }
+      }
+      return await executeOrchestrationMcpTool(
+        name,
+        args,
+        auth.scope,
+        this.orchestrationDispatcher,
+        signal
+      )
+    }
+
+    if (isOrchestrationMcpTool(name)) {
+      return { output: `Unknown tool: ${name}`, isError: true }
+    }
+
     const toolset = this.ensureToolset()
     if (toolset.isVaultTool(name)) {
       if (!toolset.isSecretVaultEnabled()) {
@@ -280,22 +506,104 @@ export class McpHostModule extends BaseModule<TalexEvents> {
     }
   }
 
-  private async startListener(): Promise<McpHostServerHandle | null> {
+  private buildServerOptions(port: number): McpHostServerOptions {
+    return {
+      port,
+      token: this.token,
+      isExternalAuthEnabled: () => this.isEnabled(),
+      getExternalToken: () => this.token,
+      verifySessionToken: (presented) => this.sessionTokens.verifyDetailed(presented),
+      serverVersion: MCP_HOST_SERVER_VERSION,
+      instructions: (auth) => this.getInstructions(auth),
+      listTools: (auth) => this.listExposedTools(auth),
+      callTool: (name, args, signal, auth) => this.callTool(name, args, signal, auth),
+      listResources: (auth) => this.listExposedResources(auth),
+      readResource: (uri, signal, auth) => this.readExposedResource(uri, signal, auth),
+      onLog: (message) => mcpHostLog.info(message)
+    }
+  }
+
+  private async maybeStopIdleInternalListener(): Promise<void> {
+    if (this.isEnabled() || this.sessionTokens.hasActiveTokens()) return
+    if (this.starting) {
+      try {
+        await this.starting
+      } catch {
+        return
+      }
+    }
+    if (this.isEnabled() || this.sessionTokens.hasActiveTokens()) return
+    if (!this.handle) return
+    await this.stopListener()
+  }
+
+  private async startListener(
+    mode: 'external' | 'internal' = 'external'
+  ): Promise<McpHostServerHandle | null> {
     while (this.stopping) await this.stopping
-    if (this.starting) return await this.starting
-    if (this.handle) return this.handle
+    if (this.starting) {
+      if (mode === 'external') {
+        try {
+          const existing = await this.starting
+          if (!existing) return null
+          if (existing.port === resolveMcpHostPort(this.settings.port)) return existing
+        } catch {
+          // Concurrent internal start failed; proceed to attempt external bind.
+        }
+      } else {
+        const existing = await this.starting
+        if (existing) return existing
+      }
+    }
+    if (this.handle) {
+      if (mode === 'internal') return this.handle
+      const desiredPort = resolveMcpHostPort(this.settings.port)
+      if (this.handle.port === desiredPort) {
+        this.lastError = undefined
+        return this.handle
+      }
+      await this.stopListener()
+      while (this.stopping) await this.stopping
+      if (this.starting) return await this.starting
+      if (this.handle) return this.handle
+    }
+
+    if (mode === 'internal') {
+      this.starting = (async (): Promise<McpHostServerHandle | null> => {
+        try {
+          const preferredPort =
+            this.internalPortOverride !== undefined
+              ? this.internalPortOverride
+              : resolveMcpHostPort(this.settings.port)
+          let handle: McpHostServerHandle
+          try {
+            handle = await startMcpHostServer(this.buildServerOptions(preferredPort))
+          } catch (error) {
+            if (preferredPort !== 0 && isAddrInUseError(error)) {
+              handle = await startMcpHostServer(this.buildServerOptions(0))
+            } else {
+              throw error
+            }
+          }
+          this.handle = handle
+          return handle
+        } catch (error) {
+          mcpHostLog.warn('Internal orchestration MCP listener failed to start', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+          throw error
+        } finally {
+          this.starting = null
+        }
+      })()
+      return await this.starting
+    }
 
     this.starting = (async (): Promise<McpHostServerHandle | null> => {
       try {
-        const handle = await startMcpHostServer({
-          port: resolveMcpHostPort(this.settings.port),
-          token: this.token,
-          serverVersion: MCP_HOST_SERVER_VERSION,
-          instructions: MCP_HOST_INSTRUCTIONS,
-          listTools: () => this.listExposedTools(),
-          callTool: (name, args, signal) => this.callTool(name, args, signal),
-          onLog: (message) => mcpHostLog.info(message)
-        })
+        const handle = await startMcpHostServer(
+          this.buildServerOptions(resolveMcpHostPort(this.settings.port))
+        )
         this.handle = handle
         this.lastError = undefined
         return handle
@@ -421,11 +729,14 @@ export class McpHostModule extends BaseModule<TalexEvents> {
       risk: spec.risk,
       enabled: this.isToolEnabled(spec.name, spec.defaultEnabled)
     }))
+    const externalRunning = this.isEnabled() && this.handle !== null
     return {
       enabled: this.isEnabled(),
-      running: this.handle !== null,
-      endpoint: this.handle?.url ?? null,
-      port: this.handle?.port ?? resolveMcpHostPort(this.settings.port),
+      running: externalRunning,
+      endpoint: externalRunning ? (this.handle?.url ?? null) : null,
+      port: externalRunning
+        ? (this.handle?.port ?? resolveMcpHostPort(this.settings.port))
+        : resolveMcpHostPort(this.settings.port),
       token: this.token,
       tools,
       lastError: this.lastError
@@ -482,7 +793,9 @@ export class McpHostModule extends BaseModule<TalexEvents> {
             )
           }
           this.remembered.clear()
-          await this.stopListener()
+          if (!this.sessionTokens.hasActiveTokens()) {
+            await this.stopListener()
+          }
         }
         return this.getState()
       }) as never),
@@ -529,13 +842,15 @@ export class McpHostModule extends BaseModule<TalexEvents> {
         this.settings.port = port
         if (!(await this.persist())) {
           this.settings = previous
-          if (this.isEnabled()) await this.startListener()
+          if (this.isEnabled()) await this.startListener('external')
+          else if (this.sessionTokens.hasActiveTokens()) await this.startListener('internal')
           throw new Error(
             `${McpHostFailureCode.SettingsNotSaved}: the port was not saved, so the previous one was kept`
           )
         }
         this.remembered.clear()
-        if (this.isEnabled()) await this.startListener()
+        if (this.isEnabled()) await this.startListener('external')
+        else if (this.sessionTokens.hasActiveTokens()) await this.startListener('internal')
         return this.getState()
       }) as never),
 
@@ -581,11 +896,18 @@ export class McpHostModule extends BaseModule<TalexEvents> {
 
   private async restartForToken(): Promise<void> {
     if (!this.isEnabled()) return
+    if (this.sessionTokens.hasActiveTokens()) {
+      // External token is evaluated dynamically via `getExternalToken()`, so
+      // active internal orchestration sessions stay uninterrupted.
+      return
+    }
     await this.stopListener()
-    await this.startListener()
+    await this.startListener('external')
   }
 
   async onDestroy(): Promise<void> {
+    this.sessionTokens.revokeAll()
+    this.orchestrationDispatcher = null
     this.remembered.clear()
     for (const dispose of this.disposers) dispose()
     this.disposers = []

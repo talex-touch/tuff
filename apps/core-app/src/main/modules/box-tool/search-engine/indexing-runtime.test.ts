@@ -13,6 +13,8 @@ import {
   IndexedSourceScanReasons,
   IndexedSourceTaskRunGate
 } from '@talex-touch/utils/search'
+import type { IndexStoreAdapter } from './indexing-store-adapter'
+import type { Mock } from 'vitest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IndexingRootPolicy } from './indexing-root-policy'
 import { IndexingRuntime, type IndexingRuntimeSourceWriterRouter } from './indexing-runtime'
@@ -93,16 +95,16 @@ function buildSource(
 describe('indexingRuntime', () => {
   let runtime: IndexingRuntime
   let store: {
-    applyBatch: ReturnType<typeof vi.fn>
-    applyDelta: ReturnType<typeof vi.fn>
-    clearSource: ReturnType<typeof vi.fn>
-    replaceSource: ReturnType<typeof vi.fn>
-    beginSourceReplacement: ReturnType<typeof vi.fn>
-    stageSourceReplacement: ReturnType<typeof vi.fn>
-    commitSourceReplacement: ReturnType<typeof vi.fn>
-    abortSourceReplacement: ReturnType<typeof vi.fn>
-    cleanupSource: ReturnType<typeof vi.fn>
-    countSource: ReturnType<typeof vi.fn>
+    applyBatch: Mock<IndexStoreAdapter['applyBatch']>
+    applyDelta: Mock<IndexStoreAdapter['applyDelta']>
+    clearSource: Mock<IndexStoreAdapter['clearSource']>
+    replaceSource: Mock<IndexStoreAdapter['replaceSource']>
+    beginSourceReplacement: Mock<IndexStoreAdapter['beginSourceReplacement']>
+    stageSourceReplacement: Mock<IndexStoreAdapter['stageSourceReplacement']>
+    commitSourceReplacement: Mock<IndexStoreAdapter['commitSourceReplacement']>
+    abortSourceReplacement: Mock<IndexStoreAdapter['abortSourceReplacement']>
+    cleanupSource: Mock<IndexStoreAdapter['cleanupSource']>
+    countSource: Mock<IndexStoreAdapter['countSource']>
   }
 
   beforeEach(() => {

@@ -26,6 +26,7 @@ import {
   OmpAcpClient
 } from '@talex-touch/tuff-intelligence'
 import { DefaultHerdrAcpCapabilityBridge } from '../../herdr-core/acp-capability-bridge'
+import { NativeSessionLeaseRegistry } from '../../local-ai-cli/native-session-lease'
 import {
   isRunCancelledControlError,
   isRunInterruptedControlError,
@@ -184,12 +185,23 @@ describe('CliAgentRuntimeHost', () => {
     tempDirs.push(root)
     const repoRoot = join(root, 'repo')
     const worktreeBaseDir = join(root, 'wt-base')
-    await execFileAsync('git', ['init', '-b', 'main', repoRoot])
-    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.email', 'test@tuff.local'])
-    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.name', 'Tuff Test'])
+    const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }
+    await execFileAsync('git', ['init', '-b', 'main', repoRoot], { env: gitEnv })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.email', 'test@tuff.local'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'user.name', 'Tuff Test'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'commit.gpgsign', 'false'], {
+      env: gitEnv
+    })
+    await execFileAsync('git', ['-C', repoRoot, 'config', 'tag.gpgsign', 'false'], {
+      env: gitEnv
+    })
     await writeFile(join(repoRoot, 'README.md'), 'hello\n', 'utf8')
-    await execFileAsync('git', ['-C', repoRoot, 'add', 'README.md'])
-    await execFileAsync('git', ['-C', repoRoot, 'commit', '-m', 'init'])
+    await execFileAsync('git', ['-C', repoRoot, 'add', 'README.md'], { env: gitEnv })
+    await execFileAsync('git', ['-C', repoRoot, 'commit', '-m', 'init'], { env: gitEnv })
     return { repoRoot: await realpath(repoRoot), worktreeBaseDir }
   }
 
@@ -1595,5 +1607,427 @@ describe('CliAgentRuntimeHost', () => {
 
     await host.stop()
     expect(claudeClientClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('acquires and releases nativeSessionLeaseRegistry and rejects colliding runs with NATIVE_SESSION_BUSY', async () => {
+    const leaseRegistry = new NativeSessionLeaseRegistry()
+    const canonicalTmp = await realpath('/tmp')
+    const storedSessions = new Map<string, CliNativeSessionRecord>([
+      [
+        'conv-lease-1:codex',
+        {
+          conversationId: 'conv-lease-1',
+          provider: 'codex',
+          projectRoot: '/tmp',
+          nativeSessionId: 'codex-leased-thread'
+        }
+      ]
+    ])
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(
+        async (cid, provider) => storedSessions.get(`${cid}:${provider}`) ?? null
+      ),
+      upsertForConversation: vi.fn(async () => undefined)
+    }
+
+    const fake = makeFakeClient({
+      protocol: 'codex-app-server',
+      sessionId: 'codex-leased-thread',
+      onPrompt: async function* () {
+        // Lease MUST be held while the turn is running
+        expect(() =>
+          leaseRegistry.acquire({
+            provider: 'codex',
+            projectRoot: canonicalTmp,
+            nativeSessionId: 'codex-leased-thread'
+          })
+        ).toThrow('NATIVE_SESSION_BUSY')
+        yield { type: 'delta', text: 'leased-ok' }
+      }
+    })
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue(
+      fake.client as unknown as CodexAppServerClient
+    )
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      leaseRegistry,
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    // Hold the lease externally (simulating LocalAiCliModule / OmniPanel using the same session)
+    const externalRelease = leaseRegistry.acquire({
+      provider: 'codex',
+      projectRoot: canonicalTmp,
+      nativeSessionId: 'codex-leased-thread'
+    })
+
+    try {
+      await expect(
+        host.execute(
+          createPayload(CODEX_CLI_PROFILE_ID, {
+            run: {
+              id: 'lease-blocked-1',
+              sessionId: 'conv-lease-1',
+              objective: 'Should fail busy',
+              cwd: '/tmp'
+            } as PiRuntimeStartPayload['run']
+          })
+        )
+      ).rejects.toSatisfy((err: unknown) => readRunFailureDetail(err) === 'NATIVE_SESSION_BUSY')
+      expect(fake.createSession).not.toHaveBeenCalled()
+    } finally {
+      externalRelease()
+    }
+
+    // Once released, execution succeeds, holds the lease mid-turn, and releases it on completion
+    const res = await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'lease-ok-1',
+          sessionId: 'conv-lease-1',
+          objective: 'Now proceed',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    expect(res.output).toBe('leased-ok')
+
+    // Lease is released after the turn finishes
+    const verifyRelease = leaseRegistry.acquire({
+      provider: 'codex',
+      projectRoot: canonicalTmp,
+      nativeSessionId: 'codex-leased-thread'
+    })
+    verifyRelease()
+
+    await host.stop()
+  })
+
+  it('preserves healthy pooled sessions across cancel() and recoverable errors, but disposes on protocol_error', async () => {
+    let turnNumber = 0
+    let protocolErrorHandler: ((err: unknown, line: string) => void) | null = null
+    const sessionClose = vi.fn(async () => undefined)
+    const createSession = vi.fn(async () => ({
+      sessionId: `omp-pool-${createSession.mock.calls.length}`,
+      nativeSessionId: `omp-pool-${createSession.mock.calls.length}`,
+      protocol: 'acp' as const,
+      promptStream: async function* (_prompt: unknown, opts?: { signal?: AbortSignal }) {
+        turnNumber += 1
+        if (turnNumber === 1) {
+          // Wait until user cancels
+          await new Promise<void>((resolve) => {
+            opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
+          })
+          return
+        }
+        if (turnNumber === 2) {
+          // Recoverable provider/API error (session process remains healthy)
+          throw new Error('Upstream rate limit exceeded (429)')
+        }
+        if (turnNumber === 3) {
+          yield { type: 'delta' as const, text: 'recovered-turn-3' }
+          return
+        }
+        if (turnNumber === 4) {
+          // Fatal protocol error should evict & close pooled session
+          protocolErrorHandler?.(new Error('Invalid JSON frame'), '{broken')
+          throw new Error('ACP turn aborted by protocol error')
+        }
+        yield { type: 'delta' as const, text: 'fresh-turn-5' }
+      },
+      cancel: vi.fn(async () => undefined),
+      close: sessionClose
+    }))
+
+    const client = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'omp', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'protocol_error') {
+          protocolErrorHandler = listener as (err: unknown, line: string) => void
+        }
+        return client
+      }),
+      off: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        if (event === 'protocol_error' && protocolErrorHandler === listener) {
+          protocolErrorHandler = null
+        }
+        return client
+      }),
+      close: vi.fn(async () => undefined),
+      createSession
+    }
+    vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(client as unknown as OmpAcpClient)
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    // Turn 1: cancelled mid-turn -> pooled session MUST stay alive!
+    const t1 = host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'cancel-preserve-1',
+          sessionId: 'conv-preserve-1',
+          objective: 'Cancel me',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    expect(host.cancel('cancel-preserve-1')).toBe(true)
+    await expect(t1).rejects.toSatisfy(isRunCancelledControlError)
+    expect(sessionClose).not.toHaveBeenCalled()
+    expect(host.getExternalCliState('conv-preserve-1')?.sessionActive).toBe(true)
+
+    // Turn 2: recoverable turn error -> reuses same session AND keeps it alive!
+    await expect(
+      host.execute(
+        createPayload(OMP_CLI_PROFILE_ID, {
+          run: {
+            id: 'recoverable-err-2',
+            sessionId: 'conv-preserve-1',
+            objective: 'Trigger 429',
+            cwd: '/tmp'
+          } as PiRuntimeStartPayload['run']
+        })
+      )
+    ).rejects.toSatisfy((err: unknown) => (readRunFailureDetail(err) ?? '').includes('rate limit'))
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(sessionClose).not.toHaveBeenCalled()
+    expect(host.getExternalCliState('conv-preserve-1')?.sessionActive).toBe(true)
+
+    // Turn 3: succeeds on the SAME pooled session without cold restart!
+    const t3 = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'recover-ok-3',
+          sessionId: 'conv-preserve-1',
+          objective: 'Continue cleanly',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    expect(t3.output).toBe('recovered-turn-3')
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(sessionClose).not.toHaveBeenCalled()
+
+    // Turn 4: fatal protocol_error -> MUST dispose pooled session!
+    await expect(
+      host.execute(
+        createPayload(OMP_CLI_PROFILE_ID, {
+          run: {
+            id: 'fatal-proto-4',
+            sessionId: 'conv-preserve-1',
+            objective: 'Corrupt stream',
+            cwd: '/tmp'
+          } as PiRuntimeStartPayload['run']
+        })
+      )
+    ).rejects.toThrow()
+    expect(sessionClose).toHaveBeenCalledTimes(1)
+    expect(host.getExternalCliState('conv-preserve-1')?.sessionActive).toBe(false)
+
+    // Turn 5: opens a fresh session after disposal
+    const t5 = await host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'fresh-after-fatal-5',
+          sessionId: 'conv-preserve-1',
+          objective: 'Fresh session',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    expect(t5.output).toBe('fresh-turn-5')
+    expect(createSession).toHaveBeenCalledTimes(2)
+
+    await host.stop()
+  })
+
+  it('delivers mid-turn syncSteers with attachments and steer_consumed on steering-capable sessions, and returns false on unsupported drivers', async () => {
+    const events: PiRuntimeRunEvent[] = []
+    const receivedSteers: Array<unknown> = []
+    let releaseTurn: (() => void) | undefined
+    const triggerReleaseTurn = (): void => {
+      const fn = releaseTurn
+      releaseTurn = undefined
+      fn?.()
+    }
+    let supportsSteeringFlag = true
+
+    const steerFn = vi.fn(async (content: unknown) => {
+      receivedSteers.push(content)
+    })
+    const fakeAcp = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'omp', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(() => fakeAcp),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'omp-steer-sess-1',
+        nativeSessionId: 'omp-steer-sess-1',
+        protocol: 'acp' as const,
+        get supportsSteering() {
+          return supportsSteeringFlag
+        },
+        steer: steerFn,
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'part-1' }
+          await new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          })
+          yield { type: 'delta' as const, text: ' part-2' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+    vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeAcp as unknown as OmpAcpClient)
+
+    const fakeClaude = {
+      protocol: 'claude-stream-json' as const,
+      agentInfo: { name: 'claude', version: '2.1.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(() => fakeClaude),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'claude-nosteer-1',
+        nativeSessionId: 'claude-nosteer-1',
+        protocol: 'claude-stream-json' as const,
+        supportsSteering: false,
+        promptStream: async function* () {
+          await new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          })
+          yield { type: 'delta' as const, text: 'claude-done' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+    vi.spyOn(ClaudeStreamClient, 'spawn').mockResolvedValue(
+      fakeClaude as unknown as ClaudeStreamClient
+    )
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      onEvent: (event) => {
+        events.push(event)
+      },
+      resolveDriver: async (kind) =>
+        kind === 'omp'
+          ? {
+              kind: 'omp',
+              protocol: 'acp',
+              executablePath: '/mock/bin/omp',
+              args: ['acp'],
+              adapterName: 'omp'
+            }
+          : {
+              kind: 'claude',
+              protocol: 'claude-stream-json',
+              executablePath: '/mock/bin/claude',
+              adapterName: 'claude'
+            }
+    })
+
+    // 1. Steering-capable ACP run
+    const ompRun = host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'steer-run-1',
+          sessionId: 'conv-steer-1',
+          objective: 'Start work',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    await new Promise((r) => setTimeout(r, 15))
+
+    const attachmentsById = new Map([
+      [
+        'steer-1',
+        [
+          {
+            id: 'att-1',
+            type: 'image' as const,
+            dataUrl: 'data:image/png;base64,iVBORw0KGgo='
+          }
+        ]
+      ]
+    ])
+    const items = [{ id: 'steer-1', text: 'Check this screenshot', createdAt: 1001 }]
+    expect(host.syncSteers('steer-run-1', items, attachmentsById)).toBe(true)
+    // Duplicate sync of the same steer id must NOT double-deliver
+    expect(host.syncSteers('steer-run-1', items, attachmentsById)).toBe(true)
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(steerFn).toHaveBeenCalledTimes(1)
+    expect(receivedSteers[0]).toEqual([
+      { type: 'text', text: 'Check this screenshot' },
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+    ])
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        runId: 'steer-run-1',
+        type: 'steer_consumed',
+        payload: {
+          steerId: 'steer-1',
+          text: 'Check this screenshot',
+          createdAt: 1001
+        }
+      })
+    )
+
+    // Unknown run returns false
+    expect(host.syncSteers('missing-run', items)).toBe(false)
+
+    triggerReleaseTurn()
+    await expect(ompRun).resolves.toMatchObject({ output: 'part-1 part-2' })
+
+    // 2. Unsupported Claude driver reports supportsSteering: false and syncSteers returns false
+    releaseTurn = undefined
+    supportsSteeringFlag = false
+    const claudeRun = host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'claude-nosteer-run',
+          sessionId: 'conv-claude-nosteer',
+          objective: 'Work without steer',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    await new Promise((r) => setTimeout(r, 15))
+    expect(host.getExternalCliState('conv-claude-nosteer')?.supportsSteering).toBe(false)
+    expect(
+      host.syncSteers('claude-nosteer-run', [
+        { id: 'steer-ignored', text: 'Wait for next turn', createdAt: 2000 }
+      ])
+    ).toBe(false)
+
+    triggerReleaseTurn()
+    await expect(claudeRun).resolves.toMatchObject({ output: 'claude-done' })
+
+    await host.stop()
   })
 })

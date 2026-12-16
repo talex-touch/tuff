@@ -3,6 +3,12 @@
 import type { Buffer } from 'node:buffer'
 import type { NativeOcrResult } from './index'
 
+export type RustOcrEngine = NativeOcrResult['engine'] | 'tesseract'
+
+export interface RustOcrResult extends Omit<NativeOcrResult, 'engine'> {
+  engine: RustOcrEngine
+}
+
 export interface RustOcrRequestOptions {
   filePath?: string
   image?: Buffer
@@ -28,6 +34,6 @@ export declare function getRustOcrHelperStatus(): RustOcrHelperStatus
 export declare function recognizeImageTextViaRustHelper(
   options: RustOcrRequestOptions,
   invocation?: RustOcrInvocationOptions,
-): Promise<NativeOcrResult>
+): Promise<RustOcrResult>
 
 export declare function closeRustOcrHelper(): void

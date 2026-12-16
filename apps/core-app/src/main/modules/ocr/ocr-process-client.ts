@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { app, utilityProcess, type UtilityProcess } from 'electron'
-import type { NativeOcrBlock, NativeOcrOptions, NativeOcrResult } from '@talex-touch/tuff-native'
+import type { NativeOcrBlock, NativeOcrOptions } from '@talex-touch/tuff-native'
+import type { CoreNativeOcrResult } from './linux-tesseract-ocr'
 
 /**
  * One-shot OCR transport. A request owns exactly one Electron utility process, so a native OCR
@@ -24,7 +25,7 @@ export interface OcrProcessRequest {
 export interface OcrProcessSuccessMessage {
   type: 'ocr.success'
   requestId: string
-  result: NativeOcrResult
+  result: CoreNativeOcrResult
 }
 
 export interface OcrProcessErrorMessage {
@@ -62,14 +63,16 @@ function resolveChildPath(): string {
   return found
 }
 
-function parseNativeResult(value: unknown): NativeOcrResult | null {
+function parseNativeResult(value: unknown): CoreNativeOcrResult | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const raw = value as Record<string, unknown>
   if (typeof raw.text !== 'string') return null
-  if (raw.engine !== 'apple-vision' && raw.engine !== 'windows-ocr') return null
+  if (raw.engine !== 'apple-vision' && raw.engine !== 'windows-ocr' && raw.engine !== 'tesseract') {
+    return null
+  }
   if (typeof raw.durationMs !== 'number' || !Number.isFinite(raw.durationMs)) return null
 
-  const result: NativeOcrResult = {
+  const result: CoreNativeOcrResult = {
     text: raw.text,
     engine: raw.engine,
     durationMs: raw.durationMs
@@ -83,7 +86,7 @@ function parseNativeResult(value: unknown): NativeOcrResult | null {
 export async function recognizeImageTextIsolated(
   options: NativeOcrOptions,
   invocation?: OcrProcessInvocation
-): Promise<NativeOcrResult> {
+): Promise<CoreNativeOcrResult> {
   const signal = invocation?.signal
   if (signal?.aborted) {
     throw createProcessError(
@@ -110,7 +113,7 @@ export async function recognizeImageTextIsolated(
       : DEFAULT_OCR_PROCESS_TIMEOUT_MS
   const requestId = randomUUID()
 
-  return await new Promise<NativeOcrResult>((resolve, reject) => {
+  return await new Promise<CoreNativeOcrResult>((resolve, reject) => {
     let settled = false
     let childExited = false
     let child: UtilityProcess | null = null
@@ -140,7 +143,7 @@ export async function recognizeImageTextIsolated(
       }
     }
 
-    const settleSuccess = (result: NativeOcrResult): void => {
+    const settleSuccess = (result: CoreNativeOcrResult): void => {
       if (settled) return
       settled = true
       detach()

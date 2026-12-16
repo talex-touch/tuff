@@ -36,6 +36,7 @@ import {
   getLocalAiCliSession,
   getLocalAiCliSessionForConversation,
   listLocalAiCliSessions,
+  listLocalAiCliSessionsForConversation,
   markLocalAiCliSessionState,
   normalizeLocalAiCliProviderId,
   touchLocalAiCliSession,
@@ -445,5 +446,83 @@ describe('local AI CLI session pointer store', () => {
     expect(await clearExternalCliSessionForConversation('conv-omp-1')).toBe(true)
     expect(await getExternalCliSessionForConversation('conv-omp-1')).toBeNull()
     expect(await clearExternalCliSessionForConversation('conv-omp-1')).toBe(false)
+  })
+
+  it('preserves per-provider native session pointers on one conversation once the composite index is active', async () => {
+    // Migration 0060 replaces uniq_local_ai_cli_sessions_conversation with
+    // composite UNIQUE(conversation_id, provider) WHERE conversation_id IS NOT NULL.
+    const indexCheck = await client.execute(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'uniq_local_ai_cli_sessions_conv_provider'`
+    )
+    expect(indexCheck.rows).toHaveLength(1)
+
+    const claude = await upsertConversationExternalCliSession({
+      conversationId: 'conv-multi-cli',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-sess-1',
+      title: 'Claude thread'
+    })
+    const codex = await upsertConversationExternalCliSession({
+      conversationId: 'conv-multi-cli',
+      provider: 'codex',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'codex-thread-1',
+      title: 'Codex thread'
+    })
+    const omp = await upsertConversationExternalCliSession({
+      conversationId: 'conv-multi-cli',
+      provider: 'omp',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'omp-sess-1',
+      title: 'OMP thread'
+    })
+
+    // Switching CLIs on the same conversation keeps every provider pointer intact.
+    expect((await getExternalCliSessionForConversation('conv-multi-cli', 'claude'))?.id).toBe(
+      claude.id
+    )
+    expect((await getExternalCliSessionForConversation('conv-multi-cli', 'codex'))?.id).toBe(
+      codex.id
+    )
+    expect((await getExternalCliSessionForConversation('conv-multi-cli', 'omp'))?.id).toBe(omp.id)
+    expect(
+      (await getLocalAiCliSessionForConversation('conv-multi-cli', 'codex'))?.nativeSessionId
+    ).toBe('codex-thread-1')
+    expect(
+      (await listLocalAiCliSessionsForConversation('conv-multi-cli')).map((s) => s.provider).sort()
+    ).toEqual(['claude', 'codex', 'oh-my-pi'])
+
+    // Rotating one provider only rotates that provider's row without touching the others.
+    const rotatedCodex = await upsertConversationExternalCliSession({
+      conversationId: 'conv-multi-cli',
+      provider: 'codex',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'codex-thread-2',
+      title: 'Should keep original title'
+    })
+    expect(rotatedCodex.id).toBe(codex.id)
+    expect(rotatedCodex.nativeSessionId).toBe('codex-thread-2')
+    expect(
+      (await getExternalCliSessionForConversation('conv-multi-cli', 'claude'))?.nativeSessionId
+    ).toBe('claude-sess-1')
+    expect(
+      (await getExternalCliSessionForConversation('conv-multi-cli', 'omp'))?.nativeSessionId
+    ).toBe('omp-sess-1')
+
+    // Backwards-compatible lookup omitting provider still returns a valid pointer.
+    expect(await getLocalAiCliSessionForConversation('conv-multi-cli')).not.toBeNull()
+
+    // Provider-scoped clear removes only that provider; full clear removes the remaining ones.
+    expect(await clearExternalCliSessionForConversation('conv-multi-cli', 'codex')).toBe(true)
+    expect(await getExternalCliSessionForConversation('conv-multi-cli', 'codex')).toBeNull()
+    expect((await getExternalCliSessionForConversation('conv-multi-cli', 'claude'))?.id).toBe(
+      claude.id
+    )
+    expect((await getExternalCliSessionForConversation('conv-multi-cli', 'omp'))?.id).toBe(omp.id)
+
+    expect(await clearExternalCliSessionForConversation('conv-multi-cli')).toBe(true)
+    expect(await listLocalAiCliSessionsForConversation('conv-multi-cli')).toEqual([])
+    expect(await clearExternalCliSessionForConversation('conv-multi-cli')).toBe(false)
   })
 })

@@ -43,6 +43,7 @@ export const TDS_CANONICAL_SHELL_TOKENS: ReadonlySet<string> = new Set([
   // Radius scale
   '--shell-radius-sm',
   '--shell-radius-md',
+  '--shell-radius-card',
   '--shell-radius-lg',
   '--shell-radius-xl',
   '--shell-radius-2xl',

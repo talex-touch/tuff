@@ -403,7 +403,7 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
       })
       expect(resumed.sessionId).toBe('thread-prev-42')
       expect(resumed.nativeSessionId).toBe('thread-prev-42')
-      expect(resumed.supportsSteering).toBe(false)
+      expect(resumed.supportsSteering).toBe(true)
       expect(session.nativeSessionId).toBe('thread-1')
     }
     finally {
@@ -721,5 +721,111 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
     })
 
     await client.close()
+  })
+
+  it('delivers mid-turn turn/steer with expectedTurnId and downgrades supportsSteering on -32601', async () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const proc = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      exitCode: null,
+      signalCode: null,
+      kill: () => true,
+      unref: () => undefined,
+    }) as any
+
+    const steerPayloads: Array<Record<string, unknown>> = []
+    let failSteerWithMethodNotFound = false
+    let finishActiveTurn: (() => void) | null = null
+
+    stdin.on('data', (chunk) => {
+      for (const line of chunk.toString().split('\n')) {
+        if (!line.trim())
+          continue
+        const msg = JSON.parse(line)
+        if (msg.method === 'initialize') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { serverInfo: { name: 'codex' } } })}\n`)
+        }
+        else if (msg.method === 'thread/start') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 't-steer' } } })}\n`)
+        }
+        else if (msg.method === 'turn/start') {
+          const turnId = steerPayloads.length === 0 ? 'turn-steer-1' : 'turn-steer-2'
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })}\n`)
+          stdout.write(
+            `${JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: 't-steer', turnId, itemId: 'm1', delta: 'Working...' } })}\n`,
+          )
+          finishActiveTurn = () => {
+            stdout.write(
+              `${JSON.stringify({ method: 'turn/completed', params: { threadId: 't-steer', turn: { id: turnId, status: 'completed' } } })}\n`,
+            )
+          }
+        }
+        else if (msg.method === 'turn/steer') {
+          if (failSteerWithMethodNotFound) {
+            stdout.write(
+              `${JSON.stringify({ id: msg.id, error: { code: -32601, message: 'Method not found: turn/steer' } })}\n`,
+            )
+          }
+          else {
+            steerPayloads.push(msg.params)
+            stdout.write(`${JSON.stringify({ id: msg.id, result: { turnId: msg.params.expectedTurnId } })}\n`)
+          }
+          finishActiveTurn?.()
+        }
+      }
+    })
+
+    const client = new CodexAppServerClient(proc)
+    try {
+      await client.initialize()
+      const session = await client.createSession({ cwd: '/tmp/repo' })
+      expect(session.supportsSteering).toBe(true)
+
+      // No active turn -> rejects cleanly
+      await expect(session.steer('too early')).rejects.toThrow(/no active turn/i)
+
+      // Mid-turn steer sends turn/steer with threadId + expectedTurnId + input
+      const events: CliRuntimeStreamEvent[] = []
+      const turnTask = (async () => {
+        for await (const ev of session.promptStream('Long task')) {
+          events.push(ev)
+          if (ev.type === 'delta') {
+            await session.steer('Focus on unit tests')
+          }
+        }
+      })()
+      await turnTask
+
+      expect(steerPayloads).toEqual([
+        {
+          threadId: 't-steer',
+          expectedTurnId: 'turn-steer-1',
+          input: [{ type: 'text', text: 'Focus on unit tests' }],
+        },
+      ])
+
+      // Method not found (-32601) downgrades supportsSteering to false
+      failSteerWithMethodNotFound = true
+      let steerError: Error | null = null
+      for await (const ev of session.promptStream('Second task')) {
+        if (ev.type === 'delta') {
+          try {
+            await session.steer('Unsupported now')
+          }
+          catch (err) {
+            steerError = err as Error
+          }
+        }
+      }
+      expect(steerError?.message).toMatch(/Method not found/)
+      expect(session.supportsSteering).toBe(false)
+    }
+    finally {
+      await client.close()
+    }
   })
 })

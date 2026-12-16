@@ -5,6 +5,7 @@ import type { ProviderContext } from '../../search-engine/types'
 import type { files as filesSchema } from '../../../../db/schema'
 import type { ISearchProvider } from '@talex-touch/utils'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
@@ -54,7 +55,71 @@ interface NativeFileSearchResult {
   isDir: boolean
 }
 
-type LinuxNativeSearchBackend = 'locate' | 'tracker3' | 'tracker' | 'baloo'
+export type LinuxNativeSearchBackend =
+  | 'plocate'
+  | 'locate'
+  | 'tracker3'
+  | 'tracker'
+  | 'baloo'
+  | 'fd'
+  | 'fdfind'
+
+export type LinuxFileSearchCapabilityStatus = 'supported' | 'degraded' | 'unsupported'
+
+export type LinuxFileSearchReasonCode =
+  | 'LINUX_FILE_SEARCH_READY'
+  | 'LINUX_FILE_SEARCH_UNINDEXED_FALLBACK'
+  | 'LINUX_FILE_SEARCH_DB_MISSING'
+  | 'LINUX_FILE_SEARCH_BACKEND_MISSING'
+  | 'LINUX_FILE_SEARCH_NOT_PROBED'
+  | 'LINUX_FILE_SEARCH_UNSUPPORTED_PLATFORM'
+
+export interface LinuxFileSearchBackendProbe {
+  backend: LinuxNativeSearchBackend
+  command: string
+  indexed: boolean
+  available: boolean
+  error?: string
+}
+
+export interface LinuxFileSearchDiagnostics {
+  status: LinuxFileSearchCapabilityStatus
+  platform: NodeJS.Platform
+  activeBackend: LinuxNativeSearchBackend | null
+  activeCommand: string | null
+  indexed: boolean
+  availableBackends: LinuxNativeSearchBackend[]
+  probes: LinuxFileSearchBackendProbe[]
+  reasonCode: LinuxFileSearchReasonCode
+  recovery?: string
+  lastError: string | null
+}
+
+interface LinuxBackendCandidateSpec {
+  backend: LinuxNativeSearchBackend
+  command: string
+  probeArgs: readonly string[]
+  indexed: boolean
+}
+
+export const LINUX_FILE_SEARCH_BACKEND_SPECS: readonly LinuxBackendCandidateSpec[] = [
+  { backend: 'plocate', command: 'plocate', probeArgs: ['--version'], indexed: true },
+  { backend: 'locate', command: 'locate', probeArgs: ['--version'], indexed: true },
+  { backend: 'tracker3', command: 'tracker3', probeArgs: ['--version'], indexed: true },
+  { backend: 'tracker', command: 'tracker', probeArgs: ['--version'], indexed: true },
+  { backend: 'baloo', command: 'baloosearch', probeArgs: ['--version'], indexed: true },
+  { backend: 'fd', command: 'fd', probeArgs: ['--version'], indexed: false },
+  { backend: 'fdfind', command: 'fdfind', probeArgs: ['--version'], indexed: false }
+] as const
+
+export const LINUX_FILE_SEARCH_MISSING_RECOVERY =
+  'Install a Linux file search backend: sudo apt install plocate fd-find (Ubuntu/Debian) or sudo dnf install plocate fd-find (Fedora), then run sudo updatedb.'
+
+export const LINUX_FILE_SEARCH_UNINDEXED_RECOVERY =
+  'Using unindexed directory walk fallback. For instant indexed search, install plocate (sudo apt install plocate && sudo updatedb) or enable Tracker/Baloo.'
+
+export const LINUX_FILE_SEARCH_DB_MISSING_RECOVERY =
+  'The locate database is missing or uninitialized. Run: sudo updatedb'
 
 const nativeFileSearchLog = getLogger('file-provider').child('Native')
 const execFileAsync = promisify(execFile)
@@ -96,7 +161,7 @@ interface NativeSearchDirectoryVerdict {
  * above it) is cached, so sibling results share one walk and a folder's entries are read at most
  * once per TTL. The search root itself is never judged: it is where the user asked to look.
  */
-class NativeSearchDirectoryFilter {
+export class NativeSearchDirectoryFilter {
   private readonly verdicts = new Map<string, NativeSearchDirectoryVerdict>()
 
   constructor(
@@ -836,6 +901,148 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
   }
 }
 
+function getLinuxSearchRoots(): string[] {
+  const candidates: string[] = []
+  try {
+    const home = app.getPath('home')
+    if (home) candidates.push(home)
+  } catch {
+    const fallbackHome = os.homedir()
+    if (fallbackHome) candidates.push(fallbackHome)
+  }
+  candidates.push(...readFileIndexExtraPaths())
+
+  const normalized = new Set<string>()
+  const roots: string[] = []
+  for (const candidate of candidates) {
+    const trimmed = candidate.trim()
+    if (!trimmed) continue
+    const resolved = path.resolve(trimmed)
+    // Never hand `/` to unindexed fd/fdfind walks (would traverse /proc, /sys, /dev).
+    if (resolved === '/') continue
+    if (normalized.has(resolved)) continue
+    normalized.add(resolved)
+    roots.push(resolved)
+  }
+  return roots
+}
+
+function isLocateDatabaseMissingError(error: unknown): boolean {
+  const parts: string[] = []
+  if (error instanceof Error) parts.push(error.message)
+  if (error && typeof error === 'object') {
+    const record = error as { stderr?: unknown; stdout?: unknown }
+    if (typeof record.stderr === 'string') parts.push(record.stderr)
+    if (typeof record.stdout === 'string') parts.push(record.stdout)
+  }
+  const combined = parts.join('\n').toLowerCase()
+  return (
+    combined.includes('plocate.db') ||
+    combined.includes('mlocate.db') ||
+    combined.includes('locate.db') ||
+    combined.includes('can not stat') ||
+    combined.includes('cannot stat') ||
+    combined.includes('no such file or directory')
+  )
+}
+
+export async function probeLinuxFileSearchBackends(
+  options: {
+    platform?: NodeJS.Platform
+    probeCommand?: (command: string, args: readonly string[]) => Promise<void>
+  } = {}
+): Promise<LinuxFileSearchDiagnostics> {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'linux') {
+    return {
+      status: 'unsupported',
+      platform,
+      activeBackend: null,
+      activeCommand: null,
+      indexed: false,
+      availableBackends: [],
+      probes: [],
+      reasonCode: 'LINUX_FILE_SEARCH_UNSUPPORTED_PLATFORM',
+      lastError: null
+    }
+  }
+
+  const runProbe =
+    options.probeCommand ??
+    (async (command: string, args: readonly string[]) => {
+      await execFileAsync(command, [...args], { timeout: 1000, killSignal: 'SIGKILL' })
+    })
+
+  const probes: LinuxFileSearchBackendProbe[] = []
+  const availableSpecs: LinuxBackendCandidateSpec[] = []
+
+  for (const spec of LINUX_FILE_SEARCH_BACKEND_SPECS) {
+    try {
+      await runProbe(spec.command, spec.probeArgs)
+      probes.push({
+        backend: spec.backend,
+        command: spec.command,
+        indexed: spec.indexed,
+        available: true
+      })
+      availableSpecs.push(spec)
+    } catch (error) {
+      probes.push({
+        backend: spec.backend,
+        command: spec.command,
+        indexed: spec.indexed,
+        available: false,
+        error: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+
+  const active = availableSpecs[0] ?? null
+  const availableBackends = availableSpecs.map((spec) => spec.backend)
+
+  if (!active) {
+    return {
+      status: 'unsupported',
+      platform,
+      activeBackend: null,
+      activeCommand: null,
+      indexed: false,
+      availableBackends: [],
+      probes,
+      reasonCode: 'LINUX_FILE_SEARCH_BACKEND_MISSING',
+      recovery: LINUX_FILE_SEARCH_MISSING_RECOVERY,
+      lastError: null
+    }
+  }
+
+  if (!active.indexed) {
+    return {
+      status: 'degraded',
+      platform,
+      activeBackend: active.backend,
+      activeCommand: active.command,
+      indexed: false,
+      availableBackends,
+      probes,
+      reasonCode: 'LINUX_FILE_SEARCH_UNINDEXED_FALLBACK',
+      recovery: LINUX_FILE_SEARCH_UNINDEXED_RECOVERY,
+      lastError: null
+    }
+  }
+
+  return {
+    status: 'supported',
+    platform,
+    activeBackend: active.backend,
+    activeCommand: active.command,
+    indexed: true,
+    availableBackends,
+    probes,
+    reasonCode: 'LINUX_FILE_SEARCH_READY',
+    lastError: null
+  }
+}
+
 class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
   readonly id = 'linux-native-file-provider'
   readonly name = 'Linux Native File Search'
@@ -846,34 +1053,65 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
     supportsContent: false
   }
   private backend: LinuxNativeSearchBackend | null = null
+  private availableBackends: LinuxNativeSearchBackend[] = []
+  private diagnostics: LinuxFileSearchDiagnostics = {
+    status: 'unsupported',
+    platform: process.platform,
+    activeBackend: null,
+    activeCommand: null,
+    indexed: false,
+    availableBackends: [],
+    probes: [],
+    reasonCode: 'LINUX_FILE_SEARCH_NOT_PROBED',
+    lastError: null
+  }
   // No search roots here: the backends answer for the whole filesystem, so the walk runs to `/`.
   private readonly directoryFilter = new NativeSearchDirectoryFilter(
     (directoryPath) => directoryPath
   )
 
-  protected async detect(): Promise<boolean> {
-    const candidates: Array<{
-      backend: LinuxNativeSearchBackend
-      command: string
-      args: string[]
-    }> = [
-      { backend: 'locate', command: 'locate', args: ['--version'] },
-      { backend: 'tracker3', command: 'tracker3', args: ['--version'] },
-      { backend: 'tracker', command: 'tracker', args: ['--version'] },
-      { backend: 'baloo', command: 'baloosearch', args: ['--version'] }
-    ]
-
-    for (const candidate of candidates) {
-      try {
-        await execFileAsync(candidate.command, candidate.args, { timeout: 1000 })
-        this.backend = candidate.backend
-        return true
-      } catch {
-        // try next backend
-      }
+  getDiagnostics(): LinuxFileSearchDiagnostics {
+    return {
+      ...this.diagnostics,
+      availableBackends: [...this.diagnostics.availableBackends],
+      probes: this.diagnostics.probes.map((probe) => ({ ...probe })),
+      lastError: this.diagnostics.lastError ?? this.lastError
     }
-    this.backend = null
-    return false
+  }
+
+  protected async detect(): Promise<boolean> {
+    const probed = await probeLinuxFileSearchBackends({ platform: process.platform })
+    this.diagnostics = probed
+    this.backend = probed.activeBackend
+    this.availableBackends = [...probed.availableBackends]
+
+    if (probed.status === 'unsupported') {
+      nativeFileSearchLog.warn(
+        `[${this.id}] no Linux file search backend available (${probed.reasonCode})`,
+        {
+          meta: {
+            reasonCode: probed.reasonCode,
+            recovery: probed.recovery
+          }
+        }
+      )
+      return false
+    }
+
+    if (probed.status === 'degraded') {
+      nativeFileSearchLog.warn(
+        `[${this.id}] running in degraded unindexed mode via ${probed.activeBackend}`,
+        {
+          meta: {
+            backend: probed.activeBackend,
+            reasonCode: probed.reasonCode,
+            recovery: probed.recovery
+          }
+        }
+      )
+    }
+
+    return true
   }
 
   protected async searchNative(
@@ -882,12 +1120,98 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
   ): Promise<NativeFileSearchResult[]> {
     if (!this.backend || signal.aborted) return []
 
-    const { command, args } = this.buildSearchCommand(text)
-    const { stdout } = await execFileAsync(command, args, {
-      timeout: 1500,
-      maxBuffer: 1024 * 1024 * 5,
-      signal
-    })
+    const orderedCandidates: LinuxNativeSearchBackend[] = [
+      this.backend,
+      ...this.availableBackends.filter((candidate) => candidate !== this.backend)
+    ]
+
+    let stdout = ''
+    let executed = false
+    let succeededBackend: LinuxNativeSearchBackend | null = null
+    const dbMissingBackends = new Set<LinuxNativeSearchBackend>()
+    let lastDbMissingMessage: string | undefined
+
+    for (const activeBackend of orderedCandidates) {
+      if (signal.aborted) return []
+      const built = this.buildSearchCommand(text, activeBackend)
+      if (!built) continue
+
+      try {
+        const result = await execFileAsync(built.command, built.args, {
+          timeout: 1500,
+          killSignal: 'SIGKILL',
+          maxBuffer: 1024 * 1024 * 5,
+          signal
+        })
+        stdout = result.stdout
+        executed = true
+        succeededBackend = activeBackend
+        break
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) return []
+        if (isProcessTimeoutError(error)) {
+          nativeFileSearchLog.debug(
+            `[${this.id}] ${activeBackend} timed out after 1500ms, skipping`
+          )
+          return []
+        }
+
+        if (
+          (activeBackend === 'plocate' || activeBackend === 'locate') &&
+          isLocateDatabaseMissingError(error)
+        ) {
+          dbMissingBackends.add(activeBackend)
+          lastDbMissingMessage = error instanceof Error ? error.message : String(error)
+          const nextCandidate =
+            orderedCandidates.find((candidate) => !dbMissingBackends.has(candidate)) ?? null
+          nativeFileSearchLog.warn(
+            `[${this.id}] ${activeBackend} database missing; ${nextCandidate ? `falling back to ${nextCandidate}` : 'no secondary backend available'}`,
+            {
+              meta: {
+                reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
+                recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY
+              }
+            }
+          )
+          if (nextCandidate) {
+            continue
+          }
+          this.diagnostics = {
+            ...this.diagnostics,
+            status: 'degraded',
+            activeBackend,
+            activeCommand: activeBackend,
+            indexed: false,
+            reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
+            recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
+            lastError: lastDbMissingMessage
+          }
+          return []
+        }
+
+        throw error
+      }
+    }
+
+    if (executed && succeededBackend && dbMissingBackends.size > 0) {
+      const succeededSpec = LINUX_FILE_SEARCH_BACKEND_SPECS.find(
+        (spec) => spec.backend === succeededBackend
+      )
+      this.backend = succeededBackend
+      this.diagnostics = {
+        ...this.diagnostics,
+        status: 'degraded',
+        activeBackend: succeededBackend,
+        activeCommand: succeededSpec?.command ?? succeededBackend,
+        indexed: succeededSpec?.indexed ?? false,
+        reasonCode: 'LINUX_FILE_SEARCH_DB_MISSING',
+        recovery: LINUX_FILE_SEARCH_DB_MISSING_RECOVERY,
+        lastError: lastDbMissingMessage ?? null
+      }
+    }
+
+    if (!executed || signal.aborted) return []
+
     const candidates = this.parseOutput(stdout)
       .filter((entry) => fileFilterService.getSearchExclusionReason({ path: entry }) === null)
       .slice(0, NATIVE_SEARCH_CANDIDATE_POOL)
@@ -899,20 +1223,11 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
     )
   }
 
-  private buildSearchCommand(text: string): { command: string; args: string[] } {
-    // Ask for the candidate pool, not the visible 50: the directory rule drops part of it.
-    const limit = String(NATIVE_SEARCH_CANDIDATE_POOL)
-    switch (this.backend) {
-      case 'tracker3':
-        return { command: 'tracker3', args: ['search', '--files', '--limit', limit, '--', text] }
-      case 'tracker':
-        return { command: 'tracker', args: ['search', '--files', '--limit', limit, '--', text] }
-      case 'baloo':
-        return { command: 'baloosearch', args: ['--limit', limit, '--', text] }
-      case 'locate':
-      default:
-        return { command: 'locate', args: ['-i', '-l', limit, '--', text] }
-    }
+  private buildSearchCommand(
+    text: string,
+    backend: LinuxNativeSearchBackend = this.backend ?? 'locate'
+  ): { command: string; args: string[] } | null {
+    return buildLinuxFileSearchCommand(text, backend)
   }
 
   private parseOutput(stdout: string): string[] {
@@ -924,6 +1239,46 @@ class LinuxNativeFileProvider extends BaseNativeFileSearchProvider {
           .filter((line) => line.startsWith('/'))
       )
     )
+  }
+}
+
+export function buildLinuxFileSearchCommand(
+  text: string,
+  backend: LinuxNativeSearchBackend,
+  searchRoots?: readonly string[]
+): { command: string; args: string[] } | null {
+  // Ask for the candidate pool, not the visible 50: the directory rule drops part of it.
+  const limit = String(NATIVE_SEARCH_CANDIDATE_POOL)
+  switch (backend) {
+    case 'plocate':
+      return { command: 'plocate', args: ['-i', '-l', limit, '--', text] }
+    case 'tracker3':
+      return { command: 'tracker3', args: ['search', '--files', '--limit', limit, '--', text] }
+    case 'tracker':
+      return { command: 'tracker', args: ['search', '--files', '--limit', limit, '--', text] }
+    case 'baloo':
+      return { command: 'baloosearch', args: ['--limit', limit, '--', text] }
+    case 'fd':
+    case 'fdfind': {
+      const roots = searchRoots ? [...searchRoots] : getLinuxSearchRoots()
+      if (roots.length === 0) return null
+      return {
+        command: backend,
+        args: [
+          '--absolute-path',
+          '--fixed-strings',
+          '--ignore-case',
+          '--max-results',
+          limit,
+          '--',
+          text,
+          ...roots
+        ]
+      }
+    }
+    case 'locate':
+    default:
+      return { command: 'locate', args: ['-i', '-l', limit, '--', text] }
   }
 }
 

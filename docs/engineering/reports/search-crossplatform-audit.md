@@ -38,13 +38,13 @@
 
 **跨平台成熟度不对称**：
 
-| 功能     | Windows                              | macOS（Apple Silicon `arm64`-only） | Linux                                 |
+| 功能     | Windows（2026-12-15：专项桌面验收暂降优先级） | macOS（Apple Silicon `arm64`-only） | Linux                                 |
 | -------- | ------------------------------------ | -------------------- | ------------------------------------- |
-| 文件搜索 | Everything 三级回退 + 自动安装 + 自愈（hosted `windows-2022` `26/26` CI 全绿，PR `#2319` / run `45913177460`；`#308` manifest 回填开放）✅ | Spotlight mdfind ✅  | locate/tracker/baloo，缺失时无感知 ⚠️ |
-| 应用扫描 | 5 源并行（重依赖 PowerShell）✅      | mdfind+plist+mdls ✅ | 仅 .desktop（139 行）⚠️               |
-| OCR      | WinRT（`windows-2022` CI `6/6` 全绿，run `45913147990`）✅ | Apple Vision ✅      | stub 未实现 ❌                        |
-| 截图     | Rust xcap 三平台统一，CI 构建链已验证；已签名打包运行证据待补 | 同左                 | 同左                                  |
-| 更新安装 | msiexec/NSIS ✅                      | .app 替换脚本 ✅     | 仅 shell.openPath（打开≠安装）❌      |
+| 文件搜索 | Everything 三级回退 + 自动安装 + 自愈（hosted `windows-2022` `26/26` CI 全绿，PR `#2319` / run `45913177460`；`#308` manifest 回填暂降优先级）✅ | Spotlight mdfind + Rust `native-file-index`（`#2433`；`tuff-helper` 守护进程已通过 `TuffHelperRuntime` 接入 `search-core.ts`，受 `TUFF_HELPER_SEARCH_DAEMON_ENABLED=1` opt-in 控制并 fail-closed 回退）✅ | plocate/locate/fd/tracker/baloo 三级回退与诊断补齐（待真机 Linux 桌面验收）⚠️ |
+| 应用扫描 | 5 源并行（重依赖 PowerShell，`reg.exe` 回退已补 `#2333`）✅ | mdfind+plist+mdls ✅ | `.desktop` + XDG/Snap/Flatpak/AppImage（含 `buildIconIndex` 预索引 `#1640`/`#1653`/`#2413` 与 R8 补齐）✅ |
+| OCR      | WinRT（`windows-2022` CI `6/6` 全绿，run `45913147990`；真机桌面冒烟暂降优先级）✅ | Apple Vision ✅      | Tesseract CLI + Rust `tuff-native-ocr` Linux 后端已实现（CI 固定 Rust 1.100.0 ARM64/x86_64 严格 Clippy + 13/13 单测全绿，待真机 Linux 桌面验收）⚠️ |
+| 截图     | Rust xcap 三平台统一，`v2.4.15-beta.19` 三端包二进制留存已验证；Windows 桌面冒烟暂降优先级 | macOS `arm64` 官方签名包实测通过 ✅ | 三端包二进制留存已验证；真实 Linux 桌面 GUI 冒烟待补 ⚠️ |
+| 更新安装 | msiexec/NSIS ✅                      | .app 替换脚本 ✅     | 脚本驱动原地替换（`linux-apply-update.sh` AppImage 原地替换回滚 + `.deb`/`.rpm` 交接与自检脚本已补，待真实 Linux 桌面验收）⚠️ |
 
 ---
 
@@ -175,7 +175,7 @@
         - Ubuntu `.deb`（`sha256:5ace2fcf...`）与 `.AppImage`（`sha256:86d780f3...`）的 `app.asar.unpacked` 与 `resources/node_modules` 均完整包含全部 7 个原生制品：`tuff_native_screenshot.node`（`8,344,504 B`）、`tuff-native-ocr`（`623,848 B`）、`tuff_native_file_index.node`（`1,394,504 B`）、`tuff_native_audio.node`（`6,076,888 B`）、`tuff_native_ocr.node`（`128,160 B`）、`tuff_native_everything.node`（`47,120 B`）与 `tuff-browser-bridge`（`414,456 B`）。
         - Windows `-setup.exe`（`sha256:f2b070eb...`，NSIS `$PLUGINSDIR/app-64.7z`）的 `app.asar.unpacked` 与 `resources/node_modules` 均完整包含全部 7 个原生制品：`tuff_native_screenshot.node`（`2,304,000 B`）、`tuff-native-ocr.exe`（`347,648 B`）、`tuff_native_file_index.node`（`931,840 B`）、`tuff_native_audio.node`（`3,812,864 B`）、`tuff_native_everything.node`（`189,440 B`）、`tuff_native_ocr.node`（`214,016 B`）与 `tuff-browser-bridge.exe`（`216,064 B`）。
       - **macOS `arm64` 官方签名公证包实测（`/Applications/Tuff.app` `v2.4.15-beta.19`）**：`ELECTRON_RUN_AS_NODE=1` 加载 `tuff_native_screenshot.node`（`screen-capture-kit`, `frozen-compose`）实跑 `compose`（`120x80`, `border: true, shadow: true, cornerRadius: 12`, `1ms`），输出有效 PNG（`1,234 B`），左上 `20x20` 实测 `23` 透明角像素、`19` SDF 抗锯齿过渡像素（`0 < alpha < 255`）与 `92` 边框/阴影像素；同包 `tuff_native_audio.node`、`tuff_native_ocr.node`、`tuff_native_file_index.node`（含 bulk scanner / native FSEvents / Spotlight / frontmost app）全部加载通过。
-    - R1 继续保持 `[ ]` 开放：发布包三端二进制留存已于 `v2.4.15-beta.19` 全部实证闭环，仅剩 Windows / Linux 真实 GUI 桌面会话的截图捕获与 OCR 运行冒烟（`#321`；`#322` 已关闭）。
+    - R1 继续保持 `[ ]` 开放：发布包三端二进制留存已于 `v2.4.15-beta.19` 全部实证闭环，仅剩真实 GUI 桌面会话的截图捕获与 OCR 运行冒烟（`#321`；`#322` 已关闭）；其中按 **2026-12-15 用户决策，Windows 专项桌面冒烟暂降优先级**，Linux 真实桌面 GUI 验收保持追踪。
 
 - [x] **R2 — macOS Intel（`darwin/x64`）已退役 / Won't Fix（2026-12-03 起 macOS 仅支持 Apple Silicon `arm64`）** ✅ 已按平台策略关闭
   - 2026-10-18 当前源码及正式资产复核：`electron-builder.yml` 的 DMG/ZIP 均声明 `arm64` 与 `x64`。官方 `v2.4.15-beta.7` GitHub inventory 含两种架构的 DMG、ZIP 及签名；发布 manifest 为 `darwin/arm64` 与 `darwin/x64` 分别列出首选 DMG、SHA-256 和签名。
@@ -213,9 +213,14 @@
   - 根因比原描述窄：`IdleWorkerShutdownController.schedule()` 本就幂等，真正让截止时间可移动的**只有 `getStatus()` 开头那一次 `cancel()`**。移除后状态读取变为纯观察——不创建 worker、不移动截止时间；metrics 在途仍会推迟终止，但走 `shouldShutdown()` 读 `metricsPending`，而不是重置时钟。fake-timer 测试覆盖高频轮询/活跃任务/已终止客户端/shutdown 四类。
   - **未做**：退出时的有界 drain。`shutdown()` 仍是取消而非排空（provider 在更上层已 `drainIndexedSourceMutations('shutdown')`），若要改成有界排空需单开。
 
-- [ ] **R8 — Linux 全面二等公民**
-  - 应用扫描 139 行 / 图标暴力 360 次 stat 无缓存（`addon/apps/linux.ts:15`）/ 无 OCR / 更新只 openPath / Everything 无对等 / 无验收框架（仅 windows-acceptance-\*）。
-  - **2026-12-07 `v2.4.15-beta.19` Ubuntu 24.04 `userns=1` 实证（run `47669642649`，job `146150983122`）**：`.deb` 安装包实拆确认含 `resources/apparmor-profile`（`501 B`）与 `postinst` 自动装入 `/etc/apparmor.d/tuff` + `apparmor_parser --replace`；Ubuntu 24.04 CI 在 `kernel.apparmor_restrict_unprivileged_userns=1` 开启条件下，FUSE3 AppImage 解压启动与 `.deb` 安装后 `/opt/tuff/tuff` 无 `--no-sandbox` 启动均通过 `verdict: ok`（`#213` 已回写等待外部报告者实机复测；R8 其余 Linux 原生能力与验收缺口保持开放）。
+- [ ] **R8 — Linux 原生能力与桌面验收仍有缺口（2026-12-15 事实校正：应用扫描、图标预索引与更新脚本已补齐）**
+  - **2026-07-13 初审旧描述（已过时，仅保留作历史记录）**：原称“应用扫描 139 行 / 图标暴力 360 次 stat 无缓存（`addon/apps/linux.ts:15`）/ 无 OCR / 更新只 openPath / Everything 无对等 / 无验收框架”。
+  - **2026-12-15 代码实查校正（`v2.4.17-beta.2`）**：以下三项旧指控已不再成立，已按当前源码更正——
+    1. **应用扫描不再是 139 行**：`apps/core-app/src/main/modules/box-tool/addon/apps/linux.ts` 已扩充为 **500 行**，覆盖 XDG（`XDG_DATA_HOME` / `XDG_DATA_DIRS`）+ Snap + Flatpak 根目录发现（`#1640`）、完整 `.desktop` `Exec` 分词/引号/占位符剥离与 `Path` 工作目录提取，以及 `dev:ino` 符号链接环路保护（深度上限 8）；
+    2. **图标解析已消除逐应用 360 次 `fs.stat` 暴力无缓存**：`linux.ts` 已落地 `buildIconIndex()`（`:223`）对 XDG / Flatpak 图标主题目录与 pixmaps 做一次性 `readdir` 预索引映射（`#1653` / `#2413`）；
+    3. **更新安装不再是 `shell.openPath`-only**：`update-platform-adapter.ts` 的 `buildLinuxInstallSpec`（`:191`）与 `apps/core-app/resources/scripts/linux-apply-update.sh`（225 行）已实现脚本驱动的 AppImage 原地替换（含 `chmod 0755`、备份与回滚）及 `.deb` 安装交接。
+  - **2026-12-07 `v2.4.15-beta.19` Ubuntu 24.04 `userns=1` 实证（run `47669642649`，job `146150983122`）**：`.deb` 安装包实拆确认含 `resources/apparmor-profile`（`501 B`）与 `postinst` 自动装入 `/etc/apparmor.d/tuff` + `apparmor_parser --replace`；Ubuntu 24.04 CI 在 `kernel.apparmor_restrict_unprivileged_userns=1` 开启条件下，FUSE3 AppImage 解压启动与 `.deb` 安装后 `/opt/tuff/tuff` 无 `--no-sandbox` 启动均通过 `verdict: ok`（`#213` 已回写等待外部报告者实机复测）。
+  - **当前实际仍开放的 Linux 缺口**：原生 OCR 仍为 stub、文件搜索跨后端（`locate`/`tracker`/`baloo`）缺失退化感知、真实 Linux 桌面 GUI 会话的截图/更新/端到端实机验证与系统化 Linux 验收框架。
 
 - [ ] **R9 — SQLite 单写瓶颈缓解逻辑分散 5+ 处**
   - `dbWriteScheduler` + `withSqliteRetry` + worker `directMode` + `AdaptiveBatchScheduler` + `UsageStatsQueue` 采样丢弃；同一痛点各自处理，新人难判断某次写走哪条路。
@@ -282,7 +287,8 @@
   - 现场现象：CoreBox 交互搜索（如 `a pet`）与后台文件索引/富化并发，主进程同时承受 Spotlight 654ms 子进程 I/O 物化、FTS 读 808ms、主线程同步 LibSQL 水合、以及 5.2s 慢写导致的 30s drain 超时，造成主进程事件循环卡顿。
   - 目标架构：将 Search Engine Core、文件 Provider（FileProvider、Spotlight、Everything 等）、FTS5 检索及候选数据水合整体移出 Electron 主进程，沉降至独立 Search Engine 子进程（或专用 Worker Thread）。
   - 边界收益：主进程彻底解耦所有搜索计算与 SQLite 连接，仅负责窗口呈现与 IPC 消息中继；搜索慢查询与底层 I/O 争用不再影响 CoreBox 前台响应与动画流畅度。
-  - **2026-11-23 进展（3.0 Phase 1，PR `#2279` `d73e7cb1c` + PR `#2280` `5f3439b6f`）**：已落地同包体 `utilityProcess` 搜索内核宿主与读写客户端桥接（可选开关 `TUFF_SEARCH_KERNEL_UTILITY_PROCESS=1`，默认仍为 `worker_threads`），纯 Node 跨进程基准主进程峰值 RSS `-71.94%`；默认切换待 Phase 0 Metric 2 与 `v2.4.15-beta.15` 打包 Electron soak 验收，Provider 整体迁出主进程仍开放。
+  - **2026-11-23 进展（3.0 Phase 1，PR `#2279` `d73e7cb1c` + PR `#2280` `5f3439b6f`）**：已落地同包体 `utilityProcess` 搜索内核宿主与读写客户端桥接（可选开关 `TUFF_SEARCH_KERNEL_UTILITY_PROCESS=1`，默认仍为 `worker_threads`），纯 Node 跨进程基准主进程峰值 RSS `-71.94%`；默认切换待 Phase 0 Metric 2 与打包 Electron soak 验收。
+  - **2026-12-08 进展（PR `#2433` `59e1db821`）**：已合入多入口 Rust 搜索守护进程 `tuff-helper`（`packages/tuff-native/tuff-helper`）+ Electron `TuffHelperClient` 监管器与 `native-file-index` sub-20ms Rust 搜索 / WAL / Catalog / SIMD 向量热路径，消除主线程同步 DB/FS 阻塞并完成 macOS 文件/Spotlight 去重；其余 TS Provider 整体迁出主进程与打包长稳 soak 仍开放。
 - [ ] **R13 — 安装版真实 profile 的持续低能耗验收未完成**（2026-09-30 实测，源提交 `d28dc473d`）
   - 补丁后另一 120 s 窗口仍为 CPU 116.171%、Energy Impact 4582.138；随后较安静窗口 3.564% / 85.559 不能抵消高负载，能耗问题未关闭。
   - **2026-12-07 `v2.4.15-beta.19` 官方签名包隔离空闲基线实测（`/Applications/Tuff.app`，`coreapp-energy-baseline-probe.mjs`，60s / 13 样本 / 5 进程）**：冷启动至 CoreBox 可交互 **`2,973ms`**；总空闲 CPU 中位 **`0.03%`**（min `0.01%`、mean `1.09%`；Browser `0.03%`、GPU `0.00%`、Renderer ×2 `0.00%`、Utility `0.00%`），总 RSS 中位 `1,119.83 MiB`（p95 `1,351.19 MiB`）。该探针仅采样进程 CPU 与 RSS，不直接测量渲染帧率或 `IdleBudgetCoordinator` 状态；Phase 0 Metric 2（`sudo powermetrics`）与安装版真实 profile 持续低能耗复测仍保持开放。
@@ -300,7 +306,7 @@
 - [x] **C4 — 死代码** ✅ 已修（[#342](https://github.com/talex-touch/tuff/issues/342) / [PR #1083](https://github.com/talex-touch/tuff/pull/1083)，2026-08-07）：两个 handler 连同只为它们存在的 `enqueueIncrementalUpdate` 依赖（声明/字段/构造赋值/上游传入的闭包）与三个类型 import 一并删除。确认路径：`file-provider.ts:2442` 传的是 `subscribeToFileSystemEvents: () => undefined`，真实增量在 `indexed-source-event-router.ts:93` 绑的是另一套命名的 `handleFileAddedOrChanged`。
 - [x] **C5 — Windows OCR COM apartment** ✅ 已修（[#344](https://github.com/talex-touch/tuff/issues/344) / [PR #1679](https://github.com/talex-touch/tuff/pull/1679)，提交 `542db9a5b`）：`winrt_ocr.cpp` 通过 RAII `ApartmentScope` 在每次调用退出时配对 `winrt::uninit_apartment()`，并在 `RPC_E_CHANGED_MODE` 时安全借用外部单线程套间。后续 `tuff-native-ocr` 常驻 Rust helper 复用了同套 `ApartmentScope` 实现与 WIC `<= 2000px` 原生缩放解码。
 - [ ] **C6 — Windows 全链路重依赖 PowerShell**：应用扫描 4 源 + Everything 装 PATH 全经 `powershell -Command`，ExecutionPolicy 受限时大面积降级且扫描侧无降级 UI。
-  - **2026-11-27 `#350` 弹性与降级诊断修复（已合入 `origin/master`：PR `#2333` `9c75810aa`）**：新增共享 `windows-powershell.ts` 错误分类与纯 Node `reg.exe query` 解析；修复 `win.ts` PascalCase `DisplayName` 与 `everything-backend-service.ts` 损坏的 `${'$'}` PowerShell 语法缺陷；为 PowerShell 调用补齐超时、`windowsHide` 与 `reg.exe` 回退，并将类型化降级诊断（`reasonCode`/`recovery`/`attempts`）接入 `AppProvider.getIndexedSourceEvidence()` 与 `capability-adapter.ts`。保持 `[ ]` 待后续 Windows 运行/发布复核后收口 `#350`。
+  - **2026-11-27 `#350` 弹性与降级诊断修复（已合入 `origin/master`：PR `#2333` `9c75810aa`，Issue `#350` 已于 2026-11-27 关闭）**：新增共享 `windows-powershell.ts` 错误分类与纯 Node `reg.exe query` 解析；修复 `win.ts` PascalCase `DisplayName` 与 `everything-backend-service.ts` 损坏的 `${'$'}` PowerShell 语法缺陷；为 PowerShell 调用补齐超时、`windowsHide` 与 `reg.exe` 回退，并将类型化降级诊断（`reasonCode`/`recovery`/`attempts`）接入 `AppProvider.getIndexedSourceEvidence()` 与 `capability-adapter.ts`。C6 保留 `[ ]` 追踪 PowerShell 依赖架构债；按 **2026-12-15 用户决策，Windows 专项运行/发布复核暂降优先级**。
 - [x] **C7 — CoreBox 对话搜索按每次按键全表 `instr` 扫消息** ✅ 已修（2026-10-18）：
   - 位置：`modules/conversation/conversation-store.ts:searchConversations`。
   - 根因与优化：原 `conversationMessages` 内容检索对整个消息表执行全表扫描（`SCAN conversation_messages`），长历史用户按键会带来同步 I/O 阻塞。
@@ -317,8 +323,8 @@
 | `07-16-fix-usage-statistics-double-counting`   | B3                                                                                                        | ✅ done（单写者 + 保守迁移，4 tests + smoke）                     |
 | `07-16-unify-file-filtering-service`           | B4                                                                                                        | ✅ done（统一策略 + 索引/发布双门，83 tests + typecheck + smoke） |
 | `07-28-migrate-search-index-split-write-paths` | R9 remaining provider/file/embedding write migration; default-on topology, readiness-order, isolated-profile evidence, and `=0` rollback gate | 🧊 冻结；`beta.13`（2026-11-23）与官方签名 `v2.4.15-beta.19`（2026-12-07，后 `#2389`/`#2416`/`#2417`/`#2423`）打包 split 均 **62/62** 通过（见 [`search-index-split-write-acceptance.md`](./search-index-split-write-acceptance.md)），`LibsqlClientRegistry` 与 Plan C 已入主线；余 dev-launch/非 macOS 打包复跑、真实 profile 与 aux mirror 退场开放 |
-| `07-17-windows-everything-productionization` | Windows Everything SDK / CLI / unavailable UI 打包门禁（`#308`） | 🧊 冻结；`v2.4.15-beta.19`（run `47666822632`）脱敏打包 CoreBox UI 证据已归档至 [`windows-everything-acceptance-2026-12-06/`](./windows-everything-acceptance-2026-12-06/README.md) 并通过 `everything-corebox-ui-verify.ts` 严格门禁（SDK + degraded 双绿），余将 `manualChecks.everythingSearch` 回填至 `#308` Windows acceptance manifest 及非 Everything 桌面用例开放 |
-| (待建)                                         | R1 Windows/Linux 截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6(`#350`) 后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | `v2.4.15-beta.19` 三平台发布包实拆确认全部 7 个原生制品留存、Ubuntu 24.04 `userns=1` `.deb`/AppImage CI 启动绿灯、macOS `arm64` `compose` SDF 实测通过；余 Windows/Linux 真实 GUI 桌面截图/OCR 冒烟、`#318` 真实大目录打包确认、`#350` Windows 运行/发布复核与 `#213` 外部报告者确认开放 |
+| `07-17-windows-everything-productionization` | Windows Everything SDK / CLI / unavailable UI 打包门禁（`#308`） | 🧊 冻结（**2026-12-15：Windows 专项验收暂降优先级**）；`v2.4.15-beta.19`（run `47666822632`）脱敏打包 CoreBox UI 证据已归档至 [`windows-everything-acceptance-2026-12-06/`](./windows-everything-acceptance-2026-12-06/README.md) 并通过 `everything-corebox-ui-verify.ts` 严格门禁（SDK + degraded 双绿），余将 `manualChecks.everythingSearch` 回填至 `#308` Windows acceptance manifest 及非 Everything 桌面用例暂降优先级 |
+| (待建)                                         | R1 跨平台截图与 `tuff_native_file_index.node` 打包验收 / R3(`#318`)・R8(`#213`)・C6（`#350` 已关）后续实证（R2 `darwin/x64` 已于 2026-12-03 退役关闭） | `v2.4.15-beta.19` 三平台发布包实拆确认全部 7 个原生制品留存、Ubuntu 24.04 `userns=1` `.deb`/AppImage CI 启动绿灯、macOS `arm64` `compose` SDF 实测通过；余 Linux 真实 GUI 桌面截图/OCR 冒烟、`#318` 真实大目录打包确认与 `#213` 外部报告者确认开放；Windows 专项桌面冒烟与复核按 2026-12-15 决策暂降优先级 |
 
 ### 遗留 carve-out（B1 派生，未做）
 

@@ -1202,4 +1202,119 @@ rl.on('line', (line) => {
       await client.close()
     }
   })
+
+  it('sends session/steer when _meta.steering.supported is true, rejects when false, and downgrades on -32601', async () => {
+    const steerServer = `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+const seenSteers = [];
+let rejectSteerWithMethodNotFound = false;
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\\n');
+}
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'steer-acp', version: '1.0.0' },
+        _meta: { steering: { supported: true } },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/new') {
+    const unsupported = Boolean(msg.params && msg.params._meta && msg.params._meta.forceNoSteer);
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: unsupported ? 'sess-no-steer' : 'sess-steer',
+        _meta: { steering: { supported: !unsupported } },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/steer') {
+    if (rejectSteerWithMethodNotFound) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32601, message: 'Method not found: session/steer' },
+      });
+      return;
+    }
+    seenSteers.push(msg.params);
+    send({ jsonrpc: '2.0', id: msg.id, result: { accepted: true } });
+    return;
+  }
+
+  if (msg.method === 'session/prompt') {
+    const text = msg.params?.prompt?.[0]?.text ?? '';
+    if (text === 'toggle-missing') {
+      rejectSteerWithMethodNotFound = true;
+    }
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: JSON.stringify(seenSteers) },
+        },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    return;
+  }
+
+  if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { closed: true } });
+  }
+});
+`
+    const client = await spawnFakeAcpClient(steerServer)
+    try {
+      const supported = await client.createSession({ cwd: process.cwd() })
+      expect(supported.supportsSteering).toBe(true)
+
+      await supported.steer('Focus on auth tests first')
+      const res = await supported.prompt('echo')
+      expect(JSON.parse(res.output)).toEqual([
+        {
+          sessionId: 'sess-steer',
+          prompt: [{ type: 'text', text: 'Focus on auth tests first' }],
+        },
+      ])
+
+      // Server rejecting with -32601 downgrades supportsSteering to false.
+      await supported.prompt('toggle-missing')
+      await expect(supported.steer('Second steer')).rejects.toThrow(/Method not found/)
+      expect(supported.supportsSteering).toBe(false)
+
+      const unsupported = await client.createSession({
+        cwd: process.cwd(),
+        _meta: { forceNoSteer: true },
+      })
+      expect(unsupported.supportsSteering).toBe(false)
+      await expect(unsupported.steer('Nope')).rejects.toThrow(/does not support mid-turn steering/)
+
+      await unsupported.close()
+      await supported.close()
+    }
+    finally {
+      await client.close()
+    }
+  })
 })

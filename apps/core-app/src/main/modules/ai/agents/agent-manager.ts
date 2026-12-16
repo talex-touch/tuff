@@ -58,6 +58,8 @@ export interface AgentManagerStats {
   tools: ToolRegistryStats
 }
 
+const MAX_TRACKED_TASK_STATUSES = 1024
+
 /**
  * Agent Manager - central coordination for the agent system
  */
@@ -68,10 +70,28 @@ export class AgentManager extends EventEmitter {
   private taskExecutor: ((task: AgentTask) => Promise<AgentResult>) | null = null
   private taskCanceller: ((taskId: string) => boolean) | null = null
   private readonly activeTaskIds = new Set<string>()
+  private readonly taskStatuses = new Map<string, AgentStatus>()
   private readonly taskObservers = new Map<string, Promise<void>>()
   private completedTaskCount = 0
   private failedTaskCount = 0
   private totalExecutionTime = 0
+
+  private recordTaskStatus(taskId: string, status: AgentStatus): void {
+    if (this.taskStatuses.has(taskId)) {
+      this.taskStatuses.delete(taskId)
+    }
+    this.taskStatuses.set(taskId, status)
+    while (this.taskStatuses.size > MAX_TRACKED_TASK_STATUSES) {
+      let evicted = false
+      for (const candidateId of this.taskStatuses.keys()) {
+        if (candidateId === taskId || this.activeTaskIds.has(candidateId)) continue
+        this.taskStatuses.delete(candidateId)
+        evicted = true
+        break
+      }
+      if (!evicted) break
+    }
+  }
 
   setTaskRuntime(
     executor: (task: AgentTask) => Promise<AgentResult>,
@@ -114,7 +134,7 @@ export class AgentManager extends EventEmitter {
   /**
    * Register an agent
    */
-  registerAgent(descriptor: AgentDescriptor, impl: AgentImpl): void {
+  registerAgent(descriptor: AgentDescriptor, impl?: AgentImpl): void {
     this.registry.registerAgent(descriptor, impl)
     this.emit('agent:registered', { agentId: descriptor.id })
   }
@@ -170,6 +190,7 @@ export class AgentManager extends EventEmitter {
     const runtimeTask: AgentTask = { ...task, id: taskId }
     const startedAt = Date.now()
     this.activeTaskIds.add(taskId)
+    this.recordTaskStatus(taskId, AgentStatus.RUNNING)
     this.emit('task:started', { taskId, agentId: task.agentId })
     let execution: Promise<AgentResult>
     try {
@@ -182,18 +203,24 @@ export class AgentManager extends EventEmitter {
     observer = execution
       .then(
         (result) => {
+          this.activeTaskIds.delete(taskId)
           if (result.status === AgentStatus.CANCELLED) {
+            this.recordTaskStatus(taskId, AgentStatus.CANCELLED)
             this.emit('task:cancelled', { taskId })
           } else if (result.success) {
             this.completedTaskCount += 1
+            this.recordTaskStatus(taskId, AgentStatus.COMPLETED)
             this.emit('task:completed', { taskId, result })
           } else {
             this.failedTaskCount += 1
+            this.recordTaskStatus(taskId, AgentStatus.FAILED)
             this.emit('task:failed', { taskId, error: result.error })
           }
         },
         (error) => {
+          this.activeTaskIds.delete(taskId)
           this.failedTaskCount += 1
+          this.recordTaskStatus(taskId, AgentStatus.FAILED)
           this.emit('task:failed', {
             taskId,
             error: error instanceof Error ? error.message : String(error)
@@ -281,10 +308,14 @@ export class AgentManager extends EventEmitter {
   // ============================================================================
 
   /**
-   * Get task status
+   * Get task status. Returns `AgentStatus.IDLE` for unknown/untracked task IDs rather than
+   * misreporting `'completed'`.
    */
   getTaskStatus(taskId: string): AgentStatus {
-    return (this.activeTaskIds.has(taskId) ? 'running' : 'completed') as AgentStatus
+    if (this.activeTaskIds.has(taskId)) {
+      return AgentStatus.RUNNING
+    }
+    return this.taskStatuses.get(taskId) ?? AgentStatus.IDLE
   }
 
   /**
@@ -399,6 +430,7 @@ export class AgentManager extends EventEmitter {
 
     this.taskObservers.clear()
     this.activeTaskIds.clear()
+    this.taskStatuses.clear()
     // Clear registries
     this.registry.clear()
     this.tools.clear()

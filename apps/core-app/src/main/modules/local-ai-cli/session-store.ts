@@ -1,7 +1,7 @@
 import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { isLocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { randomUUID } from 'node:crypto'
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm'
 import { scheduleDbWrite } from '../../db/db-write'
 import { localAiCliSessions } from '../../db/schema'
 import { databaseModule } from '../database'
@@ -173,15 +173,54 @@ export async function getLocalAiCliSession(
   return row ? asStoredSession(row) : null
 }
 
+const LEGACY_SINGLE_CONVERSATION_INDEX_NAME = 'uniq_local_ai_cli_sessions_conversation'
+
+async function hasLegacySingleConversationIndex(
+  executor: Pick<ReturnType<typeof databaseModule.getDb>, 'all'>
+): Promise<boolean> {
+  const rows = await executor.all<{ name: string }>(
+    sql`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'local_ai_cli_sessions' AND name = ${LEGACY_SINGLE_CONVERSATION_INDEX_NAME} LIMIT 1`
+  )
+  return rows.length > 0
+}
+
 export async function getLocalAiCliSessionForConversation(
-  conversationId: string
+  conversationId: string,
+  provider?: string
 ): Promise<StoredLocalAiCliSession | null> {
+  let normalizedProvider: LocalAiCliProviderId | null = null
+  if (provider !== undefined) {
+    normalizedProvider = normalizeLocalAiCliProviderId(provider)
+    if (!normalizedProvider) return null
+  }
+  const whereClause = normalizedProvider
+    ? and(
+        eq(localAiCliSessions.conversationId, conversationId),
+        eq(localAiCliSessions.provider, normalizedProvider)
+      )
+    : eq(localAiCliSessions.conversationId, conversationId)
   const [row] = await databaseModule
     .getDb()
     .select()
     .from(localAiCliSessions)
-    .where(eq(localAiCliSessions.conversationId, conversationId))
+    .where(whereClause)
+    .orderBy(desc(localAiCliSessions.lastSeenAt), desc(localAiCliSessions.updatedAt))
+    .limit(1)
   return row ? asStoredSession(row) : null
+}
+
+export async function listLocalAiCliSessionsForConversation(
+  conversationId: string
+): Promise<StoredLocalAiCliSession[]> {
+  const trimmedId = conversationId.trim()
+  if (!trimmedId) return []
+  const rows = await databaseModule
+    .getDb()
+    .select()
+    .from(localAiCliSessions)
+    .where(eq(localAiCliSessions.conversationId, trimmedId))
+    .orderBy(desc(localAiCliSessions.lastSeenAt), desc(localAiCliSessions.updatedAt))
+  return rows.map(asStoredSession)
 }
 
 export async function upsertLocalAiCliSession(
@@ -204,21 +243,46 @@ export async function upsertLocalAiCliSession(
           )
         )
 
-      const existingByConversation = conversationId
+      const existingByConversationProvider = conversationId
         ? (
             await tx
               .select()
               .from(localAiCliSessions)
-              .where(eq(localAiCliSessions.conversationId, conversationId))
+              .where(
+                and(
+                  eq(localAiCliSessions.conversationId, conversationId),
+                  eq(localAiCliSessions.provider, input.provider)
+                )
+              )
+              .orderBy(desc(localAiCliSessions.lastSeenAt), desc(localAiCliSessions.updatedAt))
+              .limit(1)
           )[0]
         : undefined
 
+      // Pre-0060 databases enforce a single-column UNIQUE index on conversation_id.
+      // Detach rows from other providers only when that legacy index is still present;
+      // post-0060 databases use UNIQUE(conversation_id, provider) so providers coexist.
+      if (conversationId && (await hasLegacySingleConversationIndex(tx))) {
+        await tx
+          .update(localAiCliSessions)
+          .set({ conversationId: null, updatedAt: now })
+          .where(
+            and(
+              eq(localAiCliSessions.conversationId, conversationId),
+              ne(localAiCliSessions.provider, input.provider)
+            )
+          )
+      }
+
       if (existingByNative) {
-        if (existingByConversation && existingByConversation.id !== existingByNative.id) {
+        if (
+          existingByConversationProvider &&
+          existingByConversationProvider.id !== existingByNative.id
+        ) {
           await tx
             .update(localAiCliSessions)
             .set({ conversationId: null, updatedAt: now })
-            .where(eq(localAiCliSessions.id, existingByConversation.id))
+            .where(eq(localAiCliSessions.id, existingByConversationProvider.id))
         }
         const [updated] = await tx
           .update(localAiCliSessions)
@@ -241,12 +305,12 @@ export async function upsertLocalAiCliSession(
         return asStoredSession(updated)
       }
 
-      if (existingByConversation) {
-        if (existingByConversation.origin === 'discovered') {
+      if (existingByConversationProvider) {
+        if (existingByConversationProvider.origin === 'discovered') {
           await tx
             .update(localAiCliSessions)
             .set({ conversationId: null, updatedAt: now })
-            .where(eq(localAiCliSessions.id, existingByConversation.id))
+            .where(eq(localAiCliSessions.id, existingByConversationProvider.id))
         } else {
           const [rotated] = await tx
             .update(localAiCliSessions)
@@ -255,13 +319,13 @@ export async function upsertLocalAiCliSession(
               provider: input.provider,
               projectRoot: input.projectRoot,
               nativeSessionId: input.nativeSessionId,
-              title: existingByConversation.title || title,
+              title: existingByConversationProvider.title || title,
               state: 'available',
               expectedHeadId: input.expectedHeadId ?? null,
               updatedAt: now,
               lastSeenAt: now
             })
-            .where(eq(localAiCliSessions.id, existingByConversation.id))
+            .where(eq(localAiCliSessions.id, existingByConversationProvider.id))
             .returning()
           if (!rotated) throw new Error('LOCAL_AI_CLI_SESSION_WRITE_FAILED')
           return asStoredSession(rotated)
@@ -324,44 +388,56 @@ export async function getExternalCliSessionForConversation(
 ): Promise<StoredLocalAiCliSession | null> {
   const trimmedId = conversationId.trim()
   if (!trimmedId) return null
-  const stored = await getLocalAiCliSessionForConversation(trimmedId)
-  if (!stored) return null
-  if (provider !== undefined) {
-    const normalized = normalizeLocalAiCliProviderId(provider)
-    if (!normalized || stored.provider !== normalized) {
-      return null
-    }
-  }
-  return stored
+  return await getLocalAiCliSessionForConversation(trimmedId, provider)
 }
 
 export async function clearExternalCliSessionForConversation(
-  conversationId: string
+  conversationId: string,
+  provider?: string
 ): Promise<boolean> {
   const trimmedId = conversationId.trim()
   if (!trimmedId) return false
+  let normalizedProvider: LocalAiCliProviderId | null = null
+  if (provider !== undefined) {
+    normalizedProvider = normalizeLocalAiCliProviderId(provider)
+    if (!normalizedProvider) return false
+  }
   const db = databaseModule.getDb()
   const now = Date.now()
   const mutated = await scheduleDbWrite('local-ai-cli-session.clear-conversation', () =>
     db.transaction(async (tx) => {
-      const [existing] = await tx
-        .select()
-        .from(localAiCliSessions)
-        .where(eq(localAiCliSessions.conversationId, trimmedId))
-      if (!existing) return null
-      if (existing.origin === 'discovered') {
-        await tx
-          .update(localAiCliSessions)
-          .set({ conversationId: null, updatedAt: now })
-          .where(eq(localAiCliSessions.id, existing.id))
-        return { id: existing.id, projectId: existing.projectId, type: 'upsert' as const }
+      const whereClause = normalizedProvider
+        ? and(
+            eq(localAiCliSessions.conversationId, trimmedId),
+            eq(localAiCliSessions.provider, normalizedProvider)
+          )
+        : eq(localAiCliSessions.conversationId, trimmedId)
+      const rows = await tx.select().from(localAiCliSessions).where(whereClause)
+      if (rows.length === 0) return []
+      const results: Array<{
+        id: string
+        projectId: string | null
+        type: LocalAiCliSessionMutation['type']
+      }> = []
+      for (const existing of rows) {
+        if (existing.origin === 'discovered') {
+          await tx
+            .update(localAiCliSessions)
+            .set({ conversationId: null, updatedAt: now })
+            .where(eq(localAiCliSessions.id, existing.id))
+          results.push({ id: existing.id, projectId: existing.projectId, type: 'upsert' })
+        } else {
+          await tx.delete(localAiCliSessions).where(eq(localAiCliSessions.id, existing.id))
+          results.push({ id: existing.id, projectId: existing.projectId, type: 'forget' })
+        }
       }
-      await tx.delete(localAiCliSessions).where(eq(localAiCliSessions.id, existing.id))
-      return { id: existing.id, projectId: existing.projectId, type: 'forget' as const }
+      return results
     })
   )
-  if (!mutated) return false
-  publishSessionMutation(mutated, mutated.type)
+  if (mutated.length === 0) return false
+  for (const item of mutated) {
+    publishSessionMutation(item, item.type)
+  }
   return true
 }
 

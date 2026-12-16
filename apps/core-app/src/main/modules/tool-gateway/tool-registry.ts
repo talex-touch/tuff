@@ -1,3 +1,4 @@
+import type { JsonSchema } from '@talex-touch/utils'
 import type {
   FormField,
   FormFieldType,
@@ -65,8 +66,19 @@ export interface ToolCallPlan {
   rememberKey: string
 }
 
+/** Surfaces where a gateway tool can safely execute. */
+export type ToolGatewaySurface = 'all' | 'home-ui' | 'workspace' | 'headless'
+
 export interface ToolDefinition {
   name: string
+  /** Optional display label for model tool catalogues (e.g. UnifiedToolCatalog). */
+  label?: string
+  /** Optional model-facing tool description. */
+  description?: string
+  /** Optional JSON schema for model-facing parameter validation. */
+  inputSchema?: JsonSchema
+  /** Optional surface suitability tags; omitted defaults to surface catalogue policy. */
+  surfaces?: readonly ToolGatewaySurface[]
   risk: ToolRisk
   /** One-line description shown on the confirmation card. */
   summarize: (args: Record<string, unknown>) => string

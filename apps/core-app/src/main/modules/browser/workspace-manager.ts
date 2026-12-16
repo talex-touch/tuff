@@ -6,7 +6,9 @@ import type {
   BrowserWorkspaceState
 } from '@talex-touch/utils/transport/sdk/domains/browser'
 import type { BrowserWindow, Input, WebContentsView } from 'electron'
+import type { BrowserAdblockService } from './adblock-service'
 import type { BrowserGuestContextMenuOptions } from './context-menu'
+import type { BrowserDarkModeService } from './dark-mode-service'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { attachBrowserGuestContextMenu } from './context-menu'
@@ -38,6 +40,8 @@ export interface BrowserWorkspaceDependencies {
   notifySnapshot?: (tabId: string, snapshot: string) => void
   focusAddress?: () => void
   contextMenu?: BrowserGuestContextMenuOptions
+  adblock?: Pick<BrowserAdblockService, 'registerGuest' | 'updateGuestUrl' | 'resetTabCount'>
+  darkMode?: Pick<BrowserDarkModeService, 'attachGuest'>
   now?: () => number
   /** Maximum live background/foreground WebContentsView guests retained at once. */
   maxWarmGuests?: number
@@ -360,6 +364,7 @@ export class BrowserWorkspaceManager {
     this.tab(id)
     const index = this.tabs.findIndex((tab) => tab.id === id)
     this.closeGuest(id)
+    this.deps.adblock?.resetTabCount(id)
     this.tabs.splice(index, 1)
     if (!this.tabs.length) this.tabs.push(this.blankTab())
     if (this.activeTabId === id)
@@ -398,6 +403,7 @@ export class BrowserWorkspaceManager {
     const isRemote = Boolean(url && (url.startsWith('https://') || url.startsWith('http://')))
     if (!isRemote) {
       this.closeGuest(id)
+      this.deps.adblock?.resetTabCount(id)
       if (!url) {
         Object.assign(tab, this.blankTab(id))
       }
@@ -604,6 +610,12 @@ export class BrowserWorkspaceManager {
       block(event, event.url)
     )
     on('will-attach-webview', (event: { preventDefault: () => void }) => event.preventDefault())
+    if (this.deps.adblock) {
+      guest.disposers.push(this.deps.adblock.registerGuest(wc.id, tab.id, tab.url))
+    }
+    if (this.deps.darkMode) {
+      guest.disposers.push(this.deps.darkMode.attachGuest(wc))
+    }
     if (this.deps.contextMenu) {
       guest.disposers.push(
         attachBrowserGuestContextMenu({
@@ -736,6 +748,7 @@ export class BrowserWorkspaceManager {
       if (current() && isAllowedGuestNavigationUrl(url)) {
         tab.url = url
         tab.error = null
+        this.deps.adblock?.updateGuestUrl(wc.id, url, false)
         this.updateHistory(tab)
         this.changed()
       }

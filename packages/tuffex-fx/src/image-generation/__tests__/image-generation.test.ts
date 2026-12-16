@@ -615,11 +615,12 @@ describe('strength', () => {
     const canvas = wrapper.element.querySelector('.image-gen-shader') as HTMLCanvasElement
     expect(canvas.style.opacity).toBe('1')
 
-    const uniforms = three.state.materials[0]!.uniforms
     const base = PRESETS['pixels-organic'].modes.dark.intensity
     await vi.waitFor(() => {
+      const uniforms = three.state.materials[0]?.uniforms
+      expect(uniforms).toBeDefined()
       // 1 + (1.5 - 1) * 2.2 → the shader-side intensity push, no opacity change.
-      expect(uniforms.u_intensity!.value).toBeCloseTo(base * 2.1, 5)
+      expect(uniforms!.u_intensity!.value).toBeCloseTo(base * 2.1, 5)
     })
     expect(canvas.style.opacity).toBe('1')
     wrapper.unmount()

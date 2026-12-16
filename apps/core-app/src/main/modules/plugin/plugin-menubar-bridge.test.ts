@@ -1,3 +1,4 @@
+import type { Mock } from 'vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   formatHostTickerText,
@@ -12,14 +13,14 @@ vi.mock('electron', () => ({
 }))
 
 function createMockTray(): PluginMenuBarTrayHandle & {
-  setTitle: ReturnType<typeof vi.fn>
-  setToolTip: ReturnType<typeof vi.fn>
-  destroy: ReturnType<typeof vi.fn>
+  setTitle: Mock<(title: string) => void>
+  setToolTip: Mock<(tooltip: string) => void>
+  destroy: Mock<() => void>
 } {
   return {
-    setTitle: vi.fn(),
-    setToolTip: vi.fn(),
-    destroy: vi.fn()
+    setTitle: vi.fn<(title: string) => void>(),
+    setToolTip: vi.fn<(tooltip: string) => void>(),
+    destroy: vi.fn<() => void>()
   }
 }
 

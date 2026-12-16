@@ -2873,7 +2873,12 @@ describe('appProvider rebuild maintenance', () => {
       const { appProvider } = await loadSubject()
       const privateProvider = asPrivateProvider(appProvider)
       privateProvider._runStartupBackfill = vi.fn(async () => undefined)
-      vi.spyOn(privateProvider as never, '_setLastBackfillTime').mockResolvedValue(undefined)
+      vi.spyOn(
+        privateProvider as unknown as {
+          _setLastBackfillTime: (...args: unknown[]) => Promise<void>
+        },
+        '_setLastBackfillTime'
+      ).mockResolvedValue(undefined)
       const appPath = 'C:\\Start\\Example App.lnk'
       const appId = 'shortcut:c:\\program files\\example\\example.exe|'
       const dbApp = createAppSearchRow(48, appPath, 'Example App')
@@ -3084,7 +3089,10 @@ describe('appProvider rebuild maintenance', () => {
       title: 'First App'
     }
     privateProvider._runStartupBackfill = vi.fn(() => backfill.promise)
-    vi.spyOn(privateProvider as never, '_setLastBackfillTime').mockResolvedValue(undefined)
+    vi.spyOn(
+      privateProvider as unknown as { _setLastBackfillTime: (...args: unknown[]) => Promise<void> },
+      '_setLastBackfillTime'
+    ).mockResolvedValue(undefined)
     privateProvider.buildIndexedSourceRecordBatches = vi.fn(async function* () {
       yield { sourceId: 'app-provider', records: [firstRecord] }
     })
@@ -3181,7 +3189,10 @@ describe('appProvider rebuild maintenance', () => {
       if (delta.action === 'delete' && delta.stableKey) visibleStableKeys.delete(delta.stableKey)
     })
     privateProvider._runStartupBackfill = vi.fn(() => backfill.promise)
-    vi.spyOn(privateProvider as never, '_setLastBackfillTime').mockResolvedValue(undefined)
+    vi.spyOn(
+      privateProvider as unknown as { _setLastBackfillTime: (...args: unknown[]) => Promise<void> },
+      '_setLastBackfillTime'
+    ).mockResolvedValue(undefined)
     let snapshot = 0
     privateProvider.buildIndexedSourceRecordBatches = vi.fn(async function* () {
       snapshot += 1
@@ -3344,8 +3355,13 @@ describe('appProvider rebuild maintenance', () => {
       privateProvider.startupBackfillWritesDeferred = true
     })
     const stamp = vi
-      .spyOn(privateProvider as never, '_setLastBackfillTime')
-      .mockResolvedValue(undefined as never)
+      .spyOn(
+        privateProvider as unknown as {
+          _setLastBackfillTime: (...args: unknown[]) => Promise<void>
+        },
+        '_setLastBackfillTime'
+      )
+      .mockResolvedValue(undefined)
     privateProvider.buildIndexedSourceRecordBatches = vi.fn(async function* () {
       yield { sourceId: 'app-provider', records: [] }
     })

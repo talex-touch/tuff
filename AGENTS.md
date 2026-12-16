@@ -9,7 +9,7 @@ Work directly from the user's confirmed scope and the repository's engineering g
 - Shared engineering guides live under `docs/engineering/specs/guides/`; product plans remain under `docs/plan-prd/`.
 - `docs/comet/` preserves pre-exit requirements, specifications, verification evidence, and delivery records. Keep those records read-only; they do not define the current execution workflow or prove that a new change has passed acceptance.
 - Read `docs/engineering/workflow/backlog.md` and the relevant handoff before resuming frozen work. Confirm its current scope and acceptance criteria without changing the historical task record.
-- Check the current branch/worktree before writing and verify changed behavior in its actual runtime. Git commit, merge, push, PR creation, and release require explicit user authorization.
+- Check the current branch/worktree before writing and verify changed behavior in its actual runtime. Follow the Delivery self-check & Git autonomy rules below for committing, pushing, merging, and releasing.
 - Preserve concurrent changes, engineering records, and user configuration. Do not copy local runtime/logs into formal artifacts.
 
 ## Branch and merge discipline
@@ -17,6 +17,16 @@ Work directly from the user's confirmed scope and the repository's engineering g
 - Normal feature, fix, docs, and maintenance work MUST start from `origin/master` on a `task/<type>/<slug>` branch. Do not develop or commit directly on `master` or `stage`.
 - Push the task branch and open a pull request into `master`; required checks MUST pass before merging. Direct pushes to protected long-lived branches are not the normal landing path.
 - After the PR is merged, delete the task branch only when no active work still depends on it. Release version bumps and beta/stable tags continue to follow `docs/engineering/specs/guides/branch-and-release.md`.
+
+### Delivery self-check & Git autonomy
+
+- **Task branch commit & push (proactive when green)**: On an isolated `task/<type>/<slug>` branch, once implementation and scoped verification pass (typecheck/lint/tests, `git diff --check`, `pnpm check branch-policy` OK, zero secrets or runtime logs staged), agents SHOULD proactively commit (conventional commit) and push the task branch (`git push -u origin task/<type>/<slug>`) without blocking for permission — especially when remote test runners (e.g. `workmac`), CI, or PR review need the pushed ref. Never force-push shared branches or push unverified/broken state.
+- **High-impact landing gates (explicit user authorization required)**: Merging into `master` or `stage`, force-pushing, deleting branches others may depend on, and cutting releases/tags (`vX.Y.Z` / `-beta.n` per `docs/engineering/specs/guides/branch-and-release.md`) ALWAYS require explicit user authorization.
+- **End-of-task delivery self-check**: Before wrapping up any code/docs task, run this 4-step self-check and either execute the safe step or ask concisely:
+  1. **Commit & push**: Self-check whether changes are complete and verified on a `task/<type>/<slug>` branch. If green, proactively commit and push `origin/task/<type>/<slug>`; if WIP, blocked, or on a non-task branch, hold and explain why.
+  2. **PR & remote verification**: If remote verification (e.g. `workmac`) or PR updates were requested, run them against the pushed ref; otherwise ask concisely whether to open a PR against `master`.
+  3. **Branch convergence & merge**: Once PR checks/reviews are green (or related task branches are ready), proactively ask whether to converge/merge into `master` and clean up merged task branches.
+  4. **Release / beta cut**: When user-facing changes have converged on `master`, proactively ask whether to cut a beta (`stage` `--ff-only` catch-up + `-beta.n`) or stable release (`vX.Y.Z` with `notes/update_<version>.{en,zh}.md`).
 
 
 Project Skill roots are `.omp/skills/`, `.claude/skills/`, and `.agents/skills/`; Codex-specific hooks and rules remain under `.codex/`.

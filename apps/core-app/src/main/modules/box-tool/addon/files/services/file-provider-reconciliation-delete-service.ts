@@ -1,7 +1,7 @@
 import type {
   IndexedWriteDeleteExecutorResult,
   IndexedWriteDeleteRecord
-} from '../../../search-engine/indexing-write-delete-executor-service'
+} from '@talex-touch/utils/search'
 
 export interface FileProviderReconciliationDeleteResult<TRecord extends IndexedWriteDeleteRecord> {
   deleted: TRecord[]

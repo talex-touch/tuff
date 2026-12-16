@@ -51,8 +51,34 @@ export interface BrowserSideState {
   error: string | null
 }
 
+export type BrowserDarkModeMode = 'off' | 'auto' | 'force'
+
+export interface BrowserAdblockState {
+  enabled: boolean
+  disabledHosts: string[]
+  customRules: string[]
+  ruleCount: number
+  /** Blocked subresource counts keyed by tab id (and `'side'` for the side browser). */
+  blockedByTab: Record<string, number>
+  totalBlocked: number
+}
+
+export interface BrowserDarkModeState {
+  mode: BrowserDarkModeMode
+  excludedHosts: string[]
+  hostDark: boolean
+}
+
+export interface BrowserProtectionState {
+  /** Monotonic within the owning main-process session. */
+  revision: number
+  adblock: BrowserAdblockState
+  darkMode: BrowserDarkModeState
+}
+
 const api = defineEvent('browser').module('workspace')
 const sideApi = defineEvent('browser').module('side')
+const protectionApi = defineEvent('browser').module('protection')
 
 export const BrowserEvents = {
   getState: api.event('get').define<void, BrowserWorkspaceState>(),
@@ -82,6 +108,13 @@ export const BrowserEvents = {
   sideClose: sideApi.event('close').define<void, BrowserSideState>(),
   sideChanged: defineEvent('browser').module('push').event('side-changed').define<BrowserSideState, void>(),
   sideSnapshot: defineEvent('browser').module('push').event('side-snapshot').define<{ snapshot: string }, void>(),
+  getProtectionState: protectionApi.event('get').define<void, BrowserProtectionState>(),
+  setAdblockEnabled: protectionApi.event('adblock-set-enabled').define<{ enabled: boolean }, BrowserProtectionState>(),
+  toggleAdblockHost: protectionApi.event('adblock-toggle-host').define<{ host: string, disabled?: boolean }, BrowserProtectionState>(),
+  setAdblockCustomRules: protectionApi.event('adblock-set-custom-rules').define<{ rules: string[] }, BrowserProtectionState>(),
+  setDarkMode: protectionApi.event('dark-mode-set').define<{ mode: BrowserDarkModeMode }, BrowserProtectionState>(),
+  toggleDarkModeHost: protectionApi.event('dark-mode-toggle-host').define<{ host: string, excluded?: boolean }, BrowserProtectionState>(),
+  protectionChanged: defineEvent('browser').module('push').event('protection-changed').define<BrowserProtectionState, void>(),
 } as const
 
 export interface BrowserSdk {
@@ -112,6 +145,13 @@ export interface BrowserSdk {
   sideClose: () => Promise<BrowserSideState>
   onSideChanged: (listener: (state: BrowserSideState) => void) => () => void
   onSideSnapshot: (listener: (payload: { snapshot: string }) => void) => () => void
+  getProtectionState: () => Promise<BrowserProtectionState>
+  setAdblockEnabled: (enabled: boolean) => Promise<BrowserProtectionState>
+  toggleAdblockHost: (host: string, disabled?: boolean) => Promise<BrowserProtectionState>
+  setAdblockCustomRules: (rules: string[]) => Promise<BrowserProtectionState>
+  setDarkMode: (mode: BrowserDarkModeMode) => Promise<BrowserProtectionState>
+  toggleDarkModeHost: (host: string, excluded?: boolean) => Promise<BrowserProtectionState>
+  onProtectionChanged: (listener: (state: BrowserProtectionState) => void) => () => void
 }
 
 export function createBrowserSdk(transport: Pick<ITuffTransport, 'send' | 'on'>): BrowserSdk {
@@ -143,5 +183,12 @@ export function createBrowserSdk(transport: Pick<ITuffTransport, 'send' | 'on'>)
     sideClose: () => transport.send(BrowserEvents.sideClose),
     onSideChanged: listener => transport.on(BrowserEvents.sideChanged, listener),
     onSideSnapshot: listener => transport.on(BrowserEvents.sideSnapshot, listener),
+    getProtectionState: () => transport.send(BrowserEvents.getProtectionState),
+    setAdblockEnabled: enabled => transport.send(BrowserEvents.setAdblockEnabled, { enabled }),
+    toggleAdblockHost: (host, disabled) => transport.send(BrowserEvents.toggleAdblockHost, disabled === undefined ? { host } : { host, disabled }),
+    setAdblockCustomRules: rules => transport.send(BrowserEvents.setAdblockCustomRules, { rules }),
+    setDarkMode: mode => transport.send(BrowserEvents.setDarkMode, { mode }),
+    toggleDarkModeHost: (host, excluded) => transport.send(BrowserEvents.toggleDarkModeHost, excluded === undefined ? { host } : { host, excluded }),
+    onProtectionChanged: listener => transport.on(BrowserEvents.protectionChanged, listener),
   }
 }

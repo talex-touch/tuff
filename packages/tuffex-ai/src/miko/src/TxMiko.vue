@@ -420,7 +420,7 @@ onMounted(() => {
     preloadTimer = null
     preloadIdleId = null
     for (const load of [...Object.values(stateLoaders), fallbackLoader])
-      load()
+      void load().catch(() => {})
   }
   if (typeof requestIdleCallback === 'function')
     preloadIdleId = requestIdleCallback(preloadStates)

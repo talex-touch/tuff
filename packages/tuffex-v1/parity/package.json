@@ -11,9 +11,14 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@talex-touch/tuffex-v1-ai": "workspace:*",
+    "@talex-touch/tuffex-v1-charts": "workspace:*",
+    "@talex-touch/tuffex-v1-editors": "workspace:*",
+    "@talex-touch/tuffex-v1-fx": "workspace:*",
     "@talex-touch/tuffex-v1-machines": "workspace:*",
     "@talex-touch/tuffex-v1-react": "workspace:*",
     "@talex-touch/tuffex-v1-styles": "workspace:*",
+    "@talex-touch/tuffex-v1-terminal": "workspace:*",
     "@talex-touch/tuffex-v1-tokens": "workspace:*",
     "@talex-touch/tuffex-v1-vue": "workspace:*",
     "@talex-touch/tuffex-v1-wc": "workspace:*",

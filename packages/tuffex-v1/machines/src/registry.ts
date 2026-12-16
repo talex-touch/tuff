@@ -1,4 +1,4 @@
-import type { TxComponentMeta } from './meta.js'
+import type { TxComponentMeta, TxV1VerticalPackageMeta } from './meta.js'
 import { TX_V1_DISPLAY_EXTRA_META } from './machines-display.js'
 import { TX_V1_FORMS_EXTRA_META } from './machines-forms.js'
 import { TX_V1_OVERLAY_EXTRA_META } from './machines-overlay.js'
@@ -58,6 +58,27 @@ export function buildTuffexV1Registry(): TuffexV1Registry {
   }
 }
 
+export interface TuffexV1FullRegistry extends TuffexV1Registry {
+  readonly verticalPackageCount: number
+  readonly verticalComponentCount: number
+  readonly totalComponentCount: number
+  readonly verticals: readonly TxV1VerticalPackageMeta[]
+}
+
+export function composeTuffexV1FullRegistry(
+  verticals: readonly TxV1VerticalPackageMeta[],
+): TuffexV1FullRegistry {
+  const base = buildTuffexV1Registry()
+  const verticalComponentCount = verticals.reduce((sum, pkg) => sum + pkg.components.length, 0)
+  return {
+    ...base,
+    verticalPackageCount: verticals.length,
+    verticalComponentCount,
+    totalComponentCount: base.count + verticalComponentCount,
+    verticals,
+  }
+}
+
 export interface TuffexMarkupDiagnostic {
   readonly rule:
     | 'no-style-block'
@@ -81,14 +102,14 @@ const ENUM_ATTR_ALLOWLIST: Readonly<Record<string, ReadonlySet<string>>> = {
   surface: new Set(TX_SURFACES),
 }
 
-const CHROME_COMPONENTS = new Set(
-  TX_V1_COMPONENT_META
-    .filter(meta => meta.surfaceRole === 'chrome')
-    .flatMap(meta => [meta.name, meta.tagName]),
-)
-
-const ALL_COMPONENT_NAMES = new Set(
-  TX_V1_COMPONENT_META.flatMap(meta => [meta.name, meta.tagName]),
+const CORE_COMPONENT_LOOKUP: ReadonlyMap<
+  string,
+  Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>
+> = new Map(
+  TX_V1_COMPONENT_META.flatMap(meta => [
+    [meta.name, meta] as const,
+    [meta.tagName, meta] as const,
+  ]),
 )
 
 /**
@@ -96,8 +117,151 @@ const ALL_COMPONENT_NAMES = new Set(
  * Detects hand-written <style> blocks, raw hex literals in markup, invalid enum props,
  * and structural chrome/content surface violations (e.g. `surface="refraction"` on a content component).
  */
-export function validateTuffexV1Markup(source: string): TuffexMarkupValidationResult {
+interface ParsedOpeningTag {
+  readonly tagName: string
+  readonly attrs: readonly { readonly name: string, readonly value: string }[]
+}
+
+const VALIDATED_ATTR_NAMES = new Set(['size', 'tone', 'variant', 'validation', 'surface', 'role', 'blur'])
+
+function scanOpeningTags(source: string): ParsedOpeningTag[] {
+  const tags: ParsedOpeningTag[] = []
+  const len = source.length
+  let i = 0
+
+  while (i < len) {
+    const lt = source.indexOf('<', i)
+    const mustache = source.indexOf('{{', i)
+    if (mustache !== -1 && (lt === -1 || mustache < lt)) {
+      // Match @vue/compiler-core's stateInterpolation tokenizer: Vue terminates `{{ ... }}`
+      // at the first `}}` regardless of JS quotes, regexes, or comments inside the expression.
+      const mustacheEnd = source.indexOf('}}', mustache + 2)
+      i = mustacheEnd === -1 ? mustache + 2 : mustacheEnd + 2
+      continue
+    }
+    if (lt === -1)
+      break
+    if (source.startsWith('<!--', lt)) {
+      const commentEnd = source.indexOf('-->', lt + 4)
+      i = commentEnd === -1 ? len : commentEnd + 3
+      continue
+    }
+    const nextCh = source[lt + 1]
+    if (!nextCh || nextCh === '/' || nextCh === '!' || nextCh === '?') {
+      i = lt + 1
+      continue
+    }
+
+    let cursor = lt + 1
+    while (cursor < len && /[\w:-]/.test(source[cursor]!)) {
+      cursor += 1
+    }
+    const tagName = source.slice(lt + 1, cursor)
+    const afterTag = source[cursor]
+    const validTagBoundary = afterTag === '>'
+      || (afterTag === '/' && source[cursor + 1] === '>')
+      || (afterTag !== undefined && /\s/.test(afterTag))
+    if (!/^[A-Z][\w:-]*$/i.test(tagName) || !validTagBoundary) {
+      i = Math.max(lt + 1, cursor)
+      continue
+    }
+    const isTuffexTag = /^(?:Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)$/.test(tagName)
+
+    const attrs: Array<{ readonly name: string, readonly value: string }> = []
+    let selfClosing = false
+    while (cursor < len) {
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (cursor >= len)
+        break
+      const ch = source[cursor]!
+      if (ch === '>') {
+        cursor += 1
+        break
+      }
+      if (ch === '/' && source[cursor + 1] === '>') {
+        selfClosing = true
+        cursor += 2
+        break
+      }
+
+      const nameStart = cursor
+      while (cursor < len && !/[\s=/>]/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      const attrName = source.slice(nameStart, cursor)
+      if (!attrName) {
+        cursor += 1
+        continue
+      }
+
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (source[cursor] !== '=') {
+        continue
+      }
+      cursor += 1
+      while (cursor < len && /\s/.test(source[cursor]!)) {
+        cursor += 1
+      }
+      if (cursor >= len)
+        break
+
+      const quote = source[cursor]
+      let attrValue = ''
+      if (quote === '"' || quote === '\'') {
+        cursor += 1
+        const valStart = cursor
+        while (cursor < len && source[cursor] !== quote) {
+          cursor += 1
+        }
+        attrValue = source.slice(valStart, cursor)
+        if (cursor < len && source[cursor] === quote) {
+          cursor += 1
+        }
+      }
+      else {
+        const valStart = cursor
+        while (cursor < len && !/[\s/>]/.test(source[cursor]!)) {
+          cursor += 1
+        }
+        attrValue = source.slice(valStart, cursor)
+      }
+      if (isTuffexTag) {
+        attrs.push({ name: attrName, value: attrValue })
+      }
+    }
+
+    if (isTuffexTag) {
+      tags.push({ tagName, attrs })
+    }
+    else if (!selfClosing && (tagName.toLowerCase() === 'script' || tagName.toLowerCase() === 'style')) {
+      const closePattern = new RegExp(`</${tagName}\\s*>`, 'i')
+      const closeMatch = closePattern.exec(source.slice(cursor))
+      cursor = closeMatch ? cursor + closeMatch.index + closeMatch[0].length : len
+    }
+    i = cursor
+  }
+
+  return tags
+}
+
+export function validateTuffexV1Markup(
+  source: string,
+  extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>[] = [],
+): TuffexMarkupValidationResult {
   const diagnostics: TuffexMarkupDiagnostic[] = []
+  const componentLookup = extraComponents.length > 0
+    ? new Map([
+        ...CORE_COMPONENT_LOOKUP.entries(),
+        ...extraComponents.flatMap(meta => [
+          [meta.name, meta] as const,
+          [meta.tagName, meta] as const,
+        ]),
+      ])
+    : CORE_COMPONENT_LOOKUP
 
   if (/<style\b/i.test(source)) {
     diagnostics.push({
@@ -116,18 +280,24 @@ export function validateTuffexV1Markup(source: string): TuffexMarkupValidationRe
     })
   }
 
-  const tagPattern = /<(Tx[A-Z][A-Za-z0-9]*|tx-[a-z0-9-]+)(?:\s([^>]*))?>/g
-  for (const match of source.matchAll(tagPattern)) {
-    const tag = match[1]!
-    const attrs = match[2] ?? ''
-    if (!ALL_COMPONENT_NAMES.has(tag))
+  for (const { tagName: tag, attrs } of scanOpeningTags(source)) {
+    const componentMeta = componentLookup.get(tag)
+    if (!componentMeta)
       continue
 
-    const attrPattern = /\b(size|tone|variant|validation|surface)\s*=\s*["']([^"']+)["']/g
-    for (const attrMatch of attrs.matchAll(attrPattern)) {
-      const attrName = attrMatch[1]!
-      const attrValue = attrMatch[2]!
-      const allowed = ENUM_ATTR_ALLOWLIST[attrName]
+    const declaredRoles = componentMeta.propEnums?.role
+    const explicitRole = attrs.find(attr => attr.name === 'role')?.value
+    const effectiveRole = declaredRoles && explicitRole && declaredRoles.includes(explicitRole)
+      ? explicitRole
+      : componentMeta.surfaceRole
+
+    for (const { name: attrName, value: attrValue } of attrs) {
+      if (!VALIDATED_ATTR_NAMES.has(attrName))
+        continue
+      const componentEnum = componentMeta.propEnums?.[attrName]
+      const allowed = componentEnum
+        ? new Set(componentEnum)
+        : ENUM_ATTR_ALLOWLIST[attrName]
       if (allowed && !allowed.has(attrValue)) {
         diagnostics.push({
           rule: 'invalid-enum-value',
@@ -135,7 +305,7 @@ export function validateTuffexV1Markup(source: string): TuffexMarkupValidationRe
           message: `Invalid ${attrName}="${attrValue}" on <${tag}>. Allowed: ${Array.from(allowed).join(', ')}.`,
         })
       }
-      if (attrName === 'surface' && attrValue === 'refraction' && !CHROME_COMPONENTS.has(tag)) {
+      if (attrName === 'surface' && attrValue === 'refraction' && effectiveRole !== 'chrome') {
         diagnostics.push({
           rule: 'chrome-only-refraction',
           severity: 'warning',

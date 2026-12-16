@@ -1,22 +1,47 @@
 #!/usr/bin/env tsx
+import { realpathSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import {
   COREAPP_VISIBLE_EXPERIENCE_EVIDENCE_SCHEMA,
+  COREAPP_VISIBLE_EXPERIENCE_SURFACES,
   verifyCoreAppVisibleExperienceManifest
 } from '../src/main/modules/platform/coreapp-visible-experience-evidence'
 import type {
+  CoreAppVisibleExperienceGate,
   CoreAppVisibleExperienceGateOptions,
   CoreAppVisibleExperienceManifest
 } from '../src/main/modules/platform/coreapp-visible-experience-evidence'
 
-interface CliOptions extends CoreAppVisibleExperienceGateOptions {
+export const RETIRED_VISIBLE_EXPERIENCE_SURFACE_IDS = [
+  'assistant-floating-ball-entry',
+  'assistant-screenshot-translate'
+] as const
+
+export const ACTIVE_VISIBLE_EXPERIENCE_SURFACE_IDS = new Set<string>(
+  COREAPP_VISIBLE_EXPERIENCE_SURFACES.map((surface) => surface.id)
+)
+
+const RETIRED_SURFACE_ID_SET = new Set<string>(RETIRED_VISIBLE_EXPERIENCE_SURFACE_IDS)
+
+export interface VisibleExperienceVerifyCliOptions extends CoreAppVisibleExperienceGateOptions {
   input?: string
   requireExistingArtifacts?: boolean
   requireCurrentVersion?: boolean
+  rejectRetiredSurfaces?: boolean
   requireNonEmptyArtifacts?: boolean
   pretty: boolean
+}
+
+export interface VisibleExperienceVerifyEvaluation {
+  manifest: CoreAppVisibleExperienceManifest
+  gate: CoreAppVisibleExperienceGate
+  activeSurfaceCount: number
+  retiredSurfaceIds: string[]
+  unknownSurfaceIds: string[]
+  duplicateSurfaceIds: string[]
 }
 
 function printUsage(): void {
@@ -30,16 +55,17 @@ Options:
   --requireVisualArtifacts    Require screenshot/recording artifacts for visual surfaces.
   --requireCheckedEvidence    Require every required evidence checklist item to be checked.
   --requireEvidenceTags       Require every required evidence tag, such as AI-STABLE ids, to be checked.
-  --requireCurrentVersion     Require manifest baselineVersion to match this CoreApp package.
-  --requireExistingArtifacts  Require every referenced artifact path to exist on disk.
-  --requireNonEmptyArtifacts  Require referenced artifact paths to be non-empty files.
+  --requireCurrentVersion     Require manifest baselineVersion to match this CoreApp package and reject retired surfaces.
+  --rejectRetiredSurfaces     Reject retired Assistant surfaces even when checking a historical baseline.
+  --requireExistingArtifacts  Require every referenced active-surface artifact path to exist on disk.
+  --requireNonEmptyArtifacts  Require referenced active-surface artifact paths to be non-empty files.
   --compact                   Print single-line JSON.
   --help                      Show this help.
 `)
 }
 
-function parseArgs(argv: string[]): CliOptions | null {
-  const options: CliOptions = {
+export function parseArgs(argv: string[]): VisibleExperienceVerifyCliOptions | null {
+  const options: VisibleExperienceVerifyCliOptions = {
     pretty: true
   }
 
@@ -51,8 +77,10 @@ function parseArgs(argv: string[]): CliOptions | null {
       printUsage()
       return null
     }
-    if (arg === '--input' && argv[i + 1]) {
-      options.input = argv[++i]
+    if (arg === '--input') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --input')
+      options.input = value
       continue
     }
     if (arg === '--requireAllPassed') {
@@ -78,6 +106,10 @@ function parseArgs(argv: string[]): CliOptions | null {
     }
     if (arg === '--requireCurrentVersion') {
       options.requireCurrentVersion = true
+      continue
+    }
+    if (arg === '--rejectRetiredSurfaces') {
+      options.rejectRetiredSurfaces = true
       continue
     }
     if (arg === '--requireExistingArtifacts') {
@@ -110,12 +142,12 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
-async function readInput(options: CliOptions): Promise<string> {
+async function readInput(options: VisibleExperienceVerifyCliOptions): Promise<string> {
   if (options.input) return readFile(options.input, 'utf8')
   return readStdin()
 }
 
-function parseManifest(raw: string): CoreAppVisibleExperienceManifest {
+export function parseManifest(raw: string): CoreAppVisibleExperienceManifest {
   const parsed = JSON.parse(raw) as unknown
   if (!parsed || typeof parsed !== 'object')
     throw new Error('CoreApp visible experience manifest JSON must be an object')
@@ -143,20 +175,100 @@ function parseManifest(raw: string): CoreAppVisibleExperienceManifest {
   }
 }
 
-function collectArtifactPaths(manifest: CoreAppVisibleExperienceManifest): string[] {
+export function inspectManifestSurfaces(manifest: CoreAppVisibleExperienceManifest): {
+  activeSurfaceCount: number
+  retiredSurfaceIds: string[]
+  unknownSurfaceIds: string[]
+  duplicateSurfaceIds: string[]
+} {
+  const seen = new Set<string>()
+  const duplicateSurfaceIds: string[] = []
+  const retiredSurfaceIds: string[] = []
+  const unknownSurfaceIds: string[] = []
+  let activeSurfaceCount = 0
+
+  for (const item of manifest.surfaces) {
+    const id = typeof item.id === 'string' ? item.id.trim() : ''
+    if (seen.has(id)) {
+      if (!duplicateSurfaceIds.includes(id)) duplicateSurfaceIds.push(id)
+      continue
+    }
+    seen.add(id)
+
+    if (ACTIVE_VISIBLE_EXPERIENCE_SURFACE_IDS.has(id)) {
+      activeSurfaceCount += 1
+    } else if (RETIRED_SURFACE_ID_SET.has(id)) {
+      retiredSurfaceIds.push(id)
+    } else {
+      unknownSurfaceIds.push(id)
+    }
+  }
+
+  return {
+    activeSurfaceCount,
+    retiredSurfaceIds,
+    unknownSurfaceIds,
+    duplicateSurfaceIds
+  }
+}
+
+export function validateSurfaceRegistry(
+  manifest: CoreAppVisibleExperienceManifest,
+  options: Pick<
+    VisibleExperienceVerifyCliOptions,
+    'requireCurrentVersion' | 'rejectRetiredSurfaces'
+  >
+): {
+  failures: string[]
+  activeSurfaceCount: number
+  retiredSurfaceIds: string[]
+  unknownSurfaceIds: string[]
+  duplicateSurfaceIds: string[]
+} {
+  const inspection = inspectManifestSurfaces(manifest)
+  const failures: string[] = []
+
+  for (const id of inspection.duplicateSurfaceIds) {
+    failures.push(`Duplicate visible experience surface item: ${id}`)
+  }
+
+  for (const id of inspection.unknownSurfaceIds) {
+    failures.push(`Unknown visible experience surface item: ${id}`)
+  }
+
+  if (options.requireCurrentVersion || options.rejectRetiredSurfaces) {
+    for (const id of inspection.retiredSurfaceIds) {
+      failures.push(
+        `Retired visible experience surface item must be removed from current-version manifest: ${id}`
+      )
+    }
+  }
+
+  return {
+    failures,
+    ...inspection
+  }
+}
+
+export function collectArtifactPaths(manifest: CoreAppVisibleExperienceManifest): string[] {
   return [
     ...new Set(
-      manifest.surfaces.flatMap((item) => [
-        ...item.artifactPaths,
-        ...Object.values(item.evidenceTagArtifacts ?? {}).flat()
-      ])
+      manifest.surfaces
+        .filter((item) => ACTIVE_VISIBLE_EXPERIENCE_SURFACE_IDS.has(item.id))
+        .flatMap((item) => [
+          ...item.artifactPaths,
+          ...Object.values(item.evidenceTagArtifacts ?? {}).flat()
+        ])
     )
   ].filter((artifactPath) => artifactPath.trim())
 }
 
-async function validateArtifactFiles(
+export async function validateArtifactFiles(
   manifest: CoreAppVisibleExperienceManifest,
-  options: CliOptions
+  options: Pick<
+    VisibleExperienceVerifyCliOptions,
+    'input' | 'requireExistingArtifacts' | 'requireNonEmptyArtifacts'
+  >
 ): Promise<string[]> {
   if (!options.requireExistingArtifacts && !options.requireNonEmptyArtifacts) return []
 
@@ -181,16 +293,24 @@ async function validateArtifactFiles(
   return failures
 }
 
-async function validateCurrentVersion(
+export async function readCurrentCoreAppVersion(
+  packageJsonUrl: URL = new URL('../package.json', import.meta.url)
+): Promise<string> {
+  const packageJson = JSON.parse(await readFile(packageJsonUrl, 'utf8')) as { version?: unknown }
+  return typeof packageJson.version === 'string' ? packageJson.version.trim() : ''
+}
+
+export async function validateCurrentVersion(
   manifest: CoreAppVisibleExperienceManifest,
-  options: CliOptions
+  options: Pick<VisibleExperienceVerifyCliOptions, 'requireCurrentVersion'>,
+  currentVersionOverride?: string
 ): Promise<string[]> {
   if (!options.requireCurrentVersion) return []
 
-  const packageJson = JSON.parse(
-    await readFile(new URL('../package.json', import.meta.url), 'utf8')
-  ) as { version?: unknown }
-  const currentVersion = typeof packageJson.version === 'string' ? packageJson.version.trim() : ''
+  const currentVersion =
+    typeof currentVersionOverride === 'string'
+      ? currentVersionOverride.trim()
+      : await readCurrentCoreAppVersion()
   if (!currentVersion) {
     return ['Current CoreApp package version is unavailable']
   }
@@ -201,22 +321,53 @@ async function validateCurrentVersion(
   ]
 }
 
+export async function evaluateVisibleExperienceManifest(
+  manifest: CoreAppVisibleExperienceManifest,
+  options: VisibleExperienceVerifyCliOptions,
+  currentVersionOverride?: string
+): Promise<VisibleExperienceVerifyEvaluation> {
+  const gate = verifyCoreAppVisibleExperienceManifest(manifest, options)
+  const surfaceCheck = validateSurfaceRegistry(manifest, options)
+  gate.failures.push(...surfaceCheck.failures)
+  gate.failures.push(...(await validateCurrentVersion(manifest, options, currentVersionOverride)))
+  gate.failures.push(...(await validateArtifactFiles(manifest, options)))
+  gate.passed = gate.failures.length === 0
+
+  return {
+    manifest,
+    gate,
+    activeSurfaceCount: surfaceCheck.activeSurfaceCount,
+    retiredSurfaceIds: surfaceCheck.retiredSurfaceIds,
+    unknownSurfaceIds: surfaceCheck.unknownSurfaceIds,
+    duplicateSurfaceIds: surfaceCheck.duplicateSurfaceIds
+  }
+}
+
+function isDirectExecution(metaUrl: string): boolean {
+  const argvPath = process.argv[1]
+  if (!argvPath) return false
+  try {
+    return realpathSync(argvPath) === realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return path.resolve(argvPath) === path.resolve(fileURLToPath(metaUrl))
+  }
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   if (!options) return
 
   const manifest = parseManifest(await readInput(options))
-  const gate = verifyCoreAppVisibleExperienceManifest(manifest, options)
-  gate.failures.push(...(await validateCurrentVersion(manifest, options)))
-  gate.failures.push(...(await validateArtifactFiles(manifest, options)))
-  gate.passed = gate.failures.length === 0
+  const { gate } = await evaluateVisibleExperienceManifest(manifest, options)
 
   console.log(JSON.stringify({ ...manifest, gate }, null, options.pretty ? 2 : 0))
 
   if (!gate.passed) process.exitCode = 1
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exitCode = 1
-})
+if (isDirectExecution(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  })
+}

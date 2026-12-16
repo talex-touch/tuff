@@ -44,10 +44,17 @@ import { contextHygieneService } from '../ai/intelligence-context-hygiene'
 import { markHomeChatInvoke } from '../ai/intelligence-invoke-purpose'
 import { aiCliOrchestrator } from '../ai/ai-cli-orchestrator'
 import { aiOrchestratorStore } from '../ai/ai-orchestrator-store'
+import type {
+  CliRuntimeKind,
+  CliWorktreeRequestOptions,
+  ValidClaudePermissionMode
+} from '../ai/cli-runtime'
 import {
   CLI_DRIVER_REGISTRY,
   cliProviderIdForKind,
   localAiCliProviderForKind,
+  normalizeClaudePermissionMode,
+  parseWorktreeRequestOptions,
   resolveCliProfileKind
 } from '../ai/cli-runtime'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
@@ -212,10 +219,117 @@ const providerResponseSchema = z
   })
   .passthrough()
 
+export interface WorkspaceExternalCliExecutionMetadata {
+  bridgeTuffMcp?: boolean
+  worktree?: CliWorktreeRequestOptions
+  claudePermissionMode?: ValidClaudePermissionMode
+}
+
+export interface WorkspaceExternalCliMetadataInput {
+  bridgeTuffMcp?: unknown
+  worktree?: unknown
+  claudePermissionMode?: unknown
+}
+
+const CLAUDE_PERMISSION_MODE_RANK: Readonly<Record<ValidClaudePermissionMode, number>> =
+  Object.freeze({
+    plan: 0,
+    manual: 1,
+    acceptEdits: 2,
+    dontAsk: 3,
+    auto: 4
+  })
+
+function readObjectRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/**
+ * Builds fail-closed external CLI execution metadata (`bridgeTuffMcp`, `worktree`,
+ * `claudePermissionMode`) from workspace settings/context for `aiCliOrchestrator.executeWorkspace`.
+ *
+ * Invariants:
+ * - `bridgeTuffMcp` defaults off (`undefined`) unless explicitly opted in with boolean `true`.
+ * - `worktree` is opt-in only via `parseWorktreeRequestOptions`.
+ * - `claudePermissionMode` is validated through `normalizeClaudePermissionMode` (rejecting
+ *   `bypassPermissions` and unknown modes) and monotonically clamped so it can never widen past
+ *   the active Tool Gateway / profile permission ceiling (`manual` whenever gateway != `'full'`
+ *   or profile policy != `'auto'`).
+ */
+export function buildExternalCliExecutionMetadata(params: {
+  kind: CliRuntimeKind
+  settings?: unknown
+  override?: WorkspaceExternalCliMetadataInput | null
+  gatewayMode?: string | null
+  profilePermissionMode?: string | null
+}): Record<string, unknown> | undefined {
+  const settingsRecord = readObjectRecord(params.settings)
+  const nestedSettings = readObjectRecord(settingsRecord?.externalCli)
+  const overrideRecord = params.override ?? null
+
+  const rawBridgeTuffMcp =
+    overrideRecord?.bridgeTuffMcp !== undefined
+      ? overrideRecord.bridgeTuffMcp
+      : settingsRecord?.bridgeTuffMcp !== undefined
+        ? settingsRecord.bridgeTuffMcp
+        : nestedSettings?.bridgeTuffMcp
+  const bridgeTuffMcp = rawBridgeTuffMcp === true
+
+  const rawWorktree =
+    overrideRecord?.worktree !== undefined
+      ? overrideRecord.worktree
+      : settingsRecord?.worktree !== undefined
+        ? settingsRecord.worktree
+        : nestedSettings?.worktree
+  const worktree = parseWorktreeRequestOptions(rawWorktree) ?? undefined
+
+  let claudePermissionMode: ValidClaudePermissionMode | undefined
+  if (params.kind === 'claude') {
+    const rawClaudePermissionMode =
+      overrideRecord?.claudePermissionMode !== undefined
+        ? overrideRecord.claudePermissionMode
+        : settingsRecord?.claudePermissionMode !== undefined
+          ? settingsRecord.claudePermissionMode
+          : nestedSettings?.claudePermissionMode
+    const normalized = normalizeClaudePermissionMode(rawClaudePermissionMode)
+    if (normalized) {
+      const canWidenBeyondManual =
+        params.gatewayMode === 'full' && params.profilePermissionMode === 'auto'
+      const ceilingRank = canWidenBeyondManual
+        ? CLAUDE_PERMISSION_MODE_RANK.auto
+        : CLAUDE_PERMISSION_MODE_RANK.manual
+      claudePermissionMode =
+        CLAUDE_PERMISSION_MODE_RANK[normalized] <= ceilingRank ? normalized : 'manual'
+    }
+  }
+
+  if (!bridgeTuffMcp && !worktree && !claudePermissionMode) {
+    return undefined
+  }
+  return {
+    ...(bridgeTuffMcp ? { bridgeTuffMcp: true } : {}),
+    ...(worktree ? { worktree } : {}),
+    ...(claudePermissionMode ? { claudePermissionMode } : {})
+  }
+}
+
 export interface WorkspaceRunnerOptions {
   onChanged: (state: ConversationWorkspaceState) => void
   onMessageUpdate: (update: WorkspaceMessageUpdate) => void
   autoResumeOnStartup?: boolean | (() => boolean)
+  resolveExternalCliMetadata?: (context: {
+    conversationId: string
+    projectId: string | null
+    profileId: string
+    kind: CliRuntimeKind
+    settings: WorkspaceAdmittedTurn['input']['settings']
+  }) =>
+    | WorkspaceExternalCliMetadataInput
+    | null
+    | undefined
+    | Promise<WorkspaceExternalCliMetadataInput | null | undefined>
 }
 
 export interface WorkspaceStartupRecoveryResult {
@@ -312,11 +426,11 @@ export class ConversationWorkspaceRunner {
         : kind === 'claude'
           ? 'claude-stream-json'
           : (descriptor.candidates[0]?.protocol ?? 'acp')
-    const persisted = await getLocalAiCliSessionForConversation(conversationId).catch(() => null)
-    const nativeSessionId =
-      persisted && persisted.provider === localAiCliProviderForKind(kind)
-        ? persisted.nativeSessionId
-        : undefined
+    const persisted = await getLocalAiCliSessionForConversation(
+      conversationId,
+      localAiCliProviderForKind(kind)
+    ).catch(() => null)
+    const nativeSessionId = persisted?.nativeSessionId || undefined
     return {
       kind,
       protocol: defaultProtocol,
@@ -1012,7 +1126,8 @@ export class ConversationWorkspaceRunner {
       )
     const allowedToolIds = [...profile.allowedToolIds]
     const modelAttachments = await this.service.getModelAttachments(turn.input)
-    const isExternalCli = resolveCliProfileKind(profile.id) !== null
+    const externalCliKind = resolveCliProfileKind(profile.id)
+    const isExternalCli = externalCliKind !== null
     const baseObjective = isExternalCli
       ? turn.input.text
       : (
@@ -1028,13 +1143,40 @@ export class ConversationWorkspaceRunner {
       ? buildRecoveryContinuationPrompt(turn.recovery, true)
       : null
     const objective = continuationBlock ? `${baseObjective}\n\n${continuationBlock}` : baseObjective
+    let externalCliMetadata: Record<string, unknown> | undefined
+    if (externalCliKind) {
+      let gatewayMode: string | undefined
+      try {
+        gatewayMode =
+          typeof toolGatewayModule.getGatewayState === 'function'
+            ? toolGatewayModule.getGatewayState()?.mode
+            : undefined
+      } catch {
+        gatewayMode = undefined
+      }
+      const resolvedOverride = await this.options.resolveExternalCliMetadata?.({
+        conversationId: slot.conversationId,
+        projectId: turn.input.projectId,
+        profileId: profile.id,
+        kind: externalCliKind,
+        settings: turn.input.settings
+      })
+      externalCliMetadata = buildExternalCliExecutionMetadata({
+        kind: externalCliKind,
+        settings: turn.input.settings,
+        override: resolvedOverride,
+        gatewayMode,
+        profilePermissionMode: profile.permissionPolicy?.mode
+      })
+    }
     await aiCliOrchestrator.executeWorkspace(
       {
         objective,
         profileId: profile.id,
         sessionId: slot.conversationId,
         cwd: root,
-        allowedToolIds
+        allowedToolIds,
+        ...(externalCliMetadata ? { metadata: externalCliMetadata } : {})
       },
       {
         conversationId: slot.conversationId,

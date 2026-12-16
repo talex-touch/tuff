@@ -28,6 +28,20 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   with zero credential leakage, shared `toolGatewayModule.requestConfirmation`
   gate, `input-required` pause/resume semantics, and 256 KiB / 401 / state-machine
   fail-closed bounds.
+- [session-orchestration-contracts.md](session-orchestration-contracts.md) — Tuffer
+  Session Orchestration v1 main-process control plane (`session-orchestration/`,
+  scoped `mcp-host` Orchestrator MCP, unified `PiAgentRuntimeHost` /
+  `CliAgentRuntimeHost` execution plane): scheduler-decides-executor invariant
+  (no implicit third-party CLI spawn or `default-pi → pi-cli` recursion; Lead
+  defaults to built-in Pi with optional external CLI override), monotonic
+  permission ceiling (`read-only < review < workspace-write < full`),
+  per-session memory-only scoped Orchestrator MCP Bearer tokens (`timingSafeEqual`,
+  zero disk/Keychain), non-blocking async Task DAG + upstream payload injection +
+  reactive wakeup, strict `human_question` vs `permission_approval` separation
+  (human-only approvals, in-place `PiAgentRuntimeHost` confirmation), Local-Only
+  SQLite (`0060`) & `StreamSecretRedactor`-scrubbed Artifact bounds (2 MiB file /
+  256 MiB LRU / 64 KiB read), and hard loop budgets (`maxHopDepth`,
+  `maxAutoTurnsWithoutHuman`, `maxConcurrentChildren`, `pingPongGuard`).
 
 - [voice-session-contracts.md](voice-session-contracts.md) — single main-owned dictation session, Rust audio boundary, active-target delivery, clipboard recovery, and plugin/renderer reuse.
 - [database-write-contracts.md](database-write-contracts.md) — single-writer-per-file

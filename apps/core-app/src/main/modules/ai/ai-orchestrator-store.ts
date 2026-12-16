@@ -1,18 +1,20 @@
-import type {
-  AiAgentProfile,
-  AiAutomationDefinition,
-  AiAutomationRunRecord,
-  AiImportApplyResult,
-  AiImportCandidate,
-  AiImportItemKind,
-  AiImportScanResult,
-  AiImportSecretDescriptor,
-  AiImportedConfigItem,
-  AiOrchestratorEvent,
-  AiOrchestratorRunListRequest,
-  AiOrchestratorRunRecord,
-  AiOrchestratorRunStatus,
-  AiSessionHistoryMessage
+import {
+  isAiRuntimeProviderId,
+  type AiAgentProfile,
+  type AiAutomationDefinition,
+  type AiAutomationRunRecord,
+  type AiImportApplyResult,
+  type AiImportCandidate,
+  type AiImportItemKind,
+  type AiImportScanResult,
+  type AiImportSecretDescriptor,
+  type AiImportedConfigItem,
+  type AiOrchestratorEvent,
+  type AiOrchestratorRunListRequest,
+  type AiOrchestratorRunRecord,
+  type AiOrchestratorRunStatus,
+  type AiRuntimeProviderId,
+  type AiSessionHistoryMessage
 } from '@talex-touch/utils/types/ai-orchestrator'
 import type { LocalAiCliProviderId } from '@talex-touch/utils/transport/events/local-ai-cli'
 import { createHash, randomUUID } from 'node:crypto'
@@ -45,7 +47,11 @@ import { getSecureStoreValue, setSecureStoreValue } from '../../utils/secure-sto
 import { databaseModule } from '../database'
 import { normalizeAutomationPolicy } from './ai-automation-policy'
 import type { AiPreparedImportItem } from './ai-import-types'
-import { localAiCliProviderForKind, resolveCliProfileKind } from './cli-runtime/driver-resolver'
+import {
+  localAiCliProviderForKind,
+  resolveCliProfileKind,
+  resolveCliRuntimeProviderForProfile
+} from './cli-runtime/driver-resolver'
 import { LOCAL_CLI_PROFILE_SPECS } from './providers/pi-cli-runtime'
 
 const DEFAULT_PROFILE_ID = 'default-pi'
@@ -568,12 +574,22 @@ async function queryOrchestratorRunRetentionCandidates(
   }
 }
 
+function resolvePersistedProfileRuntimeProvider(
+  profileId: string,
+  candidate?: unknown
+): AiRuntimeProviderId {
+  if (resolveCliProfileKind(profileId) !== null) {
+    return resolveCliRuntimeProviderForProfile(profileId)
+  }
+  return isAiRuntimeProviderId(candidate) ? candidate : 'pi-core'
+}
+
 function mapProfile(row: typeof aiAgentProfiles.$inferSelect): AiAgentProfile {
   return {
     id: row.id,
     name: row.name,
     description: row.description,
-    runtimeProvider: 'pi-core',
+    runtimeProvider: resolvePersistedProfileRuntimeProvider(row.id, row.runtimeProvider),
     enabled: row.enabled,
     systemPrompt: row.systemPrompt ?? undefined,
     modelPreference: parseJson(row.modelPreference, []),
@@ -755,8 +771,8 @@ export class AiOrchestratorStore {
 
       if (existing.length === 0) {
         if (isAvailable || spec.id === DEFAULT_PROFILE_ID || explicitProviderEnabled === true) {
-          const initialEnabled =
-            spec.id === DEFAULT_PROFILE_ID ? true : (explicitProviderEnabled ?? true)
+          const isExternalCliProfile = spec.id !== DEFAULT_PROFILE_ID
+          const initialEnabled = isExternalCliProfile ? (explicitProviderEnabled ?? true) : true
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}`,
             async () => {
@@ -767,11 +783,11 @@ export class AiOrchestratorStore {
                   id: spec.id,
                   name: spec.name,
                   description: spec.description,
-                  runtimeProvider: 'pi-core',
+                  runtimeProvider: resolveCliRuntimeProviderForProfile(spec.id),
                   enabled: initialEnabled,
-                  systemPrompt: spec.systemPrompt,
+                  systemPrompt: isExternalCliProfile ? null : spec.systemPrompt,
                   modelPreference: JSON.stringify([spec.providerId]),
-                  allowedToolIds: JSON.stringify(defaultTools),
+                  allowedToolIds: isExternalCliProfile ? '[]' : JSON.stringify(defaultTools),
                   enabledSkillIds: '[]',
                   permissionPolicy: JSON.stringify({
                     mode: 'manual',
@@ -806,31 +822,47 @@ export class AiOrchestratorStore {
               : isLegacyReconcile
                 ? true
                 : undefined
-        if (targetEnabled !== undefined && row.enabled !== targetEnabled) {
+        const expectedRuntimeProvider = resolveCliRuntimeProviderForProfile(spec.id)
+        const needsRuntimeProviderUpdate =
+          spec.id !== DEFAULT_PROFILE_ID && row.runtimeProvider !== expectedRuntimeProvider
+        if (
+          (targetEnabled !== undefined && row.enabled !== targetEnabled) ||
+          needsRuntimeProviderUpdate
+        ) {
           await scheduleDbWrite(
             `ai-orchestrator.profile.sync.${spec.id}.status`,
             async () => {
-              if (isLegacyReconcile && localProviderId) {
+              let applyEnabled = targetEnabled !== undefined && row.enabled !== targetEnabled
+              if (applyEnabled && isLegacyReconcile && localProviderId) {
                 const latestPrefs = await Promise.resolve(this.localAiCliPreferences.read()).catch(
                   () => null
                 )
                 if (latestPrefs?.providers?.[localProviderId]?.enabled === false) {
-                  return
+                  applyEnabled = false
+                } else {
+                  const latestRows = await databaseModule
+                    .getDb()
+                    .select()
+                    .from(aiAgentProfiles)
+                    .where(eq(aiAgentProfiles.id, spec.id))
+                    .limit(1)
+                  if (latestRows.length === 0 || latestRows[0]!.updatedAt !== row.updatedAt) {
+                    applyEnabled = false
+                  }
                 }
-                const latestRows = await databaseModule
-                  .getDb()
-                  .select()
-                  .from(aiAgentProfiles)
-                  .where(eq(aiAgentProfiles.id, spec.id))
-                  .limit(1)
-                if (latestRows.length === 0 || latestRows[0]!.updatedAt !== row.updatedAt) {
-                  return
-                }
+              }
+              if (!applyEnabled && !needsRuntimeProviderUpdate) {
+                return
               }
               await databaseModule
                 .getDb()
                 .update(aiAgentProfiles)
-                .set({ enabled: targetEnabled, updatedAt: now })
+                .set({
+                  ...(applyEnabled ? { enabled: targetEnabled, updatedAt: now } : {}),
+                  ...(needsRuntimeProviderUpdate
+                    ? { runtimeProvider: expectedRuntimeProvider }
+                    : {})
+                })
                 .where(eq(aiAgentProfiles.id, spec.id))
             },
             { priority: 'background' }
@@ -944,7 +976,7 @@ export class AiOrchestratorStore {
       ...profile,
       name: profile.name.trim(),
       description: profile.description.trim(),
-      runtimeProvider: 'pi-core',
+      runtimeProvider: resolvePersistedProfileRuntimeProvider(profile.id, profile.runtimeProvider),
       timeoutMs: Math.max(1_000, profile.timeoutMs),
       createdAt: profile.createdAt || now,
       updatedAt: now
@@ -1653,7 +1685,10 @@ export class AiOrchestratorStore {
             id: cloneProfileId,
             name: cloneAlias,
             description: sourceAgentProfile.description,
-            runtimeProvider: 'pi-core',
+            runtimeProvider: resolvePersistedProfileRuntimeProvider(
+              cloneProfileId,
+              sourceAgentProfile.runtimeProvider
+            ),
             enabled: true,
             systemPrompt: sourceAgentProfile.systemPrompt ?? null,
             modelPreference: JSON.stringify(sourceAgentProfile.modelPreference),

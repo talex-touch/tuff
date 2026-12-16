@@ -92,6 +92,11 @@ import {
   searchIndexWriter
 } from './search-index-writer'
 import { SearchIndexReadWorkerClient } from './workers/search-index-read-worker-client'
+import { createSearchCoreHelperRuntime, TuffHelperRuntime } from './helper'
+import {
+  getSharedSearchKernelDiagnosticsSnapshot,
+  shutdownSharedSearchKernelIfEnabled
+} from './kernel'
 import { searchLogger } from './search-logger'
 import { Sorter } from './sort/sorter'
 import { tuffSorter } from './sort/tuff-sorter'
@@ -230,6 +235,7 @@ export class SearchEngineCore
    */
   private searchIndexFastService: SearchIndexService | null = null
   private searchIndexFastReadWorker: SearchIndexReadWorkerClient | null = null
+  private tuffHelperRuntime: TuffHelperRuntime | null = null
   private usageSummaryService: UsageSummaryService | null = null
   private queryCompletionService: QueryCompletionService | null = null
   private recommendationEngine: RecommendationEngine | null = null
@@ -1236,7 +1242,9 @@ export class SearchEngineCore
       const providerAggregation = this.aggregateProvidersForQuery(providersToSearch, query, {
         providerFilter
       })
-      providersToSearch = providerAggregation.providers
+      providersToSearch =
+        this.tuffHelperRuntime?.wrapProvidersForDelegation(providerAggregation.providers, query) ??
+        providerAggregation.providers
       pipelineDurations.providerAggregationDuration = providerAggregation.durationMs
 
       searchLogger.searchProviders(providersToSearch.map((p) => p.id))
@@ -1704,6 +1712,21 @@ export class SearchEngineCore
     this.providerHealthService.update(sourceStats)
   }
 
+  getTuffHelperRuntime(): TuffHelperRuntime | null {
+    return this.tuffHelperRuntime
+  }
+
+  getTuffHelperDiagnostics() {
+    return (
+      this.tuffHelperRuntime?.getDiagnosticsSnapshot() ??
+      TuffHelperRuntime.createDisabledDiagnostics()
+    )
+  }
+
+  getSearchKernelDiagnostics() {
+    return getSharedSearchKernelDiagnosticsSnapshot()
+  }
+
   init(ctx: ModuleInitContext<TalexEvents>): void {
     const instance = SearchEngineCore.getInstance()
     if (instance.destroying) throw new Error('SEARCH_CORE_DESTROYED')
@@ -1726,9 +1749,9 @@ export class SearchEngineCore
     instance.indexCommitUnsubscribe = searchIndexCommitHub.subscribe((payload, options) => {
       instance.indexCommitDispatcher.handleCommit(payload, options)
     })
-    instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(
-      databaseModule.getSearchDatabaseFilePath()
-    )
+    const searchDbPath = databaseModule.getSearchDatabaseFilePath()
+    instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(searchDbPath)
+    instance.tuffHelperRuntime = createSearchCoreHelperRuntime(searchDbPath)
     const splitSearch = databaseModule.isSearchSplitEnabled()
     instance.searchIndexService = new SearchIndexService(searchDb, {
       logger: searchLogger,
@@ -1740,10 +1763,10 @@ export class SearchEngineCore
     instance.searchIndexService.preloadPinyin()
     // The fast lane skips preloadPinyin: pinyin is only used by the write path's prepareDocument,
     // and the legacy writer plus the commit visibility barrier stay on the deferred instance.
-    instance.searchIndexFastReadWorker = new SearchIndexReadWorkerClient(
-      databaseModule.getSearchDatabaseFilePath(),
-      { lane: 'fast', timeoutMs: FAST_READ_LANE_TIMEOUT_MS }
-    )
+    instance.searchIndexFastReadWorker = new SearchIndexReadWorkerClient(searchDbPath, {
+      lane: 'fast',
+      timeoutMs: FAST_READ_LANE_TIMEOUT_MS
+    })
     instance.searchIndexFastService = new SearchIndexService(searchDb, {
       logger: searchLogger,
       initializationMode: 'reader',
@@ -1765,7 +1788,8 @@ export class SearchEngineCore
     indexingRuntime.setSourceWriterRouter(instance.indexWriterRouter)
     indexingRuntime.setStore(
       new SearchIndexStoreAdapter(instance.indexWriterRouter, {
-        onBatchApplied: async (_summary, batch) => {
+        onBatchApplied: async (summary, batch) => {
+          void instance.tuffHelperRuntime?.mirrorIndexedBatch(batch, summary.sourceId)
           if (batch?.sourceId === FILE_INDEXED_SOURCE_ID) {
             await fileProvider.handleIndexedSourceRuntimeRecordsApplied(
               batch.records,
@@ -1774,12 +1798,16 @@ export class SearchEngineCore
           }
         },
         onDeltaApplied: async (_summary, delta) => {
+          void instance.tuffHelperRuntime?.mirrorIndexedDelta(delta)
           if (delta.sourceId === FILE_INDEXED_SOURCE_ID && delta.record) {
             await fileProvider.handleIndexedSourceRuntimeRecordsApplied(
               [delta.record],
               delta.mutationLeaseId
             )
           }
+        },
+        onClearSource: (summary) => {
+          void instance.tuffHelperRuntime?.mirrorClearSource(summary.sourceId)
         }
       })
     )
@@ -2265,6 +2293,9 @@ export class SearchEngineCore
       this.searchIndexReadWorker = null
       await this.searchIndexFastReadWorker?.close()
       this.searchIndexFastReadWorker = null
+      await this.tuffHelperRuntime?.stop()
+      this.tuffHelperRuntime = null
+      await shutdownSharedSearchKernelIfEnabled()
     }
   }
 }

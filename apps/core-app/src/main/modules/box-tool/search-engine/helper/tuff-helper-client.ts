@@ -353,6 +353,24 @@ export class TuffHelperClient {
     return this.lastFailureReason
   }
 
+  getCrashStats(now = Date.now()): {
+    crashesInWindow: number
+    maxRestartAttempts: number
+    restartWindowMs: number
+    backoffUntilMs: number
+    degraded: boolean
+  } {
+    const cutoff = now - this.options.restartWindowMs
+    this.crashTimestamps = this.crashTimestamps.filter((ts) => ts > cutoff)
+    return {
+      crashesInWindow: this.crashTimestamps.length,
+      maxRestartAttempts: this.options.maxRestartAttempts,
+      restartWindowMs: this.options.restartWindowMs,
+      backoffUntilMs: this.backoffUntilMs,
+      degraded: this.state === 'degraded'
+    }
+  }
+
   /**
    * Fail-closed signal indicating whether callers should bypass `tuff-helper` and use
    * in-process N-API / SQLite fallback immediately.

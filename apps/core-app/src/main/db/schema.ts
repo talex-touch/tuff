@@ -2187,9 +2187,9 @@ export const localAiCliSessions = sqliteTable(
       table.projectRoot,
       table.nativeSessionId
     ),
-    conversationUnique: uniqueIndex('uniq_local_ai_cli_sessions_conversation').on(
-      table.conversationId
-    ),
+    conversationProviderUnique: uniqueIndex('uniq_local_ai_cli_sessions_conv_provider')
+      .on(table.conversationId, table.provider)
+      .where(sql`${table.conversationId} IS NOT NULL`),
     projectRecentIdx: index('idx_local_ai_cli_sessions_project_recent').on(
       table.projectId,
       table.lastSeenAt
@@ -2198,20 +2198,34 @@ export const localAiCliSessions = sqliteTable(
 )
 
 /** Local execution authority is separate from portable conversation content. */
-export const conversationWorkspaces = sqliteTable('conversation_workspaces', {
-  conversationId: text('conversation_id')
-    .primaryKey()
-    .references(() => conversations.id, { onDelete: 'cascade' }),
-  settingsJson: text('settings_json').notNull(),
-  status: text('status').notNull().default('idle'),
-  queueHeld: integer('queue_held', { mode: 'boolean' }).notNull().default(false),
-  activeTurnId: text('active_turn_id'),
-  runId: text('run_id'),
-  contextJson: text('context_json'),
-  pendingRunJson: text('pending_run_json'),
-  revision: integer('revision').notNull().default(0),
-  updatedAt: integer('updated_at').notNull()
-})
+export const conversationWorkspaces = sqliteTable(
+  'conversation_workspaces',
+  {
+    conversationId: text('conversation_id')
+      .primaryKey()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    settingsJson: text('settings_json').notNull(),
+    status: text('status').notNull().default('idle'),
+    queueHeld: integer('queue_held', { mode: 'boolean' }).notNull().default(false),
+    activeTurnId: text('active_turn_id'),
+    runId: text('run_id'),
+    contextJson: text('context_json'),
+    pendingRunJson: text('pending_run_json'),
+    revision: integer('revision').notNull().default(0),
+    updatedAt: integer('updated_at').notNull(),
+    sessionRole: text('session_role').notNull().default('peer'),
+    parentSessionId: text('parent_session_id'),
+    rootRunGroupId: text('root_run_group_id'),
+    executorKind: text('executor_kind'),
+    permissionCeiling: text('permission_ceiling').notNull().default('review'),
+    worktreeId: text('worktree_id'),
+    environmentId: text('environment_id').notNull().default('local')
+  },
+  (table) => ({
+    parentSessionIdx: index('idx_conversation_workspaces_parent_session').on(table.parentSessionId),
+    runGroupIdx: index('idx_conversation_workspaces_run_group').on(table.rootRunGroupId)
+  })
+)
 
 export const conversationQueuedInputs = sqliteTable(
   'conversation_queued_inputs',
@@ -2366,5 +2380,151 @@ export const secretVaultAuditLogs = sqliteTable(
   (table) => ({
     createdAtIdx: index('idx_secret_vault_audit_logs_created_at').on(table.createdAt),
     callerIdx: index('idx_secret_vault_audit_logs_caller').on(table.caller)
+  })
+)
+
+// =============================================================================
+// Tuffer Session Orchestration Control Plane (Local-Only)
+// =============================================================================
+
+/**
+ * Durable task DAG nodes owned by the local Session Control Plane.
+ * Supports idempotent delegation via `(parent_session_id, client_request_id)` when present.
+ */
+export const orchestrationTasks = sqliteTable(
+  'orchestration_tasks',
+  {
+    id: text('id').primaryKey(),
+    runGroupId: text('run_group_id').notNull(),
+    parentSessionId: text('parent_session_id').notNull(),
+    childSessionId: text('child_session_id'),
+    awaitsParentSessionId: text('awaits_parent_session_id'),
+    objective: text('objective').notNull(),
+    executorProfileId: text('executor_profile_id').notNull(),
+    modelPreference: text('model_preference'),
+    dependsOnJson: text('depends_on_json').notNull().default('[]'),
+    outputSchemaJson: text('output_schema_json'),
+    structuredOutputJson: text('structured_output_json'),
+    summary: text('summary'),
+    artifactIdsJson: text('artifact_ids_json').notNull().default('[]'),
+    status: text('status').notNull().default('pending'),
+    hopDepth: integer('hop_depth').notNull().default(0),
+    clientRequestId: text('client_request_id'),
+    latestRunId: text('latest_run_id'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+    completedAt: integer('completed_at')
+  },
+  (table) => ({
+    parentClientRequestUnique: uniqueIndex('uniq_orchestration_tasks_parent_request')
+      .on(table.parentSessionId, table.clientRequestId)
+      .where(sql`${table.clientRequestId} IS NOT NULL`),
+    runGroupStatusIdx: index('idx_orchestration_tasks_run_group_status').on(
+      table.runGroupId,
+      table.status,
+      table.updatedAt
+    ),
+    parentStatusIdx: index('idx_orchestration_tasks_parent_status').on(
+      table.parentSessionId,
+      table.status,
+      table.updatedAt
+    ),
+    childSessionIdx: index('idx_orchestration_tasks_child_session').on(table.childSessionId),
+    awaitsParentIdx: index('idx_orchestration_tasks_awaits_parent').on(
+      table.awaitsParentSessionId,
+      table.status
+    )
+  })
+)
+
+/**
+ * Human Inbox items aggregating permission approvals, blocking worker questions,
+ * and loop-budget escalations. `payload_json` holds redacted summaries/options only.
+ */
+export const orchestrationInboxItems = sqliteTable(
+  'orchestration_inbox_items',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').notNull(),
+    taskId: text('task_id'),
+    kind: text('kind').notNull(),
+    status: text('status').notNull().default('pending'),
+    payloadJson: text('payload_json').notNull(),
+    answerJson: text('answer_json'),
+    createdAt: integer('created_at').notNull(),
+    resolvedAt: integer('resolved_at')
+  },
+  (table) => ({
+    statusCreatedIdx: index('idx_orchestration_inbox_status_created').on(
+      table.status,
+      table.createdAt
+    ),
+    sessionStatusIdx: index('idx_orchestration_inbox_session_status').on(
+      table.sessionId,
+      table.status,
+      table.createdAt
+    ),
+    taskStatusIdx: index('idx_orchestration_inbox_task_status').on(table.taskId, table.status)
+  })
+)
+
+/**
+ * Shared orchestration whiteboard cards with an atomic exclusive lease on active `claim_repo_branch`.
+ */
+export const orchestrationBoardItems = sqliteTable(
+  'orchestration_board_items',
+  {
+    scopeId: text('scope_id').notNull(),
+    key: text('key').notNull(),
+    status: text('status').notNull().default('open'),
+    summary: text('summary').notNull().default(''),
+    ownerSessionId: text('owner_session_id'),
+    claimRepoBranch: text('claim_repo_branch'),
+    unblocksJson: text('unblocks_json').notNull().default('[]'),
+    artifactIdsJson: text('artifact_ids_json').notNull().default('[]'),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.scopeId, table.key] }),
+    activeClaimUnique: uniqueIndex('uniq_orchestration_board_active_claim')
+      .on(table.claimRepoBranch)
+      .where(
+        sql`${table.claimRepoBranch} IS NOT NULL AND ${table.claimRepoBranch} != '' AND ${table.status} NOT IN ('completed', 'cancelled')`
+      ),
+    scopeUpdatedIdx: index('idx_orchestration_board_scope_updated').on(
+      table.scopeId,
+      table.updatedAt
+    ),
+    ownerIdx: index('idx_orchestration_board_owner').on(table.ownerSessionId)
+  })
+)
+
+/**
+ * Content-addressed metadata for redacted orchestration artifacts stored under
+ * `userData/orchestration-artifacts/`.
+ */
+export const orchestrationArtifacts = sqliteTable(
+  'orchestration_artifacts',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').notNull(),
+    taskId: text('task_id'),
+    kind: text('kind').notNull(),
+    title: text('title').notNull(),
+    relativePath: text('relative_path').notNull(),
+    byteSize: integer('byte_size').notNull(),
+    sha256: text('sha256').notNull(),
+    createdAt: integer('created_at').notNull(),
+    expiresAt: integer('expires_at')
+  },
+  (table) => ({
+    sessionCreatedIdx: index('idx_orchestration_artifacts_session_created').on(
+      table.sessionId,
+      table.createdAt
+    ),
+    taskIdx: index('idx_orchestration_artifacts_task').on(table.taskId),
+    sha256Idx: index('idx_orchestration_artifacts_sha256').on(table.sha256),
+    expiresIdx: index('idx_orchestration_artifacts_expires').on(table.expiresAt)
   })
 )

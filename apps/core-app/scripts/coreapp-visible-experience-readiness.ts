@@ -1,15 +1,17 @@
 #!/usr/bin/env tsx
+import { realpathSync } from 'node:fs'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
 import {
   buildCoreAppVisibleExperienceCaptureReadiness,
   type CoreAppVisibleExperienceReadinessReport
 } from '../src/main/modules/platform/coreapp-visible-experience-evidence'
-import packageJson from '../package.json'
+import { readCurrentCoreAppVersion } from './coreapp-visible-experience-verify'
 
-interface CliOptions {
-  appBundle: string
+export interface VisibleExperienceReadinessCliOptions {
+  appBundle?: string
   browserSmokeReport?: string
   electronDevCaptureReport?: string
   remoteDebuggingUrl?: string
@@ -18,6 +20,7 @@ interface CliOptions {
   pretty: boolean
 }
 
+const CORE_APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_APP_BUNDLE = 'dist/mac-arm64/tuff.app'
 const DEFAULT_BROWSER_SMOKE_REPORT =
   '../../docs/engineering/reports/coreapp-visible-browser-smoke-2026-05-17/README.md'
@@ -29,7 +32,7 @@ function printUsage(): void {
   corepack pnpm -C "apps/core-app" run visible:experience:readiness -- [options]
 
 Options:
-  --appBundle <path>                 Packaged .app bundle path. Default: dist/mac-arm64/tuff.app.
+  --appBundle <path>                 Packaged .app bundle path. Default: apps/core-app/dist/mac-arm64/tuff.app.
   --browserSmokeReport <path>        Browser-only smoke boundary report path.
   --electronDevCaptureReport <path>  Electron dev capture report path.
   --remoteDebuggingUrl <url>         Optional Electron remote debugging /json URL to probe.
@@ -40,11 +43,8 @@ Options:
 `)
 }
 
-function parseArgs(argv: string[]): CliOptions | null {
-  const options: CliOptions = {
-    appBundle: DEFAULT_APP_BUNDLE,
-    browserSmokeReport: DEFAULT_BROWSER_SMOKE_REPORT,
-    electronDevCaptureReport: DEFAULT_ELECTRON_DEV_CAPTURE_REPORT,
+export function parseArgs(argv: string[]): VisibleExperienceReadinessCliOptions | null {
+  const options: VisibleExperienceReadinessCliOptions = {
     screenRecording: 'unchecked',
     pretty: true
   }
@@ -57,32 +57,42 @@ function parseArgs(argv: string[]): CliOptions | null {
       printUsage()
       return null
     }
-    if (arg === '--appBundle' && argv[i + 1]) {
-      options.appBundle = argv[++i]
+    if (arg === '--appBundle') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --appBundle')
+      options.appBundle = value
       continue
     }
-    if (arg === '--browserSmokeReport' && argv[i + 1]) {
-      options.browserSmokeReport = argv[++i]
+    if (arg === '--browserSmokeReport') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --browserSmokeReport')
+      options.browserSmokeReport = value
       continue
     }
-    if (arg === '--electronDevCaptureReport' && argv[i + 1]) {
-      options.electronDevCaptureReport = argv[++i]
+    if (arg === '--electronDevCaptureReport') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --electronDevCaptureReport')
+      options.electronDevCaptureReport = value
       continue
     }
-    if (arg === '--remoteDebuggingUrl' && argv[i + 1]) {
-      options.remoteDebuggingUrl = argv[++i]
+    if (arg === '--remoteDebuggingUrl') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --remoteDebuggingUrl')
+      options.remoteDebuggingUrl = value
       continue
     }
-    if (arg === '--screenRecording' && argv[i + 1]) {
+    if (arg === '--screenRecording') {
       const value = argv[++i]
       if (value !== 'granted' && value !== 'denied' && value !== 'unchecked') {
-        throw new Error(`Invalid --screenRecording value: ${value}`)
+        throw new Error(`Invalid --screenRecording value: ${String(value)}`)
       }
       options.screenRecording = value
       continue
     }
-    if (arg === '--output' && argv[i + 1]) {
-      options.output = argv[++i]
+    if (arg === '--output') {
+      const value = argv[++i]
+      if (!value) throw new Error('Missing value for --output')
+      options.output = value
       continue
     }
     if (arg === '--compact') {
@@ -113,16 +123,16 @@ async function readTextIfExists(filePath: string): Promise<string | null> {
   }
 }
 
-function extractPlistString(raw: string, key: string): string | null {
-  const pattern = new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<string>([^<]*)</string>`)
-  return raw.match(pattern)?.[1]?.trim() ?? null
-}
-
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-async function readAppBundleVersion(appBundlePath: string): Promise<string | null> {
+export function extractPlistString(raw: string, key: string): string | null {
+  const pattern = new RegExp(`<key>${escapeRegExp(key)}</key>\\s*<string>([^<]*)</string>`)
+  return raw.match(pattern)?.[1]?.trim() ?? null
+}
+
+export async function readAppBundleVersion(appBundlePath: string): Promise<string | null> {
   const plistPath = path.join(appBundlePath, 'Contents', 'Info.plist')
   const raw = await readTextIfExists(plistPath)
   if (!raw) return null
@@ -132,7 +142,7 @@ async function readAppBundleVersion(appBundlePath: string): Promise<string | nul
   )
 }
 
-async function probeRemoteDebugging(url: string | undefined): Promise<boolean> {
+async function defaultProbeRemoteDebugging(url: string | undefined): Promise<boolean> {
   if (!url) return false
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 2_000)
@@ -148,24 +158,34 @@ async function probeRemoteDebugging(url: string | undefined): Promise<boolean> {
   }
 }
 
-async function buildReport(options: CliOptions): Promise<CoreAppVisibleExperienceReadinessReport> {
-  const appBundlePath = path.resolve(options.appBundle)
+export async function buildReadinessReport(
+  options: VisibleExperienceReadinessCliOptions,
+  deps: {
+    expectedVersion?: string
+    probeRemoteDebugging?: (url: string | undefined) => Promise<boolean>
+  } = {}
+): Promise<CoreAppVisibleExperienceReadinessReport> {
+  const expectedVersion = deps.expectedVersion ?? (await readCurrentCoreAppVersion())
+  const appBundlePath = options.appBundle
+    ? path.resolve(options.appBundle)
+    : path.resolve(CORE_APP_ROOT, DEFAULT_APP_BUNDLE)
   const appBundleExists = await exists(appBundlePath)
   const appBundleVersion = appBundleExists ? await readAppBundleVersion(appBundlePath) : null
   const browserSmokePath = options.browserSmokeReport
     ? path.resolve(options.browserSmokeReport)
-    : undefined
-  const browserSmokeText = browserSmokePath ? await readTextIfExists(browserSmokePath) : null
+    : path.resolve(CORE_APP_ROOT, DEFAULT_BROWSER_SMOKE_REPORT)
+  const browserSmokeText = await readTextIfExists(browserSmokePath)
   const electronDevCapturePath = options.electronDevCaptureReport
     ? path.resolve(options.electronDevCaptureReport)
-    : undefined
-  const electronDevCaptureAttempted = electronDevCapturePath
-    ? await exists(electronDevCapturePath)
-    : false
-  const remoteDebuggingAvailable = await probeRemoteDebugging(options.remoteDebuggingUrl)
+    : path.resolve(CORE_APP_ROOT, DEFAULT_ELECTRON_DEV_CAPTURE_REPORT)
+  const electronDevCaptureArchived = await exists(electronDevCapturePath)
+  const probeRemote = deps.probeRemoteDebugging ?? defaultProbeRemoteDebugging
+  const remoteDebuggingAvailable = await probeRemote(options.remoteDebuggingUrl)
+  const electronDevCaptureAttempted =
+    Boolean(options.remoteDebuggingUrl) || electronDevCaptureArchived
 
   return buildCoreAppVisibleExperienceCaptureReadiness({
-    expectedVersion: packageJson.version,
+    expectedVersion,
     packagedArtifact: {
       exists: appBundleExists,
       version: appBundleVersion,
@@ -179,7 +199,7 @@ async function buildReport(options: CliOptions): Promise<CoreAppVisibleExperienc
     electronDevCapture: {
       attempted: electronDevCaptureAttempted,
       remoteDebuggingAvailable,
-      path: electronDevCapturePath
+      path: electronDevCaptureArchived ? electronDevCapturePath : options.remoteDebuggingUrl
     },
     screenRecording: {
       checked: options.screenRecording !== 'unchecked',
@@ -188,11 +208,21 @@ async function buildReport(options: CliOptions): Promise<CoreAppVisibleExperienc
   })
 }
 
+function isDirectExecution(metaUrl: string): boolean {
+  const argvPath = process.argv[1]
+  if (!argvPath) return false
+  try {
+    return realpathSync(argvPath) === realpathSync(fileURLToPath(metaUrl))
+  } catch {
+    return path.resolve(argvPath) === path.resolve(fileURLToPath(metaUrl))
+  }
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2))
   if (!options) return
 
-  const report = await buildReport(options)
+  const report = await buildReadinessReport(options)
   const output = `${JSON.stringify(report, null, options.pretty ? 2 : 0)}\n`
   if (options.output) {
     const outputPath = path.resolve(options.output)
@@ -203,7 +233,9 @@ async function main(): Promise<void> {
   if (!report.ready) process.exitCode = 1
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error))
-  process.exitCode = 1
-})
+if (isDirectExecution(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exitCode = 1
+  })
+}

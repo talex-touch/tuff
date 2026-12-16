@@ -25,6 +25,7 @@ import type { FileIndexSettings } from './types'
 import { DEFAULT_FILE_INDEX_SETTINGS } from './types'
 import { mapFileToIndexedSourceRecord } from './services/file-provider-record-mapper'
 import { IndexedSourceResetReasons, IndexedSourceScanReasons } from '@talex-touch/utils/search'
+import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import type * as SqliteRetryModule from '../../../../db/sqlite-retry'
 import type * as DbUtilsModule from '../../../../db/utils'
 
@@ -203,80 +204,94 @@ vi.mock('../../../../db/sqlite-retry', async (importOriginal) => {
 })
 
 vi.mock('./embedding-service', () => ({
-  EmbeddingService: vi.fn(() => ({
-    semanticSearch: vi.fn(async () => []),
-    close: vi.fn(async () => undefined),
-    // Read by the indexed-source evidence: null while embedding runs.
-    getUsageLimitPause: vi.fn(() => null)
-  }))
+  EmbeddingService: vi.fn(function () {
+    return {
+      semanticSearch: vi.fn(async () => []),
+      close: vi.fn(async () => undefined),
+      // Read by the indexed-source evidence: null while embedding runs.
+      getUsageLimitPause: vi.fn(() => null)
+    }
+  })
 }))
 
 vi.mock('./services/file-provider-watch-service', () => ({
-  FileProviderWatchService: vi.fn().mockImplementation((deps) => ({
-    // Constructor deps stash: the provider singleton constructs its services
-    // once at import, and afterEach's vi.clearAllMocks() wipes the
-    // constructor's mock.calls — the instance field survives.
-    __deps: deps,
-    loadFileIndexSettings: vi.fn(),
-    // A profile that never changed the file-index settings: derive from the real defaults so a
-    // new settings field cannot be silently missing from this fixture.
-    getCurrentSettings: vi.fn(() => ({ ...DEFAULT_FILE_INDEX_SETTINGS })),
-    getWatchPaths: vi.fn(() => deps.baseWatchPaths),
-    getNormalizedWatchPaths: vi.fn(() => deps.baseWatchPaths),
-    getPendingPermissionPaths: vi.fn(() => []),
-    isWatchPathRegistered: vi.fn(() => false),
-    isFileSystemSubscribed: vi.fn(() => false),
-    initializeBackgroundTaskService: watchServiceInitialize,
-    ensureFileSystemWatchers: watchServiceEnsure,
-    shouldRunAutoIndexing: vi.fn(async () => ({ allowed: false, reason: 'test' })),
-    applyWatchPaths: vi.fn(),
-    // The provider awaits the durable settings write; the mock mirrors the class API so a path
-    // that updates the setting cannot fall through to "not a function".
-    updateFileIndexSettings: vi.fn(async (patch: Partial<FileIndexSettings>) => ({
-      ...DEFAULT_FILE_INDEX_SETTINGS,
-      ...patch
-    })),
-    dispose: vi.fn()
-  }))
+  FileProviderWatchService: vi.fn().mockImplementation(function (deps) {
+    return {
+      // Constructor deps stash: the provider singleton constructs its services
+      // once at import, and afterEach's vi.clearAllMocks() wipes the
+      // constructor's mock.calls — the instance field survives.
+      __deps: deps,
+      loadFileIndexSettings: vi.fn(),
+      // A profile that never changed the file-index settings: derive from the real defaults so a
+      // new settings field cannot be silently missing from this fixture.
+      getCurrentSettings: vi.fn(() => ({ ...DEFAULT_FILE_INDEX_SETTINGS })),
+      getWatchPaths: vi.fn(() => deps.baseWatchPaths),
+      getNormalizedWatchPaths: vi.fn(() => deps.baseWatchPaths),
+      getPendingPermissionPaths: vi.fn(() => []),
+      isWatchPathRegistered: vi.fn(() => false),
+      isFileSystemSubscribed: vi.fn(() => false),
+      initializeBackgroundTaskService: watchServiceInitialize,
+      ensureFileSystemWatchers: watchServiceEnsure,
+      shouldRunAutoIndexing: vi.fn(async () => ({ allowed: false, reason: 'test' })),
+      applyWatchPaths: vi.fn(),
+      // The provider awaits the durable settings write; the mock mirrors the class API so a path
+      // that updates the setting cannot fall through to "not a function".
+      updateFileIndexSettings: vi.fn(async (patch: Partial<FileIndexSettings>) => ({
+        ...DEFAULT_FILE_INDEX_SETTINGS,
+        ...patch
+      })),
+      dispose: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./services/file-provider-opener-service', () => ({
-  FileProviderOpenerService: vi.fn(() => ({
-    getOpenerForExtension: vi.fn(async () => null),
-    // Shutdown drains the opener's own in-flight writes before it resolves; the provider awaits it.
-    close: vi.fn(async () => undefined)
-  }))
+  FileProviderOpenerService: vi.fn(function () {
+    return {
+      getOpenerForExtension: vi.fn(async () => null),
+      // Shutdown drains the opener's own in-flight writes before it resolves; the provider awaits it.
+      close: vi.fn(async () => undefined)
+    }
+  })
 }))
 
 vi.mock('./workers/file-reconcile-worker-client', () => ({
-  FileReconcileWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn()
-  }))
+  FileReconcileWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./workers/file-scan-worker-client', () => ({
-  FileScanWorkerClient: vi.fn(() => ({
-    scanBatches: fileScanBatches,
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn()
-  }))
+  FileScanWorkerClient: vi.fn(function () {
+    return {
+      scanBatches: fileScanBatches,
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn()
+    }
+  })
 }))
 
 vi.mock('./workers/icon-worker-client', () => ({
-  IconWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn(),
-    extract: vi.fn(async () => null)
-  }))
+  IconWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn(),
+      extract: vi.fn(async () => null)
+    }
+  })
 }))
 
 vi.mock('./workers/thumbnail-worker-client', () => ({
-  ThumbnailWorkerClient: vi.fn(() => ({
-    getStatus: vi.fn(async () => null),
-    shutdown: vi.fn(),
-    generate: vi.fn(async () => ({ status: 'unsupported', reason: 'test', durationMs: 0 }))
-  }))
+  ThumbnailWorkerClient: vi.fn(function () {
+    return {
+      getStatus: vi.fn(async () => null),
+      shutdown: vi.fn(),
+      generate: vi.fn(async () => ({ status: 'unsupported', reason: 'test', durationMs: 0 }))
+    }
+  })
 }))
 
 import { operationalErrorService } from '../../../observability'
@@ -2993,7 +3008,7 @@ describe('file-provider startup readiness', () => {
     }
   })
 
-  it('never lets a throttled indexing payload overwrite completed or idle state, including for late subscribers', async () => {
+  it('never lets a throttled indexing payload overwrite completed or idle state, including for late subscribers', () => {
     type ProgressStream = {
       emit: (payload: FileIndexProgressPayload) => void
       isCancelled: () => boolean
@@ -3010,7 +3025,10 @@ describe('file-provider startup readiness', () => {
       }
     ).progressStream
     const now = new Date('2026-09-03T00:00:00.000Z')
-    vi.useFakeTimers()
+    PollingService.getInstance().stop('test setup')
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate']
+    })
     vi.setSystemTime(now)
 
     const payload = (
@@ -3041,7 +3059,7 @@ describe('file-provider startup readiness', () => {
           'indexing',
           terminalStage
         ])
-        await vi.advanceTimersByTimeAsync(1_000)
+        vi.advanceTimersByTime(1_000)
         expect(vi.mocked(subscriber.emit).mock.calls.map(([update]) => update.stage)).toEqual([
           'indexing',
           terminalStage
@@ -3050,13 +3068,15 @@ describe('file-provider startup readiness', () => {
         // A subscriber that arrives after the run ended replays the last payload, whatever it was.
         const lateSubscriber: ProgressStream = { emit: vi.fn(), isCancelled: vi.fn(() => false) }
         publisher.register(lateSubscriber)
-        await vi.advanceTimersByTimeAsync(0)
+        vi.advanceTimersByTime(0)
         expect(vi.mocked(lateSubscriber.emit)).toHaveBeenCalledWith(
           expect.objectContaining({ stage: terminalStage, progress: 1 })
         )
       }
     } finally {
       publisher.reset()
+      PollingService.getInstance().stop('test cleanup')
+      vi.useRealTimers()
     }
   })
 })

@@ -423,6 +423,10 @@ export interface CliRuntimeSessionOptions {
   _meta?: Record<string, unknown>
 }
 
+export interface CliRuntimeSteerOptions {
+  signal?: AbortSignal
+}
+
 export interface CliRuntimeSession {
   readonly sessionId: string
   readonly nativeSessionId?: string
@@ -434,6 +438,10 @@ export interface CliRuntimeSession {
     content: string | AcpPromptContent[],
     options?: AcpPromptStreamOptions,
   ): AsyncIterable<CliRuntimeStreamEvent>
+  steer?(
+    content: string | AcpPromptContent[],
+    options?: CliRuntimeSteerOptions,
+  ): Promise<void>
   getConfigOptions?(): AcpConfigOption[]
   getModes?(): AcpSessionModeState | undefined
   getAvailableCommands?(): AcpAvailableCommand[]

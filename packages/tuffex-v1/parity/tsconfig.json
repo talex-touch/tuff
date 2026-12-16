@@ -5,9 +5,14 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "paths": {
+      "@talex-touch/tuffex-v1-ai": ["../ai/src/index.ts"],
+      "@talex-touch/tuffex-v1-charts": ["../charts/src/index.ts"],
+      "@talex-touch/tuffex-v1-editors": ["../editors/src/index.ts"],
+      "@talex-touch/tuffex-v1-fx": ["../fx/src/index.ts"],
       "@talex-touch/tuffex-v1-machines": ["../machines/src/index.ts"],
       "@talex-touch/tuffex-v1-react": ["../react/src/index.ts"],
       "@talex-touch/tuffex-v1-styles": ["../styles/src/types.d.ts"],
+      "@talex-touch/tuffex-v1-terminal": ["../terminal/src/index.ts"],
       "@talex-touch/tuffex-v1-tokens": ["../tokens/src/types.d.ts"],
       "@talex-touch/tuffex-v1-vue": ["../vue/src/index.ts"],
       "@talex-touch/tuffex-v1-wc": ["../wc/src/index.ts"]

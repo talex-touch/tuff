@@ -132,8 +132,17 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * apps/core-app/src/main/modules/secret-vault/secret-vault.test.ts pin full-chain migration,
  * table DDL, unique key_name enforcement, and rollback atomicity. This records only the known
  * gap; it does not regenerate or repair historical snapshots.
+ *
+ * Raised 46 → 47 on 2026-12-15 for `0060_session_orchestration`, the hand-written primary-DB
+ * migration relaxing `local_ai_cli_sessions` conversation uniqueness to composite
+ * `(conversation_id, provider)`, extending `conversation_workspaces` with orchestration metadata
+ * columns, and creating local-only `orchestration_tasks`, `orchestration_inbox_items`,
+ * `orchestration_board_items`, and `orchestration_artifacts`. Real migrated libSQL tests in
+ * apps/core-app/src/main/db/session-orchestration-schema.test.ts pin full-chain migration,
+ * idempotency, composite uniqueness, task request idempotency, and active board claim conflicts.
+ * This records only the known gap; it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 46
+export const KNOWN_MISSING_SNAPSHOTS = 47
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

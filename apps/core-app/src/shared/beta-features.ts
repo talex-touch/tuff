@@ -42,6 +42,27 @@ export function isBetaFeatureEnabled(
   return typeof enabled === 'boolean' ? enabled : appSettingOriginData.betaFeatures[feature]
 }
 
+export function isSessionOrchestrationEnabled(
+  settings: BetaFeatureSettings | null | undefined
+): boolean {
+  return isBetaFeatureEnabled(settings, 'sessionOrchestration')
+}
+
+export function normalizeBetaFeatures(
+  betaFeatures: Partial<Record<BetaFeature, unknown>> | null | undefined
+): AppSetting['betaFeatures'] {
+  const defaults = appSettingOriginData.betaFeatures
+  const normalized = { ...defaults }
+  if (!betaFeatures || typeof betaFeatures !== 'object') return normalized
+  for (const key of Object.keys(defaults) as BetaFeature[]) {
+    const value = betaFeatures[key]
+    if (typeof value === 'boolean') {
+      normalized[key] = value
+    }
+  }
+  return normalized
+}
+
 export function isShortcutFeatureEnabled(
   settings: BetaFeatureSettings | null | undefined,
   shortcutId: string

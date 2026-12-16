@@ -1765,7 +1765,30 @@
       "unknown": "错误代码：{code}"
     },
     "retry": "重试",
-    "egoIndicator": "Ego 智能代操作助手就绪"
+    "egoIndicator": "Ego 智能代操作助手就绪",
+    "protection": {
+      "title": "站点防护",
+      "triggerLabel": "站点防护与外观",
+      "triggerLabelWithCount": "站点防护（当前标签页已拦截 {count} 项）",
+      "close": "关闭站点防护",
+      "loading": "正在加载防护状态…",
+      "unavailable": "防护状态暂不可用",
+      "adblockTitle": "广告与追踪拦截",
+      "adblockDisabled": "已全局关闭",
+      "adblockPausedSite": "已在此站点暂停",
+      "blockedOnPage": "当前标签页已拦截 {count} 项",
+      "adblockReady": "已开启 · {count} 条内置规则",
+      "adblockSiteToggle": "在 {host} 启用拦截",
+      "totalBlocked": "本次会话累计拦截 {count} 项",
+      "darkModeTitle": "智能深色模式",
+      "darkModeDescOff": "保持网页原始配色",
+      "darkModeDescAuto": "跟随 Tuff 深色主题，自动跳过原生深色站点",
+      "darkModeDescForce": "始终为网页应用智能深色样式",
+      "darkModeOff": "关闭",
+      "darkModeAuto": "自动",
+      "darkModeForce": "强制",
+      "darkModeSiteToggle": "在 {host} 启用深色"
+    }
   },
   "accountMenu": {
     "title": "账号与 Chrome 连接",
@@ -2584,6 +2607,121 @@
       "launchTerminalShort": "终端",
       "launchTerminalFailed": "无法打开 CLI 终端",
       "slashCommands": "CLI 命令"
+    },
+    "orchestration": {
+      "lead": {
+        "label": "主 Tuffer",
+        "modeOrchestrator": "主控编排",
+        "modeDirect": "直连执行器",
+        "workingCount": "{count} 运行中",
+        "waitingCount": "{count} 待确认",
+        "idleSummary": "暂无活跃子会话",
+        "toggleRail": "会话与白板",
+        "openInbox": "人类收件箱",
+        "inboxUnreadAria": "人类收件箱（{count} 项待处理）"
+      },
+      "worktree": {
+        "branchAria": "Git Worktree 分支：{branch}",
+        "fallback": "隔离目录"
+      },
+      "states": {
+        "idle": "空闲",
+        "working": "运行中",
+        "waiting_human": "等待人工",
+        "completed": "已完成",
+        "failed": "失败",
+        "cancelled": "已取消"
+      },
+      "roles": {
+        "lead": "主控",
+        "worker": "子任务",
+        "peer": "对等会话"
+      },
+      "boardStatus": {
+        "open": "待开始",
+        "in_progress": "进行中",
+        "blocked": "阻塞中",
+        "completed": "已完成",
+        "cancelled": "已取消"
+      },
+      "rail": {
+        "title": "会话与白板",
+        "tabs": {
+          "sessions": "会话",
+          "board": "协作白板"
+        },
+        "refresh": "刷新",
+        "close": "收起侧栏",
+        "emptySessionsTitle": "暂无编排子会话",
+        "emptySessionsDesc": "向主 Tuffer 下达复杂任务或派生子会话后，进度与产物将在此聚合显示。",
+        "emptyBoardTitle": "协作白板为空",
+        "emptyBoardDesc": "多会话共享进度卡、分支独占租约与关联产物将显示在此处。",
+        "loadErrorTitle": "无法加载编排状态",
+        "retry": "重试",
+        "pendingInbox": "{count} 项待人工处理",
+        "actions": {
+          "steer": "插话",
+          "steerPlaceholder": "输入要注入该会话的引导内容…",
+          "sendSteer": "发送",
+          "cancelSteer": "取消",
+          "handoff": "移交终端",
+          "cancelTask": "中止",
+          "mergeBack": "合并回主线",
+          "markCompleted": "标为完成"
+        },
+        "artifactsHeading": "关联产物",
+        "unblocksLabel": "解除阻塞",
+        "ownerLabel": "负责人",
+        "artifactPreviewTitle": "产物预览",
+        "artifactTruncated": "仅预览前段内容（{shown} / {total} 字符）。",
+        "artifactLoadError": "无法读取产物内容。",
+        "steerSent": "插话指令已发送",
+        "actionFailed": "编排操作执行失败",
+        "taskCancelled": "任务已中止",
+        "mergedBack": "子会话已合并回主线"
+      },
+      "inbox": {
+        "title": "人类收件箱",
+        "close": "关闭收件箱",
+        "refresh": "刷新收件箱",
+        "emptyTitle": "暂无待处理事项",
+        "emptyDesc": "后台子会话的高危权限审批、阻塞提问与预算超限放行都将汇总于此。",
+        "loadErrorTitle": "无法加载人类收件箱",
+        "jumpToSession": "跳转来源会话",
+        "permissions": {
+          "title": "高危权限审批",
+          "notice": "必须由真实用户在宿主确认卡中亲自批准，任何 Agent 均无权代批。",
+          "openHostCard": "前往宿主确认卡",
+          "workspaceLabel": "工作目录",
+          "risk": {
+            "read": "读取",
+            "write": "写入",
+            "execute": "执行"
+          }
+        },
+        "questions": {
+          "title": "Agent 阻塞提问",
+          "blockingBadge": "阻塞中",
+          "multiSelectHint": "可多选",
+          "singleSelectHint": "请选择一项",
+          "replyPlaceholder": "输入自定义回复或补充说明…",
+          "submit": "提交回复",
+          "withdraw": "撤回",
+          "resolvedBadge": "已处理"
+        },
+        "budgets": {
+          "title": "安全预算放行",
+          "usage": "{current} / {limit}",
+          "extend": "放行延伸",
+          "cancelTask": "终止任务",
+          "reason": {
+            "hop_depth": "委派链深度触达上限",
+            "auto_turns": "连续自动唤醒轮数触达上限",
+            "concurrent_children": "并行子会话数触达上限",
+            "ping_pong": "检测到无进展往返循环熔断"
+          }
+        }
+      }
     },
     "greeting": "今天想做点什么？",
     "placeholder": "塔芙来帮你做任何事",
@@ -8307,6 +8445,10 @@
       "secretVault": {
         "title": "零明文密钥库代理（Secret Vault）",
         "desc": "启用 Tuff 内置零明文密钥代理，支持外部 MCP 工具与 `tuff vault` CLI 按需弹出顶层安全浮窗、子进程盲注入、`.gitignore` 守卫的 `.env` 写入与流式脱敏，不触碰系统钥匙串。"
+      },
+      "sessionOrchestration": {
+        "title": "主 Tuffer 与多会话编排控制面",
+        "desc": "启用主 Tuffer（Miko）多会话编排工作台，提供可折叠会话与白板侧栏、Worktree 隔离徽章、产物预览及统一人类收件箱；全部编排数据与产物严格仅存本机。"
       }
     },
     "secretVault": {
