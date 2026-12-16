@@ -3476,4 +3476,210 @@ describe('SearchEngineCore facade contracts', () => {
       vi.useRealTimers()
     }
   })
+
+  it('routes covered fast providers through UnifiedRustSearchKernel while streaming deferred file content-FTS5 and isolating shared command bits', async () => {
+    const [
+      { UnifiedRustSearchKernel },
+      { appProvider },
+      { fileProvider },
+      { systemActionsProvider }
+    ] = await Promise.all([
+      import('./unified-rust-search-kernel'),
+      import('../addon/apps/app-provider'),
+      import('../addon/files/file-provider'),
+      import('../addon/system/system-actions-provider')
+    ])
+
+    type StoredItem = { providerBit: number; id: string; title: string; keywords: string[] }
+    const stored = new Map<number, Map<string, StoredItem>>()
+    const fakeArena = {
+      replaceProviderItemsAsync: async (
+        providerBit: number,
+        items: Array<{ id: string; title: string; keywords?: string[] }>
+      ) => {
+        const bucket = new Map<string, StoredItem>()
+        for (const item of items) {
+          bucket.set(item.id, {
+            providerBit,
+            id: item.id,
+            title: item.title,
+            keywords: item.keywords ?? []
+          })
+        }
+        stored.set(providerBit, bucket)
+        return { totalItems: bucket.size, providerCounts: [], arenaBytes: 1024 }
+      },
+      upsertProviderItemsAsync: async (
+        providerBit: number,
+        items: Array<{ id: string; title: string; keywords?: string[] }>
+      ) => {
+        let bucket = stored.get(providerBit)
+        if (!bucket) {
+          bucket = new Map()
+          stored.set(providerBit, bucket)
+        }
+        for (const item of items) {
+          bucket.set(item.id, {
+            providerBit,
+            id: item.id,
+            title: item.title,
+            keywords: item.keywords ?? []
+          })
+        }
+        return { totalItems: bucket.size, providerCounts: [], arenaBytes: 1024 }
+      },
+      removeProviderItemsAsync: async (providerBit: number, ids: string[]) => {
+        const bucket = stored.get(providerBit)
+        for (const id of ids) bucket?.delete(id)
+        return { totalItems: bucket?.size ?? 0, providerCounts: [], arenaBytes: 1024 }
+      },
+      clearProviderAsync: async (providerBit: number) => {
+        stored.delete(providerBit)
+        return { totalItems: 0, providerCounts: [], arenaBytes: 0 }
+      },
+      search: (query: string, options?: { providerMask?: number }) => {
+        const q = query.trim().toLowerCase()
+        const mask = options?.providerMask ?? 0xffffffff
+        const hits: Array<{
+          providerBit: number
+          id: string
+          title: string
+          score: number
+          matchScore: number
+          matchKind: 'exact'
+          pinned: boolean
+        }> = []
+        for (const [bit, bucket] of stored.entries()) {
+          if ((mask & bit) === 0) continue
+          for (const item of bucket.values()) {
+            if (
+              item.title.toLowerCase().includes(q) ||
+              item.keywords.some((kw) => kw.toLowerCase().includes(q))
+            ) {
+              hits.push({
+                providerBit: bit,
+                id: item.id,
+                title: item.title,
+                score: 90,
+                matchScore: 90,
+                matchKind: 'exact',
+                pinned: false
+              })
+            }
+          }
+        }
+        return {
+          items: hits,
+          totalIndexed: hits.length,
+          evaluatedCandidates: hits.length,
+          bitmapRejected: 0,
+          durationMs: 0.25,
+          cancelled: false
+        }
+      },
+      getStats: () => ({ totalItems: 3, providerCounts: [], arenaBytes: 1024 })
+    }
+
+    const unifiedKernel = new UnifiedRustSearchKernel({
+      createArena: () => fakeArena as never
+    })
+    await unifiedKernel.initialize()
+    await unifiedKernel.syncAppCatalogEntries([
+      {
+        catalogId: 'app:vscode',
+        title: 'Visual Studio Code',
+        nativeKeywords: ['vscode', 'code'],
+        materialize: (hit) => buildItem(hit.id, 'app-provider', hit.title)
+      }
+    ])
+    await unifiedKernel.syncDivisionBoxCommands([
+      {
+        id: 'division-box:detach',
+        title: 'Detach Code Window',
+        keywords: ['detach', 'code'],
+        materialize: (hit) => buildItem(hit.id, 'division-box', hit.title)
+      }
+    ])
+    await unifiedKernel.syncFileEntries([
+      {
+        id: 'file:code-notes',
+        providerId: 'file-provider',
+        title: 'code-notes.md',
+        path: '/docs/code-notes.md',
+        keywords: ['code', 'notes'],
+        materialize: (hit) => buildItem(hit.id, 'file-provider', hit.title)
+      }
+    ])
+
+    const previousKernel = core.getUnifiedRustSearchKernel()
+    ;(core as unknown as { unifiedRustKernel: typeof unifiedKernel }).unifiedRustKernel =
+      unifiedKernel
+
+    const appOnSearchSpy = vi.mocked(appProvider.onSearch)
+    appOnSearchSpy.mockReset()
+    const systemActionsSpy = vi.mocked(systemActionsProvider.onSearch)
+    systemActionsSpy.mockReset()
+    systemActionsSpy.mockImplementationOnce(async (query) =>
+      new TuffSearchResultBuilder(query)
+        .setItems([buildItem('sys:code-action', 'system-actions-provider', 'System Code Action')])
+        .build()
+    )
+
+    const deferredGate = Promise.withResolvers<void>()
+    const duplicateFilenameItem = buildItem('file:code-notes', 'file-provider', 'code-notes.md')
+    const ftsContentItem: TuffItem = {
+      ...buildItem('file:fts-body-match', 'file-provider', 'architecture.md'),
+      meta: {
+        extension: {
+          search: {
+            ftsScore: 0.92
+          }
+        }
+      }
+    }
+    vi.mocked(fileProvider.onSearch).mockReset()
+    vi.mocked(fileProvider.onSearch).mockImplementationOnce(async (query) => {
+      await deferredGate.promise
+      return new TuffSearchResultBuilder(query)
+        .setItems([duplicateFilenameItem, ftsContentItem])
+        .build()
+    })
+
+    const streamedBatches: TuffItem[][] = []
+    try {
+      const session = core.startSearch({ text: 'code', inputs: [] } as TuffQuery, {
+        caller: { kind: 'core-box', id: 'unified-kernel-contract' },
+        sink: {
+          update: (payload) => {
+            streamedBatches.push(payload.items)
+          }
+        }
+      })
+
+      // First frame resolves immediately from the `<2ms` unified fast pass without calling
+      // covered providers or waiting for the delayed file-provider content-FTS5 query.
+      const initial = await session.result
+      expect(appOnSearchSpy).not.toHaveBeenCalled()
+      expect(initial.items.map((item) => item.id)).toEqual(
+        expect.arrayContaining(['app:vscode', 'file:code-notes'])
+      )
+
+      // Now release deferred file-provider content-FTS5 recall and verify both uncovered
+      // providers sharing the COMMAND bit (`system-actions-provider`) and deferred content-FTS5
+      // stream cleanly while deduplicating fast-frame non-FTS5 hits.
+      deferredGate.resolve()
+      await session.completed
+
+      expect(systemActionsSpy).toHaveBeenCalledTimes(1)
+      const streamedIds = streamedBatches.flatMap((batch) => batch.map((item) => item.id))
+      expect(streamedIds).toContain('sys:code-action')
+      expect(streamedIds).toContain('file:fts-body-match')
+      expect(streamedIds).not.toContain('file:code-notes')
+    } finally {
+      deferredGate.resolve()
+      ;(core as unknown as { unifiedRustKernel: typeof previousKernel }).unifiedRustKernel =
+        previousKernel
+      await unifiedKernel.dispose()
+    }
+  })
 })

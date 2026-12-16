@@ -635,10 +635,20 @@ describe('createSearchKernelRuntime', () => {
     })
 
     expect(runtime.getCapabilities()).toEqual([
+      'search-index.file-arena.load-snapshot',
+      'search-index.file-arena.save-snapshot',
+      'search-index.file-arena.stats',
       'search-index.reader.cancel',
       'search-index.reader.query',
       'search-index.reader.retire',
       'search-index.reader.semantic-search',
+      'search-index.unified-arena.cancel',
+      'search-index.unified-arena.clear',
+      'search-index.unified-arena.remove',
+      'search-index.unified-arena.replace',
+      'search-index.unified-arena.search',
+      'search-index.unified-arena.stats',
+      'search-index.unified-arena.upsert',
       'search-index.writer.close',
       'search-index.writer.request'
     ])

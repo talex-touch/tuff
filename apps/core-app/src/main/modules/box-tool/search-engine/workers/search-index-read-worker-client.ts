@@ -29,6 +29,14 @@ const READER_CANCEL_TIMEOUT_MS = 2_000
 const READER_RETIRE_TIMEOUT_MS = 3_000
 /** The lane every reader belonged to before fast providers got their own; keeps old log shapes. */
 const DEFAULT_LANE = 'deferred'
+/**
+ * The deferred lane runs heavy content-FTS5 queries that can take 500–2000ms inside synchronous
+ * native SQLite. Keeping a bounded 2-worker preemptive pool (1 live + 1 standby) guarantees that
+ * cancelling a slow deferred query never head-of-line blocks the next keystroke's deferred read.
+ */
+const DEFAULT_DEFERRED_POOL_SIZE = 2
+const DEFAULT_POOL_SIZE = 1
+const MAX_POOL_SIZE = 4
 const sqliteDialect = new SQLiteSyncDialect()
 let nextKernelReaderClientInstanceId = 0
 
@@ -59,8 +67,26 @@ export interface SearchIndexReadWorkerClientOptions {
    * request ids and the retire log carry the lane name to tell them apart in a session log.
    */
   lane?: string
+  /**
+   * Maximum number of reader worker slots available for cancel-preemption (clamped to `1..4`).
+   * Defaults to `2` for the `'deferred'` lane so a cancelled slow content-FTS5 query never
+   * head-of-line blocks the next keystroke's deferred read, and `1` for `'fast'` / `'semantic'`.
+   * Normal (non-cancelled) reads stay strictly 1-at-a-time FIFO; standby slots spin up lazily
+   * only when an in-flight read is cancelled while another read is waiting.
+   */
+  poolSize?: number
   kernelClient?: SearchKernelClient
   useKernelProcess?: boolean
+}
+
+export interface SearchIndexReadWorkerPoolStats {
+  lane: string
+  poolSize: number
+  allocatedSlots: number
+  liveActiveSlots: number
+  drainingCancelledSlots: number
+  queuedCount: number
+  preemptions: number
 }
 
 export class SearchIndexReadWorkerCancelledError extends Error {
@@ -174,33 +200,51 @@ function isWorkerResponse(value: unknown): value is SearchIndexReadWorkerRespons
   return 'message' in value.error && typeof value.error.message === 'string'
 }
 
+interface ReaderSlot {
+  readonly index: number
+  /** Slot 0 preserves `this.lane` verbatim; standby slots use `${this.lane}#${index}`. */
+  readonly slotLane: string
+  worker: Worker | null
+  active: PendingRead | null
+  cancelledInFlight: boolean
+  timeout: NodeJS.Timeout | null
+  kernelReaderLive: boolean
+  kernelLaneTouched: boolean
+  kernelDispatchToken: number
+}
+
+function clampPoolSize(value: number | undefined, fallback: number): number {
+  const resolved = positiveInteger(value, fallback)
+  return Math.min(MAX_POOL_SIZE, Math.max(1, resolved))
+}
+
 /**
- * A bounded, one-at-a-time proxy for read-only search-index queries.
+ * A bounded proxy for read-only search-index queries with cancel-preemption support.
  *
- * Cancellation is intentionally parent-owned: an active native query cannot be
- * interrupted through IPC, so its caller settles immediately while the slot
- * remains occupied until the worker reports completion or the client retires it.
+ * Normal (non-cancelled) queries run strictly one-at-a-time FIFO on a single reader worker to
+ * keep steady-state RSS and SQLite WAL read contention minimal. When `poolSize > 1` (default `2`
+ * for the `'deferred'` lane), cancelling an in-flight slow query parks its slot in
+ * `cancelledInFlight` (never calling `worker.terminate()` to avoid libSQL neon SIGABRT) and
+ * immediately dispatches the next queued query onto a standby slot so a cancelled slow
+ * content-FTS5 query never head-of-line blocks the next keystroke.
  */
 export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
-  private worker: Worker | null = null
-  private active: PendingRead | null = null
+  private readonly slots: ReaderSlot[] = []
   private readonly queued: PendingRead[] = []
-  private timeout: NodeJS.Timeout | null = null
   private closePromise: Promise<void> | null = null
   private closed = false
   private consecutiveFailures = 0
   private cooldownUntil = 0
   private sequence = 0
+  private preemptions = 0
   private readonly workerPath: string
   private readonly timeoutMs: number
   private readonly maxQueueDepth: number
   private readonly useKernelProcess: boolean
   private readonly kernelClient: SearchKernelClient | null
   private readonly kernelClientInstanceId: number
-  private kernelReaderLive = false
-  private kernelLaneTouched = false
-  private kernelDispatchToken = 0
   readonly lane: string
+  readonly poolSize: number
 
   constructor(
     private readonly databasePath: string,
@@ -219,6 +263,28 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     this.timeoutMs = positiveInteger(options.timeoutMs, DEFAULT_QUERY_TIMEOUT_MS)
     this.maxQueueDepth = positiveInteger(options.maxQueueDepth, DEFAULT_MAX_QUEUE_DEPTH)
     this.lane = options.lane?.trim() || DEFAULT_LANE
+    const defaultPoolSize =
+      this.lane === DEFAULT_LANE ? DEFAULT_DEFERRED_POOL_SIZE : DEFAULT_POOL_SIZE
+    this.poolSize = clampPoolSize(options.poolSize, defaultPoolSize)
+  }
+
+  getPoolStats(): SearchIndexReadWorkerPoolStats {
+    let liveActiveSlots = 0
+    let drainingCancelledSlots = 0
+    for (const slot of this.slots) {
+      if (!slot.active) continue
+      if (slot.cancelledInFlight) drainingCancelledSlots += 1
+      else liveActiveSlots += 1
+    }
+    return {
+      lane: this.lane,
+      poolSize: this.poolSize,
+      allocatedSlots: this.slots.length,
+      liveActiveSlots,
+      drainingCancelledSlots,
+      queuedCount: this.queued.length,
+      preemptions: this.preemptions
+    }
   }
 
   private createRequestId(): string {
@@ -226,6 +292,55 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     return this.useKernelProcess
       ? `search-index-read-${this.lane}-${this.kernelClientInstanceId}-${seq}`
       : `search-index-read-${this.lane}-${seq}`
+  }
+
+  private hasLiveActiveSlot(): boolean {
+    return this.slots.some((slot) => slot.active !== null && !slot.cancelledInFlight)
+  }
+
+  private countLiveActiveSlots(): number {
+    let count = 0
+    for (const slot of this.slots) {
+      if (slot.active !== null && !slot.cancelledInFlight) count += 1
+    }
+    return count
+  }
+
+  private isAllOffline(): boolean {
+    return this.slots.every((slot) =>
+      this.useKernelProcess ? !slot.kernelReaderLive : slot.worker === null
+    )
+  }
+
+  private acquireIdleSlot(): ReaderSlot | null {
+    // Prefer an already-live idle slot so steady-state reuses warm SQLite page caches.
+    const warmIdle = this.slots.find(
+      (slot) =>
+        slot.active === null &&
+        (this.useKernelProcess ? slot.kernelReaderLive : slot.worker !== null)
+    )
+    if (warmIdle) return warmIdle
+
+    const coldIdle = this.slots.find((slot) => slot.active === null)
+    if (coldIdle) return coldIdle
+
+    if (this.slots.length >= this.poolSize) {
+      return null
+    }
+    const index = this.slots.length
+    const slot: ReaderSlot = {
+      index,
+      slotLane: index === 0 ? this.lane : `${this.lane}#${index}`,
+      worker: null,
+      active: null,
+      cancelledInFlight: false,
+      timeout: null,
+      kernelReaderLive: false,
+      kernelLaneTouched: false,
+      kernelDispatchToken: 0
+    }
+    this.slots.push(slot)
+    return slot
   }
 
   semanticSearch(
@@ -271,14 +386,13 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     if (this.closed) {
       return Promise.reject(new SearchIndexReadWorkerUnavailableError('closed'))
     }
-    const readerOffline = this.useKernelProcess ? !this.kernelReaderLive : this.worker === null
-    if (readerOffline && Date.now() < this.cooldownUntil) {
+    if (this.isAllOffline() && Date.now() < this.cooldownUntil) {
       return Promise.reject(
         new SearchIndexReadWorkerUnavailableError('reader is cooling down after repeated failures')
       )
     }
     if (signal?.aborted) return Promise.reject(new SearchIndexReadWorkerCancelledError())
-    if ((this.active ? 1 : 0) + this.queued.length >= this.maxQueueDepth) {
+    if (this.countLiveActiveSlots() + this.queued.length >= this.maxQueueDepth) {
       return Promise.reject(new SearchIndexReadWorkerQueueFullError(this.maxQueueDepth))
     }
     return new Promise<T[]>((resolve, reject) => {
@@ -309,87 +423,107 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
 
     this.closed = true
     const error = new SearchIndexReadWorkerUnavailableError('closed')
-    this.clearOperationTimeout()
-    const active = this.active
-    this.active = null
-    if (active) {
-      if (this.useKernelProcess && active.request.type === 'semantic-search') {
-        this.fireKernelReaderCancel(active)
+    let anyKernelTouched = false
+    for (const slot of this.slots) {
+      this.clearSlotTimeout(slot)
+      const active = slot.active
+      slot.active = null
+      slot.cancelledInFlight = false
+      if (slot.kernelLaneTouched) anyKernelTouched = true
+      if (active) {
+        if (this.useKernelProcess && active.request.type === 'semantic-search') {
+          this.fireKernelReaderCancel(active, slot.slotLane)
+        }
+        active.abortKernelDispatch?.()
+        this.settlePending(active, error)
       }
-      active.abortKernelDispatch?.()
-      this.settlePending(active, error)
     }
     this.rejectQueued(error)
 
     if (this.useKernelProcess) {
-      this.kernelReaderLive = false
-      this.closePromise = this.retireKernelReader()
+      for (const slot of this.slots) {
+        slot.kernelReaderLive = false
+      }
+      this.closePromise = this.retireKernelReader(this.lane, anyKernelTouched, true)
       return await this.closePromise
     }
 
-    const worker = this.worker
-    this.worker = null
-    this.retireWorker(worker)
+    for (const slot of this.slots) {
+      const worker = slot.worker
+      slot.worker = null
+      this.retireWorker(worker)
+    }
     this.closePromise = Promise.resolve()
     return await this.closePromise
   }
 
   private dispatchNext(): void {
-    if (this.closed || this.active || this.queued.length === 0) return
+    if (this.closed || this.queued.length === 0 || this.hasLiveActiveSlot()) return
+    const slot = this.acquireIdleSlot()
+    if (!slot) return
     const pending = this.queued.shift()
     if (!pending) return
 
+    if (this.slots.some((other) => other !== slot && other.cancelledInFlight)) {
+      this.preemptions += 1
+    }
+
     if (this.useKernelProcess) {
-      this.dispatchNextKernel(pending)
+      this.dispatchNextKernel(slot, pending)
       return
     }
 
     let worker: Worker
     try {
-      worker = this.ensureWorker()
-      this.active = pending
+      worker = this.ensureWorker(slot)
+      slot.active = pending
+      slot.cancelledInFlight = false
       worker.postMessage(pending.request)
-      this.timeout = setTimeout(() => {
-        if (this.active !== pending) return
-        this.failWorker(
+      slot.timeout = setTimeout(() => {
+        if (slot.active !== pending) return
+        this.failWorkerSlot(
+          slot,
           worker,
           new SearchIndexReadWorkerTimeoutError(pending.request.requestId, this.timeoutMs)
         )
       }, this.timeoutMs)
-      this.timeout.unref?.()
+      slot.timeout.unref?.()
     } catch (error) {
-      this.active = pending
-      this.failWorker(this.worker, asError(error))
+      slot.active = pending
+      slot.cancelledInFlight = false
+      this.failWorkerSlot(slot, slot.worker, asError(error))
     }
   }
 
-  private dispatchNextKernel(pending: PendingRead): void {
+  private dispatchNextKernel(slot: ReaderSlot, pending: PendingRead): void {
     const kernelClient = this.kernelClient!
-    const dispatchToken = ++this.kernelDispatchToken
+    const dispatchToken = ++slot.kernelDispatchToken
     const dispatchAbort = new AbortController()
     pending.abortKernelDispatch = () => dispatchAbort.abort()
-    this.active = pending
-    this.kernelReaderLive = true
-    this.kernelLaneTouched = true
+    slot.active = pending
+    slot.cancelledInFlight = false
+    slot.kernelReaderLive = true
+    slot.kernelLaneTouched = true
 
-    this.timeout = setTimeout(() => {
-      if (this.active !== pending || dispatchToken !== this.kernelDispatchToken) return
+    slot.timeout = setTimeout(() => {
+      if (slot.active !== pending || dispatchToken !== slot.kernelDispatchToken) return
       if (pending.request.type === 'semantic-search') {
-        this.fireKernelReaderCancel(pending)
+        this.fireKernelReaderCancel(pending, slot.slotLane)
       }
       dispatchAbort.abort()
-      this.failKernelReader(
+      this.failKernelSlot(
+        slot,
         new SearchIndexReadWorkerTimeoutError(pending.request.requestId, this.timeoutMs)
       )
     }, this.timeoutMs)
-    this.timeout.unref?.()
+    slot.timeout.unref?.()
 
     const rpcPromise =
       pending.request.type === 'semantic-search'
         ? kernelClient.invokeTask<SearchKernelReaderResult>(
             SEARCH_KERNEL_TASKS.READER_SEMANTIC_SEARCH,
             {
-              lane: this.lane,
+              lane: slot.slotLane,
               databasePath: this.databasePath,
               requestId: pending.request.requestId,
               vector: pending.request.vector,
@@ -401,7 +535,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
         : kernelClient.invokeTask<SearchKernelReaderResult>(
             SEARCH_KERNEL_TASKS.READER_QUERY,
             {
-              lane: this.lane,
+              lane: slot.slotLane,
               databasePath: this.databasePath,
               requestId: pending.request.requestId,
               sql: pending.request.sql,
@@ -412,18 +546,22 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
 
     void rpcPromise.then(
       (result) => {
-        if (this.active !== pending || dispatchToken !== this.kernelDispatchToken) return
+        if (slot.active !== pending || dispatchToken !== slot.kernelDispatchToken) return
         if (
           result &&
           typeof result === 'object' &&
           'rows' in result &&
           Array.isArray(result.rows)
         ) {
-          this.clearOperationTimeout()
-          this.active = null
+          this.clearSlotTimeout(slot)
+          const wasCancelled = slot.cancelledInFlight
+          slot.active = null
+          slot.cancelledInFlight = false
           this.consecutiveFailures = 0
           this.cooldownUntil = 0
-          this.settlePending(pending, undefined, result.rows)
+          if (!wasCancelled) {
+            this.settlePending(pending, undefined, result.rows)
+          }
           this.dispatchNext()
           return
         }
@@ -434,25 +572,33 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
           result.error &&
           typeof result.error === 'object'
         ) {
-          this.clearOperationTimeout()
-          this.active = null
-          this.settlePending(pending, deserializeSearchIndexWorkerError(result.error))
+          this.clearSlotTimeout(slot)
+          const wasCancelled = slot.cancelledInFlight
+          slot.active = null
+          slot.cancelledInFlight = false
+          if (!wasCancelled) {
+            this.settlePending(pending, deserializeSearchIndexWorkerError(result.error))
+          }
           this.dispatchNext()
           return
         }
-        // Keep `this.active` intact so `failKernelReader` rejects both `pending` and queued reads.
-        this.failKernelReader(new SearchIndexReadWorkerUnavailableError('invalid-kernel-response'))
+        // Keep `slot.active` intact so `failKernelSlot` settles live reads + queued reads.
+        this.failKernelSlot(
+          slot,
+          new SearchIndexReadWorkerUnavailableError('invalid-kernel-response')
+        )
       },
       (error: unknown) => {
-        if (this.active !== pending || dispatchToken !== this.kernelDispatchToken) return
+        if (slot.active !== pending || dispatchToken !== slot.kernelDispatchToken) return
         if (
           error instanceof SearchKernelClientError &&
           error.code === SEARCH_KERNEL_ERROR_CODES.TIMEOUT
         ) {
           if (pending.request.type === 'semantic-search') {
-            this.fireKernelReaderCancel(pending)
+            this.fireKernelReaderCancel(pending, slot.slotLane)
           }
-          this.failKernelReader(
+          this.failKernelSlot(
+            slot,
             new SearchIndexReadWorkerTimeoutError(pending.request.requestId, this.timeoutMs)
           )
           return
@@ -465,15 +611,15 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
             error.code === SEARCH_KERNEL_ERROR_CODES.NOT_READY ||
             error.code === 'SEARCH_INDEX_READER_EXITED')
         ) {
-          this.failKernelReader(new SearchIndexReadWorkerUnavailableError(error.message))
+          this.failKernelSlot(slot, new SearchIndexReadWorkerUnavailableError(error.message))
           return
         }
-        this.failKernelReader(asError(error))
+        this.failKernelSlot(slot, asError(error))
       }
     )
   }
 
-  private fireKernelReaderCancel(pending: PendingRead): void {
+  private fireKernelReaderCancel(pending: PendingRead, slotLane: string): void {
     if (pending.cancelDispatched) return
     pending.cancelDispatched = true
     if (!this.kernelClient || this.kernelClient.getState() !== 'ready') return
@@ -481,7 +627,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
       .invokeTask(
         SEARCH_KERNEL_TASKS.READER_CANCEL,
         {
-          lane: this.lane,
+          lane: slotLane,
           databasePath: this.databasePath,
           requestId: pending.request.requestId
         },
@@ -490,33 +636,51 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
       .catch(() => undefined)
   }
 
-  private async retireKernelReader(): Promise<void> {
+  private async retireKernelReader(
+    targetLane: string,
+    laneTouched: boolean,
+    includeSubLanes: boolean
+  ): Promise<void> {
     if (!this.kernelClient) return
-    if (!this.kernelLaneTouched && this.kernelClient.getState() !== 'ready') return
+    if (!laneTouched && this.kernelClient.getState() !== 'ready') return
     if (this.kernelClient.getState() !== 'ready') return
     await this.kernelClient
       .invokeTask(
         SEARCH_KERNEL_TASKS.READER_RETIRE,
-        { lane: this.lane, databasePath: this.databasePath },
+        {
+          lane: targetLane,
+          databasePath: this.databasePath,
+          ...(includeSubLanes ? { includeSubLanes: true } : { includeSubLanes: false })
+        },
         { timeoutMs: READER_RETIRE_TIMEOUT_MS }
       )
       .catch(() => undefined)
   }
 
-  private failKernelReader(error: Error): void {
+  private failKernelSlot(slot: ReaderSlot, error: Error): void {
     if (this.closed) return
 
-    this.clearOperationTimeout()
-    const active = this.active
-    this.active = null
+    this.clearSlotTimeout(slot)
+    const active = slot.active
+    const wasCancelled = slot.cancelledInFlight
+    slot.active = null
+    slot.cancelledInFlight = false
+
+    const wasTouched = slot.kernelLaneTouched
+    slot.kernelReaderLive = false
+    void this.retireKernelReader(slot.slotLane, wasTouched, false)
+
+    if (wasCancelled) {
+      active?.abortKernelDispatch?.()
+      this.dispatchNext()
+      return
+    }
+
     if (active) {
       active.abortKernelDispatch?.()
       this.settlePending(active, error)
     }
     this.rejectQueued(error)
-
-    this.kernelReaderLive = false
-    void this.retireKernelReader()
 
     this.consecutiveFailures += 1
     if (this.consecutiveFailures >= FAILURE_COOLDOWN_THRESHOLD) {
@@ -527,6 +691,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
         error,
         meta: {
           lane: this.lane,
+          slot: slot.index,
           consecutiveFailures: this.consecutiveFailures,
           willRebuild: this.consecutiveFailures < FAILURE_COOLDOWN_THRESHOLD,
           cooldownMs:
@@ -536,8 +701,8 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     }
   }
 
-  private ensureWorker(): Worker {
-    if (this.worker) return this.worker
+  private ensureWorker(slot: ReaderSlot): Worker {
+    if (slot.worker) return slot.worker
 
     const worker = new Worker(this.workerPath, {
       workerData: { databasePath: this.databasePath },
@@ -547,30 +712,38 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
         stackSizeMb: 4
       }
     })
-    trackWorkerThread(worker, 'search-index-reader', this.lane)
-    worker.on('message', (message: unknown) => this.handleMessage(worker, message))
-    worker.on('error', (error) => this.failWorker(worker, error))
+    trackWorkerThread(worker, 'search-index-reader', slot.slotLane)
+    worker.on('message', (message: unknown) => this.handleMessage(slot, worker, message))
+    worker.on('error', (error) => this.failWorkerSlot(slot, worker, error))
     worker.on('exit', (code) => {
-      if (this.worker === worker) {
-        this.failWorker(worker, new SearchIndexReadWorkerUnavailableError(`exited:${String(code)}`))
+      if (slot.worker === worker) {
+        this.failWorkerSlot(
+          slot,
+          worker,
+          new SearchIndexReadWorkerUnavailableError(`exited:${String(code)}`)
+        )
       }
     })
-    this.worker = worker
+    slot.worker = worker
     return worker
   }
 
-  private handleMessage(worker: Worker, message: unknown): void {
-    if (this.worker !== worker || !isWorkerResponse(message)) return
-    const active = this.active
+  private handleMessage(slot: ReaderSlot, worker: Worker, message: unknown): void {
+    if (slot.worker !== worker || !isWorkerResponse(message)) return
+    const active = slot.active
     if (!active || active.request.requestId !== message.requestId) return
 
-    this.clearOperationTimeout()
-    this.active = null
+    this.clearSlotTimeout(slot)
+    const wasCancelled = slot.cancelledInFlight
+    slot.active = null
+    slot.cancelledInFlight = false
     if (message.type === 'result') {
       this.consecutiveFailures = 0
       this.cooldownUntil = 0
-      this.settlePending(active, undefined, message.rows)
-    } else {
+      if (!wasCancelled) {
+        this.settlePending(active, undefined, message.rows)
+      }
+    } else if (!wasCancelled) {
       this.settlePending(active, deserializeSearchIndexWorkerError(message.error))
     }
     this.dispatchNext()
@@ -578,14 +751,17 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
 
   private cancelPending(pending: PendingRead): void {
     const error = new SearchIndexReadWorkerCancelledError()
-    if (this.active === pending) {
+    const activeSlot = this.slots.find((slot) => slot.active === pending)
+    if (activeSlot) {
+      if (activeSlot.cancelledInFlight) return
+      activeSlot.cancelledInFlight = true
       if (this.useKernelProcess && pending.request.type === 'semantic-search') {
-        this.fireKernelReaderCancel(pending)
+        this.fireKernelReaderCancel(pending, activeSlot.slotLane)
       }
-      // Do not clear `active` or abort the kernel RPC here. The reader worker may still be
-      // inside synchronous native SQLite; keep the single-in-flight fence and deadline armed
-      // until the worker reports completion or the lane retires.
+      // Keep this slot's worker & deadline armed until the native SQLite read returns or times out
+      // (never `worker.terminate()`), while immediately preempting onto a standby slot if available.
       this.settlePending(pending, error)
+      this.dispatchNext()
       return
     }
 
@@ -613,22 +789,32 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     for (const pending of this.queued.splice(0)) this.settlePending(pending, error)
   }
 
-  private failWorker(worker: Worker | null, error: Error): void {
-    if (worker && this.worker !== worker) return
+  private failWorkerSlot(slot: ReaderSlot, worker: Worker | null, error: Error): void {
+    if (worker && slot.worker !== worker) return
     // Only an explicit `close()` is terminal. A failed worker is retired here and rebuilt by the
     // next `all()`, which is the whole point: latching `closed` on failure is what made one bad
     // query permanent.
     if (this.closed) return
 
-    this.clearOperationTimeout()
-    const active = this.active
-    this.active = null
+    this.clearSlotTimeout(slot)
+    const active = slot.active
+    const wasCancelled = slot.cancelledInFlight
+    slot.active = null
+    slot.cancelledInFlight = false
+
+    const activeWorker = slot.worker
+    slot.worker = null
+    this.retireWorker(activeWorker)
+
+    if (wasCancelled) {
+      // Draining cancelled read timed out or exited: isolate retirement to this slot alone so
+      // any healthy preempted read on another slot is completely undisturbed.
+      this.dispatchNext()
+      return
+    }
+
     if (active) this.settlePending(active, error)
     this.rejectQueued(error)
-
-    const activeWorker = this.worker
-    this.worker = null
-    this.retireWorker(activeWorker)
 
     this.consecutiveFailures += 1
     if (this.consecutiveFailures >= FAILURE_COOLDOWN_THRESHOLD) {
@@ -641,6 +827,7 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
         error,
         meta: {
           lane: this.lane,
+          slot: slot.index,
           consecutiveFailures: this.consecutiveFailures,
           willRebuild: this.consecutiveFailures < FAILURE_COOLDOWN_THRESHOLD,
           cooldownMs:
@@ -669,8 +856,8 @@ export class SearchIndexReadWorkerClient implements SearchIndexReadExecutor {
     }
   }
 
-  private clearOperationTimeout(): void {
-    if (this.timeout) clearTimeout(this.timeout)
-    this.timeout = null
+  private clearSlotTimeout(slot: ReaderSlot): void {
+    if (slot.timeout) clearTimeout(slot.timeout)
+    slot.timeout = null
   }
 }

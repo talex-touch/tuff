@@ -661,3 +661,175 @@ describe('createSearchKernelWorkerHandlers — reader handlers & semantic cancel
     await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0))
   })
 })
+
+describe('createSearchKernelWorkerHandlers — Wave-2 preemptive sub-lanes, UnifiedSearchArena & TUFFIDX4', () => {
+  it('retires preemptive standby sub-lanes with their base lane while allowing exact single-slot retirement', async () => {
+    const readerWorkers: FakeManagedWorker[] = []
+    const bundle = createSearchKernelWorkerHandlers({
+      resolveReaderWorkerPath: () => '/virtual/search-index-read-worker.js',
+      createReaderWorker: (workerPath, options) => {
+        const worker = new FakeManagedWorker(workerPath, options)
+        readerWorkers.push(worker)
+        return worker
+      }
+    })
+
+    const q0 = bundle.handlers[SEARCH_KERNEL_TASKS.READER_QUERY](
+      {
+        lane: 'deferred',
+        databasePath: '/tmp/db.sqlite',
+        requestId: 'r-0',
+        sql: 'SELECT 0',
+        args: []
+      },
+      createTaskContext(SEARCH_KERNEL_TASKS.READER_QUERY, 'k-0').context
+    )
+    const q1 = bundle.handlers[SEARCH_KERNEL_TASKS.READER_QUERY](
+      {
+        lane: 'deferred#1',
+        databasePath: '/tmp/db.sqlite',
+        requestId: 'r-1',
+        sql: 'SELECT 1',
+        args: []
+      },
+      createTaskContext(SEARCH_KERNEL_TASKS.READER_QUERY, 'k-1').context
+    )
+    const qFast = bundle.handlers[SEARCH_KERNEL_TASKS.READER_QUERY](
+      { lane: 'fast', databasePath: '/tmp/db.sqlite', requestId: 'r-f', sql: 'SELECT 2', args: [] },
+      createTaskContext(SEARCH_KERNEL_TASKS.READER_QUERY, 'k-f').context
+    )
+
+    expect(readerWorkers).toHaveLength(3)
+    readerWorkers[0].emit('message', { type: 'result', requestId: 'r-0', rows: [] })
+    readerWorkers[1].emit('message', { type: 'result', requestId: 'r-1', rows: [] })
+    readerWorkers[2].emit('message', { type: 'result', requestId: 'r-f', rows: [] })
+    await Promise.all([q0, q1, qFast])
+
+    // Retiring base lane `deferred` retires BOTH `deferred` and `deferred#1`, leaving `fast` alive.
+    const retired = await bundle.handlers[SEARCH_KERNEL_TASKS.READER_RETIRE](
+      { lane: 'deferred', databasePath: '/tmp/db.sqlite' },
+      createTaskContext(SEARCH_KERNEL_TASKS.READER_RETIRE, 'k-ret').context
+    )
+    expect(retired).toMatchObject({ retiredCount: 2 })
+    expect((retired as { lanes: string[] }).lanes.sort()).toEqual(['deferred', 'deferred#1'])
+    expect(readerWorkers[0].messages.at(-1)).toEqual({ type: 'shutdown' })
+    expect(readerWorkers[1].messages.at(-1)).toEqual({ type: 'shutdown' })
+    expect(readerWorkers[2].messages).toHaveLength(1)
+
+    await bundle.cleanup()
+  })
+
+  it('supports UNIFIED_ARENA lifecycle, cancel tokens, unavailable fallback, and cleanup on shutdown', async () => {
+    // 1. Unavailable native arena reports available=false on stats and rejects mutations cleanly
+    const unavailable = createSearchKernelWorkerHandlers({
+      createUnifiedSearchArena: () => null
+    })
+    await expect(
+      unavailable.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_STATS](
+        {},
+        createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_STATS).context
+      )
+    ).resolves.toEqual({ available: false, stats: null })
+    await expect(
+      unavailable.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH](
+        { query: 'test' },
+        createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH).context
+      )
+    ).rejects.toMatchObject({ code: 'UNIFIED_ARENA_UNAVAILABLE' })
+
+    // 2. Active unified arena supports replace/search/cancel and cleanup clears arena + cancels token
+    let tokenCancelled = false
+    let resolveSearch!: (val: unknown) => void
+    const clearSpy = vi.fn()
+    const stats = {
+      totalItems: 1,
+      pinnedCount: 0,
+      providerCounts: { '2': 1 },
+      activeProviderMask: 2,
+      memoryBytes: 256
+    }
+    let lastReplacedItems: unknown[] = []
+    let lastUpsertedItems: unknown[] = []
+    const bundle = createSearchKernelWorkerHandlers({
+      createUnifiedSearchArena: () => ({
+        replaceProviderItemsAsync: async (_providerBit, items) => {
+          lastReplacedItems = items
+          return stats
+        },
+        upsertProviderItemsAsync: async (_providerBit, items) => {
+          lastUpsertedItems = items
+          return stats
+        },
+        removeProviderItemsAsync: async () => stats,
+        clear: clearSpy,
+        search: () =>
+          new Promise((resolve) => {
+            resolveSearch = resolve
+          }) as never,
+        getStats: () => stats
+      }),
+      createCancelToken: () => ({
+        cancel: () => {
+          tokenCancelled = true
+        },
+        isCancelled: () => tokenCancelled,
+        reset: () => {
+          tokenCancelled = false
+        }
+      })
+    })
+
+    await expect(
+      bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REPLACE](
+        {
+          providerBit: 2,
+          items: [{ id: 'app:1', title: 'Finder', subtitle: null, path: null }]
+        },
+        createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REPLACE).context
+      )
+    ).resolves.toEqual(stats)
+    expect(bundle.hasActiveUnifiedArena()).toBe(true)
+    expect(lastReplacedItems).toEqual([{ id: 'app:1', title: 'Finder' }])
+
+    await expect(
+      bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_UPSERT](
+        {
+          providerBit: 2,
+          items: [{ id: 'app:2', title: 'Notes', subtitle: null, path: '/Applications/Notes.app' }]
+        },
+        createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_UPSERT).context
+      )
+    ).resolves.toEqual(stats)
+    expect(lastUpsertedItems).toEqual([
+      { id: 'app:2', title: 'Notes', path: '/Applications/Notes.app' }
+    ])
+
+    const searchPromise = bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH](
+      { query: 'fin', requestId: 'u-req-1' },
+      createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH, 'k-u1').context
+    )
+    await vi.waitFor(() => expect(bundle.getActiveUnifiedCancelCount()).toBe(1))
+
+    const cancelRes = await bundle.handlers[SEARCH_KERNEL_TASKS.UNIFIED_ARENA_CANCEL](
+      { requestId: 'u-req-1' },
+      createTaskContext(SEARCH_KERNEL_TASKS.UNIFIED_ARENA_CANCEL).context
+    )
+    expect(cancelRes).toEqual({ cancelled: true })
+    expect(tokenCancelled).toBe(true)
+
+    resolveSearch({
+      items: [],
+      totalIndexed: 1,
+      evaluatedCandidates: 0,
+      bitmapRejected: 0,
+      durationMs: 0.1,
+      cancelled: true
+    })
+    await searchPromise
+    expect(bundle.getActiveUnifiedCancelCount()).toBe(0)
+
+    await bundle.cleanup()
+    expect(clearSpy).toHaveBeenCalledTimes(1)
+    expect(bundle.hasActiveUnifiedArena()).toBe(false)
+  })
+})
