@@ -29,6 +29,13 @@ const mocks = vi.hoisted(() => ({
   ocr: vi.fn(async () => ({ result: { text: 'ocr' } })),
   caption: vi.fn(async () => ({ result: { caption: 'cap' } })),
   embedGenerate: vi.fn(async () => ({ result: [1, 0], model: 'm1' })),
+  embedGenerateBatch: vi.fn(async () => ({
+    result: [
+      [1, 0],
+      [0, 1]
+    ],
+    model: 'local-model-key'
+  })),
   embedGenerateLocalImage: vi.fn(async () => ({ result: [0, 1], model: 'local-model-key' })),
   ragRerank: vi.fn(async () => ({ result: { results: [] } })),
   normalizeIntelligenceError: vi.fn(() => ({
@@ -107,6 +114,7 @@ vi.mock('../../modules/ai/intelligence-sdk', () => ({
     vision: { ocr: mocks.ocr, caption: mocks.caption },
     embedding: {
       generate: mocks.embedGenerate,
+      generateBatch: mocks.embedGenerateBatch,
       generateLocalImage: mocks.embedGenerateLocalImage
     },
     rag: { rerank: mocks.ragRerank }
@@ -212,6 +220,29 @@ describe('registerDp4Ports composition-root registrar', () => {
     })
 
     expect(getBoxToolLocalEmbeddingModelKey()).toBe('local-model-key')
+
+    const batchSignal = new AbortController().signal
+    const batchResult = await getBoxToolAiCapabilityPort()?.intelligence.embedding.generateBatch?.(
+      { texts: ['alpha', 'beta'] },
+      {
+        signal: batchSignal,
+        metadata: { caller: 'core.files.embedding', localEmbeddingRuntime: 'llama.cpp' }
+      }
+    )
+    expect(mocks.embedGenerateBatch).toHaveBeenCalledWith(
+      { texts: ['alpha', 'beta'] },
+      {
+        signal: batchSignal,
+        metadata: { caller: 'core.files.embedding', localEmbeddingRuntime: 'llama.cpp' }
+      }
+    )
+    expect(batchResult).toEqual({
+      result: [
+        [1, 0],
+        [0, 1]
+      ],
+      model: 'local-model-key'
+    })
 
     const onChange = vi.fn()
     const unsub = subscribeBoxToolUsageLimitsChanged(onChange)

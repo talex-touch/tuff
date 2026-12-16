@@ -60,6 +60,11 @@ export interface BoxToolLocalEmbeddingImageInput {
   readonly size: number
 }
 
+export interface BoxToolEmbeddingBatchPayload {
+  texts: string[]
+  model?: string
+}
+
 export type BoxToolHostIntelligenceInvokeOptions = IntelligenceInvokeOptions & {
   signal?: AbortSignal
 }
@@ -100,10 +105,14 @@ export interface BoxToolIntelligenceInvoker {
       payload: IntelligenceEmbeddingPayload,
       options?: BoxToolHostIntelligenceInvokeOptions
     ): Promise<IntelligenceInvokeResult<number[]>>
+    generateBatch?(
+      payload: BoxToolEmbeddingBatchPayload,
+      options?: BoxToolHostIntelligenceInvokeOptions
+    ): Promise<IntelligenceInvokeResult<number[][]>>
     generateLocalImage(
       input: BoxToolLocalEmbeddingImageInput,
       options?: BoxToolHostIntelligenceInvokeOptions
-    ): Promise<IntelligenceInvokeResult<number[]>>
+    ): Promise<IntelligenceInvokeResult<number[]> & { contentHash?: string }>
   }
   rag: {
     rerank(

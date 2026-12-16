@@ -90,7 +90,20 @@ describe('MacOSFileWatcher', () => {
     })
     try {
       Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
-      const watcher = watch()
+      const watcher = watch(undefined, {
+        rustNativeBindings: {
+          getFileIndexSupport: () => ({
+            supported: false,
+            platform: 'darwin',
+            arch: 'arm64',
+            hasBulkScanner: false,
+            hasNativeFsevents: false,
+            hasNativeSpotlight: false,
+            hasNativeFrontmostApp: false,
+            reason: 'native_addon_unavailable'
+          })
+        }
+      })
       const errors = vi.fn()
       const reads = vi.spyOn(fs, 'readdir')
       watcher.on('error', errors)

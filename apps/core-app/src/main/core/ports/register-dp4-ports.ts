@@ -122,6 +122,8 @@ export function registerDp4Ports(): () => void {
       },
       embedding: {
         generate: (payload, options) => tuffIntelligence.embedding.generate(payload, options),
+        generateBatch: (payload, options) =>
+          tuffIntelligence.embedding.generateBatch(payload, options),
         generateLocalImage: (input, options) =>
           tuffIntelligence.embedding.generateLocalImage(input, options)
       },
