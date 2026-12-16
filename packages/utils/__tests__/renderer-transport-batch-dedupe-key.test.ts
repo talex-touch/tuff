@@ -12,6 +12,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { defineRawEvent } from '../transport/event/builder'
+import { TRANSPORT_BATCH_DISPATCH_EVENT } from '../transport/sdk/constants'
 import { TuffRendererTransport } from '../transport/sdk/renderer-transport'
 
 let currentChannel: { send: (eventName: string, payload?: unknown) => Promise<unknown> }
@@ -32,14 +33,26 @@ function circular(marker: string): Record<string, unknown> {
 
 function createTransport() {
   const seen: unknown[] = []
+  const wireCalls: string[] = []
+  const handleOne = (payload?: any) => {
+    const marker = payload?.payload?.marker ?? payload?.marker ?? 'void'
+    seen.push(marker)
+    return `response-for-${marker}`
+  }
   currentChannel = {
-    send: vi.fn(async (_eventName: string, payload?: any) => {
-      const marker = payload?.payload?.marker ?? payload?.marker ?? 'void'
-      seen.push(marker)
-      return `response-for-${marker}`
+    send: vi.fn(async (eventName: string, payload?: any) => {
+      wireCalls.push(eventName)
+      if (eventName === TRANSPORT_BATCH_DISPATCH_EVENT) {
+        const requests = payload.requests as Array<{ id: string; payload?: any }>
+        return {
+          event: payload.event,
+          results: requests.map(item => ({ id: item.id, data: handleOne(item.payload) })),
+        }
+      }
+      return handleOne(payload)
     }),
   }
-  return { transport: new TuffRendererTransport(), seen }
+  return { transport: new TuffRendererTransport(), seen, wireCalls }
 }
 
 describe('batch dedupe does not merge payloads it cannot compare', () => {
@@ -70,14 +83,15 @@ describe('batch dedupe does not merge payloads it cannot compare', () => {
     expect(second).toBe('response-for-same')
   })
 
-  it('可序列化的不同 payload 仍然各发各的', async () => {
-    const { transport, seen } = createTransport()
+  it('可序列化的不同 payload 仍然各发各的 (通过 1 次 wire BatchFrame 聚合)', async () => {
+    const { transport, seen, wireCalls } = createTransport()
 
     await Promise.all([
       transport.send(dedupeEvent, { marker: 'one' }),
       transport.send(dedupeEvent, { marker: 'two' }),
     ])
 
+    expect(wireCalls).toEqual([TRANSPORT_BATCH_DISPATCH_EVENT])
     expect(seen.sort()).toEqual(['one', 'two'])
   })
 

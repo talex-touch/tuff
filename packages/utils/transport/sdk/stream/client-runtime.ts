@@ -18,6 +18,22 @@ import {
 // so this has to clear startup contention without stalling the caller for long.
 const DEFAULT_STREAM_PORT_TIMEOUT_MS = 3000
 
+export interface ClientMuxStreamBridge {
+  readonly portId: string
+  registerStream: (
+    streamId: string,
+    handlers: {
+      onData: (chunk: unknown) => void
+      onError: (error: { message: string, code?: string }) => void
+      onEnd: () => void
+      onDisconnect: () => void
+    },
+  ) => () => void
+  sendStart: (eventName: string, streamId: string, payload: unknown) => boolean
+  sendCancel: (eventName: string, streamId: string) => boolean
+  sendStop: (eventName: string, streamId: string) => boolean
+}
+
 export interface ClientStreamRuntimeAdapter {
   streamControllers: Map<string, StreamController>
   send: (eventName: string, payload?: unknown) => Promise<unknown>
@@ -28,6 +44,7 @@ export interface ClientStreamRuntimeAdapter {
   openPort?: (
     options: TransportPortOpenOptions,
   ) => Promise<TransportPortHandle | null>
+  getActiveMuxStreamBridge?: () => ClientMuxStreamBridge | null
   logPortFallback?: (channel: string, reason: string, error?: unknown) => void
   streamPortTimeoutMs?: number
 }
@@ -58,6 +75,7 @@ export async function startClientStream<TReq, TChunk>(
     resolveStartup = resolve
   })
   let portHandle: TransportPortHandle | null = null
+  let activeMuxBridge: ClientMuxStreamBridge | null = null
   let portActive = false
   let bridgeDeliveryLogged = false
   let cleanupPortListeners: (() => void) | null = null
@@ -74,6 +92,7 @@ export async function startClientStream<TReq, TChunk>(
 
     const handle = portHandle
     portHandle = null
+    activeMuxBridge = null
     portActive = false
     cleanupPortListeners?.()
     cleanupPortListeners = null
@@ -106,7 +125,10 @@ export async function startClientStream<TReq, TChunk>(
     }
     cancelled = true
     if (startSent && !cleaned) {
-      adapter.send(streamEvents.cancel, { streamId }).catch(() => {})
+      const sentViaMux = activeMuxBridge?.sendCancel(eventName, streamId) ?? false
+      if (!sentViaMux) {
+        adapter.send(streamEvents.cancel, { streamId }).catch(() => {})
+      }
     }
     cleanup()
   }
@@ -131,7 +153,11 @@ export async function startClientStream<TReq, TChunk>(
     }
   }
 
-  const openPort = adapter.openPort
+  // Fast-path: when a persistent multiplexed MessagePort is already live for this WebContents,
+  // multiplex ALL streams (including `core-box:search:session` and AI streams) over it with ZERO
+  // per-stream upgrade handshake RTT.
+  const muxBridge = options.port !== false ? (adapter.getActiveMuxStreamBridge?.() ?? null) : null
+  const openPort = muxBridge ? undefined : adapter.openPort
   const portOptions
     = openPort && options.port !== false && isPortChannelEnabled(eventName)
       ? {
@@ -150,7 +176,42 @@ export async function startClientStream<TReq, TChunk>(
       : null
 
   try {
-    if (portOptions && openPort) {
+    if (muxBridge) {
+      activeMuxBridge = muxBridge
+      cleanupPortListeners = muxBridge.registerStream(streamId, {
+        onData: (chunk) => {
+          if (cancelled || cleaned) return
+          portActive = true
+          deliverData(chunk as TChunk)
+        },
+        onError: (err) => {
+          if (cancelled || cleaned) return
+          portActive = true
+          try {
+            options.onError?.(toStreamError(err))
+          }
+          finally {
+            cleanup()
+          }
+        },
+        onEnd: () => {
+          if (cancelled || cleaned) return
+          portActive = true
+          try {
+            options.onEnd?.()
+          }
+          finally {
+            cleanup()
+          }
+        },
+        onDisconnect: () => {
+          activeMuxBridge = null
+          portActive = false
+          adapter.logPortFallback?.(eventName, 'mux_port_closed')
+        },
+      })
+    }
+    else if (portOptions && openPort) {
       try {
         const opening = openPort(portOptions).then((handle) => {
           if (cancelled || cleaned) {
@@ -350,7 +411,10 @@ export async function startClientStream<TReq, TChunk>(
           return
         }
         stopped = true
-        adapter.send(streamEvents.stop, { streamId }).catch(() => {})
+        const sentViaMux = activeMuxBridge?.sendStop(eventName, streamId) ?? false
+        if (!sentViaMux) {
+          adapter.send(streamEvents.stop, { streamId }).catch(() => {})
+        }
       },
       get cancelled() {
         return cancelled
@@ -363,6 +427,22 @@ export async function startClientStream<TReq, TChunk>(
     if (cancelled) {
       throw createStreamAbortError()
     }
+    if (activeMuxBridge) {
+      startSent = true
+      const sentViaMux = activeMuxBridge.sendStart(eventName, streamId, payload)
+      if (!sentViaMux) {
+        activeMuxBridge = null
+        const streamPayload = buildStreamStartPayload(payload, streamId, undefined)
+        const started = adapter.send(streamEvents.start, streamPayload)
+        await Promise.race([started, startupFinished])
+      }
+      if (cancelled) {
+        throw createStreamAbortError()
+      }
+      resolveStartup()
+      return controller
+    }
+
     const streamPayload = buildStreamStartPayload(payload, streamId, portHandle?.portId)
     startSent = true
     const started = adapter.send(streamEvents.start, streamPayload)

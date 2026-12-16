@@ -23,7 +23,11 @@ import {
   resolvePluginViewNonce,
   unregisterPluginWebContents
 } from '../modules/plugin/runtime/plugin-view-registry'
-import { RAW_MAIN_PROCESS_CHANNEL, RAW_PLUGIN_PROCESS_CHANNEL } from '../../shared/ipc/raw-channel'
+import {
+  PLUGIN_VIEW_NONCE_CHANNEL,
+  RAW_MAIN_PROCESS_CHANNEL,
+  RAW_PLUGIN_PROCESS_CHANNEL
+} from '../../shared/ipc/raw-channel'
 import { genTouchChannel } from './channel-core'
 
 interface ChannelInternals {
@@ -411,6 +415,70 @@ describe('inbound messages resolve the alias back to the key', () => {
       unregisterPlugin()
       unregisterPluginWebContents(7407, token)
       channel.revokeKey(key)
+    }
+  })
+
+  it('sends binary Uint8Array payloads directly via structured clone without JSON key explosion', () => {
+    const { win, sent } = fakeWindow(7409)
+    const bytes = new Uint8Array(4096)
+    bytes.fill(0xab)
+
+    void channel._sendTo(win, 'main', 'demo:binary-direct', { buffer: bytes })
+
+    expect(sent).toHaveLength(1)
+    const payload = sent[0]?.payload as { data?: { buffer?: unknown } }
+    expect(payload.data?.buffer).toBeInstanceOf(Uint8Array)
+    expect((payload.data?.buffer as Uint8Array).byteLength).toBe(4096)
+    expect((payload.data?.buffer as Uint8Array)[0]).toBe(0xab)
+  })
+
+  it('falls back to strict JSON sanitization only when structured clone throws DataCloneError', () => {
+    const sent: Array<{ channel: string; payload: unknown }> = []
+    let attempt = 0
+    const win = {
+      webContents: {
+        id: 7410,
+        isDestroyed: () => false,
+        send: (rawChannel: string, payload: unknown) => {
+          attempt += 1
+          if (attempt === 1) {
+            throw new Error('An object could not be cloned')
+          }
+          sent.push({ channel: rawChannel, payload })
+        }
+      }
+    }
+
+    void channel._sendTo(win, 'main', 'demo:clone-fallback', {
+      ok: true,
+      at: new Date('2026-12-16T00:00:00.000Z')
+    })
+
+    expect(attempt).toBe(2)
+    expect(sent).toHaveLength(1)
+    const delivered = sent[0]?.payload as { data?: { ok?: boolean; at?: string } }
+    expect(delivered.data).toEqual({ ok: true, at: '2026-12-16T00:00:00.000Z' })
+  })
+
+  it('handles async PLUGIN_VIEW_NONCE_CHANNEL handoff without blocking returnValue', () => {
+    const token = registerPluginWebContents(7411, ACTIVATION)
+    const nonce = resolvePluginViewNonce(7411)
+    const sent: Array<{ channel: string; payload: unknown }> = []
+    const event = {
+      sender: {
+        id: 7411,
+        isDestroyed: () => false,
+        send: (ch: string, payload: unknown) => sent.push({ channel: ch, payload })
+      },
+      returnValue: 'untouched'
+    }
+
+    try {
+      rawChannelListener(PLUGIN_VIEW_NONCE_CHANNEL)(event, { async: true })
+      expect(event.returnValue).toBe('untouched')
+      expect(sent).toEqual([{ channel: PLUGIN_VIEW_NONCE_CHANNEL, payload: { alias: nonce } }])
+    } finally {
+      unregisterPluginWebContents(7411, token)
     }
   })
 })

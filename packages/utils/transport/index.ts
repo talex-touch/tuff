@@ -82,6 +82,12 @@ export {
   createTuffRendererTransport,
   useTuffTransport,
 } from './sdk'
+export {
+  TRANSPORT_BATCH_DISPATCH_EVENT,
+  TRANSPORT_MUX_CHANNEL,
+  UNIFIED_RPC_INVOKE_CHANNEL,
+} from './sdk/constants'
+export { markTransferable } from './sdk/mux-protocol'
 export { createHerdrSdk } from './sdk/domains/herdr'
 export type { HerdrSdk, HerdrStreamHandle, HerdrStreamHandlers } from './sdk/domains/herdr'
 export { createTerminalSdk } from './sdk/domains/terminal'

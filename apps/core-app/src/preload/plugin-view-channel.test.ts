@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { RAW_PLUGIN_PROCESS_CHANNEL } from '../shared/ipc/raw-channel'
 import { createPluginViewChannel } from './plugin-view-channel'
@@ -96,5 +98,67 @@ describe('plugin view channel', () => {
 
     dispose()
     channel.destroy()
+  })
+
+  it('queues early sends without sendSync and flushes over the bound MessagePort once identity arrives', async () => {
+    const ipc = createIpcAdapter()
+    const channel = createPluginViewChannel(ipc.adapter, {
+      pendingIdentity: true,
+      timeoutMs: 1000,
+      createRequestId: () => 'async-req-1'
+    })
+
+    const pending = channel.send('clipboard:get-latest', { limit: 1 })
+    expect(ipc.adapter.send).not.toHaveBeenCalled()
+
+    const { port1, port2 } = new MessageChannel()
+    const portMessages: unknown[] = []
+    port1.onmessage = (event) => {
+      portMessages.push(event.data)
+      port1.postMessage({
+        name: 'clipboard:get-latest',
+        code: 200,
+        data: { ok: true },
+        sync: { id: 'async-req-1', timeout: 1000, timeStamp: Date.now() },
+        header: { status: 'reply', type: 'plugin', uniqueKey: 'async-alias-1' }
+      })
+    }
+
+    channel.bindIdentity({ uniqueKey: 'async-alias-1', port: port2 })
+
+    await expect(pending).resolves.toEqual({ ok: true })
+    expect(portMessages).toHaveLength(1)
+    expect(ipc.adapter.send).not.toHaveBeenCalled()
+
+    port1.close()
+    channel.destroy()
+  })
+
+  it('fails closed when host denies plugin view identity', async () => {
+    const ipc = createIpcAdapter()
+    const channel = createPluginViewChannel(ipc.adapter, {
+      pendingIdentity: true,
+      timeoutMs: 1000,
+      createRequestId: () => 'denied-req-1'
+    })
+
+    const pending = channel.send('window:new', { file: 'panel.html' })
+    channel.failIdentity('Trusted plugin views require a channel alias from the host.')
+
+    await expect(pending).rejects.toThrow('Trusted plugin views require a channel alias')
+    await expect(channel.send('window:new', { file: 'panel.html' })).rejects.toThrow(
+      'Trusted plugin views require a channel alias'
+    )
+    expect(ipc.adapter.send).not.toHaveBeenCalled()
+  })
+
+  it('eliminates sendSync and heavy transport barrel imports in plugin-view preload source', () => {
+    const preloadSource = readFileSync(
+      fileURLToPath(new URL('./plugin-view.ts', import.meta.url)),
+      'utf8'
+    )
+    expect(preloadSource).not.toContain('sendSync')
+    expect(preloadSource).not.toContain("from '@talex-touch/utils/transport'")
+    expect(preloadSource).toContain("from '@talex-touch/utils/transport/port-handoff'")
   })
 })

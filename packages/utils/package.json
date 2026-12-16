@@ -18,6 +18,11 @@
   ],
   "main": "index.ts",
   "module": "./index.ts",
+  "sideEffects": [
+    "./plugin/preload.ts",
+    "./plugin/sdk/hooks/bridge.ts",
+    "./dist/plugin/preload.mjs"
+  ],
   "files": [
     "LICENSE",
     "account",

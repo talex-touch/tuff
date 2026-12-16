@@ -58,3 +58,28 @@ export interface TransportPortEnvelope<TPayload = unknown> {
   payload?: TPayload
   error?: TransportPortError
 }
+
+export type TransportBatchMergeStrategy = 'queue' | 'dedupe' | 'latest'
+
+export interface TransportBatchRequestItem {
+  id: string
+  payload: unknown
+}
+
+export interface TransportBatchRequest {
+  event: string
+  mergeStrategy?: TransportBatchMergeStrategy
+  requests: TransportBatchRequestItem[]
+}
+
+export interface TransportBatchResultItem {
+  id: string
+  data?: unknown
+  error?: string
+  errorCode?: string
+}
+
+export interface TransportBatchResponse {
+  event: string
+  results: TransportBatchResultItem[]
+}

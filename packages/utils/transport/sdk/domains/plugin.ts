@@ -10,6 +10,8 @@ import type {
   PluginApiGetPathsResponse,
   PluginApiGetPerformanceRequest,
   PluginApiGetPerformanceResponse,
+  PluginApiGetReadmeRequest,
+  PluginApiGetReadmeResponse,
   PluginApiGetRequest,
   PluginApiGetResponse,
   PluginApiGetRuntimeStatsRequest,
@@ -78,6 +80,7 @@ export interface PluginSdk {
 
   getOfficialList: (request?: PluginApiGetOfficialListRequest) => Promise<PluginApiGetOfficialListResponse>
   getManifest: (request: PluginApiGetManifestRequest) => Promise<PluginApiGetManifestResponse>
+  getReadme: (request: PluginApiGetReadmeRequest) => Promise<PluginApiGetReadmeResponse>
   saveManifest: (request: PluginApiSaveManifestRequest) => Promise<PluginApiSaveManifestResponse>
   saveWidgetFile: (request: PluginApiSaveWidgetFileRequest) => Promise<PluginApiSaveWidgetFileResponse>
   getPaths: (request: PluginApiGetPathsRequest) => Promise<PluginApiGetPathsResponse>
@@ -128,6 +131,7 @@ export function createPluginSdk(transport: ITuffTransport): PluginSdk {
 
     getOfficialList: async request => transport.send(PluginEvents.api.getOfficialList, request ?? {}),
     getManifest: async request => transport.send(PluginEvents.api.getManifest, request),
+    getReadme: async request => transport.send(PluginEvents.api.getReadme, request),
     saveManifest: async request => transport.send(PluginEvents.api.saveManifest, request),
     saveWidgetFile: async request => transport.send(PluginEvents.api.saveWidgetFile, request),
     getPaths: async request => transport.send(PluginEvents.api.getPaths, request),

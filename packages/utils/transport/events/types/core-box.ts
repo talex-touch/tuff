@@ -183,6 +183,19 @@ export interface CoreBoxTriggerPayload {
   [key: string]: unknown
 }
 
+/**
+ * Atomic CoreBox summon notification coalescing visibility, shortcut trigger,
+ * focus session id, and optional latest clipboard snapshot into 1 IPC frame.
+ */
+export interface CoreBoxSummonPayload {
+  show: boolean
+  triggeredByShortcut?: boolean
+  summonId?: string
+  id?: number
+  source?: string
+  clipboardLatest?: unknown
+}
+
 export interface CoreBoxVisibilityResponse {
   visible: boolean
 }

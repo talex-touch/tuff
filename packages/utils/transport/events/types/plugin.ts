@@ -441,6 +441,12 @@ export interface PluginApiGetManifestRequest {
 
 export type PluginApiGetManifestResponse = Record<string, unknown> | null;
 
+export interface PluginApiGetReadmeRequest {
+  name: string;
+}
+
+export type PluginApiGetReadmeResponse = string;
+
 export interface PluginApiSaveManifestRequest {
   name: string;
   manifest: Record<string, unknown>;
