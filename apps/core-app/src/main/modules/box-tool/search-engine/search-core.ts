@@ -131,6 +131,14 @@ import {
   projectWireSearchResult,
   projectWireTuffItems
 } from './wire-item-projector'
+import { registerAppSearchCatalogUnifiedSink } from '../addon/apps/services/app-search-catalog-service'
+import {
+  UNIFIED_PROVIDER_BITS,
+  UnifiedRustSearchKernel,
+  buildDefaultDivisionBoxCommandRecords,
+  resolveUnifiedProviderBit,
+  type AppCatalogUnifiedSyncRecord
+} from './unified-rust-search-kernel'
 
 interface SearchCachePrefixMeta {
   normalizedText: string
@@ -353,6 +361,8 @@ export class SearchEngineCore
   private indexCommitUnsubscribe: (() => void) | null = null
 
   private usageChangedUnsubscribe: (() => void) | null = null
+  private appCatalogUnifiedSinkUnsubscribe: (() => void) | null = null
+  private unifiedRustKernel = new UnifiedRustSearchKernel()
   private touchApp: TouchApp | null = null
   private transport: ReturnType<typeof getTuffTransportMain> | null = null
   private startupServicesStarted = false
@@ -737,6 +747,162 @@ export class SearchEngineCore
   /** Expose RecommendationEngine for plugin SDK integration */
   public getRecommendationEngine(): RecommendationEngine | null {
     return this.recommendationEngine
+  }
+
+  /** Expose Wave-2 Unified Rust Search Kernel coordinator for incremental catalog sync & diagnostics. */
+  public getUnifiedRustSearchKernel(): UnifiedRustSearchKernel {
+    return this.unifiedRustKernel
+  }
+
+  /**
+   * When the Wave-2 native `UnifiedSearchArena` is active and covers one or more eligible local
+   * providers (synced with item materializers), collapses them into a single `<2ms` fast-layer
+   * recall+ranking provider while keeping uncovered providers (async content-FTS5, dynamic plugins,
+   * preview) and deferred semantic recall streaming cleanly. Falls back 100% cleanly to Wave-1
+   * providers whenever inactive or on any native fallback condition.
+   */
+  private resolveProvidersWithUnifiedFastPath(
+    providers: ISearchProvider<ProviderContext>[],
+    query: TuffQuery,
+    session: SearchSession
+  ): ISearchProvider<ProviderContext>[] {
+    if (
+      !this.unifiedRustKernel.isActive() ||
+      session.activationMap !== null ||
+      (Array.isArray(query.inputs) && query.inputs.length > 0) ||
+      !query.text?.trim()
+    ) {
+      return providers
+    }
+
+    const status = this.unifiedRustKernel.getStatus()
+    if (status.materializableProviderMask === 0) {
+      return providers
+    }
+
+    const coveredProviders: ISearchProvider<ProviderContext>[] = []
+    const uncoveredProviders: ISearchProvider<ProviderContext>[] = []
+    let deferredFileProvider: ISearchProvider<ProviderContext> | null = null
+    for (const provider of providers) {
+      if (this.unifiedRustKernel.hasMaterializableProvider(provider.id)) {
+        coveredProviders.push(provider)
+        if (provider.id === 'file-provider') {
+          deferredFileProvider = provider
+        }
+      } else {
+        uncoveredProviders.push(provider)
+      }
+    }
+
+    if (coveredProviders.length === 0) {
+      return providers
+    }
+
+    const coveredIds = coveredProviders.map((provider) => provider.id)
+    const kernel = this.unifiedRustKernel
+    const unifiedEmittedIds = new Set<string>()
+    let fileProviderHandledByFallback = false
+    const unifiedProvider: ISearchProvider<ProviderContext> = {
+      id: 'unified-rust-search-kernel',
+      name: 'Unified Rust Search Kernel',
+      type: 'system',
+      priority: 'fast',
+      onSearch: async (searchQuery, signal) => {
+        const startedAt = performance.now()
+        const fastResult = await kernel.searchUnifiedItems(
+          searchQuery,
+          { eligibleProviderIds: coveredIds },
+          signal
+        )
+        if (fastResult && !fastResult.cancelled) {
+          for (const item of fastResult.items) {
+            unifiedEmittedIds.add(item.id)
+          }
+          return new TuffSearchResultBuilder(searchQuery)
+            .setItems(fastResult.items)
+            .setDuration(fastResult.durationMs)
+            .setSources([
+              {
+                providerId: 'unified-rust-search-kernel',
+                providerName: 'Unified Rust Search Kernel',
+                duration: fastResult.durationMs,
+                resultCount: fastResult.items.length,
+                status: 'success'
+              }
+            ])
+            .build()
+        }
+
+        // Lossless Wave-1 fallback if unified search returned null or degraded mid-query.
+        if (signal.aborted) {
+          return new TuffSearchResultBuilder(searchQuery)
+            .setItems([])
+            .setDuration(performance.now() - startedAt)
+            .setSources([])
+            .build()
+        }
+        if (deferredFileProvider) {
+          fileProviderHandledByFallback = true
+        }
+        const fallbackResults = await Promise.allSettled(
+          coveredProviders.map((provider) => provider.onSearch(searchQuery, signal))
+        )
+        const fallbackItems: TuffItem[] = []
+        for (const outcome of fallbackResults) {
+          if (outcome.status === 'fulfilled' && Array.isArray(outcome.value?.items)) {
+            fallbackItems.push(...outcome.value.items)
+          }
+        }
+        const duration = performance.now() - startedAt
+        return new TuffSearchResultBuilder(searchQuery)
+          .setItems(fallbackItems)
+          .setDuration(duration)
+          .setSources([
+            {
+              providerId: 'unified-rust-search-kernel',
+              providerName: 'Unified Rust Search Kernel',
+              duration,
+              resultCount: fallbackItems.length,
+              status: 'success'
+            }
+          ])
+          .build()
+      }
+    }
+
+    if (deferredFileProvider) {
+      const targetFileProvider = deferredFileProvider
+      // Keep async content-FTS5 recall streaming in the deferred layer while the unified
+      // fast pass serves `<2ms` local filename/path hits on the first frame.
+      const deferredContentCompanion: ISearchProvider<ProviderContext> = {
+        id: targetFileProvider.id,
+        name: targetFileProvider.name,
+        type: targetFileProvider.type,
+        supportedInputTypes: targetFileProvider.supportedInputTypes,
+        priority: 'deferred',
+        onSearch: async (searchQuery, signal) => {
+          if (fileProviderHandledByFallback || signal.aborted) {
+            return new TuffSearchResultBuilder(searchQuery).setItems([]).setDuration(0).build()
+          }
+          const result = await targetFileProvider.onSearch(searchQuery, signal)
+          if (unifiedEmittedIds.size === 0 || !Array.isArray(result.items)) {
+            return result
+          }
+          const streamedItems = result.items.filter((item) => {
+            if (!unifiedEmittedIds.has(item.id)) return true
+            const ftsScore = item.meta?.extension?.search?.ftsScore
+            return typeof ftsScore === 'number' && ftsScore > 0
+          })
+          return {
+            ...result,
+            items: streamedItems
+          }
+        }
+      }
+      uncoveredProviders.push(deferredContentCompanion)
+    }
+
+    return [unifiedProvider, ...uncoveredProviders]
   }
 
   public async preparePrivacyRetentionCleanup(): Promise<void> {
@@ -1485,6 +1651,11 @@ export class SearchEngineCore
       const capturedGlobalAnonymousRevision = searchIndexCommitHub.getGlobalAnonymousRevision()
 
       searchLogger.searchProviders(participatingProviderIds)
+      const gatherProviders = this.resolveProvidersWithUnifiedFastPath(
+        providersToSearch,
+        query,
+        session
+      )
 
       const sendUpdateToFrontend = (itemsToSend: TuffItem[]): void => {
         if (gatherController?.signal.aborted || session.signal.aborted) return
@@ -1509,7 +1680,7 @@ export class SearchEngineCore
 
       searchLogger.logSearchPhase('Initialization', 'Setting up search aggregator')
 
-      gatherController = gatherAggregator(providersToSearch, query, async (update) => {
+      gatherController = gatherAggregator(gatherProviders, query, async (update) => {
         try {
           searchLogger.searchUpdate(update.isDone, update.newResults.length)
           if (update.isDone && update.cancelled) {
@@ -1941,6 +2112,22 @@ export class SearchEngineCore
         await this.queryCompletionService.recordCompletion(queryText, item)
       }
 
+      if (this.unifiedRustKernel.isActive()) {
+        const providerBit = resolveUnifiedProviderBit(sourceId)
+        if (providerBit !== null) {
+          void this.unifiedRustKernel
+            .updateItemSignals(providerBit, [
+              {
+                id: itemId,
+                recencyMs: Date.now(),
+                usageScore: (item.meta?.usageStats?.executeCount ?? 0) + 1,
+                completionCount: (item.meta?.completion?.count ?? 0) + (queryText ? 1 : 0)
+              }
+            ])
+            .catch(() => undefined)
+        }
+      }
+
       if (searchLogger.isEnabled()) {
         searchLogger.logSearchPhase(
           'Usage Recording',
@@ -1963,6 +2150,11 @@ export class SearchEngineCore
 
   maintain(): void {
     this.providerHealthService.prune()
+    if (isIndexMaintenanceIdle()) {
+      void searchIndexWriter.runIdleMaintenance?.('periodic-maintain')?.catch((error) => {
+        searchEngineLog.debug('Idle search-index WAL/FTS5 maintenance skipped or failed', { error })
+      })
+    }
   }
 
   private startMaintenance(): void {
@@ -2022,8 +2214,39 @@ export class SearchEngineCore
       instance.indexCommitDispatcher.handleCommit(payload, options)
     })
     instance.searchIndexReadWorker = new SearchIndexReadWorkerClient(
-      databaseModule.getSearchDatabaseFilePath()
+      databaseModule.getSearchDatabaseFilePath(),
+      { lane: 'deferred', poolSize: 2 }
     )
+    void instance.unifiedRustKernel.dispose().catch(() => undefined)
+    instance.unifiedRustKernel = new UnifiedRustSearchKernel()
+    instance.appCatalogUnifiedSinkUnsubscribe?.()
+    instance.appCatalogUnifiedSinkUnsubscribe = registerAppSearchCatalogUnifiedSink({
+      onAppCatalogReplaced: (providerId, entriesByCatalogId) => {
+        const records: AppCatalogUnifiedSyncRecord[] = []
+        for (const [catalogId, entry] of entriesByCatalogId) {
+          records.push({
+            catalogId,
+            providerId,
+            title: entry.title,
+            nativeKeywords: entry.nativeKeywords,
+            path: entry.row.path,
+            subtitle: entry.row.extensions.bundleId ?? null
+          })
+        }
+        void instance.unifiedRustKernel.syncAppCatalogEntries(records).catch((error) => {
+          searchEngineLog.debug('UnifiedRustSearchKernel app catalog sync failed', { error })
+        })
+      },
+      onAppCatalogDisposed: () => {
+        void instance.unifiedRustKernel
+          .clearProvider(UNIFIED_PROVIDER_BITS.APP)
+          .catch(() => undefined)
+      }
+    })
+    void instance.unifiedRustKernel
+      .syncDivisionBoxCommands(buildDefaultDivisionBoxCommandRecords())
+      .catch(() => undefined)
+    void instance.unifiedRustKernel.initialize().catch(() => undefined)
     const splitSearch = databaseModule.isSearchSplitEnabled()
     instance.searchIndexService = new SearchIndexService(searchDb, {
       logger: searchLogger,
@@ -2392,6 +2615,14 @@ export class SearchEngineCore
         const { sourceId, itemId, sourceType } = data
         const isPinned = await instance.dbUtils.togglePin(sourceId, itemId, sourceType)
         instance.invalidatePinnedCache()
+        if (instance.unifiedRustKernel.isActive()) {
+          const providerBit = resolveUnifiedProviderBit(sourceId)
+          if (providerBit !== null) {
+            void instance.unifiedRustKernel
+              .updateItemSignals(providerBit, [{ id: itemId, pinned: isPinned }])
+              .catch(() => undefined)
+          }
+        }
         instance.cacheTelemetry.recordInvalidation('pin-toggle', instance.searchCache.size)
         instance.searchCache.clear()
         instance.recommendationEngine?.invalidateCache()
@@ -2552,6 +2783,11 @@ export class SearchEngineCore
       this.indexCommitUnsubscribe = null
       this.usageChangedUnsubscribe?.()
       this.usageChangedUnsubscribe = null
+      this.appCatalogUnifiedSinkUnsubscribe?.()
+      this.appCatalogUnifiedSinkUnsubscribe = null
+      await this.unifiedRustKernel.dispose().catch((error) => {
+        searchEngineLog.debug('Failed to dispose UnifiedRustSearchKernel on destroy', { error })
+      })
       this.indexCommitDispatcher.disposeStreams()
 
       foregroundAppSnapshotStore.setInstantSource(null)

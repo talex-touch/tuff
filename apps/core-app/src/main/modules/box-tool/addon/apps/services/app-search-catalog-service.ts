@@ -60,6 +60,37 @@ export interface AppCatalogRecall {
   stats: AppCatalogRecallStats
 }
 
+export interface AppSearchCatalogUnifiedSink {
+  onAppCatalogReplaced: (
+    providerId: string,
+    entriesByCatalogId: ReadonlyMap<string, AppCatalogEntry>
+  ) => void
+  onAppCatalogDisposed?: (providerId: string) => void
+}
+
+const activeAppSearchCatalogs = new Set<AppSearchCatalogService>()
+const appSearchCatalogUnifiedSinks = new Set<AppSearchCatalogUnifiedSink>()
+
+/**
+ * Registers a zero-cycle sink (such as `UnifiedRustSearchKernel`) to receive incremental
+ * snapshots whenever any `AppSearchCatalogService` loads or reloads. If a catalog is already
+ * ready, the sink is immediately replayed with its current snapshot.
+ */
+export function registerAppSearchCatalogUnifiedSink(sink: AppSearchCatalogUnifiedSink): () => void {
+  appSearchCatalogUnifiedSinks.add(sink)
+  for (const catalog of activeAppSearchCatalogs) {
+    if (!catalog.isReady()) continue
+    try {
+      sink.onAppCatalogReplaced(catalog.getProviderId(), catalog.getCurrentEntriesByCatalogId())
+    } catch (error) {
+      log.warn('App catalog unified sink initial replay failed', { error })
+    }
+  }
+  return () => {
+    appSearchCatalogUnifiedSinks.delete(sink)
+  }
+}
+
 export interface AppSearchCatalogDeps {
   providerId: string
   /** The catalog rows: `files` of type `app` joined with their extensions. */
@@ -76,6 +107,8 @@ export interface AppSearchCatalogDeps {
    * when the snapshot lands, an uninstalled app stayed in repeated results for the full cache TTL.
    */
   onSnapshotReplaced?: () => void
+  /** Optional Wave-2 unified search arena sync sink (also fed via `registerAppSearchCatalogUnifiedSink`). */
+  unifiedSink?: AppSearchCatalogUnifiedSink
   /** Optional native catalog factory override (primarily for testing). */
   createNativeCatalog?: () => NativeUnifiedCatalogHandle | null
   now?: () => number
@@ -84,11 +117,17 @@ export interface AppSearchCatalogDeps {
 }
 
 function defaultCreateNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null {
-  const ext = tuffNativeFileIndex as unknown as ExtendedFileIndexModule
-  if (typeof ext.createNativeUnifiedCatalog !== 'function') {
+  if (!tuffNativeFileIndex || typeof tuffNativeFileIndex !== 'object') {
     return null
   }
   try {
+    if (!Object.prototype.hasOwnProperty.call(tuffNativeFileIndex, 'createNativeUnifiedCatalog')) {
+      return null
+    }
+    const ext = tuffNativeFileIndex as unknown as ExtendedFileIndexModule
+    if (typeof ext.createNativeUnifiedCatalog !== 'function') {
+      return null
+    }
     return ext.createNativeUnifiedCatalog()
   } catch {
     return null
@@ -483,6 +522,15 @@ export class AppSearchCatalogService {
     this.unsubscribeCommits = deps.subscribeCommits((providerIds) => {
       if (providerIds.includes(deps.providerId)) this.scheduleReload('index-commit')
     })
+    activeAppSearchCatalogs.add(this)
+  }
+
+  getProviderId(): string {
+    return this.deps.providerId
+  }
+
+  getCurrentEntriesByCatalogId(): ReadonlyMap<string, AppCatalogEntry> {
+    return this.entriesByCatalogId
   }
 
   isReady(): boolean {
@@ -681,6 +729,7 @@ export class AppSearchCatalogService {
 
   dispose(): void {
     this.disposed = true
+    activeAppSearchCatalogs.delete(this)
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
@@ -695,6 +744,44 @@ export class AppSearchCatalogService {
       }
       this.nativeCatalog = null
       this.nativeCatalogReady = false
+    }
+    this.notifyUnifiedSinksDisposed()
+  }
+
+  private notifyUnifiedSinksReplaced(
+    entriesByCatalogId: ReadonlyMap<string, AppCatalogEntry>
+  ): void {
+    if (this.deps.unifiedSink) {
+      try {
+        this.deps.unifiedSink.onAppCatalogReplaced(this.deps.providerId, entriesByCatalogId)
+      } catch (error) {
+        log.warn('App catalog unified sink sync failed', { error })
+      }
+    }
+    for (const sink of appSearchCatalogUnifiedSinks) {
+      try {
+        sink.onAppCatalogReplaced(this.deps.providerId, entriesByCatalogId)
+      } catch (error) {
+        log.warn('Registered app catalog unified sink sync failed', { error })
+      }
+    }
+  }
+
+  private notifyUnifiedSinksDisposed(): void {
+    if (this.deps.unifiedSink?.onAppCatalogDisposed) {
+      try {
+        this.deps.unifiedSink.onAppCatalogDisposed(this.deps.providerId)
+      } catch {
+        // Ignore sink cleanup errors during dispose.
+      }
+    }
+    for (const sink of appSearchCatalogUnifiedSinks) {
+      if (!sink.onAppCatalogDisposed) continue
+      try {
+        sink.onAppCatalogDisposed(this.deps.providerId)
+      } catch {
+        // Ignore sink cleanup errors during dispose.
+      }
     }
   }
 
@@ -771,6 +858,7 @@ export class AppSearchCatalogService {
       this.nativeCatalogReady = nativeReady
       this.loadedAt = this.now()
       this.ready = true
+      this.notifyUnifiedSinksReplaced(entriesByCatalogId)
       void warmLocalFileExistencePaths(rows.map((row) => row.extensions.icon))
       this.deps.onSnapshotReplaced?.()
       log.debug('App search catalog loaded', {

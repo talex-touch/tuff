@@ -27,6 +27,8 @@ import type {
   ExecWriteMessage,
   ExecWriteResult,
   GetProviderReplacementOutcomeMessage,
+  IdleMaintenanceMessage,
+  IdleMaintenanceResult,
   InitMessage,
   PersistAndApplyProviderItemsMessage,
   PersistAndApplyProviderItemsResult,
@@ -36,6 +38,7 @@ import type {
   RemoveFileRecordsMessage,
   RemoveMissingFileSearchRecordsMessage,
   RemoveProviderItemsMessage,
+  SearchIndexWorkerIdleMaintenanceConfig,
   ShutdownMessage,
   StageProviderReplacementItemsMessage,
   WorkerErrorMessage,
@@ -152,7 +155,320 @@ type WorkerRequest =
   | ShutdownMessage
   | ExecWriteMessage
   | VacuumMessage
+  | IdleMaintenanceMessage
   | WorkerMetricsRequest
+
+// ---------- Periodic Idle WAL Checkpoint & FTS5 Optimize ----------
+
+export interface ResolvedIdleMaintenanceConfig {
+  enabled: boolean
+  quietMs: number
+  walCheckpointIntervalMs: number
+  walCheckpointWriteThreshold: number
+  ftsOptimizeIntervalMs: number
+  ftsOptimizeWriteThreshold: number
+}
+
+export const DEFAULT_IDLE_MAINTENANCE_CONFIG: Readonly<ResolvedIdleMaintenanceConfig> = {
+  enabled: true,
+  quietMs: 5_000,
+  walCheckpointIntervalMs: 60_000,
+  walCheckpointWriteThreshold: 32,
+  ftsOptimizeIntervalMs: 5 * 60_000,
+  ftsOptimizeWriteThreshold: 200
+}
+
+function normalizePositiveInt(value: unknown, fallback: number, min = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min
+    ? Math.floor(value)
+    : fallback
+}
+
+export function resolveIdleMaintenanceConfig(
+  overrides?: SearchIndexWorkerIdleMaintenanceConfig
+): ResolvedIdleMaintenanceConfig {
+  return {
+    enabled: overrides?.enabled !== false,
+    quietMs: normalizePositiveInt(overrides?.quietMs, DEFAULT_IDLE_MAINTENANCE_CONFIG.quietMs, 0),
+    walCheckpointIntervalMs: normalizePositiveInt(
+      overrides?.walCheckpointIntervalMs,
+      DEFAULT_IDLE_MAINTENANCE_CONFIG.walCheckpointIntervalMs,
+      0
+    ),
+    walCheckpointWriteThreshold: normalizePositiveInt(
+      overrides?.walCheckpointWriteThreshold,
+      DEFAULT_IDLE_MAINTENANCE_CONFIG.walCheckpointWriteThreshold,
+      1
+    ),
+    ftsOptimizeIntervalMs: normalizePositiveInt(
+      overrides?.ftsOptimizeIntervalMs,
+      DEFAULT_IDLE_MAINTENANCE_CONFIG.ftsOptimizeIntervalMs,
+      0
+    ),
+    ftsOptimizeWriteThreshold: normalizePositiveInt(
+      overrides?.ftsOptimizeWriteThreshold,
+      DEFAULT_IDLE_MAINTENANCE_CONFIG.ftsOptimizeWriteThreshold,
+      1
+    )
+  }
+}
+
+export interface WorkerIdleMaintenanceDeps {
+  getClient: () => Client | null
+  isInitialized: () => boolean
+  hasQueuedWork: () => boolean
+  isForegroundSearchActive: () => boolean
+  now?: () => number
+  config?: SearchIndexWorkerIdleMaintenanceConfig
+}
+
+export interface WorkerIdleMaintenanceController {
+  configure: (config?: SearchIndexWorkerIdleMaintenanceConfig) => void
+  recordWrite: (mutatedFts: boolean) => void
+  runIfIdle: (options?: { force?: boolean; reason?: string }) => Promise<IdleMaintenanceResult>
+  schedule: (onTrigger: () => void) => void
+  clearTimer: () => void
+  reset: () => void
+  getState: () => {
+    writesSinceLastCheckpoint: number
+    ftsWritesSinceLastOptimize: number
+    lastWriteActivityAt: number
+    lastWalCheckpointAt: number
+    lastFtsOptimizeAt: number
+  }
+}
+
+function readCheckpointColumn(
+  row: Record<string, unknown> | undefined,
+  name: string,
+  positionalIndex: number
+): number {
+  if (!row) return 0
+  const named = Number(row[name])
+  if (Number.isFinite(named)) return named
+  const positional = Number((row as unknown as unknown[])[positionalIndex])
+  return Number.isFinite(positional) ? positional : 0
+}
+
+function isMissingSearchIndexTableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /no such table:\s*search_index/i.test(message)
+}
+
+/**
+ * Strictly idle-gated `PRAGMA wal_checkpoint(PASSIVE)` + FTS5 `optimize` controller for
+ * `search-index-worker.ts`. Never runs while the worker queue is non-empty or while the lock-free
+ * foreground search flag indicates an active CoreBox keystroke.
+ */
+export function createWorkerIdleMaintenanceController(
+  deps: WorkerIdleMaintenanceDeps
+): WorkerIdleMaintenanceController {
+  const now = deps.now ?? (() => Date.now())
+  let config = resolveIdleMaintenanceConfig(deps.config)
+  let writesSinceLastCheckpoint = 0
+  let ftsWritesSinceLastOptimize = 0
+  let lastWriteActivityAt = 0
+  let lastWalCheckpointAt = 0
+  let lastFtsOptimizeAt = 0
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimer = (): void => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
+  return {
+    configure(nextConfig) {
+      config = resolveIdleMaintenanceConfig(nextConfig)
+      if (!config.enabled) clearTimer()
+    },
+    recordWrite(mutatedFts) {
+      writesSinceLastCheckpoint += 1
+      if (mutatedFts) {
+        ftsWritesSinceLastOptimize += 1
+      }
+      lastWriteActivityAt = now()
+    },
+    schedule(onTrigger) {
+      if (!config.enabled || timer !== null) return
+      if (writesSinceLastCheckpoint === 0 && ftsWritesSinceLastOptimize === 0) return
+      const delayMs = Math.max(10, config.quietMs)
+      timer = setTimeout(() => {
+        timer = null
+        onTrigger()
+      }, delayMs)
+      timer.unref?.()
+    },
+    clearTimer,
+    reset() {
+      clearTimer()
+      writesSinceLastCheckpoint = 0
+      ftsWritesSinceLastOptimize = 0
+      lastWriteActivityAt = 0
+      lastWalCheckpointAt = 0
+      lastFtsOptimizeAt = 0
+    },
+    getState() {
+      return {
+        writesSinceLastCheckpoint,
+        ftsWritesSinceLastOptimize,
+        lastWriteActivityAt,
+        lastWalCheckpointAt,
+        lastFtsOptimizeAt
+      }
+    },
+    async runIfIdle(options = {}): Promise<IdleMaintenanceResult> {
+      const startedAt = performance.now()
+      const target = deps.getClient()
+      if (!deps.isInitialized() || !target) {
+        return { ran: false, skippedReason: 'not-initialized', durationMs: 0 }
+      }
+      if (deps.hasQueuedWork()) {
+        return { ran: false, skippedReason: 'queue-busy', durationMs: 0 }
+      }
+      if (deps.isForegroundSearchActive()) {
+        return { ran: false, skippedReason: 'foreground-active', durationMs: 0 }
+      }
+
+      const currentTime = now()
+      const force = options.force === true
+      if (!force && lastWriteActivityAt > 0 && currentTime - lastWriteActivityAt < config.quietMs) {
+        return { ran: false, skippedReason: 'not-quiet', durationMs: 0 }
+      }
+
+      const shouldCheckpoint =
+        force ||
+        (writesSinceLastCheckpoint > 0 &&
+          (writesSinceLastCheckpoint >= config.walCheckpointWriteThreshold ||
+            currentTime - lastWalCheckpointAt >= config.walCheckpointIntervalMs))
+      const shouldOptimize =
+        force ||
+        (ftsWritesSinceLastOptimize >= config.ftsOptimizeWriteThreshold &&
+          currentTime - lastFtsOptimizeAt >= config.ftsOptimizeIntervalMs)
+
+      if (!shouldCheckpoint && !shouldOptimize) {
+        return { ran: false, skippedReason: 'no-pending-writes', durationMs: 0 }
+      }
+
+      let walCheckpoint: IdleMaintenanceResult['walCheckpoint']
+      let ftsOptimize: IdleMaintenanceResult['ftsOptimize']
+      let anyRan = false
+
+      if (shouldCheckpoint) {
+        if (deps.hasQueuedWork() || deps.isForegroundSearchActive()) {
+          return {
+            ran: false,
+            skippedReason: deps.hasQueuedWork() ? 'queue-busy' : 'foreground-active',
+            durationMs: Math.round(performance.now() - startedAt)
+          }
+        }
+        const cpStartedAt = performance.now()
+        const cpResult = await target.execute('PRAGMA wal_checkpoint(PASSIVE)')
+        const row = cpResult.rows?.[0] as Record<string, unknown> | undefined
+        walCheckpoint = {
+          ran: true,
+          busy: readCheckpointColumn(row, 'busy', 0),
+          logFrames: readCheckpointColumn(row, 'log', 1),
+          checkpointedFrames: readCheckpointColumn(row, 'checkpointed', 2),
+          durationMs: Math.round(performance.now() - cpStartedAt)
+        }
+        writesSinceLastCheckpoint = 0
+        lastWalCheckpointAt = now()
+        anyRan = true
+      }
+
+      if (shouldOptimize) {
+        if (deps.hasQueuedWork() || deps.isForegroundSearchActive()) {
+          ftsOptimize = {
+            ran: false,
+            durationMs: 0,
+            skippedReason: deps.hasQueuedWork() ? 'queue-busy' : 'foreground-active'
+          }
+        } else {
+          const optStartedAt = performance.now()
+          try {
+            await target.execute("INSERT INTO search_index(search_index) VALUES('optimize')")
+            ftsOptimize = {
+              ran: true,
+              durationMs: Math.round(performance.now() - optStartedAt)
+            }
+            ftsWritesSinceLastOptimize = 0
+            lastFtsOptimizeAt = now()
+            anyRan = true
+          } catch (error) {
+            if (isMissingSearchIndexTableError(error)) {
+              ftsOptimize = {
+                ran: false,
+                durationMs: Math.round(performance.now() - optStartedAt),
+                skippedReason: 'table-absent'
+              }
+              ftsWritesSinceLastOptimize = 0
+              lastFtsOptimizeAt = now()
+            } else {
+              throw error
+            }
+          }
+        }
+      }
+
+      const durationMs = Math.round(performance.now() - startedAt)
+      if (anyRan) {
+        searchIndexWorkerLog.debug('Idle SQLite maintenance completed', {
+          meta: {
+            reason: options.reason ?? 'idle-timer',
+            walCheckpointRan: Boolean(walCheckpoint?.ran),
+            walBusy: walCheckpoint?.busy ?? 0,
+            walLogFrames: walCheckpoint?.logFrames ?? 0,
+            walCheckpointedFrames: walCheckpoint?.checkpointedFrames ?? 0,
+            ftsOptimizeRan: Boolean(ftsOptimize?.ran),
+            ftsOptimizeSkippedReason: ftsOptimize?.skippedReason ?? '',
+            durationMs
+          }
+        })
+      }
+
+      return {
+        ran: anyRan,
+        ...(walCheckpoint ? { walCheckpoint } : {}),
+        ...(ftsOptimize ? { ftsOptimize } : {}),
+        durationMs
+      }
+    }
+  }
+}
+
+const MUTATING_MESSAGE_TYPES = new Set<WorkerRequest['type']>([
+  'applyProviderItems',
+  'persistAndApplyProviderItems',
+  'stageProviderReplacementItems',
+  'commitProviderReplacement',
+  'removeProviderItems',
+  'removeByProvider',
+  'persistEntries',
+  'upsertFiles',
+  'updateFileMetadata',
+  'upsertScanProgress',
+  'removeFileRecords',
+  'removeMissingFileSearchRecords',
+  'acknowledgeFileDeletionCommits',
+  'removeFileExtensions',
+  'cleanupOrphanKeywords',
+  'runIndexMaintenanceSlice',
+  'execWrite'
+])
+
+const FTS_MUTATING_MESSAGE_TYPES = new Set<WorkerRequest['type']>([
+  'applyProviderItems',
+  'persistAndApplyProviderItems',
+  'commitProviderReplacement',
+  'removeProviderItems',
+  'removeByProvider',
+  'removeFileRecords',
+  'removeMissingFileSearchRecords',
+  'runIndexMaintenanceSlice'
+])
 
 // ---------- Worker State ----------
 
@@ -162,11 +478,44 @@ let client: Client | null = null
 let dbFilePath: string | null = null
 let filePersistenceRepository: FileIndexPersistenceRepository | null = null
 let workerBusyReconnect: (() => Promise<void>) | null = null
+let foregroundSearchView: Int32Array | null = null
 let initialized = false
 
 // Serial queue to avoid concurrent DB access within this worker
 const queue: WorkerRequest[] = []
 let running = false
+
+const idleMaintenance = createWorkerIdleMaintenanceController({
+  getClient: () => client,
+  isInitialized: () => initialized,
+  hasQueuedWork: () => queue.length > 0,
+  isForegroundSearchActive: () =>
+    foregroundSearchView !== null && Atomics.load(foregroundSearchView, 0) > 0
+})
+
+function triggerScheduledIdleMaintenance(): void {
+  if (running || queue.length > 0 || !initialized || !client) return
+  running = true
+  void idleMaintenance
+    .runIfIdle({ reason: 'periodic-idle' })
+    .then((result) => {
+      if (
+        !result.ran &&
+        (result.skippedReason === 'foreground-active' || result.skippedReason === 'not-quiet')
+      ) {
+        idleMaintenance.schedule(triggerScheduledIdleMaintenance)
+      }
+    })
+    .catch((error) => {
+      searchIndexWorkerLog.warn('Periodic idle SQLite maintenance failed', { error })
+    })
+    .finally(() => {
+      running = false
+      if (queue.length > 0) {
+        void processQueue()
+      }
+    })
+}
 
 // ---------- Queue Processing ----------
 
@@ -180,6 +529,7 @@ async function processQueue(): Promise<void> {
   }
 
   running = false
+  idleMaintenance.schedule(triggerScheduledIdleMaintenance)
 }
 
 async function handleMessage(message: WorkerRequest): Promise<void> {
@@ -553,8 +903,22 @@ async function handleMessage(message: WorkerRequest): Promise<void> {
         respond({ type: 'result', taskId, result: await handleVacuum(message) })
         break
 
+      case 'idleMaintenance':
+        respond({
+          type: 'result',
+          taskId,
+          result: await idleMaintenance.runIfIdle({
+            force: message.force,
+            reason: message.reason ?? 'explicit-rpc'
+          })
+        })
+        break
+
       default:
         respond({ type: 'error', taskId, error: { message: `Unknown message type` } })
+    }
+    if (MUTATING_MESSAGE_TYPES.has(message.type)) {
+      idleMaintenance.recordWrite(FTS_MUTATING_MESSAGE_TYPES.has(message.type))
     }
   } catch (error) {
     respond({ type: 'error', taskId, error: serializeSearchIndexWorkerError(error) })
@@ -700,6 +1064,8 @@ async function handleExecWrite(message: ExecWriteMessage): Promise<ExecWriteResu
 }
 
 async function handleShutdown(): Promise<void> {
+  idleMaintenance.reset()
+  foregroundSearchView = null
   const closing = client
   client = null
   db = null
@@ -741,6 +1107,12 @@ async function reconnectAndReconfigureWorkerClient(
 }
 
 async function handleInit(message: InitMessage): Promise<void> {
+  if (message.foregroundSearchFlag instanceof SharedArrayBuffer) {
+    foregroundSearchView = new Int32Array(message.foregroundSearchFlag)
+  }
+  if (message.idleMaintenance) {
+    idleMaintenance.configure(message.idleMaintenance)
+  }
   if (initialized && searchIndex) {
     // Already initialized — allow re-init with same path
     return

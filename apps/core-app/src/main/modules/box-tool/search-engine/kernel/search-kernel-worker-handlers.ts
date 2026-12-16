@@ -2,8 +2,26 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { Worker, type WorkerOptions } from 'node:worker_threads'
+import type { NativeCancelTokenHandle } from '@talex-touch/tuff-native/file-index'
 import type { SearchKernelTaskContext, SearchKernelTaskHandler } from './search-kernel-process'
 import type { SerializedSearchIndexWorkerError } from '../workers/search-index-worker-error'
+import {
+  detectNativeMmapSnapshotSupport,
+  loadNativeArenaSnapshotWithFallback,
+  loadWave2FileIndexModule,
+  safeGetOptionalExport,
+  saveNativeArenaSnapshotV4WithFallback,
+  type NativeFileArenaMmapHandle,
+  type NativeMmapArenaStats,
+  type NativeSnapshotFormatOption,
+  type NativeSnapshotLoadResult,
+  type NativeSnapshotSaveResult,
+  type UnifiedSearchArenaHandle,
+  type UnifiedSearchItemInput,
+  type UnifiedSearchOptions,
+  type UnifiedSearchResult,
+  type UnifiedSearchStats
+} from '../native-snapshot-lifecycle'
 
 export const SEARCH_KERNEL_TASKS = {
   WRITER_REQUEST: 'search-index.writer.request',
@@ -11,7 +29,17 @@ export const SEARCH_KERNEL_TASKS = {
   READER_QUERY: 'search-index.reader.query',
   READER_SEMANTIC_SEARCH: 'search-index.reader.semantic-search',
   READER_CANCEL: 'search-index.reader.cancel',
-  READER_RETIRE: 'search-index.reader.retire'
+  READER_RETIRE: 'search-index.reader.retire',
+  UNIFIED_ARENA_REPLACE: 'search-index.unified-arena.replace',
+  UNIFIED_ARENA_UPSERT: 'search-index.unified-arena.upsert',
+  UNIFIED_ARENA_REMOVE: 'search-index.unified-arena.remove',
+  UNIFIED_ARENA_CLEAR: 'search-index.unified-arena.clear',
+  UNIFIED_ARENA_SEARCH: 'search-index.unified-arena.search',
+  UNIFIED_ARENA_CANCEL: 'search-index.unified-arena.cancel',
+  UNIFIED_ARENA_STATS: 'search-index.unified-arena.stats',
+  FILE_ARENA_LOAD_SNAPSHOT: 'search-index.file-arena.load-snapshot',
+  FILE_ARENA_SAVE_SNAPSHOT: 'search-index.file-arena.save-snapshot',
+  FILE_ARENA_STATS: 'search-index.file-arena.stats'
 } as const
 
 export type SearchKernelTaskName = (typeof SEARCH_KERNEL_TASKS)[keyof typeof SEARCH_KERNEL_TASKS]
@@ -87,11 +115,77 @@ export interface SearchKernelReaderRetirePayload {
   lane?: string
   databasePath?: string
   timeoutMs?: number
+  /**
+   * When retiring a base lane (e.g. `'deferred'`), also retire any standby pool sub-lanes
+   * (`'deferred#1'`, `'deferred#2'`, ...). Defaults to `true` when `lane` has no `#` suffix.
+   */
+  includeSubLanes?: boolean
 }
 
 export interface SearchKernelReaderRetireResult {
   retiredCount: number
   lanes: string[]
+}
+
+export interface SearchKernelUnifiedArenaReplacePayload {
+  providerBit: number
+  items: UnifiedSearchItemInput[]
+}
+
+export interface SearchKernelUnifiedArenaUpsertPayload {
+  providerBit: number
+  items: UnifiedSearchItemInput[]
+}
+
+export interface SearchKernelUnifiedArenaRemovePayload {
+  providerBit: number
+  ids: string[]
+}
+
+export interface SearchKernelUnifiedArenaClearPayload {
+  providerBit?: number
+}
+
+export interface SearchKernelUnifiedArenaClearResult {
+  cleared: boolean
+  available: boolean
+  stats: UnifiedSearchStats | null
+}
+
+export interface SearchKernelUnifiedArenaSearchPayload {
+  query: string
+  options?: UnifiedSearchOptions
+  requestId?: string
+}
+
+export interface SearchKernelUnifiedArenaCancelPayload {
+  requestId: string
+}
+
+export interface SearchKernelUnifiedArenaCancelResult {
+  cancelled: boolean
+}
+
+export interface SearchKernelUnifiedArenaStatsResult {
+  available: boolean
+  stats: UnifiedSearchStats | null
+}
+
+export interface SearchKernelFileArenaLoadSnapshotPayload {
+  snapshotPath: string
+  verifyChecksum?: boolean
+  willNeed?: boolean
+}
+
+export interface SearchKernelFileArenaSaveSnapshotPayload {
+  snapshotPath: string
+  format?: NativeSnapshotFormatOption
+}
+
+export interface SearchKernelFileArenaStatsResult {
+  available: boolean
+  mmapSupported: boolean
+  stats: NativeMmapArenaStats | null
 }
 
 export interface SearchKernelManagedWorker {
@@ -120,6 +214,15 @@ export interface SearchKernelWorkerHandlersOptions {
   resolveReaderWorkerPath?: () => string
   createWriterWorker?: (workerPath: string) => SearchKernelManagedWorker
   createReaderWorker?: (workerPath: string, options: WorkerOptions) => SearchKernelManagedWorker
+  createUnifiedSearchArena?: () =>
+    | UnifiedSearchArenaHandle
+    | null
+    | Promise<UnifiedSearchArenaHandle | null>
+  createFileArena?: () =>
+    | NativeFileArenaMmapHandle
+    | null
+    | Promise<NativeFileArenaMmapHandle | null>
+  createCancelToken?: () => NativeCancelTokenHandle | null | Promise<NativeCancelTokenHandle | null>
   writerGracefulCloseTimeoutMs?: number
   readerRetireTimeoutMs?: number
 }
@@ -131,6 +234,9 @@ export interface SearchKernelWorkerHandlersBundle {
   getActiveSemanticCancelCount: () => number
   getActiveReaderLaneCount: () => number
   hasActiveWriterWorker: () => boolean
+  getActiveUnifiedCancelCount: () => number
+  hasActiveUnifiedArena: () => boolean
+  hasActiveFileArena: () => boolean
 }
 
 interface PendingWaiter<T> {
@@ -786,10 +892,20 @@ export function createSearchKernelWorkerHandlers(
     const laneFilter = isNonEmptyString(payload?.lane) ? payload.lane : undefined
     const dbFilter = isNonEmptyString(payload?.databasePath) ? payload.databasePath : undefined
     const timeoutMs = normalizePositiveMs(payload?.timeoutMs, defaultReaderRetireTimeoutMs)
+    const includeSubLanes =
+      typeof payload?.includeSubLanes === 'boolean'
+        ? payload.includeSubLanes
+        : Boolean(laneFilter && !laneFilter.includes('#'))
+    const subLanePrefix = laneFilter && includeSubLanes ? `${laneFilter}#` : null
 
     const matched: ReaderWorkerEntry[] = []
     for (const entry of readers.values()) {
-      if (laneFilter && entry.lane !== laneFilter) continue
+      if (laneFilter) {
+        const matchesLane =
+          entry.lane === laneFilter ||
+          (subLanePrefix !== null && entry.lane.startsWith(subLanePrefix))
+        if (!matchesLane) continue
+      }
       if (dbFilter && entry.databasePath !== dbFilter) continue
       matched.push(entry)
     }
@@ -941,12 +1057,345 @@ export function createSearchKernelWorkerHandlers(
     return await closeWriter(isRecord(payload) ? (payload as SearchKernelWriterClosePayload) : {})
   }
 
+  // ---------- Unified Search Arena & TUFFIDX4 File Arena State ----------
+
+  let unifiedArena: UnifiedSearchArenaHandle | null = null
+  let unifiedArenaChecked = false
+  let unifiedArenaInitPromise: Promise<UnifiedSearchArenaHandle | null> | null = null
+  const activeUnifiedCancels = new Map<string, NativeCancelTokenHandle>()
+
+  let fileArena: NativeFileArenaMmapHandle | null = null
+  let fileArenaChecked = false
+  let fileArenaInitPromise: Promise<NativeFileArenaMmapHandle | null> | null = null
+
+  const createDefaultUnifiedArena = async (): Promise<UnifiedSearchArenaHandle | null> => {
+    const mod = await loadWave2FileIndexModule()
+    const factory = safeGetOptionalExport<() => UnifiedSearchArenaHandle | null>(
+      mod,
+      'createUnifiedSearchArena'
+    )
+    if (typeof factory !== 'function') return null
+    try {
+      return factory()
+    } catch {
+      return null
+    }
+  }
+
+  const createDefaultFileArena = async (): Promise<NativeFileArenaMmapHandle | null> => {
+    const mod = await loadWave2FileIndexModule()
+    const factory = safeGetOptionalExport<() => NativeFileArenaMmapHandle | null>(
+      mod,
+      'createNativeFileArena'
+    )
+    if (typeof factory !== 'function') return null
+    try {
+      return factory()
+    } catch {
+      return null
+    }
+  }
+
+  const createDefaultCancelToken = async (): Promise<NativeCancelTokenHandle | null> => {
+    const mod = await loadWave2FileIndexModule()
+    const factory = safeGetOptionalExport<() => NativeCancelTokenHandle | null>(
+      mod,
+      'createNativeCancelToken'
+    )
+    if (typeof factory !== 'function') return null
+    try {
+      return factory()
+    } catch {
+      return null
+    }
+  }
+
+  const ensureUnifiedArena = async (): Promise<UnifiedSearchArenaHandle | null> => {
+    if (unifiedArena) return unifiedArena
+    if (unifiedArenaChecked) return null
+    if (!unifiedArenaInitPromise) {
+      unifiedArenaInitPromise = (async () => {
+        try {
+          const created = options.createUnifiedSearchArena
+            ? await options.createUnifiedSearchArena()
+            : await createDefaultUnifiedArena()
+          unifiedArena = created ?? null
+          return unifiedArena
+        } catch {
+          unifiedArena = null
+          return null
+        } finally {
+          unifiedArenaChecked = true
+          unifiedArenaInitPromise = null
+        }
+      })()
+    }
+    return await unifiedArenaInitPromise
+  }
+
+  const requireUnifiedArena = async (): Promise<UnifiedSearchArenaHandle> => {
+    const arena = await ensureUnifiedArena()
+    if (!arena) {
+      throw createCodedError(
+        'UNIFIED_ARENA_UNAVAILABLE',
+        'Native UnifiedSearchArena is unavailable in this runtime',
+        false
+      )
+    }
+    return arena
+  }
+
+  const ensureFileArena = async (): Promise<NativeFileArenaMmapHandle | null> => {
+    if (fileArena) return fileArena
+    if (fileArenaChecked) return null
+    if (!fileArenaInitPromise) {
+      fileArenaInitPromise = (async () => {
+        try {
+          const created = options.createFileArena
+            ? await options.createFileArena()
+            : await createDefaultFileArena()
+          fileArena = created ?? null
+          return fileArena
+        } catch {
+          fileArena = null
+          return null
+        } finally {
+          fileArenaChecked = true
+          fileArenaInitPromise = null
+        }
+      })()
+    }
+    return await fileArenaInitPromise
+  }
+
+  const requireFileArena = async (): Promise<NativeFileArenaMmapHandle> => {
+    const arena = await ensureFileArena()
+    if (!arena) {
+      throw createCodedError(
+        'FILE_ARENA_UNAVAILABLE',
+        'NativeFileArena is unavailable in this runtime',
+        false
+      )
+    }
+    return arena
+  }
+
+  const isValidProviderBit = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+  const handleUnifiedArenaReplace: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaReplacePayload,
+    UnifiedSearchStats
+  > = async (payload) => {
+    if (
+      !isRecord(payload) ||
+      !isValidProviderBit(payload.providerBit) ||
+      !Array.isArray(payload.items)
+    ) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'Unified arena replace payload requires positive integer providerBit and items array',
+        false
+      )
+    }
+    const arena = await requireUnifiedArena()
+    return await arena.replaceProviderItemsAsync(payload.providerBit, payload.items)
+  }
+
+  const handleUnifiedArenaUpsert: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaUpsertPayload,
+    UnifiedSearchStats
+  > = async (payload) => {
+    if (
+      !isRecord(payload) ||
+      !isValidProviderBit(payload.providerBit) ||
+      !Array.isArray(payload.items)
+    ) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'Unified arena upsert payload requires positive integer providerBit and items array',
+        false
+      )
+    }
+    const arena = await requireUnifiedArena()
+    return await arena.upsertProviderItemsAsync(payload.providerBit, payload.items)
+  }
+
+  const handleUnifiedArenaRemove: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaRemovePayload,
+    UnifiedSearchStats
+  > = async (payload) => {
+    if (
+      !isRecord(payload) ||
+      !isValidProviderBit(payload.providerBit) ||
+      !Array.isArray(payload.ids)
+    ) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'Unified arena remove payload requires positive integer providerBit and ids array',
+        false
+      )
+    }
+    const arena = await requireUnifiedArena()
+    return await arena.removeProviderItemsAsync(payload.providerBit, payload.ids)
+  }
+
+  const handleUnifiedArenaClear: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaClearPayload | undefined,
+    SearchKernelUnifiedArenaClearResult
+  > = async (payload) => {
+    const arena = await ensureUnifiedArena()
+    if (!arena) {
+      return { cleared: false, available: false, stats: null }
+    }
+    if (isRecord(payload) && isValidProviderBit(payload.providerBit)) {
+      const stats =
+        typeof arena.clearProviderAsync === 'function'
+          ? await arena.clearProviderAsync(payload.providerBit)
+          : await arena.replaceProviderItemsAsync(payload.providerBit, [])
+      return { cleared: true, available: true, stats }
+    }
+    arena.clear?.()
+    return { cleared: true, available: true, stats: arena.getStats() }
+  }
+
+  const handleUnifiedArenaSearch: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaSearchPayload,
+    UnifiedSearchResult
+  > = async (payload, context) => {
+    if (!isRecord(payload) || typeof payload.query !== 'string') {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'Unified arena search payload requires query string',
+        false
+      )
+    }
+    const arena = await requireUnifiedArena()
+    const cancelKey = isNonEmptyString(payload.requestId) ? payload.requestId : context.requestId
+    const cancelToken = options.createCancelToken
+      ? await options.createCancelToken()
+      : await createDefaultCancelToken()
+    if (cancelToken) {
+      activeUnifiedCancels.set(cancelKey, cancelToken)
+    }
+    const onShutdownAbort = (): void => {
+      try {
+        cancelToken?.cancel()
+      } catch {
+        // Ignore cancel failures during shutdown.
+      }
+    }
+    context.signal.addEventListener('abort', onShutdownAbort, { once: true })
+    if (context.signal.aborted) {
+      onShutdownAbort()
+    }
+    try {
+      return await arena.search(payload.query, payload.options, cancelToken)
+    } finally {
+      context.signal.removeEventListener('abort', onShutdownAbort)
+      if (cancelToken) {
+        activeUnifiedCancels.delete(cancelKey)
+      }
+    }
+  }
+
+  const handleUnifiedArenaCancel: SearchKernelTaskHandler<
+    SearchKernelUnifiedArenaCancelPayload,
+    SearchKernelUnifiedArenaCancelResult
+  > = (payload) => {
+    if (!isRecord(payload) || !isNonEmptyString(payload.requestId)) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'Unified arena cancel payload requires non-empty requestId',
+        false
+      )
+    }
+    const token = activeUnifiedCancels.get(payload.requestId)
+    if (!token) {
+      return { cancelled: false }
+    }
+    try {
+      token.cancel()
+      return { cancelled: true }
+    } catch {
+      return { cancelled: false }
+    }
+  }
+
+  const handleUnifiedArenaStats: SearchKernelTaskHandler<
+    unknown,
+    SearchKernelUnifiedArenaStatsResult
+  > = async () => {
+    const arena = await ensureUnifiedArena()
+    if (!arena) {
+      return { available: false, stats: null }
+    }
+    return { available: true, stats: arena.getStats() }
+  }
+
+  const handleFileArenaLoadSnapshot: SearchKernelTaskHandler<
+    SearchKernelFileArenaLoadSnapshotPayload,
+    NativeSnapshotLoadResult
+  > = async (payload) => {
+    if (!isRecord(payload) || !isNonEmptyString(payload.snapshotPath)) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'File arena loadSnapshot payload requires non-empty snapshotPath',
+        false
+      )
+    }
+    const arena = await requireFileArena()
+    return await loadNativeArenaSnapshotWithFallback(arena, payload.snapshotPath, {
+      ...(typeof payload.verifyChecksum === 'boolean'
+        ? { verifyChecksum: payload.verifyChecksum }
+        : {}),
+      ...(typeof payload.willNeed === 'boolean' ? { willNeed: payload.willNeed } : {})
+    })
+  }
+
+  const handleFileArenaSaveSnapshot: SearchKernelTaskHandler<
+    SearchKernelFileArenaSaveSnapshotPayload,
+    NativeSnapshotSaveResult
+  > = async (payload) => {
+    if (!isRecord(payload) || !isNonEmptyString(payload.snapshotPath)) {
+      throw createCodedError(
+        'KERNEL_INVALID_MESSAGE',
+        'File arena saveSnapshot payload requires non-empty snapshotPath',
+        false
+      )
+    }
+    const arena = await requireFileArena()
+    return await saveNativeArenaSnapshotV4WithFallback(arena, payload.snapshotPath, {
+      ...(typeof payload.format === 'string' ? { format: payload.format } : {})
+    })
+  }
+
+  const handleFileArenaStats: SearchKernelTaskHandler<
+    unknown,
+    SearchKernelFileArenaStatsResult
+  > = async () => {
+    const arena = await ensureFileArena()
+    if (!arena) {
+      return { available: false, mmapSupported: false, stats: null }
+    }
+    const mod = await loadWave2FileIndexModule()
+    const support = detectNativeMmapSnapshotSupport(arena, mod)
+    return {
+      available: true,
+      mmapSupported: support.mmapSupported,
+      stats: arena.getStats()
+    }
+  }
+
   const hasPendingActivity = (): boolean =>
     writerWorker !== null ||
     writerClosePromise !== null ||
     readers.size > 0 ||
     activeReaderRetirements.size > 0 ||
-    activeSemanticCancels.size > 0
+    activeSemanticCancels.size > 0 ||
+    activeUnifiedCancels.size > 0 ||
+    unifiedArena !== null ||
+    fileArena !== null
 
   let cleanupPromise: Promise<void> | null = null
   const cleanup = (): Promise<void> => {
@@ -958,6 +1407,21 @@ export function createSearchKernelWorkerHandlers(
       for (const entry of activeSemanticCancels.values()) {
         Atomics.store(new Int32Array(entry.cancelFlag), 0, 1)
       }
+      for (const token of activeUnifiedCancels.values()) {
+        try {
+          token.cancel()
+        } catch {
+          // Best-effort cancellation during kernel shutdown.
+        }
+      }
+      activeUnifiedCancels.clear()
+      try {
+        unifiedArena?.clear?.()
+      } catch {
+        // Best-effort arena cleanup during shutdown.
+      }
+      unifiedArena = null
+      fileArena = null
       await Promise.allSettled([
         closeWriter({ graceful: true }),
         retireReaders({}),
@@ -977,12 +1441,32 @@ export function createSearchKernelWorkerHandlers(
       [SEARCH_KERNEL_TASKS.READER_SEMANTIC_SEARCH]:
         handleReaderSemanticSearch as SearchKernelTaskHandler,
       [SEARCH_KERNEL_TASKS.READER_CANCEL]: handleReaderCancel as SearchKernelTaskHandler,
-      [SEARCH_KERNEL_TASKS.READER_RETIRE]: handleReaderRetire as SearchKernelTaskHandler
+      [SEARCH_KERNEL_TASKS.READER_RETIRE]: handleReaderRetire as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REPLACE]:
+        handleUnifiedArenaReplace as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_UPSERT]:
+        handleUnifiedArenaUpsert as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_REMOVE]:
+        handleUnifiedArenaRemove as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_CLEAR]: handleUnifiedArenaClear as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_SEARCH]:
+        handleUnifiedArenaSearch as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_CANCEL]:
+        handleUnifiedArenaCancel as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.UNIFIED_ARENA_STATS]: handleUnifiedArenaStats as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.FILE_ARENA_LOAD_SNAPSHOT]:
+        handleFileArenaLoadSnapshot as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.FILE_ARENA_SAVE_SNAPSHOT]:
+        handleFileArenaSaveSnapshot as SearchKernelTaskHandler,
+      [SEARCH_KERNEL_TASKS.FILE_ARENA_STATS]: handleFileArenaStats as SearchKernelTaskHandler
     },
     cleanup,
     hasPendingActivity,
     getActiveSemanticCancelCount: () => activeSemanticCancels.size,
     getActiveReaderLaneCount: () => readers.size,
-    hasActiveWriterWorker: () => writerWorker !== null
+    hasActiveWriterWorker: () => writerWorker !== null,
+    getActiveUnifiedCancelCount: () => activeUnifiedCancels.size,
+    hasActiveUnifiedArena: () => unifiedArena !== null,
+    hasActiveFileArena: () => fileArena !== null
   }
 }

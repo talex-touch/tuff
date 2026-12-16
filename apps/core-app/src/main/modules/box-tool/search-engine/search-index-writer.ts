@@ -49,6 +49,7 @@ import {
 } from './index-maintenance-context'
 import type {
   ExecWriteResult,
+  IdleMaintenanceResult,
   PersistAndApplyProviderItemsMetrics,
   VacuumResult
 } from './workers/search-index-worker-types'
@@ -900,6 +901,24 @@ export class SearchIndexWriter implements SearchIndexPhysicalWriter, SearchIndex
     return await this.withAdmission(async () => {
       if (!isIndexMaintenanceIdle()) return null
       return await this.client.vacuum(reason)
+    }, 'background')
+  }
+
+  /**
+   * Runs strictly idle-gated `PRAGMA wal_checkpoint(PASSIVE)` and FTS5 `optimize` on the worker.
+   * Uses background admission and skips cleanly whenever foreground search or maintenance is busy.
+   */
+  async runIdleMaintenance(
+    reason = 'periodic-idle',
+    options?: { force?: boolean }
+  ): Promise<IdleMaintenanceResult | null> {
+    if (this.readiness.state !== 'ready' || !isIndexMaintenanceIdle()) return null
+    return await this.withAdmission(async () => {
+      if (!isIndexMaintenanceIdle()) return null
+      return await this.client.runIdleMaintenance({
+        reason,
+        force: options?.force
+      })
     }, 'background')
   }
 

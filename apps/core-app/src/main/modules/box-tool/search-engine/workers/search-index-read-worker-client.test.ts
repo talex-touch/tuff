@@ -70,11 +70,14 @@ function requestIdOf(message: unknown): string {
   return String(message.requestId)
 }
 
-function createClient(): SearchIndexReadWorkerClient {
+function createClient(
+  overrides: Partial<ConstructorParameters<typeof SearchIndexReadWorkerClient>[1]> = {}
+): SearchIndexReadWorkerClient {
   return new SearchIndexReadWorkerClient('/tmp/search-index.sqlite', {
     workerPath: '/fixture/search-index-read-worker.js',
     timeoutMs: 10_000,
-    maxQueueDepth: 4
+    maxQueueDepth: 4,
+    ...overrides
   })
 }
 
@@ -111,9 +114,9 @@ async function failNextReadByTimeout(
 
 describe('SearchIndexReadWorkerClient lifecycle', () => {
   it.each(['query', 'semantic'] as const)(
-    'fences an active cancelled %s read until its worker result arrives, then starts the next query',
+    'fences an active cancelled %s read on single-slot lanes until its worker result arrives, then starts the next query',
     async (kind) => {
-      const client = createClient()
+      const client = createClient({ poolSize: 1 })
       const activeAbort = new AbortController()
       const active =
         kind === 'semantic'
@@ -143,6 +146,130 @@ describe('SearchIndexReadWorkerClient lifecycle', () => {
       await client.close()
     }
   )
+
+  it('preempts a cancelled slow deferred read immediately onto the standby worker slot (2-worker pool)', async () => {
+    const client = createClient()
+    expect(client.lane).toBe('deferred')
+    expect(client.poolSize).toBe(2)
+
+    const slowAbort = new AbortController()
+    const slowRead = client.all<{ itemId: string }>(
+      sql`SELECT 'slow-fts5' AS itemId`,
+      slowAbort.signal
+    )
+    const worker0 = workerMock.workers.at(-1)!
+    const nextRead = client.all<{ itemId: string }>(sql`SELECT 'next-keystroke' AS itemId`)
+
+    // Normal (non-cancelled) reads stay strictly 1-at-a-time on slot 0 (no standby worker spawned yet).
+    expect(worker0.messages).toHaveLength(1)
+    expect(client.getPoolStats()).toMatchObject({
+      allocatedSlots: 1,
+      liveActiveSlots: 1,
+      drainingCancelledSlots: 0,
+      queuedCount: 1,
+      preemptions: 0
+    })
+
+    // Aborting the slow query settles immediately and preempts onto standby slot 1 with 0 head-of-line wait.
+    slowAbort.abort()
+    await expect(slowRead).rejects.toBeInstanceOf(SearchIndexReadWorkerCancelledError)
+
+    const worker1 = workerMock.workers.at(-1)!
+    expect(worker1).not.toBe(worker0)
+    expect(worker0.terminateCalls).toBe(0)
+    expect(worker1.messages).toHaveLength(1)
+    expect(client.getPoolStats()).toMatchObject({
+      allocatedSlots: 2,
+      liveActiveSlots: 1,
+      drainingCancelledSlots: 1,
+      queuedCount: 0,
+      preemptions: 1
+    })
+
+    // Next keystroke finishes immediately while slot 0's cancelled slow query is still stuck in SQLite!
+    worker1.emit('message', {
+      type: 'result',
+      requestId: requestIdOf(worker1.messages[0]),
+      rows: [{ itemId: 'next-keystroke' }]
+    })
+    await expect(nextRead).resolves.toEqual([{ itemId: 'next-keystroke' }])
+
+    // Late completion of cancelled slow query frees slot 0 cleanly without disturbing anything.
+    worker0.emit('message', {
+      type: 'result',
+      requestId: requestIdOf(worker0.messages[0]),
+      rows: [{ itemId: 'slow-fts5' }]
+    })
+    expect(client.getPoolStats()).toMatchObject({
+      allocatedSlots: 2,
+      liveActiveSlots: 0,
+      drainingCancelledSlots: 0,
+      queuedCount: 0
+    })
+
+    await client.close()
+    expectRetiredWithoutTermination(worker0)
+    expectRetiredWithoutTermination(worker1)
+  })
+
+  it('bounds deferred preemption strictly to 2 workers and isolates draining-slot timeout from live slot', async () => {
+    vi.useFakeTimers()
+    try {
+      const client = createClient({ timeoutMs: 20 })
+      const workersStart = workerMock.workers.length
+
+      const abort0 = new AbortController()
+      const q0 = client.all(sql`SELECT 'slow-0'`, abort0.signal)
+      const worker0 = workerMock.workers.at(-1)!
+      const abort1 = new AbortController()
+      const q1 = client.all(sql`SELECT 'slow-1'`, abort1.signal)
+      const q2 = client.all<{ itemId: string }>(sql`SELECT 'live-2' AS itemId`)
+
+      // Cancel q0 -> preempts q1 onto slot 1
+      abort0.abort()
+      await expect(q0).rejects.toBeInstanceOf(SearchIndexReadWorkerCancelledError)
+      const worker1 = workerMock.workers.at(-1)!
+      expect(workerMock.workers.length - workersStart).toBe(2)
+
+      // Cancel q1 while slot 0 is still draining -> BOTH slots are draining, so q2 waits (no 3rd worker!)
+      abort1.abort()
+      await expect(q1).rejects.toBeInstanceOf(SearchIndexReadWorkerCancelledError)
+      expect(workerMock.workers.length - workersStart).toBe(2)
+      expect(client.getPoolStats()).toMatchObject({
+        allocatedSlots: 2,
+        liveActiveSlots: 0,
+        drainingCancelledSlots: 2,
+        queuedCount: 1
+      })
+
+      // Advance 10ms before slot 0 finishes draining, so slot 1's timeout (t=20ms) expires
+      // strictly BEFORE q2's timeout (t=30ms) once q2 dispatches at t=10ms.
+      await vi.advanceTimersByTimeAsync(10)
+
+      // Slot 0 finishes draining -> q2 immediately dispatches onto slot 0 (timeout at t=30ms)
+      worker0.emit('message', {
+        type: 'result',
+        requestId: requestIdOf(worker0.messages[0]),
+        rows: []
+      })
+      expect(worker0.messages).toHaveLength(2)
+
+      // Advance 10ms (t=20ms): slot 1's cancelled query times out -> retires ONLY slot 1, leaving live q2 intact!
+      await vi.advanceTimersByTimeAsync(10)
+      expectRetiredWithoutTermination(worker1)
+
+      // Live q2 completes cleanly on slot 0 even though slot 1 timed out while draining!
+      worker0.emit('message', {
+        type: 'result',
+        requestId: requestIdOf(worker0.messages[1]),
+        rows: [{ itemId: 'live-2' }]
+      })
+      await expect(q2).resolves.toEqual([{ itemId: 'live-2' }])
+      await client.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it.each(['query', 'semantic'] as const)(
     'removes an aborted queued %s read instead of dispatching it after the active read',

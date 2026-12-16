@@ -242,10 +242,11 @@ describe('SearchIndexReadWorkerClient — utilityProcess kernel bridge', () => {
     await harness.kernelClient.shutdown()
   })
 
-  it('triggers READER_CANCEL flipping real Atomics on AbortSignal without retiring the lane', async () => {
+  it('triggers READER_CANCEL flipping real Atomics on AbortSignal without retiring a single-slot lane', async () => {
     const harness = createWiredReaderKernelHarness()
     const client = new SearchIndexReadWorkerClient('/tmp/search-index.db', {
       kernelClient: harness.kernelClient,
+      lane: 'semantic',
       timeoutMs: 10_000
     })
 
@@ -302,6 +303,48 @@ describe('SearchIndexReadWorkerClient — utilityProcess kernel bridge', () => {
     expect(harness.children[0].readerWorkers).toHaveLength(1)
 
     await client.close()
+    await harness.kernelClient.shutdown()
+  })
+
+  it('preempts a cancelled slow deferred query onto standby slot #1 inside the kernel utility process and retires both slots on close', async () => {
+    const harness = createWiredReaderKernelHarness()
+    const client = new SearchIndexReadWorkerClient('/tmp/search-index.db', {
+      kernelClient: harness.kernelClient,
+      lane: 'deferred',
+      timeoutMs: 10_000
+    })
+    expect(client.poolSize).toBe(2)
+
+    const slowAbort = new AbortController()
+    const slow = client.all<{ itemId: string }>(sql`SELECT 'slow-fts5' AS itemId`, slowAbort.signal)
+    const fastNext = client.all<{ itemId: string }>(sql`SELECT 'fresh-keystroke' AS itemId`)
+
+    await vi.waitFor(() => expect(harness.children[0]?.readerWorkers).toHaveLength(1))
+    const reader0 = harness.children[0].readerWorkers[0]
+    expect(reader0.messages).toHaveLength(1)
+
+    // Cancel slow deferred query -> immediately dispatches fresh keystroke on standby slot #1
+    slowAbort.abort()
+    await expect(slow).rejects.toBeInstanceOf(SearchIndexReadWorkerCancelledError)
+
+    await vi.waitFor(() => expect(harness.children[0]?.readerWorkers).toHaveLength(2))
+    const reader1 = harness.children[0].readerWorkers[1]
+    expect(reader1.messages).toHaveLength(1)
+
+    // Standby slot completes immediately while slot 0 is still draining the cancelled slow query
+    reader1.emit('message', {
+      type: 'result',
+      requestId: requestIdOf(reader1.messages[0]),
+      rows: [{ itemId: 'fresh-keystroke' }]
+    })
+    await expect(fastNext).resolves.toEqual([{ itemId: 'fresh-keystroke' }])
+
+    // Close retires BOTH deferred and deferred#1 slots cleanly without terminate()
+    await client.close()
+    await vi.waitFor(() => expect(reader0.messages.at(-1)).toEqual({ type: 'shutdown' }))
+    await vi.waitFor(() => expect(reader1.messages.at(-1)).toEqual({ type: 'shutdown' }))
+    expect(reader0.terminateCalls).toBe(0)
+    expect(reader1.terminateCalls).toBe(0)
     await harness.kernelClient.shutdown()
   })
 
