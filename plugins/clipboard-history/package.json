@@ -63,7 +63,8 @@
         "clipboard.read",
         "clipboard.write",
         "fs.tfile",
-        "system.applications"
+        "system.applications",
+        "search.root-results"
       ]
     },
     "platforms": {

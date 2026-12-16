@@ -41,6 +41,7 @@ export * from "./quick-actions-sdk";
 export * from "./recommend";
 export * from "../preferences";
 export * from "../../core-box/declarative-view";
+export * from "./declarative-ui";
 export * from "./secret";
 export * from "./screenshot";
 export * from "./service/index";

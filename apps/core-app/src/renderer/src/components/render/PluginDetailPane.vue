@@ -1,16 +1,27 @@
 <script setup lang="ts" name="PluginDetailPane">
 import type { TuffItem } from '@talex-touch/utils'
-import type { TuffHostTicker, TuffItemDetail } from '@talex-touch/utils/core-box'
+import type {
+  TuffDeclarativeBarAction,
+  TuffDeclarativeTabOption,
+  TuffHostTicker,
+  TuffItemDetail
+} from '@talex-touch/utils/core-box'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxMarkdownView } from '@talex-touch/tuffex/markdown-view'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { sanitizePluginSvg, validateSwatchColor } from '@talex-touch/utils/core-box'
-import { hasNavigator, isElectronRenderer } from '@talex-touch/utils/env'
+import { hasNavigator, hasWindow, isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { ClipboardEvents } from '@talex-touch/utils/transport/events'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PluginHostTicker from './PluginHostTicker.vue'
+
+const COREBOX_META_ACTION_EVENT = 'corebox:meta-action'
+
+const DeclarativeViewHost = defineAsyncComponent(() =>
+  import('./declarative/DeclarativeViewHost.vue').then((m) => m.default)
+)
 
 const props = defineProps<{
   item?: TuffItem
@@ -22,6 +33,15 @@ const transport = isElectronRenderer() ? useTuffTransport() : null
 
 const resolvedDetail = computed<TuffItemDetail | undefined>(
   () => props.detail ?? props.item?.render?.detail ?? props.item?.detail
+)
+
+const hasExtendedDeclarative = computed(() =>
+  Boolean(
+    resolvedDetail.value?.codeBlock ||
+    resolvedDetail.value?.tabFilter ||
+    resolvedDetail.value?.actionBar ||
+    resolvedDetail.value?.splitDetail
+  )
 )
 
 const resolvedTicker = computed<TuffHostTicker | undefined>(
@@ -124,6 +144,37 @@ async function copyValue(key: string, value: string): Promise<void> {
     }, 1500)
   } catch {
     // Keep pane quiet and non-disruptive if clipboard write is denied.
+  }
+}
+
+function dispatchDeclarativeActionId(actionId: string): void {
+  if (!actionId || !props.item || !hasWindow()) return
+  window.dispatchEvent(
+    new CustomEvent(COREBOX_META_ACTION_EVENT, {
+      detail: {
+        actionId,
+        item: props.item
+      }
+    })
+  )
+}
+
+function handleDeclarativeBarAction(action: TuffDeclarativeBarAction): void {
+  if (action.actionId) {
+    dispatchDeclarativeActionId(action.actionId)
+    return
+  }
+  if (action.kind === 'copy' && action.value) {
+    void copyValue(`action:${action.id}`, action.value)
+  }
+}
+
+function handleDeclarativeTabSelect(payload: {
+  tab: TuffDeclarativeTabOption
+  filterId: string
+}): void {
+  if (payload.tab.actionId) {
+    dispatchDeclarativeActionId(payload.tab.actionId)
   }
 }
 </script>
@@ -242,6 +293,15 @@ async function copyValue(key: string, value: string): Promise<void> {
           </div>
           <pre class="PluginDetailPane-CodePre"><code>{{ resolvedDetail.code.content }}</code></pre>
         </div>
+
+        <DeclarativeViewHost
+          v-if="hasExtendedDeclarative && resolvedDetail"
+          :detail="resolvedDetail"
+          :copied-key="copiedKey"
+          @copy="copyValue($event.key, $event.value)"
+          @action="handleDeclarativeBarAction"
+          @tab-select="handleDeclarativeTabSelect"
+        />
 
         <dl
           v-if="metadataRows.length"

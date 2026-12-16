@@ -1,5 +1,11 @@
 import type { ITuffIcon, TuffSwatchShape } from '../types/icon'
 import type {
+  TuffDeclarativeActionBar,
+  TuffDeclarativeCodeBlock,
+  TuffDeclarativeSplitDetail,
+  TuffDeclarativeTabFilter,
+} from '../plugin/sdk/declarative-ui/primitives'
+import type {
   TuffAction,
   TuffActionConfirm,
   TuffActionGroup,
@@ -10,6 +16,15 @@ import type {
   TuffScoring,
   TuffTag,
 } from './tuff/tuff-dsl'
+import {
+  sanitizeActionBar,
+  sanitizeCodeBlock,
+  sanitizeExtendedItemDetailFields,
+  sanitizeSplitDetail,
+  sanitizeTabFilter,
+} from '../plugin/sdk/declarative-ui/primitives'
+
+export * from '../plugin/sdk/declarative-ui/primitives'
 
 /**
  * Declarative Middle-Layer UI (`TuffView` JSON IR) contracts, security sanitizers,
@@ -236,6 +251,14 @@ export interface TuffItemDetail {
   subtitle?: string
   markdown?: string
   code?: TuffItemDetailCode
+  /** Extended Wave-2 code block & syntax-free JSON tree viewer */
+  codeBlock?: TuffDeclarativeCodeBlock
+  /** Extended Wave-2 keyboard-navigable filter/category tab bar */
+  tabFilter?: TuffDeclarativeTabFilter
+  /** Extended Wave-2 semantic action toolbar */
+  actionBar?: TuffDeclarativeActionBar
+  /** Extended Wave-2 master list + detail split composition */
+  splitDetail?: TuffDeclarativeSplitDetail
   metadata?: TuffItemDetailMetadataItem[]
   swatch?: TuffItemDetailSwatch
   /** Sanitized inline SVG markup */
@@ -1243,6 +1266,27 @@ export function sanitizeItemDetail(raw: unknown): TuffItemDetail | null {
     }
   }
 
+  const extended = sanitizeExtendedItemDetailFields(raw, {
+    sanitizeIcon: sanitizeDeclarativeIcon,
+    validateColor: validateSwatchColor,
+  })
+  if (extended.codeBlock) {
+    out.codeBlock = extended.codeBlock
+    hasContent = true
+  }
+  if (extended.tabFilter) {
+    out.tabFilter = extended.tabFilter
+    hasContent = true
+  }
+  if (extended.actionBar) {
+    out.actionBar = extended.actionBar
+    hasContent = true
+  }
+  if (extended.splitDetail) {
+    out.splitDetail = extended.splitDetail
+    hasContent = true
+  }
+
   return hasContent ? out : null
 }
 
@@ -1904,6 +1948,10 @@ export interface DeclarativeUiHelpers {
     options?: Omit<TuffDeclarativeLayout, 'mode'> & { emptyState?: TuffEmptyStateSpec },
   ) => TuffDeclarativeGridView
   detail: (input: TuffItemDetail) => TuffItemDetail
+  codeBlock: (input: TuffDeclarativeCodeBlock) => TuffDeclarativeCodeBlock
+  tabFilter: (input: TuffDeclarativeTabFilter) => TuffDeclarativeTabFilter
+  actionBar: (input: TuffDeclarativeActionBar) => TuffDeclarativeActionBar
+  splitDetail: (input: TuffDeclarativeSplitDetail) => TuffDeclarativeSplitDetail
   swatch: (color: string, options?: { secondary?: string, shape?: TuffSwatchShape }) => ITuffIcon
   svgIcon: (rawSvg: string, options?: { color?: string, colorful?: boolean }) => ITuffIcon
   ticker: (input: TuffHostTicker) => TuffHostTicker
@@ -1965,6 +2013,43 @@ export function createDeclarativeUiHelpers(
     const sanitized = sanitizeItemDetail(input)
     if (!sanitized)
       throw new TypeError('Invalid TuffItemDetail specification')
+    return sanitized
+  }
+
+  const codeBlock: DeclarativeUiHelpers['codeBlock'] = (input) => {
+    const sanitized = sanitizeCodeBlock(input)
+    if (!sanitized)
+      throw new TypeError('Invalid TuffDeclarativeCodeBlock specification')
+    return sanitized
+  }
+
+  const tabFilter: DeclarativeUiHelpers['tabFilter'] = (input) => {
+    const sanitized = sanitizeTabFilter(input, {
+      sanitizeIcon: sanitizeDeclarativeIcon,
+      validateColor: validateSwatchColor,
+    })
+    if (!sanitized)
+      throw new TypeError('Invalid TuffDeclarativeTabFilter specification')
+    return sanitized
+  }
+
+  const actionBar: DeclarativeUiHelpers['actionBar'] = (input) => {
+    const sanitized = sanitizeActionBar(input, {
+      sanitizeIcon: sanitizeDeclarativeIcon,
+      validateColor: validateSwatchColor,
+    })
+    if (!sanitized)
+      throw new TypeError('Invalid TuffDeclarativeActionBar specification')
+    return sanitized
+  }
+
+  const splitDetail: DeclarativeUiHelpers['splitDetail'] = (input) => {
+    const sanitized = sanitizeSplitDetail(input, {
+      sanitizeIcon: sanitizeDeclarativeIcon,
+      validateColor: validateSwatchColor,
+    })
+    if (!sanitized)
+      throw new TypeError('Invalid TuffDeclarativeSplitDetail specification')
     return sanitized
   }
 
@@ -2117,6 +2202,10 @@ export function createDeclarativeUiHelpers(
     list,
     grid,
     detail,
+    codeBlock,
+    tabFilter,
+    actionBar,
+    splitDetail,
     swatch,
     svgIcon,
     ticker,
