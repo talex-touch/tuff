@@ -192,15 +192,15 @@ describe('native-index-search', () => {
       }
     )
 
-    expect(arenaSearch).toHaveBeenCalledWith(
+    expect(arenaSearch).toHaveBeenCalledTimes(1)
+    expect(arenaSearch.mock.calls[0]?.slice(0, 2)).toEqual([
       '',
       {
         limit: 120,
         extensions: undefined,
         typeFilter: undefined
-      },
-      expect.anything()
-    )
+      }
+    ])
     expect(result.items.map((item) => item.render.basic?.title)).toEqual(['Projects', 'notes.md'])
   })
 
@@ -267,7 +267,8 @@ describe('native-index-search', () => {
       }
     )
 
-    expect(arenaSearch).toHaveBeenCalledWith(
+    expect(arenaSearch).toHaveBeenCalledTimes(1)
+    expect(arenaSearch.mock.calls[0]?.slice(0, 2)).toEqual([
       'verified',
       {
         limit: NATIVE_SEARCH_RESULT_LIMIT,
@@ -278,9 +279,8 @@ describe('native-index-search', () => {
         watchRoots: ['/watch'],
         verifyFilter: filterOptions,
         candidatePoolLimit: 120
-      },
-      expect.anything()
-    )
+      }
+    ])
     expect(readdir).not.toHaveBeenCalled()
     expect(onStalePathsDetected).toHaveBeenCalledWith(['/watch/docs/vanished.md'])
     expect(result.items).toHaveLength(2)

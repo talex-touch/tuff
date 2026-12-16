@@ -128,7 +128,13 @@ fn main() {
                 }
             }
             c.lock().unwrap().remove(&id);
-            let tag = file_path.unwrap_or_else(|| format!("raw:{}", raw_bytes.len()));
+            let tag = file_path.unwrap_or_else(|| {
+                format!(
+                    "raw:{}:{}",
+                    raw_bytes.len(),
+                    String::from_utf8_lossy(&raw_bytes)
+                )
+            });
             let pid = std::process::id();
             let mut out = w.lock().unwrap();
             let _ = writeln!(
