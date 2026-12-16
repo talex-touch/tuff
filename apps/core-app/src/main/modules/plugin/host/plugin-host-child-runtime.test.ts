@@ -2166,4 +2166,93 @@ describe('child endpoint V2 codec', () => {
     ])
     runtime.shutdown()
   })
+
+  it('builds pure declarative UI specs inside VM bootstrap without extra host bridge crossings', async () => {
+    const runtime = loadPluginPrelude(
+      loadPayload(
+        `
+          module.exports = {
+            onFeatureTriggered() {
+              const section = ui.section({ id: 'sec-1', title: 'Pinned', priority: 10 })
+              const copyAction = ui.action({
+                id: 'copy',
+                type: 'copy',
+                label: 'Copy',
+                shortcut: 'Cmd+C',
+                payload: { text: 'Alpha' }
+              })
+              const item = ui.item({
+                id: 'item-1',
+                title: 'Alpha',
+                subtitle: 'First entry',
+                icon: { type: 'class', value: 'ri:star-line' },
+                actions: [copyAction],
+                section,
+                meta: { rank: 1 }
+              })
+              const empty = ui.emptyState({
+                kind: 'empty',
+                title: 'No results',
+                description: 'Try again'
+              })
+              const list = ui.list([item], { showDetail: true, emptyState: empty })
+              const grid = ui.grid([item], { columns: 4, aspectRatio: '16:9', fit: 'cover' })
+              return { item, list, grid, section, empty }
+            }
+          }
+        `
+      )
+    )
+
+    const result = (await runtime.callLifecycle('onFeatureTriggered', ['fast']).promise) as {
+      item: Record<string, unknown>
+      list: Record<string, unknown>
+      grid: Record<string, unknown>
+      section: Record<string, unknown>
+      empty: Record<string, unknown>
+    }
+
+    expect(result.item).toMatchObject({
+      id: 'item-1',
+      source: { type: 'plugin', id: 'plugin.smoke' },
+      render: {
+        mode: 'default',
+        basic: {
+          title: 'Alpha',
+          subtitle: 'First entry',
+          icon: { type: 'class', value: 'ri:star-line' }
+        },
+        section: { id: 'sec-1', title: 'Pinned', priority: 10 }
+      },
+      actions: [
+        {
+          id: 'copy',
+          type: 'copy',
+          label: 'Copy',
+          shortcut: 'Cmd+C',
+          payload: { text: 'Alpha' }
+        }
+      ],
+      meta: {
+        pluginName: 'plugin.smoke',
+        rank: 1
+      }
+    })
+    expect(result.list).toMatchObject({
+      kind: 'list',
+      layout: { mode: 'list', showDetail: true },
+      emptyState: { kind: 'empty', title: 'No results', description: 'Try again' }
+    })
+    expect(result.grid).toMatchObject({
+      kind: 'grid',
+      layout: { mode: 'grid', columns: 4, aspectRatio: '16:9', fit: 'cover' }
+    })
+    expect(result.section).toEqual({ id: 'sec-1', title: 'Pinned', priority: 10 })
+    expect(result.empty).toEqual({
+      kind: 'empty',
+      title: 'No results',
+      description: 'Try again'
+    })
+    runtime.shutdown()
+  })
 })

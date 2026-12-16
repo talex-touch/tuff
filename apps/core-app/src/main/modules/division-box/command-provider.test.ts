@@ -67,4 +67,22 @@ describe('DivisionBoxCommandProvider', () => {
       expect.objectContaining({ id: 'division-box:show-active-sessions' })
     )
   })
+
+  it('declares fast priority and aborts immediately when signal is aborted', async () => {
+    shortcutTriggerManager.registerShortcut(createMapping('plugin.demo.fast'))
+
+    const provider = new DivisionBoxCommandProvider()
+    expect(provider.priority).toBe('fast')
+
+    const controller = new AbortController()
+    controller.abort()
+    const result = await provider.onSearch(
+      { text: 'active', inputs: [] } as TuffQuery,
+      controller.signal
+    )
+
+    expect(result.items).toEqual([])
+    expect(result.sources[0]?.resultCount).toBe(0)
+    expect(result.sources[0]?.status).toBe('success')
+  })
 })

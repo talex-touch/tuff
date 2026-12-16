@@ -4,7 +4,66 @@ import { existsSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { structuredStrictStringify } from '../../common/utils/index'
-import { PollingService } from '../../common/utils/polling'
+
+const GLOBAL_FLUSH_INTERVAL_MS = 5_000
+
+/**
+ * Single process-wide dirty-only flush scheduler shared by all PluginLoggerManager instances.
+ * Arms at most one unref'd timer while at least one logger buffer has unflushed entries,
+ * guaranteeing 0 timers and 0 idle wakeups when no plugin is logging.
+ */
+class GlobalPluginLoggerFlushScheduler {
+  private readonly dirtyManagers = new Set<PluginLoggerManager>()
+  private timer: ReturnType<typeof setTimeout> | null = null
+
+  markDirty(manager: PluginLoggerManager): void {
+    this.dirtyManagers.add(manager)
+    if (this.timer !== null) {
+      return
+    }
+    const timer = setTimeout(() => {
+      this.timer = null
+      void this.flushDirty()
+    }, GLOBAL_FLUSH_INTERVAL_MS)
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+      timer.unref()
+    }
+    this.timer = timer
+  }
+
+  unmark(manager: PluginLoggerManager): void {
+    this.dirtyManagers.delete(manager)
+    if (this.dirtyManagers.size === 0 && this.timer !== null) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+  }
+
+  hasActiveTimer(): boolean {
+    return this.timer !== null
+  }
+
+  getDirtyCount(): number {
+    return this.dirtyManagers.size
+  }
+
+  async flushDirty(): Promise<void> {
+    if (this.dirtyManagers.size === 0) {
+      return
+    }
+    const batch = Array.from(this.dirtyManagers)
+    this.dirtyManagers.clear()
+    await Promise.allSettled(
+      batch.map((manager) =>
+        manager.flush().catch(() => {
+          // swallow flush failures in background batch; manager retains buffer if needed
+        }),
+      ),
+    )
+  }
+}
+
+const globalLoggerFlushScheduler = new GlobalPluginLoggerFlushScheduler()
 
 /**
  * PluginLoggerManager is responsible for managing and writing logs for a specific plugin.
@@ -16,11 +75,10 @@ export class PluginLoggerManager {
   private readonly pluginInfoPath: string
   private readonly sessionStart: string
   private buffer: LogItem[] = []
-  private readonly pollingService = PollingService.getInstance()
-  private readonly flushTaskId: string
   private onLogAppend?: (log: LogItem) => void
   private flushInFlight: Promise<void> | null = null
   private pendingFlush = false
+  private destroyed = false
 
   /**
    * Initializes a new PluginLoggerManager instance.
@@ -38,26 +96,20 @@ export class PluginLoggerManager {
     this.pluginLogDir = path.resolve(baseDir, 'logs', sessionFolder)
     this.sessionLogPath = path.resolve(this.pluginLogDir, 'session.log')
     this.pluginInfoPath = path.resolve(this.pluginLogDir, 'touch-plugin.info')
-    this.flushTaskId = `plugin-logger.flush.${pluginInfo.name}.${Date.now()}`
+  }
 
-    this.pollingService.register(
-      this.flushTaskId,
-      () =>
-        this.flush().catch(() => {
-          // swallow flush failures in polling loop
-        }),
-      {
-        interval: 5,
-        unit: 'seconds',
-        lane: 'io',
-        backpressure: 'latest_wins',
-        dedupeKey: this.flushTaskId,
-        maxInFlight: 1,
-        timeoutMs: 5000,
-        jitterMs: 250
-      }
-    )
-    this.pollingService.start()
+  /**
+   * Returns true if the global dirty-only flush scheduler currently has an active timer.
+   */
+  public static hasActiveFlushTimer(): boolean {
+    return globalLoggerFlushScheduler.hasActiveTimer()
+  }
+
+  /**
+   * Returns the number of logger managers currently queued for dirty flush.
+   */
+  public static getScheduledDirtyCount(): number {
+    return globalLoggerFlushScheduler.getDirtyCount()
   }
 
   /**
@@ -67,6 +119,9 @@ export class PluginLoggerManager {
   append(log: LogItem): void {
     this.buffer.push(log)
     this.onLogAppend?.(log)
+    if (!this.destroyed) {
+      globalLoggerFlushScheduler.markDirty(this)
+    }
   }
 
   /**
@@ -78,8 +133,13 @@ export class PluginLoggerManager {
       return this.flushInFlight
     }
 
+    globalLoggerFlushScheduler.unmark(this)
+
     this.flushInFlight = this.flushLoop().finally(() => {
       this.flushInFlight = null
+      if (!this.destroyed && this.buffer.length > 0) {
+        globalLoggerFlushScheduler.markDirty(this)
+      }
     })
 
     return this.flushInFlight
@@ -105,7 +165,8 @@ export class PluginLoggerManager {
    * Stops the flush interval and ensures remaining logs are written.
    */
   async destroy(): Promise<void> {
-    this.pollingService.unregister(this.flushTaskId)
+    this.destroyed = true
+    globalLoggerFlushScheduler.unmark(this)
     await this.flush()
   }
 

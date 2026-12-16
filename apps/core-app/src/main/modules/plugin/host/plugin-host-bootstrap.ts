@@ -1,4 +1,18 @@
 export const PLUGIN_HOST_CONTROL_PORT_HANDOFF = 'tuff:plugin-host-control-port:v2' as const
+export const PLUGIN_HOST_OFFICIAL_MULTIPLEX_FLAG = '--tuff-official-host' as const
+export const PLUGIN_HOST_OFFICIAL_SLOT_HANDOFF = 'tuff:plugin-host-official-slot:v2' as const
+export const PLUGIN_HOST_OFFICIAL_SLOT_EXITED = 'tuff:plugin-host-official-slot-exited:v2' as const
+export const PLUGIN_HOST_OFFICIAL_SLOT_FORCE_KILL =
+  'tuff:plugin-host-official-slot-force-kill:v2' as const
+export const PLUGIN_HOST_OFFICIAL_HOST_SHUTDOWN =
+  'tuff:plugin-host-official-host-shutdown:v2' as const
+
+export interface PluginHostOfficialSlotHandoff {
+  readonly slotId: string
+  readonly port: PluginHostControlPort
+}
+
+const OFFICIAL_SLOT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 
 export interface PluginHostControlPortLike {}
 
@@ -81,6 +95,38 @@ export function takePluginHostControlPort(
   const valid =
     marker === PLUGIN_HOST_CONTROL_PORT_HANDOFF && ports.length === 1 && isControlPort(ports[0])
   if (valid) return ports[0] as PluginHostControlPort
+  for (const port of ports) closeTransferredPort(port)
+  return null
+}
+
+export function isValidOfficialSlotId(value: unknown): value is string {
+  return typeof value === 'string' && OFFICIAL_SLOT_ID_PATTERN.test(value)
+}
+
+export function takePluginHostOfficialSlotHandoff(
+  event: PluginHostControlPortHandoff
+): PluginHostOfficialSlotHandoff | null {
+  const ports = snapshotTransferredPorts(event)
+  let data: unknown
+  try {
+    data = event?.data
+  } catch {
+    data = undefined
+  }
+  if (
+    data &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    (data as { type?: unknown }).type === PLUGIN_HOST_OFFICIAL_SLOT_HANDOFF &&
+    isValidOfficialSlotId((data as { slotId?: unknown }).slotId) &&
+    ports.length === 1 &&
+    isControlPort(ports[0])
+  ) {
+    return {
+      slotId: (data as { slotId: string }).slotId,
+      port: ports[0] as PluginHostControlPort
+    }
+  }
   for (const port of ports) closeTransferredPort(port)
   return null
 }

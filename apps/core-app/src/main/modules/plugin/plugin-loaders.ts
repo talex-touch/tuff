@@ -10,6 +10,7 @@ import type {
   SdkApiVersion
 } from '@talex-touch/utils/plugin'
 import type {
+  FeatureSearchToken,
   IndexedSourceDescriptor,
   IndexedSourceManifestDescriptor,
   IndexedSourceManifestResolutionIssue,
@@ -50,6 +51,7 @@ import { parseManifestDivisionBoxConfig } from '../../shared/division-box-manife
 import { getNetworkService } from '../network'
 import { getLocale } from '../../utils/i18n-helper'
 import { TouchPlugin } from './plugin'
+import type { CompiledPluginIndexEntry } from './plugin-manifest-index'
 import { setPluginStorageSyncPolicy } from './plugin-storage-sync'
 import { PluginFeature } from './plugin-feature'
 import { type PackagedManifest, ensurePluginRuntimeIntegrity } from './plugin-runtime-integrity'
@@ -58,7 +60,7 @@ import { getPluginSdkHardCutGate, SDKAPI_BLOCKED_CODE } from './sdkapi-hard-cut-
 /**
  * Plugin manifest structure from manifest.json
  */
-interface PluginManifest {
+export interface PluginManifest {
   id?: string
   name: string | LocalizedTextValue
   displayName?: LocalizedTextValue
@@ -77,6 +79,11 @@ interface PluginManifest {
   searchProviders?: SearchProviderManifestDescriptor[]
   indexedSources?: IndexedSourceManifestDescriptor[]
   divisionBox?: ManifestDivisionBoxConfig
+  /**
+   * Explicit activation triggers (e.g., ['onStartup']). Plugins without 'onStartup' stay
+   * dormant at boot until first use.
+   */
+  activationEvents?: string[]
   /**
    * SDK API version for hard-cut runtime gating.
    * Format: YYMMDD (e.g., 251212)
@@ -259,12 +266,14 @@ function resolveManifestFeature(
  */
 export interface IPluginLoader {
   load: () => Promise<TouchPlugin>
+  getLoadedManifest?: () => PluginManifest | undefined
 }
 
 abstract class BasePluginLoader {
   protected readonly pluginName: string
   protected readonly pluginPath: string
   protected readonly touchPlugin: TouchPlugin
+  protected loadedManifest: PluginManifest | undefined
 
   constructor(pluginName: string, pluginPath: string) {
     this.pluginName = pluginName
@@ -274,11 +283,22 @@ abstract class BasePluginLoader {
     })
   }
 
+  getLoadedManifest(): PluginManifest | undefined {
+    return this.loadedManifest
+  }
+
   /**
    * Load common plugin information from manifest
    * @param pluginInfo - Plugin manifest data
    */
-  protected async loadCommon(pluginInfo: PluginManifest): Promise<void> {
+  protected async loadCommon(
+    pluginInfo: PluginManifest,
+    precomputed?: {
+      entitySearchTokens?: FeatureSearchToken[]
+      featureSearchTokensById?: Record<string, FeatureSearchToken[]>
+    }
+  ): Promise<void> {
+    this.loadedManifest = pluginInfo
     const locale = getCurrentAppLocale()
     const manifestPluginName = resolveManifestPluginName(pluginInfo, this.pluginName)
     const manifestDisplayName = resolveManifestDisplayName(pluginInfo, locale)
@@ -350,6 +370,12 @@ abstract class BasePluginLoader {
       ...(buildIndexEntry === undefined ? {} : { buildIndexEntry })
     })
     this.touchPlugin.platforms = pluginInfo.platforms || {}
+    this.touchPlugin.activationEvents = Array.isArray(pluginInfo.activationEvents)
+      ? pluginInfo.activationEvents.filter((entry): entry is string => typeof entry === 'string')
+      : undefined
+    if (precomputed?.entitySearchTokens) {
+      this.touchPlugin.precomputedEntitySearchTokens = precomputed.entitySearchTokens
+    }
 
     // Category (for UI grouping)
     this.touchPlugin.category =
@@ -624,7 +650,12 @@ abstract class BasePluginLoader {
           })
         }
 
-        const pluginFeature = new PluginFeature(this.pluginPath, feature, this.touchPlugin.dev)
+        const precomputedTokens = precomputed?.featureSearchTokensById?.[feature.id]
+        const pluginFeature = new PluginFeature(
+          this.pluginPath,
+          precomputedTokens ? { ...feature, searchTokens: precomputedTokens } : feature,
+          this.touchPlugin.dev
+        )
         if (!this.touchPlugin.addFeature(pluginFeature)) {
           this.touchPlugin.issues.push({
             type: 'warning',
@@ -848,10 +879,26 @@ export function createPluginLoadShell(
  * Loader for local plugins
  */
 class LocalPluginLoader extends BasePluginLoader implements IPluginLoader {
+  private readonly preloadedManifest?: PluginManifest
+  private readonly indexEntry?: CompiledPluginIndexEntry
+
+  constructor(
+    pluginName: string,
+    pluginPath: string,
+    preloaded?: { manifest?: PluginManifest; indexEntry?: CompiledPluginIndexEntry }
+  ) {
+    super(pluginName, pluginPath)
+    this.preloadedManifest = preloaded?.manifest
+    this.indexEntry = preloaded?.indexEntry
+  }
+
   async load(): Promise<TouchPlugin> {
     const manifestPath = path.resolve(this.pluginPath, 'manifest.json')
     try {
-      let pluginInfo = fse.readJSONSync(manifestPath) as PluginManifest
+      let pluginInfo =
+        (this.indexEntry?.manifest as unknown as PluginManifest | undefined) ??
+        this.preloadedManifest ??
+        (fse.readJSONSync(manifestPath) as PluginManifest)
       const integrity = await ensurePluginRuntimeIntegrity({
         pluginDir: this.pluginPath,
         manifest: pluginInfo as unknown as PackagedManifest
@@ -880,13 +927,22 @@ class LocalPluginLoader extends BasePluginLoader implements IPluginLoader {
         })
       }
 
-      await this.loadCommon(pluginInfo)
+      await this.loadCommon(
+        pluginInfo,
+        this.indexEntry
+          ? {
+              entitySearchTokens: this.indexEntry.entitySearchTokens,
+              featureSearchTokensById: this.indexEntry.featureSearchTokensById
+            }
+          : undefined
+      )
 
-      // Load README from local file system
+      // Do NOT eagerly read README.md during startup load; track presence only and serve lazily via loadReadme().
       const readmePath = path.resolve(this.pluginPath, 'README.md')
-      this.touchPlugin.readme = fse.existsSync(readmePath)
-        ? fse.readFileSync(readmePath, 'utf-8')
-        : ''
+      this.touchPlugin.hasReadme = this.indexEntry
+        ? this.indexEntry.hasReadme
+        : fse.existsSync(readmePath)
+      this.touchPlugin.readme = ''
     } catch (error) {
       const err = error as Error
       this.touchPlugin.issues.push({
@@ -1079,7 +1135,15 @@ class DevPluginLoader extends BasePluginLoader implements IPluginLoader {
  * @param pluginPath - Absolute path to plugin directory
  * @returns Plugin loader instance
  */
-export function createPluginLoader(pluginName: string, pluginPath: string): IPluginLoader {
+export function createPluginLoader(
+  pluginName: string,
+  pluginPath: string,
+  options?: { indexEntry?: CompiledPluginIndexEntry }
+): IPluginLoader {
+  if (options?.indexEntry) {
+    return new LocalPluginLoader(pluginName, pluginPath, { indexEntry: options.indexEntry })
+  }
+
   const manifestPath = path.resolve(pluginPath, 'manifest.json')
 
   let localPluginInfo: PluginManifest
@@ -1095,15 +1159,15 @@ export function createPluginLoader(pluginName: string, pluginPath: string): IPlu
   const devAddress = typeof devConfig.address === 'string' ? devConfig.address.trim() : ''
   const shouldUseDevSource = devConfig.enable === true && devConfig.source === true && !!devAddress
   if (!shouldUseDevSource) {
-    return new LocalPluginLoader(pluginName, pluginPath)
+    return new LocalPluginLoader(pluginName, pluginPath, { manifest: localPluginInfo })
   }
   try {
     const parsed = new URL(devAddress)
     if (!['http:', 'https:'].includes(parsed.protocol)) {
-      return new LocalPluginLoader(pluginName, pluginPath)
+      return new LocalPluginLoader(pluginName, pluginPath, { manifest: localPluginInfo })
     }
   } catch {
-    return new LocalPluginLoader(pluginName, pluginPath)
+    return new LocalPluginLoader(pluginName, pluginPath, { manifest: localPluginInfo })
   }
 
   return new DevPluginLoader(pluginName, pluginPath, { ...devConfig, address: devAddress })

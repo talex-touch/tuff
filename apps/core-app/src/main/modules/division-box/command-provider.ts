@@ -32,6 +32,7 @@ export class DivisionBoxCommandProvider implements ISearchProvider<ProviderConte
   public readonly type = 'plugin' as const
   public readonly name = 'DivisionBox Commands'
   public readonly icon = 'ri:window-line'
+  public readonly priority = 'fast' as const
   public readonly supportedInputTypes = [TuffInputType.Text]
 
   private manager: DivisionBoxManager
@@ -44,28 +45,60 @@ export class DivisionBoxCommandProvider implements ISearchProvider<ProviderConte
     divisionBoxCommandProviderLog.info('Provider loaded')
   }
 
-  async onSearch(query: TuffQuery, _signal: AbortSignal): Promise<TuffSearchResult> {
+  async onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
     const startTime = Date.now()
+    if (signal?.aborted) {
+      return {
+        items: [],
+        query,
+        duration: 0,
+        sources: [
+          {
+            providerId: this.id,
+            providerName: this.name,
+            duration: 0,
+            resultCount: 0,
+            status: 'success'
+          }
+        ]
+      }
+    }
+
     const keyword = query.text.toLowerCase()
 
     // Get all registered shortcut mappings
     const mappings = shortcutTriggerManager.getAllMappings()
 
-    // Filter mappings based on search query
-    const filteredMappings = mappings.filter((mapping) => {
-      // Match against title, plugin ID, or shortcut ID
+    // Filter mappings and build TuffItems in a single abort-aware pass
+    const items: TuffItem[] = []
+    for (const mapping of mappings) {
+      if (signal?.aborted) {
+        const duration = Date.now() - startTime
+        return {
+          items: [],
+          query,
+          duration,
+          sources: [
+            {
+              providerId: this.id,
+              providerName: this.name,
+              duration,
+              resultCount: 0,
+              status: 'success'
+            }
+          ]
+        }
+      }
+
       const searchableText = [mapping.config.title, mapping.config.pluginId, mapping.id]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
 
-      return searchableText.includes(keyword)
-    })
-
-    // Transform mappings to TuffItems
-    const items: TuffItem[] = filteredMappings.map((mapping) =>
-      this.transformMappingToItem(mapping)
-    )
+      if (searchableText.includes(keyword)) {
+        items.push(this.transformMappingToItem(mapping))
+      }
+    }
 
     const duration = Date.now() - startTime
 

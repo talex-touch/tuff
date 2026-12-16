@@ -315,7 +315,11 @@ export class PluginHostSession {
     return count
   }
 
-  accept(direction: HostMessageDirection, value: unknown): HostWireMessage {
+  accept(
+    direction: HostMessageDirection,
+    value: unknown,
+    options?: { preEncoded?: boolean }
+  ): HostWireMessage {
     if (this.currentState === 'closed') {
       throw new PluginHostSessionError('PLUGIN_HOST_SESSION_CLOSED')
     }
@@ -341,7 +345,10 @@ export class PluginHostSession {
       const message =
         direction === inboundDirection ? this.transformWireValues(direction, parsed) : parsed
       this.applyMessage(direction, message)
-      return direction === inboundDirection ? message : this.transformWireValues(direction, message)
+      if (direction === inboundDirection || options?.preEncoded === true) {
+        return message
+      }
+      return this.transformWireValues(direction, message)
     } catch (error) {
       this.enterViolated(codeOf(error))
       throw error

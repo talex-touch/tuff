@@ -318,4 +318,25 @@ describe('plugin host wire codec', () => {
       expect((error as Error).message).not.toContain(secret)
     }
   })
+
+  it('collects owned transferable ArrayBuffers when encoding Uint8Array values', () => {
+    const source = new Uint8Array([10, 20, 30, 40])
+    const subview = source.subarray(1, 3)
+    const transferables: ArrayBuffer[] = []
+
+    const encoded = encodeHostWireValue({ first: source, second: subview }, { transferables }) as {
+      first: { __tuffHostWire: 'bytes'; value: Uint8Array }
+      second: { __tuffHostWire: 'bytes'; value: Uint8Array }
+    }
+
+    expect(transferables).toHaveLength(2)
+    expect(transferables[0]).toBe(encoded.first.value.buffer)
+    expect(transferables[1]).toBe(encoded.second.value.buffer)
+    expect(encoded.first.value.buffer).not.toBe(source.buffer)
+    expect(Array.from(encoded.first.value)).toEqual([10, 20, 30, 40])
+    expect(Array.from(encoded.second.value)).toEqual([20, 30])
+    // Mutating caller buffer does not affect encoded copy
+    source[1] = 99
+    expect(encoded.second.value[0]).toBe(20)
+  })
 })

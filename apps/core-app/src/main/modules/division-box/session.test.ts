@@ -190,6 +190,51 @@ describe('DivisionBoxSession window creation', () => {
 
     // A 'floating' level (not a bare true) is what keeps the preview above ordinary app windows.
     expect(setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating')
+    expect(session.getShellMode()).toBe('thin-header')
+    expect(session.isSingleProcessDeclarative()).toBe(false)
+    expect(windowMocks.acquire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'thin-header',
+        sessionId: 'pin-test'
+      })
+    )
+  })
+
+  it('uses corebox-shell single-process mode for detached declarative plugins', async () => {
+    const browserWindow = {
+      id: 43,
+      setTitle: vi.fn(),
+      getBounds: vi.fn(() => ({ x: 0, y: 0, width: 720, height: 500 })),
+      isDestroyed: vi.fn(() => false),
+      isVisible: vi.fn(() => true),
+      isFocused: vi.fn(() => true),
+      show: vi.fn(),
+      focus: vi.fn(),
+      on: vi.fn(),
+      once: vi.fn(),
+      off: vi.fn(),
+      destroy: vi.fn(),
+      setAlwaysOnTop: vi.fn(),
+      webContents: { id: 43 },
+      contentView: { removeChildView: vi.fn() }
+    }
+    windowMocks.acquire.mockResolvedValue({ window: browserWindow })
+
+    const session = new DivisionBoxSession('declarative-test', {
+      url: 'tuff://detached',
+      title: 'Detached Declarative',
+      pluginId: 'touch-quick-actions'
+    })
+    expect(session.getShellMode()).toBe('corebox-shell')
+    expect(session.isSingleProcessDeclarative()).toBe(true)
+
+    await session.createWindow()
+    expect(windowMocks.acquire).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'corebox-shell',
+        sessionId: 'declarative-test'
+      })
+    )
   })
 
   it('notifies DESTROY listeners before clearing them and ignores non-finite opacity', async () => {

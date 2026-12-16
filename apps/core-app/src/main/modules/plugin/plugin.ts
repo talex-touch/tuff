@@ -22,7 +22,11 @@ import type {
   PluginChannelClient,
   PluginStandardChannelData
 } from '@talex-touch/utils/plugin/sdk/channel-client'
-import type { IndexedSourceDescriptor, SearchProviderDescriptor } from '@talex-touch/utils/search'
+import type {
+  FeatureSearchToken,
+  IndexedSourceDescriptor,
+  SearchProviderDescriptor
+} from '@talex-touch/utils/search'
 import type { ITuffTransport, SendOptions, TuffEvent } from '@talex-touch/utils/transport'
 import type {
   ClipboardActionResult,
@@ -95,6 +99,7 @@ import type {
 } from './plugin-runtime-capabilities'
 import type { PluginInjections } from './runtime/plugin-injections'
 import type { PluginPreludeManifestContract } from './runtime/plugin-prelude-resolver'
+import { resolvePluginRuntimeTier } from './host/plugin-runtime-tier'
 import { installPluginStorageSyncMethods } from './plugin-storage-sync'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -187,6 +192,31 @@ import {
   type PluginStorageRoot,
   type StorageTreeNode
 } from './services/plugin-storage-file-service'
+
+export type PluginRuntimeState = 'dormant' | 'warming' | 'running' | 'hibernated'
+
+export const PLUGIN_IDLE_HIBERNATION_MS = 5 * 60 * 1000
+
+export interface PluginEnableOptions {
+  /**
+   * When true, transitions the plugin to `PluginStatus.ENABLED` in `'dormant'` runtime state
+   * without forking a utilityProcess (unless the manifest declares `activationEvents: ['onStartup']`).
+   */
+  lazy?: boolean
+  /**
+   * Previously persisted dynamic features hydrated while the plugin stays dormant at boot.
+   */
+  cachedDynamicFeatures?: readonly IPluginFeature[]
+}
+
+export interface TouchPluginLifecycleHooks {
+  onRuntimeStateChanged?: (
+    plugin: TouchPlugin,
+    next: PluginRuntimeState,
+    prev: PluginRuntimeState
+  ) => void
+  onDynamicFeaturesChanged?: (plugin: TouchPlugin, dynamicFeatures: IPluginFeature[]) => void
+}
 
 interface FeatureEventUtil {
   onFeatureLifeCycle: (id: string, callback: ITargetFeatureLifeCycle) => void
@@ -364,6 +394,10 @@ export class TouchPlugin implements ITouchPlugin {
   localizedName?: LocalizedTextValue
   localizedDescription?: LocalizedTextValue
   readme: string
+  hasReadme: boolean = false
+  private _readmeLoaded: boolean = false
+  activationEvents?: string[]
+  precomputedEntitySearchTokens?: FeatureSearchToken[]
   version: string
   desc: string
   icon: ITuffIcon
@@ -423,6 +457,11 @@ export class TouchPlugin implements ITouchPlugin {
   private featureControllers: Map<string, AbortController> = new Map()
 
   _status: PluginStatus = PluginStatus.DISABLED
+  private _runtimeState: PluginRuntimeState = 'dormant'
+  private _warmingPromise: Promise<boolean> | null = null
+  private _manifestFeatureIds: Set<string> | null = null
+  private _cachedDynamicFeatureIds: Set<string> = new Set()
+  private _lifecycleHooks: TouchPluginLifecycleHooks = {}
   webViewInit: boolean = false
 
   _windows: IPluginWebview<TouchWindow> = new Map()
@@ -463,12 +502,13 @@ export class TouchPlugin implements ITouchPlugin {
       displayName: this.displayName,
       localizedName: this.localizedName,
       localizedDescription: this.localizedDescription,
-      readme: this.readme,
       version: this.version,
       desc: this.desc,
       category: this.category,
       meta: this.meta,
       build: this.build,
+      runtimeState: this._runtimeState,
+      hasReadme: this.hasReadme || Boolean(this.readme?.trim()),
       searchProviders: this.searchProviders
         ? this.searchProviders.map((provider) => ({
             ...provider,
@@ -543,6 +583,121 @@ export class TouchPlugin implements ITouchPlugin {
     announcePluginStatus(this.transport, this.name, v, previous)
   }
 
+  get runtimeState(): PluginRuntimeState {
+    return this._runtimeState
+  }
+
+  private setRuntimeState(next: PluginRuntimeState): void {
+    const prev = this._runtimeState
+    if (prev === next) return
+    this._runtimeState = next
+    try {
+      this._lifecycleHooks.onRuntimeStateChanged?.(this, next, prev)
+    } catch {
+      // Lifecycle observers must not block state transitions
+    }
+  }
+
+  setLifecycleHooks(hooks: TouchPluginLifecycleHooks): void {
+    this._lifecycleHooks = { ...this._lifecycleHooks, ...hooks }
+  }
+
+  hasStartupActivation(): boolean {
+    return Array.isArray(this.activationEvents) && this.activationEvents.includes('onStartup')
+  }
+
+  /**
+   * Lazily reads README.md from disk on first access and caches the result.
+   */
+  async loadReadme(): Promise<string> {
+    if (this._readmeLoaded) {
+      return this.readme
+    }
+    const readmePath = path.resolve(this.pluginPath, 'README.md')
+    try {
+      const content = await fse.readFile(readmePath, 'utf-8')
+      this.readme = content
+      this._readmeLoaded = true
+      this.hasReadme = content.trim().length > 0
+      return content
+    } catch {
+      this.readme = ''
+      this._readmeLoaded = true
+      this.hasReadme = false
+      return ''
+    }
+  }
+
+  invalidateReadmeCache(nextReadme?: string): void {
+    if (typeof nextReadme === 'string') {
+      this.readme = nextReadme
+      this._readmeLoaded = true
+      this.hasReadme = nextReadme.trim().length > 0
+      return
+    }
+    this.readme = ''
+    this._readmeLoaded = false
+    this.hasReadme = fse.existsSync(path.resolve(this.pluginPath, 'README.md'))
+  }
+
+  /**
+   * Captures the baseline manifest feature IDs once so runtime-registered dynamic features
+   * can be distinguished and cached cleanly across dormant restarts.
+   */
+  snapshotManifestFeatureBaseline(): void {
+    if (this._manifestFeatureIds === null) {
+      this._manifestFeatureIds = new Set(this.features.map((feature) => feature.id))
+    }
+  }
+
+  getDynamicFeaturesSnapshot(): IPluginFeature[] {
+    if (this._manifestFeatureIds === null) {
+      return []
+    }
+    return this.features
+      .filter((feature) => !this._manifestFeatureIds!.has(feature.id))
+      .map((feature) =>
+        typeof feature.toJSONObject === 'function'
+          ? (feature.toJSONObject() as IPluginFeature)
+          : ({ ...feature } as IPluginFeature)
+      )
+  }
+
+  private hydrateCachedDynamicFeatures(cachedFeatures: readonly IPluginFeature[]): void {
+    this.snapshotManifestFeatureBaseline()
+    for (const rawFeature of cachedFeatures) {
+      if (!rawFeature || typeof rawFeature.id !== 'string' || !rawFeature.id) continue
+      if (this._manifestFeatureIds?.has(rawFeature.id)) continue
+      if (this.addFeature(rawFeature)) {
+        this._cachedDynamicFeatureIds.add(rawFeature.id)
+      }
+    }
+  }
+
+  private removeCachedDynamicFeatures(): PluginFeature[] {
+    if (this._cachedDynamicFeatureIds.size === 0) return []
+    const removed: PluginFeature[] = []
+    this.features = this.features.filter((feature) => {
+      if (this._cachedDynamicFeatureIds.has(feature.id)) {
+        removed.push(feature)
+        return false
+      }
+      return true
+    })
+    return removed
+  }
+
+  private notifyDynamicFeaturesIfChanged(): void {
+    if (this._runtimeState !== 'running' || this._manifestFeatureIds === null) {
+      return
+    }
+    try {
+      this._lifecycleHooks.onDynamicFeaturesChanged?.(this, this.getDynamicFeaturesSnapshot())
+    } catch {
+      // Dynamic feature cache updates are best-effort
+    }
+  }
+
   setLoadState(nextState: PluginLoadState, loadError?: PluginLoadError): void {
     this.loadState = nextState
     this.loadError = loadError
@@ -584,7 +739,11 @@ export class TouchPlugin implements ITouchPlugin {
       })
     }
 
-    return this.features.push(pluginFeature) >= 0
+    const added = this.features.push(pluginFeature) >= 0
+    if (added) {
+      this.notifyDynamicFeaturesIfChanged()
+    }
+    return added
   }
 
   delFeature(featureId: string): boolean {
@@ -592,6 +751,8 @@ export class TouchPlugin implements ITouchPlugin {
     if (featureIndex < 0) return false
 
     this.features.splice(featureIndex, 1)
+    this._cachedDynamicFeatureIds.delete(featureId)
+    this.notifyDynamicFeaturesIfChanged()
     return true
   }
 
@@ -626,6 +787,16 @@ export class TouchPlugin implements ITouchPlugin {
     this.markActive()
     logFeatureBreadcrumb('start')
 
+    if (
+      !this.pluginLifecycle &&
+      (this.status === PluginStatus.ENABLED || this.status === PluginStatus.ACTIVE)
+    ) {
+      if (!(await this.ensureRuntimeActive())) {
+        logFeatureBreadcrumb('runtime-wake-failed', { durationMs: Date.now() - executeStart })
+        return { accepted: false, shouldActivate: false }
+      }
+    }
+
     if (this.featureControllers.has(feature.id)) {
       this.featureControllers.get(feature.id)?.abort()
     }
@@ -633,144 +804,150 @@ export class TouchPlugin implements ITouchPlugin {
     const controller = new AbortController()
     this.featureControllers.set(feature.id, controller)
 
-    if (feature.interaction?.type === 'webcontent') {
-      const interactionPath = feature.interaction.path
-      if (!interactionPath) {
-        this.logger.error(
-          `Security Alert: Aborted loading view with invalid path: ${interactionPath}`
-        )
-        return { accepted: false, shouldActivate: false }
-      }
-
-      this.logger.info(`Trigger feature with WebContent interaction: ${feature.id}`)
-
-      if (!this.pluginLifecycle) {
-        this.logger.warn(
-          `Plugin lifecycle not initialized before triggering feature. This may indicate an issue.`
-        )
-      }
-      try {
-        await PluginViewLoader.loadPluginView(this, feature, query)
-        logFeatureBreadcrumb('webcontent-ready', { durationMs: Date.now() - executeStart })
-      } catch (error) {
-        logFeatureBreadcrumb('webcontent-failed', {
-          durationMs: Date.now() - executeStart,
-          errorCode: getRuntimeErrorCode(error)
-        })
-        await this.handleRuntimeError('loadPluginView', error)
-        return { accepted: false, shouldActivate: false }
-      }
-      return { accepted: true, shouldActivate: true }
-    }
-
-    if (feature.interaction?.type === 'widget') {
-      const rendererFeatureId = feature.interaction.rendererFeatureId?.trim()
-      const registrationFeature = rendererFeatureId ? this.getFeature(rendererFeatureId) : feature
-      const needsRegistration = Boolean(feature.interaction.path || rendererFeatureId)
-      if (needsRegistration) {
-        logFeatureBreadcrumb('widget-register-start')
-        if (
-          !registrationFeature ||
-          registrationFeature.interaction?.type !== 'widget' ||
-          !registrationFeature.interaction.path
-        ) {
-          logFeatureBreadcrumb('widget-register-failed', {
-            durationMs: Date.now() - executeStart
-          })
-          this.logger.warn(
-            `Widget renderer feature unavailable for feature: ${feature.id} (rendererFeatureId=${rendererFeatureId || feature.id})`
+    try {
+      if (feature.interaction?.type === 'webcontent') {
+        const interactionPath = feature.interaction.path
+        if (!interactionPath) {
+          this.logger.error(
+            `Security Alert: Aborted loading view with invalid path: ${interactionPath}`
           )
-          this.notifyWidgetLoadFailure(feature)
           return { accepted: false, shouldActivate: false }
         }
 
-        let registration: Awaited<ReturnType<typeof widgetManager.registerWidget>>
+        this.logger.info(`Trigger feature with WebContent interaction: ${feature.id}`)
+
+        if (!this.pluginLifecycle) {
+          this.logger.warn(
+            `Plugin lifecycle not initialized before triggering feature. This may indicate an issue.`
+          )
+        }
         try {
-          registration = await widgetManager.registerWidget(this, registrationFeature)
+          await PluginViewLoader.loadPluginView(this, feature, query)
+          logFeatureBreadcrumb('webcontent-ready', { durationMs: Date.now() - executeStart })
         } catch (error) {
-          logFeatureBreadcrumb('widget-register-error', {
+          logFeatureBreadcrumb('webcontent-failed', {
             durationMs: Date.now() - executeStart,
             errorCode: getRuntimeErrorCode(error)
           })
-          await this.handleRuntimeError('registerWidget', error)
-          this.notifyWidgetLoadFailure(feature)
+          await this.handleRuntimeError('loadPluginView', error)
           return { accepted: false, shouldActivate: false }
         }
-        if (!registration) {
-          logFeatureBreadcrumb('widget-register-failed', {
+        return { accepted: true, shouldActivate: true }
+      }
+
+      if (feature.interaction?.type === 'widget') {
+        const rendererFeatureId = feature.interaction.rendererFeatureId?.trim()
+        const registrationFeature = rendererFeatureId ? this.getFeature(rendererFeatureId) : feature
+        const needsRegistration = Boolean(feature.interaction.path || rendererFeatureId)
+        if (needsRegistration) {
+          logFeatureBreadcrumb('widget-register-start')
+          if (
+            !registrationFeature ||
+            registrationFeature.interaction?.type !== 'widget' ||
+            !registrationFeature.interaction.path
+          ) {
+            logFeatureBreadcrumb('widget-register-failed', {
+              durationMs: Date.now() - executeStart
+            })
+            this.logger.warn(
+              `Widget renderer feature unavailable for feature: ${feature.id} (rendererFeatureId=${rendererFeatureId || feature.id})`
+            )
+            this.notifyWidgetLoadFailure(feature)
+            return { accepted: false, shouldActivate: false }
+          }
+
+          let registration: Awaited<ReturnType<typeof widgetManager.registerWidget>>
+          try {
+            registration = await widgetManager.registerWidget(this, registrationFeature)
+          } catch (error) {
+            logFeatureBreadcrumb('widget-register-error', {
+              durationMs: Date.now() - executeStart,
+              errorCode: getRuntimeErrorCode(error)
+            })
+            await this.handleRuntimeError('registerWidget', error)
+            this.notifyWidgetLoadFailure(feature)
+            return { accepted: false, shouldActivate: false }
+          }
+          if (!registration) {
+            logFeatureBreadcrumb('widget-register-failed', {
+              durationMs: Date.now() - executeStart
+            })
+            this.logger.warn(`Widget interaction failed to load for feature: ${feature.id}`)
+            this.notifyWidgetLoadFailure(feature)
+            return { accepted: false, shouldActivate: false }
+          }
+          logFeatureBreadcrumb('widget-register-ready', {
             durationMs: Date.now() - executeStart
           })
-          this.logger.warn(`Widget interaction failed to load for feature: ${feature.id}`)
-          this.notifyWidgetLoadFailure(feature)
-          return { accepted: false, shouldActivate: false }
+          this.logger.info(
+            `Widget interaction ready for feature: ${feature.id} (rendererFeature=${registrationFeature.id}, id=${registration.widgetId}, file=${registration.filePath})`
+          )
         }
-        logFeatureBreadcrumb('widget-register-ready', {
-          durationMs: Date.now() - executeStart
-        })
-        this.logger.info(
-          `Widget interaction ready for feature: ${feature.id} (rendererFeature=${registrationFeature.id}, id=${registration.widgetId}, file=${registration.filePath})`
-        )
       }
-    }
 
-    let result: boolean | void = void 0
-    // `no handler` is a real failure: the adapter's features all come from a plugin whose lifecycle
-    // declares `onFeatureTriggered`. A widget-invalid-path/widget-registration failure already
-    // returned above; only the common handler path reaches here.
-    let handlerFailed = false
-    const handler = this.pluginLifecycle?.onFeatureTriggered
-    if (typeof handler !== 'function') {
-      handlerFailed = true
-      logFeatureBreadcrumb('lifecycle-missing', { durationMs: Date.now() - executeStart })
-    } else {
-      try {
-        await this.batchRenameFilesystemCapability?.approveLifecycleFileInputs(query)
-        const lifecycleQuery =
-          (await this.classicUtilityCapabilityBundle?.imageTools?.prepareLifecycleQuery(
-            query,
-            controller.signal
-          )) as TuffQuery | undefined
-        result = handler.call(
-          this.pluginLifecycle,
-          feature.id,
-          lifecycleQuery ?? query,
-          snapshotLifecycleFeature(feature),
-          controller.signal
-        )
-        if (isPromiseLike(result)) {
-          result = (await result) as boolean | void
-        }
-      } catch (error) {
+      let result: boolean | void = void 0
+      // `no handler` is a real failure: the adapter's features all come from a plugin whose lifecycle
+      // declares `onFeatureTriggered`. A widget-invalid-path/widget-registration failure already
+      // returned above; only the common handler path reaches here.
+      let handlerFailed = false
+      const handler = this.pluginLifecycle?.onFeatureTriggered
+      if (typeof handler !== 'function') {
         handlerFailed = true
-        logFeatureBreadcrumb('lifecycle-error', {
+        logFeatureBreadcrumb('lifecycle-missing', { durationMs: Date.now() - executeStart })
+      } else {
+        try {
+          await this.batchRenameFilesystemCapability?.approveLifecycleFileInputs(query)
+          const lifecycleQuery =
+            (await this.classicUtilityCapabilityBundle?.imageTools?.prepareLifecycleQuery(
+              query,
+              controller.signal
+            )) as TuffQuery | undefined
+          result = handler.call(
+            this.pluginLifecycle,
+            feature.id,
+            lifecycleQuery ?? query,
+            snapshotLifecycleFeature(feature),
+            controller.signal
+          )
+          if (isPromiseLike(result)) {
+            result = (await result) as boolean | void
+          }
+        } catch (error) {
+          handlerFailed = true
+          logFeatureBreadcrumb('lifecycle-error', {
+            durationMs: Date.now() - executeStart,
+            errorCode: getRuntimeErrorCode(error)
+          })
+          await this.handleRuntimeError('onFeatureTriggered', error)
+        }
+      }
+      try {
+        this._featureEvent.get(feature.id)?.forEach((fn) => fn.onLaunch?.(feature))
+      } catch (error) {
+        logFeatureBreadcrumb('on-launch-error', {
           durationMs: Date.now() - executeStart,
           errorCode: getRuntimeErrorCode(error)
         })
-        await this.handleRuntimeError('onFeatureTriggered', error)
+        await this.handleRuntimeError('onLaunch', error)
+      }
+      logFeatureBreadcrumb('complete', { durationMs: Date.now() - executeStart })
+
+      // Normalise ONCE here (see {@link IFeatureTriggerResult}). The legacy `boolean | void` contract
+      // uses `false` to mean "do not activate" — a successful launch that opens a browser and exits —
+      // so it is `accepted: true, shouldActivate: false`, never a failure. `true` is
+      // `accepted: true, shouldActivate: true`; a resolved `undefined` is `accepted: true,
+      // shouldActivate: false`. Only a thrown handler, a missing handler, or a structured refusal
+      // (`accepted: false` / `success: false` / a blocked-error-failed-cancelled status) is
+      // `accepted: false`.
+      if (handlerFailed || isStructuredTriggerFailure(result)) {
+        return { accepted: false, shouldActivate: false }
+      }
+      return { accepted: true, shouldActivate: result === true }
+    } finally {
+      if (this.featureControllers.get(feature.id) === controller) {
+        this.featureControllers.delete(feature.id)
       }
     }
-    try {
-      this._featureEvent.get(feature.id)?.forEach((fn) => fn.onLaunch?.(feature))
-    } catch (error) {
-      logFeatureBreadcrumb('on-launch-error', {
-        durationMs: Date.now() - executeStart,
-        errorCode: getRuntimeErrorCode(error)
-      })
-      await this.handleRuntimeError('onLaunch', error)
-    }
-    logFeatureBreadcrumb('complete', { durationMs: Date.now() - executeStart })
-
-    // Normalise ONCE here (see {@link IFeatureTriggerResult}). The legacy `boolean | void` contract
-    // uses `false` to mean "do not activate" — a successful launch that opens a browser and exits —
-    // so it is `accepted: true, shouldActivate: false`, never a failure. `true` is
-    // `accepted: true, shouldActivate: true`; a resolved `undefined` is `accepted: true,
-    // shouldActivate: false`. Only a thrown handler, a missing handler, or a structured refusal
-    // (`accepted: false` / `success: false` / a blocked-error-failed-cancelled status) is
-    // `accepted: false`.
-    if (handlerFailed || isStructuredTriggerFailure(result)) {
-      return { accepted: false, shouldActivate: false }
-    }
-    return { accepted: true, shouldActivate: result === true }
   }
 
   async triggerInputChanged(feature: IPluginFeature, query: TuffQuery | undefined): Promise<void> {
@@ -778,35 +955,133 @@ export class TouchPlugin implements ITouchPlugin {
     this._runtimeStats.lastActiveAt = Date.now()
     this.markActive()
 
+    if (
+      !this.pluginLifecycle &&
+      (this.status === PluginStatus.ENABLED || this.status === PluginStatus.ACTIVE)
+    ) {
+      if (!(await this.ensureRuntimeActive())) {
+        return
+      }
+    }
+
     this.featureControllers.get(feature.id)?.abort()
     const controller = new AbortController()
     this.featureControllers.set(feature.id, controller)
 
     try {
-      await this.batchRenameFilesystemCapability?.approveLifecycleFileInputs(query)
-      const lifecycleQuery =
-        (await this.classicUtilityCapabilityBundle?.imageTools?.prepareLifecycleQuery(
-          query,
+      try {
+        await this.batchRenameFilesystemCapability?.approveLifecycleFileInputs(query)
+        const lifecycleQuery =
+          (await this.classicUtilityCapabilityBundle?.imageTools?.prepareLifecycleQuery(
+            query,
+            controller.signal
+          )) as TuffQuery | undefined
+        if (controller.signal.aborted || this.featureControllers.get(feature.id) !== controller)
+          return
+        const result = this.pluginLifecycle?.onFeatureTriggered(
+          feature.id,
+          lifecycleQuery ?? query,
+          snapshotLifecycleFeature(feature),
           controller.signal
-        )) as TuffQuery | undefined
+        )
+        if (isPromiseLike(result)) await result
+      } catch (error) {
+        if (!controller.signal.aborted) await this.handleRuntimeError('onFeatureTriggered', error)
+      }
+
       if (controller.signal.aborted || this.featureControllers.get(feature.id) !== controller)
         return
-      const result = this.pluginLifecycle?.onFeatureTriggered(
-        feature.id,
-        lifecycleQuery ?? query,
-        snapshotLifecycleFeature(feature),
-        controller.signal
-      )
-      if (isPromiseLike(result)) await result
-    } catch (error) {
-      if (!controller.signal.aborted) await this.handleRuntimeError('onFeatureTriggered', error)
+      try {
+        this._featureEvent.get(feature.id)?.forEach((fn) => fn.onInputChanged?.(query?.text ?? ''))
+      } catch (error) {
+        await this.handleRuntimeError('onInputChanged', error)
+      }
+    } finally {
+      if (this.featureControllers.get(feature.id) === controller) {
+        this.featureControllers.delete(feature.id)
+      }
+    }
+  }
+
+  /**
+   * Coalesced active-feature input handler: executes `onFeatureTriggered` ONCE per keystroke
+   * (instead of separate `triggerFeature` + `triggerInputChanged` RPCs) and notifies local
+   * `onInputChanged` listeners.
+   */
+  async triggerActiveFeatureInput(
+    feature: IPluginFeature,
+    query: TuffQuery | undefined
+  ): Promise<IFeatureTriggerResult> {
+    this._runtimeStats.requestCount += 1
+    this._runtimeStats.lastActiveAt = Date.now()
+    this.markActive()
+
+    if (
+      !this.pluginLifecycle &&
+      (this.status === PluginStatus.ENABLED || this.status === PluginStatus.ACTIVE)
+    ) {
+      if (!(await this.ensureRuntimeActive())) {
+        return { accepted: false, shouldActivate: false }
+      }
     }
 
-    if (controller.signal.aborted || this.featureControllers.get(feature.id) !== controller) return
+    this.featureControllers.get(feature.id)?.abort()
+    const controller = new AbortController()
+    this.featureControllers.set(feature.id, controller)
+
     try {
-      this._featureEvent.get(feature.id)?.forEach((fn) => fn.onInputChanged?.(query?.text ?? ''))
-    } catch (error) {
-      await this.handleRuntimeError('onInputChanged', error)
+      let result: boolean | void = void 0
+      let handlerFailed = false
+      const handler = this.pluginLifecycle?.onFeatureTriggered
+      if (typeof handler !== 'function') {
+        handlerFailed = true
+      } else {
+        try {
+          await this.batchRenameFilesystemCapability?.approveLifecycleFileInputs(query)
+          const lifecycleQuery =
+            (await this.classicUtilityCapabilityBundle?.imageTools?.prepareLifecycleQuery(
+              query,
+              controller.signal
+            )) as TuffQuery | undefined
+          if (controller.signal.aborted || this.featureControllers.get(feature.id) !== controller) {
+            return { accepted: true, shouldActivate: false }
+          }
+          result = handler.call(
+            this.pluginLifecycle,
+            feature.id,
+            lifecycleQuery ?? query,
+            snapshotLifecycleFeature(feature),
+            controller.signal
+          )
+          if (isPromiseLike(result)) {
+            result = (await result) as boolean | void
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            handlerFailed = true
+            await this.handleRuntimeError('onFeatureTriggered', error)
+          }
+        }
+      }
+
+      if (!controller.signal.aborted && this.featureControllers.get(feature.id) === controller) {
+        try {
+          this._featureEvent
+            .get(feature.id)
+            ?.forEach((fn) => fn.onInputChanged?.(query?.text ?? ''))
+        } catch (error) {
+          await this.handleRuntimeError('onInputChanged', error)
+        }
+      }
+
+      if (handlerFailed || isStructuredTriggerFailure(result)) {
+        return { accepted: false, shouldActivate: false }
+      }
+      return { accepted: true, shouldActivate: result === true }
+    } finally {
+      if (this.featureControllers.get(feature.id) === controller) {
+        this.featureControllers.delete(feature.id)
+      }
     }
   }
 
@@ -991,6 +1266,8 @@ export class TouchPlugin implements ITouchPlugin {
     this.version = version
     this.desc = desc
     this.readme = readme
+    this._readmeLoaded = Boolean(readme)
+    this.hasReadme = Boolean(readme?.trim())
     this.dev = dev
 
     this.pluginPath = pluginPath
@@ -1721,6 +1998,7 @@ export class TouchPlugin implements ITouchPlugin {
     if (!this.matchesActivation(activation)) return
     this.revokeActivationAuthority(activation)
     this.pluginLifecycle = null
+    this.setRuntimeState('dormant')
     this.abortFeatureControllers()
 
     if (this.status === PluginStatus.LOADING) return
@@ -1994,7 +2272,7 @@ export class TouchPlugin implements ITouchPlugin {
     return cleanupSucceeded
   }
 
-  async enable(): Promise<boolean> {
+  async enable(options: PluginEnableOptions = {}): Promise<boolean> {
     const blockedSdkIssue = this.issues.find((issue) => issue.code === 'SDKAPI_BLOCKED')
     if (this.loadError?.code === 'SDKAPI_BLOCKED' || blockedSdkIssue) {
       this.setLoadState('load_failed', {
@@ -2022,6 +2300,27 @@ export class TouchPlugin implements ITouchPlugin {
       return false
     }
 
+    this.snapshotManifestFeatureBaseline()
+
+    // Zero-startup-fork lazy dormant activation: mark ENABLED + dormant with 0 utilityProcess forks
+    // unless the plugin explicitly declares `activationEvents: ['onStartup']`.
+    if (options.lazy === true && !this.hasStartupActivation()) {
+      this.issues = this.issues.filter((issue) => {
+        if (issue.code && TRANSIENT_ISSUE_CODES.has(issue.code)) return false
+        return !(issue.source && issue.source.startsWith('runtime:'))
+      })
+      this._runtimeStats.errorCount = 0
+      this._runtimeStats.errorTimestamps = []
+      if (options.cachedDynamicFeatures && options.cachedDynamicFeatures.length > 0) {
+        this.hydrateCachedDynamicFeatures(options.cachedDynamicFeatures)
+      }
+      this.setLoadState('ready')
+      this.setRuntimeState('dormant')
+      this.status = PluginStatus.ENABLED
+      this.logger.info('[Lifecycle] enabled (dormant, zero-fork)')
+      return true
+    }
+
     this.status = PluginStatus.LOADING
     this.logger.info('[Lifecycle] enable start')
     this.issues = this.issues.filter((issue) => {
@@ -2031,6 +2330,126 @@ export class TouchPlugin implements ITouchPlugin {
     this._runtimeStats.errorCount = 0
     this._runtimeStats.errorTimestamps = []
 
+    const activated = await this.activateIsolatedRuntime({ expectLoadingStatus: true })
+    if (!activated) {
+      return false
+    }
+
+    const transport = this.resolveTransport()
+    this.setLoadState('ready')
+    this.status = PluginStatus.ENABLED
+
+    transport
+      .sendToPlugin(this.name, PluginEvents.lifecycleSignal.enabled, this.toJSONObject())
+      .catch(() => {})
+    this.logger.info('[Lifecycle] enabled')
+    pluginSystemLog.debug(
+      `[Plugin] Plugin ${this.name} with ${this.features.length} features is enabled.`
+    )
+    pluginSystemLog.debug(`[Plugin] Plugin ${this.name} is enabled.`)
+    return true
+  }
+
+  /**
+   * Ensures a logically ENABLED plugin has a live isolated runtime host.
+   * Transparently wakes `'dormant'` and `'hibernated'` plugins on first demand.
+   */
+  async ensureRuntimeActive(): Promise<boolean> {
+    if (this._runtimeState === 'running' && this.pluginLifecycle) {
+      this._runtimeStats.lastActiveAt = Date.now()
+      return true
+    }
+    if (this._warmingPromise) {
+      return this._warmingPromise
+    }
+    // Preserve unit-test plugins that inject a stub pluginLifecycle directly without going through enable().
+    if (this.pluginLifecycle) {
+      this._runtimeStats.lastActiveAt = Date.now()
+      return true
+    }
+    if (this.status !== PluginStatus.ENABLED && this.status !== PluginStatus.ACTIVE) {
+      return false
+    }
+
+    this.setRuntimeState('warming')
+    const warming = this.activateIsolatedRuntime({ expectLoadingStatus: false }).finally(() => {
+      if (this._warmingPromise === warming) {
+        this._warmingPromise = null
+      }
+    })
+    this._warmingPromise = warming
+    return warming
+  }
+
+  /**
+   * Returns true if this running runtime has been idle long enough to safely hibernate.
+   */
+  canHibernate(
+    now = Date.now(),
+    idleThresholdMs = PLUGIN_IDLE_HIBERNATION_MS,
+    isCurrentlyActiveSurface = false
+  ): boolean {
+    if (this._runtimeState !== 'running') return false
+    if (this.status !== PluginStatus.ENABLED && this.status !== PluginStatus.ACTIVE) return false
+    if (this.hasStartupActivation()) return false
+    if (this.dev?.enable) return false
+    if (isCurrentlyActiveSurface) return false
+    if (this._windows.size > 0) return false
+    if (this.featureControllers.size > 0) return false
+    const lastActive = this._runtimeStats.lastActiveAt || this._runtimeStats.startedAt
+    return lastActive > 0 && now - lastActive >= idleThresholdMs
+  }
+
+  /**
+   * Hibernates an idle running runtime: stops its host activation and frees memory while keeping
+   * the plugin logically `ENABLED` and its features indexed for instant <1-5 ms re-activation.
+   */
+  async hibernate(): Promise<boolean> {
+    if (this._runtimeState !== 'running') {
+      return false
+    }
+    if (this.status !== PluginStatus.ENABLED && this.status !== PluginStatus.ACTIVE) {
+      return false
+    }
+
+    const activation = this.getActivationIdentity()
+    // Preserve current live dynamic features so CoreBox continues indexing them while hibernated,
+    // and mark them as cached so the next wake replaces them cleanly without duplicate-id collisions.
+    const liveDynamicFeatures = this.getDynamicFeaturesSnapshot()
+    if (liveDynamicFeatures.length > 0) {
+      for (const feature of liveDynamicFeatures) {
+        this._cachedDynamicFeatureIds.add(feature.id)
+      }
+      this.notifyDynamicFeaturesIfChanged()
+    }
+
+    this.pluginLifecycle = null
+    this.abortFeatureControllers()
+    if (activation.key) {
+      this.revokeActivationAuthority(activation)
+      try {
+        await TouchPlugin.capability('runtimeService')?.stopActivation(activation, {
+          runDestroy: true
+        })
+      } catch {
+        // Best-effort teardown during idle hibernation; resources are still released below.
+      }
+    }
+    await this.closeRetainedActivationResources()
+    this._runtimeStats.startedAt = 0
+    this.setRuntimeState('hibernated')
+    if (this.status === PluginStatus.ACTIVE) {
+      this.status = PluginStatus.ENABLED
+    }
+    this.logger.info('[Lifecycle] hibernated after idle timeout')
+    return true
+  }
+
+  private async activateIsolatedRuntime(options: {
+    expectLoadingStatus: boolean
+  }): Promise<boolean> {
+    this.snapshotManifestFeatureBaseline()
+    const removedCachedFeatures = this.removeCachedDynamicFeatures()
     let activation: PluginActivationIdentity | null = null
     let runtimeService: PluginRuntimeService | null = null
     try {
@@ -2179,10 +2598,17 @@ export class TouchPlugin implements ITouchPlugin {
         ...(workspaceScriptCapability ? workspaceScriptCapability.definitions : []),
         ...(classicUtilityCapabilities?.definitions ?? [])
       ])
+      const runtimeTier = resolvePluginRuntimeTier({
+        pluginName: this.name,
+        pluginPath: this.pluginPath,
+        dev: this.dev,
+        scriptContent
+      })
       const runtimeActivation = await activeRuntime.startActivation({
         activation: currentActivation,
         scriptContent,
         snapshot: this.createRuntimeSnapshot(),
+        runtimeTier,
         ...(activationCapabilityDefinitions.length > 0
           ? { capabilityDefinitions: activationCapabilityDefinitions }
           : {}),
@@ -2190,31 +2616,27 @@ export class TouchPlugin implements ITouchPlugin {
         onCrash: (diagnostic) => this.handleRuntimeCrash(currentActivation, diagnostic)
       })
 
-      if (this.status !== PluginStatus.LOADING || !this.matchesActivation(currentActivation)) {
+      const statusValid = options.expectLoadingStatus
+        ? this.status === PluginStatus.LOADING
+        : this.status === PluginStatus.ENABLED || this.status === PluginStatus.ACTIVE
+      if (!statusValid || !this.matchesActivation(currentActivation)) {
         await activeRuntime.stopActivation(currentActivation, { runDestroy: true })
         throw Object.assign(new Error('PLUGIN_RUNTIME_ACTIVATION_STALE'), {
           code: 'PLUGIN_RUNTIME_ACTIVATION_STALE'
         })
       }
 
+      this._cachedDynamicFeatureIds.clear()
       this.pluginLifecycle = runtimeActivation.lifecycle as unknown as IFeatureLifeCycle
       const now = Date.now()
       this._runtimeStats.startedAt = now
       this._runtimeStats.requestCount = 0
       this._runtimeStats.lastActiveAt = now
-      this.setLoadState('ready')
-      this.status = PluginStatus.ENABLED
-
-      transport
-        .sendToPlugin(this.name, PluginEvents.lifecycleSignal.enabled, this.toJSONObject())
-        .catch(() => {})
-      this.logger.info('[Lifecycle] enabled')
-      pluginSystemLog.debug(
-        `[Plugin] Plugin ${this.name} with ${this.features.length} features is enabled.`
-      )
-      pluginSystemLog.debug(`[Plugin] Plugin ${this.name} is enabled.`)
+      this.setRuntimeState('running')
+      this.notifyDynamicFeaturesIfChanged()
       return true
     } catch (error) {
+      // Restore cached dynamic features only if the plugin stayed logically enabled; otherwise discard.
       if (activation) {
         this.revokeActivationAuthority(activation)
         try {
@@ -2223,9 +2645,15 @@ export class TouchPlugin implements ITouchPlugin {
           // The failed activation remains failed even if final cleanup already completed.
         }
       }
+      for (const removed of removedCachedFeatures) {
+        if (!this.features.some((candidate) => candidate.id === removed.id)) {
+          this.features.push(removed)
+        }
+      }
       this.pluginLifecycle = null
       await this.closeRetainedActivationResources()
       this._runtimeStats.startedAt = 0
+      this.setRuntimeState('dormant')
       this.recordActivationFailure(error)
       this.status = PluginStatus.CRASHED
       return false
@@ -2327,6 +2755,9 @@ export class TouchPlugin implements ITouchPlugin {
     }
 
     this._runtimeStats.startedAt = 0
+    this.removeCachedDynamicFeatures()
+    this._cachedDynamicFeatureIds.clear()
+    this.setRuntimeState('dormant')
     getPluginRecommendationApi()?.unregisterPluginProviders(this.name)
 
     this.status = teardownFailed ? PluginStatus.CRASHED : PluginStatus.DISABLED
