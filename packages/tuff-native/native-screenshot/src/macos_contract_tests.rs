@@ -154,10 +154,7 @@ fn real_macos_refresh_and_hit_test_smoke_when_enabled() {
                     },
                     cursor: CursorPolicy::Hidden,
                     include_self_window_id: None,
-                    output: CaptureOutputOptions {
-                        format: CaptureFormat::Png,
-                        scale: CaptureOutputScale::NativeMax,
-                    },
+                    output: CaptureOutputOptions::png(CaptureOutputScale::NativeMax),
                 },
                 CancellationToken::new(),
             )
@@ -186,10 +183,7 @@ fn real_macos_refresh_and_hit_test_smoke_when_enabled() {
                     },
                     cursor: CursorPolicy::Hidden,
                     include_self_window_id: None,
-                    output: CaptureOutputOptions {
-                        format: CaptureFormat::Png,
-                        scale: CaptureOutputScale::NativeMax,
-                    },
+                    output: CaptureOutputOptions::png(CaptureOutputScale::NativeMax),
                 },
                 CancellationToken::new(),
             )

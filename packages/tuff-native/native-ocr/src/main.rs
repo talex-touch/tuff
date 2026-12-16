@@ -1,17 +1,24 @@
 mod base64;
 
-use std::ffi::{CStr, CString};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{CStr, CString, c_void};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::os::raw::{c_char, c_int};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 
 const MAX_OCR_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REQUEST_LINE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_BINARY_META_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_BLOCKS: i32 = 120;
+const BINARY_FRAME_MAGIC: &[u8; 4] = b"TOCR";
+const OCR_WORKER_COUNT: usize = 2;
 
 #[repr(C)]
 struct TuffOcrCBlock {
@@ -55,17 +62,31 @@ impl Default for TuffOcrCResult {
     }
 }
 
+type CancelCheckFn = extern "C" fn(*const c_void) -> bool;
+
 unsafe extern "C" {
     fn tuff_ocr_is_supported() -> bool;
-    fn tuff_ocr_perform(
+    fn tuff_ocr_perform_v2(
         image_ptr: *const u8,
         image_len: usize,
         language_hint: *const c_char,
         include_layout: bool,
         max_blocks: c_int,
+        quality_level: c_int,
+        is_cancelled: Option<CancelCheckFn>,
+        cancel_ctx: *const c_void,
         out: *mut TuffOcrCResult,
     );
     fn tuff_ocr_free_result(result: *mut TuffOcrCResult);
+}
+
+extern "C" fn check_atomic_cancel(ctx: *const c_void) -> bool {
+    if ctx.is_null() {
+        return false;
+    }
+    // SAFETY: Caller passes `Arc::as_ptr(&flag)` kept alive for the full duration of the FFI call.
+    let flag = unsafe { &*ctx.cast::<AtomicBool>() };
+    flag.load(Ordering::Acquire)
 }
 
 struct OcrResultGuard {
@@ -105,6 +126,8 @@ struct HelperRequest {
     id: String,
     operation: String,
     #[serde(default)]
+    target_id: Option<String>,
+    #[serde(default)]
     file_path: Option<String>,
     #[serde(default)]
     image_base64: Option<String>,
@@ -114,6 +137,8 @@ struct HelperRequest {
     include_layout: Option<bool>,
     #[serde(default)]
     max_blocks: Option<i32>,
+    #[serde(default)]
+    quality: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,7 +312,24 @@ fn read_bounded_image_file(raw_path: &str) -> Result<Vec<u8>, (&'static str, Str
     Ok(bytes)
 }
 
-fn validate_request_source(req: &HelperRequest) -> Result<(), (&'static str, String)> {
+fn parse_quality_level(raw: Option<&str>) -> Result<c_int, (&'static str, String)> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("accurate") => Ok(0),
+        Some("fast") => Ok(1),
+        Some(other) => Err((
+            "ERR_OCR_INVALID_REQUEST",
+            format!("Unsupported OCR quality level: {other}"),
+        )),
+    }
+}
+
+fn validate_request_source(
+    req: &HelperRequest,
+    has_raw_bytes: bool,
+) -> Result<(), (&'static str, String)> {
+    if has_raw_bytes {
+        return Ok(());
+    }
     if let Some(raw_path) = req.file_path.as_deref() {
         let trimmed = raw_path.trim();
         if trimmed.is_empty() {
@@ -315,11 +357,29 @@ fn validate_request_source(req: &HelperRequest) -> Result<(), (&'static str, Str
     }
     Err((
         "ERR_OCR_INVALID_REQUEST",
-        "OCR request requires filePath or imageBase64".to_string(),
+        "OCR request requires filePath, binary image frame, or imageBase64".to_string(),
     ))
 }
 
-fn load_request_bytes(req: &HelperRequest) -> Result<Vec<u8>, (&'static str, String)> {
+fn load_request_bytes(
+    req: &HelperRequest,
+    raw_bytes: Option<Vec<u8>>,
+) -> Result<Vec<u8>, (&'static str, String)> {
+    if let Some(bytes) = raw_bytes {
+        if bytes.is_empty() {
+            return Err((
+                "ERR_OCR_DECODE_FAILED",
+                "Image payload is empty".to_string(),
+            ));
+        }
+        if bytes.len() > MAX_OCR_INPUT_BYTES {
+            return Err((
+                "ERR_OCR_DECODE_FAILED",
+                format!("Image payload exceeds byte limit: {MAX_OCR_INPUT_BYTES}"),
+            ));
+        }
+        return Ok(bytes);
+    }
     if let Some(file_path) = req.file_path.as_deref() {
         return read_bounded_image_file(file_path);
     }
@@ -336,14 +396,31 @@ fn load_request_bytes(req: &HelperRequest) -> Result<Vec<u8>, (&'static str, Str
     }
     Err((
         "ERR_OCR_INVALID_REQUEST",
-        "OCR request requires filePath or imageBase64".to_string(),
+        "OCR request requires filePath, binary image frame, or imageBase64".to_string(),
     ))
 }
 
-fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
-    if let Err((code, message)) = validate_request_source(&req) {
+fn handle_ocr_request(
+    req: HelperRequest,
+    raw_bytes: Option<Vec<u8>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+) -> HelperResponse {
+    if cancel_flag
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return HelperResponse::error(req.id, "OCR_PROCESS_ABORTED", "OCR request was cancelled");
+    }
+
+    let has_raw = raw_bytes.as_ref().is_some_and(|b| !b.is_empty());
+    if let Err((code, message)) = validate_request_source(&req, has_raw) {
         return HelperResponse::error(req.id, code, message);
     }
+
+    let quality_level = match parse_quality_level(req.quality.as_deref()) {
+        Ok(level) => level,
+        Err((code, message)) => return HelperResponse::error(req.id, code, message),
+    };
 
     let language_c = match req.language_hint.as_deref().map(str::trim) {
         Some(lang) if !lang.is_empty() => match CString::new(lang) {
@@ -367,22 +444,39 @@ fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
         );
     }
 
-    let image_bytes = match load_request_bytes(&req) {
+    let image_bytes = match load_request_bytes(&req, raw_bytes) {
         Ok(bytes) => bytes,
         Err((code, message)) => return HelperResponse::error(req.id, code, message),
     };
 
+    if cancel_flag
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return HelperResponse::error(req.id, "OCR_PROCESS_ABORTED", "OCR request was cancelled");
+    }
+
     let include_layout = req.include_layout.unwrap_or(false);
     let max_blocks = req.max_blocks.unwrap_or(DEFAULT_MAX_BLOCKS).max(0);
+    let (cancel_cb, cancel_ctx) = match cancel_flag.as_ref() {
+        Some(flag) => (
+            Some(check_atomic_cancel as CancelCheckFn),
+            Arc::as_ptr(flag).cast::<c_void>(),
+        ),
+        None => (None, ptr::null()),
+    };
 
     let mut guard = OcrResultGuard::new();
     unsafe {
-        tuff_ocr_perform(
+        tuff_ocr_perform_v2(
             image_bytes.as_ptr(),
             image_bytes.len(),
             language_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
             include_layout,
             max_blocks,
+            quality_level,
+            cancel_cb,
+            cancel_ctx,
             &mut guard.inner,
         );
     }
@@ -431,6 +525,7 @@ fn handle_ocr_request(req: HelperRequest) -> HelperResponse {
     }
 }
 
+#[cfg(test)]
 fn dispatch_line(line: &str) -> (Option<HelperResponse>, bool) {
     let trimmed = line.trim();
     if trimmed.is_empty() {
@@ -468,7 +563,23 @@ fn dispatch_line(line: &str) -> (Option<HelperResponse>, bool) {
             }),
             false,
         ),
-        "ocr" => (Some(handle_ocr_request(req)), false),
+        "ocr" => (Some(handle_ocr_request(req, None, None)), false),
+        "cancel" => (
+            Some(HelperResponse {
+                id: req.id,
+                ok: true,
+                supported: None,
+                text: None,
+                confidence: None,
+                language: None,
+                blocks: None,
+                engine: None,
+                duration_ms: None,
+                code: None,
+                message: None,
+            }),
+            false,
+        ),
         "shutdown" => (
             Some(HelperResponse {
                 id: req.id,
@@ -548,51 +659,364 @@ fn read_bounded_line<R: BufRead>(
     }
 }
 
+enum IncomingFrame {
+    Eof,
+    Request {
+        meta_json: String,
+        raw_bytes: Option<Vec<u8>>,
+    },
+    Error {
+        code: &'static str,
+        message: String,
+        fatal: bool,
+    },
+}
+
+fn read_next_frame<R: BufRead>(
+    reader: &mut R,
+    line_buf: &mut Vec<u8>,
+) -> io::Result<IncomingFrame> {
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(IncomingFrame::Eof);
+        }
+        let first = available[0];
+        if first == b'\n' || first == b'\r' {
+            reader.consume(1);
+            continue;
+        }
+        if first == BINARY_FRAME_MAGIC[0] {
+            let mut magic = [0u8; 4];
+            if let Err(err) = reader.read_exact(&mut magic) {
+                if err.kind() == io::ErrorKind::UnexpectedEof {
+                    return Ok(IncomingFrame::Eof);
+                }
+                return Err(err);
+            }
+            if &magic != BINARY_FRAME_MAGIC {
+                return Ok(IncomingFrame::Error {
+                    code: "ERR_OCR_INVALID_REQUEST",
+                    message: "Invalid binary OCR frame magic header".to_string(),
+                    fatal: true,
+                });
+            }
+            let mut meta_len_buf = [0u8; 4];
+            reader.read_exact(&mut meta_len_buf)?;
+            let meta_len = u32::from_le_bytes(meta_len_buf) as usize;
+            if meta_len == 0 || meta_len > MAX_BINARY_META_BYTES {
+                return Ok(IncomingFrame::Error {
+                    code: "ERR_OCR_INVALID_REQUEST",
+                    message: format!("Binary OCR metadata length out of bounds: {meta_len}"),
+                    fatal: true,
+                });
+            }
+            let mut meta_bytes = vec![0u8; meta_len];
+            reader.read_exact(&mut meta_bytes)?;
+
+            let mut raw_len_buf = [0u8; 4];
+            reader.read_exact(&mut raw_len_buf)?;
+            let raw_len = u32::from_le_bytes(raw_len_buf) as usize;
+            if raw_len > MAX_OCR_INPUT_BYTES {
+                return Ok(IncomingFrame::Error {
+                    code: "ERR_OCR_DECODE_FAILED",
+                    message: format!(
+                        "Binary OCR image payload exceeds byte limit: {raw_len} > {MAX_OCR_INPUT_BYTES}"
+                    ),
+                    fatal: true,
+                });
+            }
+            let raw_bytes = if raw_len > 0 {
+                let mut raw = vec![0u8; raw_len];
+                reader.read_exact(&mut raw)?;
+                Some(raw)
+            } else {
+                None
+            };
+
+            let meta_json = match String::from_utf8(meta_bytes) {
+                Ok(text) => text,
+                Err(_) => {
+                    return Ok(IncomingFrame::Error {
+                        code: "ERR_OCR_INVALID_REQUEST",
+                        message: "Binary OCR metadata is not valid UTF-8".to_string(),
+                        fatal: false,
+                    });
+                }
+            };
+            return Ok(IncomingFrame::Request {
+                meta_json,
+                raw_bytes,
+            });
+        }
+
+        // Backwards-compatible NDJSON line framing.
+        match read_bounded_line(reader, line_buf, MAX_REQUEST_LINE_BYTES)? {
+            BoundedLineStatus::Eof => return Ok(IncomingFrame::Eof),
+            BoundedLineStatus::TooLong => {
+                return Ok(IncomingFrame::Error {
+                    code: "ERR_OCR_INVALID_REQUEST",
+                    message: format!(
+                        "OCR request line exceeds maximum length of {MAX_REQUEST_LINE_BYTES} bytes"
+                    ),
+                    fatal: false,
+                });
+            }
+            BoundedLineStatus::Line => match std::str::from_utf8(line_buf) {
+                Ok(line) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    return Ok(IncomingFrame::Request {
+                        meta_json: trimmed.to_string(),
+                        raw_bytes: None,
+                    });
+                }
+                Err(_) => {
+                    return Ok(IncomingFrame::Error {
+                        code: "ERR_OCR_INVALID_REQUEST",
+                        message: "OCR request line is not valid UTF-8".to_string(),
+                        fatal: false,
+                    });
+                }
+            },
+        }
+    }
+}
+
+struct OcrJob {
+    request: HelperRequest,
+    raw_bytes: Option<Vec<u8>>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+struct WorkerQueue {
+    jobs: VecDeque<OcrJob>,
+    closed: bool,
+}
+
+fn write_response_locked<W: Write>(writer: &Mutex<BufWriter<W>>, resp: &HelperResponse) -> bool {
+    let Ok(mut guard) = writer.lock() else {
+        return false;
+    };
+    if serde_json::to_writer(&mut *guard, resp).is_err() {
+        return false;
+    }
+    guard.write_all(b"\n").is_ok() && guard.flush().is_ok()
+}
+
+fn run_session<R: BufRead, W: Write + Send + 'static>(reader: &mut R, writer: W) {
+    let shared_writer = Arc::new(Mutex::new(BufWriter::new(writer)));
+    let cancel_map: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let queue_state = Arc::new((
+        Mutex::new(WorkerQueue {
+            jobs: VecDeque::new(),
+            closed: false,
+        }),
+        Condvar::new(),
+    ));
+
+    let mut workers = Vec::with_capacity(OCR_WORKER_COUNT);
+    for worker_idx in 0..OCR_WORKER_COUNT {
+        let q = Arc::clone(&queue_state);
+        let w = Arc::clone(&shared_writer);
+        let cmap = Arc::clone(&cancel_map);
+        let handle = thread::Builder::new()
+            .name(format!("tuff-ocr-worker-{worker_idx}"))
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let (lock, cvar) = &*q;
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while state.jobs.is_empty() && !state.closed {
+                            state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if let Some(job) = state.jobs.pop_front() {
+                            job
+                        } else {
+                            break;
+                        }
+                    };
+
+                    let req_id = job.request.id.clone();
+                    let response = handle_ocr_request(
+                        job.request,
+                        job.raw_bytes,
+                        Some(Arc::clone(&job.cancel_flag)),
+                    );
+                    if let Ok(mut guard) = cmap.lock() {
+                        guard.remove(&req_id);
+                    }
+                    if !write_response_locked(&w, &response) {
+                        break;
+                    }
+                }
+            })
+            .expect("spawn ocr worker thread");
+        workers.push(handle);
+    }
+
+    let mut line_buf = Vec::new();
+    while let Ok(frame) = read_next_frame(reader, &mut line_buf) {
+        match frame {
+            IncomingFrame::Eof => break,
+            IncomingFrame::Error {
+                code,
+                message,
+                fatal,
+            } => {
+                let err_resp = HelperResponse::error(String::new(), code, message);
+                let _ = write_response_locked(&shared_writer, &err_resp);
+                if fatal {
+                    break;
+                }
+            }
+            IncomingFrame::Request {
+                meta_json,
+                raw_bytes,
+            } => {
+                let req: HelperRequest = match serde_json::from_str(&meta_json) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        let err_resp = HelperResponse::error(
+                            String::new(),
+                            "ERR_OCR_INVALID_REQUEST",
+                            format!("Malformed OCR request JSON: {err}"),
+                        );
+                        if !write_response_locked(&shared_writer, &err_resp) {
+                            break;
+                        }
+                        continue;
+                    }
+                };
+
+                match req.operation.as_str() {
+                    "ping" => {
+                        let resp = HelperResponse {
+                            id: req.id,
+                            ok: true,
+                            supported: Some(unsafe { tuff_ocr_is_supported() }),
+                            text: None,
+                            confidence: None,
+                            language: None,
+                            blocks: None,
+                            engine: None,
+                            duration_ms: None,
+                            code: None,
+                            message: None,
+                        };
+                        if !write_response_locked(&shared_writer, &resp) {
+                            break;
+                        }
+                    }
+                    "cancel" => {
+                        let target = req.target_id.as_deref().unwrap_or(req.id.as_str());
+                        if let Ok(guard) = cancel_map.lock()
+                            && let Some(flag) = guard.get(target)
+                        {
+                            flag.store(true, Ordering::Release);
+                        }
+                        let resp = HelperResponse {
+                            id: req.id,
+                            ok: true,
+                            supported: None,
+                            text: None,
+                            confidence: None,
+                            language: None,
+                            blocks: None,
+                            engine: None,
+                            duration_ms: None,
+                            code: None,
+                            message: None,
+                        };
+                        if !write_response_locked(&shared_writer, &resp) {
+                            break;
+                        }
+                    }
+                    "shutdown" => {
+                        if let Ok(guard) = cancel_map.lock() {
+                            for flag in guard.values() {
+                                flag.store(true, Ordering::Release);
+                            }
+                        }
+                        let resp = HelperResponse {
+                            id: req.id,
+                            ok: true,
+                            supported: None,
+                            text: None,
+                            confidence: None,
+                            language: None,
+                            blocks: None,
+                            engine: None,
+                            duration_ms: None,
+                            code: None,
+                            message: None,
+                        };
+                        let _ = write_response_locked(&shared_writer, &resp);
+                        break;
+                    }
+                    "ocr" => {
+                        let has_raw = raw_bytes.as_ref().is_some_and(|b| !b.is_empty());
+                        if let Err((code, message)) = validate_request_source(&req, has_raw) {
+                            let err_resp = HelperResponse::error(req.id, code, message);
+                            if !write_response_locked(&shared_writer, &err_resp) {
+                                break;
+                            }
+                            continue;
+                        }
+                        if let Err((code, message)) = parse_quality_level(req.quality.as_deref()) {
+                            let err_resp = HelperResponse::error(req.id, code, message);
+                            if !write_response_locked(&shared_writer, &err_resp) {
+                                break;
+                            }
+                            continue;
+                        }
+                        let cancel_flag = Arc::new(AtomicBool::new(false));
+                        if let Ok(mut guard) = cancel_map.lock() {
+                            guard.insert(req.id.clone(), Arc::clone(&cancel_flag));
+                        }
+                        let (lock, cvar) = &*queue_state;
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        state.jobs.push_back(OcrJob {
+                            request: req,
+                            raw_bytes,
+                            cancel_flag,
+                        });
+                        cvar.notify_one();
+                    }
+                    other => {
+                        let err_resp = HelperResponse::error(
+                            req.id,
+                            "ERR_OCR_INVALID_REQUEST",
+                            format!("Unsupported OCR helper operation: {other}"),
+                        );
+                        if !write_response_locked(&shared_writer, &err_resp) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    {
+        let (lock, cvar) = &*queue_state;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        cvar.notify_all();
+    }
+    for handle in workers {
+        let _ = handle.join();
+    }
+}
+
 fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
-    let mut writer = BufWriter::new(stdout.lock());
-    let mut line_buf = Vec::new();
-
-    while let Ok(status) = read_bounded_line(&mut reader, &mut line_buf, MAX_REQUEST_LINE_BYTES) {
-        let (response, should_exit) = match status {
-            BoundedLineStatus::Eof => break,
-            BoundedLineStatus::TooLong => (
-                Some(HelperResponse::error(
-                    String::new(),
-                    "ERR_OCR_INVALID_REQUEST",
-                    format!(
-                        "OCR request line exceeds maximum length of {MAX_REQUEST_LINE_BYTES} bytes"
-                    ),
-                )),
-                false,
-            ),
-            BoundedLineStatus::Line => match std::str::from_utf8(&line_buf) {
-                Ok(line) => dispatch_line(line),
-                Err(_) => (
-                    Some(HelperResponse::error(
-                        String::new(),
-                        "ERR_OCR_INVALID_REQUEST",
-                        "OCR request line is not valid UTF-8",
-                    )),
-                    false,
-                ),
-            },
-        };
-
-        if let Some(payload) = response {
-            if serde_json::to_writer(&mut writer, &payload).is_err() {
-                break;
-            }
-            if writer.write_all(b"\n").is_err() || writer.flush().is_err() {
-                break;
-            }
-        }
-        if should_exit {
-            break;
-        }
-    }
+    run_session(&mut reader, stdout);
 }
 
 #[cfg(test)]
@@ -706,5 +1130,91 @@ mod tests {
 
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_file(&target);
+    }
+
+    fn encode_binary_tocr_frame(meta: &serde_json::Value, raw: &[u8]) -> Vec<u8> {
+        let meta_bytes = serde_json::to_vec(meta).unwrap();
+        let mut buf = Vec::with_capacity(12 + meta_bytes.len() + raw.len());
+        buf.extend_from_slice(BINARY_FRAME_MAGIC);
+        buf.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&meta_bytes);
+        buf.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        buf.extend_from_slice(raw);
+        buf
+    }
+
+    #[test]
+    fn binary_tocr_framing_passes_zero_base64_raw_bytes_and_quality_and_cancel() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&encode_binary_tocr_frame(
+            &serde_json::json!({ "id": "p1", "operation": "ping" }),
+            &[],
+        ));
+        wire.extend_from_slice(&encode_binary_tocr_frame(
+            &serde_json::json!({
+                "id": "ocr-fast",
+                "operation": "ocr",
+                "quality": "fast",
+                "includeLayout": false
+            }),
+            b"not-a-valid-png",
+        ));
+        wire.extend_from_slice(&encode_binary_tocr_frame(
+            &serde_json::json!({
+                "id": "ocr-bad-q",
+                "operation": "ocr",
+                "quality": "turbo"
+            }),
+            b"bytes",
+        ));
+        wire.extend_from_slice(&encode_binary_tocr_frame(
+            &serde_json::json!({ "id": "c1", "operation": "cancel", "targetId": "ocr-fast" }),
+            &[],
+        ));
+        wire.extend_from_slice(&encode_binary_tocr_frame(
+            &serde_json::json!({ "id": "s1", "operation": "shutdown" }),
+            &[],
+        ));
+
+        let shared_out = Arc::new(Mutex::new(Vec::<u8>::new()));
+        struct SharedVecWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedVecWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut cursor = io::Cursor::new(wire);
+        run_session(&mut cursor, SharedVecWriter(Arc::clone(&shared_out)));
+
+        let out_str = String::from_utf8(shared_out.lock().unwrap().clone()).unwrap();
+        let responses: HashMap<String, serde_json::Value> = out_str
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).unwrap();
+                (v["id"].as_str().unwrap().to_string(), v)
+            })
+            .collect();
+
+        assert_eq!(responses["p1"]["ok"], true);
+        assert_eq!(responses["c1"]["ok"], true);
+        assert_eq!(responses["s1"]["ok"], true);
+        assert_eq!(responses["ocr-bad-q"]["ok"], false);
+        assert_eq!(responses["ocr-bad-q"]["code"], "ERR_OCR_INVALID_REQUEST");
+        // ocr-fast either fails decode or was cancelled before decode
+        assert_eq!(responses["ocr-fast"]["ok"], false);
+        let code = responses["ocr-fast"]["code"].as_str().unwrap();
+        assert!(
+            matches!(
+                code,
+                "ERR_OCR_DECODE_FAILED" | "OCR_PROCESS_ABORTED" | "ERR_OCR_UNSUPPORTED_PLATFORM"
+            ),
+            "unexpected code: {code}"
+        );
     }
 }

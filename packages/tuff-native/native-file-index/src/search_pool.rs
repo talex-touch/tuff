@@ -8,12 +8,29 @@ struct JobPacket {
     num_tasks: usize,
     next_task: AtomicUsize,
     cancelled: AtomicBool,
+    /// Optional borrowed cooperative cancel flag valid for the duration of `ScopeGuard`.
+    external_cancel: *const AtomicBool,
     /// Number of worker threads currently executing a task from this packet.
     /// Incremented while holding `PoolState` lock so `ScopeGuard::drop` can wait
     /// deterministically for zero active workers after removing the packet from the queue.
     active_claims: AtomicUsize,
     done_lock: Mutex<()>,
     done_cvar: Condvar,
+}
+
+impl JobPacket {
+    #[inline]
+    fn is_cancelled(&self) -> bool {
+        if self.cancelled.load(AtomicOrdering::Acquire) {
+            return true;
+        }
+        if !self.external_cancel.is_null() {
+            // SAFETY: `external_cancel` borrows the caller's `&AtomicBool` and `ScopeGuard::drop`
+            // removes the packet and waits for `active_claims == 0` before returning to the caller.
+            return unsafe { (*self.external_cancel).load(AtomicOrdering::Acquire) };
+        }
+        false
+    }
 }
 
 unsafe impl Send for JobPacket {}
@@ -71,13 +88,33 @@ impl SearchPool {
 
     /// Executes `task_fn(chunk_idx)` across `0..num_tasks` using persistent workers + caller.
     /// Concurrent callers share the worker pool cleanly without single-flight serialization.
+    #[allow(dead_code)]
     pub(crate) fn scope_chunks<F>(&self, num_tasks: usize, task_fn: &F)
     where
         F: Fn(usize) + Sync,
     {
+        self.scope_chunks_cancellable(num_tasks, None, task_fn);
+    }
+
+    /// Executes `task_fn(chunk_idx)` across `0..num_tasks` with cooperative `AtomicBool`
+    /// cancellation so aborted searches immediately stop claiming new chunks across all workers.
+    pub(crate) fn scope_chunks_cancellable<F>(
+        &self,
+        num_tasks: usize,
+        cancel: Option<&AtomicBool>,
+        task_fn: &F,
+    ) where
+        F: Fn(usize) + Sync,
+    {
+        if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+            return;
+        }
         let workers = self.worker_count.load(AtomicOrdering::Acquire);
         if workers == 0 || num_tasks <= 1 {
             for i in 0..num_tasks {
+                if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire)) {
+                    break;
+                }
                 task_fn(i);
             }
             return;
@@ -88,12 +125,17 @@ impl SearchPool {
             f(task_idx);
         }
 
+        let external_cancel = cancel
+            .map(|flag| flag as *const AtomicBool)
+            .unwrap_or(std::ptr::null());
+
         let packet = Arc::new(JobPacket {
             func: (task_fn as *const F).cast::<()>(),
             call: trampoline::<F>,
             num_tasks,
             next_task: AtomicUsize::new(0),
             cancelled: AtomicBool::new(false),
+            external_cancel,
             active_claims: AtomicUsize::new(0),
             done_lock: Mutex::new(()),
             done_cvar: Condvar::new(),
@@ -143,7 +185,7 @@ impl SearchPool {
 
         // Caller participates directly alongside pool workers until all chunks are claimed.
         loop {
-            if packet.cancelled.load(AtomicOrdering::Acquire) {
+            if packet.is_cancelled() {
                 break;
             }
             let task_idx = packet.next_task.fetch_add(1, AtomicOrdering::AcqRel);
@@ -164,7 +206,7 @@ fn claim_next_work(state: &mut PoolState) -> Option<(Arc<JobPacket>, usize)> {
     while attempts > 0 {
         attempts -= 1;
         let job = state.jobs.pop_front()?;
-        if job.cancelled.load(AtomicOrdering::Acquire) {
+        if job.is_cancelled() {
             continue;
         }
         let task_idx = job.next_task.fetch_add(1, AtomicOrdering::AcqRel);
@@ -332,5 +374,24 @@ mod tests {
         assert_eq!(used_worker.load(AtomicOrdering::SeqCst), 1);
 
         shutdown_test_pool(pool, handles);
+    }
+
+    #[test]
+    fn scope_chunks_cancellable_stops_claiming_chunks_immediately_when_aborted() {
+        let pool = SearchPool::init_global();
+        let cancel = AtomicBool::new(true);
+        let ran = AtomicUsize::new(0);
+        pool.scope_chunks_cancellable(16, Some(&cancel), &|_idx| {
+            ran.fetch_add(1, AtomicOrdering::SeqCst);
+        });
+        assert_eq!(ran.load(AtomicOrdering::SeqCst), 0);
+
+        let cancel2 = AtomicBool::new(false);
+        let ran2 = AtomicUsize::new(0);
+        pool.scope_chunks_cancellable(64, Some(&cancel2), &|_idx| {
+            ran2.fetch_add(1, AtomicOrdering::SeqCst);
+            cancel2.store(true, AtomicOrdering::Release);
+        });
+        assert!(ran2.load(AtomicOrdering::SeqCst) < 64);
     }
 }

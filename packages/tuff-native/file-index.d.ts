@@ -8,8 +8,16 @@ export interface FileIndexCapabilities {
   hasDeltaWal?: boolean
   hasUnifiedCatalog?: boolean
   hasVectorStore?: boolean
+  hasVectorIndex?: boolean
   hasContentIndex?: boolean
+  scannerBackend?: 'getattrlistbulk' | 'findfirstfileexw' | 'readdir' | string | null
   reason?: string | null
+}
+
+export interface NativeCancelTokenHandle {
+  cancel: () => void
+  isCancelled: () => boolean
+  reset: () => void
 }
 
 export interface NativeFrontmostAppInfo {
@@ -47,6 +55,8 @@ export interface NativeBulkScanEntry {
   name: string
   isDir: boolean
   mtimeSec: number
+  size?: number | null
+  ctimeSec?: number | null
 }
 
 export interface NativeBulkScanResult {
@@ -78,6 +88,7 @@ export interface NativeArenaSearchOptions {
   watchRoots?: string[]
   verifyFilter?: NativeScanFilterOptions
   candidatePoolLimit?: number
+  searchId?: number
 }
 
 export interface NativeArenaSearchMatchItem {
@@ -102,6 +113,7 @@ export interface NativeArenaSearchResult {
   evaluatedCandidates: number
   durationMs: number
   stalePaths?: string[]
+  cancelled?: boolean
 }
 
 export interface NativeDeltaEntry {
@@ -109,6 +121,8 @@ export interface NativeDeltaEntry {
   name: string
   isDir: boolean
   mtimeSec?: number
+  size?: number
+  ctimeSec?: number
 }
 
 export interface NativeWalStats {
@@ -201,6 +215,7 @@ export interface NativeFileArenaHandle {
     removedPaths: string[],
     removedPrefixes: string[],
   ) => Promise<NativeArenaIndexStats>
+  compactIfNeededAsync?: () => Promise<NativeArenaIndexStats>
   reconcileSubtrees?: (
     dirs: string[],
     extraUpserts: NativeDeltaEntry[],
@@ -209,7 +224,13 @@ export interface NativeFileArenaHandle {
     options?: NativeArenaReconcileOptions,
   ) => Promise<NativeArenaReconcileResult>
   hasPath: (fullPath: string) => boolean
-  search: (query: string, options?: NativeArenaSearchOptions) => Promise<NativeArenaSearchResult>
+  search: (
+    query: string,
+    options?: NativeArenaSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<NativeArenaSearchResult>
+  cancelSearch?: (searchId: number) => boolean
+  cancelAllSearches?: () => number
   saveSnapshot: (snapshotPath: string) => number
   saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeArenaIndexStats
@@ -337,6 +358,8 @@ export interface NativeVectorSearchOptions {
   sourceType?: string
   model?: string
   dedupeBySourceId?: boolean
+  rerankCandidates?: number
+  exactOnly?: boolean
 }
 
 export interface NativeVectorSearchHit {
@@ -353,6 +376,7 @@ export interface NativeVectorSearchResult {
   totalVectors: number
   evaluated: number
   durationMs: number
+  cancelled?: boolean
 }
 
 export interface NativeVectorStats {
@@ -360,12 +384,16 @@ export interface NativeVectorStats {
   activeCount: number
   dims: number
   slabBytes: number
+  bqBytes?: number
 }
 
 export interface NativeVectorStoreHandle {
   upsert: (item: NativeVectorEntryInput) => boolean
   upsertBatch: (items: NativeVectorEntryInput[]) => number
+  upsertBatchAsync?: (items: NativeVectorEntryInput[]) => Promise<number>
   removeById: (id: string) => boolean
+  removeBatch?: (ids: string[]) => number
+  removeBatchAsync?: (ids: string[]) => Promise<number>
   removeBySourceId: (sourceId: string) => number
   clear: () => void
   compact: () => void
@@ -376,9 +404,32 @@ export interface NativeVectorStoreHandle {
   searchAsync: (
     queryVector: Float32Array | number[],
     options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
   ) => Promise<NativeVectorSearchResult>
   saveSnapshot: (snapshotPath: string) => number
+  saveSnapshotAsync?: (snapshotPath: string) => Promise<number>
   loadSnapshot: (snapshotPath: string) => NativeVectorStats
+  loadSnapshotAsync?: (snapshotPath: string) => Promise<NativeVectorStats>
+  getStats: () => NativeVectorStats
+}
+
+export interface NativeVectorIndexHandle {
+  upsertBatch: (items: NativeVectorEntryInput[]) => Promise<number>
+  removeBatch: (ids: string[]) => Promise<number>
+  removeBySourceId: (sourceId: string) => Promise<number>
+  search: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+    cancelToken?: NativeCancelTokenHandle | null,
+  ) => Promise<NativeVectorSearchResult>
+  searchSync: (
+    queryVector: Float32Array | number[],
+    options?: NativeVectorSearchOptions,
+  ) => NativeVectorSearchResult
+  saveSnapshot: (snapshotPath: string) => Promise<number>
+  loadSnapshot: (snapshotPath: string) => Promise<NativeVectorStats>
+  compact: () => Promise<void>
+  clear: () => void
   getStats: () => NativeVectorStats
 }
 
@@ -460,8 +511,10 @@ export function scanDirectoryBulk(
   options?: NativeScanFilterOptions,
 ): Promise<NativeBulkScanResult>
 export function getFseventsVolumeCheckpoint(rootPath: string): NativeFsEventsCheckpoint
+export function createNativeCancelToken(): NativeCancelTokenHandle | null
 export function createNativeFileArena(): NativeFileArenaHandle | null
 export function createNativeFsEventsWatcher(): NativeFsEventsWatcherHandle | null
 export function createNativeUnifiedCatalog(): NativeUnifiedCatalogHandle | null
 export function createNativeVectorStore(dims?: number): NativeVectorStoreHandle | null
+export function createNativeVectorIndex(dims?: number): NativeVectorIndexHandle | null
 export function createNativeContentIndex(): NativeContentIndexHandle | null

@@ -35,7 +35,9 @@ function getFileIndexSupport() {
       hasDeltaWal: false,
       hasUnifiedCatalog: false,
       hasVectorStore: false,
+      hasVectorIndex: false,
       hasContentIndex: false,
+      scannerBackend: null,
       reason: 'disabled-by-env',
     }
   }
@@ -50,7 +52,9 @@ function getFileIndexSupport() {
       hasDeltaWal: false,
       hasUnifiedCatalog: false,
       hasVectorStore: false,
+      hasVectorIndex: false,
       hasContentIndex: false,
+      scannerBackend: null,
       reason: loadError instanceof Error ? loadError.message : 'native-module-not-loaded',
     }
   }
@@ -127,11 +131,25 @@ function createNativeUnifiedCatalog() {
   return new binding.NativeUnifiedCatalog()
 }
 
+function createNativeCancelToken() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeCancelToken !== 'function')
+    return null
+  return new binding.NativeCancelToken()
+}
+
 function createNativeVectorStore(dims) {
   const binding = getNativeBinding()
   if (!binding || typeof binding.NativeVectorStore !== 'function')
     return null
   return new binding.NativeVectorStore(dims)
+}
+
+function createNativeVectorIndex(dims) {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.NativeVectorIndex !== 'function')
+    return null
+  return new binding.NativeVectorIndex(dims)
 }
 
 function createNativeContentIndex() {
@@ -148,9 +166,11 @@ module.exports = {
   querySpotlightNative,
   scanDirectoryBulk,
   getFseventsVolumeCheckpoint,
+  createNativeCancelToken,
   createNativeFileArena,
   createNativeFsEventsWatcher,
   createNativeUnifiedCatalog,
   createNativeVectorStore,
+  createNativeVectorIndex,
   createNativeContentIndex,
 }

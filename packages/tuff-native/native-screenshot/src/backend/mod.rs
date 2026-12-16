@@ -196,6 +196,7 @@ pub struct BackendCapture {
     pub output_scale: AxisScale,
     pub global_rect: GlobalDipRect,
     pub png_bytes: Vec<u8>,
+    pub raw_pixels: Option<(crate::frame_cache::RawPixelFormat, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

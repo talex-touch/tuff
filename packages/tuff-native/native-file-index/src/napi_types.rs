@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, RwLock};
 
 use napi::Either;
 use napi::bindgen_prelude::{Float32Array, Function};
@@ -27,18 +27,22 @@ use crate::fsevents::{
     start_stream,
 };
 use crate::scanner::{RawScannedEntry, ScanFilterConfig, scan_roots_bulk, scan_roots_bulk_grouped};
+use crate::scanner_io::scanner_backend_name;
 use crate::scorer::{
-    NativeSearchMatchItem, SearchArenaOptions, SearchVerifyFilter, search_arena_candidates,
-    verify_search_outcome,
+    NativeSearchMatchItem, SearchArenaOptions, SearchVerifyFilter,
+    search_arena_candidates_cancellable, verify_search_outcome_cancellable,
 };
 use crate::snapshot::{
     CompactSnapshotResult, WalStats, append_delta_wal, append_groups_wal, commit_snapshot_bytes,
-    encode_snapshot_bytes, get_wal_stats, load_snapshot_standalone,
+    encode_snapshot_bytes, get_wal_stats, load_snapshot_standalone, write_atomic_durable,
 };
 use crate::vector_store::{
-    VectorEntryInput, VectorSearchHit, VectorSearchOptions, VectorSearchOutcome, VectorStore,
-    VectorStoreStats,
+    VectorBqSearchOptions, VectorEntryInput, VectorSearchHit, VectorSearchOptions,
+    VectorSearchOutcome, VectorStore, VectorStoreStats,
 };
+
+pub type SharedArena = Arc<RwLock<Arc<ArenaState>>>;
+pub type ActiveSearchMap = Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>;
 
 const FLAG_USER_DROPPED: u32 = 0x0000_0002;
 
@@ -68,7 +72,9 @@ pub struct FileIndexCapabilities {
     pub has_delta_wal: bool,
     pub has_unified_catalog: bool,
     pub has_vector_store: bool,
+    pub has_vector_index: bool,
     pub has_content_index: bool,
+    pub scanner_backend: String,
 }
 
 #[napi(object)]
@@ -110,6 +116,8 @@ pub struct JsBulkScanEntry {
     pub name: String,
     pub is_dir: bool,
     pub mtime_sec: u32,
+    pub size: Option<f64>,
+    pub ctime_sec: Option<u32>,
 }
 
 #[napi(object)]
@@ -144,6 +152,7 @@ pub struct JsSearchOptions {
     pub watch_roots: Option<Vec<String>>,
     pub verify_filter: Option<JsScanFilterOptions>,
     pub candidate_pool_limit: Option<u32>,
+    pub search_id: Option<f64>,
 }
 
 #[napi(object)]
@@ -170,6 +179,7 @@ pub struct JsSearchResult {
     pub evaluated_candidates: u32,
     pub duration_ms: f64,
     pub stale_paths: Vec<String>,
+    pub cancelled: bool,
 }
 
 #[napi(object)]
@@ -178,6 +188,8 @@ pub struct JsDeltaEntry {
     pub name: String,
     pub is_dir: bool,
     pub mtime_sec: Option<u32>,
+    pub size: Option<f64>,
+    pub ctime_sec: Option<u32>,
 }
 
 #[napi(object)]
@@ -349,6 +361,8 @@ pub struct JsVectorSearchOptions {
     pub source_type: Option<String>,
     pub model: Option<String>,
     pub dedupe_by_source_id: Option<bool>,
+    pub rerank_candidates: Option<u32>,
+    pub exact_only: Option<bool>,
 }
 
 #[napi(object)]
@@ -367,6 +381,7 @@ pub struct JsVectorSearchResult {
     pub total_vectors: u32,
     pub evaluated: u32,
     pub duration_ms: f64,
+    pub cancelled: bool,
 }
 
 #[napi(object)]
@@ -375,6 +390,7 @@ pub struct JsVectorStats {
     pub active_count: u32,
     pub dims: u32,
     pub slab_bytes: f64,
+    pub bq_bytes: f64,
 }
 
 // --- NativeContentIndex N-API types ---
@@ -605,17 +621,28 @@ pub fn to_vector_input(item: JsVectorEntryInput) -> VectorEntryInput {
     }
 }
 
-pub fn to_vector_search_options(options: Option<JsVectorSearchOptions>) -> VectorSearchOptions {
+pub fn to_vector_search_options(
+    options: Option<JsVectorSearchOptions>,
+) -> (VectorSearchOptions, VectorBqSearchOptions) {
     let Some(opt) = options else {
-        return VectorSearchOptions::default();
+        return (
+            VectorSearchOptions::default(),
+            VectorBqSearchOptions::default(),
+        );
     };
-    VectorSearchOptions {
-        limit: opt.limit.unwrap_or(20) as usize,
-        min_score: opt.min_score.unwrap_or(0.3) as f32,
-        source_type: opt.source_type,
-        model: opt.model,
-        dedupe_by_source_id: opt.dedupe_by_source_id.unwrap_or(true),
-    }
+    (
+        VectorSearchOptions {
+            limit: opt.limit.unwrap_or(20) as usize,
+            min_score: opt.min_score.unwrap_or(0.3) as f32,
+            source_type: opt.source_type,
+            model: opt.model,
+            dedupe_by_source_id: opt.dedupe_by_source_id.unwrap_or(true),
+        },
+        VectorBqSearchOptions {
+            rerank_candidates: opt.rerank_candidates.map(|v| v as usize),
+            exact_only: opt.exact_only.unwrap_or(false),
+        },
+    )
 }
 
 pub fn to_js_vector_result(out: VectorSearchOutcome) -> JsVectorSearchResult {
@@ -635,6 +662,7 @@ pub fn to_js_vector_result(out: VectorSearchOutcome) -> JsVectorSearchResult {
         total_vectors: out.total_vectors as u32,
         evaluated: out.evaluated as u32,
         duration_ms: out.duration_ms,
+        cancelled: out.cancelled,
     }
 }
 
@@ -644,6 +672,7 @@ pub fn to_js_vector_stats(s: VectorStoreStats) -> JsVectorStats {
         active_count: s.active_count as u32,
         dims: s.dims as u32,
         slab_bytes: s.slab_bytes as f64,
+        bq_bytes: s.bq_bytes as f64,
     }
 }
 
@@ -728,34 +757,106 @@ pub fn delta_to_raw(entries: Vec<JsDeltaEntry>) -> Vec<RawScannedEntry> {
         .collect()
 }
 
-pub fn arena_read(state: &RwLock<ArenaState>) -> Result<RwLockReadGuard<'_, ArenaState>> {
-    state
+/// Acquires a lock-free `Arc<ArenaState>` snapshot in ~20ns, immediately dropping the RwLock guard.
+pub fn arena_snapshot(state: &RwLock<Arc<ArenaState>>) -> Result<Arc<ArenaState>> {
+    let guard = state
         .read()
-        .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))
+        .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
+    Ok(Arc::clone(&*guard))
 }
 
-pub fn arena_write(state: &RwLock<ArenaState>) -> Result<RwLockWriteGuard<'_, ArenaState>> {
-    state
+/// Atomically installs a pre-built `ArenaState` under the write lock in ~20ns.
+pub fn arena_swap(state: &RwLock<Arc<ArenaState>>, next: ArenaState) -> Result<Arc<ArenaState>> {
+    let next_arc = Arc::new(next);
+    let mut guard = state
         .write()
-        .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))
+        .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
+    *guard = Arc::clone(&next_arc);
+    Ok(next_arc)
 }
 
-pub fn apply_arena_delta(
+/// Applies a mutation with CoW semantics: mutates in-place only when no concurrent reader holds
+/// an `Arc<ArenaState>` snapshot (`strong_count == 1`), otherwise clones and mutates completely
+/// off-lock and atomically swaps the `Arc` pointer. Callers MUST hold `write_lock`.
+pub fn arena_mutate_cow_locked<F, R>(state: &RwLock<Arc<ArenaState>>, mutate: F) -> Result<(R, bool)>
+where
+    F: FnOnce(&mut ArenaState) -> R,
+{
+    let mut guard = state
+        .write()
+        .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
+    if let Some(arena_mut) = Arc::get_mut(&mut *guard) {
+        let res = mutate(arena_mut);
+        let needs_compact = arena_mut.needs_compaction();
+        return Ok((res, needs_compact));
+    }
+    let snap = Arc::clone(&*guard);
+    drop(guard);
+    let mut cloned = (*snap).clone();
+    let res = mutate(&mut cloned);
+    let needs_compact = cloned.needs_compaction();
+    arena_swap(state, cloned)?;
+    Ok((res, needs_compact))
+}
+
+/// Runs tombstone compaction off-lock (building a compacted clone and atomically swapping the
+/// `Arc<ArenaState>`) so concurrent `search()` readers are never blocked. Callers MUST hold `write_lock`.
+pub fn arena_compact_if_needed_locked(
+    state: &RwLock<Arc<ArenaState>>,
+) -> Result<Arc<ArenaState>> {
+    let current = arena_snapshot(state)?;
+    if !current.needs_compaction() {
+        return Ok(current);
+    }
+    let compacted = current.build_compacted_clone();
+    arena_swap(state, compacted)
+}
+
+pub fn apply_arena_delta_without_compaction(
     guard: &mut ArenaState,
     upserts: Vec<JsDeltaEntry>,
     removed_paths: Vec<String>,
     removed_prefixes: Vec<String>,
-) -> JsArenaIndexStats {
+) {
     guard.remove_prefixes(&removed_prefixes);
     drop(removed_prefixes);
     for p in removed_paths {
         guard.remove_full_path(&p);
     }
     for e in upserts {
-        guard.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
+        if e.size.is_some() || e.ctime_sec.is_some() {
+            guard.upsert_with_meta(
+                &e.dir,
+                &e.name,
+                e.is_dir,
+                e.mtime_sec.unwrap_or(0),
+                e.size.unwrap_or(0.0).max(0.0) as u64,
+                e.ctime_sec.unwrap_or(0),
+                true,
+            );
+        } else {
+            guard.upsert(&e.dir, &e.name, e.is_dir, e.mtime_sec.unwrap_or(0));
+        }
     }
-    guard.compact_if_needed();
-    stats_from_arena(guard, "delta")
+}
+
+pub fn apply_arena_delta_cow(
+    state: &RwLock<Arc<ArenaState>>,
+    write_lock: &Mutex<()>,
+    upserts: Vec<JsDeltaEntry>,
+    removed_paths: Vec<String>,
+    removed_prefixes: Vec<String>,
+) -> Result<JsArenaIndexStats> {
+    let _write_guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, needs_compact) = arena_mutate_cow_locked(state, |arena| {
+        apply_arena_delta_without_compaction(arena, upserts, removed_paths, removed_prefixes);
+    })?;
+    let final_snap = if needs_compact {
+        arena_compact_if_needed_locked(state)?
+    } else {
+        arena_snapshot(state)?
+    };
+    Ok(stats_from_arena(&final_snap, "delta"))
 }
 
 pub fn to_js_frontmost_app(app: NativeFrontmostAppInfo) -> JsFrontmostAppInfo {
@@ -927,15 +1028,22 @@ impl Task for BulkScanTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let outcome = scan_roots_bulk(&self.roots, &self.config, None);
+        let metas = outcome.entry_metas;
         Ok(JsBulkScanResult {
             entries: outcome
                 .entries
                 .into_iter()
-                .map(|e| JsBulkScanEntry {
-                    dir: e.dir,
-                    name: e.name,
-                    is_dir: e.is_dir,
-                    mtime_sec: e.mtime_sec,
+                .enumerate()
+                .map(|(idx, e)| {
+                    let meta = metas.get(idx).copied().filter(|m| m.has_meta);
+                    JsBulkScanEntry {
+                        dir: e.dir,
+                        name: e.name,
+                        is_dir: e.is_dir,
+                        mtime_sec: e.mtime_sec,
+                        size: meta.map(|m| m.size as f64),
+                        ctime_sec: meta.map(|m| m.ctime_sec),
+                    }
                 })
                 .collect(),
             file_count: outcome.file_count as u32,
@@ -953,7 +1061,8 @@ impl Task for BulkScanTask {
 }
 
 pub struct ArenaIndexTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub roots: Vec<String>,
     pub config: ScanFilterConfig,
@@ -965,13 +1074,12 @@ impl Task for ArenaIndexTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let outcome = scan_roots_bulk_grouped(&self.roots, &self.config, None);
+        let mut built = ArenaState::empty();
+        built.replace_from_groups(outcome.groups, outcome.duration_ms);
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut guard = self
-            .state
-            .write()
-            .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
-        guard.replace_from_groups(outcome.groups, outcome.duration_ms);
-        Ok(stats_from_arena(&guard, outcome.backend))
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let installed = arena_swap(&self.state, built)?;
+        Ok(stats_from_arena(&installed, outcome.backend))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -980,9 +1088,26 @@ impl Task for ArenaIndexTask {
 }
 
 pub struct ArenaSearchTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
     pub query: String,
     pub options: SearchArenaOptions,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub search_id: Option<u64>,
+    pub active_searches: Option<ActiveSearchMap>,
+}
+
+impl Drop for ArenaSearchTask {
+    fn drop(&mut self) {
+        if let (Some(id), Some(map), Some(flag)) = (
+            self.search_id,
+            self.active_searches.as_ref(),
+            self.cancel.as_ref(),
+        ) && let Ok(mut guard) = map.lock()
+            && guard.get(&id).is_some_and(|cur| Arc::ptr_eq(cur, flag))
+        {
+            guard.remove(&id);
+        }
+    }
 }
 
 impl Task for ArenaSearchTask {
@@ -990,18 +1115,20 @@ impl Task for ArenaSearchTask {
     type JsValue = JsSearchResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Run pure in-memory arena scan under `RwLock::read`, then DROP the lock BEFORE
-        // executing any filesystem `lstat`/`read_dir` verification so slow disk metadata calls
-        // never block concurrent writers or subsequent searches.
-        let raw = {
-            let guard = self
-                .state
-                .read()
-                .map_err(|_| Error::new(Status::GenericFailure, "Arena lock poisoned"))?;
-            search_arena_candidates(&guard, &self.query, &self.options)
-        };
-        let outcome = if self.options.verify_exists {
-            verify_search_outcome(raw, &self.options)
+        // Clone `Arc<ArenaState>` under a ~20ns read lock and drop the lock IMMEDIATELY so
+        // searches run 100% lock-free and never contend with compaction, deltas, or snapshot I/O.
+        let snapshot = arena_snapshot(&self.state)?;
+        let raw = search_arena_candidates_cancellable(
+            &snapshot,
+            &self.query,
+            &self.options,
+            self.cancel.as_deref(),
+        );
+        // Drop the `Arc<ArenaState>` snapshot before running any filesystem `lstat` verification.
+        drop(snapshot);
+
+        let outcome = if self.options.verify_exists && !raw.cancelled {
+            verify_search_outcome_cancellable(raw, &self.options, self.cancel.as_deref())
         } else {
             raw
         };
@@ -1029,6 +1156,7 @@ impl Task for ArenaSearchTask {
             evaluated_candidates: outcome.evaluated_candidates as u32,
             duration_ms: outcome.duration_ms,
             stale_paths: outcome.stale_paths,
+            cancelled: outcome.cancelled,
         })
     }
 
@@ -1038,7 +1166,8 @@ impl Task for ArenaSearchTask {
 }
 
 pub struct ArenaApplyDeltaTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub upserts: Vec<JsDeltaEntry>,
     pub removed_paths: Vec<String>,
@@ -1051,13 +1180,33 @@ impl Task for ArenaApplyDeltaTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut guard = arena_write(&self.state)?;
-        Ok(apply_arena_delta(
-            &mut guard,
+        apply_arena_delta_cow(
+            &self.state,
+            &self.write_lock,
             std::mem::take(&mut self.upserts),
             std::mem::take(&mut self.removed_paths),
             std::mem::take(&mut self.removed_prefixes),
-        ))
+        )
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaCompactTask {
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
+}
+
+impl Task for ArenaCompactTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let snap = arena_compact_if_needed_locked(&self.state)?;
+        Ok(stats_from_arena(&snap, "compact"))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -1096,7 +1245,7 @@ impl Task for ArenaAppendWalTask {
 }
 
 pub struct ArenaCompactSnapshotTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
     pub max_wal_bytes: Option<u64>,
@@ -1109,9 +1258,8 @@ impl Task for ArenaCompactSnapshotTask {
     type JsValue = JsCompactSnapshotResult;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Strict lock hierarchy: acquire `wal_io_lock` BEFORE `arena_read` so concurrent
-        // WAL appends never race with snapshot commit/WAL unlink, and drop `arena_read`
-        // BEFORE disk `sync_all()` + rename so `search()` and in-memory deltas stay unblocked.
+        // Strict lock hierarchy: acquire `wal_io_lock` BEFORE snapshotting the `Arc<ArenaState>`
+        // (~20ns), then encode + fsync completely off-lock so readers & writers never block.
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let stats = get_wal_stats(&self.snapshot_path, self.max_wal_bytes, self.max_wal_frames)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
@@ -1124,10 +1272,9 @@ impl Task for ArenaCompactSnapshotTask {
                 previous_wal_frames: stats.frame_count,
             }));
         }
-        let encoded = {
-            let guard = arena_read(&self.state)?;
-            encode_snapshot_bytes(&guard)
-        };
+        let snap = arena_snapshot(&self.state)?;
+        let encoded = encode_snapshot_bytes(&snap);
+        drop(snap);
         let written = commit_snapshot_bytes(&encoded, &self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
         Ok(to_js_compact_result(CompactSnapshotResult {
@@ -1242,7 +1389,8 @@ fn path_matches_or_under(full_path: &str, prefix: &str) -> bool {
 }
 
 pub struct ArenaReconcileSubtreesTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub dirs: Vec<String>,
     pub extra_upserts: Vec<JsDeltaEntry>,
@@ -1292,11 +1440,7 @@ impl Task for ArenaReconcileSubtreesTask {
                 error_count: 0,
                 failed_roots: Vec::new(),
                 duration_ms: 0.0,
-                backend: if cfg!(target_os = "macos") {
-                    "getattrlistbulk"
-                } else {
-                    "readdir"
-                },
+                backend: scanner_backend_name(),
             }
         } else {
             scan_roots_bulk_grouped(&scannable_dirs, &self.config, None)
@@ -1377,20 +1521,19 @@ impl Task for ArenaReconcileSubtreesTask {
         let mut new_recent_file_paths: Vec<String> = Vec::new();
         let mut settle_candidate_paths: Vec<String> = Vec::new();
 
-        // Strict lock hierarchy: when persisting to WAL/snapshot, acquire `wal_io_lock` AFTER
-        // disk scanning and BEFORE `arena_write` so concurrent `saveSnapshotAsync` cannot interleave
-        // between in-memory mutation and WAL append, then drop `arena_write` BEFORE disk writes.
+        // Strict lock hierarchy: `wal_io_lock -> write_lock -> state` (state held only for swaps
+        // or short in-place mutation; compaction + snapshot encoding always run off `state` lock).
         let _io_guard = self
             .wal_snapshot_path
             .as_ref()
             .map(|_| self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner()));
 
         let (stats, apply_outcome, full_snapshot_bytes) = {
-            let mut guard = arena_write(&self.state)?;
-
+            let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
             let want_recent = self.recent_mtime_cutoff_sec.is_some();
             let want_settle = self.settle_mtime_cutoff_sec.is_some();
             if (want_recent || want_settle) && self.recent_file_cap > 0 {
+                let pre_snap = arena_snapshot(&self.state)?;
                 for group in &groups {
                     for (name, is_dir, mtime_sec) in group.iter() {
                         if is_dir {
@@ -1408,7 +1551,7 @@ impl Task for ArenaReconcileSubtreesTask {
                         if !self.novelty_filter.is_eligible(&group.dir, name) {
                             continue;
                         }
-                        let already_indexed = guard.has_dir_and_name(&group.dir, name);
+                        let already_indexed = pre_snap.has_dir_and_name(&group.dir, name);
                         if !already_indexed {
                             if recent_match && new_recent_file_paths.len() < self.recent_file_cap {
                                 let full_path = Path::new(&group.dir)
@@ -1430,23 +1573,33 @@ impl Task for ArenaReconcileSubtreesTask {
                 }
             }
 
-            let apply_outcome = guard.reconcile_groups(
-                &prefixes,
-                &removed_paths,
-                groups,
-                filtered_extra_upserts,
-                scan_duration_ms,
-            );
+            let (apply_outcome, needs_compact) = arena_mutate_cow_locked(&self.state, |guard| {
+                guard.reconcile_groups_without_compaction(
+                    &prefixes,
+                    &removed_paths,
+                    groups,
+                    filtered_extra_upserts,
+                    scan_duration_ms,
+                )
+            })?;
+
+            let post_snap = if needs_compact {
+                arena_compact_if_needed_locked(&self.state)?
+            } else {
+                arena_snapshot(&self.state)?
+            };
+            drop(_write_guard);
+
             let encoded_full = if apply_outcome.mutated_count > 0
                 && self.wal_snapshot_path.is_some()
                 && wal_backup.is_none()
             {
-                Some(encode_snapshot_bytes(&guard))
+                Some(encode_snapshot_bytes(&post_snap))
             } else {
                 None
             };
             (
-                stats_from_arena(&guard, scan_backend),
+                stats_from_arena(&post_snap, scan_backend),
                 apply_outcome,
                 encoded_full,
             )
@@ -1514,7 +1667,7 @@ impl Task for ArenaReconcileSubtreesTask {
 }
 
 pub struct ArenaSaveSnapshotTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
 }
@@ -1525,10 +1678,9 @@ impl Task for ArenaSaveSnapshotTask {
 
     fn compute(&mut self) -> Result<Self::Output> {
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let encoded = {
-            let guard = arena_read(&self.state)?;
-            encode_snapshot_bytes(&guard)
-        };
+        let snap = arena_snapshot(&self.state)?;
+        let encoded = encode_snapshot_bytes(&snap);
+        drop(snap);
         let bytes = commit_snapshot_bytes(&encoded, &self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
         Ok(bytes as u32)
@@ -1540,7 +1692,8 @@ impl Task for ArenaSaveSnapshotTask {
 }
 
 pub struct ArenaLoadSnapshotTask {
-    pub state: Arc<RwLock<ArenaState>>,
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
 }
@@ -1550,15 +1703,14 @@ impl Task for ArenaLoadSnapshotTask {
     type JsValue = JsArenaIndexStats;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        // Hold `wal_io_lock` across snapshot decode + WAL replay + final O(1) arena swap
-        // (while still keeping `RwLock::write()` free during disk I/O so `search()` readers
-        // stay unblocked), preventing any concurrent delta from committing and being clobbered.
+        // Hold `wal_io_lock` across snapshot decode + WAL replay + final O(1) Arc swap
+        // while keeping `state` free during disk I/O so `search()` readers stay unblocked.
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (loaded, _info) = load_snapshot_standalone(&self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
-        let mut guard = arena_write(&self.state)?;
-        *guard = loaded;
-        Ok(stats_from_arena(&guard, "snapshot"))
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let installed = arena_swap(&self.state, loaded)?;
+        Ok(stats_from_arena(&installed, "snapshot"))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
@@ -1595,6 +1747,8 @@ pub struct VectorSearchTask {
     pub state: Arc<RwLock<VectorStore>>,
     pub query_vector: Vec<f32>,
     pub options: VectorSearchOptions,
+    pub bq_options: VectorBqSearchOptions,
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Task for VectorSearchTask {
@@ -1607,9 +1761,159 @@ impl Task for VectorSearchTask {
             .read()
             .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
         let outcome = guard
-            .search(&self.query_vector, &self.options)
+            .search_with_bq_options(
+                &self.query_vector,
+                &self.options,
+                &self.bq_options,
+                self.cancel.as_deref(),
+            )
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
         Ok(to_js_vector_result(outcome))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorUpsertBatchTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub entries: Vec<VectorEntryInput>,
+}
+
+impl Task for VectorUpsertBatchTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        let count = guard
+            .upsert_batch(std::mem::take(&mut self.entries))
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(count as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorRemoveBatchTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub ids: Vec<String>,
+}
+
+impl Task for VectorRemoveBatchTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        Ok(guard.remove_batch(&self.ids) as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorRemoveBySourceTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub source_id: String,
+}
+
+impl Task for VectorRemoveBySourceTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        Ok(guard.remove_by_source_id(&self.source_id) as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorCompactTask {
+    pub state: Arc<RwLock<VectorStore>>,
+}
+
+impl Task for VectorCompactTask {
+    type Output = ();
+    type JsValue = ();
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        guard.compact();
+        Ok(())
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorSaveSnapshotTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for VectorSaveSnapshotTask {
+    type Output = u32;
+    type JsValue = u32;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let encoded = {
+            let guard = self
+                .state
+                .read()
+                .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+            guard.encode_snapshot_bytes()
+        };
+        write_atomic_durable(&self.snapshot_path, &encoded)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(encoded.len() as u32)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct VectorLoadSnapshotTask {
+    pub state: Arc<RwLock<VectorStore>>,
+    pub snapshot_path: PathBuf,
+}
+
+impl Task for VectorLoadSnapshotTask {
+    type Output = JsVectorStats;
+    type JsValue = JsVectorStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let mut next = VectorStore::new(768);
+        let stats = next
+            .load_snapshot(&self.snapshot_path)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| Error::new(Status::GenericFailure, "VectorStore lock poisoned"))?;
+        *guard = next;
+        Ok(to_js_vector_stats(stats))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {

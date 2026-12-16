@@ -29,7 +29,16 @@ test('exposes capability flags accurately across platforms', () => {
   assert.equal(support.hasDeltaWal, true)
   assert.equal(support.hasUnifiedCatalog, true)
   assert.equal(support.hasVectorStore, true)
+  assert.equal(support.hasVectorIndex, true)
   assert.equal(support.hasContentIndex, true)
+  assert.equal(
+    support.scannerBackend,
+    process.platform === 'darwin'
+      ? 'getattrlistbulk'
+      : process.platform === 'win32'
+        ? 'findfirstfileexw'
+        : 'readdir',
+  )
   if (process.platform === 'darwin') {
     assert.equal(support.hasNativeFsevents, true)
     assert.equal(support.hasNativeSpotlight, true)
@@ -63,7 +72,15 @@ test('NativeFileArena indexes, searches (exact/fzf/pinyin/UTF-16), mutates delta
       maxDepth: 12,
     })
     assert.equal(bulk.fileCount, 2)
-    assert.equal(bulk.backend, process.platform === 'darwin' ? 'getattrlistbulk' : 'readdir')
+    assert.equal(
+      bulk.backend,
+      process.platform === 'darwin'
+        ? 'getattrlistbulk'
+        : process.platform === 'win32'
+          ? 'findfirstfileexw'
+          : 'readdir',
+    )
+    assert.ok(bulk.entries.every(entry => typeof entry.size === 'number' && entry.size > 0))
 
     const idxStats = await arena.indexRoots([tmp], {
       excludeNames: ['node_modules', '.git'],
@@ -542,6 +559,136 @@ test('NativeContentIndex indexes text/CJK chunks, searches BM25 with snippets, a
     const stats = reloaded.loadSnapshot(snap)
     assert.equal(stats.docCount, 2)
     assert.equal(stats.chunkCount, 3)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeFileArena fixes ASCII-on-non-ASCII fuzzy, scanner size/ctimeMs, cancelToken, and compactIfNeededAsync', async () => {
+  const arena = nativeFileIndex.createNativeFileArena()
+  assert.ok(arena)
+  const tmp = createNumericTempDir('tuff-wave1-arena-')
+  try {
+    const deepDir = path.join(tmp, '中文项目', 'search_core')
+    fs.mkdirSync(deepDir, { recursive: true })
+    const mixedFile = path.join(deepDir, '说明readme_index.md')
+    fs.writeFileSync(mixedFile, 'hello world payload')
+
+    await arena.indexRoots([tmp], { includeDirs: true })
+
+    // ASCII fuzzy query against non-ASCII filename (formerly broken by empty q_chars)
+    const fuzzy = await arena.search('rdmidx', { limit: 10 })
+    assert.ok(fuzzy.items.some(item => item.path === mixedFile))
+
+    // Multi-segment path match with mixed non-ASCII directory
+    const segHit = await arena.search('search_core/readme', { limit: 10 })
+    assert.ok(segHit.items.some(item => item.path === mixedFile))
+
+    // Space-separated multi-term AND matching
+    const multiTerm = await arena.search('readme index', { limit: 10 })
+    assert.ok(multiTerm.items.some(item => item.path === mixedFile))
+
+    // Scanner metadata (`size` and `ctimeMs`) populated directly without `verifyExists`
+    const metaHit = multiTerm.items.find(item => item.path === mixedFile)
+    assert.ok(metaHit)
+    assert.equal(metaHit.size, Buffer.byteLength('hello world payload'))
+    assert.ok(typeof metaHit.ctimeMs === 'number' && metaHit.ctimeMs > 0)
+
+    // Cooperative cancel token cancels immediately
+    const token = nativeFileIndex.createNativeCancelToken()
+    assert.ok(token)
+    assert.equal(token.isCancelled(), false)
+    token.cancel()
+    assert.equal(token.isCancelled(), true)
+    const cancelledRes = await arena.search('readme', { limit: 10 }, token)
+    assert.equal(cancelledRes.cancelled, true)
+    assert.equal(cancelledRes.items.length, 0)
+
+    token.reset()
+    assert.equal(token.isCancelled(), false)
+    const okRes = await arena.search('readme', { limit: 10, searchId: 77 }, token)
+    assert.equal(okRes.cancelled, false)
+    assert.ok(okRes.items.some(item => item.path === mixedFile))
+
+    // Async CoW compaction runs cleanly off main thread
+    const compactStats = await arena.compactIfNeededAsync()
+    assert.equal(compactStats.backend, 'compact')
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('NativeVectorIndex performs async 1-bit BQ + exact FP32 rerank, removeBatch, snapshots, and cancelToken', async () => {
+  const dims = 128
+  const index = nativeFileIndex.createNativeVectorIndex(dims)
+  assert.ok(index, 'NativeVectorIndex should be constructed')
+
+  const makeVec = (seed) => {
+    const arr = new Float32Array(dims)
+    let x = seed >>> 0
+    for (let i = 0; i < dims; i++) {
+      x = (Math.imul(x, 1664525) + 1013904223) >>> 0
+      arr[i] = (x / 0xFFFFFFFF) * 2 - 1
+    }
+    return arr
+  }
+
+  const query = makeVec(42)
+  const near = new Float32Array(dims)
+  for (let i = 0; i < dims; i++) {
+    near[i] = query[i] * 0.95 + (i % 2 === 0 ? 0.05 : -0.05)
+  }
+
+  const count = await index.upsertBatch([
+    {
+      id: 'vec#near',
+      sourceId: '/docs/near.md',
+      sourceType: 'file',
+      model: 'embeddinggemma-2',
+      contentHash: 'h-near',
+      vector: near,
+    },
+    {
+      id: 'vec#far',
+      sourceId: '/docs/far.md',
+      sourceType: 'file',
+      model: 'embeddinggemma-2',
+      contentHash: 'h-far',
+      vector: makeVec(999),
+    },
+  ])
+  assert.equal(count, 2)
+  assert.ok(index.getStats().bqBytes >= 2 * 16)
+
+  const res = await index.search(query, { limit: 5, minScore: 0.2, sourceType: 'file' })
+  assert.equal(res.cancelled, false)
+  assert.ok(res.items.length >= 1)
+  assert.equal(res.items[0].id, 'vec#near')
+
+  const token = nativeFileIndex.createNativeCancelToken()
+  token.cancel()
+  const aborted = await index.search(query, { limit: 5, minScore: 0.0 }, token)
+  assert.equal(aborted.cancelled, true)
+  assert.equal(aborted.items.length, 0)
+
+  const removed = await index.removeBatch(['vec#far'])
+  assert.equal(removed, 1)
+  await index.compact()
+  assert.equal(index.getStats().activeCount, 1)
+
+  const tmp = createNumericTempDir('tuff-vec-index-')
+  try {
+    const snap = path.join(tmp, 'vec-index.bin')
+    const bytes = await index.saveSnapshot(snap)
+    assert.ok(bytes > 24)
+    const reloaded = nativeFileIndex.createNativeVectorIndex(dims)
+    const loadedStats = await reloaded.loadSnapshot(snap)
+    assert.equal(loadedStats.activeCount, 1)
+    assert.equal(loadedStats.dims, dims)
+    const syncRes = reloaded.searchSync(query, { limit: 5, minScore: 0.2 })
+    assert.equal(syncRes.items[0].id, 'vec#near')
   }
   finally {
     cleanupTempDir(tmp)

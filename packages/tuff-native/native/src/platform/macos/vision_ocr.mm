@@ -38,15 +38,19 @@ bool ReadPositiveIntProperty(NSDictionary* dict, CFStringRef key, size_t& out) {
   return true;
 }
 
-DecodedOcrImage CreateImageFromBytes(const std::vector<uint8_t>& bytes, OcrError& error) {
+DecodedOcrImage CreateImageFromSpan(const uint8_t* ptr, size_t len, OcrError& error) {
   DecodedOcrImage decoded;
-  if (bytes.empty()) {
+  if (ptr == nullptr || len == 0) {
     error.code = "ERR_OCR_DECODE_FAILED";
     error.message = "Image payload is empty";
     return decoded;
   }
 
-  NSData* data = [NSData dataWithBytes:bytes.data() length:bytes.size()];
+  // Zero-copy NSData view over caller-owned memory; `source` is released before this function
+  // returns and `@autoreleasepool` drains before the caller frees `ptr`.
+  NSData* data = [NSData dataWithBytesNoCopy:const_cast<uint8_t*>(ptr)
+                                      length:len
+                                freeWhenDone:NO];
   if (data == nil || [data length] == 0) {
     error.code = "ERR_OCR_DECODE_FAILED";
     error.message = "Failed to create NSData from image bytes";
@@ -123,13 +127,36 @@ std::array<double, 4> ToBoundingBox(CGRect normalizedRect, size_t imageWidth, si
 
 } // namespace
 
-bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& error) {
+bool PerformPlatformOcrSpan(
+    const uint8_t* imagePtr,
+    size_t imageLen,
+    const std::string& languageHint,
+    bool includeLayout,
+    int maxBlocks,
+    int qualityLevel,
+    bool (*isCancelled)(const void*),
+    const void* cancelCtx,
+    OcrResult& result,
+    OcrError& error) {
   @autoreleasepool {
     const auto startedAt = std::chrono::steady_clock::now();
 
-    const DecodedOcrImage decoded = CreateImageFromBytes(options.image, error);
+    if (isCancelled != nullptr && isCancelled(cancelCtx)) {
+      error.code = "OCR_PROCESS_ABORTED";
+      error.message = "OCR request was cancelled";
+      return false;
+    }
+
+    const DecodedOcrImage decoded = CreateImageFromSpan(imagePtr, imageLen, error);
     CGImageRef image = decoded.image;
     if (image == nullptr) {
+      return false;
+    }
+
+    if (isCancelled != nullptr && isCancelled(cancelCtx)) {
+      CGImageRelease(image);
+      error.code = "OCR_PROCESS_ABORTED";
+      error.message = "OCR request was cancelled";
       return false;
     }
 
@@ -137,11 +164,16 @@ bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& 
     const size_t imageHeight = decoded.originalHeight;
 
     VNRecognizeTextRequest* request = [[VNRecognizeTextRequest alloc] init];
-    request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-    request.usesLanguageCorrection = YES;
+    if (qualityLevel == 1) {
+      request.recognitionLevel = VNRequestTextRecognitionLevelFast;
+      request.usesLanguageCorrection = NO;
+    } else {
+      request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+      request.usesLanguageCorrection = YES;
+    }
 
-    if (!options.languageHint.empty()) {
-      NSString* language = [NSString stringWithUTF8String:options.languageHint.c_str()];
+    if (!languageHint.empty()) {
+      NSString* language = [NSString stringWithUTF8String:languageHint.c_str()];
       if (language != nil && [language length] > 0) {
         request.recognitionLanguages = @[ language ];
       }
@@ -150,6 +182,13 @@ bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& 
     NSError* nsError = nil;
     VNImageRequestHandler* handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
     BOOL ok = [handler performRequests:@[ request ] error:&nsError];
+
+    if (isCancelled != nullptr && isCancelled(cancelCtx)) {
+      CGImageRelease(image);
+      error.code = "OCR_PROCESS_ABORTED";
+      error.message = "OCR request was cancelled";
+      return false;
+    }
 
     if (!ok || nsError != nil) {
       error.code = "ERR_OCR_RECOGNIZE_FAILED";
@@ -165,10 +204,16 @@ bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& 
     std::vector<std::string> lines;
     std::vector<double> confidenceValues;
 
-    const bool useLayout = options.includeLayout;
-    const int maxBlocks = options.maxBlocks;
+    const bool useLayout = includeLayout;
 
     for (VNRecognizedTextObservation* observation in observations) {
+      if (isCancelled != nullptr && isCancelled(cancelCtx)) {
+        CGImageRelease(image);
+        error.code = "OCR_PROCESS_ABORTED";
+        error.message = "OCR request was cancelled";
+        return false;
+      }
+
       NSArray<VNRecognizedText*>* candidates = [observation topCandidates:1];
       if ([candidates count] == 0) continue;
 
@@ -219,7 +264,7 @@ bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& 
     }
 
     result.engine = "apple-vision";
-    result.language = options.languageHint;
+    result.language = languageHint;
 
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - startedAt);
@@ -227,6 +272,20 @@ bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& 
 
     return true;
   }
+}
+
+bool PerformPlatformOcr(const OcrOptions& options, OcrResult& result, OcrError& error) {
+  return PerformPlatformOcrSpan(
+      options.image.data(),
+      options.image.size(),
+      options.languageHint,
+      options.includeLayout,
+      options.maxBlocks,
+      0,
+      nullptr,
+      nullptr,
+      result,
+      error);
 }
 
 } // namespace tuff::native

@@ -165,6 +165,17 @@ pub struct ColdMeta {
     pub py_full_len: u16,
 }
 
+/// Cold filesystem stat metadata (`size`, `ctime_sec`) kept outside `HotRecord` so the
+/// 24-byte hot scan stride stays L2-resident while Top-K hits still expose exact metadata.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileStatMeta {
+    pub size: u64,
+    pub ctime_sec: u32,
+    pub has_meta: u8,
+    pub _pad: [u8; 3],
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ExtTable {
     map: HashMap<String, u16>,
@@ -250,6 +261,7 @@ pub struct ReconcileGroupsOutcome {
 pub struct ArenaState {
     pub dirs: DirTable,
     pub records: Vec<HotRecord>,
+    pub stat_metas: Vec<FileStatMeta>,
     pub name_slab: Utf8Slab,
     pub cold_slab: Utf8Slab,
     pub cold_metas: Vec<ColdMeta>,
@@ -273,6 +285,7 @@ impl ArenaState {
         Self {
             dirs: DirTable::with_capacity(4096),
             records: Vec::with_capacity(32768),
+            stat_metas: Vec::new(),
             name_slab: Utf8Slab::with_capacity(1024 * 1024),
             cold_slab: Utf8Slab::with_capacity(64 * 1024),
             cold_metas: Vec::new(),
@@ -291,6 +304,7 @@ impl ArenaState {
         Self {
             dirs: DirTable::empty(),
             records: Vec::new(),
+            stat_metas: Vec::new(),
             name_slab: Utf8Slab::default(),
             cold_slab: Utf8Slab::default(),
             cold_metas: Vec::new(),
@@ -317,6 +331,7 @@ impl ArenaState {
         Self {
             dirs: DirTable::with_capacity(expected_dirs.max(16)),
             records: Vec::with_capacity(expected_records),
+            stat_metas: Vec::new(),
             name_slab: Utf8Slab::with_capacity(expected_name_bytes.max(1024)),
             cold_slab: Utf8Slab::with_capacity(if expected_records > 0 { 4096 } else { 0 }),
             cold_metas: Vec::new(),
@@ -333,6 +348,7 @@ impl ArenaState {
     pub fn shrink_to_fit(&mut self) {
         self.dirs.shrink_to_fit();
         self.records.shrink_to_fit();
+        self.stat_metas.shrink_to_fit();
         self.name_slab.shrink_to_fit();
         self.cold_slab.shrink_to_fit();
         self.cold_metas.shrink_to_fit();
@@ -373,6 +389,7 @@ impl ArenaState {
     pub fn clear(&mut self) {
         self.dirs.clear();
         self.records.clear();
+        self.stat_metas.clear();
         self.name_slab.clear();
         self.cold_slab.clear();
         self.cold_metas.clear();
@@ -387,6 +404,7 @@ impl ArenaState {
 
     pub fn memory_bytes(&self) -> usize {
         self.records.capacity() * std::mem::size_of::<HotRecord>()
+            + self.stat_metas.capacity() * std::mem::size_of::<FileStatMeta>()
             + self.name_slab.capacity()
             + self.cold_slab.capacity()
             + self.cold_metas.capacity() * std::mem::size_of::<ColdMeta>()
@@ -394,6 +412,34 @@ impl ArenaState {
             + self.record_buckets.capacity() * std::mem::size_of::<u32>()
             + self.dirs.memory_bytes()
             + self.exts.memory_bytes()
+    }
+
+    #[inline]
+    pub fn stat_meta(&self, rec_idx: usize) -> Option<FileStatMeta> {
+        self.stat_metas
+            .get(rec_idx)
+            .copied()
+            .filter(|meta| meta.has_meta != 0)
+    }
+
+    #[inline]
+    fn set_stat_meta(&mut self, rec_idx: usize, size: u64, ctime_sec: u32, has_meta: bool) {
+        if !has_meta {
+            if let Some(slot) = self.stat_metas.get_mut(rec_idx) {
+                *slot = FileStatMeta::default();
+            }
+            return;
+        }
+        if self.stat_metas.len() <= rec_idx {
+            self.stat_metas
+                .resize(self.records.len().max(rec_idx + 1), FileStatMeta::default());
+        }
+        self.stat_metas[rec_idx] = FileStatMeta {
+            size,
+            ctime_sec,
+            has_meta: 1,
+            _pad: [0; 3],
+        };
     }
 
     #[inline]
@@ -526,8 +572,10 @@ impl ArenaState {
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
-            for (name, is_dir, mtime_sec) in group.iter() {
-                self.upsert_with_dir_id(dir_id, name, is_dir, mtime_sec);
+            for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
+                self.upsert_with_dir_id_and_meta_tracked(
+                    dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+                );
             }
         }
         self.shrink_to_fit();
@@ -552,8 +600,10 @@ impl ArenaState {
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
-            for (name, is_dir, mtime_sec) in group.iter() {
-                self.upsert_with_dir_id(dir_id, name, is_dir, mtime_sec);
+            for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
+                self.upsert_with_dir_id_and_meta_tracked(
+                    dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+                );
                 upserted += 1;
             }
         }
@@ -565,6 +615,27 @@ impl ArenaState {
     /// holds scanned batches alongside a compaction copy and unchanged revivals never
     /// over-reserve buffers or report spurious mutations.
     pub fn reconcile_groups(
+        &mut self,
+        removed_prefixes: &[String],
+        removed_paths: &[String],
+        groups: Vec<ScannedDirGroup>,
+        extra_upserts: Vec<RawScannedEntry>,
+        scan_ms: f64,
+    ) -> ReconcileGroupsOutcome {
+        let outcome = self.reconcile_groups_without_compaction(
+            removed_prefixes,
+            removed_paths,
+            groups,
+            extra_upserts,
+            scan_ms,
+        );
+        self.compact_if_needed();
+        outcome
+    }
+
+    /// Reconciles invalidated prefixes and freshly scanned directory groups without running
+    /// tombstone compaction inline, allowing callers to run `build_compacted_clone()` off-lock.
+    pub fn reconcile_groups_without_compaction(
         &mut self,
         removed_prefixes: &[String],
         removed_paths: &[String],
@@ -597,9 +668,11 @@ impl ArenaState {
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
-            for (name, is_dir, mtime_sec) in group.iter() {
+            for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
                 scanned_count += 1;
-                match self.upsert_with_dir_id_tracked(dir_id, name, is_dir, mtime_sec) {
+                match self.upsert_with_dir_id_and_meta_tracked(
+                    dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+                ) {
                     UpsertOutcome::RevivedPendingUnchanged => revived_pending += 1,
                     UpsertOutcome::RevivedPendingChanged => {
                         revived_pending += 1;
@@ -639,7 +712,6 @@ impl ArenaState {
         }
 
         self.last_scan_ms = scan_ms;
-        self.compact_if_needed();
 
         ReconcileGroupsOutcome {
             scanned_count,
@@ -660,6 +732,27 @@ impl ArenaState {
 
     pub fn upsert(&mut self, dir: &str, name: &str, is_dir: bool, mtime_sec: u32) {
         let _ = self.upsert_tracked(dir, name, is_dir, mtime_sec);
+    }
+
+    pub fn upsert_with_meta(
+        &mut self,
+        dir: &str,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+        size: u64,
+        ctime_sec: u32,
+        has_meta: bool,
+    ) {
+        if name.is_empty() || name.len() > u16::MAX as usize {
+            return;
+        }
+        let Ok(dir_id) = self.dirs.try_intern_dir(dir) else {
+            return;
+        };
+        let _ = self.upsert_with_dir_id_and_meta_tracked(
+            dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+        );
     }
 
     pub fn upsert_tracked(
@@ -689,6 +782,20 @@ impl ArenaState {
         is_dir: bool,
         mtime_sec: u32,
     ) -> UpsertOutcome {
+        self.upsert_with_dir_id_and_meta_tracked(dir_id, name, is_dir, mtime_sec, 0, 0, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_with_dir_id_and_meta_tracked(
+        &mut self,
+        dir_id: u32,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+        size: u64,
+        ctime_sec: u32,
+        has_meta: bool,
+    ) -> UpsertOutcome {
         if name.is_empty() || name.len() > u16::MAX as usize {
             return UpsertOutcome::Ignored;
         }
@@ -699,7 +806,8 @@ impl ArenaState {
             } else {
                 self.exts.intern_file_name_ext(name)
             };
-            let existing = &mut self.records[existing_idx as usize];
+            let existing_slot = existing_idx as usize;
+            let existing = &mut self.records[existing_slot];
             let was_deleted = existing.is_deleted();
             let was_pending = existing.is_reconcile_pending();
             let prev_is_dir = existing.is_dir();
@@ -727,6 +835,9 @@ impl ArenaState {
             existing.set_is_dir(is_dir);
             existing.set_ext_id(ext_id);
             existing.mtime_sec = mtime_sec;
+            if has_meta {
+                self.set_stat_meta(existing_slot, size, ctime_sec, true);
+            }
             let metadata_changed = prev_is_dir != is_dir || prev_mtime != mtime_sec;
             return if was_pending {
                 if metadata_changed {
@@ -817,6 +928,9 @@ impl ArenaState {
             name_len,
             flags: HotRecord::pack_flags(is_dir, false, is_ascii, has_lower, has_pinyin, ext_id),
         });
+        if has_meta || !self.stat_metas.is_empty() {
+            self.set_stat_meta(idx as usize, size, ctime_sec, has_meta);
+        }
         self.insert_record_bucket(idx, key_hash);
         if is_dir {
             self.active_dirs += 1;
@@ -987,23 +1101,21 @@ impl ArenaState {
         removed
     }
 
-    pub fn compact_if_needed(&mut self) {
-        if self.records.is_empty() {
-            self.shrink_oversized_if_needed();
-            return;
-        }
-        if self.tombstones * 6 < self.records.len() {
-            // Preserve standard Vec geometric growth headroom on additive incremental inserts
-            // and small deltas; only reclaim capacity on real contraction/compaction paths.
-            return;
+    pub fn needs_compaction(&self) -> bool {
+        !self.records.is_empty() && self.tombstones * 6 >= self.records.len()
+    }
+
+    /// Builds a compacted copy of `self` without mutating `&self`, allowing callers
+    /// using Arc-swap / CoW snapshots to compact off-lock without blocking concurrent readers.
+    pub fn build_compacted_clone(&self) -> Option<ArenaState> {
+        if !self.needs_compaction() {
+            return None;
         }
         let active_count = self.records.len().saturating_sub(self.tombstones);
         if active_count == 0 {
-            let last_scan_ms = self.last_scan_ms;
-            *self = ArenaState::empty();
-            *self = ArenaState::new();
-            self.last_scan_ms = last_scan_ms;
-            return;
+            let mut next = ArenaState::new();
+            next.last_scan_ms = self.last_scan_ms;
+            return Some(next);
         }
 
         let mut active_name_bytes = 0usize;
@@ -1019,7 +1131,7 @@ impl ArenaState {
         let mut dir_buf = String::new();
         let mut last_old_dir = u32::MAX;
         let mut last_new_dir = u32::MAX;
-        for rec in &self.records {
+        for (old_idx, rec) in self.records.iter().enumerate() {
             if rec.is_deleted() {
                 continue;
             }
@@ -1037,10 +1149,38 @@ impl ArenaState {
                 }
             };
             let name = self.name_str(rec);
-            next.upsert_with_dir_id(new_dir_id, name, rec.is_dir(), rec.mtime_sec);
+            if let Some(meta) = self.stat_meta(old_idx) {
+                next.upsert_with_dir_id_and_meta_tracked(
+                    new_dir_id,
+                    name,
+                    rec.is_dir(),
+                    rec.mtime_sec,
+                    meta.size,
+                    meta.ctime_sec,
+                    true,
+                );
+            } else {
+                next.upsert_with_dir_id(new_dir_id, name, rec.is_dir(), rec.mtime_sec);
+            }
         }
         next.shrink_to_fit();
-        *self = next;
+        Some(next)
+    }
+
+    pub fn compact_if_needed(&mut self) {
+        if self.records.is_empty() {
+            self.shrink_oversized_if_needed();
+            return;
+        }
+        if !self.needs_compaction() {
+            // Preserve standard Vec geometric growth headroom on additive incremental inserts
+            // and small deltas; only reclaim capacity on real contraction/compaction paths.
+            return;
+        }
+        if let Some(next) = self.build_compacted_clone() {
+            *self = ArenaState::empty();
+            *self = next;
+        }
     }
 
     #[inline]

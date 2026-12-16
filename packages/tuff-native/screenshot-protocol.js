@@ -1,11 +1,50 @@
 'use strict'
 
+const { Buffer } = require('node:buffer')
 const process = require('node:process')
 const { loadNativeBinding } = require('./native-loader')
 const { EXPECTED_EXPORTS, NapiCarrier, NativeCarrierError } = require('./protocol')
 
 const DISABLE_FLAG = 'TUFF_DISABLE_NATIVE_SCREENSHOT'
+const SCREENSHOT_CAPABILITY_ID = 'screenshot.capture'
 const SCREENSHOT_PROTOCOL_EXPORTS = EXPECTED_EXPORTS
+
+function assembleScreenshotAttachmentBytes(parts, result) {
+  if (!Array.isArray(parts) || parts.length === 0) {
+    return Buffer.alloc(0)
+  }
+  const attachments = Array.isArray(result?.attachments) ? result.attachments : []
+  const byId = new Map()
+  for (const attachment of attachments) {
+    if (attachment && typeof attachment.id === 'string' && Buffer.isBuffer(attachment.data)) {
+      byId.set(attachment.id, attachment.data)
+    }
+    else if (attachment && typeof attachment.id === 'string' && attachment.data instanceof Uint8Array) {
+      byId.set(attachment.id, Buffer.from(attachment.data.buffer, attachment.data.byteOffset, attachment.data.byteLength))
+    }
+  }
+
+  let expectedOffset = 0
+  const chunks = []
+  for (const part of parts) {
+    if (!part || typeof part.attachmentId !== 'string') {
+      throw new Error('Invalid screenshot attachment part descriptor')
+    }
+    const offset = Number(part.offset)
+    const byteLength = Number(part.byteLength)
+    if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(byteLength) || offset !== expectedOffset || byteLength <= 0) {
+      throw new Error(`Invalid screenshot attachment part offset/length for "${part.attachmentId}"`)
+    }
+    const buf = byId.get(part.attachmentId)
+    if (!buf || buf.length !== byteLength) {
+      throw new Error(`Missing or truncated screenshot attachment "${part.attachmentId}"`)
+    }
+    chunks.push(buf)
+    expectedOffset += byteLength
+  }
+
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, expectedOffset)
+}
 
 function createScreenshotCarrier(options = {}) {
   return new NapiCarrier({
@@ -51,7 +90,9 @@ function loadScreenshotCarrier(options = {}) {
 }
 
 module.exports = {
+  SCREENSHOT_CAPABILITY_ID,
   SCREENSHOT_PROTOCOL_EXPORTS,
+  assembleScreenshotAttachmentBytes,
   createScreenshotCarrier,
   loadScreenshotCarrier,
 }
