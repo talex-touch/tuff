@@ -40,6 +40,11 @@ import { getMainConfig } from '../storage'
 import { forwardKeyEventToWebContents } from '../box-tool/core-box/key-event'
 import defaultCoreBoxThemeCss from '../box-tool/core-box/theme/tuff-element.css?raw'
 import { resolveDivisionBoxHeaderHeight, resolveDivisionBoxInitialWindowBounds } from './layout'
+import {
+  isSingleProcessDeclarativeConfig,
+  resolveDivisionBoxShellMode,
+  type DivisionBoxShellMode
+} from './thin-shell'
 import { windowPool } from './window-pool'
 import { installAppViewNavigationPolicy } from '../../core/app-view-navigation-policy'
 import { getCoreBoxRendererUrl } from '../../utils/renderer-url'
@@ -114,6 +119,17 @@ export class DivisionBoxSession {
   /** Configuration used to create this session */
   readonly config: DivisionBoxConfig
 
+  /** Host shell mode: lightweight <4KB thin-header vs CoreBox shell for declarative/input sessions */
+  private readonly shellMode: DivisionBoxShellMode
+
+  /** Whether touchWindow was acquired from windowPool (and should be released back to it) */
+  private acquiredFromPool = false
+
+  /** Named window listeners removed cleanly before releasing a reusable thin-header window */
+  private onWindowClosed: (() => void) | null = null
+  private onWindowResize: (() => void) | null = null
+  private onWindowReadyToShow: (() => void) | null = null
+
   /** Attached plugin reference */
   private attachedPlugin: TouchPlugin | null = null
 
@@ -126,6 +142,7 @@ export class DivisionBoxSession {
   constructor(sessionId: string, config: DivisionBoxConfig) {
     this.sessionId = sessionId
     this.config = config
+    this.shellMode = resolveDivisionBoxShellMode(config)
     for (const [key, value] of Object.entries(config.initialState ?? {})) {
       this.sessionState.set(key, value)
     }
@@ -140,6 +157,21 @@ export class DivisionBoxSession {
       createdAt: now,
       lastAccessedAt: now
     }
+  }
+
+  /**
+   * Gets the resolved host shell mode (`'thin-header'` or `'corebox-shell'`).
+   */
+  getShellMode(): DivisionBoxShellMode {
+    return this.shellMode
+  }
+
+  /**
+   * Returns true when this session renders a detached declarative plugin in a single renderer
+   * process without spawning a child WebContentsView.
+   */
+  isSingleProcessDeclarative(): boolean {
+    return isSingleProcessDeclarativeConfig(this.config)
   }
 
   /**
@@ -256,9 +288,13 @@ export class DivisionBoxSession {
   }
 
   private loadThemeStyleConfig(): ThemeStyleConfig {
-    const config = getMainConfig(StorageList.THEME_STYLE) as ThemeStyleConfig | undefined
-    if (config && typeof config === 'object') {
-      return config
+    try {
+      const config = getMainConfig(StorageList.THEME_STYLE) as ThemeStyleConfig | undefined
+      if (config && typeof config === 'object') {
+        return config
+      }
+    } catch {
+      // StorageModule may not be initialized in unit tests or early boot.
     }
     return {}
   }
@@ -267,10 +303,8 @@ export class DivisionBoxSession {
     followSystem: boolean
     dark: boolean
   } {
-    const themeState = resolveThemeStateFromStyle(
-      themeStyle.theme?.style ?? themeStyle,
-      nativeTheme.shouldUseDarkColors
-    )
+    const systemDark = Boolean(nativeTheme?.shouldUseDarkColors)
+    const themeState = resolveThemeStateFromStyle(themeStyle.theme?.style ?? themeStyle, systemDark)
     return { followSystem: themeState.auto, dark: themeState.isDark }
   }
 
@@ -371,8 +405,18 @@ export class DivisionBoxSession {
     }
 
     try {
-      divisionBoxSessionLog.debug(`Creating DivisionBox window on demand: ${this.sessionId}`)
-      this.touchWindow = await windowPool.acquire()
+      divisionBoxSessionLog.debug(
+        `Creating DivisionBox window on demand (${this.shellMode}): ${this.sessionId}`
+      )
+      const { dark: isDark } = this.resolveDarkPreference(this.loadThemeStyleConfig())
+      this.touchWindow = await windowPool.acquire({
+        mode: this.shellMode,
+        sessionId: this.sessionId,
+        config: this.config,
+        isDark,
+        headerHeight: this.getHeaderHeight()
+      })
+      this.acquiredFromPool = true
       divisionBoxSessionLog.debug(`Window created successfully: ${this.sessionId}`)
 
       const ensureVisible = (): void => {
@@ -408,38 +452,45 @@ export class DivisionBoxSession {
         }
       }
 
-      getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
-        this.touchWindow.window.id,
-        CoreBoxEvents.ui.trigger,
-        {
-          type: 'division-box',
-          sessionId: this.sessionId,
-          config: this.config,
-          meta: this.meta
-        }
-      )
+      if (this.shellMode === 'corebox-shell') {
+        getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
+          this.touchWindow.window.id,
+          CoreBoxEvents.ui.trigger,
+          {
+            type: 'division-box',
+            sessionId: this.sessionId,
+            config: this.config,
+            meta: this.meta
+          }
+        )
+      }
 
       // Handle window close
-      this.touchWindow.window.on('closed', () => {
+      this.onWindowClosed = () => {
         divisionBoxSessionLog.debug(`Window closed: ${this.sessionId}`)
         if (this.touchWindow) {
           windowPool.release(this.touchWindow.window)
         }
+        this.acquiredFromPool = false
+        this.clearWindowListenerRefs()
         this.touchWindow = null
         this.destroy().catch((err) => {
           divisionBoxSessionLog.error('Error in destroy after close', { error: err })
         })
-      })
+      }
+      this.touchWindow.window.on('closed', this.onWindowClosed)
 
       // Handle window resize - update UI view bounds
-      this.touchWindow.window.on('resize', () => {
+      this.onWindowResize = () => {
         this.updateUIViewBounds()
-      })
+      }
+      this.touchWindow.window.on('resize', this.onWindowResize)
 
       // Show window
-      this.touchWindow.window.once('ready-to-show', () => {
+      this.onWindowReadyToShow = () => {
         ensureVisible()
-      })
+      }
+      this.touchWindow.window.once('ready-to-show', this.onWindowReadyToShow)
       ensureVisible()
 
       await this.setState(DivisionBoxState.ATTACH)
@@ -490,6 +541,11 @@ export class DivisionBoxSession {
     if (this.uiView) {
       divisionBoxSessionLog.warn('UI view already attached, detaching first')
       this.detachUIView()
+    }
+
+    // Wake dormant plugins on demand before binding WebContents authority to their activation.
+    if (plugin && typeof plugin.ensureRuntimeActive === 'function') {
+      await plugin.ensureRuntimeActive()
     }
 
     const injections = usePluginInjections(plugin, 'division-box:attachUIView')
@@ -634,16 +690,18 @@ export class DivisionBoxSession {
       pluginModule.pluginManager.setActivePlugin(plugin.name)
     }
 
-    getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
-      this.touchWindow.window.id,
-      CoreBoxEvents.ui.trigger,
-      {
-        type: 'division-box',
-        sessionId: this.sessionId,
-        config: this.config,
-        meta: this.meta
-      }
-    )
+    if (this.shellMode === 'corebox-shell') {
+      getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
+        this.touchWindow.window.id,
+        CoreBoxEvents.ui.trigger,
+        {
+          type: 'division-box',
+          sessionId: this.sessionId,
+          config: this.config,
+          meta: this.meta
+        }
+      )
+    }
 
     await this.setState(DivisionBoxState.ACTIVE)
 
@@ -714,6 +772,29 @@ export class DivisionBoxSession {
     }
   }
 
+  private clearWindowListenerRefs(): void {
+    this.onWindowClosed = null
+    this.onWindowResize = null
+    this.onWindowReadyToShow = null
+  }
+
+  private detachWindowListeners(window: Electron.BrowserWindow): void {
+    try {
+      if (this.onWindowClosed && typeof window.off === 'function') {
+        window.off('closed', this.onWindowClosed)
+      }
+      if (this.onWindowResize && typeof window.off === 'function') {
+        window.off('resize', this.onWindowResize)
+      }
+      if (this.onWindowReadyToShow && typeof window.off === 'function') {
+        window.off('ready-to-show', this.onWindowReadyToShow)
+      }
+    } catch {
+      // Window may already be destroyed or mocked without off().
+    }
+    this.clearWindowListenerRefs()
+  }
+
   /**
    * Destroys the window and cleans up resources
    */
@@ -721,12 +802,22 @@ export class DivisionBoxSession {
     this.detachUIView()
 
     if (this.touchWindow) {
+      const window = this.touchWindow.window
+      const fromPool = this.acquiredFromPool
+      this.touchWindow = null
+      this.acquiredFromPool = false
+      this.detachWindowListeners(window)
       try {
-        this.touchWindow.window.destroy()
+        if (fromPool) {
+          windowPool.release(window, {
+            reusableThinShell: this.shellMode === 'thin-header'
+          })
+        } else {
+          window.destroy()
+        }
       } catch (error) {
         divisionBoxSessionLog.error('Error destroying DivisionBox window', { error })
       }
-      this.touchWindow = null
     }
   }
 

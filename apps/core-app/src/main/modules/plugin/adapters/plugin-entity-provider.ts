@@ -208,7 +208,8 @@ export function buildPluginEntitySnapshot(plugin: ITouchPlugin): PluginEntitySna
     primaryAction: resolvePluginEntityPrimaryAction(state, features.length > 0 && runnable),
     problem: resolveProblem(plugin),
     dev: Boolean(plugin.dev?.enable),
-    hasReadme: Boolean(plugin.readme?.trim()),
+    hasReadme:
+      Boolean(plugin.readme?.trim()) || Boolean((plugin as { hasReadme?: boolean }).hasReadme),
     features,
     ...(shortcuts ? { shortcuts } : {})
   }
@@ -381,6 +382,12 @@ export class PluginEntityProvider implements ISearchProvider<ProviderContext> {
   }
 
   private resolveTokens(plugin: ITouchPlugin): FeatureSearchToken[] {
+    const precomputed = (
+      plugin as ITouchPlugin & { precomputedEntitySearchTokens?: FeatureSearchToken[] }
+    ).precomputedEntitySearchTokens
+    if (Array.isArray(precomputed) && precomputed.length > 0) {
+      return precomputed
+    }
     const key = `${plugin.name}\u0000${plugin.displayName ?? ''}\u0000${plugin.desc ?? ''}`
     const cached = this.tokenCache.get(plugin)
     if (cached?.key === key) return cached.tokens

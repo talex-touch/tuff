@@ -252,6 +252,12 @@ export async function ensurePluginRuntimeIntegrity({
     requiredFiles
   }
 
+  // Fast path: when every required local webcontent file is already present on disk,
+  // never scan for or extract sibling plugin archives during startup.
+  if (missingFiles.length === 0) {
+    return result
+  }
+
   const resolvedArchivePath =
     archivePath ?? (await resolveSiblingPluginArchive(pluginDir, currentManifest))
   result.archivePath = resolvedArchivePath

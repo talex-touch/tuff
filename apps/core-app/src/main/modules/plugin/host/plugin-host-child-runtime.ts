@@ -3463,37 +3463,436 @@ const CONTEXT_BOOTSTRAP = String.raw`
   objectFreeze(loggerFacade)
 
   const declarativeUiFacade = objectCreate(null)
-  for (const methodName of ${JSON.stringify(DECLARATIVE_UI_HELPER_METHODS)}) {
-    defineFacadeMethod(declarativeUiFacade, methodName, (...args) => {
-      let end = args.length
-      while (end > 0 && args[end - 1] === undefined) end -= 1
-      const encodedArgs = []
-      for (let index = 0; index < end; index += 1) {
-        reflectApply(arrayPush, encodedArgs, [
-          args[index] === undefined ? null : cloneLocalDto(args[index])
-        ])
+  const allowedActionTypes = new setConstructor([
+    'execute',
+    'open',
+    'navigate',
+    'copy',
+    'preview',
+    'edit',
+    'delete',
+    'share',
+    'custom'
+  ])
+  const allowedActionGroups = new setConstructor(['primary', 'secondary', 'danger'])
+  const allowedEmptyStateKinds = new setConstructor(['empty', 'permission', 'setup', 'error'])
+  const allowedGridAspectRatios = new setConstructor(['1:1', '4:3', '16:9'])
+  const allowedGridFits = new setConstructor(['contain', 'cover'])
+  const safeClassIconPattern = /^[a-zA-Z0-9_\s:-]+$/
+  const schemePattern = /^[A-Za-z][A-Za-z0-9+.-]*:/
+  const drivePattern = /^[A-Za-z]:[\\/]/
+  const defaultUiPluginName =
+    typeof snapshot.manifest.name === 'string' && snapshot.manifest.name.length > 0
+      ? snapshot.manifest.name
+      : undefined
+  const defaultUiSourceId = defaultUiPluginName ?? 'plugin'
+
+  const isVmPlainRecord = (value) => {
+    if (!value || typeof value !== 'object' || arrayIsArray(value)) return false
+    const proto = objectGetPrototypeOf(value)
+    return proto === objectPrototype || proto === null
+  }
+  const hasVmControlChar = (value) => {
+    for (let i = 0; i < value.length; i += 1) {
+      const code = reflectApply(stringCharCodeAt, value, [i])
+      if (code <= 0x1f || code === 0x7f) return true
+    }
+    return false
+  }
+  const readVmBoundedString = (value, maxLength, allowNewlines) => {
+    if (typeof value !== 'string') return undefined
+    if (reflectApply(stringIndexOf, value, ['\u0000']) !== -1) return undefined
+    if (!allowNewlines && hasVmControlChar(value)) return undefined
+    const normalized = allowNewlines ? value : reflectApply(stringTrim, value, [])
+    if (reflectApply(stringTrim, normalized, []).length === 0) return undefined
+    if (normalized.length > maxLength) return undefined
+    return normalized
+  }
+  const isVmSafeRelativeAssetPath = (value) => {
+    if (!value || value.length > 1024 || hasVmControlChar(value)) return false
+    const first = reflectApply(stringCharCodeAt, value, [0])
+    if (first === 47 || first === 92) return false
+    if (reflectApply(regExpTest, schemePattern, [value])) return false
+    if (reflectApply(regExpTest, drivePattern, [value])) return false
+    let start = 0
+    for (let i = 0; i <= value.length; i += 1) {
+      const isSep =
+        i === value.length ||
+        reflectApply(stringCharCodeAt, value, [i]) === 47 ||
+        reflectApply(stringCharCodeAt, value, [i]) === 92
+      if (isSep) {
+        const segLen = i - start
+        if (segLen === 1 && reflectApply(stringCharCodeAt, value, [start]) === 46) return false
+        if (
+          segLen === 2 &&
+          reflectApply(stringCharCodeAt, value, [start]) === 46 &&
+          reflectApply(stringCharCodeAt, value, [start + 1]) === 46
+        ) {
+          return false
+        }
+        start = i + 1
       }
-      let outcomeJson
-      try {
-        outcomeJson = bridge.buildDeclarativeUi(methodName, stringifyJson(encodedArgs))
-      } catch {
-        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    return true
+  }
+
+  const invokeDeclarativeBridge = (methodName, args) => {
+    let end = args.length
+    while (end > 0 && args[end - 1] === undefined) end -= 1
+    const encodedArgs = []
+    for (let index = 0; index < end; index += 1) {
+      reflectApply(arrayPush, encodedArgs, [
+        args[index] === undefined ? null : cloneLocalDto(args[index])
+      ])
+    }
+    let outcomeJson
+    try {
+      outcomeJson = bridge.buildDeclarativeUi(methodName, stringifyJson(encodedArgs))
+    } catch {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    let outcome
+    try {
+      outcome = parseJson(outcomeJson)
+    } catch {
+      throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+    }
+    if (!outcome || typeof outcome !== 'object' || outcome.ok !== true) {
+      const message =
+        outcome && typeof outcome.message === 'string' && outcome.message.length > 0
+          ? outcome.message
+          : 'Invalid declarative UI specification'
+      throw new typeErrorConstructor(message)
+    }
+    return deepFreeze(cloneLocalDto(outcome.value))
+  }
+
+  const sanitizeVmSection = (raw) => {
+    if (!isVmPlainRecord(raw)) return null
+    const id = readVmBoundedString(raw.id, 128, false)
+    const title = readVmBoundedString(raw.title, 256, false)
+    if (!id || !title) return null
+    const out = { id, title }
+    if (raw.subtitle !== undefined) {
+      const subtitle = readVmBoundedString(raw.subtitle, 512, false)
+      if (!subtitle) return null
+      out.subtitle = subtitle
+    }
+    if (raw.priority !== undefined) {
+      if (typeof raw.priority !== 'number' || !numberIsFinite(raw.priority)) return null
+      out.priority = raw.priority
+    }
+    return out
+  }
+
+  const sanitizeVmEmptyState = (raw) => {
+    if (!isVmPlainRecord(raw)) return null
+    if (typeof raw.kind !== 'string' || !hasSetValue(allowedEmptyStateKinds, raw.kind)) return null
+    const title = readVmBoundedString(raw.title, 256, false)
+    if (!title) return null
+    const out = { kind: raw.kind, title }
+    if (raw.description !== undefined) {
+      const description = readVmBoundedString(raw.description, 1024, true)
+      if (!description) return null
+      out.description = description
+    }
+    if (raw.permissionId !== undefined) {
+      const permissionId = readVmBoundedString(raw.permissionId, 128, false)
+      if (!permissionId) return null
+      out.permissionId = permissionId
+    }
+    if (raw.openPreferences !== undefined) {
+      if (typeof raw.openPreferences !== 'boolean') return null
+      out.openPreferences = raw.openPreferences
+    }
+    if (raw.actionId !== undefined) {
+      const actionId = readVmBoundedString(raw.actionId, 128, false)
+      if (!actionId) return null
+      out.actionId = actionId
+    }
+    if (raw.actionLabel !== undefined) {
+      const actionLabel = readVmBoundedString(raw.actionLabel, 128, false)
+      if (!actionLabel) return null
+      out.actionLabel = actionLabel
+    }
+    return out
+  }
+
+  const sanitizeVmSimpleIcon = (raw) => {
+    if (!isVmPlainRecord(raw) || typeof raw.type !== 'string') return { status: 'invalid' }
+    if (raw.type === 'svg' || raw.type === 'swatch' || raw.color !== undefined) {
+      return { status: 'bridge' }
+    }
+    if (raw.type !== 'class' && raw.type !== 'emoji' && raw.type !== 'file' && raw.type !== 'builtin') {
+      return { status: 'invalid' }
+    }
+    const val = readVmBoundedString(raw.value, 1024, false)
+    if (!val) return { status: 'invalid' }
+    if (raw.type === 'file' && !isVmSafeRelativeAssetPath(val)) return { status: 'invalid' }
+    if (raw.type === 'class' && !reflectApply(regExpTest, safeClassIconPattern, [val])) {
+      return { status: 'invalid' }
+    }
+    const out = { type: raw.type, value: val }
+    if (typeof raw.colorful === 'boolean') out.colorful = raw.colorful
+    return { status: 'ok', value: out }
+  }
+
+  const sanitizeVmAction = (raw) => {
+    if (!isVmPlainRecord(raw)) return { status: 'invalid' }
+    const id = readVmBoundedString(raw.id, 128, false)
+    if (!id || typeof raw.type !== 'string' || !hasSetValue(allowedActionTypes, raw.type)) {
+      return { status: 'invalid' }
+    }
+    const out = { id, type: raw.type }
+    if (raw.label !== undefined) {
+      const label = readVmBoundedString(raw.label, 256, false)
+      if (!label) return { status: 'invalid' }
+      out.label = label
+    }
+    if (raw.description !== undefined) {
+      const description = readVmBoundedString(raw.description, 512, false)
+      if (!description) return { status: 'invalid' }
+      out.description = description
+    }
+    if (raw.icon !== undefined) {
+      const iconResult = sanitizeVmSimpleIcon(raw.icon)
+      if (iconResult.status === 'bridge') return { status: 'bridge' }
+      if (iconResult.status !== 'ok') return { status: 'invalid' }
+      out.icon = iconResult.value
+    }
+    if (raw.shortcut !== undefined) {
+      const shortcut = readVmBoundedString(raw.shortcut, 64, false)
+      if (!shortcut) return { status: 'invalid' }
+      out.shortcut = shortcut
+    }
+    if (raw.group !== undefined) {
+      if (typeof raw.group !== 'string' || !hasSetValue(allowedActionGroups, raw.group)) {
+        return { status: 'invalid' }
       }
-      let outcome
-      try {
-        outcome = parseJson(outcomeJson)
-      } catch {
-        throw new typeErrorConstructor('PLUGIN_HOST_CHILD_RESULT_INVALID')
+      out.group = raw.group
+    }
+    if (raw.primary !== undefined) {
+      if (typeof raw.primary !== 'boolean') return { status: 'invalid' }
+      out.primary = raw.primary
+    }
+    if (raw.confirm !== undefined) {
+      if (!isVmPlainRecord(raw.confirm)) return { status: 'invalid' }
+      const title = readVmBoundedString(raw.confirm.title, 256, false)
+      if (!title) return { status: 'invalid' }
+      const confirm = { title }
+      if (raw.confirm.message !== undefined) {
+        const message = readVmBoundedString(raw.confirm.message, 1024, true)
+        if (!message) return { status: 'invalid' }
+        confirm.message = message
       }
-      if (!outcome || typeof outcome !== 'object' || outcome.ok !== true) {
-        const message =
-          outcome && typeof outcome.message === 'string' && outcome.message.length > 0
-            ? outcome.message
-            : 'Invalid declarative UI specification'
-        throw new typeErrorConstructor(message)
+      if (raw.confirm.confirmLabel !== undefined) {
+        const confirmLabel = readVmBoundedString(raw.confirm.confirmLabel, 128, false)
+        if (!confirmLabel) return { status: 'invalid' }
+        confirm.confirmLabel = confirmLabel
       }
-      return deepFreeze(cloneLocalDto(outcome.value))
-    })
+      if (raw.confirm.destructive !== undefined) {
+        if (typeof raw.confirm.destructive !== 'boolean') return { status: 'invalid' }
+        confirm.destructive = raw.confirm.destructive
+      } else if (raw.confirm.danger !== undefined) {
+        if (typeof raw.confirm.danger !== 'boolean') return { status: 'invalid' }
+        confirm.destructive = raw.confirm.danger
+        confirm.danger = raw.confirm.danger
+      }
+      out.confirm = confirm
+    }
+    if (raw.payload !== undefined) {
+      if (!isVmPlainRecord(raw.payload)) return { status: 'invalid' }
+      out.payload = cloneLocalDto(raw.payload)
+    }
+    return { status: 'ok', value: out }
+  }
+
+  defineFacadeMethod(declarativeUiFacade, 'section', (raw) => {
+    const input = cloneLocalDto(raw)
+    const sanitized = sanitizeVmSection(input)
+    if (!sanitized) throw new typeErrorConstructor('Invalid TuffItemSection specification')
+    return deepFreeze(sanitized)
+  })
+
+  defineFacadeMethod(declarativeUiFacade, 'emptyState', (raw) => {
+    const input = cloneLocalDto(raw)
+    const sanitized = sanitizeVmEmptyState(input)
+    if (!sanitized) throw new typeErrorConstructor('Invalid TuffEmptyStateSpec specification')
+    return deepFreeze(sanitized)
+  })
+
+  defineFacadeMethod(declarativeUiFacade, 'action', (raw) => {
+    const input = cloneLocalDto(raw)
+    const outcome = sanitizeVmAction(input)
+    if (outcome.status === 'bridge') return invokeDeclarativeBridge('action', [input])
+    if (outcome.status !== 'ok') throw new typeErrorConstructor('Invalid TuffAction specification')
+    return deepFreeze(outcome.value)
+  })
+
+  defineFacadeMethod(declarativeUiFacade, 'item', (raw) => {
+    const input = cloneLocalDto(raw)
+    if (!isVmPlainRecord(input)) {
+      return invokeDeclarativeBridge('item', [input])
+    }
+    // Delegate complex detail/ticker payloads to host sanitizers; keep standard items 100% in-VM.
+    if (input.detail !== undefined || input.ticker !== undefined) {
+      return invokeDeclarativeBridge('item', [input])
+    }
+    const basic = { title: input.title }
+    if (input.subtitle !== undefined) basic.subtitle = input.subtitle
+    if (input.description !== undefined) basic.description = input.description
+    if (input.icon !== undefined) basic.icon = input.icon
+    if (input.tags !== undefined) {
+      if (!arrayIsArray(input.tags)) return invokeDeclarativeBridge('item', [input])
+      const copiedTags = []
+      for (let i = 0; i < input.tags.length; i += 1) {
+        const tag = input.tags[i]
+        reflectApply(arrayPush, copiedTags, [isVmPlainRecord(tag) ? cloneLocalDto(tag) : tag])
+      }
+      basic.tags = copiedTags
+    }
+    if (input.accessory !== undefined) basic.accessory = input.accessory
+
+    const render = { mode: 'default', basic }
+    let cleanSection
+    if (input.section !== undefined) {
+      cleanSection = sanitizeVmSection(input.section)
+      if (!cleanSection) throw new typeErrorConstructor('Invalid TuffItemSection specification')
+      render.section = cleanSection
+    }
+
+    const source = {
+      type: 'plugin',
+      id: input.sourceId !== undefined ? input.sourceId : defaultUiSourceId
+    }
+    if (input.sourceName) source.name = input.sourceName
+
+    const result = {
+      id: input.id,
+      source,
+      render
+    }
+    if (input.kind !== undefined) result.kind = input.kind
+    if (input.actions !== undefined) {
+      if (!arrayIsArray(input.actions)) return invokeDeclarativeBridge('item', [input])
+      const sanitizedActions = []
+      for (let i = 0; i < input.actions.length; i += 1) {
+        const outcome = sanitizeVmAction(input.actions[i])
+        if (outcome.status === 'bridge') return invokeDeclarativeBridge('item', [input])
+        if (outcome.status !== 'ok') {
+          throw new typeErrorConstructor('Invalid TuffAction specification')
+        }
+        reflectApply(arrayPush, sanitizedActions, [outcome.value])
+      }
+      result.actions = sanitizedActions
+    }
+    if (input.scoring !== undefined) {
+      result.scoring = isVmPlainRecord(input.scoring) ? cloneLocalDto(input.scoring) : input.scoring
+    }
+    if (cleanSection) result.section = cleanSection
+
+    if (input.meta !== undefined || defaultUiPluginName) {
+      const mergedMeta = {}
+      if (defaultUiPluginName) mergedMeta.pluginName = defaultUiPluginName
+      if (isVmPlainRecord(input.meta)) {
+        const metaKeys = objectKeys(input.meta)
+        for (let i = 0; i < metaKeys.length; i += 1) {
+          const key = metaKeys[i]
+          mergedMeta[key] = input.meta[key]
+        }
+      }
+      result.meta = mergedMeta
+    }
+    return deepFreeze(result)
+  })
+
+  defineFacadeMethod(declarativeUiFacade, 'list', (rawItems, rawOptions) => {
+    const items = cloneLocalDto(rawItems)
+    const options = rawOptions === undefined ? undefined : cloneLocalDto(rawOptions)
+    if (!arrayIsArray(items)) return invokeDeclarativeBridge('list', [items, options])
+    const layout = { mode: 'list' }
+    if (options !== undefined) {
+      if (!isVmPlainRecord(options)) throw new typeErrorConstructor('Invalid list layout options')
+      if (options.showDetail !== undefined) {
+        if (typeof options.showDetail !== 'boolean') {
+          throw new typeErrorConstructor('Invalid list layout options')
+        }
+        layout.showDetail = options.showDetail
+      }
+    }
+    const view = { kind: 'list', layout, items }
+    if (options && options.emptyState !== undefined) {
+      const cleanEmpty = sanitizeVmEmptyState(options.emptyState)
+      if (!cleanEmpty) throw new typeErrorConstructor('Invalid TuffEmptyStateSpec specification')
+      view.emptyState = cleanEmpty
+    }
+    return deepFreeze(view)
+  })
+
+  defineFacadeMethod(declarativeUiFacade, 'grid', (rawItems, rawOptions) => {
+    const items = cloneLocalDto(rawItems)
+    const options = rawOptions === undefined ? undefined : cloneLocalDto(rawOptions)
+    if (!arrayIsArray(items)) return invokeDeclarativeBridge('grid', [items, options])
+    const layout = { mode: 'grid', columns: 4 }
+    if (options !== undefined) {
+      if (!isVmPlainRecord(options)) throw new typeErrorConstructor('Invalid grid layout options')
+      if (options.columns !== undefined) {
+        if (
+          options.columns !== 3 &&
+          options.columns !== 4 &&
+          options.columns !== 5 &&
+          options.columns !== 6
+        ) {
+          throw new typeErrorConstructor('Invalid grid layout options')
+        }
+        layout.columns = options.columns
+      }
+      if (options.aspectRatio !== undefined) {
+        if (
+          typeof options.aspectRatio !== 'string' ||
+          !hasSetValue(allowedGridAspectRatios, options.aspectRatio)
+        ) {
+          throw new typeErrorConstructor('Invalid grid layout options')
+        }
+        layout.aspectRatio = options.aspectRatio
+      }
+      if (options.fit !== undefined) {
+        if (typeof options.fit !== 'string' || !hasSetValue(allowedGridFits, options.fit)) {
+          throw new typeErrorConstructor('Invalid grid layout options')
+        }
+        layout.fit = options.fit
+      }
+      if (options.showDetail !== undefined) {
+        if (typeof options.showDetail !== 'boolean') {
+          throw new typeErrorConstructor('Invalid grid layout options')
+        }
+        layout.showDetail = options.showDetail
+      }
+    }
+    const view = { kind: 'grid', layout, items }
+    if (options && options.emptyState !== undefined) {
+      const cleanEmpty = sanitizeVmEmptyState(options.emptyState)
+      if (!cleanEmpty) throw new typeErrorConstructor('Invalid TuffEmptyStateSpec specification')
+      view.emptyState = cleanEmpty
+    }
+    return deepFreeze(view)
+  })
+
+  const bridgedDeclarativeMethods = [
+    'detail',
+    'swatch',
+    'svgIcon',
+    'ticker',
+    'countdown',
+    'elapsed',
+    'totpTicker',
+    'form',
+    'menuBar'
+  ]
+  for (const methodName of bridgedDeclarativeMethods) {
+    defineFacadeMethod(declarativeUiFacade, methodName, (...args) =>
+      invokeDeclarativeBridge(methodName, args)
+    )
   }
   objectFreeze(declarativeUiFacade)
 
@@ -3776,6 +4175,52 @@ function readHostByteArray(value: unknown, maxBytes: number): Uint8Array | null 
     return null
   }
   return bytes
+}
+
+const COMPILED_CONTEXT_BOOTSTRAP = new vm.Script(CONTEXT_BOOTSTRAP, {
+  filename: 'plugin-host-bootstrap.js'
+})
+const COMPILED_BOOTSTRAP_EXTRACT = new vm.Script(
+  `(() => {
+    const out = [
+      globalThis.__tuffCreateAbortController,
+      globalThis.__tuffDecodeContextValue,
+      globalThis.__tuffEncodeContextValue,
+      globalThis.__tuffInvokeLifecycle,
+      globalThis.__tuffInvokeCallback,
+      Object.prototype
+    ];
+    delete globalThis.__tuffCreateAbortController;
+    delete globalThis.__tuffDecodeContextValue;
+    delete globalThis.__tuffEncodeContextValue;
+    delete globalThis.__tuffInvokeLifecycle;
+    delete globalThis.__tuffInvokeCallback;
+    return out;
+  })()`,
+  { filename: 'plugin-host-bootstrap-extract.js' }
+)
+const COMPILED_MODULE_EXPORTS_READ = new vm.Script('globalThis.module.exports', {
+  filename: 'plugin-host-exports.js'
+})
+const MAX_COMPILED_PRELUDE_CACHE = 64
+const compiledPreludeScriptCache = new Map<string, vm.Script>()
+
+function getCompiledPreludeScript(scriptContent: string): vm.Script {
+  const digest = createHash('sha256').update(scriptContent).digest('hex')
+  const cached = compiledPreludeScriptCache.get(digest)
+  if (cached) {
+    // Refresh LRU order
+    compiledPreludeScriptCache.delete(digest)
+    compiledPreludeScriptCache.set(digest, cached)
+    return cached
+  }
+  const compiled = new vm.Script(scriptContent, { filename: 'plugin-prelude.js' })
+  compiledPreludeScriptCache.set(digest, compiled)
+  if (compiledPreludeScriptCache.size > MAX_COMPILED_PRELUDE_CACHE) {
+    const oldestKey = compiledPreludeScriptCache.keys().next().value
+    if (oldestKey !== undefined) compiledPreludeScriptCache.delete(oldestKey)
+  }
+  return compiled
 }
 
 function createContextBridge(
@@ -4213,24 +4658,28 @@ export function loadPluginPrelude(
 
   let objectPrototype: object
   try {
-    vm.runInContext(CONTEXT_BOOTSTRAP, context, { filename: 'plugin-host-bootstrap.js' })
-    createAbortController = vm.runInContext('globalThis.__tuffCreateAbortController', context)
-    decodeContextValue = vm.runInContext('globalThis.__tuffDecodeContextValue', context)
-    encodeContextValue = vm.runInContext('globalThis.__tuffEncodeContextValue', context)
-    invokeLifecycleInContext = vm.runInContext('globalThis.__tuffInvokeLifecycle', context)
-    invokeCallbackInContext = vm.runInContext('globalThis.__tuffInvokeCallback', context)
-    objectPrototype = vm.runInContext('Object.prototype', context)
-    vm.runInContext(
-      'delete globalThis.__tuffCreateAbortController; delete globalThis.__tuffDecodeContextValue; delete globalThis.__tuffEncodeContextValue; delete globalThis.__tuffInvokeLifecycle; delete globalThis.__tuffInvokeCallback',
-      context
-    )
-    vm.runInContext(payload.scriptContent, context, { filename: 'plugin-prelude.js' })
+    COMPILED_CONTEXT_BOOTSTRAP.runInContext(context)
+    const extracted = COMPILED_BOOTSTRAP_EXTRACT.runInContext(context) as [
+      typeof createAbortController,
+      typeof decodeContextValue,
+      typeof encodeContextValue,
+      typeof invokeLifecycleInContext,
+      typeof invokeCallbackInContext,
+      object
+    ]
+    createAbortController = extracted[0]
+    decodeContextValue = extracted[1]
+    encodeContextValue = extracted[2]
+    invokeLifecycleInContext = extracted[3]
+    invokeCallbackInContext = extracted[4]
+    objectPrototype = extracted[5]
+    getCompiledPreludeScript(payload.scriptContent).runInContext(context)
   } catch {
     timers.close()
     throw new PluginHostChildError('PLUGIN_HOST_CHILD_SCRIPT_FAILED')
   }
 
-  const exported = vm.runInContext('globalThis.module.exports', context) as unknown
+  const exported = COMPILED_MODULE_EXPORTS_READ.runInContext(context) as unknown
   if (!exported || typeof exported !== 'object' || Array.isArray(exported)) {
     timers.close()
     throw new PluginHostChildError('PLUGIN_HOST_CHILD_EXPORT_INVALID')

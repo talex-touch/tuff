@@ -265,4 +265,47 @@ describe('plugin-runtime-integrity', () => {
       'index.html': 'sha'
     })
   })
+
+  it('skips sibling archive scanning and extraction when missingFiles is empty', async () => {
+    const manifest: ManifestWithPackageFiles = {
+      name: 'clipboard-history',
+      version: '1.1.0',
+      description: 'clipboard',
+      icon: 'logo.svg',
+      author: 'Talex',
+      main: 'index.js',
+      features: [
+        {
+          id: 'clipboard-history',
+          name: 'Clipboard History',
+          desc: 'clipboard',
+          icon: { type: 'emoji', value: '📋' },
+          push: false,
+          platform: { windows: true, linux: true, darwin: true },
+          commands: [],
+          interaction: { type: 'webcontent', path: '/clipboard-manager' }
+        }
+      ]
+    }
+    const pluginDir = await createPluginDir(manifest)
+    createdRoots.push(path.dirname(pluginDir))
+    await fs.writeFile(path.join(pluginDir, 'index.html'), '<html>already-present</html>', 'utf-8')
+    // Place an intentionally corrupt sibling archive to prove extraction is never attempted.
+    await fs.writeFile(
+      path.join(pluginDir, 'clipboard-history-1.1.0.tpex'),
+      'not-a-valid-tar-archive',
+      'utf-8'
+    )
+
+    const result = await ensurePluginRuntimeIntegrity({
+      pluginDir,
+      manifest
+    })
+
+    expect(result.missingFiles).toEqual([])
+    expect(result.repairedFiles).toEqual([])
+    expect(result.manifestUpdated).toBe(false)
+    expect(result.repairError).toBeUndefined()
+    expect(result.archivePath).toBeUndefined()
+  })
 })

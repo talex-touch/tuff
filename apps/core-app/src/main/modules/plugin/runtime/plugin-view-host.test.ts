@@ -1,9 +1,32 @@
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const electronSessionMocks = vi.hoisted(() => {
+  const clearStorageData = vi.fn(async () => undefined)
+  const clearCache = vi.fn(async () => undefined)
+  const fromPartition = vi.fn(() => ({
+    clearStorageData,
+    clearCache
+  }))
+  return { fromPartition, clearStorageData, clearCache }
+})
+
+vi.mock('electron', () => ({
+  session: {
+    fromPartition: electronSessionMocks.fromPartition
+  }
+}))
+
 import {
   parsePluginViewBootstrapArgument,
   PLUGIN_VIEW_BRIDGE_VERSION
 } from '../../../../shared/plugin-view-bridge'
-import { buildPluginViewWebPreferences, buildPublicPluginWindowOptions } from './plugin-view-host'
+import {
+  buildPluginViewPartition,
+  buildPluginViewWebPreferences,
+  buildPublicPluginWindowOptions,
+  clearPluginViewPartitionStorage
+} from './plugin-view-host'
 
 const plugin = {
   name: 'touch-test',
@@ -11,6 +34,12 @@ const plugin = {
   sdkapi: 260615,
   _uniqueChannelKey: 'owner-key'
 }
+
+afterEach(() => {
+  electronSessionMocks.fromPartition.mockClear()
+  electronSessionMocks.clearStorageData.mockClear()
+  electronSessionMocks.clearCache.mockClear()
+})
 
 describe('plugin view host', () => {
   it('builds trusted preferences with the bundled host preload and immutable bootstrap', () => {
@@ -21,6 +50,7 @@ describe('plugin view host', () => {
       overrides: { scrollBounce: true }
     })
 
+    const expectedPartition = `persist:tuff-plugin-${createHash('sha256').update('touch-test').digest('hex')}`
     expect(preferences).toMatchObject({
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
@@ -32,7 +62,7 @@ describe('plugin view host', () => {
     })
     expect(preferences.preload).toMatch(/[/\\]preload[/\\]plugin-view\.js$/)
     expect(preferences.preload).not.toBe('/tmp/plugin-preload.js')
-    expect(preferences.partition).toMatch(/^tuff-plugin-view-/)
+    expect(preferences.partition).toBe(expectedPartition)
 
     const bootstrap = parsePluginViewBootstrapArgument(preferences.additionalArguments ?? [])
     expect(bootstrap).toEqual({
@@ -86,22 +116,35 @@ describe('plugin view host', () => {
     expect(preferences.sandbox).toBe(true)
   })
 
-  it('uses a unique ephemeral partition for each plugin surface', () => {
+  it('uses a deterministic per-plugin partition for V8 bytecode caching while isolating distinct plugins and stripping overrides', async () => {
     const first = buildPluginViewWebPreferences('trusted-plugin-view', {
       plugin,
       themeStyle: {},
-      source: 'shared-source'
+      source: 'core-box',
+      overrides: { partition: 'persist:attacker-override' }
     })
     const second = buildPluginViewWebPreferences('trusted-plugin-view', {
       plugin,
       themeStyle: {},
-      source: 'shared-source'
+      source: 'division-box'
+    })
+    const otherPlugin = buildPluginViewWebPreferences('trusted-plugin-view', {
+      plugin: { ...plugin, name: 'touch-other' },
+      themeStyle: {},
+      source: 'core-box'
     })
 
-    expect(first.partition).toMatch(/^tuff-plugin-view-/)
-    expect(second.partition).toMatch(/^tuff-plugin-view-/)
-    expect(first.partition).not.toBe(second.partition)
-    expect(first.partition).not.toMatch(/^persist:/)
+    expect(first.partition).toMatch(/^persist:tuff-plugin-[a-f0-9]{64}$/)
+    expect(first.partition).toBe(second.partition)
+    expect(first.partition).toBe(buildPluginViewPartition('touch-test'))
+    expect(first.partition).not.toBe('persist:attacker-override')
+    expect(otherPlugin.partition).toMatch(/^persist:tuff-plugin-[a-f0-9]{64}$/)
+    expect(otherPlugin.partition).not.toBe(first.partition)
+
+    await clearPluginViewPartitionStorage('touch-test')
+    expect(electronSessionMocks.fromPartition).toHaveBeenCalledWith(first.partition)
+    expect(electronSessionMocks.clearStorageData).toHaveBeenCalledTimes(1)
+    expect(electronSessionMocks.clearCache).toHaveBeenCalledTimes(1)
   })
 
   it('maps the closed public options contract without accepting Electron preferences', () => {

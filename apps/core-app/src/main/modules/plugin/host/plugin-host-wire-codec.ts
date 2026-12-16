@@ -51,6 +51,11 @@ export interface EncodeHostWireOptions {
   registerCallback?: (callback: Callback) => string
   unregisterCallback?: (id: string) => void
   limits?: Partial<HostWireLimits>
+  /**
+   * Optional collector for newly owned `ArrayBuffer`s backing encoded `Uint8Array` values,
+   * enabling zero-copy `Transferable` handoff on standard `MessagePort` / `worker_threads`.
+   */
+  transferables?: ArrayBuffer[]
 }
 
 export interface DecodeHostWireOptions {
@@ -92,8 +97,22 @@ class WireBudget {
   }
 
   addString(value: string): void {
-    if (this.bytes + value.length + 8 > this.limits.maxBytes) {
+    const len = value.length
+    if (this.bytes + len + 8 > this.limits.maxBytes) {
       throw new HostWireValueError('PLUGIN_HOST_WIRE_BYTES')
+    }
+    if (len <= 128) {
+      let ascii = true
+      for (let i = 0; i < len; i += 1) {
+        if (value.charCodeAt(i) >= 0x80) {
+          ascii = false
+          break
+        }
+      }
+      if (ascii) {
+        this.addBytes(len + 8)
+        return
+      }
     }
     this.addBytes(Buffer.byteLength(value, 'utf8') + 8)
   }
@@ -151,8 +170,9 @@ function isPlainObject(value: object): boolean {
 }
 
 function forEachEnumerableData(value: object, visit: (key: string, entry: unknown) => void): void {
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) continue
+  const keys = Object.keys(value)
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index]!
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     if (!descriptor?.enumerable) continue
     if (!('value' in descriptor)) throw new HostWireValueError('PLUGIN_HOST_WIRE_ACCESSOR')
@@ -160,11 +180,16 @@ function forEachEnumerableData(value: object, visit: (key: string, entry: unknow
   }
 }
 
-function denseArrayValues(value: unknown[], budget: WireBudget): unknown[] {
-  budget.addMembers(value.length)
-  const values = new Array<unknown>(value.length)
-  for (let index = 0; index < value.length; index++) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+function mapDenseArraySinglePass(
+  value: unknown[],
+  budget: WireBudget,
+  transform: (entry: unknown) => unknown
+): unknown[] {
+  const len = value.length
+  budget.addMembers(len)
+  const output = new Array<unknown>(len)
+  for (let index = 0; index < len; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, index)
     if (!descriptor?.enumerable || !('value' in descriptor)) {
       throw new HostWireValueError(
         descriptor && !('value' in descriptor)
@@ -172,15 +197,23 @@ function denseArrayValues(value: unknown[], budget: WireBudget): unknown[] {
           : 'PLUGIN_HOST_WIRE_UNSUPPORTED'
       )
     }
-    values[index] = descriptor.value
+    output[index] = transform(descriptor.value)
   }
-  forEachEnumerableData(value, (key) => {
-    const index = Number(key)
-    if (!Number.isInteger(index) || index < 0 || index >= value.length || String(index) !== key) {
-      throw new HostWireValueError('PLUGIN_HOST_WIRE_UNSUPPORTED')
+  const ownKeys = Object.keys(value)
+  if (ownKeys.length !== len) {
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i]!
+      const index = Number(key)
+      if (!Number.isInteger(index) || index < 0 || index >= len || String(index) !== key) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key)
+        if (descriptor && !('value' in descriptor)) {
+          throw new HostWireValueError('PLUGIN_HOST_WIRE_ACCESSOR')
+        }
+        throw new HostWireValueError('PLUGIN_HOST_WIRE_UNSUPPORTED')
+      }
     }
-  })
-  return values
+  }
+  return output
 }
 
 function encodeError(value: Error, budget: WireBudget): Record<string, unknown> {
@@ -263,12 +296,15 @@ export function encodeHostWireValue(value: unknown, options: EncodeHostWireOptio
     if (current instanceof Error) return encodeError(current, budget)
     if (ArrayBuffer.isView(current)) {
       budget.addBytes(current.byteLength + 32)
-      const bytes = new Uint8Array(current.buffer, current.byteOffset, current.byteLength)
-      return { [MARKER_KEY]: 'bytes', value: Uint8Array.from(bytes) }
+      const bytes = new Uint8Array(current.buffer, current.byteOffset, current.byteLength).slice()
+      options.transferables?.push(bytes.buffer)
+      return { [MARKER_KEY]: 'bytes', value: bytes }
     }
     if (current instanceof ArrayBuffer) {
       budget.addBytes(current.byteLength + 32)
-      return { [MARKER_KEY]: 'bytes', value: Uint8Array.from(new Uint8Array(current)) }
+      const bytes = new Uint8Array(current.slice(0))
+      options.transferables?.push(bytes.buffer)
+      return { [MARKER_KEY]: 'bytes', value: bytes }
     }
     if (!Array.isArray(current) && !isPlainObject(current)) {
       throw new HostWireValueError('PLUGIN_HOST_WIRE_NON_PLAIN_OBJECT')
@@ -277,8 +313,7 @@ export function encodeHostWireValue(value: unknown, options: EncodeHostWireOptio
     ancestors.add(current)
     try {
       if (Array.isArray(current)) {
-        const values = denseArrayValues(current, budget)
-        return values.map((entry) => visit(entry, depth + 1))
+        return mapDenseArraySinglePass(current, budget, (entry) => visit(entry, depth + 1))
       }
       const output: Record<string, unknown> = {}
       forEachEnumerableData(current, (key, entry) => {
@@ -374,8 +409,7 @@ export function decodeHostWireValue(value: unknown, options: DecodeHostWireOptio
     ancestors.add(current)
     try {
       if (Array.isArray(current)) {
-        const values = denseArrayValues(current, budget)
-        return values.map((entry) => visit(entry, depth + 1))
+        return mapDenseArraySinglePass(current, budget, (entry) => visit(entry, depth + 1))
       }
 
       const recordValue = current as Record<string, unknown>
@@ -424,7 +458,7 @@ export function decodeHostWireValue(value: unknown, options: DecodeHostWireOptio
               throw new HostWireValueError('PLUGIN_HOST_WIRE_INVALID_HANDLE')
             }
             budget.addBytes(record.value.byteLength + 32)
-            return Uint8Array.from(record.value)
+            return record.value.slice()
           }
           case 'callback': {
             const record = exactMarkerEntries(recordValue, [MARKER_KEY, 'id'], budget)

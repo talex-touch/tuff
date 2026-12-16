@@ -121,12 +121,16 @@ export interface PluginRuntimeSpawnResult {
   childPort: unknown
 }
 
+export type PluginRuntimeTier = 'isolated' | 'official-shared'
+
 export interface PluginRuntimeProcessFactory {
   artifactExists(artifactPath: string): boolean | Promise<boolean>
   spawn(options: {
     artifactPath: string
     resourceLimits: Readonly<PluginRuntimeHostResourceLimits>
+    tier?: PluginRuntimeTier
   }): PluginRuntimeSpawnResult | Promise<PluginRuntimeSpawnResult>
+  dispose?(): void | Promise<void>
 }
 
 export interface PluginRuntimeCrashDiagnostic {
@@ -159,6 +163,7 @@ export interface PluginRuntimeHostOptions {
   hostGeneration: number
   artifactPath: string
   factory: PluginRuntimeProcessFactory
+  runtimeTier?: PluginRuntimeTier
   resourceLimits?: Partial<PluginRuntimeHostResourceLimits>
   invalidateAuthority: () => void | Promise<void>
   closeResources: () => void | Promise<void>
@@ -557,6 +562,7 @@ function snapshotHostConstructorOptions(input: PluginRuntimeHostOptions): Plugin
     hostGeneration: read('hostGeneration') as number,
     artifactPath: read('artifactPath') as string,
     factory: read('factory') as PluginRuntimeProcessFactory,
+    runtimeTier: read('runtimeTier', false) as PluginRuntimeTier | undefined,
     resourceLimits: read('resourceLimits', false) as
       | Partial<PluginRuntimeHostResourceLimits>
       | undefined,
@@ -596,6 +602,7 @@ export class PluginRuntimeHost {
 
   private readonly artifactPath: string
   private readonly factory: PluginRuntimeProcessFactory
+  private readonly runtimeTier: PluginRuntimeTier | undefined
   private readonly invalidateAuthority: PluginRuntimeHostOptions['invalidateAuthority']
   private readonly closeResources: PluginRuntimeHostOptions['closeResources']
   private readonly capabilityDispatcher: PluginRuntimeCapabilityDispatcher | null
@@ -660,7 +667,10 @@ export class PluginRuntimeHost {
         typeof options.resolveCurrentActivation !== 'function') ||
       (options.onCrash !== undefined && typeof options.onCrash !== 'function') ||
       (options.onTerminated !== undefined && typeof options.onTerminated !== 'function') ||
-      (options.createNonce !== undefined && typeof options.createNonce !== 'function')
+      (options.createNonce !== undefined && typeof options.createNonce !== 'function') ||
+      (options.runtimeTier !== undefined &&
+        options.runtimeTier !== 'isolated' &&
+        options.runtimeTier !== 'official-shared')
     ) {
       throw new PluginRuntimeHostError('PLUGIN_RUNTIME_HOST_INVALID_OPTIONS')
     }
@@ -687,6 +697,7 @@ export class PluginRuntimeHost {
     }
     this.artifactPath = options.artifactPath
     this.factory = snapshotProcessFactory(options.factory)
+    this.runtimeTier = options.runtimeTier
     this.invalidateAuthority = options.invalidateAuthority
     this.closeResources = options.closeResources
     this.capabilityDispatcher = capabilityDispatcher
@@ -841,10 +852,18 @@ export class PluginRuntimeHost {
 
         let spawned: PluginRuntimeSpawnResult
         try {
-          spawned = await this.factory.spawn({
-            artifactPath: this.artifactPath,
-            resourceLimits: this.resourceLimits
-          })
+          spawned = await this.factory.spawn(
+            this.runtimeTier === undefined
+              ? {
+                  artifactPath: this.artifactPath,
+                  resourceLimits: this.resourceLimits
+                }
+              : {
+                  artifactPath: this.artifactPath,
+                  resourceLimits: this.resourceLimits,
+                  tier: this.runtimeTier
+                }
+          )
         } catch {
           if (this.currentState !== 'starting') {
             throw new PluginRuntimeHostError('PLUGIN_RUNTIME_HOST_CLOSED')
@@ -974,7 +993,7 @@ export class PluginRuntimeHost {
       }
       this.currentState = 'active'
       this.hasActivated = true
-      this.startHeartbeat()
+      this.syncHeartbeatSchedule()
     } catch (error) {
       const stable =
         error instanceof PluginRuntimeHostError
@@ -985,6 +1004,31 @@ export class PluginRuntimeHost {
         graceful: this.currentState !== 'crashed'
       })
       throw stable
+    }
+  }
+
+  private hasPendingBusinessRequests(): boolean {
+    if (this.inboundCapabilities.size > 0) return true
+    for (const pending of this.pending.values()) {
+      if (pending.expectedType !== 'heartbeat-result') return true
+    }
+    return false
+  }
+
+  /**
+   * Demand-driven adaptive heartbeat: armed at `heartbeatIntervalMs` ONLY while business
+   * requests or inbound capabilities are in flight (0 Hz when idle; crash detection while idle
+   * relies on the OS `exit` event).
+   */
+  private syncHeartbeatSchedule(): void {
+    if (this.currentState !== 'active' || this.cleanupPromise) {
+      this.clearHeartbeat()
+      return
+    }
+    if (this.hasPendingBusinessRequests()) {
+      this.startHeartbeat()
+    } else if (!this.heartbeatInFlight) {
+      this.clearHeartbeat()
     }
   }
 
@@ -1004,6 +1048,10 @@ export class PluginRuntimeHost {
     ) {
       return
     }
+    if (!this.hasPendingBusinessRequests()) {
+      this.clearHeartbeat()
+      return
+    }
     let heartbeat!: Promise<void>
     heartbeat = this.request(
       'heartbeat-result',
@@ -1019,7 +1067,10 @@ export class PluginRuntimeHost {
           void this.failProtocol()
           return
         }
-        if (this.heartbeatInFlight === heartbeat) this.heartbeatInFlight = null
+        if (this.heartbeatInFlight === heartbeat) {
+          this.heartbeatInFlight = null
+          this.syncHeartbeatSchedule()
+        }
       },
       () => {
         // Request cancellation owns timeout classification and terminal cleanup.
@@ -1082,6 +1133,9 @@ export class PluginRuntimeHost {
         if (signal.aborted) pending.queuedCancellation = 'PLUGIN_RUNTIME_HOST_CANCELLED'
       }
       this.pending.set(requestId, pending)
+      if (expectedType !== 'heartbeat-result') {
+        this.syncHeartbeatSchedule()
+      }
       try {
         this.controlPort!.postMessage(wireMessage)
         pending.posted = true
@@ -1202,6 +1256,7 @@ export class PluginRuntimeHost {
       cancelled: false
     }
     this.inboundCapabilities.set(message.requestId, active)
+    this.syncHeartbeatSchedule()
     const operation = Promise.resolve().then(() => {
       if (!this.capabilityDispatcher) {
         throw new PluginHostCapabilityError('PLUGIN_HOST_CAPABILITY_RUNTIME_UNAVAILABLE')
@@ -1238,6 +1293,7 @@ export class PluginRuntimeHost {
       return
     }
     this.inboundCapabilities.delete(active.requestId)
+    this.syncHeartbeatSchedule()
 
     if (active.cancelled && outcome.ok && this.resourceDispatcher) {
       const lateResource = this.resourceDispatcher.inspect(outcome.result)
@@ -1260,10 +1316,13 @@ export class PluginRuntimeHost {
         } as const)
       : outcome
     let retainedResource: HostWireResourceDescriptor | null = null
+    let encodedSuccessResult: unknown = undefined
     if (normalized.ok) {
       const successful = normalized
       try {
-        encodeHostWireValue(successful.result, { limits: this.resourceLimits })
+        encodedSuccessResult = encodeHostWireValue(successful.result, {
+          limits: this.resourceLimits
+        })
         if (active.callbackLifetime === 'resource') {
           const resource = this.resourceDispatcher?.inspect(successful.result)
           if (!resource) throw new PluginHostResourceError('PLUGIN_HOST_RESOURCE_UNKNOWN')
@@ -1298,7 +1357,7 @@ export class PluginRuntimeHost {
           type: 'capability-result',
           requestId: active.requestId,
           ok: true,
-          result: normalized.result
+          result: encodedSuccessResult
         }
       : {
           ...this.owner,
@@ -1308,7 +1367,9 @@ export class PluginRuntimeHost {
           error: normalized.error
         }
     try {
-      const wireMessage = this.session.accept('main-to-child', response)
+      const wireMessage = this.session.accept('main-to-child', response, {
+        preEncoded: normalized.ok
+      })
       this.controlPort.postMessage(wireMessage)
     } catch {
       if (retainedResource && this.resourceDispatcher) {
@@ -1330,6 +1391,9 @@ export class PluginRuntimeHost {
     if (!pending) return
     this.pending.delete(requestId)
     this.clearPending(pending)
+    if (pending.expectedType !== 'heartbeat-result') {
+      this.syncHeartbeatSchedule()
+    }
     if (outcome instanceof PluginRuntimeHostError) {
       pending.reject(outcome)
       return

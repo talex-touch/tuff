@@ -28,9 +28,10 @@ import { app, BrowserWindow, dialog, shell, type SaveDialogOptions } from 'elect
 import fse from 'fs-extra'
 import { sleep } from '@talex-touch/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
+import { normalizeLocale } from '@talex-touch/utils/i18n'
 import { spawnSafe } from '@talex-touch/utils/common/utils/safe-shell'
 import { parseManifestPermissions } from '@talex-touch/utils/permission'
-import { PluginStatus } from '@talex-touch/utils/plugin'
+import { PluginStatus, type IPluginFeature } from '@talex-touch/utils/plugin'
 import {
   createUninstallInstallSourceTracker,
   getPluginInstallSourceData,
@@ -55,7 +56,10 @@ import {
 import { performStoreHttpRequest } from '../../service/store-http.service'
 import { discoverNativeBrowsers } from '../../utils/browser-inventory'
 import { createLogger } from '../../utils/logger'
+import { getLocale } from '../../utils/i18n-helper'
 import { tempFileService } from '../../service/temp-file.service'
+import { PluginManifestIndex } from './plugin-manifest-index'
+import { PLUGIN_IDLE_HIBERNATION_MS } from './plugin'
 import type { PluginDataDispositionCoordinator } from './plugin-data-disposition'
 import {
   createProductionPluginDataDispositionCoordinator,
@@ -669,9 +673,98 @@ function createPluginModuleInternal(
     }
   }
 
+  const manifestIndex = new PluginManifestIndex(pluginPath, {
+    locale: normalizeLocale(getLocale()) ?? 'en-US'
+  })
+  const DYNAMIC_FEATURES_CACHE_KEY = 'plugin_dynamic_features_cache'
+  const IDLE_HIBERNATION_CHECK_INTERVAL_MS = 60_000
+  const runningPluginNames = new Set<string>()
+  let idleHibernationTimer: NodeJS.Timeout | null = null
+  let dynamicFeaturesCache: Record<string, { version: string; features: IPluginFeature[] }> = {}
+  let dynamicFeaturesPersistTimer: NodeJS.Timeout | null = null
+
+  const persistDynamicFeaturesCacheNow = async (): Promise<void> => {
+    try {
+      await dbUtils.setPluginData(
+        'internal:plugin-module',
+        DYNAMIC_FEATURES_CACHE_KEY,
+        dynamicFeaturesCache
+      )
+    } catch (error) {
+      logDebug('Failed to persist dynamic features cache:', error)
+    }
+  }
+
+  const schedulePersistDynamicFeaturesCache = (): void => {
+    if (dynamicFeaturesPersistTimer) {
+      clearTimeout(dynamicFeaturesPersistTimer)
+    }
+    dynamicFeaturesPersistTimer = setTimeout(() => {
+      dynamicFeaturesPersistTimer = null
+      void persistDynamicFeaturesCacheNow()
+    }, 1_000)
+    dynamicFeaturesPersistTimer.unref?.()
+  }
+
+  const syncIdleHibernationTimer = (): void => {
+    if (runningPluginNames.size === 0) {
+      if (idleHibernationTimer) {
+        clearInterval(idleHibernationTimer)
+        idleHibernationTimer = null
+      }
+      return
+    }
+    if (idleHibernationTimer) return
+    idleHibernationTimer = setInterval(() => {
+      const now = Date.now()
+      for (const name of [...runningPluginNames]) {
+        const candidate = plugins.get(name)
+        if (!(candidate instanceof TouchPlugin)) {
+          runningPluginNames.delete(name)
+          continue
+        }
+        if (candidate.canHibernate(now, PLUGIN_IDLE_HIBERNATION_MS, active === name)) {
+          void candidate.hibernate()
+        }
+      }
+      syncIdleHibernationTimer()
+    }, IDLE_HIBERNATION_CHECK_INTERVAL_MS)
+    idleHibernationTimer.unref?.()
+  }
+
+  const attachPluginLifecycleHooks = (plugin: TouchPlugin): void => {
+    plugin.setLifecycleHooks({
+      onRuntimeStateChanged: (target, next) => {
+        if (next === 'running') {
+          runningPluginNames.add(target.name)
+        } else {
+          runningPluginNames.delete(target.name)
+        }
+        syncIdleHibernationTimer()
+      },
+      onDynamicFeaturesChanged: (target, dynamicFeatures) => {
+        if (dynamicFeatures.length > 0) {
+          dynamicFeaturesCache[target.name] = {
+            version: target.version,
+            features: dynamicFeatures
+          }
+          schedulePersistDynamicFeaturesCache()
+        } else if (Object.hasOwn(dynamicFeaturesCache, target.name)) {
+          delete dynamicFeaturesCache[target.name]
+          schedulePersistDynamicFeaturesCache()
+        }
+      }
+    })
+  }
+
   const enablePlugin = async (
     pluginName: string,
-    skipPermissionCheck = false
+    skipPermissionCheck = false,
+    options?: {
+      lazy?: boolean
+      persist?: boolean
+      cachedDynamicFeatures?: readonly IPluginFeature[]
+    }
   ): Promise<boolean> => {
     if (pluginDataDispositionCoordinator?.isBlocked(pluginName)) return false
     let plugin = plugins.get(pluginName)
@@ -711,11 +804,22 @@ function createPluginModuleInternal(
       return false
     }
 
-    const success = await plugin.enable()
+    if (plugin instanceof TouchPlugin) {
+      attachPluginLifecycleHooks(plugin)
+    }
+    const success =
+      plugin instanceof TouchPlugin
+        ? await plugin.enable({
+            lazy: options?.lazy,
+            cachedDynamicFeatures: options?.cachedDynamicFeatures
+          })
+        : await plugin.enable()
     emitIssueDelta(plugin)
     if (success) {
       enabledPlugins.add(pluginName)
-      await persistEnabledPlugins()
+      if (options?.persist !== false) {
+        await persistEnabledPlugins()
+      }
       startHealthMonitoringIfNeeded(plugin)
     }
     return success
@@ -850,7 +954,10 @@ function createPluginModuleInternal(
 
       logDebug('Ready to load plugin from disk', pluginTag(pluginName), 'path:', currentPluginPath)
 
-      const runtimeDrift = await inspectPluginRuntimeDrift({ pluginDir: currentPluginPath })
+      const cachedIndexEntry = manifestIndex.getValidEntry(pluginName, currentPluginPath)
+      const runtimeDrift = cachedIndexEntry?.runtimeDriftHealthy
+        ? { status: 'healthy' as const, driftReasons: [] as string[], targetDir: currentPluginPath }
+        : await inspectPluginRuntimeDrift({ pluginDir: currentPluginPath })
       if (runtimeDrift.status === 'drifted') {
         applyPluginPreflightFailure(loadingShell, buildRuntimeDriftPreflightFailure(runtimeDrift), {
           transport,
@@ -868,7 +975,9 @@ function createPluginModuleInternal(
 
       try {
         const loadStartTime = Date.now()
-        const loader = createPluginLoader(pluginName, currentPluginPath)
+        const loader = createPluginLoader(pluginName, currentPluginPath, {
+          indexEntry: cachedIndexEntry ?? undefined
+        })
         const touchPlugin = await loader.load()
         touchPlugin.setRuntime({
           rootPath: path.dirname(pluginPath),
@@ -877,6 +986,20 @@ function createPluginModuleInternal(
         touchPlugin.markLoadStart()
         touchPlugin._performanceMetrics.loadStartTime = loadStartTime // Set actual start time
         touchPlugin.markLoadEnd()
+        attachPluginLifecycleHooks(touchPlugin)
+
+        if (!cachedIndexEntry && touchPlugin.status !== PluginStatus.LOAD_FAILED) {
+          const loadedManifest = loader.getLoadedManifest?.()
+          if (loadedManifest) {
+            manifestIndex.recordPlugin({
+              folderName: pluginName,
+              pluginDir: currentPluginPath,
+              manifest: loadedManifest as unknown as Record<string, unknown>,
+              plugin: touchPlugin,
+              runtimeDriftHealthy: runtimeDrift.status === 'healthy'
+            })
+          }
+        }
 
         const manifestName = touchPlugin.name || pluginName
         const normalizedName = manifestName.trim()
@@ -920,6 +1043,15 @@ function createPluginModuleInternal(
 
         localProvider.trackFile(path.resolve(currentPluginPath, 'README.md'))
         plugins.set(pluginName, touchPlugin)
+        // Destroy the temporary loadingShell's logger manager once replaced so it never leaks timers/refs.
+        try {
+          void loadingShell.logger
+            .getManager()
+            .destroy()
+            .catch(() => undefined)
+        } catch {
+          // Best-effort cleanup of transient loading shell logger
+        }
         syncPluginDeclaredPermissions(touchPlugin)
         syncPermissionMissingIssue(touchPlugin)
         rememberIssueSnapshot(touchPlugin)
@@ -996,6 +1128,9 @@ function createPluginModuleInternal(
       clearPluginDeclaredPermissions(plugin.name)
       clearIssueSnapshot(plugin.name)
       clearPluginLocalizationEntries(plugin.name)
+      runningPluginNames.delete(plugin.name)
+      syncIdleHibernationTimer()
+      manifestIndex.removeEntry(pluginName)
       plugins.delete(pluginName)
       enabledPlugins.delete(pluginName)
 
@@ -1263,7 +1398,35 @@ function createPluginModuleInternal(
   const loadPersistedState = async (): Promise<void> => {
     logModuleInfo('Attempting to load persisted plugin states...')
     try {
-      const data = await dbUtils.getPluginData('internal:plugin-module', 'enabled_plugins')
+      const [data, cachedDynamicData] = await Promise.all([
+        dbUtils.getPluginData('internal:plugin-module', 'enabled_plugins'),
+        dbUtils
+          .getPluginData('internal:plugin-module', DYNAMIC_FEATURES_CACHE_KEY)
+          .catch(() => null)
+      ])
+
+      if (cachedDynamicData && typeof cachedDynamicData.value === 'string') {
+        try {
+          const parsed = JSON.parse(cachedDynamicData.value) as Record<
+            string,
+            { version?: unknown; features?: unknown }
+          >
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            dynamicFeaturesCache = {}
+            for (const [name, entry] of Object.entries(parsed)) {
+              if (entry && typeof entry.version === 'string' && Array.isArray(entry.features)) {
+                dynamicFeaturesCache[name] = {
+                  version: entry.version,
+                  features: entry.features as IPluginFeature[]
+                }
+              }
+            }
+          }
+        } catch {
+          dynamicFeaturesCache = {}
+        }
+      }
+
       if (data && data.value) {
         const enabled = JSON.parse(data.value) as string[]
         enabledPlugins.clear()
@@ -1273,7 +1436,8 @@ function createPluginModuleInternal(
           enabled.map(pluginTag).join(' ')
         )
 
-        for (const pluginName of enabledPlugins) {
+        const enabledBeforeStartup = new Set(enabledPlugins)
+        for (const pluginName of [...enabledPlugins]) {
           const plugin = plugins.get(pluginName)
           logDebug(
             'Checking auto-enable for',
@@ -1285,16 +1449,40 @@ function createPluginModuleInternal(
           )
           if (plugin && plugin.status === PluginStatus.DISABLED) {
             try {
-              logDebug('Auto-enabling plugin', pluginTag(pluginName))
+              const requiresStartupFork =
+                plugin instanceof TouchPlugin && plugin.hasStartupActivation()
+              const cachedEntry = dynamicFeaturesCache[plugin.name]
+              const cachedDynamicFeatures =
+                cachedEntry && cachedEntry.version === plugin.version
+                  ? cachedEntry.features
+                  : undefined
+              logDebug(
+                requiresStartupFork
+                  ? 'Auto-enabling plugin (onStartup eager)'
+                  : 'Auto-enabling plugin (dormant zero-fork)',
+                pluginTag(pluginName)
+              )
 
-              // Go through manager-level enable flow to enforce permission gating.
-              await enablePlugin(pluginName)
+              // Go through manager-level enable flow to enforce permission gating,
+              // keeping persistEnabledPlugins() out of the startup loop.
+              await enablePlugin(pluginName, false, {
+                lazy: !requiresStartupFork,
+                persist: false,
+                cachedDynamicFeatures
+              })
 
               logDebug('Auto-enable complete', pluginTag(pluginName))
             } catch (e) {
               logError('Failed to auto-enable plugin', pluginTag(pluginName), e)
             }
           }
+        }
+
+        const changed =
+          enabledBeforeStartup.size !== enabledPlugins.size ||
+          [...enabledPlugins].some((name) => !enabledBeforeStartup.has(name))
+        if (changed) {
+          await persistEnabledPlugins()
         }
       } else {
         logDebug('No persisted plugin state found in database.')
@@ -1337,9 +1525,19 @@ function createPluginModuleInternal(
           clearInterval(issueFullResyncTimer)
           issueFullResyncTimer = null
         }
+        if (idleHibernationTimer) {
+          clearInterval(idleHibernationTimer)
+          idleHibernationTimer = null
+        }
+        if (dynamicFeaturesPersistTimer) {
+          clearTimeout(dynamicFeaturesPersistTimer)
+          dynamicFeaturesPersistTimer = null
+          void persistDynamicFeaturesCacheNow()
+        }
         logModuleInfo('Watchers closed.')
       })
 
+      manifestIndex.loadSync()
       const initialPlugins = await localProvider.scan()
       if (initialPlugins.length === 0) {
         logModuleInfo('No external plugins installed yet.')
@@ -1440,7 +1638,8 @@ function createPluginModuleInternal(
               await plugin.enable()
             }
           } else if (baseName === 'README.md') {
-            plugin.readme = fse.readFileSync(_path, 'utf-8')
+            const nextReadme = fse.readFileSync(_path, 'utf-8')
+            plugin.invalidateReadmeCache(nextReadme)
 
             transport.broadcast(PluginEvents.push.reloadReadme, {
               source: 'disk',
@@ -1498,6 +1697,8 @@ function createPluginModuleInternal(
           logModuleInfo('File watcher ready for changes.', pluginPath)
           logDebug(`Waiting for ${initialLoadPromises.length} initial plugin load operation(s)...`)
           await Promise.allSettled(initialLoadPromises)
+          manifestIndex.pruneRemoved(new Set(plugins.keys()))
+          void manifestIndex.flushIfDirty()
           logModuleInfo('All initial plugins loaded.')
           await loadPersistedState()
         },
@@ -2667,7 +2868,10 @@ export class PluginModule extends BaseModule {
       })
     this.runtimeService = new PluginRuntimeService({
       artifactPath: resolvePluginRuntimeArtifactPath(),
-      factory: new ElectronPluginRuntimeProcessFactory(),
+      factory: new ElectronPluginRuntimeProcessFactory({
+        standbyPool: true,
+        officialSharedHost: true
+      }),
       keyManager: ioRuntime.transport.keyManager,
       capabilityDefinitions: Object.freeze([
         ...this.pluginBusinessCapabilities.definitions,

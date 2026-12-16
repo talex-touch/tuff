@@ -681,8 +681,14 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
     }
 
     try {
-      const result = await plugin.triggerFeature(feature, query)
-      await plugin.triggerInputChanged(feature, query)
+      const result =
+        typeof plugin.triggerActiveFeatureInput === 'function'
+          ? await plugin.triggerActiveFeatureInput(feature, query)
+          : await (async () => {
+              const triggerResult = await plugin.triggerFeature(feature, query)
+              await plugin.triggerInputChanged(feature, query)
+              return triggerResult
+            })()
 
       // `accepted` is the execution outcome here; the input handler keeps its boolean contract of
       // "did the feature handle this input", so a failed run is the only `false`.
@@ -712,6 +718,10 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
       }
 
       const plugin = pluginModule.pluginManager!.plugins.get(pluginName) as TouchPlugin | undefined
+
+      if (plugin && typeof plugin.ensureRuntimeActive === 'function') {
+        await plugin.ensureRuntimeActive()
+      }
 
       if (plugin?.pluginLifecycle?.onItemAction) {
         const actionStartTime = Date.now()
@@ -879,6 +889,9 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
       this.engine.activateProviders([activation])
 
       try {
+        if (typeof (plugin as TouchPlugin).ensureRuntimeActive === 'function') {
+          await (plugin as TouchPlugin).ensureRuntimeActive()
+        }
         await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
       } catch (error) {
         pluginFeaturesLog.error('[PluginFeaturesAdapter] webcontent feature execute failed:', error)

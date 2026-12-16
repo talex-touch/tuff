@@ -20,5 +20,13 @@ export {
   ShortcutTriggerManager,
   shortcutTriggerManager
 } from './shortcut-trigger'
+export {
+  buildThinDivisionBoxShellHtml,
+  buildThinDivisionBoxShellUrl,
+  isSingleProcessDeclarativeConfig,
+  resolveDivisionBoxShellMode,
+  resolveLeanCoreBoxRendererPath,
+  type DivisionBoxShellMode
+} from './thin-shell'
 export { DivisionBoxWindowPool, windowPool } from './window-pool'
 export * from '@talex-touch/utils' // Re-export shared types

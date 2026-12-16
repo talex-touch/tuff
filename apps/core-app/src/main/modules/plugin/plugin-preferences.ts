@@ -959,6 +959,12 @@ export class PluginDeclarativeUiCoordinator {
       ? redactFormValuesForLog(activeFormSpec, request.values)
       : Object.fromEntries(Object.keys(request.values).map((key) => [key, '[REDACTED]']))
 
+    const ensureRuntimeActive = (plugin as { ensureRuntimeActive?: () => Promise<boolean> })
+      .ensureRuntimeActive
+    if (typeof ensureRuntimeActive === 'function') {
+      await ensureRuntimeActive.call(plugin)
+    }
+
     const rawLifecycle = plugin.getFeatureLifeCycle?.()
     const onFormSubmit =
       rawLifecycle && typeof rawLifecycle === 'object'
