@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use napi::Either;
-use napi::bindgen_prelude::{Float32Array, Function};
+use napi::bindgen_prelude::{Float32Array, Function, Null};
 use napi::threadsafe_function::{ThreadsafeCallContext, ThreadsafeFunctionCallMode};
 use napi::{Env, Error, Result, Status, Task};
 use napi_derive::napi;
@@ -475,8 +475,8 @@ pub struct JsUnifiedItemInput {
     pub id: String,
     pub provider_bit: Option<f64>,
     pub title: String,
-    pub subtitle: Option<String>,
-    pub path: Option<String>,
+    pub subtitle: Option<Either<String, Null>>,
+    pub path: Option<Either<String, Null>>,
     pub aliases: Option<Vec<String>>,
     pub keywords: Option<Vec<String>>,
     pub kind_bias: Option<f64>,
@@ -876,13 +876,21 @@ pub fn js_f64_to_u64_bits(val: f64) -> u64 {
     val.min(MAX_JS_SAFE_INT).floor() as u64
 }
 
+#[inline]
+fn nullable_string(value: Option<Either<String, Null>>) -> Option<String> {
+    match value {
+        Some(Either::A(s)) => Some(s),
+        _ => None,
+    }
+}
+
 pub fn to_unified_item_input(
     item: JsUnifiedItemInput,
     override_provider_bit: Option<u64>,
 ) -> UnifiedItemInput {
     let provider_bit = override_provider_bit
         .unwrap_or_else(|| item.provider_bit.map(js_f64_to_u64_bits).unwrap_or(0));
-    let subtitle = item.subtitle.or(item.path);
+    let subtitle = nullable_string(item.subtitle).or_else(|| nullable_string(item.path));
     let mut aliases = item.aliases.unwrap_or_default();
     if let Some(keywords) = item.keywords {
         aliases.extend(keywords);

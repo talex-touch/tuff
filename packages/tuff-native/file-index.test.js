@@ -967,13 +967,50 @@ test('UnifiedSearchArena executes multi-provider parallel recall, exact Tuff tie
   const typo = await unified.search('chrone', { limit: 5 })
   assert.ok(typo.items.some(h => h.id === 'app:chrome' && h.matchKind === 'typo'))
 
-  // Upsert + remove provider items
-  await unified.upsertProviderItemsAsync(COMMAND, [
-    { id: 'cmd:palette', title: 'Command Palette', aliases: ['palette'] },
+  // Upsert + remove provider items (including nullable subtitle/path matching file-index.d.ts)
+  await unified.replaceProviderItemsAsync(PLUGIN_FEATURE, [
+    {
+      id: 'feat:json',
+      title: 'JSON Formatter',
+      subtitle: null,
+      path: null,
+      keywords: ['json', 'pretty'],
+      kindBias: 20,
+      usageScore: 10,
+    },
+    {
+      id: 'feat:fallback-path',
+      title: 'Path Fallback Feature',
+      subtitle: null,
+      path: '/Applications/Fallback.app',
+    },
   ])
+  await unified.upsertProviderItemsAsync(COMMAND, [
+    {
+      id: 'cmd:palette',
+      title: 'Command Palette',
+      subtitle: null,
+      path: null,
+      aliases: ['palette'],
+    },
+    {
+      id: 'cmd:explicit-sub',
+      title: 'Explicit Subtitle Cmd',
+      subtitle: 'Runs command',
+      path: null,
+    },
+  ])
+  const nullSubHit = await unified.search('Command Palette', { providerMask: COMMAND, limit: 5 }, null)
+  assert.equal(nullSubHit.items[0].id, 'cmd:palette')
+  assert.equal(nullSubHit.items[0].subtitle, '')
+
+  const fallbackPathHit = unified.searchSync('Path Fallback Feature', { providerMask: PLUGIN_FEATURE, limit: 5 }, null)
+  assert.equal(fallbackPathHit.items[0].id, 'feat:fallback-path')
+  assert.equal(fallbackPathHit.items[0].subtitle, '/Applications/Fallback.app')
+
   const afterRm = await unified.removeProviderItemsAsync(COMMAND, ['cmd:reload'])
   assert.equal(afterRm.pinnedCount, 0)
-  assert.equal(afterRm.providerCounts[String(COMMAND)], 1)
+  assert.equal(afterRm.providerCounts[String(COMMAND)], 2)
 
   // Cooperative NativeCancelToken cancellation
   const token = nativeFileIndex.createNativeCancelToken()
