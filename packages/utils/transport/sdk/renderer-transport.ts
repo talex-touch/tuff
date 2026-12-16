@@ -5,8 +5,11 @@
 
 import type { TuffEvent } from '../event/types'
 import type {
+  TransportBatchRequest,
+  TransportBatchResponse,
   TransportPortConfirmPayload,
   TransportPortEnvelope,
+  TransportPortScope,
   TransportPortUpgradeRequest,
   TransportPortUpgradeResponse,
 } from '../events'
@@ -18,6 +21,7 @@ import type {
   TransportPortHandle,
   TransportPortOpenOptions,
 } from '../types'
+import { hasWindow } from '../../env'
 import { useChannel } from '../../renderer/hooks/use-channel'
 import { findCloneIssue, isCloneError, summarizeClonePayload } from '../../common/utils/clone-diagnostics'
 import { assertTuffEvent, isTuffEvent } from '../event/builder'
@@ -26,7 +30,13 @@ import {
   isTransportPortConfirmPayload,
   subscribeTransportPortHandoff,
 } from '../port-handoff'
-import { isPortChannelEnabled } from './port-policy'
+import {
+  TRANSPORT_BATCH_DISPATCH_EVENT,
+  TRANSPORT_MUX_CHANNEL,
+  UNIFIED_RPC_INVOKE_CHANNEL,
+} from './constants'
+import { MuxPortClient } from './mux-client'
+import { isMuxPortEnabled, isPortChannelEnabled } from './port-policy'
 import { startClientStream } from './stream/client-runtime'
 
 interface CacheEntry {
@@ -139,7 +149,20 @@ function resolveInvokeSender(): ((eventName: string, payload?: unknown) => Promi
     return null
   }
 
-  return invoke.bind(electron.ipcRenderer)
+  const bound = invoke.bind(electron.ipcRenderer)
+  return (eventName: string, payload?: unknown) =>
+    bound(UNIFIED_RPC_INVOKE_CHANNEL, { event: eventName, payload })
+}
+
+function isValidBatchResponse(
+  value: unknown,
+  expectedEvent: string,
+): value is TransportBatchResponse {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const record = value as { event?: unknown, results?: unknown }
+  return record.event === expectedEvent && Array.isArray(record.results)
 }
 interface IpcRendererLike {
   on?: (channel: string, listener: (event: any, ...args: any[]) => void) => void
@@ -231,6 +254,9 @@ export class TuffRendererTransport implements ITuffTransport {
   private queuedPortConfirms = new Map<string, QueuedPortConfirm>()
   private abandonedPorts = new Map<string, number>()
   private portListenerCleanup: (() => void) | null = null
+  private muxClient: MuxPortClient | null = null
+  private muxConnecting: Promise<boolean> | null = null
+  private muxWarmupAttempted = false
 
   /**
    * Get the channel instance, initializing it lazily on first access.
@@ -269,15 +295,158 @@ export class TuffRendererTransport implements ITuffTransport {
     this.cache.set(cacheKey, { value, expiresAt })
   }
 
+  private dispatchMuxNotification(eventName: string, payload: unknown): void {
+    const handlers = this.handlers.get(eventName)
+    if (!handlers || handlers.size === 0) {
+      return
+    }
+    handlers.forEach((handler) => {
+      Promise.resolve(handler(payload)).catch((error) => {
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        console.error(`[TuffTransport] Mux handler error for "${eventName}":`, errorMessage)
+      })
+    })
+  }
+
+  private attachMuxClient(portId: string, port: MessagePort): MuxPortClient {
+    if (this.muxClient && this.muxClient.portId !== portId) {
+      this.muxClient.close('replaced')
+    }
+    const client = new MuxPortClient({
+      portId,
+      port,
+      onNotify: (eventName, payload) => {
+        this.dispatchMuxNotification(eventName, payload)
+      },
+      onClose: () => {
+        if (this.muxClient === client) {
+          this.muxClient = null
+        }
+      },
+    })
+    this.muxClient = client
+    return client
+  }
+
+  get isMuxPortActive(): boolean {
+    return Boolean(this.muxClient?.isAlive)
+  }
+
+  /**
+   * Establishes (or reuses) this WebContents's single persistent bidirectional multiplexed
+   * MessagePort (`transport:mux:v1`). Returns `true` when ready, or `false` on clean fallback.
+   */
+  async connectMuxPort(options: { timeoutMs?: number; scope?: TransportPortScope } = {}): Promise<boolean> {
+    if (this.destroyed || !isMuxPortEnabled()) {
+      return false
+    }
+    if (this.muxClient?.isAlive) {
+      return true
+    }
+    if (this.muxConnecting) {
+      return await this.muxConnecting
+    }
+
+    const timeoutMs = options.timeoutMs ?? STREAM_PORT_TIMEOUT_MS
+    const scope = options.scope ?? 'window'
+    this.muxConnecting = (async () => {
+      try {
+        if (!this.ensurePortListener()) {
+          return false
+        }
+        const response = await this.upgrade({
+          channel: TRANSPORT_MUX_CHANNEL,
+          scope,
+        })
+        if (!response.accepted || !response.portId) {
+          return false
+        }
+        const record = await this.waitForPortConfirm(
+          response.portId,
+          TRANSPORT_MUX_CHANNEL,
+          timeoutMs,
+        )
+        if (!record || this.destroyed) {
+          try {
+            record?.port.close()
+          }
+          catch {}
+          return false
+        }
+        // Wait for the main-side confirm ack before sending the very first mux frame
+        // so `record.confirmed === true` is guaranteed on the server side.
+        await this.send(TransportEvents.port.confirm, record.payload, { immediate: true }).catch(() => {})
+        if (this.destroyed) {
+          try {
+            record.port.close()
+          }
+          catch {}
+          return false
+        }
+        this.attachMuxClient(record.payload.portId, record.port)
+        return true
+      }
+      catch {
+        return false
+      }
+      finally {
+        this.muxConnecting = null
+      }
+    })()
+
+    return await this.muxConnecting
+  }
+
+  private maybeWarmupMuxPort(): void {
+    if (this.destroyed || this.muxWarmupAttempted || this.muxClient?.isAlive || !isMuxPortEnabled()) {
+      return
+    }
+    if (!hasWindow() || !resolveIpcRenderer()) {
+      return
+    }
+    this.muxWarmupAttempted = true
+    void this.connectMuxPort().catch(() => {})
+  }
+
   private async sendRaw<TReq, TRes>(
     eventName: string,
     payload?: TReq | void,
     timeout?: number,
     fireAndForget?: boolean,
+    transferOptions?: { transfer?: Transferable[], autoTransfer?: boolean },
   ): Promise<TRes> {
     if (this.destroyed) {
       throw new Error(`[TuffTransport] Renderer transport has been destroyed; cannot send "${eventName}".`)
     }
+
+    const isPortControlEvent = eventName.startsWith('transport:port:')
+    if (!isPortControlEvent) {
+      this.maybeWarmupMuxPort()
+    }
+
+    if (!isPortControlEvent && this.muxClient?.isAlive) {
+      if (fireAndForget) {
+        if (this.muxClient.sendNotify(eventName, payload, transferOptions)) {
+          return undefined as TRes
+        }
+      }
+      else {
+        try {
+          return await this.muxClient.sendRequest<TRes>(eventName, payload, {
+            timeoutMs: timeout,
+            transfer: transferOptions?.transfer,
+            autoTransfer: transferOptions?.autoTransfer,
+          })
+        }
+        catch (muxError) {
+          // If the mux port died before delivering, fall back cleanly to the channel bridge.
+          if (this.muxClient?.isAlive) {
+            throw muxError
+          }
+        }
+      }
+    }
+
     const invoke = fireAndForget ? null : this.getInvokeSender()
     if (invoke) {
       if (payload !== undefined) {
@@ -287,8 +456,8 @@ export class TuffRendererTransport implements ITuffTransport {
     }
 
     const shouldPassPayload = payload !== undefined
-    const channelOptions =
-      timeout !== undefined || fireAndForget
+    const channelOptions
+      = timeout !== undefined || fireAndForget
         ? {
             ...(timeout !== undefined ? { timeout } : {}),
             ...(fireAndForget ? { fireAndForget: true } : {}),
@@ -369,6 +538,9 @@ export class TuffRendererTransport implements ITuffTransport {
         shouldPassPayload ? payload : undefined,
         options?.timeout,
         options?.fireAndForget,
+        options?.transfer || options?.autoTransfer
+          ? { transfer: options.transfer, autoTransfer: options.autoTransfer }
+          : undefined,
       )
       if (cacheConfig && cacheKey !== null) {
         this.writeCache(cacheKey, result, cacheConfig.ttlMs)
@@ -507,25 +679,113 @@ export class TuffRendererTransport implements ITuffTransport {
       return
     }
 
+    const entries = queue.mergeStrategy === 'dedupe'
+      ? Array.from(queue.dedupe.values())
+      : queue.queue
+    if (entries.length === 0) {
+      return
+    }
+    if (entries.length === 1) {
+      await this.flushEntry(eventName, entries[0])
+      return
+    }
+
+    // Wire-level BatchFrame dispatch (#867): send all N entries in 1 single wire RTT.
+    // Main executes `queue` strictly sequentially and `dedupe` concurrently.
+    const batchRequest: TransportBatchRequest = {
+      event: eventName,
+      mergeStrategy: queue.mergeStrategy,
+      requests: entries.map((entry, idx) => ({
+        id: String(idx),
+        payload: entry.payload,
+      })),
+    }
+
+    const dispatched = await this.tryDispatchWireBatch(eventName, batchRequest, entries)
+    if (dispatched) {
+      return
+    }
+
+    // Clean fallback when talking to a legacy/minimal mock channel that does not implement
+    // `transport:batch:dispatch`: preserve strict sequential ordering for `queue` and
+    // concurrent dispatch for `dedupe`.
     if (queue.mergeStrategy === 'dedupe') {
-      const entries = Array.from(queue.dedupe.values())
       await Promise.all(entries.map(entry => this.flushEntry(eventName, entry)))
       return
     }
 
-    // Sequential on purpose, and it costs latency: N queued sends become N serialised
-    // round-trips, which for a pure read is worse than not batching at all (#866).
-    //
-    // Promise.all here would reorder them, and the events using this strategy include
-    // BoxItemEvents.upsert / delete and plugin log writes - a delete overtaking its own upsert is
-    // a corruption, not a slow response. Ordering is what `queue` means; see BatchMergeStrategy.
-    //
-    // Real batching - one round-trip carrying all N, order preserved inside it - needs the
-    // BatchPayload envelope in transport/types.ts, which has no main-process handler (#867).
-    await queue.queue.reduce<Promise<void>>(
+    await entries.reduce<Promise<void>>(
       (promise, entry) => promise.then(() => this.flushEntry(eventName, entry)),
       Promise.resolve(),
     )
+  }
+
+  private async tryDispatchWireBatch<TRes>(
+    eventName: string,
+    batchRequest: TransportBatchRequest,
+    entries: BatchEntry<TRes>[],
+  ): Promise<boolean> {
+    if (this.destroyed) {
+      const err = new Error(`[TuffTransport] Renderer transport has been destroyed; cannot send "${eventName}".`)
+      for (const entry of entries) {
+        for (const { reject } of entry.resolvers) {
+          reject(err)
+        }
+      }
+      return true
+    }
+
+    let response: unknown
+    try {
+      if (this.muxClient?.isAlive) {
+        response = await this.muxClient.sendBatch(batchRequest)
+      }
+      else {
+        response = await this.sendRaw<TransportBatchRequest, TransportBatchResponse>(
+          TRANSPORT_BATCH_DISPATCH_EVENT,
+          batchRequest,
+        )
+      }
+    }
+    catch {
+      return false
+    }
+
+    if (!isValidBatchResponse(response, eventName)) {
+      return false
+    }
+
+    const resultById = new Map<string, (typeof response.results)[number]>()
+    for (const item of response.results) {
+      resultById.set(item.id, item)
+    }
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      const result = resultById.get(String(i))
+      if (!result) {
+        const missingErr = new Error(`[TuffTransport] Missing batch result for "${eventName}" (#${i})`)
+        for (const { reject } of entry.resolvers) {
+          reject(missingErr)
+        }
+        continue
+      }
+      if (result.error !== undefined) {
+        const wrapped = Object.assign(
+          new Error(`[TuffTransport] Failed to send "${eventName}": ${result.error}`),
+          result.errorCode ? { code: result.errorCode } : {},
+        )
+        for (const { reject } of entry.resolvers) {
+          reject(wrapped)
+        }
+        continue
+      }
+      for (const { resolve } of entry.resolvers) {
+        resolve(result.data as TRes)
+      }
+    }
+
+    return true
   }
 
   private formatPortErrorMessage(error?: unknown): string | null {
@@ -555,6 +815,18 @@ export class TuffRendererTransport implements ITuffTransport {
   }
 
   private ensurePortListener(): boolean {
+    if (this.muxClient) {
+      const muxPortId = this.muxClient.portId
+      this.muxClient.close('transport_destroy')
+      this.muxClient = null
+      void this.send(TransportEvents.port.close, {
+        channel: TRANSPORT_MUX_CHANNEL,
+        portId: muxPortId,
+        reason: 'transport_destroy',
+      }).catch(() => {})
+    }
+    this.muxConnecting = null
+
     if (this.portListenerCleanup) {
       return true
     }
@@ -1055,12 +1327,17 @@ export class TuffRendererTransport implements ITuffTransport {
       throw new Error('[TuffTransport] Channel does not support event registration')
     }
 
+    this.maybeWarmupMuxPort()
+
     return await startClientStream(
       {
         streamControllers: this.streamControllers,
         send: (eventName: string, streamPayload?: unknown) => this.channel.send(eventName, streamPayload),
         registerChannel: (eventName: string, handler: (raw: unknown) => void) => this.channel.regChannel!(eventName, handler),
         openPort: options.port === false ? undefined : this.openPort.bind(this),
+        getActiveMuxStreamBridge: options.port === false
+          ? undefined
+          : () => (this.muxClient?.isAlive ? this.muxClient.asStreamBridge() : null),
         logPortFallback: this.logPortFallback.bind(this),
         streamPortTimeoutMs: STREAM_PORT_TIMEOUT_MS,
       },
@@ -1161,6 +1438,18 @@ export class TuffRendererTransport implements ITuffTransport {
     }
     this.channelCleanups.clear()
     this.handlers.clear()
+
+    if (this.muxClient) {
+      const muxPortId = this.muxClient.portId
+      this.muxClient.close('transport_destroy')
+      this.muxClient = null
+      void this.send(TransportEvents.port.close, {
+        channel: TRANSPORT_MUX_CHANNEL,
+        portId: muxPortId,
+        reason: 'transport_destroy',
+      }).catch(() => {})
+    }
+    this.muxConnecting = null
 
     if (this.portListenerCleanup) {
       this.portListenerCleanup()

@@ -19,7 +19,9 @@ import {
   isTransportPortConfirmPayload,
   subscribeTransportPortHandoff,
 } from '../port-handoff'
-import { isPortChannelEnabled } from './port-policy'
+import { TRANSPORT_MUX_CHANNEL } from './constants'
+import { MuxPortClient } from './mux-client'
+import { isMuxPortEnabled, isPortChannelEnabled } from './port-policy'
 import { startClientStream } from './stream/client-runtime'
 
 interface IpcRendererLike {
@@ -179,8 +181,105 @@ export class TuffPluginTransport implements ITuffTransport {
   private abandonedPorts = new Map<string, number>()
   private portListenerCleanup: (() => void) | null = null
   private portEventSubscriptions = new Map<string, PortEventSubscription>()
+  private muxClient: MuxPortClient | null = null
+  private muxConnecting: Promise<boolean> | null = null
+  private destroyed = false
 
   constructor(private readonly channel: PluginChannelLike) {}
+
+  private dispatchMuxNotification(eventName: string, payload: unknown): void {
+    const handlers = this.handlers.get(eventName)
+    if (!handlers || handlers.size === 0) {
+      return
+    }
+    handlers.forEach((handler) => {
+      Promise.resolve(handler(payload)).catch((error) => {
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        console.error(`[TuffPluginTransport] Mux handler error for "${eventName}":`, errorMessage)
+      })
+    })
+  }
+
+  get isMuxPortActive(): boolean {
+    return Boolean(this.muxClient?.isAlive)
+  }
+
+  /**
+   * Connects a persistent plugin-scoped multiplexed `MessagePort` bound to this surface's
+   * authoritative `PluginActivationIdentity`.
+   */
+  async connectMuxPort(options: { timeoutMs?: number } = {}): Promise<boolean> {
+    if (this.destroyed || !isMuxPortEnabled()) {
+      return false
+    }
+    if (this.muxClient?.isAlive) {
+      return true
+    }
+    if (this.muxConnecting) {
+      return await this.muxConnecting
+    }
+
+    const timeoutMs = options.timeoutMs ?? PORT_CONFIRM_TIMEOUT_MS
+    this.muxConnecting = (async () => {
+      try {
+        if (!this.ensurePortListener()) {
+          return false
+        }
+        const pluginName = resolvePluginName()
+        const scope = pluginName ? 'plugin' : 'window'
+        const response = await this.upgrade({
+          channel: TRANSPORT_MUX_CHANNEL,
+          scope,
+          plugin: pluginName,
+        })
+        if (!response.accepted || !response.portId) {
+          return false
+        }
+        const record = await this.waitForPortConfirm(
+          response.portId,
+          TRANSPORT_MUX_CHANNEL,
+          timeoutMs,
+        )
+        if (!record || this.destroyed) {
+          try {
+            record?.port.close()
+          }
+          catch {}
+          return false
+        }
+        await this.send(TransportEvents.port.confirm, record.payload).catch(() => {})
+        if (this.destroyed) {
+          try {
+            record.port.close()
+          }
+          catch {}
+          return false
+        }
+        const client = new MuxPortClient({
+          portId: record.payload.portId,
+          port: record.port,
+          onNotify: (eventName, payload) => {
+            this.dispatchMuxNotification(eventName, payload)
+          },
+          onClose: () => {
+            if (this.muxClient === client) {
+              this.muxClient = null
+            }
+          },
+        })
+        this.muxClient = client
+        return true
+      }
+      catch {
+        return false
+      }
+      finally {
+        this.muxConnecting = null
+      }
+    })()
+
+    return await this.muxConnecting
+  }
 
   async send<TReq, TRes>(
     event: TuffEvent<TReq, TRes> | TuffEvent<void, TRes>,
@@ -220,7 +319,31 @@ export class TuffPluginTransport implements ITuffTransport {
     }
 
     const shouldPassPayload = payload !== undefined
-    const result = await sender(eventName, shouldPassPayload ? payload : undefined)
+    let result: unknown
+    const isPortControlEvent = eventName.startsWith('transport:port:')
+    if (!isPortControlEvent && this.muxClient?.isAlive) {
+      if (options?.fireAndForget && this.muxClient.sendNotify(eventName, shouldPassPayload ? payload : undefined)) {
+        result = undefined
+      }
+      else {
+        try {
+          result = await this.muxClient.sendRequest(eventName, shouldPassPayload ? payload : undefined, {
+            timeoutMs: options?.timeout,
+            transfer: options?.transfer,
+            autoTransfer: options?.autoTransfer,
+          })
+        }
+        catch (muxError) {
+          if (this.muxClient?.isAlive) {
+            throw muxError
+          }
+          result = await sender(eventName, shouldPassPayload ? payload : undefined)
+        }
+      }
+    }
+    else {
+      result = await sender(eventName, shouldPassPayload ? payload : undefined)
+    }
     if (cacheConfig && cacheKey !== null) {
       const expiresAt = typeof cacheConfig.ttlMs === 'number' && Number.isFinite(cacheConfig.ttlMs)
         ? Date.now() + Math.max(0, cacheConfig.ttlMs)
@@ -727,6 +850,9 @@ export class TuffPluginTransport implements ITuffTransport {
         send: (eventName: string, streamPayload?: unknown) => sender(eventName, streamPayload),
         registerChannel,
         openPort: options.port === false ? undefined : this.openPort.bind(this),
+        getActiveMuxStreamBridge: options.port === false
+          ? undefined
+          : () => (this.muxClient?.isAlive ? this.muxClient.asStreamBridge() : null),
         logPortFallback: this.logPortIssue.bind(this),
       },
       event.toEventName(),
@@ -781,6 +907,19 @@ export class TuffPluginTransport implements ITuffTransport {
   }
 
   destroy(): void {
+    this.destroyed = true
+    if (this.muxClient) {
+      const muxPortId = this.muxClient.portId
+      this.muxClient.close('transport_destroy')
+      this.muxClient = null
+      void this.send(TransportEvents.port.close, {
+        channel: TRANSPORT_MUX_CHANNEL,
+        portId: muxPortId,
+        reason: 'transport_destroy',
+      }).catch(() => {})
+    }
+    this.muxConnecting = null
+
     for (const controller of Array.from(this.streamControllers.values())) {
       controller.cancel()
     }

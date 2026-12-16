@@ -146,6 +146,7 @@ import type {
   CoreBoxSetPinnedResponse,
   CoreBoxSetPositionOffsetRequest,
   CoreBoxSetPositionOffsetResponse,
+  CoreBoxSummonPayload,
   CoreBoxTogglePinRequest,
   CoreBoxTogglePinResponse,
   CoreBoxTriggerPayload,
@@ -361,6 +362,8 @@ import type {
   PluginApiGetPathsResponse,
   PluginApiGetPerformanceRequest,
   PluginApiGetPerformanceResponse,
+  PluginApiGetReadmeRequest,
+  PluginApiGetReadmeResponse,
   PluginApiGetRequest,
   PluginApiGetResponse,
   PluginApiGetRuntimeStatsRequest,
@@ -552,6 +555,8 @@ import type {
 } from './types/store'
 
 import type {
+  TransportBatchRequest,
+  TransportBatchResponse,
   TransportPortClosePayload,
   TransportPortConfirmPayload,
   TransportPortErrorPayload,
@@ -1071,6 +1076,12 @@ export const CoreBoxEvents = {
      * Notify renderer about CoreBox visibility or entrance mode changes.
      */
     trigger: defineEvent('core-box').module('ui').event('trigger').define<CoreBoxTriggerPayload, void>(),
+
+    /**
+     * Atomic summon event coalescing visibility, shortcut trigger, focus session id,
+     * and optional latest clipboard snapshot into a single main->renderer frame.
+     */
+    summon: defineEvent('core-box').module('ui').event('summon').define<CoreBoxSummonPayload, void>(),
 
     /**
      * Notify renderer that CoreBox was triggered by shortcut.
@@ -1787,6 +1798,11 @@ export const PluginEvents = {
       .module('api')
       .event('get-manifest')
       .define<PluginApiGetManifestRequest, PluginApiGetManifestResponse>(),
+
+    getReadme: defineEvent('plugin')
+      .module('api')
+      .event('get-readme')
+      .define<PluginApiGetReadmeRequest, PluginApiGetReadmeResponse>(),
 
     saveManifest: defineEvent('plugin')
       .module('api')
@@ -2752,6 +2768,15 @@ export const TransportEvents = {
      * Report MessagePort transport errors.
      */
     error: defineEvent('transport').module('port').event('error').define<TransportPortErrorPayload, void>(),
+  },
+  batch: {
+    /**
+     * Dispatch a wire-level BatchFrame carrying N queued/deduped requests in a single round-trip (#867).
+     */
+    dispatch: defineEvent('transport')
+      .module('batch')
+      .event('dispatch')
+      .define<TransportBatchRequest, TransportBatchResponse>(),
   },
 } as const
 

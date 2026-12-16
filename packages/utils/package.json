@@ -18,6 +18,7 @@
   ],
   "main": "index.ts",
   "module": "./index.ts",
+  "sideEffects": false,
   "files": [
     "LICENSE",
     "account",

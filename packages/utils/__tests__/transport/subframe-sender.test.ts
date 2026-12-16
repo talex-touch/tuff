@@ -50,7 +50,7 @@ describe('the invoke path applies it', () => {
     )
 
     const guard = source.indexOf('if (isSubframeSender(event))')
-    const lookup = source.indexOf('const active = invokeHandlers.get(eventName)')
+    const lookup = source.indexOf('const active = unifiedHandlers.get(eventName)')
 
     expect(guard).toBeGreaterThan(-1)
     expect(lookup).toBeGreaterThan(-1)

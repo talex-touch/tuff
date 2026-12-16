@@ -65,6 +65,34 @@ export function detectChannelSendSuspension(
 let freezeEpoch = 0
 let freezeListenerAttached = false
 
+let cachedCaptureIpcStacks: boolean | null = null
+
+function shouldCaptureIpcStacks(): boolean {
+  if (typeof globalThis !== 'undefined') {
+    const g = globalThis as {
+      __TUFF_IPC_CAPTURE_STACKS__?: boolean
+      process?: { env?: Record<string, string | undefined> }
+    }
+    if (typeof g.__TUFF_IPC_CAPTURE_STACKS__ === 'boolean') {
+      return g.__TUFF_IPC_CAPTURE_STACKS__
+    }
+    const envVal = g.process?.env?.TUFF_IPC_CAPTURE_STACKS?.trim().toLowerCase()
+    if (envVal !== undefined) {
+      return envVal === '1' || envVal === 'true' || envVal === 'yes' || envVal === 'on'
+    }
+  }
+  if (cachedCaptureIpcStacks !== null) {
+    return cachedCaptureIpcStacks
+  }
+  const preloadFlag = (
+    typeof window !== 'undefined'
+      ? (window as { api?: { captureIpcStacks?: boolean } }).api?.captureIpcStacks
+      : undefined
+  )
+  cachedCaptureIpcStacks = preloadFlag === true
+  return cachedCaptureIpcStacks
+}
+
 function ensureFreezeListener(): void {
   if (freezeListenerAttached) return
   if (!hasDocument() || typeof document.addEventListener !== 'function') {
@@ -199,12 +227,15 @@ class TouchChannel implements TouchClientChannelLike {
       return this.pendingMap.get(id)?.(rawData)
     }
 
+    const expectsReply = Boolean(rawData.sync)
+
     this.channelMap.get(rawData.name)?.forEach((func) => {
       let replySent = false
       const handInData: StandardChannelData & { replySent?: boolean } = {
         reply: (code: ChannelDataCode, data: unknown) => {
           if (replySent) return
           replySent = true
+          if (!rawData.sync) return
           ipcRenderer.send(
             RAW_MAIN_PROCESS_CHANNEL,
             this.__parse_sender(code, rawData, data, rawData.sync)
@@ -214,6 +245,15 @@ class TouchChannel implements TouchClientChannelLike {
       }
 
       const res = func(handInData)
+
+      // One-way main->renderer broadcasts / notifications carry no `sync` correlation;
+      // never emit phantom echo replies back to the main process.
+      if (!expectsReply) {
+        if (res instanceof Promise) {
+          void res.catch(() => {})
+        }
+        return
+      }
 
       if (res instanceof Promise) {
         res
@@ -344,9 +384,10 @@ class TouchChannel implements TouchClientChannelLike {
     const startedWallAt = Date.now()
     const startedFreezeEpoch = freezeEpoch
     const startedWhileHidden = hasDocument() && Boolean(document.hidden)
-    const stackHolder = new Error()
+    const stackHolder = shouldCaptureIpcStacks() ? new Error() : null
     let formattedStack: string | undefined
     const getStack = () => {
+      if (!stackHolder) return undefined
       if (formattedStack === undefined) {
         formattedStack = stackHolder.stack
       }

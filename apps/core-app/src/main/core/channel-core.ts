@@ -1,17 +1,16 @@
 import type { PluginActivationIdentity } from '@talex-touch/utils/transport/main'
-import type { WebContentsView } from 'electron'
+import type { MessagePortMain, WebContentsView } from 'electron'
 import type { TalexTouch } from '../types'
-import { Buffer } from 'node:buffer'
 import { randomBytes } from 'node:crypto'
 import { PluginChannelKeyRegistry } from './plugin-channel-key-registry'
 import { performance } from 'node:perf_hooks'
 import { structuredStrictStringify } from '@talex-touch/utils'
+import { findCloneIssue, isCloneError } from '@talex-touch/utils/common/utils/clone-diagnostics'
 import { getLogger } from '@talex-touch/utils/common/logger'
-import { ipcMain } from 'electron'
+import { ipcMain, MessageChannelMain } from 'electron'
 import { WindowManager } from '../modules/box-tool/core-box/window'
 import { perfMonitor, registerPerfReportListener } from '../utils/perf-monitor'
 import { enterPerfContext } from '../utils/perf-context'
-import { appendWorkflowDebugLog } from '../utils/workflow-debug'
 import {
   resolveMissingHandlerPolicy,
   type MissingHandlerPolicy
@@ -47,7 +46,6 @@ function maskOutboundChannelKey(webContents: Electron.WebContents, data: unknown
 }
 
 const CHANNEL_DEFAULT_TIMEOUT = 60_000
-const CHANNEL_PAYLOAD_WARN_BYTES = 256 * 1024
 const ChannelType = {
   MAIN: 'main',
   PLUGIN: 'plugin'
@@ -119,12 +117,14 @@ function traceIpc(eventName: string, startedAt: number, success: boolean): void 
   ipcTracer(eventName, duration, success)
 }
 
-function logLargePayload(eventName: string, direction: string, encoded: string): void {
-  const bytes = Buffer.byteLength(encoded, 'utf8')
-  if (bytes < CHANNEL_PAYLOAD_WARN_BYTES) return
-  channelLog.warn(`[Channel] Large IPC payload for ${eventName}`, {
-    meta: { eventName, direction, bytes }
-  })
+interface PluginViewControlPortRecord {
+  portId: string
+  port: MessagePortMain
+  webContents: Electron.WebContents
+  alias: string
+  activationKey: string
+  pluginName: string
+  onDestroyed: () => void
 }
 
 const getWebContents = (
@@ -190,6 +190,9 @@ class TouchChannel {
   /** Guards the one-time binding of `startupPending`, which must happen after `initPromise` exists. */
   private startupSettledBound = false
 
+  /** Persistent host-bound MessagePorts for trusted plugin views (replaces blocking sendSync). */
+  private pluginViewPorts = new Map<Electron.WebContents, PluginViewControlPortRecord>()
+
   constructor(app: TalexTouch.TouchApp) {
     this.app = app
     this.channelMap.set(ChannelType.MAIN, new Map())
@@ -201,17 +204,278 @@ class TouchChannel {
     ipcMain.on(RAW_PLUGIN_PROCESS_CHANNEL, (event, arg) => {
       this.__handle_main(event, arg, ChannelType.PLUGIN)
     })
-    ipcMain.on(PLUGIN_VIEW_NONCE_CHANNEL, (event) => {
+    ipcMain.on(PLUGIN_VIEW_NONCE_CHANNEL, (event, payload) => {
+      // Non-blocking async handoff: pushes the per-surface alias + host-bound MessagePort
+      // without stalling the plugin renderer main thread.
+      if (payload && typeof payload === 'object' && (payload as { async?: boolean }).async === true) {
+        this.pushPluginViewIdentityPort(event.sender)
+        return
+      }
+      // Legacy sync fallback retained for backward compatibility with older callers/tests.
       // The alias belongs to the asking surface and nothing else, so it is looked up by sender id
-      // rather than accepted from the payload. An unregistered sender gets null, which the plugin
-      // view preload treats as fatal (#697).
+      // rather than accepted from the payload. An unregistered sender gets null (#697).
       event.returnValue = resolvePluginViewNonce(event.sender?.id) ?? null
+    })
+
+    this.keyRegistry.watchIdentityInvalidated((identity) => {
+      for (const [webContents, record] of [...this.pluginViewPorts]) {
+        if (record.activationKey === identity.key) {
+          this.disposePluginViewPort(webContents, record)
+        }
+      }
     })
 
     perfMonitor.start()
     if (!perfReportListenerRegistered) {
       perfReportListenerRegistered = true
       registerPerfReportListener()
+    }
+  }
+
+  private disposePluginViewPort(
+    webContents: Electron.WebContents,
+    expectedRecord?: PluginViewControlPortRecord
+  ): void {
+    const current = this.pluginViewPorts.get(webContents)
+    if (!current) return
+    if (expectedRecord && current !== expectedRecord) return
+    this.pluginViewPorts.delete(webContents)
+    if (typeof webContents.removeListener === 'function') {
+      try {
+        webContents.removeListener('destroyed', current.onDestroyed)
+      } catch {
+        // Ignore listener removal errors on destroyed senders.
+      }
+    }
+    try {
+      current.port.close()
+    } catch {
+      // Ignore already-closed ports.
+    }
+  }
+
+  /**
+   * Pushes a per-surface alias and host-bound MessagePort to a registered plugin WebContents.
+   *
+   * Safe to call either proactively after `registerPluginWebContents` or on demand when the
+   * plugin-view preload sends an async `PLUGIN_VIEW_NONCE_CHANNEL` handoff request.
+   */
+  pushPluginViewIdentityPort(webContents: Electron.WebContents | undefined | null): boolean {
+    if (!webContents || webContents.isDestroyed?.()) {
+      return false
+    }
+
+    const registration = resolvePluginRegistrationByWebContents(webContents.id)
+    const alias = resolvePluginViewNonce(webContents.id)
+    if (!registration || !alias) {
+      try {
+        webContents.send(PLUGIN_VIEW_NONCE_CHANNEL, { alias: null })
+      } catch {
+        // Ignore send errors on closed targets.
+      }
+      return false
+    }
+
+    // Tear down any previous port bound to this WebContents (e.g. after navigation/reload).
+    this.disposePluginViewPort(webContents)
+
+    if (
+      typeof MessageChannelMain === 'function' &&
+      typeof webContents.postMessage === 'function'
+    ) {
+      const { port1, port2 } = new MessageChannelMain()
+      const portId = randomBytes(12).toString('hex')
+      const onDestroyed = () => {
+        this.disposePluginViewPort(webContents, record)
+      }
+      const record: PluginViewControlPortRecord = {
+        portId,
+        port: port2,
+        webContents,
+        alias,
+        activationKey: registration.key,
+        pluginName: registration.name,
+        onDestroyed
+      }
+
+      this.pluginViewPorts.set(webContents, record)
+      if (typeof webContents.once === 'function') {
+        webContents.once('destroyed', onDestroyed)
+      }
+
+      port2.on('close', () => {
+        this.disposePluginViewPort(webContents, record)
+      })
+      port2.on('message', (msgEvent) => {
+        if (this.pluginViewPorts.get(webContents) !== record || webContents.isDestroyed?.()) {
+          this.disposePluginViewPort(webContents, record)
+          return
+        }
+        const liveRegistration = resolvePluginRegistrationByWebContents(webContents.id)
+        const liveAlias = resolvePluginViewNonce(webContents.id)
+        if (
+          !liveRegistration ||
+          liveAlias !== record.alias ||
+          liveRegistration.key !== record.activationKey
+        ) {
+          this.disposePluginViewPort(webContents, record)
+          return
+        }
+
+        const syntheticEvent = {
+          sender: webContents,
+          senderFrame: webContents.mainFrame ?? null
+        } as unknown as Electron.IpcMainEvent
+        this.__handle_main(syntheticEvent, msgEvent?.data, ChannelType.PLUGIN)
+      })
+      port2.start()
+
+      try {
+        webContents.postMessage(PLUGIN_VIEW_NONCE_CHANNEL, { alias, portId }, [port1])
+        return true
+      } catch {
+        this.disposePluginViewPort(webContents, record)
+        try {
+          port1.close()
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+
+    try {
+      webContents.send(PLUGIN_VIEW_NONCE_CHANNEL, { alias })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private postToLivePluginViewPort(
+    webContents: Electron.WebContents,
+    envelope: RawStandardChannelData
+  ): boolean {
+    const record = this.pluginViewPorts.get(webContents)
+    if (!record) return false
+    const liveRegistration = resolvePluginRegistrationByWebContents(webContents.id)
+    const liveAlias = resolvePluginViewNonce(webContents.id)
+    if (
+      !liveRegistration ||
+      liveAlias !== record.alias ||
+      liveRegistration.key !== record.activationKey
+    ) {
+      this.disposePluginViewPort(webContents, record)
+      return false
+    }
+    try {
+      record.port.postMessage(envelope)
+      return true
+    } catch (error) {
+      if (isCloneError(error)) {
+        throw error
+      }
+      this.disposePluginViewPort(webContents, record)
+      return false
+    }
+  }
+
+  private sendViaStructuredClone(
+    webContents: Electron.WebContents,
+    rawChannel: string,
+    envelope: RawStandardChannelData,
+    eventName: string,
+    direction: string,
+    suppressWarning = false
+  ): { ok: true } | { ok: false; reason: 'serialize_failed' | 'send_failed'; errorMessage: string } {
+    maskOutboundChannelKey(webContents, envelope)
+
+    try {
+      if (rawChannel === RAW_PLUGIN_PROCESS_CHANNEL && this.postToLivePluginViewPort(webContents, envelope)) {
+        return { ok: true }
+      }
+      webContents.send(rawChannel, envelope)
+      return { ok: true }
+    } catch (error) {
+      if (!isCloneError(error)) {
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        return { ok: false, reason: 'send_failed', errorMessage }
+      }
+
+      // DataCloneError fallback ONLY: run strict stringify diagnostics and retry with sanitized plain data.
+      const cloneIssue = findCloneIssue(envelope.data)
+      let sanitized: RawStandardChannelData
+      try {
+        sanitized = JSON.parse(structuredStrictStringify(envelope)) as RawStandardChannelData
+      } catch (serializeError) {
+        const errorMessage =
+          serializeError instanceof Error ? serializeError.message : String(serializeError)
+        if (!suppressWarning) {
+          channelLog.error(
+            `[Channel] Failed to serialize ${direction} payload for "${eventName}": ${errorMessage}`,
+            {
+              eventName,
+              cloneIssue,
+              argSummary: this.__safePreview(envelope.data)
+            }
+          )
+        }
+        return { ok: false, reason: 'serialize_failed', errorMessage }
+      }
+
+      if (!suppressWarning) {
+        channelLog.warn(
+          `[Channel] Structured clone failed for ${direction} "${eventName}", fell back to strict JSON sanitization`,
+          { eventName, cloneIssue }
+        )
+      }
+
+      try {
+        maskOutboundChannelKey(webContents, sanitized)
+        if (
+          rawChannel === RAW_PLUGIN_PROCESS_CHANNEL &&
+          this.postToLivePluginViewPort(webContents, sanitized)
+        ) {
+          return { ok: true }
+        }
+        webContents.send(rawChannel, sanitized)
+        return { ok: true }
+      } catch (retryError) {
+        const errorMessage = retryError instanceof Error ? retryError.message : String(retryError)
+        return { ok: false, reason: 'send_failed', errorMessage }
+      }
+    }
+  }
+
+  private setReturnValueViaStructuredClone(
+    e: Electron.IpcMainEvent,
+    envelope: RawStandardChannelData,
+    eventName: string
+  ): void {
+    try {
+      e.returnValue = envelope
+    } catch (error) {
+      if (isCloneError(error)) {
+        const cloneIssue = findCloneIssue(envelope.data)
+        try {
+          const sanitized = JSON.parse(structuredStrictStringify(envelope))
+          channelLog.warn(
+            `[Channel] Structured clone failed for sync returnValue "${eventName}", fell back to strict JSON sanitization`,
+            { eventName, cloneIssue }
+          )
+          e.returnValue = sanitized
+          return
+        } catch (serializeError) {
+          channelLog.error(
+            `[Channel] Failed to serialize sync returnValue for ${eventName}:`,
+            serializeError
+          )
+          return
+        }
+      }
+      const errorMessage = error instanceof Error ? error.message : String(error)
+      channelLog.warn(
+        `[Channel] Error setting returnValue for ${eventName}: ${errorMessage}`
+      )
     }
   }
 
@@ -480,48 +744,31 @@ class TouchChannel {
         rData.header.uniqueKey = rawData.header.declaredKey ?? rawData.header.uniqueKey
       }
 
-      let finalData: RawStandardChannelData
-      try {
-        finalData = JSON.parse(structuredStrictStringify(rData))
-      } catch (error) {
-        channelLog.error(
-          `[Channel] Failed to serialize no-handler reply for ${rawData.name}:`,
-          error
-        )
-        return
-      }
-
       if (rawData.sync) {
-        try {
-          if (e.sender.isDestroyed()) {
-            if (!missingHandlerPolicy.suppressWarning) {
-              channelLog.warn(
-                `[Channel] Cannot send no-handler reply for ${rawData.name} to destroyed webContents.`
-              )
-            }
-            return
-          }
-          e.sender.send(
-            `@${rawData.header.type === ChannelType.MAIN ? 'main' : 'plugin'}-process-message`,
-            finalData
-          )
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
+        if (e.sender.isDestroyed()) {
           if (!missingHandlerPolicy.suppressWarning) {
             channelLog.warn(
-              `[Channel] Failed to send no-handler reply for ${rawData.name}: ${errorMessage}`
+              `[Channel] Cannot send no-handler reply for ${rawData.name} to destroyed webContents.`
             )
           }
+          return
         }
-      } else {
-        try {
-          e.returnValue = finalData
-        } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
+        const rawChannel = resolveRawProcessChannel(rawData.header.type)
+        const outcome = this.sendViaStructuredClone(
+          e.sender,
+          rawChannel,
+          rData,
+          rawData.name,
+          'no-handler-reply',
+          missingHandlerPolicy.suppressWarning
+        )
+        if (!outcome.ok && !missingHandlerPolicy.suppressWarning) {
           channelLog.warn(
-            `[Channel] Error setting returnValue for ${rawData.name}: ${errorMessage}`
+            `[Channel] Failed to send no-handler reply for ${rawData.name}: ${outcome.errorMessage}`
           )
         }
+      } else {
+        this.setReturnValueViaStructuredClone(e, rData, rawData.name)
       }
 
       if (!missingHandlerPolicy.suppressWarning) {
@@ -564,81 +811,35 @@ class TouchChannel {
             rData.header.uniqueKey = rawData.header.declaredKey ?? rawData.header.uniqueKey
           }
 
-          let finalData: unknown
-          if (rawData.name === 'tuff:dashboard') {
-            const encodeStartedAt = performance.now()
-            const encoded = structuredStrictStringify(rData)
-            const encodeDurationMs = performance.now() - encodeStartedAt
-            const parseStartedAt = performance.now()
-            finalData = JSON.parse(encoded)
-            const parseDurationMs = performance.now() - parseStartedAt
-
-            appendWorkflowDebugLog({
-              hid: 'H3',
-              loc: 'channel-core.reply',
-              msg: 'reply.serialize',
-              data: {
-                eventName: rawData.name,
-                requestId: rawData.sync?.id ?? null,
-                code,
-                encodeDurationMs,
-                parseDurationMs,
-                bytes: Buffer.byteLength(encoded, 'utf8')
-              }
-            })
-          } else {
-            const disposeSerialize = enterPerfContext(
-              `Channel.reply.serialize:${rawData.name}`,
-              {
-                code,
-                sync: Boolean(rawData.sync),
-                channelType: rawData.header.type
-              },
-              { mode: 'blocking' }
-            )
-            try {
-              const encoded = structuredStrictStringify(rData)
-              logLargePayload(rawData.name, 'reply', encoded)
-              finalData = JSON.parse(encoded)
-            } finally {
-              disposeSerialize()
-            }
-          }
-
           if (rawData.sync) {
-            try {
-              // Check if sender is still valid before sending
-              if (e.sender.isDestroyed()) {
-                channelLog.warn(
-                  `[Channel] Cannot send reply for ${rawData.name} to destroyed webContents.`
-                )
-                return
-              }
-              e.sender.send(
-                `@${rawData.header.type === ChannelType.MAIN ? 'main' : 'plugin'}-process-message`,
-                finalData
+            // Check if sender is still valid before sending
+            if (e.sender.isDestroyed()) {
+              channelLog.warn(
+                `[Channel] Cannot send reply for ${rawData.name} to destroyed webContents.`
               )
-            } catch (error) {
-              // Handle EPIPE and other write errors
-              const errorMessage = error instanceof Error ? error.message : String(error)
-              if (errorMessage.includes('EPIPE') || errorMessage.includes('write')) {
+              return
+            }
+            const rawChannel = resolveRawProcessChannel(rawData.header.type)
+            const outcome = this.sendViaStructuredClone(
+              e.sender,
+              rawChannel,
+              rData,
+              rawData.name,
+              'reply'
+            )
+            if (!outcome.ok) {
+              if (outcome.errorMessage.includes('EPIPE') || outcome.errorMessage.includes('write')) {
                 channelLog.warn(
-                  `[Channel] EPIPE error when sending reply for ${rawData.name}: ${errorMessage}. WebContents may have crashed.`
+                  `[Channel] EPIPE error when sending reply for ${rawData.name}: ${outcome.errorMessage}. WebContents may have crashed.`
                 )
-              } else {
-                channelLog.error(`[Channel] Error sending reply for ${rawData.name}:`, error)
+              } else if (outcome.reason !== 'serialize_failed') {
+                channelLog.error(
+                  `[Channel] Error sending reply for ${rawData.name}: ${outcome.errorMessage}`
+                )
               }
             }
           } else {
-            try {
-              e.returnValue = finalData
-            } catch (error) {
-              // Handle sync IPC errors
-              const errorMessage = error instanceof Error ? error.message : String(error)
-              channelLog.warn(
-                `[Channel] Error setting returnValue for ${rawData.name}: ${errorMessage}`
-              )
-            }
+            this.setReturnValueViaStructuredClone(e, rData, rawData.name)
           }
         },
         ...rawData
@@ -827,41 +1028,6 @@ class TouchChannel {
 
     let _channelCategory = RAW_MAIN_PROCESS_CHANNEL
 
-    let finalData: RawStandardChannelData
-    const disposeSerialize = enterPerfContext(
-      `Channel.send.serialize:${eventName}`,
-      {
-        channelType: type
-      },
-      { mode: 'blocking' }
-    )
-    try {
-      const encoded = structuredStrictStringify(data)
-      logLargePayload(eventName, 'send', encoded)
-      finalData = JSON.parse(encoded)
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      channelLog.error(
-        `[Channel] Failed to serialize payload for "${eventName}": ${errorMessage}`,
-        {
-          eventName,
-          type,
-          argSummary: this.__safePreview(arg)
-        }
-      )
-      traceIpc(eventName, startedAt, false)
-      return Promise.resolve({
-        code: DataCode.ERROR,
-        data: {
-          message: errorMessage,
-          reason: 'serialize_failed',
-          eventName
-        }
-      })
-    } finally {
-      disposeSerialize()
-    }
-
     if (type === ChannelType.PLUGIN) {
       const argRecord = toRecord(arg)
       if (argRecord.plugin === void 0) {
@@ -890,97 +1056,100 @@ class TouchChannel {
     }
 
     return new Promise((resolve) => {
-      try {
-        // Check if webContents is still valid before sending
-        if (webContents.isDestroyed()) {
-          channelLog.warn(`[Channel] Cannot send "${eventName}" to destroyed webContents.`)
-          traceIpc(eventName, startedAt, false)
-          resolve({ code: DataCode.ERROR, data: 'WebContents destroyed' })
-          return
-        }
+      // Check if webContents is still valid before sending
+      if (webContents.isDestroyed()) {
+        channelLog.warn(`[Channel] Cannot send "${eventName}" to destroyed webContents.`)
+        traceIpc(eventName, startedAt, false)
+        resolve({ code: DataCode.ERROR, data: 'WebContents destroyed' })
+        return
+      }
 
-        maskOutboundChannelKey(webContents, finalData)
-        webContents.send(_channelCategory, finalData)
-
-        const timeoutMs = finalData.sync?.timeout ?? CHANNEL_DEFAULT_TIMEOUT
-        const cleanupDestroyListener = () => {
-          if (typeof webContents.removeListener === 'function') {
-            webContents.removeListener('destroyed', onWebContentsDestroyed)
-          }
-        }
-        const onWebContentsDestroyed = () => {
-          if (!this.pendingMap.has(uniqueId)) {
-            return
-          }
-          clearTimeout(timeoutHandle)
-          this.pendingMap.delete(uniqueId)
+      const sendOutcome = this.sendViaStructuredClone(
+        webContents,
+        _channelCategory,
+        data,
+        eventName,
+        'send'
+      )
+      if (!sendOutcome.ok) {
+        if (
+          sendOutcome.errorMessage.includes('EPIPE') ||
+          sendOutcome.errorMessage.includes('write')
+        ) {
           channelLog.warn(
-            `[Channel] Request "${eventName}" aborted because target webContents was destroyed.`
+            `[Channel] EPIPE error when sending "${eventName}": ${sendOutcome.errorMessage}. WebContents may have crashed.`
           )
-          traceIpc(eventName, startedAt, false)
-          resolve({
-            code: DataCode.ERROR,
-            data: {
-              message: `WebContents destroyed while waiting for "${eventName}"`,
-              reason: 'webcontents_destroyed',
-              eventName
-            }
-          })
+        } else if (sendOutcome.reason !== 'serialize_failed') {
+          channelLog.error(`[Channel] Error sending "${eventName}": ${sendOutcome.errorMessage}`)
         }
-
-        const timeoutHandle = setTimeout(() => {
-          if (!this.pendingMap.has(uniqueId)) {
-            return
-          }
-          cleanupDestroyListener()
-          this.pendingMap.delete(uniqueId)
-          channelLog.warn(`[Channel] Request "${eventName}" timed out after ${timeoutMs}ms.`)
-          traceIpc(eventName, startedAt, false)
-          resolve({
-            code: DataCode.ERROR,
-            data: {
-              message: `Channel request "${eventName}" timed out after ${timeoutMs}ms`,
-              reason: 'timeout',
-              eventName
-            }
-          })
-        }, timeoutMs)
-
-        if (typeof webContents.once === 'function') {
-          webContents.once('destroyed', onWebContentsDestroyed)
-        }
-
-        this.pendingMap.set(uniqueId, (res) => {
-          clearTimeout(timeoutHandle)
-          cleanupDestroyListener()
-          this.pendingMap.delete(uniqueId)
-
-          traceIpc(eventName, startedAt, res.code === DataCode.SUCCESS)
-          resolve(res)
-        })
-      } catch (error) {
-        // Handle EPIPE and other write errors
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        if (errorMessage.includes('EPIPE') || errorMessage.includes('write')) {
-          channelLog.warn(
-            `[Channel] EPIPE error when sending "${eventName}": ${errorMessage}. WebContents may have crashed.`
-          )
-        } else {
-          channelLog.error(`[Channel] Error sending "${eventName}":`, error)
-        }
-
-        // Clean up pending map
-        this.pendingMap.delete(uniqueId)
         traceIpc(eventName, startedAt, false)
         resolve({
           code: DataCode.ERROR,
           data: {
-            message: errorMessage,
-            reason: 'send_failed',
+            message: sendOutcome.errorMessage,
+            reason: sendOutcome.reason,
+            eventName
+          }
+        })
+        return
+      }
+
+      const timeoutMs = data.sync?.timeout ?? CHANNEL_DEFAULT_TIMEOUT
+      const cleanupDestroyListener = () => {
+        if (typeof webContents.removeListener === 'function') {
+          webContents.removeListener('destroyed', onWebContentsDestroyed)
+        }
+      }
+      const onWebContentsDestroyed = () => {
+        if (!this.pendingMap.has(uniqueId)) {
+          return
+        }
+        clearTimeout(timeoutHandle)
+        this.pendingMap.delete(uniqueId)
+        channelLog.warn(
+          `[Channel] Request "${eventName}" aborted because target webContents was destroyed.`
+        )
+        traceIpc(eventName, startedAt, false)
+        resolve({
+          code: DataCode.ERROR,
+          data: {
+            message: `WebContents destroyed while waiting for "${eventName}"`,
+            reason: 'webcontents_destroyed',
             eventName
           }
         })
       }
+
+      const timeoutHandle = setTimeout(() => {
+        if (!this.pendingMap.has(uniqueId)) {
+          return
+        }
+        cleanupDestroyListener()
+        this.pendingMap.delete(uniqueId)
+        channelLog.warn(`[Channel] Request "${eventName}" timed out after ${timeoutMs}ms.`)
+        traceIpc(eventName, startedAt, false)
+        resolve({
+          code: DataCode.ERROR,
+          data: {
+            message: `Channel request "${eventName}" timed out after ${timeoutMs}ms`,
+            reason: 'timeout',
+            eventName
+          }
+        })
+      }, timeoutMs)
+
+      if (typeof webContents.once === 'function') {
+        webContents.once('destroyed', onWebContentsDestroyed)
+      }
+
+      this.pendingMap.set(uniqueId, (res) => {
+        clearTimeout(timeoutHandle)
+        cleanupDestroyListener()
+        this.pendingMap.delete(uniqueId)
+
+        traceIpc(eventName, startedAt, res.code === DataCode.SUCCESS)
+        resolve(res)
+      })
     })
   }
 
@@ -1060,38 +1229,15 @@ class TouchChannel {
       }
     } as RawStandardChannelData
 
-    let finalData: RawStandardChannelData
-    const disposeSerialize = enterPerfContext(
-      `Channel.broadcast.serialize:${eventName}`,
-      {
-        channelType: type
-      },
-      { mode: 'blocking' }
-    )
-    try {
-      const encoded = structuredStrictStringify(data)
-      logLargePayload(eventName, 'broadcast', encoded)
-      finalData = JSON.parse(encoded)
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      channelLog.error(
-        `[Channel] Failed to serialize broadcast for "${eventName}": ${errorMessage}`
-      )
-      return
-    } finally {
-      disposeSerialize()
-    }
-
     const channel = resolveRawProcessChannel(type)
-
-    try {
-      maskOutboundChannelKey(webContents, finalData)
-      webContents.send(channel, finalData)
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      if (!errorMessage.includes('EPIPE') && !errorMessage.includes('write')) {
-        channelLog.error(`[Channel] Error broadcasting "${eventName}":`, error)
-      }
+    const outcome = this.sendViaStructuredClone(webContents, channel, data, eventName, 'broadcast')
+    if (
+      !outcome.ok &&
+      outcome.reason !== 'serialize_failed' &&
+      !outcome.errorMessage.includes('EPIPE') &&
+      !outcome.errorMessage.includes('write')
+    ) {
+      channelLog.error(`[Channel] Error broadcasting "${eventName}": ${outcome.errorMessage}`)
     }
   }
 
@@ -1124,30 +1270,14 @@ class TouchChannel {
       }
     } as RawStandardChannelData
 
-    let finalData: RawStandardChannelData
-    const disposeSerialize = enterPerfContext(
-      `Channel.broadcast.serialize:${eventName}`,
-      {
-        channelType: ChannelType.PLUGIN
-      },
-      { mode: 'blocking' }
+    this.sendViaStructuredClone(
+      webContents,
+      RAW_PLUGIN_PROCESS_CHANNEL,
+      data,
+      eventName,
+      'plugin-broadcast',
+      true
     )
-    try {
-      const encoded = structuredStrictStringify(data)
-      logLargePayload(eventName, 'plugin-broadcast', encoded)
-      finalData = JSON.parse(encoded)
-    } catch {
-      return
-    } finally {
-      disposeSerialize()
-    }
-
-    try {
-      maskOutboundChannelKey(webContents, finalData)
-      webContents.send(RAW_PLUGIN_PROCESS_CHANNEL, finalData)
-    } catch {
-      // Ignore send errors for broadcasts
-    }
   }
 
   sendPlugin(pluginName: string, eventName: string, arg?: unknown): Promise<unknown> {
@@ -1195,4 +1325,10 @@ export function genTouchChannel(app?: TalexTouch.TouchApp): TouchChannel {
   if (app && !touchChannel) touchChannel = new TouchChannel(app)
 
   return touchChannel!
+}
+
+export function pushPluginViewIdentityPort(
+  webContents: Electron.WebContents | undefined | null
+): boolean {
+  return touchChannel?.pushPluginViewIdentityPort(webContents) ?? false
 }

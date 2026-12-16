@@ -85,6 +85,18 @@ export function isLocalhostUrl(urlStr: string): boolean {
   return LOCALHOST_KEYS.includes(new URL(urlStr).hostname)
 }
 
+function encodeBinaryToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+  }
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)))
+  }
+  return btoa(binary)
+}
+
 /**
  * Serializes a value to JSON, throwing a detailed error on the first unsupported value (like a function, DOM node, symbol, etc.).
  * Reports the exact path to the error.
@@ -185,6 +197,28 @@ export function structuredStrictStringify(value: unknown): string {
     }
     if (val instanceof Set) {
       return Array.from(val).map((item, idx) => serialize(item, `${path}[SetEntry${idx}]`))
+    }
+    if (val instanceof ArrayBuffer) {
+      return {
+        __type: 'ArrayBuffer',
+        byteLength: val.byteLength,
+        base64: encodeBinaryToBase64(new Uint8Array(val)),
+      }
+    }
+    if (typeof SharedArrayBuffer !== 'undefined' && val instanceof SharedArrayBuffer) {
+      return {
+        __type: 'SharedArrayBuffer',
+        byteLength: val.byteLength,
+        base64: encodeBinaryToBase64(new Uint8Array(val)),
+      }
+    }
+    if (ArrayBuffer.isView(val)) {
+      const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength)
+      return {
+        __type: val.constructor?.name || 'TypedArray',
+        byteLength: val.byteLength,
+        base64: encodeBinaryToBase64(bytes),
+      }
     }
     // General object
     const res: any = {}
