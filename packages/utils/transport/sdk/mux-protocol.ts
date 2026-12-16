@@ -7,6 +7,25 @@ import type {
   TransportBatchMergeStrategy,
   TransportBatchResultItem,
 } from '../events/types/transport'
+import {
+  DYNAMIC_CHANNEL_ID_START,
+  getStaticChannelId,
+  getStaticChannelName,
+  isStaticChannelId,
+  isStaticChannelName,
+  STATIC_CHANNEL_ID_MAX,
+  STATIC_CHANNEL_ID_MIN,
+} from './static-channel-ids'
+
+export {
+  DYNAMIC_CHANNEL_ID_START,
+  getStaticChannelId,
+  getStaticChannelName,
+  isStaticChannelId,
+  isStaticChannelName,
+  STATIC_CHANNEL_ID_MAX,
+  STATIC_CHANNEL_ID_MIN,
+}
 
 export const MUX_FRAME_VERSION = 1 as const
 const AUTO_TRANSFER_MIN_ARRAY_BUFFER_BYTES = 4096
@@ -141,17 +160,24 @@ export function isMuxFrame(value: unknown): value is MuxFrame {
 }
 
 /**
- * Per-port intern table mapping string channel names to compact numeric IDs.
+ * Per-port channel ID encoder/decoder combining the pre-compiled static built-in table
+ * (`1..255`) with lazy per-port interning (`256+`) for dynamic/plugin channels.
  *
- * The first frame for a channel sends `{ cid, ch }`; subsequent frames carry only `cid`.
- * Inbound tables learn mappings lazily from `{ cid, ch }` headers on arrival.
+ * - Static built-in channels (`1..255`) transmit ONLY integer `cid` starting on Frame 1
+ *   (zero string channel name transmission and zero interning state).
+ * - Dynamic channels (`256+`) transmit `{ cid, ch }` on Frame 1 and `{ cid }` thereafter;
+ *   inbound tables learn dynamic mappings lazily on arrival without ever shadowing `1..255`.
  */
 export class MuxChannelTable {
-  private nextId = 1
+  private nextId: number = DYNAMIC_CHANNEL_ID_START
   private readonly outboundNameToId = new Map<string, number>()
   private readonly inboundIdToName = new Map<number, string>()
 
   encode(channel: string): { cid: number, ch?: string } {
+    const staticId = getStaticChannelId(channel)
+    if (staticId !== undefined) {
+      return { cid: staticId }
+    }
     const existing = this.outboundNameToId.get(channel)
     if (existing !== undefined) {
       return { cid: existing }
@@ -162,13 +188,26 @@ export class MuxChannelTable {
   }
 
   decode(cid: number | undefined, ch: string | undefined): string | null {
+    if (
+      typeof cid === 'number'
+      && Number.isInteger(cid)
+      && cid >= STATIC_CHANNEL_ID_MIN
+      && cid <= STATIC_CHANNEL_ID_MAX
+    ) {
+      // Static range (1..255) is immutable: never allow inbound frames to poison it.
+      // If a legacy/synthetic frame includes an explicit `ch`, honor it for this frame only.
+      if (typeof ch === 'string' && ch.length > 0) {
+        return ch
+      }
+      return getStaticChannelName(cid) ?? null
+    }
     if (typeof ch === 'string' && ch.length > 0) {
-      if (typeof cid === 'number' && Number.isInteger(cid) && cid > 0) {
+      if (typeof cid === 'number' && Number.isInteger(cid) && cid >= DYNAMIC_CHANNEL_ID_START) {
         this.inboundIdToName.set(cid, ch)
       }
       return ch
     }
-    if (typeof cid === 'number') {
+    if (typeof cid === 'number' && Number.isInteger(cid) && cid >= DYNAMIC_CHANNEL_ID_START) {
       return this.inboundIdToName.get(cid) ?? null
     }
     return null
@@ -177,7 +216,7 @@ export class MuxChannelTable {
   clear(): void {
     this.outboundNameToId.clear()
     this.inboundIdToName.clear()
-    this.nextId = 1
+    this.nextId = DYNAMIC_CHANNEL_ID_START
   }
 }
 
