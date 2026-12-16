@@ -31,6 +31,16 @@ test('exposes capability flags accurately across platforms', () => {
   assert.equal(support.hasVectorStore, true)
   assert.equal(support.hasVectorIndex, true)
   assert.equal(support.hasContentIndex, true)
+  assert.equal(support.hasMmapSnapshot, true)
+  assert.equal(support.hasUnifiedSearchArena, true)
+  assert.deepEqual(nativeFileIndex.UNIFIED_PROVIDER_BITS, {
+    FILE: 1,
+    APP: 2,
+    PLUGIN_FEATURE: 4,
+    PLUGIN_ENTITY: 8,
+    COMMAND: 16,
+    CONVERSATION: 32,
+  })
   assert.equal(
     support.scannerBackend,
     process.platform === 'darwin'
@@ -751,3 +761,224 @@ if (process.platform === 'darwin') {
     }
   })
 }
+
+test('NativeFileArena TUFFIDX4 zero-copy mmap snapshots support CoW overlay deltas, WAL replay, TUFFIDX3 fallback, and fail-closed validation', async () => {
+  const arena = nativeFileIndex.createNativeFileArena()
+  assert.ok(arena)
+  const tmp = createNumericTempDir('tuff-v4-mmap-')
+  try {
+    const snapV4 = path.join(tmp, 'arena-v4-mmap.bin')
+    const snapV4Opt = path.join(tmp, 'arena-v4-opt.bin')
+    const snapV3 = path.join(tmp, 'arena-v3-legacy.bin')
+
+    const baseEntries = [
+      { dir: path.join(tmp, 'docs'), name: '重庆架构方案😀.pdf', isDir: false, mtimeSec: 300, size: 4096, ctimeSec: 250 },
+      { dir: path.join(tmp, 'src'), name: 'file-provider-search.rs', isDir: false, mtimeSec: 400, size: 1024, ctimeSec: 350 },
+      { dir: path.join(tmp, 'src'), name: 'remove-me.ts', isDir: false, mtimeSec: 150 },
+      { dir: tmp, name: 'src', isDir: true, mtimeSec: 200 },
+    ]
+    for (let i = 0; i < 20; i++) {
+      baseEntries.push({ dir: path.join(tmp, 'keep'), name: `keep-${i}.txt`, isDir: false, mtimeSec: 100 + i })
+    }
+    arena.replaceEntries(baseEntries, 3.5)
+
+    // 1. Save flat 64B-aligned TUFFIDX4 v2 via saveSnapshotV4Async AND saveSnapshotAsync({ format: 'v4' })
+    const bytesV4 = await arena.saveSnapshotV4Async(snapV4)
+    assert.ok(bytesV4 >= 256 && bytesV4 % 64 === 0)
+    const rawV4 = fs.readFileSync(snapV4)
+    assert.equal(rawV4.subarray(0, 8).toString('ascii'), 'TUFFIDX4')
+    assert.equal(rawV4.readUInt32LE(8), 2)
+
+    const bytesOpt = await arena.saveSnapshotAsync(snapV4Opt, { format: 'v4' })
+    assert.equal(bytesOpt, bytesV4)
+
+    // 2. Mount zero-copy mmap snapshot and verify search + stat metadata + CoW delta overlay
+    const mounted = nativeFileIndex.createNativeFileArena()
+    const stats = await mounted.loadSnapshotMmapAsync(snapV4, { verifyChecksum: true, willNeed: true })
+    assert.equal(stats.fileCount, 23)
+    assert.equal(stats.dirCount, 1)
+    assert.equal(stats.mmapBacked, true)
+    assert.equal(stats.snapshotFormat, 'tuffidx4-mmap')
+    assert.ok(stats.mmapBytes >= 256)
+    assert.equal(stats.overlayCount, 0)
+    assert.equal(
+      stats.backend,
+      process.platform === 'win32' ? 'snapshot-mmap-fallback' : 'snapshot-mmap',
+    )
+
+    const pyHit = await mounted.search('chongqingjiagou', { limit: 10 })
+    assert.equal(pyHit.items.length, 1)
+    assert.equal(pyHit.items[0].name, '重庆架构方案😀.pdf')
+    assert.equal(pyHit.items[0].size, 4096)
+
+    // Apply live delta on top of mmap base (add new, update existing, remove base entry)
+    const afterDelta = await mounted.applyDeltaAsync(
+      [
+        { dir: path.join(tmp, 'live'), name: 'overlay-live.rs', isDir: false, mtimeSec: 999, size: 2048 },
+        { dir: path.join(tmp, 'src'), name: 'file-provider-search.rs', isDir: false, mtimeSec: 950, size: 8192 },
+      ],
+      [path.join(tmp, 'src', 'remove-me.ts')],
+      [],
+    )
+    assert.equal(afterDelta.mmapBacked, true)
+    assert.equal(mounted.hasPath(path.join(tmp, 'live', 'overlay-live.rs')), true)
+    assert.equal(mounted.hasPath(path.join(tmp, 'src', 'remove-me.ts')), false)
+    assert.equal(mounted.hasPath(path.join(tmp, 'docs', '重庆架构方案😀.pdf')), true)
+
+    const rsMerged = await mounted.search('', { limit: 10, extensions: ['.rs'], typeFilter: 'file' })
+    assert.equal(rsMerged.items.length, 2)
+    assert.ok(rsMerged.items.some(i => i.name === 'overlay-live.rs' && i.size === 2048))
+    assert.ok(rsMerged.items.some(i => i.name === 'file-provider-search.rs' && i.size === 8192))
+
+    // 3. WAL replay onto mmap base keeps mmapBacked === true
+    await mounted.appendDeltaWal(
+      snapV4,
+      [{ dir: path.join(tmp, 'wal'), name: 'wal-mmap.md', isDir: false, mtimeSec: 1200 }],
+      [path.join(tmp, 'src', 'remove-me.ts')],
+      [],
+    )
+    const walReloaded = nativeFileIndex.createNativeFileArena()
+    const walStats = await walReloaded.loadSnapshotMmapAsync(snapV4)
+    assert.equal(walStats.mmapBacked, true)
+    assert.equal(walReloaded.hasPath(path.join(tmp, 'wal', 'wal-mmap.md')), true)
+    assert.equal(walReloaded.hasPath(path.join(tmp, 'src', 'remove-me.ts')), false)
+
+    // 4. Backward-compatible TUFFIDX3 fallback via loadSnapshotMmapAsync
+    const legacyV4 = path.join(tmp, 'arena-v4-varint.bin')
+    await arena.saveSnapshotAsync(legacyV4)
+    const rawVarint = fs.readFileSync(legacyV4)
+    fs.writeFileSync(
+      snapV3,
+      Buffer.concat([Buffer.from('TUFFIDX3', 'ascii'), rawVarint.subarray(8, 40), rawVarint.subarray(44)]),
+    )
+    const fallbackArena = nativeFileIndex.createNativeFileArena()
+    const v3Stats = await fallbackArena.loadSnapshotMmapAsync(snapV3)
+    assert.equal(v3Stats.mmapBacked, false)
+    assert.equal(v3Stats.snapshotFormat, 'tuffidx3')
+    assert.equal(v3Stats.backend, 'snapshot')
+    assert.equal(fallbackArena.hasPath(path.join(tmp, 'docs', '重庆架构方案😀.pdf')), true)
+
+    // 5. Fail-closed on truncated / unaligned / bit-flipped TUFFIDX4 v2 files
+    const corruptPath = path.join(tmp, 'corrupt-mmap.bin')
+    fs.writeFileSync(corruptPath, rawV4.subarray(0, 128))
+    await assert.rejects(() => fallbackArena.loadSnapshotMmapAsync(corruptPath))
+
+    const unaligned = Buffer.concat([rawV4, Buffer.from('12345')])
+    fs.writeFileSync(corruptPath, unaligned)
+    await assert.rejects(() => fallbackArena.loadSnapshotMmapAsync(corruptPath), /Unaligned/)
+
+    const midFlipped = Buffer.from(rawV4)
+    midFlipped[256 + Math.floor((midFlipped.length - 256) / 2)] ^= 0xFF
+    fs.writeFileSync(corruptPath, midFlipped)
+    await assert.rejects(() => fallbackArena.loadSnapshotMmapAsync(corruptPath), /checksum|CRC32/)
+  }
+  finally {
+    cleanupTempDir(tmp)
+  }
+})
+
+test('UnifiedSearchArena executes multi-provider parallel recall, exact Tuff tie-breaking, masking, and cancellation', async () => {
+  const unified = nativeFileIndex.createUnifiedSearchArena()
+  assert.ok(unified, 'UnifiedSearchArena should be constructed')
+  const { FILE, APP, PLUGIN_FEATURE, COMMAND, CONVERSATION } = nativeFileIndex.UNIFIED_PROVIDER_BITS
+  const nowMs = 1_700_000_000_000
+
+  await unified.replaceProviderItemsAsync(APP, [
+    {
+      id: 'app:vscode',
+      title: 'Visual Studio Code',
+      aliases: ['vscode', 'editor'],
+      usageScore: 30,
+      recencyMs: nowMs - 10_000,
+    },
+    {
+      id: 'app:chrome',
+      title: 'Google Chrome',
+      aliases: ['browser'],
+      recencyMs: nowMs - 50_000,
+    },
+  ])
+  await unified.replaceProviderItemsAsync(FILE, [
+    {
+      id: 'file:/docs/vscode.txt',
+      title: 'vscode.txt',
+      path: '/Users/dev/docs',
+      recencyMs: nowMs,
+    },
+    {
+      id: 'file:/docs/cq.pdf',
+      title: '重庆银行对账单.pdf',
+      path: '/Users/dev/finance',
+      recencyMs: nowMs,
+    },
+  ])
+  await unified.replaceProviderItemsAsync(PLUGIN_FEATURE, [
+    {
+      id: 'feat:json',
+      title: 'JSON Formatter',
+      keywords: ['json', 'pretty'],
+      kindBias: 20,
+      usageScore: 10,
+    },
+  ])
+  await unified.replaceProviderItemsAsync(COMMAND, [
+    {
+      id: 'cmd:reload',
+      title: 'Reload Window',
+      aliases: ['vscode'],
+      pinned: true,
+    },
+  ])
+  await unified.replaceProviderItemsAsync(CONVERSATION, [
+    {
+      id: 'conv:1',
+      title: 'Rust Mmap Design',
+      subtitle: 'Zero-copy snapshot architecture',
+    },
+  ])
+
+  const stats = unified.getStats()
+  assert.equal(stats.totalItems, 7)
+  assert.equal(stats.pinnedCount, 1)
+  assert.equal(stats.providerCounts[String(APP)], 2)
+  assert.equal(stats.providerCounts[String(FILE)], 2)
+
+  // Pinned command first, then app exact alias intent ahead of file stem match
+  const res = await unified.search('vscode', { limit: 10, nowMs })
+  assert.equal(res.cancelled, false)
+  assert.ok(res.items.length >= 3)
+  assert.equal(res.items[0].id, 'cmd:reload')
+  assert.equal(res.items[0].pinned, true)
+  assert.equal(res.items[1].id, 'app:vscode')
+  assert.equal(res.items[2].id, 'file:/docs/vscode.txt')
+
+  // Provider mask filtering (APP | PLUGIN_FEATURE only)
+  const masked = await unified.search('vscode', { providerMask: APP | PLUGIN_FEATURE, limit: 10, nowMs })
+  assert.equal(masked.items.length, 1)
+  assert.equal(masked.items[0].id, 'app:vscode')
+  assert.equal(masked.items[0].providerBit, APP)
+
+  // Sync fast path + CJK pinyin + typo tolerance
+  const py = unified.searchSync('chongqingyinxing', { limit: 5 })
+  assert.equal(py.items.length, 1)
+  assert.equal(py.items[0].id, 'file:/docs/cq.pdf')
+  assert.deepEqual(py.items[0].matchedRanges, [[0, 4]])
+
+  const typo = await unified.search('chrone', { limit: 5 })
+  assert.ok(typo.items.some(h => h.id === 'app:chrome' && h.matchKind === 'typo'))
+
+  // Upsert + remove provider items
+  await unified.upsertProviderItemsAsync(COMMAND, [
+    { id: 'cmd:palette', title: 'Command Palette', aliases: ['palette'] },
+  ])
+  const afterRm = await unified.removeProviderItemsAsync(COMMAND, ['cmd:reload'])
+  assert.equal(afterRm.pinnedCount, 0)
+  assert.equal(afterRm.providerCounts[String(COMMAND)], 1)
+
+  // Cooperative NativeCancelToken cancellation
+  const token = nativeFileIndex.createNativeCancelToken()
+  token.cancel()
+  const cancelled = await unified.search('vscode', { limit: 10 }, token)
+  assert.equal(cancelled.cancelled, true)
+  assert.equal(cancelled.items.length, 0)
+})

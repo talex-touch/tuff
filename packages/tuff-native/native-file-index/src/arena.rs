@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::cjk_pinyin::{build_pinyin_projection, contains_cjk};
 use crate::scanner::{RawScannedEntry, ScannedDirGroup};
+use crate::snapshot_v4::MmapArenaBase;
 use crate::string_pool::{DirTable, Utf8Slab, compute_char_mask_bytes, fnv1a_bytes};
 
 const EMPTY_BUCKET: u32 = u32::MAX;
@@ -155,6 +157,7 @@ impl HotRecord {
 }
 
 /// Cold metadata stored ONLY for non-ASCII filenames with case-folding or CJK pinyin.
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ColdMeta {
     pub lower_off: u32,
@@ -163,6 +166,7 @@ pub struct ColdMeta {
     pub lower_len: u16,
     pub py_init_len: u16,
     pub py_full_len: u16,
+    pub _pad: u16,
 }
 
 /// Cold filesystem stat metadata (`size`, `ctime_sec`) kept outside `HotRecord` so the
@@ -239,6 +243,18 @@ impl ExtTable {
     pub fn shrink_to_fit(&mut self) {
         self.map.shrink_to_fit();
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u16)> {
+        self.map.iter().map(|(k, &v)| (k.as_str(), v))
+    }
+
+    pub fn from_entries(entries: Vec<(String, u16)>) -> Self {
+        let mut map = HashMap::with_capacity(entries.len());
+        for (ext, id) in entries {
+            map.insert(ext, id);
+        }
+        Self { map }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +284,16 @@ pub struct ArenaState {
     pub cold_map: HashMap<u32, u32>,
     pub record_buckets: Vec<u32>,
     pub exts: ExtTable,
+    /// Optional zero-copy read-only `TUFFIDX4` v2 mmap base. When `Some`, the in-memory
+    /// fields above act as a CoW delta overlay for live additions/updates while
+    /// `mmap_tombstones` marks deleted or overridden base record indices.
+    pub mmap_base: Option<Arc<MmapArenaBase>>,
+    /// Dense 1-bit-per-record tombstone bitset over `mmap_base.records()`.
+    /// Shared behind `Arc` so concurrent CoW cloning copies at most `ceil(base_len / 8)` bytes.
+    pub mmap_tombstones: Arc<Vec<u64>>,
+    /// Transient bitset used solely inside `reconcile_groups_without_compaction` to revive
+    /// unchanged base records in place without copying them into the delta overlay.
+    pub mmap_reconcile_pending: Vec<u64>,
     pub active_files: usize,
     pub active_dirs: usize,
     pub tombstones: usize,
@@ -292,6 +318,9 @@ impl ArenaState {
             cold_map: HashMap::new(),
             record_buckets: vec![EMPTY_BUCKET; 65536],
             exts: ExtTable::default(),
+            mmap_base: None,
+            mmap_tombstones: Arc::new(Vec::new()),
+            mmap_reconcile_pending: Vec::new(),
             active_files: 0,
             active_dirs: 0,
             tombstones: 0,
@@ -311,10 +340,38 @@ impl ArenaState {
             cold_map: HashMap::new(),
             record_buckets: Vec::new(),
             exts: ExtTable::default(),
+            mmap_base: None,
+            mmap_tombstones: Arc::new(Vec::new()),
+            mmap_reconcile_pending: Vec::new(),
             active_files: 0,
             active_dirs: 0,
             tombstones: 0,
             last_scan_ms: 0.0,
+        }
+    }
+
+    /// Mounts a validated zero-copy `MmapArenaBase` with an empty CoW delta overlay (zero record copies).
+    pub fn from_mmap_base(base: Arc<MmapArenaBase>) -> Self {
+        let active_files = base.active_files;
+        let active_dirs = base.active_dirs;
+        let last_scan_ms = base.last_scan_ms;
+        Self {
+            dirs: DirTable::empty(),
+            records: Vec::new(),
+            stat_metas: Vec::new(),
+            name_slab: Utf8Slab::default(),
+            cold_slab: Utf8Slab::default(),
+            cold_metas: Vec::new(),
+            cold_map: HashMap::new(),
+            record_buckets: Vec::new(),
+            exts: ExtTable::default(),
+            mmap_base: Some(base),
+            mmap_tombstones: Arc::new(Vec::new()),
+            mmap_reconcile_pending: Vec::new(),
+            active_files,
+            active_dirs,
+            tombstones: 0,
+            last_scan_ms,
         }
     }
 
@@ -338,6 +395,9 @@ impl ArenaState {
             cold_map: HashMap::new(),
             record_buckets: vec![EMPTY_BUCKET; bucket_len],
             exts: ExtTable::default(),
+            mmap_base: None,
+            mmap_tombstones: Arc::new(Vec::new()),
+            mmap_reconcile_pending: Vec::new(),
             active_files: 0,
             active_dirs: 0,
             tombstones: 0,
@@ -396,10 +456,121 @@ impl ArenaState {
         self.cold_map.clear();
         self.record_buckets.fill(EMPTY_BUCKET);
         self.exts.clear();
+        self.mmap_base = None;
+        self.mmap_tombstones = Arc::new(Vec::new());
+        self.mmap_reconcile_pending.clear();
         self.active_files = 0;
         self.active_dirs = 0;
         self.tombstones = 0;
         self.last_scan_ms = 0.0;
+    }
+
+    #[inline]
+    pub fn is_mmap_backed(&self) -> bool {
+        self.mmap_base.is_some()
+    }
+
+    #[inline]
+    pub fn mmap_bytes(&self) -> usize {
+        self.mmap_base.as_ref().map_or(0, |b| b.map_len())
+    }
+
+    #[inline]
+    pub fn mmap_record_count(&self) -> usize {
+        self.mmap_base.as_ref().map_or(0, |b| b.records().len())
+    }
+
+    #[inline]
+    pub fn total_record_slots(&self) -> usize {
+        self.mmap_record_count() + self.records.len()
+    }
+
+    #[inline]
+    pub fn overlay_active_count(&self) -> usize {
+        self.records.iter().filter(|r| !r.is_deleted()).count()
+    }
+
+    #[inline]
+    pub fn is_mmap_tombstoned(&self, base_idx: usize) -> bool {
+        let word_idx = base_idx >> 6;
+        self.mmap_tombstones
+            .get(word_idx)
+            .is_some_and(|w| (w & (1u64 << (base_idx & 63))) != 0)
+    }
+
+    #[inline]
+    fn is_mmap_reconcile_pending(&self, base_idx: usize) -> bool {
+        let word_idx = base_idx >> 6;
+        self.mmap_reconcile_pending
+            .get(word_idx)
+            .is_some_and(|w| (w & (1u64 << (base_idx & 63))) != 0)
+    }
+
+    fn set_mmap_tombstone(&mut self, base_idx: usize, mark_pending: bool) -> bool {
+        let Some(ref base) = self.mmap_base else {
+            return false;
+        };
+        let base_len = base.records().len();
+        let Some(rec) = base.records().get(base_idx) else {
+            return false;
+        };
+        let is_dir = rec.is_dir();
+        if rec.is_deleted() || self.is_mmap_tombstoned(base_idx) {
+            return false;
+        }
+        let word_count = base_len.div_ceil(64);
+        let word_idx = base_idx >> 6;
+        let bit = 1u64 << (base_idx & 63);
+        let words = Arc::make_mut(&mut self.mmap_tombstones);
+        if words.len() < word_count {
+            words.resize(word_count, 0);
+        }
+        words[word_idx] |= bit;
+        if mark_pending {
+            if self.mmap_reconcile_pending.len() < word_count {
+                self.mmap_reconcile_pending.resize(word_count, 0);
+            }
+            self.mmap_reconcile_pending[word_idx] |= bit;
+        }
+        self.tombstones += 1;
+        if is_dir {
+            self.active_dirs = self.active_dirs.saturating_sub(1);
+        } else {
+            self.active_files = self.active_files.saturating_sub(1);
+        }
+        true
+    }
+
+    fn clear_mmap_pending_bit(&mut self, base_idx: usize) {
+        let word_idx = base_idx >> 6;
+        if let Some(w) = self.mmap_reconcile_pending.get_mut(word_idx) {
+            *w &= !(1u64 << (base_idx & 63));
+        }
+    }
+
+    fn revive_mmap_pending(&mut self, base_idx: usize) {
+        let Some(ref base) = self.mmap_base else {
+            return;
+        };
+        let Some(rec) = base.records().get(base_idx) else {
+            return;
+        };
+        let is_dir = rec.is_dir();
+        let word_idx = base_idx >> 6;
+        let bit = 1u64 << (base_idx & 63);
+        if self.is_mmap_tombstoned(base_idx) {
+            let words = Arc::make_mut(&mut self.mmap_tombstones);
+            if let Some(w) = words.get_mut(word_idx) {
+                *w &= !bit;
+            }
+            self.tombstones = self.tombstones.saturating_sub(1);
+            if is_dir {
+                self.active_dirs += 1;
+            } else {
+                self.active_files += 1;
+            }
+        }
+        self.clear_mmap_pending_bit(base_idx);
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -412,6 +583,11 @@ impl ArenaState {
             + self.record_buckets.capacity() * std::mem::size_of::<u32>()
             + self.dirs.memory_bytes()
             + self.exts.memory_bytes()
+            + self.mmap_tombstones.capacity() * std::mem::size_of::<u64>()
+            + self
+                .mmap_base
+                .as_ref()
+                .map_or(0, |b| b.heap_overhead_bytes())
     }
 
     #[inline]
@@ -597,6 +773,15 @@ impl ArenaState {
             if group.is_empty() {
                 continue;
             }
+            if self.mmap_base.is_some() {
+                for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
+                    let _ = self.upsert_with_path_and_meta_tracked(
+                        &group.dir, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+                    );
+                    upserted += 1;
+                }
+                continue;
+            }
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
@@ -665,6 +850,25 @@ impl ArenaState {
             if group.is_empty() {
                 continue;
             }
+            if self.mmap_base.is_some() {
+                for (name, is_dir, mtime_sec, size, ctime_sec, has_meta) in group.iter_with_meta() {
+                    scanned_count += 1;
+                    match self.upsert_with_path_and_meta_tracked(
+                        &group.dir, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+                    ) {
+                        UpsertOutcome::RevivedPendingUnchanged => revived_pending += 1,
+                        UpsertOutcome::RevivedPendingChanged => {
+                            revived_pending += 1;
+                            mutated_count += 1;
+                        }
+                        UpsertOutcome::UpdatedChanged | UpsertOutcome::Inserted => {
+                            mutated_count += 1;
+                        }
+                        UpsertOutcome::UpdatedUnchanged | UpsertOutcome::Ignored => {}
+                    }
+                }
+                continue;
+            }
             let Ok(dir_id) = self.dirs.try_intern_dir(&group.dir) else {
                 continue;
             };
@@ -710,6 +914,7 @@ impl ArenaState {
                 }
             }
         }
+        self.mmap_reconcile_pending.clear();
 
         self.last_scan_ms = scan_ms;
 
@@ -720,18 +925,84 @@ impl ArenaState {
     }
 
     pub fn has_dir_and_name(&self, dir: &str, name: &str) -> bool {
-        let Some(dir_id) = self.dirs.lookup(dir) else {
-            return false;
-        };
-        let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
-        let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) else {
-            return false;
-        };
-        !self.records[idx as usize].is_deleted()
+        if let Some(dir_id) = self.dirs.lookup(dir) {
+            let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
+            if let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) {
+                return !self.records[idx as usize].is_deleted();
+            }
+        }
+        if let Some(ref base) = self.mmap_base
+            && let Some(base_idx) = base.lookup_dir_and_name(dir, name)
+        {
+            return !base.records()[base_idx].is_deleted() && !self.is_mmap_tombstoned(base_idx);
+        }
+        false
     }
 
     pub fn upsert(&mut self, dir: &str, name: &str, is_dir: bool, mtime_sec: u32) {
         let _ = self.upsert_tracked(dir, name, is_dir, mtime_sec);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_with_path_and_meta_tracked(
+        &mut self,
+        dir: &str,
+        name: &str,
+        is_dir: bool,
+        mtime_sec: u32,
+        size: u64,
+        ctime_sec: u32,
+        has_meta: bool,
+    ) -> UpsertOutcome {
+        if name.is_empty() || name.len() > u16::MAX as usize {
+            return UpsertOutcome::Ignored;
+        }
+        let mut mmap_was_pending = false;
+        let mut mmap_existed_live = false;
+        if let Some(ref base) = self.mmap_base
+            && let Some(base_idx) = base.lookup_dir_and_name(dir, name)
+        {
+            let base_rec = base.records()[base_idx];
+            if !base_rec.is_deleted() {
+                let is_tombstoned = self.is_mmap_tombstoned(base_idx);
+                let is_pending = self.is_mmap_reconcile_pending(base_idx);
+                let meta_matches = !has_meta
+                    || base
+                        .stat_meta(base_idx)
+                        .is_some_and(|m| m.size == size && m.ctime_sec == ctime_sec);
+                let unchanged =
+                    base_rec.is_dir() == is_dir && base_rec.mtime_sec == mtime_sec && meta_matches;
+
+                if is_pending {
+                    if unchanged {
+                        self.revive_mmap_pending(base_idx);
+                        return UpsertOutcome::RevivedPendingUnchanged;
+                    }
+                    self.clear_mmap_pending_bit(base_idx);
+                    mmap_was_pending = true;
+                } else if !is_tombstoned {
+                    if unchanged {
+                        return UpsertOutcome::UpdatedUnchanged;
+                    }
+                    self.set_mmap_tombstone(base_idx, false);
+                    mmap_existed_live = true;
+                }
+            }
+        }
+
+        let Ok(dir_id) = self.dirs.try_intern_dir(dir) else {
+            return UpsertOutcome::Ignored;
+        };
+        let outcome = self.upsert_with_dir_id_and_meta_tracked(
+            dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+        );
+        if mmap_was_pending {
+            UpsertOutcome::RevivedPendingChanged
+        } else if mmap_existed_live && matches!(outcome, UpsertOutcome::Inserted) {
+            UpsertOutcome::UpdatedChanged
+        } else {
+            outcome
+        }
     }
 
     pub fn upsert_with_meta(
@@ -744,14 +1015,8 @@ impl ArenaState {
         ctime_sec: u32,
         has_meta: bool,
     ) {
-        if name.is_empty() || name.len() > u16::MAX as usize {
-            return;
-        }
-        let Ok(dir_id) = self.dirs.try_intern_dir(dir) else {
-            return;
-        };
-        let _ = self.upsert_with_dir_id_and_meta_tracked(
-            dir_id, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
+        let _ = self.upsert_with_path_and_meta_tracked(
+            dir, name, is_dir, mtime_sec, size, ctime_sec, has_meta,
         );
     }
 
@@ -762,13 +1027,7 @@ impl ArenaState {
         is_dir: bool,
         mtime_sec: u32,
     ) -> UpsertOutcome {
-        if name.is_empty() || name.len() > u16::MAX as usize {
-            return UpsertOutcome::Ignored;
-        }
-        let Ok(dir_id) = self.dirs.try_intern_dir(dir) else {
-            return UpsertOutcome::Ignored;
-        };
-        self.upsert_with_dir_id_tracked(dir_id, name, is_dir, mtime_sec)
+        self.upsert_with_path_and_meta_tracked(dir, name, is_dir, mtime_sec, 0, 0, false)
     }
 
     pub fn upsert_with_dir_id(&mut self, dir_id: u32, name: &str, is_dir: bool, mtime_sec: u32) {
@@ -908,6 +1167,7 @@ impl ArenaState {
                     lower_len,
                     py_init_len,
                     py_full_len,
+                    _pad: 0,
                 });
                 self.cold_map.insert(self.records.len() as u32, cold_idx);
             }
@@ -947,14 +1207,7 @@ impl ArenaState {
         };
         let dir = p.parent().map(|d| d.to_string_lossy()).unwrap_or_default();
         let name = name_os.to_string_lossy();
-        let Some(dir_id) = self.dirs.lookup(&dir) else {
-            return false;
-        };
-        let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
-        let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) else {
-            return false;
-        };
-        !self.records[idx as usize].is_deleted()
+        self.has_dir_and_name(&dir, &name)
     }
 
     pub fn remove_full_path(&mut self, full_path: &str) -> bool {
@@ -968,27 +1221,35 @@ impl ArenaState {
         };
         let dir = p.parent().map(|d| d.to_string_lossy()).unwrap_or_default();
         let name = name_os.to_string_lossy();
-        let Some(dir_id) = self.dirs.lookup(&dir) else {
-            return false;
-        };
-        let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
-        if let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) {
-            let rec = &mut self.records[idx as usize];
-            if !rec.is_deleted() {
-                rec.set_deleted(true);
-                if mark_pending {
-                    rec.set_reconcile_pending(true);
+        let mut removed = false;
+        if let Some(dir_id) = self.dirs.lookup(&dir) {
+            let key_hash = hash_dir_id_and_name(dir_id, name.as_bytes());
+            if let Some(idx) = self.find_record_bucket(dir_id, name.as_bytes(), key_hash) {
+                let rec = &mut self.records[idx as usize];
+                if !rec.is_deleted() {
+                    rec.set_deleted(true);
+                    if mark_pending {
+                        rec.set_reconcile_pending(true);
+                    }
+                    self.tombstones += 1;
+                    if rec.is_dir() {
+                        self.active_dirs = self.active_dirs.saturating_sub(1);
+                    } else {
+                        self.active_files = self.active_files.saturating_sub(1);
+                    }
+                    removed = true;
                 }
-                self.tombstones += 1;
-                if rec.is_dir() {
-                    self.active_dirs = self.active_dirs.saturating_sub(1);
-                } else {
-                    self.active_files = self.active_files.saturating_sub(1);
-                }
-                return true;
             }
         }
-        false
+        if let Some(base_idx) = self
+            .mmap_base
+            .as_ref()
+            .and_then(|b| b.lookup_dir_and_name(&dir, &name))
+            && self.set_mmap_tombstone(base_idx, mark_pending)
+        {
+            removed = true;
+        }
+        removed
     }
 
     pub fn remove_prefix(&mut self, prefix_path: &str) -> usize {
@@ -1075,26 +1336,89 @@ impl ArenaState {
         }
 
         let mut removed = 0usize;
-        for clean in cleans {
+        for clean in &cleans {
             if !clean.is_empty() {
                 removed += usize::from(self.remove_full_path_internal(clean, mark_pending));
             }
         }
-        if affected_dirs.is_empty() {
-            return removed;
-        }
-        for rec in &mut self.records {
-            if !rec.is_deleted() && affected_dirs.contains(&rec.dir_id) {
-                rec.set_deleted(true);
-                if mark_pending {
-                    rec.set_reconcile_pending(true);
+        if !affected_dirs.is_empty() {
+            for rec in &mut self.records {
+                if !rec.is_deleted() && affected_dirs.contains(&rec.dir_id) {
+                    rec.set_deleted(true);
+                    if mark_pending {
+                        rec.set_reconcile_pending(true);
+                    }
+                    self.tombstones += 1;
+                    removed += 1;
+                    if rec.is_dir() {
+                        self.active_dirs = self.active_dirs.saturating_sub(1);
+                    } else {
+                        self.active_files = self.active_files.saturating_sub(1);
+                    }
                 }
-                self.tombstones += 1;
-                removed += 1;
-                if rec.is_dir() {
-                    self.active_dirs = self.active_dirs.saturating_sub(1);
+            }
+        }
+
+        // Also tombstone any matching records in the immutable `mmap_base`.
+        if let Some(base) = self.mmap_base.as_ref().map(Arc::clone) {
+            let mut base_known_ids: Vec<u32> = Vec::new();
+            let mut base_fallback_cleans: Vec<&str> = Vec::new();
+            for &clean in &cleans {
+                if clean.is_empty() {
+                    continue;
+                }
+                if let Some(cid) = base.lookup_dir(clean) {
+                    base_known_ids.push(cid);
                 } else {
-                    self.active_files = self.active_files.saturating_sub(1);
+                    base_fallback_cleans.push(clean);
+                }
+            }
+            let min_base_fallback = base_fallback_cleans
+                .iter()
+                .map(|c| c.len())
+                .min()
+                .unwrap_or(usize::MAX);
+            let mut base_affected_dirs = HashSet::new();
+            let base_dir_count = base.dir_nodes().len();
+            for dir_id in 0..base_dir_count {
+                let d_id = dir_id as u32;
+                if has_root_clean
+                    && (base.dir_full_len(d_id) == 0 || base.starts_with_slash(d_id))
+                {
+                    base_affected_dirs.insert(d_id);
+                    continue;
+                }
+                if base_known_ids
+                    .iter()
+                    .any(|&cid| base.is_self_or_ancestor(d_id, cid))
+                {
+                    base_affected_dirs.insert(d_id);
+                    continue;
+                }
+                if !base_fallback_cleans.is_empty() && base.dir_full_len(d_id) >= min_base_fallback
+                {
+                    base.write_dir_to(d_id, &mut dir_buf);
+                    let matched = base_fallback_cleans.iter().any(|clean| {
+                        dir_buf == *clean
+                            || (dir_buf.starts_with(clean)
+                                && matches!(
+                                    dir_buf.as_bytes().get(clean.len()),
+                                    Some(b'/') | Some(b'\\')
+                                ))
+                    });
+                    if matched {
+                        base_affected_dirs.insert(d_id);
+                    }
+                }
+            }
+            if !base_affected_dirs.is_empty() {
+                for (base_idx, rec) in base.records().iter().enumerate() {
+                    if !rec.is_deleted()
+                        && base_affected_dirs.contains(&rec.dir_id)
+                        && self.set_mmap_tombstone(base_idx, mark_pending)
+                    {
+                        removed += 1;
+                    }
                 }
             }
         }
@@ -1102,33 +1426,76 @@ impl ArenaState {
     }
 
     pub fn needs_compaction(&self) -> bool {
-        !self.records.is_empty() && self.tombstones * 6 >= self.records.len()
+        let total = self.total_record_slots();
+        total > 0 && self.tombstones * 6 >= total
     }
 
-    /// Builds a compacted copy of `self` without mutating `&self`, allowing callers
-    /// using Arc-swap / CoW snapshots to compact off-lock without blocking concurrent readers.
-    pub fn build_compacted_clone(&self) -> Option<ArenaState> {
-        if !self.needs_compaction() {
-            return None;
-        }
-        let active_count = self.records.len().saturating_sub(self.tombstones);
+    /// Materializes all active (non-tombstoned) records from both `mmap_base` and the CoW delta
+    /// overlay into a clean, zero-tombstone in-memory `ArenaState`.
+    pub fn materialize_compacted_copy(&self) -> ArenaState {
+        let active_count = self.active_files + self.active_dirs;
         if active_count == 0 {
             let mut next = ArenaState::new();
             next.last_scan_ms = self.last_scan_ms;
-            return Some(next);
+            return next;
         }
 
         let mut active_name_bytes = 0usize;
+        if let Some(ref base) = self.mmap_base {
+            for (idx, rec) in base.records().iter().enumerate() {
+                if !rec.is_deleted() && !self.is_mmap_tombstoned(idx) {
+                    active_name_bytes += rec.name_len as usize;
+                }
+            }
+        }
         for rec in &self.records {
             if !rec.is_deleted() {
                 active_name_bytes += rec.name_len as usize;
             }
         }
-        let est_dirs = self.dirs.len().min(active_count).max(64);
+        let base_dirs = self.mmap_base.as_ref().map_or(0, |b| b.dir_nodes().len());
+        let est_dirs = (base_dirs + self.dirs.len()).min(active_count).max(64);
         let mut next = ArenaState::with_exact_capacity(active_count, active_name_bytes, est_dirs);
         next.last_scan_ms = self.last_scan_ms;
 
         let mut dir_buf = String::new();
+        if let Some(ref base) = self.mmap_base {
+            let mut last_old_dir = u32::MAX;
+            let mut last_new_dir = u32::MAX;
+            for (old_idx, rec) in base.records().iter().enumerate() {
+                if rec.is_deleted() || self.is_mmap_tombstoned(old_idx) {
+                    continue;
+                }
+                let new_dir_id = if rec.dir_id == last_old_dir {
+                    last_new_dir
+                } else {
+                    base.write_dir_to(rec.dir_id, &mut dir_buf);
+                    match next.dirs.try_intern_dir(&dir_buf) {
+                        Ok(id) => {
+                            last_old_dir = rec.dir_id;
+                            last_new_dir = id;
+                            id
+                        }
+                        Err(_) => continue,
+                    }
+                };
+                let name = base.name_str(rec);
+                if let Some(meta) = base.stat_meta(old_idx) {
+                    next.upsert_with_dir_id_and_meta_tracked(
+                        new_dir_id,
+                        name,
+                        rec.is_dir(),
+                        rec.mtime_sec,
+                        meta.size,
+                        meta.ctime_sec,
+                        true,
+                    );
+                } else {
+                    next.upsert_with_dir_id(new_dir_id, name, rec.is_dir(), rec.mtime_sec);
+                }
+            }
+        }
+
         let mut last_old_dir = u32::MAX;
         let mut last_new_dir = u32::MAX;
         for (old_idx, rec) in self.records.iter().enumerate() {
@@ -1164,11 +1531,20 @@ impl ArenaState {
             }
         }
         next.shrink_to_fit();
-        Some(next)
+        next
+    }
+
+    /// Builds a compacted copy of `self` without mutating `&self`, allowing callers
+    /// using Arc-swap / CoW snapshots to compact off-lock without blocking concurrent readers.
+    pub fn build_compacted_clone(&self) -> Option<ArenaState> {
+        if !self.needs_compaction() {
+            return None;
+        }
+        Some(self.materialize_compacted_copy())
     }
 
     pub fn compact_if_needed(&mut self) {
-        if self.records.is_empty() {
+        if self.total_record_slots() == 0 {
             self.shrink_oversized_if_needed();
             return;
         }
@@ -1237,14 +1613,36 @@ impl ArenaState {
         crate::snapshot::save_snapshot(self, snapshot_path)
     }
 
+    pub fn save_snapshot_v4(&self, snapshot_path: &Path) -> Result<usize, String> {
+        crate::snapshot_v4::save_snapshot_v4(self, snapshot_path)
+    }
+
     pub fn load_snapshot(&mut self, snapshot_path: &Path) -> Result<usize, String> {
         crate::snapshot::load_snapshot(self, snapshot_path)
+    }
+
+    pub fn load_snapshot_mmap(
+        &mut self,
+        snapshot_path: &Path,
+        options: crate::snapshot_v4::MmapLoadOptions,
+    ) -> Result<usize, String> {
+        let (next, info) =
+            crate::snapshot::load_snapshot_mmap_standalone(snapshot_path, options)?;
+        *self = next;
+        Ok(info.active_count)
     }
 
     pub fn load_snapshot_standalone(
         snapshot_path: &Path,
     ) -> Result<(Self, crate::snapshot::SnapshotLoadInfo), String> {
         crate::snapshot::load_snapshot_standalone(snapshot_path)
+    }
+
+    pub fn load_snapshot_mmap_standalone(
+        snapshot_path: &Path,
+        options: crate::snapshot_v4::MmapLoadOptions,
+    ) -> Result<(Self, crate::snapshot::SnapshotLoadInfo), String> {
+        crate::snapshot::load_snapshot_mmap_standalone(snapshot_path, options)
     }
 }
 

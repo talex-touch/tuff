@@ -33,8 +33,16 @@ use crate::scorer::{
     search_arena_candidates_cancellable, verify_search_outcome_cancellable,
 };
 use crate::snapshot::{
-    CompactSnapshotResult, WalStats, append_delta_wal, append_groups_wal, commit_snapshot_bytes,
-    encode_snapshot_bytes, get_wal_stats, load_snapshot_standalone, write_atomic_durable,
+    CompactSnapshotResult, SnapshotLoadInfo, WalStats, append_delta_wal, append_groups_wal,
+    commit_snapshot_bytes, encode_snapshot_bytes, get_wal_stats, load_snapshot_mmap_standalone,
+    load_snapshot_standalone, write_atomic_durable,
+};
+use crate::snapshot_v4::{
+    MmapLoadOptions, encode_snapshot_v4_bytes, snapshot_file_is_v4_mmap,
+};
+use crate::unified_search::{
+    SharedUnifiedSearchEngine, UnifiedArenaStats, UnifiedItemInput, UnifiedSearchHit,
+    UnifiedSearchOptions, UnifiedSearchOutcome,
 };
 use crate::vector_store::{
     VectorBqSearchOptions, VectorEntryInput, VectorSearchHit, VectorSearchOptions,
@@ -74,6 +82,8 @@ pub struct FileIndexCapabilities {
     pub has_vector_store: bool,
     pub has_vector_index: bool,
     pub has_content_index: bool,
+    pub has_mmap_snapshot: bool,
+    pub has_unified_search_arena: bool,
     pub scanner_backend: String,
 }
 
@@ -140,6 +150,21 @@ pub struct JsArenaIndexStats {
     pub arena_bytes: u32,
     pub last_scan_ms: f64,
     pub backend: String,
+    pub mmap_backed: Option<bool>,
+    pub mmap_bytes: Option<f64>,
+    pub overlay_count: Option<u32>,
+    pub snapshot_format: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsSnapshotSaveOptions {
+    pub format: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsMmapLoadOptions {
+    pub verify_checksum: Option<bool>,
+    pub will_need: Option<bool>,
 }
 
 #[napi(object)]
@@ -443,6 +468,70 @@ pub struct JsContentIndexStats {
     pub memory_bytes: f64,
 }
 
+// --- UnifiedSearchArena N-API types ---
+
+#[napi(object)]
+pub struct JsUnifiedItemInput {
+    pub id: String,
+    pub provider_bit: Option<f64>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub path: Option<String>,
+    pub aliases: Option<Vec<String>>,
+    pub keywords: Option<Vec<String>>,
+    pub kind_bias: Option<f64>,
+    pub usage_score: Option<f64>,
+    pub recency_ms: Option<f64>,
+    pub pinned: Option<bool>,
+    pub completion_count: Option<u32>,
+}
+
+#[napi(object)]
+pub struct JsUnifiedSearchOptions {
+    pub provider_mask: Option<f64>,
+    pub limit: Option<u32>,
+    pub min_score: Option<f64>,
+    pub now_ms: Option<f64>,
+    pub enable_typo: Option<bool>,
+    pub pin_first: Option<bool>,
+    pub search_id: Option<f64>,
+}
+
+#[napi(object)]
+pub struct JsUnifiedSearchHit {
+    pub id: String,
+    pub provider_bit: f64,
+    pub title: String,
+    pub subtitle: String,
+    pub score: f64,
+    pub match_score: f64,
+    pub match_kind: String,
+    pub matched_ranges: Vec<Vec<u32>>,
+    pub pinned: bool,
+    pub kind_bias: f64,
+    pub usage_score: f64,
+    pub recency_ms: f64,
+}
+
+#[napi(object)]
+pub struct JsUnifiedSearchResult {
+    pub items: Vec<JsUnifiedSearchHit>,
+    pub total_indexed: u32,
+    pub evaluated_candidates: u32,
+    pub bitmap_rejected: u32,
+    pub duration_ms: f64,
+    pub cancelled: bool,
+}
+
+#[napi(object)]
+pub struct JsUnifiedArenaStats {
+    pub total_items: u32,
+    pub pinned_count: u32,
+    pub provider_counts: HashMap<String, u32>,
+    pub active_provider_mask: f64,
+    pub memory_bytes: f64,
+}
+
 // --- Conversion helpers ---
 
 pub fn to_scan_config(options: Option<JsScanFilterOptions>) -> ScanFilterConfig {
@@ -734,6 +823,16 @@ pub fn to_js_content_stats(s: ContentIndexStats) -> JsContentIndexStats {
 
 #[inline]
 pub fn stats_from_arena(guard: &ArenaState, backend: &str) -> JsArenaIndexStats {
+    stats_from_arena_with_load_info(guard, backend, None)
+}
+
+#[inline]
+pub fn stats_from_arena_with_load_info(
+    guard: &ArenaState,
+    backend: &str,
+    load_info: Option<&SnapshotLoadInfo>,
+) -> JsArenaIndexStats {
+    let mmap_backed = guard.is_mmap_backed();
     JsArenaIndexStats {
         file_count: guard.active_files as u32,
         dir_count: guard.active_dirs as u32,
@@ -742,6 +841,120 @@ pub fn stats_from_arena(guard: &ArenaState, backend: &str) -> JsArenaIndexStats 
         arena_bytes: guard.memory_bytes().min(u32::MAX as usize) as u32,
         last_scan_ms: guard.last_scan_ms,
         backend: backend.to_string(),
+        mmap_backed: Some(mmap_backed),
+        mmap_bytes: Some(guard.mmap_bytes() as f64),
+        overlay_count: Some(guard.overlay_active_count() as u32),
+        snapshot_format: load_info.map(|info| info.format_name.clone()),
+    }
+}
+
+#[inline]
+pub fn snapshot_save_uses_v4_mmap(options: &Option<JsSnapshotSaveOptions>) -> bool {
+    options
+        .as_ref()
+        .and_then(|o| o.format.as_deref())
+        .is_some_and(|fmt| fmt.eq_ignore_ascii_case("v4") || fmt.eq_ignore_ascii_case("mmap"))
+}
+
+#[inline]
+pub fn to_mmap_load_options(options: Option<JsMmapLoadOptions>) -> MmapLoadOptions {
+    let Some(opt) = options else {
+        return MmapLoadOptions::default();
+    };
+    MmapLoadOptions {
+        verify_checksum: opt.verify_checksum.unwrap_or(true),
+        will_need: opt.will_need.unwrap_or(false),
+    }
+}
+
+#[inline]
+pub fn js_f64_to_u64_bits(val: f64) -> u64 {
+    if !val.is_finite() || val <= 0.0 {
+        return 0;
+    }
+    const MAX_JS_SAFE_INT: f64 = 9_007_199_254_740_991.0;
+    val.min(MAX_JS_SAFE_INT).floor() as u64
+}
+
+pub fn to_unified_item_input(
+    item: JsUnifiedItemInput,
+    override_provider_bit: Option<u64>,
+) -> UnifiedItemInput {
+    let provider_bit = override_provider_bit
+        .unwrap_or_else(|| item.provider_bit.map(js_f64_to_u64_bits).unwrap_or(0));
+    let subtitle = item.subtitle.or(item.path);
+    let mut aliases = item.aliases.unwrap_or_default();
+    if let Some(keywords) = item.keywords {
+        aliases.extend(keywords);
+    }
+    UnifiedItemInput {
+        id: item.id,
+        provider_bit,
+        title: item.title,
+        subtitle,
+        aliases,
+        kind_bias: item.kind_bias,
+        usage_score: item.usage_score.unwrap_or(0.0),
+        recency_ms: item.recency_ms.unwrap_or(0.0),
+        pinned: item.pinned.unwrap_or(false),
+        completion_count: item.completion_count.unwrap_or(0).min(u16::MAX as u32) as u16,
+    }
+}
+
+pub fn to_unified_search_options(options: Option<JsUnifiedSearchOptions>) -> UnifiedSearchOptions {
+    let Some(opt) = options else {
+        return UnifiedSearchOptions::default();
+    };
+    UnifiedSearchOptions {
+        provider_mask: opt.provider_mask.map(js_f64_to_u64_bits).unwrap_or(u64::MAX),
+        limit: (opt.limit.unwrap_or(50) as usize)
+            .min(crate::unified_search::MAX_UNIFIED_SEARCH_LIMIT),
+        min_score: opt.min_score.unwrap_or(0.0),
+        now_ms: opt.now_ms,
+        enable_typo: opt.enable_typo.unwrap_or(true),
+        pin_first: opt.pin_first.unwrap_or(true),
+    }
+}
+
+pub fn to_js_unified_result(out: UnifiedSearchOutcome) -> JsUnifiedSearchResult {
+    JsUnifiedSearchResult {
+        items: out
+            .items
+            .into_iter()
+            .map(|h: UnifiedSearchHit| JsUnifiedSearchHit {
+                id: h.id,
+                provider_bit: h.provider_bit as f64,
+                title: h.title,
+                subtitle: h.subtitle,
+                score: h.score,
+                match_score: h.match_score,
+                match_kind: h.match_kind,
+                matched_ranges: h.matched_ranges,
+                pinned: h.pinned,
+                kind_bias: h.kind_bias,
+                usage_score: h.usage_score,
+                recency_ms: h.recency_ms,
+            })
+            .collect(),
+        total_indexed: out.total_indexed as u32,
+        evaluated_candidates: out.evaluated_candidates as u32,
+        bitmap_rejected: out.bitmap_rejected as u32,
+        duration_ms: out.duration_ms,
+        cancelled: out.cancelled,
+    }
+}
+
+pub fn to_js_unified_stats(s: UnifiedArenaStats) -> JsUnifiedArenaStats {
+    JsUnifiedArenaStats {
+        total_items: s.total_items as u32,
+        pinned_count: s.pinned_count as u32,
+        provider_counts: s
+            .provider_counts
+            .into_iter()
+            .map(|(bit, cnt)| (bit.to_string(), cnt as u32))
+            .collect(),
+        active_provider_mask: s.active_provider_mask as f64,
+        memory_bytes: s.memory_bytes as f64,
     }
 }
 
@@ -1272,7 +1485,12 @@ impl Task for ArenaCompactSnapshotTask {
             }));
         }
         let snap = arena_snapshot(&self.state)?;
-        let encoded = encode_snapshot_bytes(&snap);
+        let use_v4_mmap = snapshot_file_is_v4_mmap(&self.snapshot_path) || snap.is_mmap_backed();
+        let encoded = if use_v4_mmap {
+            encode_snapshot_v4_bytes(&snap).map_err(|e| Error::new(Status::GenericFailure, e))?
+        } else {
+            encode_snapshot_bytes(&snap)
+        };
         drop(snap);
         let written = commit_snapshot_bytes(&encoded, &self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
@@ -1590,10 +1808,17 @@ impl Task for ArenaReconcileSubtreesTask {
             drop(_write_guard);
 
             let encoded_full = if apply_outcome.mutated_count > 0
-                && self.wal_snapshot_path.is_some()
+                && let Some(ref snap_path) = self.wal_snapshot_path
                 && wal_backup.is_none()
             {
-                Some(encode_snapshot_bytes(&post_snap))
+                if snapshot_file_is_v4_mmap(snap_path) || post_snap.is_mmap_backed() {
+                    Some(
+                        encode_snapshot_v4_bytes(&post_snap)
+                            .map_err(|e| Error::new(Status::GenericFailure, e))?,
+                    )
+                } else {
+                    Some(encode_snapshot_bytes(&post_snap))
+                }
             } else {
                 None
             };
@@ -1669,6 +1894,7 @@ pub struct ArenaSaveSnapshotTask {
     pub state: SharedArena,
     pub wal_io_lock: Arc<Mutex<()>>,
     pub snapshot_path: PathBuf,
+    pub use_v4_mmap: bool,
 }
 
 impl Task for ArenaSaveSnapshotTask {
@@ -1678,7 +1904,11 @@ impl Task for ArenaSaveSnapshotTask {
     fn compute(&mut self) -> Result<Self::Output> {
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
         let snap = arena_snapshot(&self.state)?;
-        let encoded = encode_snapshot_bytes(&snap);
+        let encoded = if self.use_v4_mmap {
+            encode_snapshot_v4_bytes(&snap).map_err(|e| Error::new(Status::GenericFailure, e))?
+        } else {
+            encode_snapshot_bytes(&snap)
+        };
         drop(snap);
         let bytes = commit_snapshot_bytes(&encoded, &self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
@@ -1705,11 +1935,194 @@ impl Task for ArenaLoadSnapshotTask {
         // Hold `wal_io_lock` across snapshot decode + WAL replay + final O(1) Arc swap
         // while keeping `state` free during disk I/O so `search()` readers stay unblocked.
         let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (loaded, _info) = load_snapshot_standalone(&self.snapshot_path)
+        let (loaded, info) = load_snapshot_standalone(&self.snapshot_path)
             .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        let backend = if info.mmap_backed {
+            if info.os_mmap {
+                "snapshot-mmap"
+            } else {
+                "snapshot-mmap-fallback"
+            }
+        } else {
+            "snapshot"
+        };
         let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let installed = arena_swap(&self.state, loaded)?;
-        Ok(stats_from_arena(&installed, "snapshot"))
+        Ok(stats_from_arena_with_load_info(
+            &installed,
+            backend,
+            Some(&info),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct ArenaLoadMmapSnapshotTask {
+    pub state: SharedArena,
+    pub write_lock: Arc<Mutex<()>>,
+    pub wal_io_lock: Arc<Mutex<()>>,
+    pub snapshot_path: PathBuf,
+    pub options: MmapLoadOptions,
+}
+
+impl Task for ArenaLoadMmapSnapshotTask {
+    type Output = JsArenaIndexStats;
+    type JsValue = JsArenaIndexStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let _io_guard = self.wal_io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (loaded, info) = load_snapshot_mmap_standalone(&self.snapshot_path, self.options)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        let backend = if info.mmap_backed {
+            if info.os_mmap {
+                "snapshot-mmap"
+            } else {
+                "snapshot-mmap-fallback"
+            }
+        } else {
+            "snapshot"
+        };
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let installed = arena_swap(&self.state, loaded)?;
+        Ok(stats_from_arena_with_load_info(
+            &installed,
+            backend,
+            Some(&info),
+        ))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct UnifiedReplaceProviderTask {
+    pub engine: SharedUnifiedSearchEngine,
+    pub provider_bit: u64,
+    pub items: Vec<UnifiedItemInput>,
+}
+
+impl Task for UnifiedReplaceProviderTask {
+    type Output = JsUnifiedArenaStats;
+    type JsValue = JsUnifiedArenaStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let stats = self
+            .engine
+            .replace_provider_items(self.provider_bit, std::mem::take(&mut self.items))
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_unified_stats(stats))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct UnifiedUpsertProviderTask {
+    pub engine: SharedUnifiedSearchEngine,
+    pub provider_bit: u64,
+    pub items: Vec<UnifiedItemInput>,
+}
+
+impl Task for UnifiedUpsertProviderTask {
+    type Output = JsUnifiedArenaStats;
+    type JsValue = JsUnifiedArenaStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let stats = self
+            .engine
+            .upsert_provider_items(self.provider_bit, std::mem::take(&mut self.items))
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_unified_stats(stats))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct UnifiedRemoveProviderTask {
+    pub engine: SharedUnifiedSearchEngine,
+    pub provider_bit: u64,
+    pub ids: Vec<String>,
+}
+
+impl Task for UnifiedRemoveProviderTask {
+    type Output = JsUnifiedArenaStats;
+    type JsValue = JsUnifiedArenaStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let stats = self
+            .engine
+            .remove_provider_items(self.provider_bit, &self.ids)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_unified_stats(stats))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct UnifiedClearProviderTask {
+    pub engine: SharedUnifiedSearchEngine,
+    pub provider_bit: u64,
+}
+
+impl Task for UnifiedClearProviderTask {
+    type Output = JsUnifiedArenaStats;
+    type JsValue = JsUnifiedArenaStats;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let stats = self
+            .engine
+            .clear_provider(self.provider_bit)
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_unified_stats(stats))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct UnifiedSearchTask {
+    pub engine: SharedUnifiedSearchEngine,
+    pub query: String,
+    pub options: UnifiedSearchOptions,
+    pub cancel: Option<Arc<AtomicBool>>,
+    pub search_id: Option<u64>,
+    pub active_searches: Option<ActiveSearchMap>,
+}
+
+impl Drop for UnifiedSearchTask {
+    fn drop(&mut self) {
+        if let (Some(id), Some(map), Some(flag)) = (
+            self.search_id,
+            self.active_searches.as_ref(),
+            self.cancel.as_ref(),
+        ) && let Ok(mut guard) = map.lock()
+            && guard.get(&id).is_some_and(|cur| Arc::ptr_eq(cur, flag))
+        {
+            guard.remove(&id);
+        }
+    }
+}
+
+impl Task for UnifiedSearchTask {
+    type Output = JsUnifiedSearchResult;
+    type JsValue = JsUnifiedSearchResult;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        let out = self
+            .engine
+            .search(&self.query, &self.options, self.cancel.as_deref())
+            .map_err(|e| Error::new(Status::GenericFailure, e))?;
+        Ok(to_js_unified_result(out))
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {

@@ -19,6 +19,15 @@ const { nativeBinding, loadError } = loadNativeBinding({
 
 const DISABLE_FLAG = 'TUFF_DISABLE_NATIVE_FILE_INDEX'
 
+const UNIFIED_PROVIDER_BITS = Object.freeze({
+  FILE: 1,
+  APP: 2,
+  PLUGIN_FEATURE: 4,
+  PLUGIN_ENTITY: 8,
+  COMMAND: 16,
+  CONVERSATION: 32,
+})
+
 function isDisabledByEnv() {
   return process.env[DISABLE_FLAG] === '1'
 }
@@ -37,6 +46,8 @@ function getFileIndexSupport() {
       hasVectorStore: false,
       hasVectorIndex: false,
       hasContentIndex: false,
+      hasMmapSnapshot: false,
+      hasUnifiedSearchArena: false,
       scannerBackend: null,
       reason: 'disabled-by-env',
     }
@@ -54,6 +65,8 @@ function getFileIndexSupport() {
       hasVectorStore: false,
       hasVectorIndex: false,
       hasContentIndex: false,
+      hasMmapSnapshot: false,
+      hasUnifiedSearchArena: false,
       scannerBackend: null,
       reason: loadError instanceof Error ? loadError.message : 'native-module-not-loaded',
     }
@@ -159,7 +172,15 @@ function createNativeContentIndex() {
   return new binding.NativeContentIndex()
 }
 
+function createUnifiedSearchArena() {
+  const binding = getNativeBinding()
+  if (!binding || typeof binding.UnifiedSearchArena !== 'function')
+    return null
+  return new binding.UnifiedSearchArena()
+}
+
 module.exports = {
+  UNIFIED_PROVIDER_BITS,
   getFileIndexSupport,
   getLoadError: () => loadError,
   getFrontmostApplicationDarwin,
@@ -173,4 +194,5 @@ module.exports = {
   createNativeVectorStore,
   createNativeVectorIndex,
   createNativeContentIndex,
+  createUnifiedSearchArena,
 }
