@@ -375,7 +375,23 @@ export class TuffRendererTransport implements ITuffTransport {
         }
         // Wait for the main-side confirm ack before sending the very first mux frame
         // so `record.confirmed === true` is guaranteed on the server side.
-        await this.send(TransportEvents.port.confirm, record.payload, { immediate: true }).catch(() => {})
+        // If confirmation fails, close the unconfirmed port and fall back cleanly instead of
+        // attaching a client whose frames main would silently drop.
+        try {
+          await this.send(TransportEvents.port.confirm, record.payload, { immediate: true })
+        }
+        catch {
+          try {
+            record.port.close()
+          }
+          catch {}
+          void this.send(TransportEvents.port.close, {
+            channel: TRANSPORT_MUX_CHANNEL,
+            portId: record.payload.portId,
+            reason: 'confirm_failed',
+          }, { immediate: true }).catch(() => {})
+          return false
+        }
         if (this.destroyed) {
           try {
             record.port.close()
@@ -815,18 +831,6 @@ export class TuffRendererTransport implements ITuffTransport {
   }
 
   private ensurePortListener(): boolean {
-    if (this.muxClient) {
-      const muxPortId = this.muxClient.portId
-      this.muxClient.close('transport_destroy')
-      this.muxClient = null
-      void this.send(TransportEvents.port.close, {
-        channel: TRANSPORT_MUX_CHANNEL,
-        portId: muxPortId,
-        reason: 'transport_destroy',
-      }).catch(() => {})
-    }
-    this.muxConnecting = null
-
     if (this.portListenerCleanup) {
       return true
     }
@@ -1424,6 +1428,33 @@ export class TuffRendererTransport implements ITuffTransport {
       controller.cancel()
     }
     this.streamControllers.clear()
+
+    // Clear pending batch timers and reject queued batch resolvers so no timer/Promise leaks.
+    if (this.batchQueues.size > 0) {
+      const destroyError = new Error('[TuffTransport] Renderer transport has been destroyed')
+      for (const queue of this.batchQueues.values()) {
+        if (queue.timer) {
+          clearTimeout(queue.timer)
+          queue.timer = null
+        }
+        for (const entry of queue.queue) {
+          for (const { reject } of entry.resolvers) {
+            reject(destroyError)
+          }
+        }
+        for (const entry of queue.dedupe.values()) {
+          for (const { reject } of entry.resolvers) {
+            reject(destroyError)
+          }
+        }
+        if (queue.latest) {
+          for (const { reject } of queue.latest.resolvers) {
+            reject(destroyError)
+          }
+        }
+      }
+      this.batchQueues.clear()
+    }
 
     // Clear all handlers. The channel registrations have to go too: on() hands its disposer to the
     // caller, and a caller that only kept the transport left the underlying regChannel attached,

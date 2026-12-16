@@ -9,6 +9,7 @@ import type {
 import { defineRawEvent } from '../../transport/event/builder'
 import {
   AppEvents,
+  ClipboardEvents,
   CoreBoxEvents,
   PluginEvents,
   StorageEvents,
@@ -28,6 +29,7 @@ import {
 import {
   collectTransferableBuffers,
   markTransferable,
+  MUX_FRAME_VERSION,
 } from '../../transport/sdk/mux-protocol'
 import { TuffMainTransport } from '../../transport/sdk/main-transport'
 import { TuffRendererTransport } from '../../transport/sdk/renderer-transport'
@@ -656,5 +658,114 @@ describe('Wave-1 Transport Contracts, Multiplexed MessagePort & Wire Batching', 
     const registeredChannels = new Set(ipcHandle.mock.calls.map(([ch]) => ch))
     expect([...registeredChannels]).toEqual([UNIFIED_RPC_INVOKE_CHANNEL])
     expect(ipcHandle).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps active mux port alive when on(ClipboardEvents.change) or openPort() runs afterwards', async () => {
+    const harness = createEndToEndHarness({ senderId: 215 })
+    cleanups.push(harness.cleanup)
+
+    const pingEvent = defineRawEvent<{ n: number }, number>('test:mux:stay-alive')
+    const disposePing = harness.mainTransport.on(pingEvent, ({ n }) => n * 2)
+    cleanups.push(disposePing)
+
+    expect(await harness.rendererTransport.connectMuxPort()).toBe(true)
+    expect(harness.rendererTransport.isMuxPortActive).toBe(true)
+
+    // Subscribing to a port-backed event or calling openPort() calls ensurePortListener()
+    const portBackedEvent = defineRawEvent<unknown, void>(ClipboardEvents.change.toEventName())
+    const disposePortBacked = harness.rendererTransport.on(portBackedEvent, () => {})
+    cleanups.push(disposePortBacked)
+
+    const portHandle = await harness.rendererTransport.openPort({
+      channel: ClipboardEvents.change.toEventName(),
+    })
+    expect(portHandle).not.toBeNull()
+    cleanups.push(() => {
+      void portHandle?.close('test_cleanup')
+    })
+
+    // Active mux port MUST remain alive and serve RPCs without falling back to TouchChannel
+    expect(harness.rendererTransport.isMuxPortActive).toBe(true)
+    const channelCallsBefore = harness.channelSendLog.length
+    expect(await harness.rendererTransport.send(pingEvent, { n: 21 })).toBe(42)
+    expect(harness.channelSendLog.length).toBe(channelCallsBefore)
+  })
+
+  it('handles malformed batch-req frames with non-array items without throwing', async () => {
+    const harness = createEndToEndHarness({ senderId: 216 })
+    cleanups.push(harness.cleanup)
+
+    const echoEvent = defineRawEvent<{ v: number }, number>('test:mux:malformed-batch')
+    const disposeEcho = harness.mainTransport.on(echoEvent, ({ v }) => v)
+    cleanups.push(disposeEcho)
+
+    // Exercise real mux port end-to-end by posting malformed non-array `items`
+    expect(await harness.rendererTransport.connectMuxPort()).toBe(true)
+    const rawPort = (harness.rendererTransport as any).muxClient.port as MessagePort
+    const responses: any[] = []
+    rawPort.addEventListener('message', (ev) => {
+      if (ev.data?.t === 'batch-res' && ev.data?.id === 9999) {
+        responses.push(ev.data)
+      }
+    })
+    rawPort.postMessage({
+      v: MUX_FRAME_VERSION,
+      t: 'batch-req',
+      id: 9999,
+      cid: 1,
+      ch: 'test:mux:malformed-batch',
+      strat: 'queue',
+      items: 'not-an-array',
+    })
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(responses).toEqual([
+      {
+        v: MUX_FRAME_VERSION,
+        t: 'batch-res',
+        id: 9999,
+        results: [],
+      },
+    ])
+  })
+
+  it('closes the port and returns false when port.confirm rejects during connectMuxPort()', async () => {
+    const harness = createEndToEndHarness({ senderId: 217 })
+    cleanups.push(harness.cleanup)
+
+    const fallbackEvent = defineRawEvent<{ v: string }, string>('test:mux:confirm-fail-fallback')
+    const disposeFallback = harness.mainTransport.on(fallbackEvent, ({ v }) => `ok:${v}`)
+    cleanups.push(disposeFallback)
+
+    const originalSend = currentChannel.send
+    currentChannel.send = vi.fn(async (eventName: string, payload?: unknown) => {
+      if (eventName === TRANSPORT_PORT_CONFIRM_EVENT) {
+        throw new Error('confirm failed on main')
+      }
+      return await originalSend(eventName, payload)
+    })
+
+    const connected = await harness.rendererTransport.connectMuxPort()
+    expect(connected).toBe(false)
+    expect(harness.rendererTransport.isMuxPortActive).toBe(false)
+
+    // Subsequent send must fall back cleanly to channel instead of hanging on an unconfirmed port
+    expect(await harness.rendererTransport.send(fallbackEvent, { v: 'works' })).toBe('ok:works')
+  })
+
+  it('clears pending batch timers and rejects queued batch resolvers on destroy()', async () => {
+    const harness = createEndToEndHarness({ senderId: 218 })
+    cleanups.push(harness.cleanup)
+
+    const slowBatchEvent = defineRawEvent<{ seq: number }, string>('test:batch:destroy-cleanup', {
+      batch: { enabled: true, windowMs: 5000, maxSize: 50 },
+    })
+
+    const p1 = harness.rendererTransport.send(slowBatchEvent, { seq: 1 })
+    const p2 = harness.rendererTransport.send(slowBatchEvent, { seq: 2 })
+
+    harness.rendererTransport.destroy()
+
+    await expect(p1).rejects.toThrow('Renderer transport has been destroyed')
+    await expect(p2).rejects.toThrow('Renderer transport has been destroyed')
   })
 })

@@ -1056,7 +1056,8 @@ export class TuffMainTransport implements ITuffTransportMain {
 
       case "batch-req": {
         const eventName = record.muxChannelTable.decode(rawData.cid, rawData.ch);
-        if (!eventName) {
+        const rawItems = Array.isArray(rawData.items) ? rawData.items : null;
+        if (!eventName || !rawItems) {
           postMuxFrame(record.port, {
             v: MUX_FRAME_VERSION,
             t: "batch-res",
@@ -1065,6 +1066,14 @@ export class TuffMainTransport implements ITuffTransportMain {
           });
           return;
         }
+        const normalizedItems = rawItems.map((item, idx) => ({
+          id:
+            item && typeof item === "object" && typeof item.id === "string"
+              ? item.id
+              : String(idx),
+          payload:
+            item && typeof item === "object" ? item.p : undefined,
+        }));
         const context: HandlerContext = {
           sender: record.sender,
           eventName,
@@ -1075,10 +1084,7 @@ export class TuffMainTransport implements ITuffTransportMain {
             {
               event: eventName,
               mergeStrategy: rawData.strat,
-              requests: rawData.items.map((item) => ({
-                id: item.id,
-                payload: item.p,
-              })),
+              requests: normalizedItems,
             },
             context,
           );
@@ -1094,7 +1100,7 @@ export class TuffMainTransport implements ITuffTransportMain {
             v: MUX_FRAME_VERSION,
             t: "batch-res",
             id: rawData.id,
-            results: rawData.items.map((item) => ({
+            results: normalizedItems.map((item) => ({
               id: item.id,
               error: message,
             })),

@@ -247,7 +247,21 @@ export class TuffPluginTransport implements ITuffTransport {
           catch {}
           return false
         }
-        await this.send(TransportEvents.port.confirm, record.payload).catch(() => {})
+        try {
+          await this.send(TransportEvents.port.confirm, record.payload)
+        }
+        catch {
+          try {
+            record.port.close()
+          }
+          catch {}
+          void this.send(TransportEvents.port.close, {
+            channel: TRANSPORT_MUX_CHANNEL,
+            portId: record.payload.portId,
+            reason: 'confirm_failed',
+          }).catch(() => {})
+          return false
+        }
         if (this.destroyed) {
           try {
             record.port.close()
