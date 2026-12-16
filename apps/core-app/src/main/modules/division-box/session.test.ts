@@ -186,6 +186,7 @@ describe('DivisionBoxSession window creation', () => {
       alwaysOnTop: true
     })
 
+    windowMocks.broadcastToWindow.mockClear()
     await session.createWindow()
 
     // A 'floating' level (not a bare true) is what keeps the preview above ordinary app windows.
@@ -198,6 +199,7 @@ describe('DivisionBoxSession window creation', () => {
         sessionId: 'pin-test'
       })
     )
+    expect(windowMocks.broadcastToWindow).not.toHaveBeenCalled()
   })
 
   it('uses corebox-shell single-process mode for detached declarative plugins', async () => {
@@ -228,6 +230,7 @@ describe('DivisionBoxSession window creation', () => {
     expect(session.getShellMode()).toBe('corebox-shell')
     expect(session.isSingleProcessDeclarative()).toBe(true)
 
+    windowMocks.broadcastToWindow.mockClear()
     await session.createWindow()
     expect(windowMocks.acquire).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -235,6 +238,7 @@ describe('DivisionBoxSession window creation', () => {
         sessionId: 'declarative-test'
       })
     )
+    expect(windowMocks.broadcastToWindow).toHaveBeenCalledTimes(1)
   })
 
   it('notifies DESTROY listeners before clearing them and ignores non-finite opacity', async () => {

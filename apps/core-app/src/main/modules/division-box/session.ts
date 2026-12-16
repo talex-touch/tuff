@@ -452,16 +452,18 @@ export class DivisionBoxSession {
         }
       }
 
-      getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
-        this.touchWindow.window.id,
-        CoreBoxEvents.ui.trigger,
-        {
-          type: 'division-box',
-          sessionId: this.sessionId,
-          config: this.config,
-          meta: this.meta
-        }
-      )
+      if (this.shellMode === 'corebox-shell') {
+        getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
+          this.touchWindow.window.id,
+          CoreBoxEvents.ui.trigger,
+          {
+            type: 'division-box',
+            sessionId: this.sessionId,
+            config: this.config,
+            meta: this.meta
+          }
+        )
+      }
 
       // Handle window close
       this.onWindowClosed = () => {
@@ -688,16 +690,18 @@ export class DivisionBoxSession {
       pluginModule.pluginManager.setActivePlugin(plugin.name)
     }
 
-    getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
-      this.touchWindow.window.id,
-      CoreBoxEvents.ui.trigger,
-      {
-        type: 'division-box',
-        sessionId: this.sessionId,
-        config: this.config,
-        meta: this.meta
-      }
-    )
+    if (this.shellMode === 'corebox-shell') {
+      getRegisteredMainRuntime('division-box').transport.broadcastToWindow(
+        this.touchWindow.window.id,
+        CoreBoxEvents.ui.trigger,
+        {
+          type: 'division-box',
+          sessionId: this.sessionId,
+          config: this.config,
+          meta: this.meta
+        }
+      )
+    }
 
     await this.setState(DivisionBoxState.ACTIVE)
 

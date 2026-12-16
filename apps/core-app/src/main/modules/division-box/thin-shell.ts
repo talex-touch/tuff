@@ -1,6 +1,7 @@
 import type { DivisionBoxConfig } from '@talex-touch/utils'
 import fs from 'node:fs'
 import path from 'node:path'
+import { RAW_MAIN_PROCESS_CHANNEL } from '../../../shared/ipc/raw-channel'
 import { resolveDivisionBoxHeaderHeight } from './layout'
 
 export type DivisionBoxShellMode = 'thin-header' | 'corebox-shell'
@@ -111,47 +112,7 @@ button[data-pinned="true"]{color:var(--pin)}
   </div>
 </header>
 <script>
-(() => {
-  const titleEl = document.getElementById('tuff-div-title');
-  const pinBtn = document.getElementById('tuff-div-pin');
-  const closeBtn = document.getElementById('tuff-div-close');
-  const headerEl = document.querySelector('.hdr');
-  let sessionId = headerEl ? headerEl.getAttribute('data-session') || '' : '';
-  window.__tuffDivisionThinShell = {
-    update(patch) {
-      if (!patch || typeof patch !== 'object') return;
-      if (typeof patch.sessionId === 'string') {
-        sessionId = patch.sessionId;
-        if (headerEl) headerEl.setAttribute('data-session', sessionId);
-      }
-      if (typeof patch.title === 'string' && titleEl) {
-        titleEl.textContent = patch.title;
-        document.title = patch.title;
-      }
-      if (typeof patch.isDark === 'boolean') {
-        document.documentElement.classList.toggle('dark', patch.isDark);
-        document.documentElement.dataset.theme = patch.isDark ? 'dark' : 'light';
-      }
-      if (typeof patch.pinned === 'boolean' && pinBtn) {
-        pinBtn.setAttribute('data-pinned', patch.pinned ? 'true' : 'false');
-      }
-    }
-  };
-  if (closeBtn) {
-    closeBtn.addEventListener('click', () => window.close());
-  }
-  if (pinBtn) {
-    pinBtn.addEventListener('click', () => {
-      const ipc = window.electron && window.electron.ipcRenderer;
-      if (ipc && typeof ipc.invoke === 'function' && sessionId) {
-        ipc.invoke('tuff:msg', { eventName: 'division-box:toggle-pin', payload: { sessionId } }).then((res) => {
-          const pinned = res && res.data && typeof res.data.isPinned === 'boolean' ? res.data.isPinned : null;
-          if (pinned !== null) pinBtn.setAttribute('data-pinned', pinned ? 'true' : 'false');
-        }).catch(() => {});
-      }
-    });
-  }
-})();
+(()=>{const t=document.getElementById('tuff-div-title'),p=document.getElementById('tuff-div-pin'),c=document.getElementById('tuff-div-close'),h=document.querySelector('.hdr');let sid=h?h.getAttribute('data-session')||'':'',seq=0;window.__tuffDivisionThinShell={update(v){if(!v||typeof v!=='object')return;if(typeof v.sessionId==='string'){sid=v.sessionId;if(h)h.setAttribute('data-session',sid)}if(typeof v.title==='string'&&t){t.textContent=v.title;document.title=v.title}if(typeof v.isDark==='boolean'){document.documentElement.classList.toggle('dark',v.isDark);document.documentElement.dataset.theme=v.isDark?'dark':'light'}if(typeof v.pinned==='boolean'&&p)p.setAttribute('data-pinned',v.pinned?'true':'false')}};if(c)c.addEventListener('click',()=>window.close());if(p)p.addEventListener('click',()=>{const ipc=window.electron&&window.electron.ipcRenderer;if(!ipc||typeof ipc.send!=='function'||typeof ipc.on!=='function'||!sid)return;const ch='${RAW_MAIN_PROCESS_CHANNEL}',now=Date.now(),id=now+'#division-box:window:toggle-pin@'+(++seq),timeout=5000;let done=false,off=null,tm=null;const clean=()=>{if(done)return;done=true;if(tm){clearTimeout(tm);tm=null}if(typeof off==='function'){try{off()}catch{}off=null}if(typeof ipc.removeListener==='function'){try{ipc.removeListener(ch,onMsg)}catch{}}};const onMsg=(_e,m)=>{if(!m||!m.header||m.header.status!=='reply'||!m.sync||m.sync.id!==id)return;clean();if(m.code!==200)return;const d=m.data&&typeof m.data==='object'?m.data:null,r=d&&d.data&&typeof d.data==='object'?d.data:d;if(r&&typeof r.isPinned==='boolean')p.setAttribute('data-pinned',r.isPinned?'true':'false')};off=ipc.on(ch,onMsg);tm=setTimeout(clean,timeout);try{ipc.send(ch,{code:200,data:{sessionId:sid},sync:{id,timeStamp:now,timeout},name:'division-box:window:toggle-pin',header:{status:'request',type:'main'}})}catch{clean()}})})();
 </script>
 </body>
 </html>`

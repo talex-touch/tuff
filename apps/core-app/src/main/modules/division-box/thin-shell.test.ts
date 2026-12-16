@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const windowPoolMocks = vi.hoisted(() => {
@@ -100,6 +101,7 @@ vi.mock('../../utils/renderer-url', () => ({
   getCoreBoxRendererUrl: () => 'http://localhost:5173/corebox.html'
 }))
 
+import { RAW_MAIN_PROCESS_CHANNEL } from '../../../shared/ipc/raw-channel'
 import {
   buildThinDivisionBoxShellHtml,
   buildThinDivisionBoxShellUrl,
@@ -172,6 +174,112 @@ describe('DivisionBox thin shell & declarative single-process mode', () => {
 
     const headlessHtml = buildThinDivisionBoxShellHtml({ headerHeight: 0 })
     expect(Buffer.byteLength(headlessHtml, 'utf8')).toBeLessThan(300)
+  })
+
+  it('sends standard main-process toggle-pin envelope and cleans up listeners on reply and timeout', () => {
+    vi.useFakeTimers()
+    const html = buildThinDivisionBoxShellHtml({
+      sessionId: 'division-box-42',
+      title: 'Demo',
+      headerHeight: 64,
+      alwaysOnTop: false
+    })
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(scriptMatch?.[1]).toBeTruthy()
+
+    const attrs = new Map<string, Map<string, string>>([
+      ['hdr', new Map([['data-session', 'division-box-42']])],
+      ['tuff-div-pin', new Map([['data-pinned', 'false']])]
+    ])
+    const clickHandlers = new Map<string, () => void>()
+    const makeEl = (id: string) => ({
+      textContent: '',
+      getAttribute: (key: string) => attrs.get(id)?.get(key) ?? null,
+      setAttribute: (key: string, val: string) => {
+        const map = attrs.get(id) ?? new Map<string, string>()
+        map.set(key, val)
+        attrs.set(id, map)
+      },
+      addEventListener: (event: string, fn: () => void) => {
+        if (event === 'click') clickHandlers.set(id, fn)
+      }
+    })
+
+    const sent: Array<{ channel: string; payload: Record<string, unknown> }> = []
+    const ipcListeners = new Map<string, Set<(_ev: unknown, msg: unknown) => void>>()
+    const ipcRenderer = {
+      send: vi.fn((channel: string, payload: Record<string, unknown>) => {
+        sent.push({ channel, payload })
+      }),
+      on: vi.fn((channel: string, fn: (_ev: unknown, msg: unknown) => void) => {
+        const set = ipcListeners.get(channel) ?? new Set()
+        set.add(fn)
+        ipcListeners.set(channel, set)
+        return () => set.delete(fn)
+      }),
+      removeListener: vi.fn((channel: string, fn: (_ev: unknown, msg: unknown) => void) => {
+        ipcListeners.get(channel)?.delete(fn)
+      })
+    }
+    const closeWindow = vi.fn()
+    const sandboxWindow: Record<string, unknown> = {
+      electron: { ipcRenderer },
+      close: closeWindow
+    }
+    const sandbox = {
+      window: sandboxWindow,
+      document: {
+        title: 'Demo',
+        documentElement: { classList: { toggle: vi.fn() }, dataset: {} },
+        getElementById: (id: string) => makeEl(id),
+        querySelector: (selector: string) => (selector === '.hdr' ? makeEl('hdr') : null)
+      },
+      Date,
+      setTimeout,
+      clearTimeout
+    }
+    vm.runInNewContext(scriptMatch![1], sandbox)
+
+    // 1. Click pin button -> sends canonical main-process request envelope (no ipcRenderer.invoke!)
+    clickHandlers.get('tuff-div-pin')?.()
+    expect(sent).toHaveLength(1)
+    expect(sent[0].channel).toBe(RAW_MAIN_PROCESS_CHANNEL)
+    expect(sent[0].payload).toMatchObject({
+      code: 200,
+      name: 'division-box:window:toggle-pin',
+      data: { sessionId: 'division-box-42' },
+      header: { status: 'request', type: 'main' },
+      sync: {
+        id: expect.any(String),
+        timeStamp: expect.any(Number),
+        timeout: 5000
+      }
+    })
+    expect(ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)?.size).toBe(1)
+
+    // 2. Matching reply updates data-pinned and removes listener
+    const reqId = (sent[0].payload.sync as { id: string }).id
+    for (const listener of [...(ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL) ?? [])]) {
+      listener(undefined, {
+        code: 200,
+        name: 'division-box:window:toggle-pin',
+        header: { status: 'reply', type: 'main' },
+        sync: { id: reqId, timeStamp: Date.now(), timeout: 5000 },
+        data: { success: true, data: { isPinned: true } }
+      })
+    }
+    expect(attrs.get('tuff-div-pin')?.get('data-pinned')).toBe('true')
+    expect(ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)?.size).toBe(0)
+
+    // 3. Unanswered request cleans up listener on timeout
+    clickHandlers.get('tuff-div-pin')?.()
+    expect(ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)?.size).toBe(1)
+    vi.advanceTimersByTime(5000)
+    expect(ipcListeners.get(RAW_MAIN_PROCESS_CHANNEL)?.size).toBe(0)
+
+    // 4. Close button calls window.close()
+    clickHandlers.get('tuff-div-close')?.()
+    expect(closeWindow).toHaveBeenCalledTimes(1)
   })
 
   it('prefers lean corebox.html when built alongside index.html', () => {
