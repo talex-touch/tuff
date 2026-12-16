@@ -1,6 +1,5 @@
 import type { TxIconConfig } from '@talex-touch/tuffex/icon'
 import { toTfileUrl } from '@talex-touch/utils/network'
-import { useSvgContent } from '~/modules/hooks/useSvgContent'
 
 function normalizeIconSource(source: string): string {
   const raw = source.trim()
@@ -33,6 +32,7 @@ export function resolveCoreAppIconUrl(source: string, type: 'url' | 'file'): str
 }
 
 export async function fetchCoreAppSvgContent(url: string): Promise<string> {
+  const { useSvgContent } = await import('~/modules/hooks/useSvgContent')
   const { content, error, fetchSvgContent, setUrl } = useSvgContent('', false)
   setUrl(url)
   await fetchSvgContent()

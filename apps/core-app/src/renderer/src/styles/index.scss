@@ -442,3 +442,13 @@ html[data-live-anim-state='suppressed'] {
     animation: none !important;
   }
 }
+
+/* Global hidden/occluded compositor freeze: zero GPU/CPU repaint cost when window is hidden. */
+html.tuff-compositor-frozen,
+html.tuff-compositor-frozen *,
+html.tuff-compositor-frozen *::before,
+html.tuff-compositor-frozen *::after {
+  animation-play-state: paused !important;
+  transition-duration: 0ms !important;
+  transition-delay: 0ms !important;
+}

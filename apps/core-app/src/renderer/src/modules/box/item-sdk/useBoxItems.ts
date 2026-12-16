@@ -2,7 +2,17 @@ import type { TuffItem } from '@talex-touch/utils'
 import type { UseBoxItemsReturn } from './types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
-import { computed, onMounted, onUnmounted, readonly, ref } from 'vue'
+import {
+  computed,
+  getCurrentInstance,
+  getCurrentScope,
+  onMounted,
+  onScopeDispose,
+  onUnmounted,
+  readonly,
+  shallowRef,
+  type Ref
+} from 'vue'
 
 /**
  * BoxItem SDK Channel 常量（与主进程保持一致）
@@ -41,7 +51,7 @@ export function useBoxItems(): UseBoxItemsReturn {
   const transport = useTuffTransport()
   // ==================== 状态管理 ====================
 
-  const items = ref<TuffItem[]>([])
+  const items = shallowRef<TuffItem[]>([])
   const itemsMap = new Map<string, number>() // id -> index 映射，优化查找
 
   // ==================== 辅助方法 ====================
@@ -139,12 +149,14 @@ export function useBoxItems(): UseBoxItemsReturn {
 
     if (index !== undefined) {
       // 更新：将更新项移动到最前（最新结果置顶），触发列表 FLIP
-      items.value.splice(index, 1)
-      items.value.unshift(item)
+      const next = items.value.slice()
+      next.splice(index, 1)
+      next.unshift(item)
+      items.value = next
       rebuildIndex()
     } else {
       // 新增：插入到最前（最新结果置顶），触发列表 FLIP
-      items.value.unshift(item)
+      items.value = [item, ...items.value]
       rebuildIndex()
     }
   }
@@ -168,7 +180,9 @@ export function useBoxItems(): UseBoxItemsReturn {
       if (!existing) return
       // 深度合并（简化版）
       const updated = { ...existing, ...updates }
-      items.value.splice(index, 1, updated)
+      const next = items.value.slice()
+      next[index] = updated
+      items.value = next
     }
   }
 
@@ -181,7 +195,9 @@ export function useBoxItems(): UseBoxItemsReturn {
     const index = itemsMap.get(id)
 
     if (index !== undefined) {
-      items.value.splice(index, 1)
+      const next = items.value.slice()
+      next.splice(index, 1)
+      items.value = next
       // 删除后需要重建索引，因为后续 item 的 index 都变了
       rebuildIndex()
     }
@@ -254,8 +270,12 @@ export function useBoxItems(): UseBoxItemsReturn {
   // ==================== 生命周期 ====================
 
   const unregFns: Array<() => void> = []
+  let started = false
+  let stopped = false
 
-  onMounted(() => {
+  const start = (): void => {
+    if (started || stopped) return
+    started = true
     unregFns.push(
       transport.on(BOX_ITEM_EVENTS.CREATE, handleCreate),
       transport.on(BOX_ITEM_EVENTS.UPDATE, handleUpdate),
@@ -268,14 +288,26 @@ export function useBoxItems(): UseBoxItemsReturn {
     )
 
     sync()
-  })
+  }
 
-  onUnmounted(() => {
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
     for (const unreg of unregFns) unreg()
     unregFns.length = 0
     items.value = []
     itemsMap.clear()
-  })
+  }
+
+  if (getCurrentInstance()) {
+    onMounted(start)
+    onUnmounted(stop)
+  } else {
+    start()
+    if (getCurrentScope()) {
+      onScopeDispose(stop)
+    }
+  }
 
   // ==================== Computed ====================
 

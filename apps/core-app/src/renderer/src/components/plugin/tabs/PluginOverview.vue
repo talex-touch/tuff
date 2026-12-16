@@ -1,18 +1,54 @@
 <script lang="ts" setup>
 import type { IPlatform, ITouchPlugin } from '@talex-touch/utils/plugin'
-import { computed } from 'vue'
+import type { TuffEvent } from '@talex-touch/utils/transport/event/types'
+import { useTuffTransport } from '@talex-touch/utils/transport'
+import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
+import { PluginEvents } from '@talex-touch/utils/transport/events'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { TxMarkdownView } from '@talex-touch/tuffex/markdown-view'
 import OSIcon from '~/components/icon/OSIcon.vue'
+
+const pluginGetReadmeEvent: TuffEvent<{ name: string }, string> =
+  (
+    PluginEvents.api as typeof PluginEvents.api & {
+      getReadme?: TuffEvent<{ name: string }, string>
+    }
+  ).getReadme ?? defineRawEvent<{ name: string }, string>('plugin:api:get-readme')
 
 const props = defineProps<{
   plugin: ITouchPlugin
 }>()
 
 const { t } = useI18n()
+const transport = useTuffTransport()
+const lazyReadme = ref('')
+let readmeRequestVersion = 0
+
+watch(
+  () => [props.plugin?.name, props.plugin?.readme] as const,
+  async ([name, inlineReadme]) => {
+    const version = ++readmeRequestVersion
+    if (inlineReadme) {
+      lazyReadme.value = inlineReadme
+      return
+    }
+    lazyReadme.value = ''
+    if (!name) return
+    try {
+      const fetched = await transport.send(pluginGetReadmeEvent, { name })
+      if (version === readmeRequestVersion && typeof fetched === 'string') {
+        lazyReadme.value = fetched
+      }
+    } catch {
+      // Fallback gracefully when plugin has no README or handler is unavailable.
+    }
+  },
+  { immediate: true }
+)
 
 const platforms = computed<IPlatform>(() => props.plugin?.platforms || {})
-const readme = computed<string>(() => props.plugin?.readme || '')
+const readme = computed<string>(() => props.plugin?.readme || lazyReadme.value)
 </script>
 
 <template>

@@ -1,5 +1,4 @@
-import type { FlowTargetInfo, IProviderActivate, TuffItem, TuffSection } from '@talex-touch/utils'
-import type { MetaShowRequest } from '@talex-touch/utils/transport/events/types/meta-overlay'
+import type { IProviderActivate, TuffItem } from '@talex-touch/utils'
 import type { Ref } from 'vue'
 import type { IBoxOptions } from '..'
 import type { ForwardedKeyEvent } from '../transport/key-transport'
@@ -8,42 +7,28 @@ import { normalizeCoreBoxQuickSelectAction } from '@talex-touch/utils/common/sto
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { MetaOverlayEvents } from '@talex-touch/utils/transport/events/meta-overlay'
-import { onBeforeUnmount } from 'vue'
+import { getCurrentInstance, onBeforeUnmount } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { BoxMode } from '..'
 import {
-  buildMetaActionModel,
-  buildMetaShowRequest,
   COREBOX_META_ACTION_EVENT,
-  estimateMetaActionPanelHeight,
   isImeComposing,
-  resolveMetaActionShortcut
-} from '../../meta-actions/meta-action-model'
-import { estimateFlowTargetsPanelHeight } from '../../meta-actions/meta-flow-page'
+  resolveListActionShortcutId,
+  warmMetaActionShortcutModel
+} from './meta-action-shortcut-loader'
+import { dispatchCoreBoxMetaShowRequest } from './meta-show-request-loader'
 import { createCoreBoxKeyTransport } from '../transport/key-transport'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
-import {
-  resolveDeclarativeGridSections,
-  resolveVisibleBoxGridColumnCount
-} from '~/components/render/box-grid-layout'
+import { getKeyboardGridNavSync, warmKeyboardGridNav } from './keyboard-grid-nav-loader'
 import { publishWidgetHostKeyEvent } from '~/modules/plugin/widget-host-key-bridge'
-import { useI18nText } from '~/modules/lang/useI18nText'
 import { appSetting } from '~/modules/storage/app-storage'
 import { devLog } from '~/utils/dev-log'
 import { createRendererLogger } from '~/utils/renderer-log'
-import {
-  COREBOX_DETACH_DEFAULT_ACCELERATOR,
-  COREBOX_DETACH_SHORTCUT_ID,
-  COREBOX_TRANSFER_DEFAULT_ACCELERATOR,
-  COREBOX_TRANSFER_SHORTCUT_ID,
-  resolveCoreBoxFlowShortcutFromBindings
-} from '../../../../../../shared/corebox-shortcut'
-import { shortconApi } from '~/modules/channel/main/shortcon'
 
-interface SectionRange {
-  start: number
-  end: number
-  count: number
-  columns: number
+function matchDefaultFlowShortcut(event: KeyboardEvent): 'detach' | 'transfer' | null {
+  if (event.repeat || !(event.metaKey || event.ctrlKey) || event.altKey) return null
+  if (event.key.toLowerCase() !== 'd') return null
+  return event.shiftKey ? 'transfer' : 'detach'
 }
 
 type ScrollbarLike = {
@@ -57,27 +42,20 @@ type ClipboardOptions = {
   last?: unknown
 }
 
-const rendererPlatformState = getCurrentRendererPlatformState()
-const coreBoxKeyboardLog = createRendererLogger('CoreBoxKeyboard')
-
-/** Build section ranges from sections config */
-function buildSectionRanges(sections: TuffSection[], fallbackColumns: number): SectionRange[] {
-  const ranges: SectionRange[] = []
-  let start = 0
-  for (const section of sections) {
-    const count = section.itemIds.length
-    if (count > 0) {
-      ranges.push({
-        start,
-        end: start + count - 1,
-        count,
-        columns: resolveVisibleBoxGridColumnCount(section, count, fallbackColumns)
-      })
-      start += count
+function resolveFallbackQuickActionsTitle(): string {
+  try {
+    if (getCurrentInstance()) {
+      const translated = useI18n().t('corebox.actions.fallbackItemTitle')
+      if (translated && translated !== 'corebox.actions.fallbackItemTitle') {
+        return translated
+      }
     }
+  } catch {
+    // No active component i18n composer; use neutral fallback label.
   }
-  return ranges
+  return 'Quick Actions'
 }
+const coreBoxKeyboardLog = createRendererLogger('CoreBoxKeyboard')
 
 /**
  * The columns BoxGrid is actually showing: what fit at the tile minimum (it wraps the rest onto
@@ -89,102 +67,6 @@ function resolveVisibleGridColumns(
   const declared = boxOptions.layout?.declarative?.columns || boxOptions.layout?.grid?.columns || 5
   const visible = boxOptions.visibleGridColumns
   return visible ? Math.max(1, Math.min(visible, declared)) : declared
-}
-
-/** Find which section a global index belongs to */
-function findSectionIndex(index: number, ranges: SectionRange[]): number {
-  for (let i = 0; i < ranges.length; i++) {
-    if (index >= ranges[i].start && index <= ranges[i].end) {
-      return i
-    }
-  }
-  return ranges.length - 1
-}
-
-/** Navigate down in multi-section grid */
-function navigateGridDown(
-  currentIndex: number,
-  fallbackColumns: number,
-  sections: TuffSection[],
-  totalItems: number
-): number {
-  const ranges = buildSectionRanges(sections, fallbackColumns)
-  if (ranges.length === 0) return currentIndex
-
-  const sectionIdx = findSectionIndex(currentIndex, ranges)
-  const section = ranges[sectionIdx]
-  const localIndex = currentIndex - section.start
-  const localCol = localIndex % section.columns
-  const localRow = Math.floor(localIndex / section.columns)
-  const sectionRows = Math.ceil(section.count / section.columns)
-
-  const nextLocalRow = localRow + 1
-  if (nextLocalRow < sectionRows) {
-    const nextLocalIndex = nextLocalRow * section.columns + localCol
-    if (nextLocalIndex < section.count) {
-      return section.start + nextLocalIndex
-    }
-    return section.end
-  }
-
-  if (sectionIdx < ranges.length - 1) {
-    const nextSection = ranges[sectionIdx + 1]
-    const targetColumn = Math.min(localCol, nextSection.columns - 1)
-    return nextSection.start + Math.min(targetColumn, nextSection.count - 1)
-  }
-
-  if (totalItems <= 20) {
-    const firstSection = ranges[0]
-    const targetColumn = Math.min(localCol, firstSection.columns - 1)
-    return Math.min(targetColumn, firstSection.count - 1)
-  }
-
-  return currentIndex
-}
-
-/** Navigate up in multi-section grid */
-function navigateGridUp(
-  currentIndex: number,
-  fallbackColumns: number,
-  sections: TuffSection[]
-): number {
-  const ranges = buildSectionRanges(sections, fallbackColumns)
-  if (ranges.length === 0) return currentIndex
-
-  const sectionIdx = findSectionIndex(currentIndex, ranges)
-  const section = ranges[sectionIdx]
-  const localIndex = currentIndex - section.start
-  const localCol = localIndex % section.columns
-  const localRow = Math.floor(localIndex / section.columns)
-
-  if (localRow > 0) {
-    return section.start + (localRow - 1) * section.columns + localCol
-  }
-
-  if (sectionIdx > 0) {
-    const previousSection = ranges[sectionIdx - 1]
-    const targetColumn = Math.min(localCol, previousSection.columns - 1)
-    const lastRowStart =
-      (Math.ceil(previousSection.count / previousSection.columns) - 1) * previousSection.columns
-    const targetLocalIndex = lastRowStart + targetColumn
-    return targetLocalIndex < previousSection.count
-      ? previousSection.start + targetLocalIndex
-      : previousSection.end
-  }
-
-  const totalItems = ranges.reduce((sum, range) => sum + range.count, 0)
-  if (totalItems <= 20) {
-    const lastSection = ranges[ranges.length - 1]
-    const targetColumn = Math.min(localCol, lastSection.columns - 1)
-    const lastRowStart =
-      (Math.ceil(lastSection.count / lastSection.columns) - 1) * lastSection.columns
-    const targetLocalIndex = lastRowStart + targetColumn
-    return targetLocalIndex < lastSection.count
-      ? lastSection.start + targetLocalIndex
-      : lastSection.end
-  }
-
-  return currentIndex
 }
 
 /**
@@ -224,6 +106,7 @@ const INPUT_EDIT_SHORTCUT_KEYS = new Set(['a', 'c', 'v', 'x', 'z', 'y'])
  */
 const COREBOX_DETACH_EVENT = 'corebox:detach-item'
 
+const rendererPlatformState = getCurrentRendererPlatformState()
 const isMac = rendererPlatformState.isMac
 
 /**
@@ -232,36 +115,6 @@ const isMac = rendererPlatformState.isMac
  */
 export function isCoreBoxFooterShown(): boolean {
   return Boolean(document.querySelector('.CoreBoxFooter-Sticky.display'))
-}
-
-/**
- * The ⌘K show request: the item's actions plus where the panel anchors and how tall it needs to
- * be, so main grows the window only when the panel would not fit in it.
- *
- * `page: 'flow'` opens the card straight on its Flow page (`useDetach.openFlowPanel`), sized for
- * the `flowTargets` fetched for it rather than for the action list.
- */
-export function buildCoreBoxMetaShowRequest(
-  item: TuffItem,
-  options: { footerShown: boolean; page?: 'actions' | 'flow'; flowTargets?: FlowTargetInfo[] }
-): MetaShowRequest {
-  const request = buildMetaShowRequest(item)
-  const anchor = options.footerShown ? 'footer' : 'corner'
-  if (options.page === 'flow') {
-    return {
-      ...request,
-      anchor,
-      page: 'flow',
-      ...(options.flowTargets ? { flowTargets: options.flowTargets } : {}),
-      desiredPanelHeight: estimateFlowTargetsPanelHeight(options.flowTargets ?? [])
-    }
-  }
-  const model = buildMetaActionModel(request, { platform: rendererPlatformState.platform })
-  return {
-    ...request,
-    anchor,
-    desiredPanelHeight: estimateMetaActionPanelHeight(model)
-  }
 }
 
 export function resolveQuickActionsItem(
@@ -310,7 +163,7 @@ export function resolveQuickActionsItem(
       mode: 'default',
       basic: {
         // Built on a key press, with no component around it to own a composer.
-        title: fallbackActivation.name || useI18nText().t('corebox.actions.fallbackItemTitle'),
+        title: fallbackActivation.name || resolveFallbackQuickActionsTitle(),
         subtitle: pluginName
       }
     },
@@ -558,29 +411,15 @@ export function useKeyboard(
     (error) => coreBoxKeyboardLog.warn('Failed to read initial MetaOverlay visibility', error)
   )
 
-  let detachBinding: string | null = COREBOX_DETACH_DEFAULT_ACCELERATOR
-  let transferBinding: string | null = COREBOX_TRANSFER_DEFAULT_ACCELERATOR
+  let flowMatcher: import('./keyboard-flow-shortcuts').FlowShortcutMatcher | null = null
+  let disposedFlowMatcher = false
 
-  const syncFlowBindings = (): void => {
-    void shortconApi
-      .getBinding(COREBOX_DETACH_SHORTCUT_ID)
-      .then((binding) => {
-        if (binding?.configured !== null && binding?.configured !== undefined) {
-          detachBinding = binding.effective
-        }
-      })
-      .catch(() => {})
-    void shortconApi
-      .getBinding(COREBOX_TRANSFER_SHORTCUT_ID)
-      .then((binding) => {
-        if (binding?.configured !== null && binding?.configured !== undefined) {
-          transferBinding = binding.effective
-        }
-      })
-      .catch(() => {})
-  }
-  syncFlowBindings()
-  const disposeShortconBinding = shortconApi.onChanged(syncFlowBindings)
+  void import('./keyboard-flow-shortcuts')
+    .then(({ createFlowShortcutMatcher }) => {
+      if (disposedFlowMatcher) return
+      flowMatcher = createFlowShortcutMatcher()
+    })
+    .catch(() => {})
 
   function getFooterInset(): number {
     const footer = document.querySelector('.CoreBoxFooter-Sticky') as HTMLElement | null
@@ -592,9 +431,14 @@ export function useKeyboard(
 
   function getScrollViewport(activeEl: HTMLElement): HTMLElement | null {
     const scrollRoot = activeEl.closest('.scroll-area') as HTMLElement | null
+    if (!scrollRoot) return null
+    if (scrollRoot.matches('.tx-scroll__native, .tx-scroll__wrapper, .corebox-scroll')) {
+      return scrollRoot
+    }
     return (
-      scrollRoot?.querySelector<HTMLElement>('.tx-scroll__native') ??
-      scrollRoot?.querySelector<HTMLElement>('.tx-scroll__wrapper') ??
+      scrollRoot.querySelector<HTMLElement>('.tx-scroll__native') ??
+      scrollRoot.querySelector<HTMLElement>('.tx-scroll__wrapper') ??
+      scrollRoot.querySelector<HTMLElement>('.corebox-scroll') ??
       null
     )
   }
@@ -668,11 +512,11 @@ export function useKeyboard(
     const item = resolveQuickActionsItem(res.value, boxOptions.focus, activeActivations.value)
     if (!item) return false
 
-    const model = buildMetaActionModel(buildMetaShowRequest(item), {
-      platform: rendererPlatformState.platform
+    const actionId = resolveListActionShortcutId(item, event, {
+      platform: rendererPlatformState.platform,
+      isMac
     })
-    const row = resolveMetaActionShortcut(model, event, { isMac, scope: 'list' })
-    if (!row) return false
+    if (!actionId) return false
 
     event.preventDefault()
     // Holding the chord must not copy or pin once per auto-repeat.
@@ -680,7 +524,7 @@ export function useKeyboard(
 
     window.dispatchEvent(
       new CustomEvent<CoreBoxMetaActionEventDetail>(COREBOX_META_ACTION_EVENT, {
-        detail: { actionId: row.id, item }
+        detail: { actionId, item }
       })
     )
     return true
@@ -724,16 +568,14 @@ export function useKeyboard(
       explicitItem ?? resolveQuickActionsItem(res.value, boxOptions.focus, activeActivations.value)
     if (!currentItem) return
 
-    transport
-      .send(
-        MetaOverlayEvents.ui.show,
-        buildCoreBoxMetaShowRequest(currentItem, {
-          footerShown: !uiMode && isCoreBoxFooterShown()
-        })
-      )
-      .catch((error) => {
+    dispatchCoreBoxMetaShowRequest(
+      currentItem,
+      { footerShown: !uiMode && isCoreBoxFooterShown() },
+      (request) => transport.send(MetaOverlayEvents.ui.show, request),
+      (error) => {
         coreBoxKeyboardLog.error('Failed to open MetaOverlay:', error)
-      })
+      }
+    )
   }
 
   /**
@@ -754,6 +596,15 @@ export function useKeyboard(
     if (!document.body.classList.contains('core-box')) {
       return
     }
+
+    // Inline CoreBoxMetaDrawer owns all keyboard handling while mounted (actions, flow, confirm,
+    // and its filter <input>), so Tab / Backspace / grid arrows / Cmd+shortcuts must not leak here.
+    if (document.querySelector('.CoreBoxMetaDrawer')) {
+      return
+    }
+
+    const previousFocus = boxOptions.focus
+    let didNavigate = false
 
     // Native CoreBox declarative forms and onboarding setup inputs own their own keybindings
     // (Tab, Enter, Cmd+Enter, typing, and form-level Escape) without leaking to the search list.
@@ -876,6 +727,7 @@ export function useKeyboard(
       const target = Number.isNaN(index) || index < 0 || index > 9 ? undefined : res.value[index]
       if (target) {
         boxOptions.focus = index
+        didNavigate = true
         // Read per press rather than once: the preference is written from the settings window, and
         // this listener outlives that — a value captured at mount would need the box to restart.
         if (
@@ -904,21 +756,24 @@ export function useKeyboard(
 
       handleExecute(target)
     } else if (event.key === 'ArrowDown') {
+      didNavigate = true
       if (focusedControl?.closest('.CoreBoxFooter')) {
         inputEl.value?.focus()
       }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
-      const sections =
-        boxOptions.layout?.sections && boxOptions.layout.sections.length > 0
-          ? boxOptions.layout.sections
-          : isGrid
-            ? resolveDeclarativeGridSections(res.value)
-            : undefined
+      const gridNav = isGrid ? getKeyboardGridNavSync() : null
+      const sections = isGrid
+        ? gridNav?.resolveGridSections(boxOptions.layout?.sections, res.value)
+        : undefined
 
-      if (isGrid && sections && sections.length > 0) {
-        // Section-aware grid navigation uses the same visible column count as BoxGrid.
-        const nextIndex = navigateGridDown(boxOptions.focus, cols, sections, res.value.length)
+      if (isGrid && gridNav && sections && sections.length > 0) {
+        const nextIndex = gridNav.navigateGridDown(
+          boxOptions.focus,
+          cols,
+          sections,
+          res.value.length
+        )
         boxOptions.focus = nextIndex
       } else {
         const step = isGrid ? cols : 1
@@ -932,21 +787,19 @@ export function useKeyboard(
       }
       event.preventDefault()
     } else if (event.key === 'ArrowUp') {
+      didNavigate = true
       if (focusedControl?.closest('.CoreBoxFooter')) {
         inputEl.value?.focus()
       }
       const isGrid = boxOptions.layout?.mode === 'grid'
       const cols = resolveVisibleGridColumns(boxOptions)
-      const sections =
-        boxOptions.layout?.sections && boxOptions.layout.sections.length > 0
-          ? boxOptions.layout.sections
-          : isGrid
-            ? resolveDeclarativeGridSections(res.value)
-            : undefined
+      const gridNav = isGrid ? getKeyboardGridNavSync() : null
+      const sections = isGrid
+        ? gridNav?.resolveGridSections(boxOptions.layout?.sections, res.value)
+        : undefined
 
-      if (isGrid && sections && sections.length > 0) {
-        // Section-aware grid navigation uses the same visible column count as BoxGrid.
-        const prevIndex = navigateGridUp(boxOptions.focus, cols, sections)
+      if (isGrid && gridNav && sections && sections.length > 0) {
+        const prevIndex = gridNav.navigateGridUp(boxOptions.focus, cols, sections)
         boxOptions.focus = prevIndex
       } else {
         const step = isGrid ? cols : 1
@@ -1040,20 +893,16 @@ export function useKeyboard(
 
       event.preventDefault()
     } else {
-      const flowShortcut = resolveCoreBoxFlowShortcutFromBindings(
-        {
-          key: event.key,
-          meta: event.metaKey,
-          control: event.ctrlKey,
-          alt: event.altKey,
-          shift: event.shiftKey,
-          isAutoRepeat: event.repeat
-        },
-        {
-          detach: detachBinding,
-          transfer: transferBinding
-        }
-      )
+      const flowShortcut = flowMatcher
+        ? flowMatcher.resolve({
+            key: event.key,
+            meta: event.metaKey,
+            control: event.ctrlKey,
+            alt: event.altKey,
+            shift: event.shiftKey,
+            isAutoRepeat: event.repeat
+          })
+        : matchDefaultFlowShortcut(event)
 
       if (flowShortcut) {
         if (event.repeat) {
@@ -1119,22 +968,32 @@ export function useKeyboard(
       boxOptions.focus = res.value.length - 1
     }
 
-    scrollActiveItemIntoView()
+    if (didNavigate || boxOptions.focus !== previousFocus) {
+      scrollActiveItemIntoView()
+    }
   }
 
   /**
    * Bring the focused row or tile into the scroll viewport, above the sticky footer. Runs after
-   * every handled key, and CoreBox calls it again when the grid re-wraps: the preview pane
+   * navigation keys, and CoreBox calls it again when the grid re-wraps: the preview pane
    * squeezing the row can push the item just selected below the fold after the key was handled.
    */
   function scrollActiveItemIntoView(): void {
     requestAnimationFrame(() => {
-      if (boxOptions.focus < 0 || boxOptions.focus >= itemRefs.value.length) {
+      if (boxOptions.focus < 0 || boxOptions.focus >= res.value.length) {
         return
       }
 
+      const sb = scrollbar.value
       const activeItemComponent = itemRefs.value[boxOptions.focus]
       if (!activeItemComponent) {
+        // Virtualized list fallback: when focus jumped outside the currently mounted window,
+        // scroll directly to the estimated row offset so the virtualizer mounts the target row.
+        if (sb && boxOptions.layout?.mode !== 'grid') {
+          const estimatedRowHeight = 48
+          const targetTop = Math.max(0, boxOptions.focus * estimatedRowHeight - estimatedRowHeight)
+          sb.scrollTo(0, boxOptions.focus === 0 ? 0 : targetTop)
+        }
         return
       }
 
@@ -1143,7 +1002,6 @@ export function useKeyboard(
       if (!activeEl) {
         return
       }
-      const sb = scrollbar.value
 
       if (activeEl && sb) {
         const scrollInfo = sb.getScrollInfo()
@@ -1197,11 +1055,19 @@ export function useKeyboard(
   document.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('blur', forgetEnterPress)
   window.addEventListener('focus', forgetEnterPress)
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      warmMetaActionShortcutModel()
+      warmKeyboardGridNav()
+    })
+  }
 
   onBeforeUnmount(() => {
     disposed = true
+    disposedFlowMatcher = true
     disposeMetaPanelState()
-    disposeShortconBinding()
+    flowMatcher?.dispose()
+    flowMatcher = null
     document.removeEventListener('keydown', onKeyDown, true)
     document.removeEventListener('keyup', onKeyUp, true)
     window.removeEventListener('blur', forgetEnterPress)

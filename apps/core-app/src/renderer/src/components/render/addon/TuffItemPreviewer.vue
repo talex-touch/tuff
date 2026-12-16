@@ -1,7 +1,7 @@
 <script setup lang="ts" name="TuffItemPreviewer">
 import type { TuffItem } from '@talex-touch/utils'
 import type { ResolvedApplication } from '@talex-touch/utils/transport/events/types'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isElectronRenderer } from '@talex-touch/utils/env'
 import { useTuffTransport } from '@talex-touch/utils/transport'
@@ -190,6 +190,25 @@ watch(
   { immediate: true }
 )
 
+const PREVIEW_CACHE_LIMIT = 128
+const RAPID_SWITCH_WINDOW_MS = 120
+const RAPID_SWITCH_DEBOUNCE_MS = 60
+
+const previewResourceCache = new Map<string, string>()
+const defaultApplicationCache = new Map<
+  string,
+  { application: ResolvedApplication | null; candidates: ResolvedApplication[] }
+>()
+
+function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.has(key)) cache.delete(key)
+  else if (cache.size >= PREVIEW_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
 const RESOURCE_PREVIEW_TYPES = new Set<FilePreviewType>([
   'image',
   'video',
@@ -202,6 +221,9 @@ const previewResourceUrl = ref('')
 const previewResourceReady = ref(false)
 const imageDimensions = ref('')
 let previewRequestVersion = 0
+let previewDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let lastPreviewFetchAt = 0
+let rapidPreviewBurstCount = 0
 
 watch(
   () =>
@@ -210,8 +232,12 @@ watch(
       props.item.meta?.file?.modified_at,
       props.item.meta?.file?.size
     ] as const,
-  async ([filePath]) => {
+  ([filePath, modifiedAt, size]) => {
     const requestVersion = ++previewRequestVersion
+    if (previewDebounceTimer !== null) {
+      clearTimeout(previewDebounceTimer)
+      previewDebounceTimer = null
+    }
     previewResourceUrl.value = ''
     previewResourceReady.value = false
     imageDimensions.value = ''
@@ -227,16 +253,43 @@ watch(
       return
     }
 
-    try {
-      const result = await transport.send(AppEvents.fileIndex.previewResource, { path: filePath })
-      if (requestVersion !== previewRequestVersion) return
-      if (result.success && result.tfileUrl) {
-        previewResourceUrl.value = result.tfileUrl
+    const cacheKey = `${filePath}|${modifiedAt ?? ''}|${size ?? ''}`
+    const cachedUrl = previewResourceCache.get(cacheKey)
+    if (cachedUrl !== undefined) {
+      previewResourceUrl.value = cachedUrl
+      previewResourceReady.value = true
+      return
+    }
+
+    const executeFetch = async (): Promise<void> => {
+      lastPreviewFetchAt = Date.now()
+      try {
+        const result = await transport.send(AppEvents.fileIndex.previewResource, { path: filePath })
+        if (requestVersion !== previewRequestVersion) return
+        if (result.success && result.tfileUrl) {
+          setBoundedCache(previewResourceCache, cacheKey, result.tfileUrl)
+          previewResourceUrl.value = result.tfileUrl
+        }
+      } catch {
+        if (requestVersion === previewRequestVersion) previewResourceUrl.value = ''
+      } finally {
+        if (requestVersion === previewRequestVersion) previewResourceReady.value = true
       }
-    } catch {
-      if (requestVersion === previewRequestVersion) previewResourceUrl.value = ''
-    } finally {
-      if (requestVersion === previewRequestVersion) previewResourceReady.value = true
+    }
+
+    const now = Date.now()
+    if (lastPreviewFetchAt > 0 && now - lastPreviewFetchAt < RAPID_SWITCH_WINDOW_MS) {
+      rapidPreviewBurstCount += 1
+    } else {
+      rapidPreviewBurstCount = 0
+    }
+    if (rapidPreviewBurstCount >= 2) {
+      previewDebounceTimer = setTimeout(() => {
+        previewDebounceTimer = null
+        void executeFetch()
+      }, RAPID_SWITCH_DEBOUNCE_MS)
+    } else {
+      void executeFetch()
     }
   },
   { immediate: true }
@@ -251,11 +304,18 @@ const defaultApplication = ref<ResolvedApplication | null>(null)
 const candidateApplications = ref<ResolvedApplication[]>([])
 const openWithMenuOpen = ref(false)
 let applicationRequestVersion = 0
+let applicationDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let lastApplicationFetchAt = 0
+let rapidApplicationBurstCount = 0
 
 watch(
   () => props.item.meta?.file?.path,
-  async (filePath) => {
+  (filePath) => {
     const requestVersion = ++applicationRequestVersion
+    if (applicationDebounceTimer !== null) {
+      clearTimeout(applicationDebounceTimer)
+      applicationDebounceTimer = null
+    }
     defaultApplication.value = null
     candidateApplications.value = []
     // A menu left open across a selection change would be showing the previous file's handlers.
@@ -265,21 +325,62 @@ watch(
       return
     }
 
-    try {
-      const result = await transport.send(AppEvents.fileIndex.defaultApplication, {
-        path: filePath
-      })
-      if (requestVersion !== applicationRequestVersion) return
-      if (result.success && result.application) {
-        defaultApplication.value = result.application
-        candidateApplications.value = result.candidates ?? []
+    const cached = defaultApplicationCache.get(filePath)
+    if (cached) {
+      defaultApplication.value = cached.application
+      candidateApplications.value = cached.candidates
+      return
+    }
+
+    const executeFetch = async (): Promise<void> => {
+      lastApplicationFetchAt = Date.now()
+      try {
+        const result = await transport.send(AppEvents.fileIndex.defaultApplication, {
+          path: filePath
+        })
+        if (requestVersion !== applicationRequestVersion) return
+        if (result.success && result.application) {
+          const candidates = result.candidates ?? []
+          setBoundedCache(defaultApplicationCache, filePath, {
+            application: result.application,
+            candidates
+          })
+          defaultApplication.value = result.application
+          candidateApplications.value = candidates
+        }
+      } catch {
+        // Keep the index source label; an unavailable association is not an error worth surfacing.
       }
-    } catch {
-      // Keep the index source label; an unavailable association is not an error worth surfacing.
+    }
+
+    const now = Date.now()
+    if (lastApplicationFetchAt > 0 && now - lastApplicationFetchAt < RAPID_SWITCH_WINDOW_MS) {
+      rapidApplicationBurstCount += 1
+    } else {
+      rapidApplicationBurstCount = 0
+    }
+    if (rapidApplicationBurstCount >= 2) {
+      applicationDebounceTimer = setTimeout(() => {
+        applicationDebounceTimer = null
+        void executeFetch()
+      }, RAPID_SWITCH_DEBOUNCE_MS)
+    } else {
+      void executeFetch()
     }
   },
   { immediate: true }
 )
+
+onBeforeUnmount(() => {
+  if (previewDebounceTimer !== null) {
+    clearTimeout(previewDebounceTimer)
+    previewDebounceTimer = null
+  }
+  if (applicationDebounceTimer !== null) {
+    clearTimeout(applicationDebounceTimer)
+    applicationDebounceTimer = null
+  }
+})
 
 const sourceName = computed(
   () =>

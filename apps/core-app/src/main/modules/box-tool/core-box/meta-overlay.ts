@@ -18,6 +18,7 @@ import type {
   MetaShowRequest
 } from '@talex-touch/utils/transport/events/types/meta-overlay'
 import type { BrowserWindow } from 'electron'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import { buildWindowArgs } from '@talex-touch/utils/renderer/window-role'
@@ -55,6 +56,12 @@ export class MetaOverlayManager {
   private static readonly HAND_BACK_MAX_WAIT_MS = 1_000
   private metaView: WebContentsView | null = null
   private parentWindow: BrowserWindow | null = null
+  /**
+   * True when rendering the ⌘K panel inline inside the CoreBox Vue DOM (`CoreBoxMetaDrawer.vue`)
+   * in normal search mode — zero 3rd Chromium `WebContentsView` process on startup or first summon.
+   * Falls back to `WebContentsView` on demand when a plugin UI `WebContentsView` is attached.
+   */
+  private inlineMode = false
   private isVisible = false
   private currentItem: TuffItem | null = null
   private pluginActions: Map<string, MetaAction[]> = new Map()
@@ -87,6 +94,13 @@ export class MetaOverlayManager {
   }
 
   public getFocusSnapshot(): { visible: boolean; focused: boolean } {
+    if (this.inlineMode) {
+      const parentContents = useAliveWebContents(this.getAliveParentWindow())
+      return {
+        visible: this.isVisible && parentContents !== null,
+        focused: this.isVisible && parentContents?.isFocused() === true
+      }
+    }
     const contents = this.getAliveMetaWebContents()
     return {
       visible: this.isVisible && contents !== null,
@@ -129,6 +143,7 @@ export class MetaOverlayManager {
       this.destroy()
     }
 
+    this.inlineMode = false
     this.parentWindow = parentWindow
     this.pendingShowRequest = null
     this.rendererReadyWebContentsId = null
@@ -237,13 +252,20 @@ export class MetaOverlayManager {
     // Initially hide the view
     this.metaView.setVisible(false)
 
-    // Load URL
-    const loadUrl = app.isPackaged
-      ? `${path.join(__dirname, '..', 'renderer', 'index.html')}#/meta-overlay`
-      : `${process.env.ELECTRON_RENDERER_URL as string}#/meta-overlay`
+    // Load URL — prefer dedicated lightweight corebox.html entry when present
+    const packagedCoreBoxHtml = path.join(__dirname, '..', 'renderer', 'corebox.html')
+    const packagedHtml = existsSync(packagedCoreBoxHtml)
+      ? packagedCoreBoxHtml
+      : path.join(__dirname, '..', 'renderer', 'index.html')
+    const devBaseUrl = process.env.ELECTRON_RENDERER_URL as string
+    const devCoreBoxUrl =
+      devBaseUrl && devBaseUrl.length > 0
+        ? `${new URL('corebox.html', devBaseUrl.endsWith('/') ? devBaseUrl : `${devBaseUrl}/`).toString()}#/meta-overlay`
+        : `${devBaseUrl}#/meta-overlay`
+    const loadUrl = app.isPackaged ? `${packagedHtml}#/meta-overlay` : devCoreBoxUrl
 
     if (app.isPackaged) {
-      this.metaView.webContents.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), {
+      this.metaView.webContents.loadFile(packagedHtml, {
         hash: '/meta-overlay'
       })
     } else {
@@ -297,7 +319,64 @@ export class MetaOverlayManager {
 
   /** Whether a renderer sender is the live WebContents owned by this overlay. */
   public ownsRenderer(webContentsId: number): boolean {
+    if (this.inlineMode) {
+      return (
+        this.isVisible && useAliveWebContents(this.getAliveParentWindow())?.id === webContentsId
+      )
+    }
     return this.getAliveMetaWebContents()?.id === webContentsId
+  }
+
+  private bindInlineParentWindow(parentWindow: BrowserWindow): void {
+    if (this.parentWindow === parentWindow && this.detachParentHideListener) {
+      return
+    }
+    this.detachParentHideListener?.()
+    this.parentWindow = parentWindow
+    const onParentHidden = (): void => {
+      if (this.parentWindow === parentWindow) this.dismissWithHost()
+    }
+    parentWindow.on('hide', onParentHidden)
+    this.detachParentHideListener = () => parentWindow.removeListener('hide', onParentHidden)
+  }
+
+  private showInline(request: MetaShowRequest): void {
+    const coreBoxWindow = getCoreBoxWindow()
+    const parentWindow = useAliveTarget(coreBoxWindow?.window ?? null)
+    if (!parentWindow) {
+      metaOverlayLog.error('Cannot show inline MetaOverlay: CoreBox window unavailable')
+      return
+    }
+    if (!parentWindow.isVisible()) {
+      metaOverlayLog.debug('Skip inline MetaOverlay show: CoreBox window is hidden')
+      return
+    }
+    const runtime = getCoreBoxRuntimeOrNull()
+    if (!runtime) {
+      metaOverlayLog.debug('Skip inline MetaOverlay show: CoreBox runtime unavailable')
+      return
+    }
+
+    this.bindInlineParentWindow(parentWindow)
+    this.inlineMode = true
+    this.pendingShowRequest = null
+    this.currentItem = request.item
+    this.isVisible = true
+    this.page = request.page === 'flow' ? 'flow' : 'actions'
+    this.canGoBack = false
+    this.currentAnchor = request.anchor
+
+    this.fitParentToPanel(request)
+    const tx = getTuffTransportMain(runtime.channel, resolveKeyManager(runtime.channel))
+    const parentWebContents = useAliveWebContents(parentWindow)
+    if (parentWebContents) {
+      void tx
+        .sendTo(parentWebContents, MetaOverlayEvents.ui.show, request)
+        .catch((error) =>
+          metaOverlayLog.error('Failed to deliver inline MetaOverlay show request', { error })
+        )
+    }
+    this.publishPanelState()
   }
 
   public ensureOnTop(): void {
@@ -321,6 +400,13 @@ export class MetaOverlayManager {
    * @param request - The show request containing item and actions
    */
   public show(request: MetaShowRequest): void {
+    const isPluginUiAttached = Boolean(windowManager.isUIViewActive?.())
+    if (!this.metaView && !isPluginUiAttached) {
+      this.showInline(request)
+      return
+    }
+
+    this.inlineMode = false
     if (!this.ensureInitialized() || !this.metaView || !this.parentWindow) {
       metaOverlayLog.error('Cannot show MetaOverlay: not initialized')
       return
@@ -540,10 +626,19 @@ export class MetaOverlayManager {
     // A show queued for a panel the user just dismissed must not surface on a later handshake.
     this.pendingShowRequest = null
     const parentWindow = this.getAliveParentWindow()
-    const metaWebContents = this.getAliveMetaWebContents()
-    if (this.metaView && metaWebContents) {
-      this.metaView.setVisible(false)
-      this.dispatchHideToRenderer(metaWebContents)
+    const wasInline = this.inlineMode
+    const wasVisible = this.isVisible
+    if (wasInline) {
+      if (wasVisible && parentWindow) {
+        this.dispatchInlineHide(parentWindow.id)
+      }
+      this.inlineMode = false
+    } else {
+      const metaWebContents = this.getAliveMetaWebContents()
+      if (this.metaView && metaWebContents) {
+        this.metaView.setVisible(false)
+        this.dispatchHideToRenderer(metaWebContents)
+      }
     }
     this.isVisible = false
     this.currentItem = null
@@ -552,8 +647,12 @@ export class MetaOverlayManager {
     this.releaseHostLayout()
     if (grewWindow) this.watchHandBack()
     this.publishPanelState()
-    useAliveWebContents(parentWindow)?.focus()
-    metaOverlayLog.debug('MetaOverlay hidden, renderer retained')
+    if (!wasInline) {
+      useAliveWebContents(parentWindow)?.focus()
+    }
+    metaOverlayLog.debug(
+      wasInline ? 'Inline MetaOverlay hidden' : 'MetaOverlay hidden, renderer retained'
+    )
   }
 
   /**
@@ -568,18 +667,42 @@ export class MetaOverlayManager {
     this.heldLayoutReplay = null
     this.restoreHeight = null
     if (this.isVisible) {
-      const metaWebContents = this.getAliveMetaWebContents()
-      if (this.metaView && metaWebContents) {
-        this.metaView.setVisible(false)
-        this.dispatchHideToRenderer(metaWebContents)
+      if (this.inlineMode) {
+        const parentWindow = this.getAliveParentWindow()
+        if (parentWindow) {
+          this.dispatchInlineHide(parentWindow.id)
+        }
+        this.inlineMode = false
+      } else {
+        const metaWebContents = this.getAliveMetaWebContents()
+        if (this.metaView && metaWebContents) {
+          this.metaView.setVisible(false)
+          this.dispatchHideToRenderer(metaWebContents)
+        }
       }
       this.isVisible = false
       this.currentItem = null
       metaOverlayLog.debug('MetaOverlay dismissed with its CoreBox window')
+    } else {
+      this.inlineMode = false
     }
     this.resetPage()
     // Also ends a hand-back still landing: the next show must not open on a painted window.
     this.publishPanelState()
+  }
+
+  private dispatchInlineHide(parentWindowId: number): void {
+    const runtime = getCoreBoxRuntimeOrNull()
+    if (!runtime) {
+      metaOverlayLog.debug('Skip inline MetaOverlay hide sync: CoreBox runtime unavailable')
+      return
+    }
+    const tx = getTuffTransportMain(runtime.channel, resolveKeyManager(runtime.channel))
+    try {
+      tx.broadcastToWindow(parentWindowId, MetaOverlayEvents.ui.hide, undefined)
+    } catch (error) {
+      metaOverlayLog.error('Failed to deliver inline MetaOverlay hide request', { error })
+    }
   }
 
   /** Back to the page every open starts from; a closed panel has no page to go back to. */
@@ -903,6 +1026,7 @@ export class MetaOverlayManager {
       }
     }
     this.metaView = null
+    this.inlineMode = false
     this.currentItem = null
     this.parentWindow = null
     this.isVisible = false

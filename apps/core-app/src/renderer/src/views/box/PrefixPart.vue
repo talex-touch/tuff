@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import type { IUseSearch } from '~/modules/box/adapter/types'
-import ActivatedProviders from './ActivatedProviders.vue'
+import { defineAsyncComponent } from 'vue'
 import PrefixIcon from './PrefixIcon.vue'
+
+const ActivatedProviders = defineAsyncComponent(() =>
+  import('./ActivatedProviders.vue').then((m) => m.default)
+)
 
 defineProps<{
   providers: IUseSearch['activeActivations']['value']

@@ -1,7 +1,12 @@
-import { ref, type Component } from 'vue'
-import { DEFAULT_WIDGET_RENDERERS } from '@talex-touch/utils/plugin'
-import CoreIntelligenceAnswer from '~/components/render/custom/CoreIntelligenceAnswer.vue'
-import PreviewResultCard from '~/components/render/custom/PreviewResultCard.vue'
+import { defineAsyncComponent, ref, type Component } from 'vue'
+import { DEFAULT_WIDGET_RENDERERS } from '@talex-touch/utils/plugin/widget'
+
+const CoreIntelligenceAnswer = defineAsyncComponent(
+  () => import('~/components/render/custom/CoreIntelligenceAnswer.vue')
+)
+const PreviewResultCard = defineAsyncComponent(
+  () => import('~/components/render/custom/PreviewResultCard.vue')
+)
 
 const registry = new Map<string, Component>()
 const rendererVersions = new Map<string, number>()

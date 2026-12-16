@@ -246,43 +246,54 @@ describe('perf-monitor idle budget gating', () => {
     vi.useRealTimers()
   })
 
-  it('pauses the 100ms event-loop interval and polling tasks in background-hidden/system-suspended and resumes without duplicates', () => {
+  it('uses zero-timer monitorEventLoopDelay histogram and pauses polling tasks in background-hidden/system-suspended without duplicates', () => {
     const coordinatorInternal = idleBudgetCoordinator as unknown as {
       transitionTo: (
         state: 'active' | 'background-hidden' | 'system-suspended',
         reason: string
       ) => void
     }
+    const monitorInternal = perfMonitor as unknown as {
+      elDelayHistogram: unknown | null
+    }
 
     perfMonitor.start()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).not.toBeNull()
     expect(pollingServiceMock.register).toHaveBeenCalledTimes(2)
 
-    // Calling start() again does not duplicate the 100ms timer.
+    // Calling start() again does not duplicate timers or histograms.
+    const firstHistogram = monitorInternal.elDelayHistogram
     perfMonitor.start()
-    expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).toBe(firstHistogram)
 
-    // Entering background-hidden clears the 100ms interval and unregisters summary/heap tasks.
+    // Entering background-hidden disables histogram and unregisters summary/heap tasks.
     coordinatorInternal.transitionTo('background-hidden', 'window-hidden-grace-elapsed')
     expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).toBeNull()
     expect(pollingServiceMock.unregister).toHaveBeenCalledWith('perf-monitor.summary')
     expect(pollingServiceMock.unregister).toHaveBeenCalledWith('perf-monitor.heap')
 
-    // Entering system-suspended keeps timer count at 0.
+    // Entering system-suspended keeps timer count at 0 and histogram disabled.
     coordinatorInternal.transitionTo('system-suspended', 'power-suspend')
     expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).toBeNull()
 
-    // Returning to active restores exactly one 100ms timer and re-registers polling tasks.
+    // Returning to active restores histogram and re-registers polling tasks with 0 setInterval timers.
     pollingServiceMock.register.mockClear()
     coordinatorInternal.transitionTo('active', 'power-resume')
-    expect(vi.getTimerCount()).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).not.toBeNull()
     expect(pollingServiceMock.register).toHaveBeenCalledTimes(2)
 
-    // Stopping cleans up the interval and unsubscribes so subsequent active transitions do not revive timers.
+    // Stopping cleans up histogram and unsubscribes so subsequent active transitions do not revive tasks.
     perfMonitor.stop()
     expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).toBeNull()
     coordinatorInternal.transitionTo('background-hidden', 'window-hidden-grace-elapsed')
     coordinatorInternal.transitionTo('active', 'window-visible')
     expect(vi.getTimerCount()).toBe(0)
+    expect(monitorInternal.elDelayHistogram).toBeNull()
   })
 })

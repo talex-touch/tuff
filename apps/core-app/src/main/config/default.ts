@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { TalexTouch } from '@talex-touch/utils'
 import { app } from 'electron'
@@ -8,6 +9,10 @@ import { buildWindowWebPreferences } from '../core/window-security-profile'
 // __dirname-relative paths incorrectly point at out/main/preload instead of out/preload.
 const CORE_APP_ROOT = app?.getAppPath?.() ?? process.cwd()
 const CORE_APP_PRELOAD_PATH = path.join(CORE_APP_ROOT, 'out', 'preload', 'index.js')
+const COREBOX_PRELOAD_CANDIDATE = path.join(CORE_APP_ROOT, 'out', 'preload', 'corebox.js')
+const COREBOX_PRELOAD_PATH = existsSync(COREBOX_PRELOAD_CANDIDATE)
+  ? COREBOX_PRELOAD_CANDIDATE
+  : CORE_APP_PRELOAD_PATH
 
 export const AppName = 'Tuff'
 
@@ -56,7 +61,7 @@ export const BoxWindowOption: Electron.BrowserWindowConstructorOptions = {
   show: false,
   transparent: true,
   webPreferences: buildWindowWebPreferences('app', {
-    preload: CORE_APP_PRELOAD_PATH,
+    preload: COREBOX_PRELOAD_PATH,
     scrollBounce: true,
     additionalArguments: buildWindowArgs({ touchType: 'core-box' })
   })
@@ -83,7 +88,7 @@ export const DivisionBoxWindowOption: Electron.BrowserWindowConstructorOptions =
     symbolColor: '#1f2937'
   },
   webPreferences: buildWindowWebPreferences('app', {
-    preload: CORE_APP_PRELOAD_PATH,
+    preload: COREBOX_PRELOAD_PATH,
     scrollBounce: true,
     additionalArguments: buildWindowArgs({ touchType: 'core-box', coreType: 'division-box' })
   })

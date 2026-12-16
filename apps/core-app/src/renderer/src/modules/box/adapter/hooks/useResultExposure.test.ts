@@ -2,7 +2,7 @@
 
 import type { TuffItem } from '@talex-touch/utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { nextTick, ref, shallowRef } from 'vue'
+import { effectScope, nextTick, ref, shallowRef } from 'vue'
 
 /**
  * The exposure report is only as trustworthy as the "actually visible" claim behind it. These
@@ -454,5 +454,29 @@ describe('useResultExposure visibility session', () => {
     flushRaf()
 
     expect(exposureReports()).toHaveLength(0)
+  })
+
+  it('initializes immediately and disposes activity subscription inside detached effectScope(true)', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const scope = effectScope(true)
+    try {
+      const { elements } = scope.run(() => mountHarness([createItem('app-scope')]))!
+      await flush()
+
+      expect(state.activity.listeners.size).toBe(1)
+      expect(currentObserver()).not.toBeNull()
+      currentObserver()!.deliver(elements.get('app-scope')!, 1)
+      flushRaf()
+      expect(exposureReports()).toHaveLength(1)
+      expect(exposureReports()[0].items[0].itemId).toBe('app-scope')
+
+      scope.stop()
+      expect(state.activity.listeners.size).toBe(0)
+      expect(currentObserver()!.disconnected).toBe(true)
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      scope.stop()
+      warnSpy.mockRestore()
+    }
   })
 })

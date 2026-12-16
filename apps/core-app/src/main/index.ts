@@ -1,15 +1,18 @@
 import type { ModuleLoadMetric } from './modules/analytics'
 import type { LogLevel } from './utils/logger'
 
+import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { StorageList } from '@talex-touch/utils'
+import { DownloadStatus, StorageList } from '@talex-touch/utils'
+import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import {
   loggerManager as moduleLoggerManager,
   LogLevel as ModuleLogLevel
 } from '@talex-touch/utils/common/logger'
 import { pollingService } from '@talex-touch/utils/common/utils/polling'
 import { app, nativeTheme, protocol } from 'electron'
+import { isBetaFeatureEnabled } from '../shared/beta-features'
 import { resolveThemeModeFromStyle } from '../shared/theme/theme-mode'
 import { commonChannelModule } from './channel/common'
 import { genTouchApp } from './core'
@@ -20,11 +23,15 @@ import { prepareDatabaseRuntime } from './core/native-runtime-threads'
 import { registerAllAxiomaticPorts } from './core/ports'
 import { innerRootPath, isDuplicateInstance } from './core/precore'
 import { setQuitIntent } from './core/quit-intent'
-import { loadStartupModules, resolveStartupModuleName } from './core/startup-module-loader'
+import {
+  loadStartupModules,
+  resolveStartupModuleName,
+  runTier0Parallel,
+  Tier3LazyModuleLoader,
+  type LazyTier3ModuleSpec
+} from './core/startup-module-loader'
 import { enforceDevReleaseStartupConstraint } from './core/startup-version-guard'
-import { a2aHostModule } from './modules/a2a-host'
 import { addonOpenerModule } from './modules/addon-opener'
-import { intelligenceModule } from './modules/ai/intelligence-module'
 import { analyticsModule, getStartupAnalytics } from './modules/analytics'
 import { getAnalyticsMessageStore } from './modules/analytics/message-store'
 import { assistantModule } from './modules/assistant'
@@ -32,59 +39,39 @@ import { authModule } from './modules/auth'
 import { coreBoxModule } from './modules/box-tool/core-box/index'
 import FileSystemWatcher from './modules/box-tool/file-system-watcher'
 import { buildVerificationModule } from './modules/build-verification'
-import { browserModule } from './modules/browser'
-import { browserConnectionModule } from './modules/browser-connection'
 import { catalogModule } from './modules/catalog'
 import { clipboardModule } from './modules/clipboard'
-import { conversationModule } from './modules/conversation'
 import { databaseModule } from './modules/database'
 import { divisionBoxModule } from './modules/division-box'
 import { downloadCenterModule } from './modules/download/download-center'
 import { extensionLoaderModule } from './modules/extension-loader'
 import { fileProtocolModule } from './modules/file-protocol'
-import { floatingNotesModule } from './modules/floating-notes'
 import { flowBusModule } from './modules/flow-bus'
 import { shortcutModule } from './modules/global-shortcon'
-import { herdrCoreModule } from './modules/herdr-core'
-import { launcherImportModule } from './modules/launcher-import'
-import { localAiCliModule } from './modules/local-ai-cli'
-import { macCalendarModule } from './modules/mac-calendar'
-import { macShortcutsModule } from './modules/mac-shortcuts'
-import { mcpHostModule } from './modules/mcp-host'
 import { nativeCapabilitiesModule } from './modules/native-capabilities'
 import { networkModule } from './modules/network'
 import { notificationModule } from './modules/notification'
-import { omniPanelModule } from './modules/omni-panel'
 import { PermissionModule } from './modules/permission'
 import { pluginModule } from './modules/plugin/plugin-module'
 import { privacyLifecycleModule } from './modules/privacy/privacy-module'
-import { projectModule } from './modules/project'
-import { quickCameraModule } from './modules/quick-camera'
 import { quickOpsModule } from './modules/quick-ops'
 import { screenshotSessionModule } from './modules/screenshot-session'
-import { scriptRunnerModule } from './modules/script-runner'
 import { secretVaultModule } from './modules/secret-vault'
 import { sentryModule } from './modules/sentry'
-import { snippetsModule } from './modules/snippets'
 import { startupLazyGuard } from './modules/startup-lazy-guard'
 import { getMainConfig, storageModule, subscribeMainConfig } from './modules/storage'
 import { readStartupAppConfig } from './modules/storage/app-config-repository'
-import { syncModule } from './modules/sync'
 import { systemUpdateModule } from './modules/system-update'
 import { platformPermissionModule } from './modules/system/platform-permission-service'
 import { performanceReportModule } from './modules/system/performance-report'
 import { tuffDashboardModule } from './modules/system/tuff-dashboard'
 import { tdsCaptureModule } from './modules/tds-capture'
-import { terminalModule } from './modules/terminal'
-import { toolGatewayModule } from './modules/tool-gateway'
 import { trayManagerModule } from './modules/tray/tray-manager'
 import { updateServiceModule } from './modules/update/UpdateService'
-import { voiceModule } from './modules/voice/voice-module'
 import { idleBudgetCoordinator } from './service/idle-budget-coordinator'
 import { pluginLogModule } from './service/plugin-log.service'
 import { adoptPersistedLocale } from './utils/i18n-helper'
 import { formatDuration, loggerManager, mainLog } from './utils/logger'
-
 import { enterPerfContext } from './utils/perf-context'
 import { perfMonitor } from './utils/perf-monitor'
 import './polyfills'
@@ -96,10 +83,7 @@ process.env.WS_NO_BUFFER_UTIL = 'true'
 // Before any module opens a database: libSQL builds its Tokio runtime on the first open.
 prepareDatabaseRuntime()
 
-// No bypassCSP: renderer/index.html already names `tfile:` in default-src, connect-src,
-// img-src and media-src, so the capability is granted by the policy rather than exempted from
-// it. Keeping the bypass left tfile: as an open hole that survives any future CSP tightening
-// (#785).
+// No bypassCSP: renderer/index.html & corebox.html name `tfile:` in CSP directives (#785).
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'tfile',
@@ -121,6 +105,79 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
+interface BootstrapConfigSnapshot {
+  version: 1
+  updatedAt: number
+  appSettings: Record<string, unknown>
+  themeStyle?: Record<string, unknown>
+}
+
+const BOOTSTRAP_SNAPSHOT_PATH = path.join(innerRootPath, 'config', 'bootstrap.json')
+let bootstrapSnapshotWriteTimer: NodeJS.Timeout | null = null
+let cachedSnapshotAppSettings: Record<string, unknown> | null = null
+let cachedSnapshotThemeStyle: Record<string, unknown> | undefined = undefined
+
+async function readBootstrapConfigSnapshot(): Promise<BootstrapConfigSnapshot | null> {
+  try {
+    const raw = await fs.readFile(BOOTSTRAP_SNAPSHOT_PATH, 'utf-8')
+    const parsed = JSON.parse(raw) as Partial<BootstrapConfigSnapshot>
+    if (
+      parsed &&
+      parsed.version === 1 &&
+      typeof parsed.appSettings === 'object' &&
+      parsed.appSettings !== null
+    ) {
+      return {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+        appSettings: parsed.appSettings as Record<string, unknown>,
+        themeStyle:
+          typeof parsed.themeStyle === 'object' && parsed.themeStyle !== null
+            ? (parsed.themeStyle as Record<string, unknown>)
+            : undefined
+      }
+    }
+  } catch {
+    // Missing or unreadable snapshot falls back cleanly to SQLite startup config reader.
+  }
+  return null
+}
+
+function scheduleWriteBootstrapSnapshot(update: {
+  appSettings?: unknown
+  themeStyle?: unknown
+}): void {
+  if (isRecord(update.appSettings)) {
+    cachedSnapshotAppSettings = update.appSettings
+  }
+  if (isRecord(update.themeStyle)) {
+    cachedSnapshotThemeStyle = update.themeStyle
+  }
+  if (!cachedSnapshotAppSettings) return
+
+  if (bootstrapSnapshotWriteTimer) {
+    clearTimeout(bootstrapSnapshotWriteTimer)
+  }
+  bootstrapSnapshotWriteTimer = setTimeout(() => {
+    bootstrapSnapshotWriteTimer = null
+    const snapshot: BootstrapConfigSnapshot = {
+      version: 1,
+      updatedAt: Date.now(),
+      appSettings: cachedSnapshotAppSettings!,
+      ...(cachedSnapshotThemeStyle ? { themeStyle: cachedSnapshotThemeStyle } : {})
+    }
+    const tmpPath = `${BOOTSTRAP_SNAPSHOT_PATH}.tmp`
+    void fs
+      .mkdir(path.dirname(BOOTSTRAP_SNAPSHOT_PATH), { recursive: true })
+      .then(() => fs.writeFile(tmpPath, JSON.stringify(snapshot), 'utf-8'))
+      .then(() => fs.rename(tmpPath, BOOTSTRAP_SNAPSHOT_PATH))
+      .catch((error) => {
+        mainLog.debug('Failed to persist bootstrap config snapshot', { error })
+      })
+  }, 250)
+  bootstrapSnapshotWriteTimer.unref?.()
+}
+
 let lastVerboseLogsState: boolean | null = null
 
 function parsePositiveIntegerEnv(value: string | undefined, fallback: number): number {
@@ -135,6 +192,7 @@ const startupBenchmarkExitDelayMs = parsePositiveIntegerEnv(
   process.env.TUFF_STARTUP_BENCHMARK_EXIT_DELAY_MS,
   1_200
 )
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
@@ -189,11 +247,6 @@ function applyLoggerConfig(appSettings: unknown): void {
     defaultLevel,
     levels
   })
-  // The module logger stack (`@talex-touch/utils/common/logger`, used by
-  // file-provider / file-system-watcher / app-provider / indexing-runtime / …) is a
-  // separate manager this config never reached: its `globalLevel` stayed at the
-  // hardcoded 'debug' forever, so unregistered namespaces printed debug in packaged
-  // builds too. Mirror the same default level here, and let `verboseLogs` relax it.
   const moduleLogLevel =
     verboseLogs || defaultLevel === 'debug' ? ModuleLogLevel.DEBUG : ModuleLogLevel.INFO
   moduleLoggerManager.setGlobalLevel(moduleLogLevel)
@@ -215,13 +268,10 @@ applyLoggerConfig({ diagnostics: { verboseLogs: false } })
 // Permission module instance
 const permissionModule = new PermissionModule()
 
-/**
- * An optional module that fails is a feature the user silently does not have. Only logging it
- * means nobody outside a log file ever learns, which is why widening the optional tier needs
- * this first: trading "the app refuses to start" for "the feature is quietly missing" is not an
- * improvement unless the absence is visible (#789).
- */
-function reportOptionalModuleFailure(tier: 'foreground' | 'deferred', moduleName: string): void {
+function reportOptionalModuleFailure(
+  tier: 'foreground' | 'deferred' | 'tier3',
+  moduleName: string
+): void {
   mainLog.warn(`Optional ${tier} module failed to load, continue startup`, {
     meta: { module: moduleName }
   })
@@ -234,32 +284,43 @@ function reportOptionalModuleFailure(tier: 'foreground' | 'deferred', moduleName
       meta: { module: moduleName, tier }
     })
   } catch (error) {
-    // Reporting must never be the thing that stops startup.
     mainLog.warn('Failed to record optional module failure', { error })
   }
 }
 
-const foregroundModulesToLoad = [
+/**
+ * Tier-1: Minimal core runtime required to make CoreBox + shortcuts + storage + plugins live.
+ */
+const tier1CoreModules = [
   databaseModule,
-  projectModule,
-  conversationModule,
-  toolGatewayModule,
-  mcpHostModule,
-  a2aHostModule,
-  secretVaultModule,
   storageModule,
-  browserModule,
-  browserConnectionModule,
   fileProtocolModule,
   shortcutModule,
   commonChannelModule,
-  trayManagerModule,
   nativeCapabilitiesModule,
   networkModule,
-  catalogModule,
-  analyticsModule,
   platformPermissionModule,
   permissionModule, // Plugin permission management - before plugin module
+  pluginModule,
+  pluginLogModule,
+  flowBusModule, // Flow Transfer system - after plugin module
+  divisionBoxModule,
+  // CoreBox renderers subscribe during window creation; Clipboard stream handlers must exist first.
+  clipboardModule,
+  coreBoxModule,
+  addonOpenerModule,
+  privacyLifecycleModule,
+  secretVaultModule,
+  authModule
+] as const
+
+/**
+ * Tier-2: Deferred idle background modules scheduled immediately after CoreBox is interactive.
+ */
+const tier2DeferredModules = [
+  trayManagerModule,
+  catalogModule,
+  analyticsModule,
   screenshotSessionModule,
   tdsCaptureModule,
   notificationModule,
@@ -268,50 +329,135 @@ const foregroundModulesToLoad = [
   buildVerificationModule,
   updateServiceModule,
   systemUpdateModule,
-  intelligenceModule,
-  localAiCliModule,
-  voiceModule,
-  pluginModule,
-  pluginLogModule,
-  authModule,
-  syncModule,
-  flowBusModule, // Flow Transfer system - after plugin module
-  divisionBoxModule,
-  // CoreBox renderers subscribe during window creation; Clipboard stream handlers must exist first.
-  clipboardModule,
-  coreBoxModule,
-  omniPanelModule,
   assistantModule,
-  addonOpenerModule,
-  privacyLifecycleModule,
-  launcherImportModule,
   tuffDashboardModule,
   performanceReportModule,
-  herdrCoreModule,
-  terminalModule,
-  downloadCenterModule
-]
-
-const deferredModulesToLoad = [
+  downloadCenterModule,
   extensionLoaderModule,
-  FileSystemWatcher,
-  snippetsModule,
-  floatingNotesModule,
-  scriptRunnerModule,
-  macCalendarModule,
-  macShortcutsModule,
-  quickCameraModule
+  FileSystemWatcher
+] as const
+
+type StaticStartupModule = (typeof tier1CoreModules)[number] | (typeof tier2DeferredModules)[number]
+
+/**
+ * Tier-3: Heavy optional modules dynamically imported on demand (MainWindow open or enabled
+ * feature trigger). Zero top-level static imports in `main/index.ts`, splitting them out of
+ * the cold main-process bundle into separate Rollup chunks.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const tier3LazyModuleSpecs: readonly LazyTier3ModuleSpec<any>[] = [
+  {
+    id: 'project',
+    loader: async () => (await import('./modules/project')).projectModule,
+    optional: true
+  },
+  {
+    id: 'conversation',
+    loader: async () => (await import('./modules/conversation')).conversationModule,
+    optional: true
+  },
+  {
+    id: 'tool-gateway',
+    loader: async () => (await import('./modules/tool-gateway')).toolGatewayModule,
+    optional: true
+  },
+  {
+    id: 'mcp-host',
+    loader: async () => (await import('./modules/mcp-host')).mcpHostModule,
+    optional: true
+  },
+  {
+    id: 'a2a-host',
+    loader: async () => (await import('./modules/a2a-host')).a2aHostModule,
+    optional: true
+  },
+  {
+    id: 'intelligence',
+    loader: async () => (await import('./modules/ai/intelligence-module')).intelligenceModule,
+    optional: true
+  },
+  {
+    id: 'local-ai-cli',
+    loader: async () => (await import('./modules/local-ai-cli')).localAiCliModule,
+    optional: true
+  },
+  {
+    id: 'voice',
+    loader: async () => (await import('./modules/voice/voice-module')).voiceModule,
+    optional: true
+  },
+  {
+    id: 'browser',
+    loader: async () => (await import('./modules/browser')).browserModule,
+    optional: true
+  },
+  {
+    id: 'browser-connection',
+    loader: async () => (await import('./modules/browser-connection')).browserConnectionModule,
+    optional: true
+  },
+  {
+    id: 'sync',
+    loader: async () => (await import('./modules/sync')).syncModule,
+    optional: true
+  },
+  {
+    id: 'terminal',
+    loader: async () => (await import('./modules/terminal')).terminalModule,
+    optional: true
+  },
+  {
+    id: 'omni-panel',
+    loader: async () => (await import('./modules/omni-panel')).omniPanelModule,
+    optional: true
+  },
+  {
+    id: 'launcher-import',
+    loader: async () => (await import('./modules/launcher-import')).launcherImportModule,
+    optional: true
+  },
+  {
+    id: 'herdr-core',
+    loader: async () => (await import('./modules/herdr-core')).herdrCoreModule,
+    optional: true
+  },
+  {
+    id: 'snippets',
+    loader: async () => (await import('./modules/snippets')).snippetsModule,
+    optional: true
+  },
+  {
+    id: 'floating-notes',
+    loader: async () => (await import('./modules/floating-notes')).floatingNotesModule,
+    optional: true
+  },
+  {
+    id: 'script-runner',
+    loader: async () => (await import('./modules/script-runner')).scriptRunnerModule,
+    optional: true
+  },
+  {
+    id: 'mac-calendar',
+    loader: async () => (await import('./modules/mac-calendar')).macCalendarModule,
+    optional: true
+  },
+  {
+    id: 'mac-shortcuts',
+    loader: async () => (await import('./modules/mac-shortcuts')).macShortcutsModule,
+    optional: true
+  },
+  {
+    id: 'quick-camera',
+    loader: async () => (await import('./modules/quick-camera')).quickCameraModule,
+    optional: true
+  }
 ]
 
-const modulesToLoad = [...foregroundModulesToLoad, ...deferredModulesToLoad]
-const optionalModulesToLoad = new Set([
+const modulesToLoad: readonly StaticStartupModule[] = [...tier1CoreModules, ...tier2DeferredModules]
+const optionalModulesToLoad = new Set<StaticStartupModule>([
   trayManagerModule,
-  snippetsModule,
-  floatingNotesModule,
-  scriptRunnerModule,
-  macCalendarModule,
-  macShortcutsModule,
-  quickCameraModule
+  extensionLoaderModule,
+  FileSystemWatcher
 ])
 
 // Record when Electron becomes ready
@@ -325,8 +471,6 @@ try {
 }
 
 app.whenReady().then(async () => {
-  // A duplicate launch already called app.quit(); bootstrapping here would open the database a
-  // second time before that quit lands (#790).
   if (isDuplicateInstance()) {
     mainLog.info('Duplicate instance detected, skipping bootstrap')
     return
@@ -337,56 +481,62 @@ app.whenReady().then(async () => {
 
   electronReadyTime = Date.now()
 
-  // Menu bar and About panel are window-less shell chrome, so they are installed here rather than
-  // from a module: the first window that opens already has them, and neither depends on a loaded
-  // module (`configureAboutPanel` only needs `app`, `installApplicationMenu` only the locale).
-  configureAboutPanel()
-  installApplicationMenu()
-
-  // Names the sequence below, which is the only startup health check there is. A core/startup-health
-  // module used to exist and this line read as its log; it was a 14-line generic helper nothing
-  // imported, deleted in #802.
   const startupTimer = mainLog.time('Startup health check passed', 'success')
-  const foregroundModuleLoadTimer = mainLog.time('Foreground modules loaded', 'success')
-  mainLog.info('Electron ready, bootstrapping modules')
+  const foregroundModuleLoadTimer = mainLog.time('Tier-1 core modules loaded', 'success')
+  mainLog.info('Electron ready, executing 4-tier startup DAG')
 
   try {
-    // Wire all Axiomatic Design DIP ports before startup config reads, protocol init, or module loads.
+    // Tier-0: Parallel core pre-boot (fast bootstrap.json snapshot + tfile: protocol + ports)
     registerAllAxiomaticPorts()
     const analytics = getStartupAnalytics()
-    const startupAppConfig = await readStartupAppConfig({
-      databasePath: path.join(innerRootPath, 'modules', 'database', 'database.db'),
-      legacyRoot: path.join(innerRootPath, 'modules', 'config'),
-      key: StorageList.APP_SETTING
-    })
+
+    const [snapshot] = await runTier0Parallel([
+      () => readBootstrapConfigSnapshot(),
+      async () => await fileProtocolModule.onInit()
+    ] as const)
+
+    const startupAppConfig = snapshot
+      ? {
+          settings: snapshot.appSettings,
+          source: 'bootstrap-snapshot',
+          fallbackReason: undefined
+        }
+      : await readStartupAppConfig({
+          databasePath: path.join(innerRootPath, 'modules', 'database', 'database.db'),
+          legacyRoot: path.join(innerRootPath, 'modules', 'config'),
+          key: StorageList.APP_SETTING
+        })
+
+    if (snapshot?.themeStyle) {
+      applyNativeThemeSource(snapshot.themeStyle)
+    }
+    applyLoggerConfig(startupAppConfig.settings)
+
     mainLog.info('Startup app configuration resolved', {
       meta: {
         source: startupAppConfig.source,
         fallbackReason: startupAppConfig.fallbackReason
       }
     })
-    /**
-     * Before any window opens and before the renderer can push its own locale: the persisted
-     * choice is the only thing on this machine that knows the user's language, and the first
-     * CoreBox query can arrive while the renderer is still hydrating its storage.
-     */
+
     adoptPersistedLocale(startupAppConfig.settings)
-    // A renderer's first navigation snapshots the session's protocol factories. Register tfile
-    // before TouchApp creates or loads a window; later module initialization is idempotent.
-    await fileProtocolModule.onInit()
+    configureAboutPanel()
+    installApplicationMenu()
+
     const touchApp = genTouchApp(startupAppConfig.settings)
 
     const modulesStartTime = Date.now()
     const moduleLoadMetrics: ModuleLoadMetric[] = []
 
-    const handleModuleLoaded = async (
-      moduleCtor: (typeof modulesToLoad)[number],
-      metric: ModuleLoadMetric
-    ) => {
-      const moduleOrder = modulesToLoad.indexOf(moduleCtor)
+    const recordModuleMetric = (
+      moduleName: string,
+      loadTime: number,
+      order: number
+    ): ModuleLoadMetric => {
       const normalizedMetric: ModuleLoadMetric = {
-        ...metric,
-        order: moduleOrder >= 0 ? moduleOrder : metric.order
+        name: moduleName,
+        loadTime,
+        order
       }
       moduleLoadMetrics.push(normalizedMetric)
       analytics.trackModuleLoad(
@@ -407,12 +557,28 @@ app.whenReady().then(async () => {
           meta: { order: normalizedMetric.order }
         })
       }
+      return normalizedMetric
+    }
+
+    const handleModuleLoaded = async (
+      moduleCtor: StaticStartupModule,
+      metric: ModuleLoadMetric
+    ) => {
+      const moduleOrder = modulesToLoad.indexOf(moduleCtor)
+      recordModuleMetric(
+        metric.name,
+        metric.loadTime,
+        moduleOrder >= 0 ? moduleOrder : metric.order
+      )
+
       if (moduleCtor === storageModule) {
         try {
           const appSettings = getMainConfig(StorageList.APP_SETTING)
           applyLoggerConfig(appSettings)
+          scheduleWriteBootstrapSnapshot({ appSettings })
           subscribeMainConfig(StorageList.APP_SETTING, (data) => {
             applyLoggerConfig(data)
+            scheduleWriteBootstrapSnapshot({ appSettings: data })
           })
         } catch (error) {
           mainLog.warn('Failed to load logger configuration', { error })
@@ -421,8 +587,10 @@ app.whenReady().then(async () => {
         try {
           const themeStyle = getMainConfig(StorageList.THEME_STYLE)
           applyNativeThemeSource(themeStyle)
+          scheduleWriteBootstrapSnapshot({ themeStyle })
           subscribeMainConfig(StorageList.THEME_STYLE, (data) => {
             applyNativeThemeSource(data)
+            scheduleWriteBootstrapSnapshot({ themeStyle: data })
           })
         } catch (error) {
           mainLog.warn('Failed to load native theme source', { error })
@@ -430,12 +598,118 @@ app.whenReady().then(async () => {
       }
     }
 
-    let foregroundModuleMetrics: ModuleLoadMetric[]
+    // Tier-3 dynamic import loader (loaded on MainWindow demand or opt-in feature activation)
+    const tier3Loader = new Tier3LazyModuleLoader({
+      specs: tier3LazyModuleSpecs,
+      loadModule: async (mod, spec) => {
+        const exitContext = enterPerfContext(`StartupModule:tier3:${spec.id}`, undefined, {
+          mode: 'blocking',
+          warnMs: 100
+        })
+        try {
+          return await touchApp.moduleManager.loadModule(mod)
+        } finally {
+          exitContext()
+        }
+      },
+      onLoaded: (_mod, metric) => {
+        recordModuleMetric(metric.name, metric.loadTime, modulesToLoad.length + metric.order)
+      },
+      onOptionalModuleLoadFailed: (spec, error) => {
+        if (error) {
+          mainLog.warn(`Tier-3 module '${spec.id}' threw during lazy load`, { error })
+        }
+        reportOptionalModuleFailure('tier3', spec.id)
+      }
+    })
+
+    // Protect active user work from 90s auto-hibernation (downloads, PTY terminals, AI/conversation streams)
+    touchApp.registerHibernationBlocker('downloads', () => {
+      try {
+        return downloadCenterModule
+          .getAllTasks()
+          .some(
+            (task) =>
+              task.status === DownloadStatus.DOWNLOADING || task.status === DownloadStatus.PENDING
+          )
+      } catch {
+        return false
+      }
+    })
+
+    touchApp.registerHibernationBlocker('terminal', () => {
+      const loadedTerminal = tier3Loader.getLoaded('terminal') as
+        | { core?: { sessions?: { size?: number }; creations?: { size?: number } } }
+        | undefined
+      const core = loadedTerminal?.core
+      return Boolean((core?.sessions?.size ?? 0) > 0 || (core?.creations?.size ?? 0) > 0)
+    })
+
+    touchApp.registerHibernationBlocker('ai-conversation', () => {
+      const loadedConversation = tier3Loader.getLoaded('conversation') as
+        | {
+            runner?: {
+              slots?: { size?: number }
+              rollbacks?: { size?: number }
+              service?: { claims?: { size?: number } }
+            }
+          }
+        | undefined
+      if (
+        (loadedConversation?.runner?.slots?.size ?? 0) > 0 ||
+        (loadedConversation?.runner?.rollbacks?.size ?? 0) > 0 ||
+        (loadedConversation?.runner?.service?.claims?.size ?? 0) > 0
+      ) {
+        return true
+      }
+
+      const loadedCli = tier3Loader.getLoaded('local-ai-cli') as
+        | {
+            taskProcesses?: { size?: number }
+            persistentPiStarts?: { size?: number }
+            persistentPiSessions?: Map<string, { session?: { hasActiveTurn?: boolean } }>
+          }
+        | undefined
+      if (
+        (loadedCli?.taskProcesses?.size ?? 0) > 0 ||
+        (loadedCli?.persistentPiStarts?.size ?? 0) > 0
+      ) {
+        return true
+      }
+      if (loadedCli?.persistentPiSessions) {
+        for (const handle of loadedCli.persistentPiSessions.values()) {
+          if (handle?.session?.hasActiveTurn) {
+            return true
+          }
+        }
+      }
+
+      try {
+        const win = touchApp.window.window
+        const webContents = win.webContents
+        if (webContents && !webContents.isDestroyed()) {
+          const channel = touchApp.channel as { keyManager?: unknown } | null | undefined
+          const transport = getTuffTransportMain(
+            touchApp.channel,
+            channel?.keyManager ?? channel
+          ) as { streamOwnerCleanupsBySender?: WeakMap<object, Set<() => void>> } | undefined
+          if ((transport?.streamOwnerCleanupsBySender?.get(webContents)?.size ?? 0) > 0) {
+            return true
+          }
+        }
+      } catch {
+        // Transport may not be initialized yet.
+      }
+      return false
+    })
+
+    // Tier-1: Core runtime bootstrap (CoreBox + shortcuts + storage + plugins + clipboard)
+    let tier1Metrics: ModuleLoadMetric[]
     try {
-      foregroundModuleMetrics = (await loadStartupModules({
-        modules: foregroundModulesToLoad,
+      tier1Metrics = (await loadStartupModules({
+        modules: tier1CoreModules,
         loadModule: async (moduleCtor) => {
-          const order = (foregroundModulesToLoad as readonly unknown[]).indexOf(moduleCtor)
+          const order = (tier1CoreModules as readonly unknown[]).indexOf(moduleCtor)
           const name = resolveStartupModuleName(moduleCtor, order)
           const exitContext = enterPerfContext(`StartupModule:${name}`, undefined, {
             mode: 'blocking',
@@ -457,17 +731,17 @@ app.whenReady().then(async () => {
       touchApp.markForegroundModulesLoaded()
     }
 
-    const totalForegroundLoadTime = foregroundModuleMetrics.reduce((sum, m) => sum + m.loadTime, 0)
-    const topSlowModules = [...foregroundModuleMetrics]
+    const totalTier1LoadTime = tier1Metrics.reduce((sum, m) => sum + m.loadTime, 0)
+    const topSlowModules = [...tier1Metrics]
       .filter((m) => m.loadTime >= 30)
       .sort((a, b) => b.loadTime - a.loadTime)
       .slice(0, 5)
       .map((m) => `${m.name}: ${Math.round(m.loadTime)}ms`)
 
-    foregroundModuleLoadTimer.end('Foreground modules loaded', {
+    foregroundModuleLoadTimer.end('Tier-1 core modules loaded', {
       meta: {
-        modules: foregroundModuleMetrics.length,
-        totalLoadTimeMs: totalForegroundLoadTime,
+        modules: tier1Metrics.length,
+        totalLoadTimeMs: totalTier1LoadTime,
         topSlowModules: topSlowModules.length ? topSlowModules.join(', ') : 'none'
       }
     })
@@ -488,6 +762,7 @@ app.whenReady().then(async () => {
     rendererWaitTimer.end('Renderer initialization settled', {
       meta: { durationMs: rendererWaitDuration }
     })
+
     if (process.env.TUFF_SCREENSHOT_ACCEPTANCE === '1' && !app.isPackaged) {
       void touchApp
         .waitUntilInitialized()
@@ -501,33 +776,79 @@ app.whenReady().then(async () => {
 
     startupTimer.end('Startup health check passed', {
       meta: {
-        modules: foregroundModuleMetrics.length,
-        foregroundModulesMs: totalForegroundLoadTime,
+        modules: tier1Metrics.length,
+        foregroundModulesMs: totalTier1LoadTime,
         rendererWaitMs: rendererWaitDuration,
         totalStartupMs: Date.now() - electronReadyTime
       }
     })
+
+    const loadEnabledBackgroundTier3Modules = async (): Promise<void> => {
+      try {
+        const appSettings = getMainConfig(StorageList.APP_SETTING) as Record<string, unknown>
+        const eagerIds: string[] = []
+        if (isBetaFeatureEnabled(appSettings, 'omniPanel')) {
+          eagerIds.push('omni-panel')
+        }
+        const voiceEnabled =
+          (appSettings.voiceInput as { enabled?: unknown } | undefined)?.enabled === true ||
+          isBetaFeatureEnabled(appSettings, 'voiceDictation') ||
+          isBetaFeatureEnabled(appSettings, 'voiceQuickEdit')
+        if (voiceEnabled) {
+          eagerIds.push('voice')
+        }
+        for (const id of eagerIds) {
+          await tier3Loader.ensureLoaded(id)
+        }
+      } catch (error) {
+        mainLog.debug('Skipped opt-in Tier-3 background check', { error })
+      }
+    }
+
+    let tier3MainWindowTriggered = false
+    const triggerTier3ForMainWindow = (): void => {
+      if (tier3MainWindowTriggered) return
+      tier3MainWindowTriggered = true
+      setImmediate(() => {
+        void tier3Loader.ensureMainWindowModules().catch((error) => {
+          mainLog.warn('Tier-3 MainWindow module activation encountered an error', { error })
+        })
+      })
+    }
 
     const finalizeModuleBootstrap = (): void => {
       analytics.setMainProcessMetrics({
         processCreationTime: process.getCreationTime() || Date.now(),
         electronReadyTime,
         modulesLoadTime: Date.now() - modulesStartTime,
-        totalModules: modulesToLoad.length,
+        totalModules: modulesToLoad.length + tier3LazyModuleSpecs.length,
         moduleDetails: [...moduleLoadMetrics]
       })
 
       touchEventBus.emit(TalexEvents.ALL_MODULES_LOADED, new AllModulesLoadedEvent())
 
-      // Start the global polling service after all modules are loaded or deferred loading has failed.
       pollingService.start()
       idleBudgetCoordinator.start()
+
+      // Activate Tier-3 modules on MainWindow demand (immediately if MainWindow is already open,
+      // or lazily when the user first reveals MainWindow after a silent start).
+      touchApp.onMainWindowDemand(triggerTier3ForMainWindow)
+
+      // Activate any user-enabled background opt-in features (e.g. OmniPanel / Voice hotkeys)
+      void loadEnabledBackgroundTier3Modules()
+
       try {
         const appSettings = getMainConfig(StorageList.APP_SETTING)
+        const loadedMacCalendar = tier3Loader.getLoaded('mac-calendar') as
+          | { getSettings?: () => { enabled?: boolean; showInMenuBar?: boolean } | null }
+          | undefined
+        const loadedMacShortcuts = tier3Loader.getLoaded('mac-shortcuts') as
+          | { getSettings?: () => { enabled?: boolean } | null }
+          | undefined
         startupLazyGuard.auditAfterBootstrap({
           appSettings,
-          macCalendar: macCalendarModule.getSettings(),
-          macShortcuts: macShortcutsModule.getSettings()
+          macCalendar: loadedMacCalendar?.getSettings?.() ?? null,
+          macShortcuts: loadedMacShortcuts?.getSettings?.() ?? null
         })
       } catch (error) {
         mainLog.warn('Startup lazy-load audit skipped', { error })
@@ -547,14 +868,14 @@ app.whenReady().then(async () => {
       }
     }
 
-    const loadDeferredModules = async (): Promise<void> => {
-      const deferredModuleLoadTimer = mainLog.time('Deferred modules loaded', 'success')
+    const loadTier2DeferredModules = async (): Promise<void> => {
+      const deferredModuleLoadTimer = mainLog.time('Tier-2 deferred modules loaded', 'success')
       const deferredStartedAt = Date.now()
       try {
         const deferredModuleMetrics = (await loadStartupModules({
-          modules: deferredModulesToLoad,
+          modules: tier2DeferredModules,
           loadModule: async (moduleCtor) => {
-            const order = (deferredModulesToLoad as readonly unknown[]).indexOf(moduleCtor)
+            const order = (tier2DeferredModules as readonly unknown[]).indexOf(moduleCtor)
             const name = resolveStartupModuleName(moduleCtor, order)
             const exitContext = enterPerfContext(`StartupModule:deferred:${name}`, undefined, {
               mode: 'blocking',
@@ -573,7 +894,7 @@ app.whenReady().then(async () => {
           onLoaded: handleModuleLoaded
         })) as ModuleLoadMetric[]
 
-        deferredModuleLoadTimer.end('Deferred modules loaded', {
+        deferredModuleLoadTimer.end('Tier-2 deferred modules loaded', {
           meta: {
             modules: deferredModuleMetrics.length,
             totalModules: moduleLoadMetrics.length,
@@ -581,21 +902,21 @@ app.whenReady().then(async () => {
           }
         })
       } catch (error) {
-        deferredModuleLoadTimer.end('Deferred module bootstrap failed', {
+        deferredModuleLoadTimer.end('Tier-2 deferred module bootstrap failed', {
           level: 'warn',
           error
         })
-        mainLog.error('Deferred module bootstrap failed', { error })
+        mainLog.error('Tier-2 deferred module bootstrap failed', { error })
       } finally {
         finalizeModuleBootstrap()
       }
     }
 
     setImmediate(() => {
-      void loadDeferredModules()
+      void loadTier2DeferredModules()
     })
   } catch (error) {
-    foregroundModuleLoadTimer.end('Foreground module bootstrap failed', {
+    foregroundModuleLoadTimer.end('Tier-1 core module bootstrap failed', {
       level: 'warn',
       error
     })

@@ -1,7 +1,6 @@
 <script lang="ts" name="CoreBoxFooter" setup>
 import type { IProviderActivate, ITuffIcon, TuffFooterHints, TuffItem } from '@talex-touch/utils'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
-import { TxButton, TxIconButton } from '@talex-touch/tuffex/button'
 import { TxDivider } from '@talex-touch/tuffex/divider'
 import { TxIcon as TuffIcon } from '@talex-touch/tuffex/icon'
 import { TxKbd } from '@talex-touch/tuffex/kbd'
@@ -349,27 +348,28 @@ function handleFeedbackAction(): void {
       <span v-if="shownFeedback.detail" class="FooterFeedbackDetail">
         {{ shownFeedback.detail }}
       </span>
-      <TxButton
+      <button
         v-if="shownFeedback.action"
-        size="sm"
-        variant="secondary"
-        :icon="shownFeedback.action.icon"
-        class="FooterFeedbackAction"
+        type="button"
+        class="FooterBtn FooterBtn--secondary FooterFeedbackAction"
         data-footer-feedback-action
         @mousedown.prevent
         @click="handleFeedbackAction"
       >
-        {{ shownFeedback.action.label }}
-      </TxButton>
-      <TxIconButton
-        size="xs"
-        icon="i-ri-close-line"
-        :label="t('corebox.actions.close')"
-        class="FooterFeedbackDismiss"
+        <i v-if="shownFeedback.action.icon" :class="shownFeedback.action.icon" aria-hidden="true" />
+        <span>{{ shownFeedback.action.label }}</span>
+      </button>
+      <button
+        type="button"
+        :aria-label="t('corebox.actions.close')"
+        :title="t('corebox.actions.close')"
+        class="FooterBtn FooterBtn--icon FooterFeedbackDismiss"
         data-footer-feedback-dismiss
         @mousedown.prevent
         @click="clearCoreBoxFooterFeedback"
-      />
+      >
+        <i class="i-ri-close-line" aria-hidden="true" />
+      </button>
     </div>
 
     <!-- Empty while an outcome covers it, but kept: it holds the right-hand hints in place. -->
@@ -409,30 +409,30 @@ function handleFeedbackAction(): void {
       <template v-if="showPluginQuickActions">
         <TxDivider direction="vertical" class="FooterSplitDivider" />
         <div class="FooterQuickActions" role="group" :aria-label="t('corebox.pluginEntity.manage')">
-          <TxButton
+          <button
             v-if="hasPluginFolderAction"
-            size="sm"
-            variant="ghost"
-            icon="i-ri-folder-line"
+            type="button"
+            class="FooterBtn FooterBtn--ghost"
             :disabled="pluginActionPending"
             data-footer-plugin-action="plugin-entity:open-folder"
             @mousedown.prevent
             @click="emit('pluginAction', PLUGIN_ENTITY_ACTION_IDS.openFolder)"
           >
-            {{ t('corebox.pluginEntity.actions.openFolderShort') }}
-          </TxButton>
-          <TxButton
+            <i class="i-ri-folder-line" aria-hidden="true" />
+            <span>{{ t('corebox.pluginEntity.actions.openFolderShort') }}</span>
+          </button>
+          <button
             v-if="hasPluginDetailAction"
-            size="sm"
-            variant="ghost"
-            icon="i-ri-information-line"
+            type="button"
+            class="FooterBtn FooterBtn--ghost"
             :disabled="pluginActionPending"
             data-footer-plugin-action="plugin-entity:open-detail"
             @mousedown.prevent
             @click="emit('pluginAction', PLUGIN_ENTITY_ACTION_IDS.openDetail)"
           >
-            {{ t('corebox.pluginEntity.actions.openDetailShort') }}
-          </TxButton>
+            <i class="i-ri-information-line" aria-hidden="true" />
+            <span>{{ t('corebox.pluginEntity.actions.openDetailShort') }}</span>
+          </button>
         </div>
       </template>
 
@@ -446,13 +446,13 @@ function handleFeedbackAction(): void {
           <span>{{ indexingLabel }}</span>
         </span>
         <template v-for="hint in keyHints" :key="hint.key">
-          <TxButton
+          <button
             v-if="hint.id === 'primary'"
-            size="sm"
-            :variant="pluginPaneVisible ? 'primary' : 'ghost'"
-            :loading="pluginPaneVisible && pluginActionPending"
+            type="button"
             :disabled="pluginActionPending"
-            class="FooterHint FooterHintButton"
+            :aria-busy="pluginPaneVisible && pluginActionPending ? 'true' : undefined"
+            class="FooterBtn FooterHint FooterHintButton"
+            :class="pluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
             data-footer-hint="primary"
             @mousedown.prevent
             @click="emit('primaryAction')"
@@ -461,19 +461,19 @@ function handleFeedbackAction(): void {
             <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
               {{ hint.key }}
             </TxKbd>
-          </TxButton>
-          <TxButton
+          </button>
+          <button
             v-else-if="hint.id === 'meta'"
-            size="sm"
-            :variant="pluginPaneVisible ? 'secondary' : 'ghost'"
-            class="FooterHint FooterHintButton"
+            type="button"
+            class="FooterBtn FooterHint FooterHintButton"
+            :class="pluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
             data-footer-hint="meta"
             @mousedown.prevent
             @click="emit('openActions')"
           >
             <span class="HintLabel">{{ hint.label }}</span>
             <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
-          </TxButton>
+          </button>
           <div v-else class="FooterHint">
             <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
             <span class="HintLabel">{{ hint.label }}</span>
@@ -486,30 +486,30 @@ function handleFeedbackAction(): void {
          `keyHints` measures button padding accurately. -->
     <div ref="hintMeasure" class="FooterHintMeasure" aria-hidden="true">
       <template v-for="hint in candidateHints" :key="hint.id">
-        <TxButton
+        <button
           v-if="hint.id === 'primary'"
-          size="sm"
-          :variant="pluginPaneVisible ? 'primary' : 'ghost'"
+          type="button"
           :data-hint-id="hint.id"
-          class="FooterHint FooterHintButton"
+          class="FooterBtn FooterHint FooterHintButton"
+          :class="pluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
           tabindex="-1"
         >
           <span class="HintLabel">{{ hint.label }}</span>
           <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
             {{ hint.key }}
           </TxKbd>
-        </TxButton>
-        <TxButton
+        </button>
+        <button
           v-else-if="hint.id === 'meta'"
-          size="sm"
-          :variant="pluginPaneVisible ? 'secondary' : 'ghost'"
+          type="button"
           :data-hint-id="hint.id"
-          class="FooterHint FooterHintButton"
+          class="FooterBtn FooterHint FooterHintButton"
+          :class="pluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
           tabindex="-1"
         >
           <span class="HintLabel">{{ hint.label }}</span>
           <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
-        </TxButton>
+        </button>
         <div v-else :data-hint-id="hint.id" class="FooterHint">
           <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
           <span class="HintLabel">{{ hint.label }}</span>
@@ -700,6 +700,67 @@ function handleFeedbackAction(): void {
 
 .FooterHintButton {
   font-size: 12px;
+}
+
+.FooterBtn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tx-text-color-regular);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    opacity 140ms ease;
+
+  &:hover:not(:disabled) {
+    background: var(--tx-fill-color-light);
+    color: var(--tx-text-color-primary);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.FooterBtn--primary {
+  background: var(--tx-color-primary);
+  color: var(--tx-color-white, #fff);
+
+  &:hover:not(:disabled) {
+    background: var(--tx-color-primary-light-3);
+    color: var(--tx-color-white, #fff);
+  }
+}
+
+.FooterBtn--secondary {
+  background: var(--tx-fill-color-light);
+  border-color: var(--tx-border-color-lighter);
+  color: var(--tx-text-color-primary);
+
+  &:hover:not(:disabled) {
+    background: var(--tx-fill-color);
+  }
+}
+
+.FooterBtn--icon {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
 }
 
 .footer-hint-enter-active,

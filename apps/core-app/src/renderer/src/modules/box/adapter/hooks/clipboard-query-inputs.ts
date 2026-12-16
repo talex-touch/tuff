@@ -1,5 +1,5 @@
 import type { TuffQueryInput } from '@talex-touch/utils'
-import { TuffInputType } from '@talex-touch/utils'
+import { TuffInputType } from '@talex-touch/utils/core-box/tuff/tuff-dsl'
 import type { IClipboardItem } from './types'
 import {
   isUrlLikeClipboardText,

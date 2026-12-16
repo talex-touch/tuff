@@ -581,9 +581,36 @@ export function generateBuiltinActions(item: TuffItem): MetaAction[] {
 
 type TuffActionLike = TuffAction & { title?: string; subtitle?: string }
 
+function buildSynthesizedFileActions(item: TuffItem): MetaAction[] {
+  const isFileOrFolder =
+    item.kind === 'file' || item.kind === 'folder' || item.source?.type === 'file'
+  if (!isFileOrFolder) return []
+  const filePath = item.meta?.file?.path
+  if (!filePath || !isRevealablePath(filePath)) return []
+  const isWindowsPath = /^[a-z]:[\\/]/i.test(filePath)
+  const make = (id: string, title: string): MetaAction => ({
+    id,
+    render: { basic: { title } },
+    handler: 'item',
+    priority: 50
+  })
+  const actions: MetaAction[] = [
+    make('open-file', 'Open'),
+    make('open-folder', 'Open Folder'),
+    make('file-copy-path', 'Copy Path'),
+    make('file-copy-shell-path', 'Copy Shell Path'),
+    make('file-copy-url', 'Copy File URL')
+  ]
+  if (isWindowsPath) {
+    actions.push(make('file-copy-windows-path', 'Copy Windows Path'))
+    actions.push(make('file-copy-wsl-path', 'Copy WSL Path'))
+  }
+  return actions
+}
+
 /** The item's own actions, as the request carries them. The raw action stays on `item.actions`. */
 export function toItemMetaActions(item: TuffItem): MetaAction[] {
-  return (item.actions ?? [])
+  const explicit = (item.actions ?? [])
     .filter((action): action is TuffActionLike => typeof action?.id === 'string' && !!action.id)
     .map((action) => ({
       id: action.id,
@@ -600,9 +627,18 @@ export function toItemMetaActions(item: TuffItem): MetaAction[] {
           action.confirm?.destructive === true ||
           action.confirm?.danger === true
       },
-      handler: 'item',
+      handler: 'item' as const,
       priority: 50
     }))
+
+  const synthesized = buildSynthesizedFileActions(item)
+  if (synthesized.length === 0) return explicit
+  if (explicit.length === 0) return synthesized
+
+  const explicitIds = new Set(explicit.map((action) => action.id))
+  if (explicitIds.has('open-file')) return explicit
+  const missingDefaults = synthesized.filter((action) => !explicitIds.has(action.id))
+  return [...missingDefaults, ...explicit]
 }
 
 export function buildMetaShowRequest(item: TuffItem): MetaShowRequest {
@@ -629,7 +665,9 @@ function slotIndex(slot: MetaActionSlot): number {
 }
 
 function isPrimaryClaim(action: MetaAction, raw: TuffActionLike | undefined): boolean {
-  if (raw?.primary === true || PRIMARY_ALIAS_IDS.has(action.id)) return true
+  if (raw?.primary === true || PRIMARY_ALIAS_IDS.has(action.id) || action.id === 'open-file') {
+    return true
+  }
   return parseShortcutString(raw?.shortcut ?? action.render.shortcut)?.kind === 'enter'
 }
 

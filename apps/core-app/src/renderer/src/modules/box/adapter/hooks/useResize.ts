@@ -330,7 +330,7 @@ export function useResize(options: UseResizeOptions): void {
       scheduleLayoutUpdate('results')
       scheduleSettledLayoutUpdate('results:settled')
     },
-    { deep: true, flush: 'post' }
+    { flush: 'post' }
   )
 
   watch(
