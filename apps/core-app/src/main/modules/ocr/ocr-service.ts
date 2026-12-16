@@ -33,6 +33,7 @@ import {
   getCapabilityOptions,
   getCapabilityPrompt
 } from '../ai/intelligence-config'
+import * as intelligenceSdk from '../ai/intelligence-sdk'
 import { tuffIntelligence } from '../ai/intelligence-sdk'
 import { readUsageLimitInfo, USAGE_LIMIT_REACHED_CODE } from '../ai/usage-ledger/usage-limits'
 import { windowManager } from '../box-tool/core-box/window'
@@ -333,7 +334,9 @@ class OcrService {
     this.db = databaseModule.getAuxDb()
 
     this.registerChannels()
-    ensureIntelligenceConfigLoaded()
+    if (this.isIntelligenceReady()) {
+      ensureIntelligenceConfigLoaded()
+    }
 
     if (!this.idleBudgetUnsubscribe) {
       this.idleBudgetUnsubscribe = idleBudgetCoordinator.subscribe((snapshot) => {
@@ -615,7 +618,38 @@ class OcrService {
     }
   }
 
+  public isIntelligenceReady(): boolean {
+    try {
+      const check = (
+        intelligenceSdk as { isIntelligenceProviderManagerInitialized?: () => boolean }
+      ).isIntelligenceProviderManagerInitialized
+      return typeof check === 'function' ? check() : true
+    } catch {
+      return true
+    }
+  }
+
+  public onIntelligenceReady(listener: () => void): () => void {
+    try {
+      const subscribe = (
+        intelligenceSdk as {
+          onIntelligenceProviderManagerReady?: (cb: () => void) => () => void
+        }
+      ).onIntelligenceProviderManagerReady
+      if (typeof subscribe === 'function') {
+        return subscribe(listener)
+      }
+    } catch {
+      // Partial test mocks of intelligence-sdk omit readiness hooks; treat as ready.
+    }
+    listener()
+    return () => {}
+  }
+
   async start(): Promise<void> {
+    if (!this.isIntelligenceReady()) {
+      return
+    }
     this.ensureInitialized()
     await this.processQueue()
   }

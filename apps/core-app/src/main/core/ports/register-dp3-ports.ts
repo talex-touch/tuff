@@ -79,6 +79,17 @@ export function registerDp3Ports(): void {
           ocrService.setTransportChannel(channel)
         },
         start: () => ocrService.start(),
+        isReady: () =>
+          typeof ocrService.isIntelligenceReady === 'function'
+            ? ocrService.isIntelligenceReady()
+            : true,
+        onReady: (listener) => {
+          if (typeof ocrService.onIntelligenceReady === 'function') {
+            return ocrService.onIntelligenceReady(listener)
+          }
+          listener()
+          return () => {}
+        },
         registerClipboardMetaListener: (listener) => {
           ocrService.registerClipboardMetaListener(listener)
         },

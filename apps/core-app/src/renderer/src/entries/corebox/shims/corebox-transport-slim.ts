@@ -150,16 +150,20 @@ export class CoreBoxSlimChannel {
       for (const fn of [...list]) {
         let replied = false
         const reply = (code: number, data: unknown) => {
-          if (this.destroyed || replied || !arg.sync) return
+          if (replied || !arg.sync) return
           replied = true
-          ipc.send(RAW_MAIN_PROCESS_CHANNEL, {
-            code,
-            data,
-            name: arg.name,
-            plugin: arg.plugin,
-            sync: { timeStamp: Date.now(), timeout: arg.sync.timeout, id: arg.sync.id },
-            header: { status: 'reply', type: arg.header.type }
-          })
+          try {
+            ipc.send(RAW_MAIN_PROCESS_CHANNEL, {
+              code,
+              data,
+              name: arg.name,
+              plugin: arg.plugin,
+              sync: { timeStamp: Date.now(), timeout: arg.sync.timeout, id: arg.sync.id },
+              header: { status: 'reply', type: arg.header.type }
+            })
+          } catch {
+            // Ignore reply send failures if IPC bridge is already torn down.
+          }
         }
         try {
           const result = fn({ ...arg, reply })

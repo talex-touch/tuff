@@ -51,6 +51,8 @@ export interface ClipboardOcrEnqueueJob {
 export interface ClipboardOcrPort {
   setTransportChannel(channel: unknown): void
   start(): Promise<void>
+  isReady?: () => boolean
+  onReady?: (listener: () => void) => () => void
   registerClipboardMetaListener(
     listener: (clipboardId: number, patch: Record<string, unknown>) => void
   ): void

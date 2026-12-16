@@ -642,10 +642,41 @@ function ensureAutonomousRuntimeAdapter(): IntelligenceAutonomousRuntimeAdapter 
 }
 
 let providerManager: IntelligenceProviderManagerAdapter | null = null
+const providerManagerReadyListeners = new Set<() => void>()
+
+export function isIntelligenceProviderManagerInitialized(): boolean {
+  return providerManager !== null
+}
+
+export function onIntelligenceProviderManagerReady(listener: () => void): () => void {
+  if (providerManager !== null) {
+    try {
+      listener()
+    } catch (error) {
+      logError('Provider manager ready listener failed:', error)
+    }
+    return () => {}
+  }
+  providerManagerReadyListeners.add(listener)
+  return () => {
+    providerManagerReadyListeners.delete(listener)
+  }
+}
 
 export function setIntelligenceProviderManager(manager: IntelligenceProviderManagerAdapter): void {
   providerManager = manager
   logInfo('Provider manager injected')
+  if (providerManagerReadyListeners.size > 0) {
+    const listeners = [...providerManagerReadyListeners]
+    providerManagerReadyListeners.clear()
+    for (const listener of listeners) {
+      try {
+        listener()
+      } catch (error) {
+        logError('Provider manager ready listener failed:', error)
+      }
+    }
+  }
 }
 
 export function getIntelligenceProviderManager(): IntelligenceProviderManagerAdapter {

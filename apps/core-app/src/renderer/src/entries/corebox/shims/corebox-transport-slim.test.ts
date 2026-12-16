@@ -261,4 +261,41 @@ describe('CoreBoxSlimTransport', () => {
 
     transport.destroy()
   })
+
+  it('still sends the sync ack reply when app:lifecycle:before-quit destroys the transport in finally', async () => {
+    const fake = createFakeIpc()
+    const channel = new CoreBoxSlimChannel(() => fake.ipc)
+    const transport = new CoreBoxSlimTransport(channel)
+
+    transport.on('app:lifecycle:before-quit', async () => {
+      try {
+        await transport.flush()
+      } finally {
+        transport.destroy()
+      }
+    })
+
+    fake.emitFromMain({
+      name: 'app:lifecycle:before-quit',
+      data: undefined,
+      sync: { id: 'quit-ack-1', timeout: 1500, timeStamp: Date.now() },
+      header: { status: 'request', type: 'main' }
+    })
+
+    // Allow the async before-quit handler + reply microtask to settle.
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(fake.sent).toHaveLength(1)
+    expect(fake.sent[0]).toMatchObject({
+      name: 'app:lifecycle:before-quit',
+      code: 200,
+      header: { status: 'reply', type: 'main' },
+      sync: { id: 'quit-ack-1', timeout: 1500 }
+    })
+
+    // Transport remains permanently quiesced after sending its final ack.
+    await expect(transport.send('storage:app:save')).rejects.toThrow('destroyed')
+    expect(fake.listenerCount()).toBe(0)
+  })
 })
