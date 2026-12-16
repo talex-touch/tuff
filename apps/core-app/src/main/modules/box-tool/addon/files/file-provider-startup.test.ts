@@ -25,6 +25,7 @@ import type { FileIndexSettings } from './types'
 import { DEFAULT_FILE_INDEX_SETTINGS } from './types'
 import { mapFileToIndexedSourceRecord } from './services/file-provider-record-mapper'
 import { IndexedSourceResetReasons, IndexedSourceScanReasons } from '@talex-touch/utils/search'
+import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import type * as SqliteRetryModule from '../../../../db/sqlite-retry'
 import type * as DbUtilsModule from '../../../../db/utils'
 
@@ -3007,7 +3008,7 @@ describe('file-provider startup readiness', () => {
     }
   })
 
-  it('never lets a throttled indexing payload overwrite completed or idle state, including for late subscribers', async () => {
+  it('never lets a throttled indexing payload overwrite completed or idle state, including for late subscribers', () => {
     type ProgressStream = {
       emit: (payload: FileIndexProgressPayload) => void
       isCancelled: () => boolean
@@ -3024,7 +3025,10 @@ describe('file-provider startup readiness', () => {
       }
     ).progressStream
     const now = new Date('2026-09-03T00:00:00.000Z')
-    vi.useFakeTimers()
+    PollingService.getInstance().stop('test setup')
+    vi.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate']
+    })
     vi.setSystemTime(now)
 
     const payload = (
@@ -3055,7 +3059,7 @@ describe('file-provider startup readiness', () => {
           'indexing',
           terminalStage
         ])
-        await vi.advanceTimersByTimeAsync(1_000)
+        vi.advanceTimersByTime(1_000)
         expect(vi.mocked(subscriber.emit).mock.calls.map(([update]) => update.stage)).toEqual([
           'indexing',
           terminalStage
@@ -3064,13 +3068,15 @@ describe('file-provider startup readiness', () => {
         // A subscriber that arrives after the run ended replays the last payload, whatever it was.
         const lateSubscriber: ProgressStream = { emit: vi.fn(), isCancelled: vi.fn(() => false) }
         publisher.register(lateSubscriber)
-        await vi.advanceTimersByTimeAsync(0)
+        vi.advanceTimersByTime(0)
         expect(vi.mocked(lateSubscriber.emit)).toHaveBeenCalledWith(
           expect.objectContaining({ stage: terminalStage, progress: 1 })
         )
       }
     } finally {
       publisher.reset()
+      PollingService.getInstance().stop('test cleanup')
+      vi.useRealTimers()
     }
   })
 })
