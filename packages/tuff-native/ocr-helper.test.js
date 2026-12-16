@@ -347,17 +347,38 @@ test('Rust OCR helper uses zero-Base64 binary framing, 2 concurrent slots, non-d
   const third = await recognizeImageTextViaRustHelper({ filePath: '/tmp/b.png' })
   assert.equal(third.text.split(':')[1], pid1)
 
-  // 5. Truly wedged helper (fails health ping after timeout) is recycled cleanly for recovery.
-  const hung = recognizeImageTextViaRustHelper(
-    { filePath: '/tmp/hang.png' },
+  // 5a. Single slow request timeout on a healthy helper cancels only that request, probes health,
+  // unblocks post-timeout followers, and preserves the warm PID.
+  const slowTimeout = recognizeImageTextViaRustHelper(
+    { filePath: '/tmp/slow-timeout.png' },
+    { timeoutMs: 40 },
+  )
+  await assert.rejects(() => slowTimeout, { code: 'OCR_PROCESS_TIMEOUT' })
+  const afterSlowRes = await recognizeImageTextViaRustHelper({ filePath: '/tmp/after-slow.png' })
+  assert.equal(afterSlowRes.text.split(':')[1], pid1, 'healthy helper must survive a single request timeout')
+
+  // 5b. Truly wedged helper (fails health ping after timeout) gates queued and immediate followers
+  // during the probe window, then recycles cleanly onto a fresh PID with zero artificial sleep.
+  const hung1 = recognizeImageTextViaRustHelper(
+    { filePath: '/tmp/hang-1.png' },
     { timeoutMs: 80 },
   )
-  await assert.rejects(() => hung, { code: 'OCR_PROCESS_TIMEOUT' })
-  // Allow health-ping grace window (120ms) to recycle the wedged helper, then verify fresh PID.
-  await new Promise(r => setTimeout(r, 180))
-  const recovered = await recognizeImageTextViaRustHelper({ filePath: '/tmp/recovered.png' })
-  const pidAfterHang = recovered.text.split(':')[1]
+  const hung2 = recognizeImageTextViaRustHelper(
+    { filePath: '/tmp/hang-2.png' },
+    { timeoutMs: 3000 },
+  )
+  const queued = recognizeImageTextViaRustHelper({ filePath: '/tmp/recovered-queued.png' })
+  await assert.rejects(() => hung1, { code: 'OCR_PROCESS_TIMEOUT' })
+  const immediateFollower = recognizeImageTextViaRustHelper({ filePath: '/tmp/recovered-immediate.png' })
+  await assert.rejects(() => hung2, { code: 'OCR_PROCESS_TIMEOUT' })
+  const [recoveredQueued, recoveredImmediate] = await Promise.all([queued, immediateFollower])
+  const pidAfterHang = recoveredQueued.text.split(':')[1]
   assert.notEqual(pidAfterHang, pid1, 'wedged helper timeout recovery must spawn a fresh helper pid')
+  assert.equal(
+    recoveredImmediate.text.split(':')[1],
+    pidAfterHang,
+    'immediate post-timeout follower should run on the recovered helper pid',
+  )
 
   // 6. Unexpected child exit rejects active call and still allows fresh recovery.
   await assert.rejects(

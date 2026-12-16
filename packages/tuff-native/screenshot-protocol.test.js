@@ -123,6 +123,18 @@ test('assembles single-part zero-copy and multi-part raw screenshot attachments 
     },
   )
   assert.deepEqual(multi, Buffer.from([10, 20, 30, 40, 50]))
+
+  const carrierSingle = Buffer.from([9, 8, 7, 6])
+  assert.equal(
+    assembleScreenshotAttachmentBytes(
+      [{ attachmentId: 'image:0', offset: 0, byteLength: 4 }],
+      {
+        control: { attachments: [{ id: 'image:0', index: 0, byteLength: 4 }] },
+        attachments: [carrierSingle],
+      },
+    ),
+    carrierSingle,
+  )
   assert.equal(assembleScreenshotAttachmentBytes([], { attachments: [] }).length, 0)
 
   assert.throws(

@@ -1,8 +1,8 @@
 use crate::backend::ScreenshotBackend;
 use crate::backend::macos::system::{MacOsVersion, StaticCaptureApi, availability_for};
 use crate::model::{
-    CaptureFormat, CaptureInput, CaptureOutputOptions, CaptureOutputScale, CaptureTarget,
-    CursorPolicy, FramePixelFormat, FramesInput, HitTestGranularity, HitTestInput, RefreshInput,
+    CaptureInput, CaptureOutputOptions, CaptureOutputScale, CaptureTarget, CursorPolicy,
+    FramePixelFormat, FramesInput, HitTestGranularity, HitTestInput, RefreshInput,
     SelfCaptureContext,
 };
 use tuff_native_core::CancellationToken;

@@ -607,9 +607,16 @@ test('NativeFileArena fixes ASCII-on-non-ASCII fuzzy, scanner size/ctimeMs, canc
 
     token.reset()
     assert.equal(token.isCancelled(), false)
-    const okRes = await arena.search('readme', { limit: 10, searchId: 77 }, token)
-    assert.equal(okRes.cancelled, false)
-    assert.ok(okRes.items.some(item => item.path === mixedFile))
+    // Reusing the same cancelToken + searchId concurrently must never self-cancel.
+    const [okRes1, okRes2] = await Promise.all([
+      arena.search('readme', { limit: 10, searchId: 77 }, token),
+      arena.search('readme', { limit: 10, searchId: 77 }, token),
+    ])
+    assert.equal(okRes1.cancelled, false)
+    assert.equal(okRes2.cancelled, false)
+    assert.equal(token.isCancelled(), false)
+    assert.ok(okRes1.items.some(item => item.path === mixedFile))
+    assert.ok(okRes2.items.some(item => item.path === mixedFile))
 
     // Async CoW compaction runs cleanly off main thread
     const compactStats = await arena.compactIfNeededAsync()

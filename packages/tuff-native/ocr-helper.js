@@ -78,7 +78,13 @@ function clearIdleTimer() {
 
 function scheduleIdleShutdown(idleTtlMs) {
   clearIdleTimer()
-  if (activeSlots.size > 0 || waiters.length > 0 || !activeProcess || activeProcess.closed) {
+  if (
+    activeSlots.size > 0
+    || waiters.length > 0
+    || !activeProcess
+    || activeProcess.closed
+    || activeProcess.probing
+  ) {
     return
   }
   const ttl = Number.isFinite(idleTtlMs) && idleTtlMs > 0 ? idleTtlMs : DEFAULT_IDLE_TTL_MS
@@ -172,6 +178,32 @@ function probeHelperHealth(proc, graceMs = HEALTH_PING_GRACE_MS) {
   })
 }
 
+function ensureHealthProbe(proc, errorMessage, idleTtlMs) {
+  if (!proc || proc.closed) {
+    return
+  }
+  if (proc.probePromise) {
+    return
+  }
+  proc.probing = true
+  const probe = probeHelperHealth(proc).then((healthy) => {
+    if (proc.probePromise === probe) {
+      proc.probePromise = null
+    }
+    proc.probing = false
+    if (proc.closed) {
+      return
+    }
+    if (!healthy) {
+      terminateProcess(proc, 'OCR_PROCESS_TIMEOUT', errorMessage)
+      return
+    }
+    scheduleIdleShutdown(idleTtlMs)
+    drainQueue()
+  })
+  proc.probePromise = probe
+}
+
 function parseNativeResult(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null
@@ -206,7 +238,10 @@ function terminateProcess(proc, errorCode, errorMessage, gracefulIfIdle = false)
   if (!proc || proc.closed) {
     return
   }
+  const wasProbing = Boolean(proc.probing)
   proc.closed = true
+  proc.probing = false
+  proc.probePromise = null
   if (activeProcess === proc) {
     activeProcess = null
   }
@@ -228,7 +263,7 @@ function terminateProcess(proc, errorCode, errorMessage, gracefulIfIdle = false)
   }
 
   try {
-    if (gracefulIfIdle && pendingSlots.length === 0 && proc.child.stdin && !proc.child.stdin.destroyed) {
+    if (gracefulIfIdle && !wasProbing && pendingSlots.length === 0 && proc.child.stdin && !proc.child.stdin.destroyed) {
       writeBinaryFrame(proc, { id: 'shutdown', operation: 'shutdown' }, null, () => {})
       proc.child.stdin.end()
       const forceKill = setTimeout(() => {
@@ -312,6 +347,8 @@ function ensureHelperProcess(helperPath) {
   const proc = {
     child,
     closed: false,
+    probing: false,
+    probePromise: null,
     spawned: child.pid !== undefined,
     decoder: new StringDecoder('utf8'),
     buffer: '',
@@ -377,6 +414,9 @@ function ensureHelperProcess(helperPath) {
 
 function drainQueue() {
   while (activeSlots.size < MAX_CONCURRENT_SLOTS && waiters.length > 0) {
+    if (activeProcess && !activeProcess.closed && activeProcess.probing) {
+      break
+    }
     const next = waiters.shift()
     if (!next || next.settled) {
       continue
@@ -567,14 +607,10 @@ async function recognizeImageTextViaRustHelper(options, invocation = {}) {
         const reqId = entry.requestId
         activeSlots.delete(reqId)
         sendCancelFrame(proc, reqId)
+        // Gate drainQueue() before rejecting so queued/immediate followers wait for health
+        // verification instead of being dispatched onto a potentially wedged helper process.
+        ensureHealthProbe(proc, message, idleTtlMs)
         entry.reject(createError('OCR_PROCESS_TIMEOUT', message))
-        // Verify helper responsiveness before recycling so healthy warm Vision processes survive,
-        // while truly wedged processes are terminated cleanly for queued followers.
-        probeHelperHealth(proc).then((healthy) => {
-          if (!healthy && !proc.closed) {
-            terminateProcess(proc, 'OCR_PROCESS_TIMEOUT', message)
-          }
-        })
       }
       else {
         const index = waiters.indexOf(entry)

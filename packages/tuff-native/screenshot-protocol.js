@@ -14,7 +14,24 @@ function assembleScreenshotAttachmentBytes(parts, result) {
     return Buffer.alloc(0)
   }
   const attachments = Array.isArray(result?.attachments) ? result.attachments : []
+  const descriptors = Array.isArray(result?.control?.attachments) ? result.control.attachments : null
   const byId = new Map()
+  if (descriptors) {
+    for (let i = 0; i < descriptors.length; i += 1) {
+      const desc = descriptors[i]
+      if (!desc || typeof desc.id !== 'string') {
+        continue
+      }
+      const rawIndex = typeof desc.index === 'number' ? desc.index : i
+      const raw = attachments[rawIndex]
+      if (Buffer.isBuffer(raw)) {
+        byId.set(desc.id, raw)
+      }
+      else if (raw instanceof Uint8Array) {
+        byId.set(desc.id, Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength))
+      }
+    }
+  }
   for (const attachment of attachments) {
     if (attachment && typeof attachment.id === 'string' && Buffer.isBuffer(attachment.data)) {
       byId.set(attachment.id, attachment.data)

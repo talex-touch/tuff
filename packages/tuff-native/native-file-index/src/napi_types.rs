@@ -805,10 +805,9 @@ pub fn arena_compact_if_needed_locked(
     state: &RwLock<Arc<ArenaState>>,
 ) -> Result<Arc<ArenaState>> {
     let current = arena_snapshot(state)?;
-    if !current.needs_compaction() {
+    let Some(compacted) = current.build_compacted_clone() else {
         return Ok(current);
-    }
-    let compacted = current.build_compacted_clone();
+    };
     arena_swap(state, compacted)
 }
 

@@ -389,6 +389,7 @@ mod napi_exports {
             let active_searches = if let (Some(id), Some(flag)) = (search_id, cancel.as_ref()) {
                 if let Ok(mut guard) = self.active_searches.lock()
                     && let Some(prev) = guard.insert(id, Arc::clone(flag))
+                    && !Arc::ptr_eq(&prev, flag)
                 {
                     prev.store(true, Ordering::Release);
                 }

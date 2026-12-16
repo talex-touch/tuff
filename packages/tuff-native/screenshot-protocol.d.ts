@@ -59,12 +59,23 @@ export interface ScreenshotAttachmentPart {
   byteLength: number
 }
 
-export interface ScreenshotAttachmentContainer {
-  attachments?: ReadonlyArray<{
-    id: string
-    data: Buffer | Uint8Array
-  }>
-}
+export type ScreenshotAttachmentContainer
+  = | {
+    control: {
+      attachments?: ReadonlyArray<{
+        id: string
+        index?: number
+        byteLength?: number
+      }>
+    }
+    attachments?: ReadonlyArray<Buffer | Uint8Array>
+  }
+  | {
+    attachments?: ReadonlyArray<{
+      id: string
+      data: Buffer | Uint8Array
+    }>
+  }
 
 export interface ScreenshotCaptureOutputOptions {
   format: ScreenshotCaptureFormat

@@ -217,10 +217,17 @@ impl ScannedDirGroup {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanEntryMeta {
+    pub size: u64,
+    pub ctime_sec: u32,
+    pub has_meta: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanOutcome {
     pub entries: Vec<RawScannedEntry>,
-    pub entry_metas: Vec<(u64, u32, bool)>,
+    pub entry_metas: Vec<ScanEntryMeta>,
     pub file_count: usize,
     pub dir_count: usize,
     pub skipped_count: usize,
@@ -609,7 +616,11 @@ pub fn scan_roots_bulk(
                 is_dir,
                 mtime_sec,
             });
-            entry_metas.push((size, ctime_sec, has_meta));
+            entry_metas.push(ScanEntryMeta {
+                size,
+                ctime_sec,
+                has_meta,
+            });
         }
     }
     ScanOutcome {
