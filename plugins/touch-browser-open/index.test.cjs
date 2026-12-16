@@ -53,6 +53,9 @@ class FakeBuilder {
 
 const state = {
   items: [],
+  layout: null,
+  emptyState: null,
+  form: null,
   files: new Map(),
   openCalls: [],
   httpCalls: [],
@@ -71,9 +74,20 @@ globalThis.plugin = {
   feature: {
     async clearItems() {
       state.items.length = 0
+      state.layout = null
+      state.emptyState = null
     },
     async pushItems(items) {
       state.items.push(...items)
+    },
+    async setLayout(layout) {
+      state.layout = layout
+    },
+    async setEmptyState(spec) {
+      state.emptyState = spec
+    },
+    async showForm(spec) {
+      state.form = spec
     },
   },
   storage: {
@@ -152,6 +166,9 @@ function actionItem(actionId) {
 
 function reset() {
   state.items.length = 0
+  state.layout = null
+  state.emptyState = null
+  state.form = null
   state.files.clear()
   state.openCalls.length = 0
   state.httpCalls.length = 0
@@ -622,4 +639,132 @@ test('quicklink hot entries support {argument} substitution, default fallback, a
   assert.deepEqual(state.openCalls, [
     { url: 'https://docs.example.com/getting-started', token: undefined },
   ])
+})
+
+test('migrates browser-open-settings to declarative push mode with zero webcontent spawns', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'))
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'))
+  const settingsFeature = manifest.features.find(f => f.id === 'browser-open-settings')
+
+  assert.equal(settingsFeature.push, true)
+  assert.equal(settingsFeature.interaction, undefined)
+  assert.equal(pkg.tuff.surface, 'prelude')
+  assert.ok(manifest.searchProviders.some(p => p.featureId === 'browser-open-settings'))
+
+  await pluginModule.onInit()
+  const ok = await pluginModule.onFeatureTriggered('browser-open-settings', { text: '' })
+  assert.equal(ok, true)
+  assert.deepEqual(state.layout, { mode: 'list', showDetail: true })
+  assert.equal(state.emptyState, null)
+
+  // Every pushed settings item must conform strictly to V2 host ITEM_KEYS, source.id, and action.type === 'plugin'
+  const allowedItemKeys = new Set(['id', 'source', 'kind', 'actions', 'meta', 'render', 'scoring', 'section'])
+  for (const item of state.items) {
+    for (const key of Object.keys(item)) {
+      assert.ok(allowedItemKeys.has(key), `unexpected top-level TuffItem key: ${key}`)
+    }
+    assert.equal(item.source.id, 'plugin-features')
+    assert.equal(item.source.type, 'plugin')
+    for (const action of item.actions || []) {
+      assert.equal(action.type, 'plugin', `unexpected action.type on ${item.id}.${action.id}`)
+    }
+  }
+
+  const exportCard = state.items.find(i => i.id === 'settings-action-export-json')
+  assert.ok(exportCard)
+  assert.equal(exportCard.render.detail.codeBlock.language, 'json')
+  assert.equal(exportCard.render.detail.codeBlock.jsonTree, true)
+
+  const bingCard = state.items.find(i => i.id === 'settings-engine-bing')
+  assert.ok(bingCard)
+  assert.ok(bingCard.render.detail.actionBar.actions.some(a => a.actionId === 'settings-set-default'))
+
+  // Set Bing as default -> persists & re-syncs dynamic features
+  const setDefaultRes = await pluginModule.onItemAction(bingCard, { actionId: 'settings-set-default' })
+  assert.equal(setDefaultRes.success, true)
+  assert.equal(state.files.get('search-settings.json').defaultEngine, 'bing')
+
+  // Builtin engine deletion is blocked
+  const delBuiltinRes = await pluginModule.onItemAction(bingCard, { actionId: 'settings-delete-engine' })
+  assert.equal(delBuiltinRes.success, false)
+  assert.equal(delBuiltinRes.reason, 'builtin-protected')
+
+  // Export JSON copy goes through clipboard.writeText
+  const copyRes = await pluginModule.onItemAction(exportCard, { actionId: 'settings-copy-export' })
+  assert.equal(copyRes.success, true)
+  assert.equal(state.clipboardWrites.length, 1)
+  assert.equal(JSON.parse(state.clipboardWrites[0]).defaultEngine, 'bing')
+})
+
+test('supports native CoreBox forms for adding engines, hot entries, and importing JSON with strict validation', async () => {
+  await pluginModule.onInit()
+  await pluginModule.onFeatureTriggered('browser-open-settings', { text: '' })
+
+  const addEngineCard = state.items.find(i => i.id === 'settings-action-add-engine')
+  const openFormRes = await pluginModule.onItemAction(addEngineCard, { actionId: 'settings-add-engine' })
+  assert.equal(openFormRes.success, true)
+  assert.equal(state.form.kind, 'form')
+  assert.equal(state.form.id, 'browser-open:add-engine')
+
+  // Reject hostile javascript: URL template
+  const badRes = await pluginModule.onFormSubmit('browser-open:add-engine', {
+    name: 'Evil',
+    keyword: 'evil',
+    urlTemplate: 'javascript:alert({query})',
+    enabled: true,
+  })
+  assert.equal(badRes.ok, false)
+
+  // Accept valid engine and verify live dynamic feature registration
+  const goodRes = await pluginModule.onFormSubmit('browser-open:add-engine', {
+    name: 'Kagi',
+    keyword: 'kagi',
+    urlTemplate: 'https://kagi.com/search?q={query}',
+    enabled: true,
+  })
+  assert.equal(goodRes.ok, true)
+  assert.equal(state.form, null)
+  const storedAfterAdd = state.files.get('search-settings.json')
+  const kagi = storedAfterAdd.engines.find(e => e.name === 'Kagi')
+  assert.ok(kagi)
+  assert.ok(feature(`search-open-${kagi.id}`))
+
+  // Import JSON filters hostile links and adds safe hot entries
+  const importRes = await pluginModule.onFormSubmit('browser-open:import-json', {
+    json: JSON.stringify({
+      hotEntries: [
+        { id: 'gh-quick', name: 'GitHub', keyword: 'gh', url: 'https://github.com/{argument}', enabled: true },
+        { id: 'bad-link', name: 'Bad', keyword: 'bad', url: 'javascript:alert(1)', enabled: true },
+      ],
+    }),
+  })
+  assert.equal(importRes.ok, true)
+  assert.equal(importRes.added, 1)
+  assert.ok(feature('hot-gh-quick'))
+  assert.equal(feature('hot-bad-link'), undefined)
+})
+
+test('settings surface fails closed with declarative permission emptyState when storage.plugin is denied', async () => {
+  const originalStorage = globalThis.plugin.storage
+  globalThis.plugin.storage = {
+    async getFile() {
+      throw Object.assign(new Error('Permission denied: storage.plugin'), {
+        code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
+      })
+    },
+    async setFile() {
+      throw Object.assign(new Error('Permission denied: storage.plugin'), {
+        code: 'PLUGIN_HOST_CAPABILITY_PERMISSION_DENIED',
+      })
+    },
+  }
+  try {
+    await pluginModule.onFeatureTriggered('browser-open-settings', { text: '' })
+    assert.equal(state.emptyState?.kind, 'permission')
+    assert.equal(state.emptyState?.permissionId, 'storage.plugin')
+    assert.deepEqual(state.items, [])
+  }
+  finally {
+    globalThis.plugin.storage = originalStorage
+  }
 })

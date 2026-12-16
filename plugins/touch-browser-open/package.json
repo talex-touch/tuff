@@ -63,7 +63,7 @@
       "darwin": true,
       "linux": true
     },
-    "surface": "webcontent",
+    "surface": "prelude",
     "manifest": "./manifest.json"
   },
   "repository": {

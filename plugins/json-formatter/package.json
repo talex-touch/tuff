@@ -72,7 +72,8 @@
         "clipboard.write"
       ],
       "required": [
-        "clipboard.read"
+        "clipboard.read",
+        "search.root-results"
       ]
     },
     "platforms": {
@@ -82,7 +83,7 @@
     },
     "schemaVersion": 1,
     "sdkapi": 261011,
-    "surface": "webcontent"
+    "surface": "prelude"
   },
   "repository": {
     "type": "git",
