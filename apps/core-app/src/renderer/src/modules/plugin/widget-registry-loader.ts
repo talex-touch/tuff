@@ -23,13 +23,23 @@ export function ensureWidgetRegistryLoaded(): Promise<WidgetRegistryModule> {
  * Registers lightweight IPC stubs for plugin widget lifecycle events without
  * eagerly pulling `widget-registry.ts` (and its full TuffEx/AI-elements graph)
  * into initial renderer bundles.
+ *
+ * Events arriving while `widget-registry` is dynamically loading are queued in
+ * FIFO order; stubs are disposed only after the real registry has loaded and
+ * bound its listeners, then queued events are flushed without drops or duplicates.
  */
-export function registerLazyWidgetRegistry(transport: ITuffTransport): () => void {
+export function registerLazyWidgetRegistry(
+  transport: ITuffTransport,
+  loadRegistry: () => Promise<WidgetRegistryModule> = ensureWidgetRegistryLoaded
+): () => void {
   if (lazyListenersInstalled) return () => {}
   lazyListenersInstalled = true
 
   let disposed = false
+  let loading = false
+  let loaded = false
   const disposers: Array<() => void> = []
+  const pendingEvents: Array<(mod: WidgetRegistryModule) => void | Promise<void>> = []
 
   const disposeStubs = (): void => {
     if (disposed) return
@@ -43,15 +53,40 @@ export function registerLazyWidgetRegistry(transport: ITuffTransport): () => voi
     }
   }
 
+  const flushPending = async (mod: WidgetRegistryModule): Promise<void> => {
+    while (pendingEvents.length > 0) {
+      const next = pendingEvents.shift()
+      if (!next) continue
+      try {
+        await next(mod)
+      } catch {
+        // Errors are logged inside widget-registry itself.
+      }
+    }
+  }
+
   const forward = <T>(
     eventHandler: (mod: WidgetRegistryModule, payload: T) => void | Promise<void>
   ) => {
     return (payload: T) => {
-      disposeStubs()
-      void ensureWidgetRegistryLoaded()
-        .then((mod) => eventHandler(mod, payload))
+      if (disposed || loaded) return
+      pendingEvents.push((mod) => eventHandler(mod, payload))
+      if (loading) return
+      loading = true
+      void loadRegistry()
+        .then(async (mod) => {
+          if (disposed) {
+            pendingEvents.length = 0
+            return
+          }
+          loaded = true
+          // Dispose stubs only AFTER widget-registry has evaluated and bound its real listeners.
+          disposeStubs()
+          await flushPending(mod)
+        })
         .catch(() => {
-          // Errors are logged inside widget-registry itself.
+          loading = false
+          pendingEvents.length = 0
         })
     }
   }
@@ -84,6 +119,7 @@ export function registerLazyWidgetRegistry(transport: ITuffTransport): () => voi
   )
 
   return () => {
+    pendingEvents.length = 0
     disposeStubs()
     lazyListenersInstalled = false
   }

@@ -38,7 +38,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="wrapRef" class="corebox-scroll">
+  <div ref="wrapRef" class="corebox-scroll tx-scroll__native">
     <slot />
   </div>
 </template>

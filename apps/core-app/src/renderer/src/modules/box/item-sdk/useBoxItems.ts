@@ -2,7 +2,17 @@ import type { TuffItem } from '@talex-touch/utils'
 import type { UseBoxItemsReturn } from './types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { defineRawEvent } from '@talex-touch/utils/transport/event/builder'
-import { computed, onMounted, onUnmounted, readonly, shallowRef, type Ref } from 'vue'
+import {
+  computed,
+  getCurrentInstance,
+  getCurrentScope,
+  onMounted,
+  onScopeDispose,
+  onUnmounted,
+  readonly,
+  shallowRef,
+  type Ref
+} from 'vue'
 
 /**
  * BoxItem SDK Channel 常量（与主进程保持一致）
@@ -260,8 +270,12 @@ export function useBoxItems(): UseBoxItemsReturn {
   // ==================== 生命周期 ====================
 
   const unregFns: Array<() => void> = []
+  let started = false
+  let stopped = false
 
-  onMounted(() => {
+  const start = (): void => {
+    if (started || stopped) return
+    started = true
     unregFns.push(
       transport.on(BOX_ITEM_EVENTS.CREATE, handleCreate),
       transport.on(BOX_ITEM_EVENTS.UPDATE, handleUpdate),
@@ -274,14 +288,26 @@ export function useBoxItems(): UseBoxItemsReturn {
     )
 
     sync()
-  })
+  }
 
-  onUnmounted(() => {
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
     for (const unreg of unregFns) unreg()
     unregFns.length = 0
     items.value = []
     itemsMap.clear()
-  })
+  }
+
+  if (getCurrentInstance()) {
+    onMounted(start)
+    onUnmounted(stop)
+  } else {
+    start()
+    if (getCurrentScope()) {
+      onScopeDispose(stop)
+    }
+  }
 
   // ==================== Computed ====================
 

@@ -431,9 +431,14 @@ export function useKeyboard(
 
   function getScrollViewport(activeEl: HTMLElement): HTMLElement | null {
     const scrollRoot = activeEl.closest('.scroll-area') as HTMLElement | null
+    if (!scrollRoot) return null
+    if (scrollRoot.matches('.tx-scroll__native, .tx-scroll__wrapper, .corebox-scroll')) {
+      return scrollRoot
+    }
     return (
-      scrollRoot?.querySelector<HTMLElement>('.tx-scroll__native') ??
-      scrollRoot?.querySelector<HTMLElement>('.tx-scroll__wrapper') ??
+      scrollRoot.querySelector<HTMLElement>('.tx-scroll__native') ??
+      scrollRoot.querySelector<HTMLElement>('.tx-scroll__wrapper') ??
+      scrollRoot.querySelector<HTMLElement>('.corebox-scroll') ??
       null
     )
   }
@@ -589,6 +594,12 @@ export function useKeyboard(
     }
 
     if (!document.body.classList.contains('core-box')) {
+      return
+    }
+
+    // Inline CoreBoxMetaDrawer owns all keyboard handling while mounted (actions, flow, confirm,
+    // and its filter <input>), so Tab / Backspace / grid arrows / Cmd+shortcuts must not leak here.
+    if (document.querySelector('.CoreBoxMetaDrawer')) {
       return
     }
 

@@ -34,9 +34,15 @@ const selectionBlockRef = ref<ComponentPublicInstance | null>(null)
 function resolveScrollContainer(): HTMLElement | null {
   const viewport = props.getViewportEl()
   if (!viewport) return null
+  if (
+    viewport.matches('.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap, .corebox-scroll')
+  ) {
+    return viewport
+  }
   return (
-    viewport.querySelector<HTMLElement>('.tx-scroll__wrap, .tx-scroll-wrap, .el-scrollbar__wrap') ??
-    viewport
+    viewport.querySelector<HTMLElement>(
+      '.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap, .tx-scroll-wrap, .el-scrollbar__wrap, .corebox-scroll'
+    ) ?? viewport
   )
 }
 

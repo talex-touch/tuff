@@ -4,7 +4,8 @@ import type { LogLevel } from './utils/logger'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
-import { StorageList } from '@talex-touch/utils'
+import { DownloadStatus, StorageList } from '@talex-touch/utils'
+import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import {
   loggerManager as moduleLoggerManager,
   LogLevel as ModuleLogLevel
@@ -620,6 +621,86 @@ app.whenReady().then(async () => {
         }
         reportOptionalModuleFailure('tier3', spec.id)
       }
+    })
+
+    // Protect active user work from 90s auto-hibernation (downloads, PTY terminals, AI/conversation streams)
+    touchApp.registerHibernationBlocker('downloads', () => {
+      try {
+        return downloadCenterModule
+          .getAllTasks()
+          .some(
+            (task) =>
+              task.status === DownloadStatus.DOWNLOADING || task.status === DownloadStatus.PENDING
+          )
+      } catch {
+        return false
+      }
+    })
+
+    touchApp.registerHibernationBlocker('terminal', () => {
+      const loadedTerminal = tier3Loader.getLoaded('terminal') as
+        | { core?: { sessions?: { size?: number }; creations?: { size?: number } } }
+        | undefined
+      const core = loadedTerminal?.core
+      return Boolean((core?.sessions?.size ?? 0) > 0 || (core?.creations?.size ?? 0) > 0)
+    })
+
+    touchApp.registerHibernationBlocker('ai-conversation', () => {
+      const loadedConversation = tier3Loader.getLoaded('conversation') as
+        | {
+            runner?: {
+              slots?: { size?: number }
+              rollbacks?: { size?: number }
+              service?: { claims?: { size?: number } }
+            }
+          }
+        | undefined
+      if (
+        (loadedConversation?.runner?.slots?.size ?? 0) > 0 ||
+        (loadedConversation?.runner?.rollbacks?.size ?? 0) > 0 ||
+        (loadedConversation?.runner?.service?.claims?.size ?? 0) > 0
+      ) {
+        return true
+      }
+
+      const loadedCli = tier3Loader.getLoaded('local-ai-cli') as
+        | {
+            taskProcesses?: { size?: number }
+            persistentPiStarts?: { size?: number }
+            persistentPiSessions?: Map<string, { session?: { hasActiveTurn?: boolean } }>
+          }
+        | undefined
+      if (
+        (loadedCli?.taskProcesses?.size ?? 0) > 0 ||
+        (loadedCli?.persistentPiStarts?.size ?? 0) > 0
+      ) {
+        return true
+      }
+      if (loadedCli?.persistentPiSessions) {
+        for (const handle of loadedCli.persistentPiSessions.values()) {
+          if (handle?.session?.hasActiveTurn) {
+            return true
+          }
+        }
+      }
+
+      try {
+        const win = touchApp.window.window
+        const webContents = win.webContents
+        if (webContents && !webContents.isDestroyed()) {
+          const channel = touchApp.channel as { keyManager?: unknown } | null | undefined
+          const transport = getTuffTransportMain(
+            touchApp.channel,
+            channel?.keyManager ?? channel
+          ) as { streamOwnerCleanupsBySender?: WeakMap<object, Set<() => void>> } | undefined
+          if ((transport?.streamOwnerCleanupsBySender?.get(webContents)?.size ?? 0) > 0) {
+            return true
+          }
+        }
+      } catch {
+        // Transport may not be initialized yet.
+      }
+      return false
     })
 
     // Tier-1: Core runtime bootstrap (CoreBox + shortcuts + storage + plugins + clipboard)

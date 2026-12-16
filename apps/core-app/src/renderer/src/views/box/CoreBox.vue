@@ -1002,6 +1002,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   cleanupClipboard()
+  resultExposureDisposed = true
   resultExposureScope?.stop()
   resultExposureScope = null
   cleanupVisibility()
@@ -1449,11 +1450,13 @@ const listItemStaggerEnabled = computed(
 
 let resultExposureScope: ReturnType<typeof effectScope> | null = null
 let resultExposureStarted = false
+let resultExposureDisposed = false
 function startResultExposure(): Promise<void> {
-  if (resultExposureStarted) return Promise.resolve()
+  if (resultExposureStarted || resultExposureDisposed) return Promise.resolve()
   resultExposureStarted = true
   return import('../../modules/box/adapter/hooks/useResultExposure')
     .then(({ useResultExposure }) => {
+      if (resultExposureDisposed) return
       resultExposureScope = effectScope(true)
       resultExposureScope.run(() => {
         useResultExposure({
@@ -1707,6 +1710,7 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
       v-if="inlineMetaVisible"
       :visible="inlineMetaVisible"
       :request="inlineMetaRequest"
+      :should-animate="shouldAnimate"
       @close="handleInlineMetaClose"
       @page-change="handleInlineMetaPageChange"
       @execute="handleInlineMetaExecute"

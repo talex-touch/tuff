@@ -36,7 +36,6 @@ import MetaPanelFilter from '~/components/meta/MetaPanelFilter.vue'
 import MetaPanelList from '~/components/meta/MetaPanelList.vue'
 import { normalizeCoreBoxIcon } from '~/components/render/icon-color-mode'
 import { ensureCoreBoxExtraIcons } from './extra-icons-loader'
-import { useMotionGate } from '~/modules/box/adapter/hooks/useMotionGate'
 import {
   buildMetaActionModel,
   estimateMetaActionPanelHeight,
@@ -64,6 +63,7 @@ import { resolveMetaPanelCssVars } from '../../../../shared/meta-overlay-geometr
 const props = defineProps<{
   visible: boolean
   request: MetaShowRequest | null
+  shouldAnimate: () => boolean
 }>()
 
 ensureCoreBoxExtraIcons()
@@ -85,7 +85,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const transport = useTuffTransport()
 const { platform, isMac } = getCurrentRendererPlatformState()
-const { shouldAnimate } = useMotionGate()
+const shouldAnimate = (): boolean => props.shouldAnimate()
 
 const LIST_ID = 'corebox-inline-meta-panel-list'
 const EMPTY_MODEL: MetaActionModel = { sections: [], rows: [] }

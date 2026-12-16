@@ -1498,4 +1498,44 @@ describe('useKeyboard footer control focus and activation', () => {
     const tabEvent = dispatchGridKey('Tab')
     expect(tabEvent.defaultPrevented).toBe(true)
   })
+
+  it('guards Tab, Backspace, and grid arrows when inline CoreBoxMetaDrawer is open without blocking input editing', async () => {
+    const searchVal = ref('rep')
+    const handleExit = vi.fn(async () => undefined)
+    activeGridKeyboardHarness = mountGridKeyboardHarness(
+      0,
+      undefined,
+      [{ id: 'plugin-a', name: 'Plugin A', hideResults: false } as unknown as IProviderActivate],
+      createGridResults(),
+      {
+        searchVal,
+        handleExit
+      }
+    )
+
+    const drawer = document.createElement('div')
+    drawer.className = 'CoreBoxMetaDrawer'
+    const filterInput = document.createElement('input')
+    drawer.appendChild(filterInput)
+    document.body.appendChild(drawer)
+
+    try {
+      filterInput.focus()
+
+      const tabEvent = dispatchGridKey('Tab')
+      expect(tabEvent.defaultPrevented).toBe(false)
+      expect(searchVal.value).toBe('rep')
+
+      const arrowRight = dispatchGridKey('ArrowRight')
+      expect(arrowRight.defaultPrevented).toBe(false)
+      expect(activeGridKeyboardHarness.boxOptions.focus).toBe(0)
+
+      searchVal.value = ''
+      const backspace = await dispatchGridKeyAndFlush('Backspace')
+      expect(backspace.defaultPrevented).toBe(false)
+      expect(handleExit).not.toHaveBeenCalled()
+    } finally {
+      drawer.remove()
+    }
+  })
 })
