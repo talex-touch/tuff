@@ -687,11 +687,25 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     return true
   }
 
+  private isExplicitSpotlightQuery(query: TuffQuery): boolean {
+    const raw = query.text.trim()
+    if (/^@spotlight(?:\s|$)/i.test(raw)) return true
+    const filters = query.filters
+    if (Array.isArray(filters)) {
+      for (const filter of filters) {
+        const value = typeof filter?.value === 'string' ? filter.value.trim().toLowerCase() : ''
+        if (value === 'spotlight' || value === this.id) return true
+      }
+    }
+    return false
+  }
+
   private async finalizeSpotlightPaths(
     rawPaths: Iterable<string>,
     searchRoots: MacSpotlightSearchRoot[],
     iCloudRootKey: string | null,
-    signal: AbortSignal
+    signal: AbortSignal,
+    nativeHitsByPath?: ReadonlyMap<string, NativeSpotlightHit>
   ): Promise<NativeFileSearchResult[]> {
     const seen = new Set<string>()
     const rootKeyByCandidate = new Map<string, string | null>()
@@ -733,14 +747,36 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
       rootKeyOf
     )
     if (signal.aborted || paths.length === 0) return []
-    const results = await Promise.all(paths.map((filePath) => toNativeResult(filePath)))
+    const results = await Promise.all(
+      paths.map((filePath) => {
+        const nativeHit = nativeHitsByPath?.get(filePath)
+        if (nativeHit) {
+          const isDir = Boolean(nativeHit.isDir)
+          const mtimeMs = Number.isFinite(nativeHit.mtimeMs) ? nativeHit.mtimeMs : 0
+          const size = !isDir && Number.isFinite(nativeHit.size) ? nativeHit.size : 0
+          const name = nativeHit.name || path.basename(filePath)
+          return Promise.resolve<NativeFileSearchResult>({
+            path: filePath,
+            name,
+            extension: isDir ? '' : normalizeExtension(filePath),
+            size,
+            mtime: new Date(mtimeMs),
+            ctime: new Date(mtimeMs),
+            isDir
+          })
+        }
+        return toNativeResult(filePath)
+      })
+    )
     return await this.directoryFilter.dropExcludedDirectories(
       results.filter((result): result is NativeFileSearchResult => Boolean(result)),
       rootKeyOf
     )
   }
 
-  protected override isSupersededByNativeIndex(_query: TuffQuery): boolean {
+  protected override isSupersededByNativeIndex(query: TuffQuery): boolean {
+    // Retain explicit `@spotlight` or spotlight-filtered queries even when NativeFileArena is active.
+    if (this.isExplicitSpotlightQuery(query)) return false
     const coverage = getNativeFileArenaCoverage()
     if (!coverage?.isActive()) return false
     const searchRoots = getMacSpotlightSearchRoots()
@@ -759,18 +795,23 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     signal: AbortSignal
   ): Promise<NativeFileSearchResult[]> {
     if (signal.aborted) return []
+    const explicitSpotlight = /^@spotlight(?:\s|$)/i.test(text)
+    const effectiveText = explicitSpotlight ? text.replace(/^@spotlight\s*/i, '').trim() : text
+    if (!effectiveText) return []
+
     const allSearchRoots = getMacSpotlightSearchRoots()
     if (allSearchRoots.length === 0) {
       return []
     }
     const coverage = getNativeFileArenaCoverage()
-    const searchRoots = coverage?.isActive()
-      ? resolveUncoveredSpotlightRoots(
-          allSearchRoots,
-          coverage.getActiveRoots(),
-          coverage.getUncoveredSubtreeRoots?.() ?? []
-        )
-      : allSearchRoots
+    const searchRoots =
+      !explicitSpotlight && coverage?.isActive()
+        ? resolveUncoveredSpotlightRoots(
+            allSearchRoots,
+            coverage.getActiveRoots(),
+            coverage.getUncoveredSubtreeRoots?.() ?? []
+          )
+        : allSearchRoots
     if (searchRoots.length === 0) {
       return []
     }
@@ -782,7 +823,7 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
     if (getFileIndexSupport().hasNativeSpotlight) {
       try {
         const nativeOutcome = await querySpotlightWithAbortAndTimeout(
-          text,
+          effectiveText,
           searchRoots.map((root) => root.path),
           NATIVE_SEARCH_CANDIDATE_POOL,
           timeout,
@@ -795,11 +836,20 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
           )
           return []
         }
+        const hitsByPath = new Map<string, NativeSpotlightHit>()
+        const hitPaths: string[] = []
+        for (const hit of nativeOutcome.hits) {
+          const trimmed = hit.path.trim()
+          if (!trimmed || hitsByPath.has(trimmed)) continue
+          hitsByPath.set(trimmed, hit)
+          hitPaths.push(trimmed)
+        }
         return await this.finalizeSpotlightPaths(
-          nativeOutcome.hits.map((hit) => hit.path),
+          hitPaths,
           searchRoots,
           iCloudRootKey,
-          signal
+          signal,
+          hitsByPath
         )
       } catch (error) {
         if (signal.aborted) return []
@@ -810,7 +860,7 @@ class MacSpotlightFileProvider extends BaseNativeFileSearchProvider {
       }
     }
 
-    const escaped = text.replace(/["\\]/g, '\\$&')
+    const escaped = effectiveText.replace(/["\\]/g, '\\$&')
     // File-name only. The display-name clause made mdfind ~3x slower for the same result set:
     // 900-1245ms vs 300-350ms on a 6GB-index library, with the paths returned being identical.
     const query = `kMDItemFSName == "*${escaped}*"cd`

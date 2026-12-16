@@ -4,7 +4,11 @@ vi.mock('../../../utils/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() })
 }))
 
-import { getUsageStatsBatchCached, UsageStatsCache } from './usage-stats-cache'
+import {
+  getUsageBehaviorBatchCached,
+  getUsageStatsBatchCached,
+  UsageStatsCache
+} from './usage-stats-cache'
 
 /**
  * Keys with no usage row must stop costing a database round trip (#658).
@@ -131,5 +135,36 @@ describe('getUsageStatsBatchCached negative caching', () => {
     expect(result.map((stat) => stat.itemId)).toEqual(['a'])
     // ...but the stale row must not be cached as current.
     expect(cache.get('app-provider', 'a')).toBeNull()
+  })
+
+  it('caches behavior rows under the shared generation and invalidates them alongside stats', async () => {
+    const cache = new UsageStatsCache()
+    const behaviorRow = {
+      sourceId: 'app-provider',
+      itemId: 'a',
+      executeCount: 4,
+      executeCount30: 4,
+      executeCount7: 2,
+      activeDays30: 3,
+      activeDays7: 2,
+      lastExecutedAt: Date.now(),
+      decayedExecuteScore30: 3.1,
+      hourDistribution30: Array.from({ length: 24 }, () => 0),
+      dayOfWeekDistribution30: Array.from({ length: 7 }, () => 0),
+      timeSlotDistribution30: { morning: 2, afternoon: 2, evening: 0, night: 0 }
+    }
+    const getUsageBehaviorBatch = vi.fn(async () => [behaviorRow])
+    const dbUtils = { getUsageBehaviorBatch } as never
+
+    const first = await getUsageBehaviorBatchCached(dbUtils, cache, keysFor('a'))
+    const second = await getUsageBehaviorBatchCached(dbUtils, cache, keysFor('a'))
+    expect(first.get('app-provider:a')?.executeCount30).toBe(4)
+    expect(second.get('app-provider:a')?.executeCount30).toBe(4)
+    expect(getUsageBehaviorBatch).toHaveBeenCalledOnce()
+
+    // Unified invalidate drops behavior cache too.
+    cache.invalidate('app-provider', 'a')
+    await getUsageBehaviorBatchCached(dbUtils, cache, keysFor('a'))
+    expect(getUsageBehaviorBatch).toHaveBeenCalledTimes(2)
   })
 })

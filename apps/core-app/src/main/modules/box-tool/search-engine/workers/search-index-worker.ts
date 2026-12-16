@@ -720,6 +720,9 @@ async function applyWorkerConnectionPragmas(workerClient: Client, maxBytes: numb
   await workerClient.execute('PRAGMA foreign_keys = ON')
   await workerClient.execute('PRAGMA synchronous = NORMAL')
   await workerClient.execute('PRAGMA locking_mode = NORMAL')
+  await workerClient.execute('PRAGMA cache_size = -65536')
+  await workerClient.execute('PRAGMA temp_store = MEMORY')
+  await workerClient.execute('PRAGMA wal_autocheckpoint = 10000')
   // Disable mmap on the worker connection. The worker is force-terminated
   // (worker.terminate(), no close) on idle/shutdown/error; tearing down a large
   // memory-mapped write region mid-write is SQLite's classic corruption
@@ -759,13 +762,16 @@ async function handleInit(message: InitMessage): Promise<void> {
     }
   }
 
-  const workerClient = createClient({ url: `file:${dbPath}`, timeout: 30_000 })
+  const workerClient = createClient({ url: `file:${dbPath}`, timeout: 30_000, concurrency: 1 })
   client = workerClient
   dbFilePath = dbPath
   const maxBytes = await readSearchIndexMaxBytes(path.dirname(dbPath))
 
   // Apply non-locking connection-scoped PRAGMAs before WAL configuration.
   await applyWorkerConnectionPragmas(workerClient, maxBytes)
+
+  // Must precede WAL so newly created / unconfigured DBs enable incremental page reclamation.
+  await workerClient.execute('PRAGMA auto_vacuum = INCREMENTAL')
 
   // Apply WAL mode — same as main thread
   const journalModeResult = await workerClient.execute('PRAGMA journal_mode = WAL')

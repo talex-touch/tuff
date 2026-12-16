@@ -47,7 +47,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { StorageList, TuffInputType } from '@talex-touch/utils'
+import { StorageList, TuffInputType, TuffSearchResultBuilder } from '@talex-touch/utils'
 import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
 import { runAdaptiveTaskQueue } from '@talex-touch/utils/common/utils'
 import type { ITuffTransportMain } from '@talex-touch/utils/transport/main'
@@ -128,6 +128,7 @@ import {
   FileProviderIncrementalWriteService,
   type FileProviderIncrementalChangeEntry
 } from './services/file-provider-incremental-write-service'
+import { EmbeddingBatchCoordinator } from './services/embedding-batch-coordinator'
 import { FileProviderEmbeddingIndexService } from './services/file-provider-embedding-index-service'
 import { FileProviderIndexRuntimeService } from './services/file-provider-index-runtime-service'
 import {
@@ -250,7 +251,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   readonly name = 'File Provider'
   readonly type = 'file' as const
   readonly supportedInputTypes = [TuffInputType.Text, TuffInputType.Files]
-  readonly priority = 'deferred' as const
+  readonly priority = 'fast' as const
 
   private dbUtils: ReturnType<typeof createDbUtils> | null = null
   private isInitializing: Promise<FileIndexSyncStats> | null = null
@@ -266,19 +267,19 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private embeddingService: EmbeddingService | null = null
   /** AIMD adaptive batch scheduler for flush operations — persists across flushes. */
   private readonly flushBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 20,
-    targetMs: 400,
-    minSize: 2,
-    ssthresh: 10
+    initialSize: 50,
+    maxSize: 200,
+    targetMs: 120,
+    minSize: 10,
+    ssthresh: 100
   })
-  /** AIMD adaptive batch scheduler for fullScan upsert — persists across scans. */
+  /** AIMD adaptive batch scheduler for fullScan bulk upsert — persists across scans. */
   private readonly upsertBatchScheduler = new AdaptiveBatchScheduler({
-    initialSize: 5,
-    maxSize: 10,
-    targetMs: 300,
-    minSize: 2,
-    ssthresh: 10
+    initialSize: 250,
+    maxSize: 500,
+    targetMs: 150,
+    minSize: 20,
+    ssthresh: 250
   })
   private watchPathsRegistered = false
   private readonly isCaseInsensitiveFs =
@@ -348,6 +349,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
   private readonly watchSubtreeReconcileService: FileProviderWatchSubtreeReconcileService
   private readonly subtreePersistService: FileProviderSubtreePersistService
   private readonly openerService: FileProviderOpenerService
+  private readonly embeddingBatchCoordinator: EmbeddingBatchCoordinator
   private readonly indexRuntimeService: FileProviderIndexRuntimeService
   private readonly integrityService: FileProviderIntegrityService
   private readonly runtimeResetService: FileProviderRuntimeResetService
@@ -877,6 +879,14 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       clearData: () => this.clearContentIndexingDataWithLease(),
       compact: (reason) => this.maintenanceService.compactSearchIndex(reason)
     })
+    this.embeddingBatchCoordinator = new EmbeddingBatchCoordinator({
+      isEnabled: () => this.contentIndexPolicyService.isEnabled(),
+      isShuttingDown: () => this.shuttingDown,
+      indexEmbeddings: (entries) => this.embeddingIndexService.indexCommittedEntries(entries),
+      onRetryFileIds: (fileIds) => this.markContentEnrichmentPending(fileIds.map((id) => ({ id }))),
+      recordStorageFailure: (error) => this.contentIndexPolicyService.recordStorageFailure(error),
+      logDebug: (message, meta) => this.logDebug(message, meta)
+    })
     this.indexRuntimeService = new FileProviderIndexRuntimeService({
       checkContentCapacity: () => this.contentIndexPolicyService.checkAdmission(true),
       isContentAdmissionEnabled: () => this.contentIndexPolicyService.isAdmissionEnabled(),
@@ -908,10 +918,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
       getSearchIndexWorker: () => this.requireFilePersistencePort(),
       buildPersistEntries: (entries) => this.contentIndexPolicyService.buildPersistEntries(entries),
       publishRecords: (entries) => this.publishCommittedWorkerRecords(entries),
-      indexEmbeddings: (entries) =>
-        this.contentIndexPolicyService.isEnabled()
-          ? this.embeddingIndexService.indexCommittedEntries(entries)
-          : Promise.resolve(),
+      enqueueEmbeddings: (entries) => this.embeddingBatchCoordinator.enqueue(entries),
       logDebug: (message, meta) => this.logDebug(message, meta),
       logWarn: (message, error, meta) => this.logWarn(message, error, meta)
     })
@@ -1013,6 +1020,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.shuttingDown = true
     this.contentIndexPolicyService.dispose()
     this.indexRuntimeService.dispose()
+    const embeddingCoordinatorDrain = this.embeddingBatchCoordinator.stop()
     const maintenanceDrain = this.maintenanceService.stop()
     this.indexRunAbortController?.abort(new Error('FILE_PROVIDER_SHUTTING_DOWN'))
     // Content enrichment is durably marked pending before admission. Stop accepting work and
@@ -1025,6 +1033,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     this.bootPassService.cancel()
     try {
       const producerDrains: Promise<void>[] = [
+        this.awaitShutdownProducer(embeddingCoordinatorDrain, 'embedding-batch-coordinator'),
         this.awaitShutdownProducer(this.watchSubtreeReconcileService.stop(), 'file-watch-subtree'),
         this.awaitShutdownProducer(this.nativeIndexBridge.stop(), 'file-native-index'),
         this.awaitShutdownProducer(this.assetService.close(), 'file-assets'),
@@ -1227,7 +1236,7 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     options?: FileIndexRunOptions
   ): Promise<FileProviderFullScanPersistResult> {
     if (records.length === 0) return { insertedCount: 0 }
-    if (records.length > 10) throw new Error('FILE_FULL_SCAN_SLICE_TOO_LARGE')
+    if (records.length > 500) throw new Error('FILE_FULL_SCAN_SLICE_TOO_LARGE')
     const startedAt = performance.now()
     try {
       const result = await this.maintenanceService.withFileMutationSlice(
@@ -1236,12 +1245,16 @@ class FileProvider implements ISearchProvider<ProviderContext> {
           const acceptedRecords = await this.maintenanceService.admitScanRecords(records)
           if (acceptedRecords.length === 0) return { persistedCount: 0, metrics: undefined }
           const mutation = this.requireRuntimeMutationDelegate().applyBatchWithPersistence
+          // When Rust NativeFileArena is active (always-on filename/pinyin/fuzzy authority),
+          // scope SQLite FTS5 exclusively to content-bearing files: persist file metadata rows
+          // without duplicating empty-content rows into search_index.
+          const ftsRecords = this.nativeIndexBridge.isActive()
+            ? []
+            : acceptedRecords.map((record) => mapFileToIndexedSourceRecord(record, this.id))
           return await mutation(
             {
               sourceId: this.id,
-              records: acceptedRecords.map((record) =>
-                mapFileToIndexedSourceRecord(record, this.id)
-              ),
+              records: ftsRecords,
               mutationLeaseId
             },
             acceptedRecords
@@ -1390,9 +1403,32 @@ class FileProvider implements ISearchProvider<ProviderContext> {
         continue
       }
       try {
+        const nativeActive = this.nativeIndexBridge.isActive()
+        const recordsToPublish = nativeActive
+          ? group
+              .filter(
+                (entry) =>
+                  typeof entry.indexItem.content === 'string' &&
+                  entry.indexItem.content.trim().length > 0
+              )
+              .map((entry) => mapWorkerResultToIndexedSourceRecord(entry, this.id))
+          : group.map((entry) => mapWorkerResultToIndexedSourceRecord(entry, this.id))
+        const clearedRecordIds = nativeActive
+          ? group
+              .filter(
+                (entry) =>
+                  entry.fileUpdate?.content === null &&
+                  (!entry.indexItem.content || entry.indexItem.content.trim().length === 0)
+              )
+              .map((entry) => entry.indexItem.itemId)
+          : []
+        if (recordsToPublish.length === 0 && clearedRecordIds.length === 0) {
+          continue
+        }
         const summary = await this.requireRuntimeMutationDelegate().applyBatch({
           sourceId: this.id,
-          records: group.map((entry) => mapWorkerResultToIndexedSourceRecord(entry, this.id)),
+          records: recordsToPublish,
+          ...(clearedRecordIds.length > 0 ? { deletedRecordIds: clearedRecordIds } : {}),
           mutationLeaseId
         })
         if (summary && typeof summary === 'object' && 'indexedItemCount' in summary) {
@@ -2967,10 +3003,72 @@ class FileProvider implements ISearchProvider<ProviderContext> {
     return this.nativeIndexBridge.isActive()
   }
 
-  onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
-    return this.nativeIndexBridge.searchOrFallback(query, signal, (q, s) =>
-      this.searchResultService.search(q, s)
+  async onSearch(query: TuffQuery, signal: AbortSignal): Promise<TuffSearchResult> {
+    if (!this.nativeIndexBridge.isActive()) {
+      return await this.searchResultService.search(query, signal)
+    }
+
+    if (!this.contentIndexPolicyService.isEnabled()) {
+      return (
+        (await this.nativeIndexBridge.searchIfActive(query, signal)) ??
+        (await this.searchResultService.search(query, signal))
+      )
+    }
+
+    // Always-on Rust NativeFileArena for filename/pinyin/fuzzy recall + SQLite content FTS5
+    // running in parallel when content indexing is enabled.
+    const [nativeResult, contentResult] = await Promise.all([
+      this.nativeIndexBridge.searchIfActive(query, signal),
+      this.searchResultService.search(query, signal).catch(() => null)
+    ])
+    if (!nativeResult) {
+      return contentResult ?? new TuffSearchResultBuilder(query).build()
+    }
+    if (!contentResult || contentResult.items.length === 0) {
+      return nativeResult
+    }
+
+    const mergedByKey = new Map<string, TuffItem>()
+    for (const item of nativeResult.items) {
+      const key = item.meta?.file?.path ? this.normalizePath(item.meta.file.path) : item.id
+      mergedByKey.set(key, item)
+    }
+    for (const item of contentResult.items) {
+      const key = item.meta?.file?.path ? this.normalizePath(item.meta.file.path) : item.id
+      const existing = mergedByKey.get(key)
+      if (!existing) {
+        mergedByKey.set(key, item)
+        continue
+      }
+      const existingScore = existing.scoring?.final ?? existing.scoring?.match ?? 0
+      const incomingScore = item.scoring?.final ?? item.scoring?.match ?? 0
+      const incomingFtsScore = item.meta?.extension?.search?.ftsScore ?? 0
+      const existingSearchMeta = existing.meta?.extension?.search
+      const winner = incomingScore > existingScore ? item : existing
+      const mergedSearchMeta = {
+        ...(existingSearchMeta ?? {}),
+        ...(item.meta?.extension?.search ?? {}),
+        ftsScore: Math.max(existingSearchMeta?.ftsScore ?? 0, incomingFtsScore),
+        fuzzyScore: Math.max(
+          existingSearchMeta?.fuzzyScore ?? 0,
+          item.meta?.extension?.search?.fuzzyScore ?? 0
+        )
+      }
+      mergedByKey.set(key, {
+        ...winner,
+        meta: {
+          ...(winner.meta ?? {}),
+          extension: {
+            ...(winner.meta?.extension ?? {}),
+            search: mergedSearchMeta
+          }
+        }
+      })
+    }
+    const mergedItems = Array.from(mergedByKey.values()).sort(
+      (a, b) => (b.scoring?.final ?? 0) - (a.scoring?.final ?? 0)
     )
+    return new TuffSearchResultBuilder(query).setItems(mergedItems.slice(0, 50)).build()
   }
 
   onExecute(args: IExecuteArgs): Promise<IProviderActivate | null> {

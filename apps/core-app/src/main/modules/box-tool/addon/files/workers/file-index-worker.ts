@@ -27,7 +27,10 @@ import {
   getContentSizeLimitMB,
   getTypeTagsForExtension,
   IMAGE_EMBEDDING_EXTENSIONS,
-  KEYWORD_MAP
+  KEYWORD_MAP,
+  NON_EMBEDDABLE_CODE_EXTENSIONS,
+  PLAIN_TEXT_MAX_BYTES_PREFILTER,
+  PLAIN_TEXT_PREFILTER_EXTENSIONS
 } from '../constants'
 import {
   INDEX_WORKER_RESULT_MAX_BYTES,
@@ -288,6 +291,33 @@ async function handleIndexTask(
       continue
     }
 
+    // Zero-read size pre-filter: uncompressed plain-text/code files > 150 KB exceed the 50k-char
+    // cap; skip them without reading bytes from disk and drop any stale body/chunks/vectors.
+    if (
+      PLAIN_TEXT_PREFILTER_EXTENSIONS.has(extension) &&
+      size !== null &&
+      size > PLAIN_TEXT_MAX_BYTES_PREFILTER
+    ) {
+      emitFileResult(version, {
+        type: 'file',
+        taskId: task.taskId,
+        fileId: file.id,
+        progress: {
+          status: 'skipped',
+          progress: 100,
+          processedBytes: 0,
+          totalBytes: size,
+          lastError: FILE_CONTENT_TOO_LONG_REASON,
+          updatedAt: new Date().toISOString()
+        },
+        fileUpdate: { content: null, embeddingStatus: 'none' },
+        indexItem: buildSearchIndexItem(file, task.providerId, task.providerType)
+      })
+      continue
+    }
+
+    const skipCodeChunks = NON_EMBEDDABLE_CODE_EXTENSIONS.has(extension)
+
     emitFileResult(version, {
       type: 'file',
       taskId: task.taskId,
@@ -314,7 +344,7 @@ async function handleIndexTask(
         size: size ?? 0,
         maxBytes,
         maxOutputBytes: FILE_PARSE_OUTPUT_MAX_BYTES,
-        maxChunks: 1024,
+        maxChunks: skipCodeChunks ? 0 : 1024,
         signal: parseController.signal
       })
     } catch (error) {
@@ -389,8 +419,13 @@ async function handleIndexTask(
         continue
       }
       const embeddingStatus =
-        result.embeddings && result.embeddings.length > 0 ? 'completed' : 'pending'
+        result.embeddings && result.embeddings.length > 0
+          ? 'completed'
+          : skipCodeChunks
+            ? 'none'
+            : 'pending'
       const contentHash = buildContentHash(rawContent)
+      const persistedChunks = !skipCodeChunks && result.chunks?.length ? result.chunks : undefined
       const successMessage = {
         type: 'file',
         taskId: task.taskId,
@@ -410,7 +445,7 @@ async function handleIndexTask(
           embeddingStatus,
           embeddings: result.embeddings?.length ? result.embeddings : undefined,
           contentHash,
-          chunks: result.chunks?.length ? result.chunks : undefined
+          chunks: persistedChunks
         } satisfies IndexFileUpdate,
         indexItem: buildSearchIndexItem(file, task.providerId, task.providerType, rawContent)
       } satisfies IndexFileResultMessage

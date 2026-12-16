@@ -126,11 +126,109 @@ import {
 } from './search-session'
 import type { SearchCacheTelemetrySnapshot } from './search-cache-telemetry'
 import { classifySearchCacheLookup, SearchCacheTelemetry } from './search-cache-telemetry'
+import {
+  hydrateWireTuffItemForExecute,
+  projectWireSearchResult,
+  projectWireTuffItems
+} from './wire-item-projector'
+
+interface SearchCachePrefixMeta {
+  normalizedText: string
+  scopeSignature: string
+  providerIds: string[]
+  monotonicOnly: boolean
+  truncated: boolean
+}
 
 interface SearchCacheEntry {
   result: CachedSearchResultSnapshot
   timestamp: number
   revision: number
+  sourceGenerations?: Record<string, number>
+  globalAnonymousRevision?: number
+  prefixMeta?: SearchCachePrefixMeta
+}
+
+const MONOTONIC_PREFIX_PROVIDERS: ReadonlySet<string> = new Set([
+  'app-provider',
+  'file-provider',
+  'conversation-provider'
+])
+const MONOTONIC_PREFIX_MIN_PARENT_LENGTH = 3
+const MONOTONIC_PREFIX_TRUNCATION_THRESHOLD = 40
+const INTERACTIVE_AUTO_CANCEL_CALLERS: ReadonlySet<SearchCallerIdentity['kind']> = new Set([
+  'core-box',
+  'division-box',
+  'application-index'
+])
+
+function isPlainPrefixNarrowableText(text: string): boolean {
+  return text.length > MONOTONIC_PREFIX_MIN_PARENT_LENGTH && !/[\s:*?/\\]/.test(text)
+}
+
+function isPureAscii(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) > 0x7f) return false
+  }
+  return true
+}
+
+function canSafelyNarrowCachedItems(items: readonly TuffItem[], needleLower: string): boolean {
+  const asciiQuery = isPureAscii(needleLower)
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (!item) continue
+    if (item.kind === 'preview') return false
+    if (item.scoring?.match_details?.type === 'semantic') return false
+    if (item.meta?.deepMatch) return false
+    const searchMeta = item.meta?.extension?.search as { matchKind?: unknown } | undefined
+    const matchKind =
+      typeof searchMeta?.matchKind === 'string' ? searchMeta.matchKind.toLowerCase() : ''
+    if (
+      matchKind === 'pinyin' ||
+      matchKind === 'pinyin-initial' ||
+      matchKind === 'pinyin_initial' ||
+      matchKind === 'fuzzy' ||
+      matchKind === 'typo'
+    ) {
+      return false
+    }
+    if (asciiQuery) {
+      const title = item.render.basic?.title ?? ''
+      const hasSearchTokens =
+        Array.isArray(item.meta?.extension?.searchTokens) &&
+        item.meta.extension.searchTokens.length > 0
+      if (title && !isPureAscii(title) && !hasSearchTokens) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function matchesNarrowedLiteralItem(item: TuffItem, needleLower: string): boolean {
+  const title = item.render.basic?.title
+  if (typeof title === 'string' && title.toLowerCase().includes(needleLower)) return true
+  const subtitle = item.render.basic?.subtitle
+  if (typeof subtitle === 'string' && subtitle.toLowerCase().includes(needleLower)) return true
+  const filePath = item.meta?.file?.path
+  if (typeof filePath === 'string' && filePath.toLowerCase().includes(needleLower)) return true
+  const tokens = item.meta?.extension?.searchTokens
+  if (Array.isArray(tokens)) {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index]
+      const value =
+        typeof token === 'string'
+          ? token
+          : token && typeof token === 'object'
+            ? (token as { value?: unknown }).value
+            : undefined
+      if (typeof value === 'string' && value.toLowerCase().includes(needleLower)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 const SEARCH_CACHE_TTL_MS = 5_000
@@ -262,7 +360,16 @@ export class SearchEngineCore
   private initialAppScanController: AbortController | null = null
   private initialAppScanPromise: Promise<void> | null = null
 
-  private cacheSearchResult(cacheKey: string, result: TuffSearchResult, revision: number): void {
+  private cacheSearchResult(
+    cacheKey: string,
+    result: TuffSearchResult,
+    revision: number,
+    meta?: {
+      sourceGenerations?: Record<string, number>
+      globalAnonymousRevision?: number
+      prefixMeta?: SearchCachePrefixMeta
+    }
+  ): void {
     let snapshot: CachedSearchResultSnapshot
     try {
       snapshot = createCachedSearchResultSnapshot(result)
@@ -274,7 +381,21 @@ export class SearchEngineCore
       return
     }
 
-    if (revision !== searchIndexCommitHub.getRevision()) return
+    if (meta?.sourceGenerations) {
+      if (
+        meta.globalAnonymousRevision !== undefined &&
+        meta.globalAnonymousRevision !== searchIndexCommitHub.getGlobalAnonymousRevision()
+      ) {
+        return
+      }
+      for (const [providerId, capturedGeneration] of Object.entries(meta.sourceGenerations)) {
+        if (searchIndexCommitHub.getSourceGeneration(providerId) !== capturedGeneration) {
+          return
+        }
+      }
+    } else if (revision !== searchIndexCommitHub.getRevision()) {
+      return
+    }
 
     if (this.searchCache.size >= SEARCH_CACHE_MAX_SIZE) {
       let oldestKey: string | null = null
@@ -294,8 +415,70 @@ export class SearchEngineCore
     this.searchCache.set(cacheKey, {
       result: snapshot,
       timestamp: Date.now(),
-      revision
+      revision,
+      ...(meta?.sourceGenerations ? { sourceGenerations: meta.sourceGenerations } : {}),
+      ...(meta?.globalAnonymousRevision !== undefined
+        ? { globalAnonymousRevision: meta.globalAnonymousRevision }
+        : {}),
+      ...(meta?.prefixMeta ? { prefixMeta: meta.prefixMeta } : {})
     })
+  }
+
+  private tryNarrowFromPrefixCache(params: {
+    query: TuffQuery
+    normalizedText: string
+    scopeSignature: string
+    sessionId: string
+    signal: AbortSignal
+    now: number
+    currentRevision: number
+    currentGlobalAnonymousRevision: number
+  }): { entry: SearchCacheEntry; result: TuffSearchResult } | null {
+    const { normalizedText, scopeSignature, query, sessionId, signal, now } = params
+    if (!isPlainPrefixNarrowableText(normalizedText)) return null
+    if (Array.isArray(query.inputs) && query.inputs.length > 0) return null
+
+    let bestEntry: SearchCacheEntry | null = null
+    let bestPrefixLen = -1
+
+    for (const entry of this.searchCache.values()) {
+      const meta = entry.prefixMeta
+      if (!meta || !meta.monotonicOnly || meta.truncated) continue
+      if (meta.scopeSignature !== scopeSignature) continue
+      if (
+        meta.normalizedText.length < MONOTONIC_PREFIX_MIN_PARENT_LENGTH ||
+        meta.normalizedText.length >= normalizedText.length ||
+        meta.normalizedText.length <= bestPrefixLen
+      ) {
+        continue
+      }
+      if (!normalizedText.startsWith(meta.normalizedText)) continue
+
+      const outcome = classifySearchCacheLookup({
+        entry,
+        currentRevision: params.currentRevision,
+        getSourceGeneration: (id) => searchIndexCommitHub.getSourceGeneration(id),
+        currentGlobalAnonymousRevision: params.currentGlobalAnonymousRevision,
+        now,
+        ttlMs: SEARCH_CACHE_TTL_MS
+      })
+      if (outcome !== 'hit') continue
+
+      bestEntry = entry
+      bestPrefixLen = meta.normalizedText.length
+    }
+
+    if (!bestEntry) return null
+    if (!canSafelyNarrowCachedItems(bestEntry.result.items, normalizedText)) return null
+
+    const materialized = materializeCachedSearchResult(bestEntry.result, sessionId)
+    const narrowedItems = materialized.items.filter((item) =>
+      matchesNarrowedLiteralItem(item, normalizedText)
+    )
+    const { sortedItems } = this.sorter.sort(narrowedItems, query, signal)
+    materialized.query = query
+    materialized.items = sortedItems
+    return { entry: bestEntry, result: materialized }
   }
 
   private limitFrontendItems(items: TuffItem[], limit = SEARCH_FRONTEND_ITEM_LIMIT): TuffItem[] {
@@ -336,19 +519,47 @@ export class SearchEngineCore
     sources: TuffSearchResult['sources']
     activate?: IProviderActivate[]
     revision: number
+    batchCount?: number
+    sourceGenerations?: Record<string, number>
+    globalAnonymousRevision?: number
+    prefixMeta?: SearchCachePrefixMeta
   }): void {
     // An aborted session never reaches a trustworthy final state; a genuinely
     // empty one still does, and caching it keeps repeat misses cheap.
     if (params.signal.aborted) return
 
-    const { sortedItems } = this.sorter.sort(params.items, params.query, params.signal)
+    let sortedItems: TuffItem[]
+    if ((params.batchCount ?? 0) <= 1) {
+      // Single-batch sessions were already ranked by `mergeAndRankItems` -> `sorter.sort`.
+      sortedItems = params.items
+    } else if (
+      params.items.every(
+        (item) => typeof item.scoring?.final === 'number' && Number.isFinite(item.scoring.final)
+      )
+    ) {
+      // Multi-batch sessions already stamped `scoring.final` and `scoring.pinned` per batch;
+      // merge by score directly instead of recomputing match/token scans from scratch.
+      sortedItems = [...params.items].sort((left, right) => {
+        const leftPinned = Boolean(left.scoring?.pinned ?? left.meta?.pinned?.isPinned)
+        const rightPinned = Boolean(right.scoring?.pinned ?? right.meta?.pinned?.isPinned)
+        if (leftPinned !== rightPinned) return leftPinned ? -1 : 1
+        return (right.scoring?.final ?? 0) - (left.scoring?.final ?? 0)
+      })
+    } else {
+      ;({ sortedItems } = this.sorter.sort(params.items, params.query, params.signal))
+    }
+
     const result = new TuffSearchResultBuilder(params.query)
       .setItems(sortedItems.slice(0, SEARCH_CACHE_ITEM_LIMIT))
       .setDuration(params.duration)
       .setSources(params.sources ?? [])
       .build()
     result.activate = params.activate
-    this.cacheSearchResult(params.cacheKey, result, params.revision)
+    this.cacheSearchResult(params.cacheKey, result, params.revision, {
+      sourceGenerations: params.sourceGenerations,
+      globalAnonymousRevision: params.globalAnonymousRevision,
+      prefixMeta: params.prefixMeta
+    })
   }
 
   private getSearchProviderConfigSignature(): string {
@@ -693,15 +904,13 @@ export class SearchEngineCore
     query,
     items,
     signal,
-    includeCompletion,
-    enrichmentMode = 'full'
+    includeCompletion
   }: {
     sessionId: string
     query: TuffQuery
     items: TuffItem[]
     signal: AbortSignal
     includeCompletion: boolean
-    enrichmentMode?: 'base' | 'full'
   }): Promise<{
     sortedItems: TuffItem[]
     sortingDuration: number
@@ -713,49 +922,45 @@ export class SearchEngineCore
     const mergeRankContext = enterPerfContext('Search.pipeline.merge-rank', {
       sessionId,
       itemCount: items.length,
-      includeCompletion,
-      enrichmentMode
+      includeCompletion
     })
 
     try {
       let usageStatsDuration = 0
       let completionDuration = 0
 
-      if (enrichmentMode === 'full') {
-        const usageStatsStartedAt = performance.now()
-        const usageStatsContext = enterPerfContext('Search.usageStats', {
+      const usageStatsStartedAt = performance.now()
+      const usageStatsContext = enterPerfContext('Search.usageStats', {
+        sessionId,
+        itemCount: items.length
+      })
+      const usageAndPinnedPromise = this._enrichUsageAndPinned(items).finally(() => {
+        usageStatsDuration = performance.now() - usageStatsStartedAt
+        usageStatsContext()
+      })
+
+      let completionPromise: Promise<void> = Promise.resolve()
+      if (includeCompletion && this.queryCompletionService) {
+        const completionStartedAt = performance.now()
+        const completionContext = enterPerfContext('Search.completion', {
           sessionId,
-          itemCount: items.length
+          queryLength: (query.text || '').length
         })
-        const usageAndPinnedPromise = this._enrichUsageAndPinned(items).finally(() => {
-          usageStatsDuration = performance.now() - usageStatsStartedAt
-          usageStatsContext()
-        })
-
-        let completionPromise: Promise<void> = Promise.resolve()
-        if (includeCompletion && this.queryCompletionService) {
-          const completionStartedAt = performance.now()
-          const completionContext = enterPerfContext('Search.completion', {
-            sessionId,
-            queryLength: (query.text || '').length
+        completionPromise = this.queryCompletionService
+          .injectCompletionWeights(query.text || '', items)
+          .finally(() => {
+            completionDuration = performance.now() - completionStartedAt
+            completionContext()
           })
-          completionPromise = this.queryCompletionService
-            .injectCompletionWeights(query.text || '', items)
-            .finally(() => {
-              completionDuration = performance.now() - completionStartedAt
-              completionContext()
-            })
-        }
-
-        await Promise.all([usageAndPinnedPromise, completionPromise])
       }
+
+      await Promise.all([usageAndPinnedPromise, completionPromise])
 
       const sortingContext = enterPerfContext(
         'Search.sort',
         {
           sessionId,
-          itemCount: items.length,
-          enrichmentMode
+          itemCount: items.length
         },
         { mode: 'blocking' }
       )
@@ -831,8 +1036,7 @@ export class SearchEngineCore
         query,
         items: recallItems,
         signal,
-        includeCompletion: true,
-        enrichmentMode: 'full'
+        includeCompletion: true
       })
       if (signal.aborted) return
       sendUpdateToFrontend(sortedItems)
@@ -861,6 +1065,11 @@ export class SearchEngineCore
       kind: 'background',
       id: `background:${crypto.randomUUID()}`
     }
+    // Automatically supersede any earlier in-flight session from the same interactive UI surface so
+    // rapid keystrokes cancel redundant native, worker, and semantic work immediately.
+    if (INTERACTIVE_AUTO_CANCEL_CALLERS.has(caller.kind)) {
+      this.sessionRegistry.cancelByCaller(caller)
+    }
     const activations =
       context?.activations === undefined
         ? this.providerRegistry.getActivationState()
@@ -872,21 +1081,18 @@ export class SearchEngineCore
       sink: context?.sink,
       sourceAppContext: caller.kind === 'core-box' ? resolvePreviousAppContext() : undefined
     })
-    const executionQuery: TuffQuery = {
-      ...session.query,
-      ...(session.query.inputs
+    const executionQuery: TuffQuery =
+      session.query.inputs && session.query.inputs.length > 0
         ? {
-            inputs:
-              session.query.inputs.length > 0
-                ? session.query.inputs.map((input) => ({ ...input }))
-                : []
+            ...session.query,
+            inputs: session.query.inputs.map((input) => ({ ...input }))
           }
-        : {})
-    }
+        : { ...session.query }
     const result = this.executeSearch(executionQuery, session)
       .then(async (initialResult) => {
-        await session.publishSnapshot(initialResult)
-        return initialResult
+        const wireResult = projectWireSearchResult(initialResult, caller.kind)
+        await session.publishSnapshot(wireResult)
+        return wireResult
       })
       .catch((error) => {
         session.fail(error)
@@ -912,12 +1118,15 @@ export class SearchEngineCore
       providerAggregationDuration: 0,
       mergeRankDuration: 0
     }
-    const { providerFilter, cacheKey, durationMs } = await this.orchestrateSearchQuery(
-      query,
-      session.activationMap
-    )
+    const { providerFilter, cacheKey, providerConfigSignature, durationMs } =
+      await this.orchestrateSearchQuery(query, session.activationMap)
     session.associateCache(cacheKey)
     pipelineDurations.parseDuration = durationMs
+    const normalizedQueryText = (query.text || '').trim().toLowerCase()
+    const activationKeys = session.activationMap
+      ? Array.from(session.activationMap.keys()).sort().join(',')
+      : ''
+    const scopeSignature = `${providerFilter ?? ''}|${providerConfigSignature}|${activationKeys}`
 
     searchLogger.searchSessionStart(query.text, sessionId)
     searchLogger.logSearchPhase(
@@ -966,37 +1175,66 @@ export class SearchEngineCore
     }
 
     const searchRevision = searchIndexCommitHub.getRevision()
+    const currentGlobalAnonymousRevision = searchIndexCommitHub.getGlobalAnonymousRevision()
     const cachedEntry = this.searchCache.get(cacheKey)
     const cacheCheckedAt = Date.now()
     const cachedAgeMs = cachedEntry ? cacheCheckedAt - cachedEntry.timestamp : 0
-    // The reason is the point, not the hit rate: `revision-mismatch` means an index commit denied
-    // the entry, which is a different story from a query nobody repeated (#346).
+    // Per-provider revision tracking (#346 / Wave-1): unrelated provider commits (e.g. background
+    // file-provider writes) no longer evict app/plugin query cache entries.
     const cacheOutcome = classifySearchCacheLookup({
       entry: cachedEntry,
       currentRevision: searchRevision,
+      getSourceGeneration: (providerId) => searchIndexCommitHub.getSourceGeneration(providerId),
+      currentGlobalAnonymousRevision,
       now: cacheCheckedAt,
       ttlMs: SEARCH_CACHE_TTL_MS
     })
-    if (cacheOutcome !== 'hit') {
-      this.cacheTelemetry.recordMiss(cacheOutcome)
+    let servedCachedEntry: SearchCacheEntry | undefined
+    let servedCachedResult: TuffSearchResult | null = null
+    if (cacheOutcome === 'hit' && cachedEntry) {
+      servedCachedEntry = cachedEntry
+      servedCachedResult = materializeCachedSearchResult(cachedEntry.result, sessionId)
+    } else {
+      const missReason = cacheOutcome === 'hit' ? 'absent' : cacheOutcome
       // Dropped here rather than at commit time, so the reason survives to be counted.
-      // An expired entry goes the same way: whoever asked has just paid for the miss.
-      if (cachedEntry && cacheOutcome !== 'absent') {
+      if (cachedEntry && missReason !== 'absent') {
         this.searchCache.delete(cacheKey)
         this.cacheTelemetry.recordInvalidation(
-          cacheOutcome === 'revision-mismatch' ? 'index-commit' : 'lru-evict',
+          missReason === 'revision-mismatch' ? 'index-commit' : 'lru-evict',
           1
         )
       }
+      const narrowed =
+        missReason === 'absent'
+          ? this.tryNarrowFromPrefixCache({
+              query,
+              normalizedText: normalizedQueryText,
+              scopeSignature,
+              sessionId,
+              signal: session.signal,
+              now: cacheCheckedAt,
+              currentRevision: searchRevision,
+              currentGlobalAnonymousRevision
+            })
+          : null
+      if (narrowed) {
+        servedCachedEntry = narrowed.entry
+        servedCachedResult = narrowed.result
+      } else {
+        this.cacheTelemetry.recordMiss(missReason)
+      }
     }
-    if (cacheOutcome === 'hit' && cachedEntry) {
-      this.cacheTelemetry.recordHit(cachedAgeMs, cachedEntry.result.duration)
-      const cachedResult = materializeCachedSearchResult(cachedEntry.result, sessionId)
-      cachedResult.items = await dropMissingIndexedFilesAsync(
-        this.filterCurrentFileScope(cachedResult.items ?? []),
+    if (servedCachedEntry && servedCachedResult) {
+      const effectiveAgeMs =
+        servedCachedEntry === cachedEntry
+          ? cachedAgeMs
+          : cacheCheckedAt - servedCachedEntry.timestamp
+      this.cacheTelemetry.recordHit(effectiveAgeMs, servedCachedEntry.result.duration)
+      servedCachedResult.items = await dropMissingIndexedFilesAsync(
+        this.filterCurrentFileScope(servedCachedResult.items ?? []),
         FILE_INDEXED_SOURCE_ID
       )
-      const cachedItems = cachedResult.items.length
+      const cachedItems = servedCachedResult.items.length
       this.logSearchTrace({
         event: 'first.result',
         sessionId,
@@ -1016,7 +1254,7 @@ export class SearchEngineCore
           totalMs: pipelineDurations.parseDuration
         },
         result: { firstCount: cachedItems, totalCount: cachedItems },
-        sourceStats: (cachedResult.sources as SearchTraceSourceStat[] | undefined) ?? [],
+        sourceStats: (servedCachedResult.sources as SearchTraceSourceStat[] | undefined) ?? [],
         providerFilter,
         includeDetails: false
       })
@@ -1024,10 +1262,10 @@ export class SearchEngineCore
         `Cache hit for query len=${query.text?.length ?? 0}, hash=${toQueryHash(query.text || '')}`
       )
       session.complete({
-        activate: cachedResult.activate,
-        sources: cachedResult.sources
+        activate: servedCachedResult.activate,
+        sources: servedCachedResult.sources
       })
-      return cachedResult
+      return servedCachedResult
     }
 
     searchEngineLog.debug(`Starting search session ${sessionId}`)
@@ -1177,7 +1415,10 @@ export class SearchEngineCore
       // Everything this session published, keyed by id, so completion can cache
       // the accumulated set instead of the first batch alone.
       const publishedItems = new Map<string, TuffItem>()
+      let publishedBatchCount = 0
       const trackPublishedItems = (items: TuffItem[]): void => {
+        if (items.length === 0) return
+        publishedBatchCount += 1
         for (const item of items) publishedItems.set(item.id, item)
       }
 
@@ -1238,15 +1479,19 @@ export class SearchEngineCore
       })
       providersToSearch = providerAggregation.providers
       pipelineDurations.providerAggregationDuration = providerAggregation.durationMs
+      const participatingProviderIds = providersToSearch.map((provider) => provider.id)
+      const capturedSourceGenerations =
+        searchIndexCommitHub.getSourceGenerations(participatingProviderIds)
+      const capturedGlobalAnonymousRevision = searchIndexCommitHub.getGlobalAnonymousRevision()
 
-      searchLogger.searchProviders(providersToSearch.map((p) => p.id))
+      searchLogger.searchProviders(participatingProviderIds)
 
       const sendUpdateToFrontend = (itemsToSend: TuffItem[]): void => {
         if (gatherController?.signal.aborted || session.signal.aborted) return
 
         const frontendItems = this.limitFrontendItems(itemsToSend, SEARCH_UPDATE_ITEM_LIMIT)
         trackPublishedItems(frontendItems)
-        session.publishUpdate(frontendItems)
+        session.publishUpdate(projectWireTuffItems(frontendItems, session.caller.kind))
       }
 
       let semanticRecall: Promise<void> | undefined
@@ -1336,8 +1581,7 @@ export class SearchEngineCore
                   query,
                   items: initialItems,
                   signal: gatherController!.signal,
-                  includeCompletion: true,
-                  enrichmentMode: 'full'
+                  includeCompletion: true
                 })
                 if (gatherController!.signal.aborted || session.signal.aborted) {
                   // Cancelled while merging. The sibling branches simply return, but this one
@@ -1419,6 +1663,54 @@ export class SearchEngineCore
               }
             }
 
+            session.mergeActivations(update.newResults)
+            const preSemanticActivationState = session.getActivationState() ?? undefined
+            const preSemanticDuration = Date.now() - startTime
+            const sourceStatsList = update.sourceStats ?? []
+            const isMonotonicOnly =
+              participatingProviderIds.length > 0 &&
+              participatingProviderIds.every((id) => MONOTONIC_PREFIX_PROVIDERS.has(id))
+            const isTruncated =
+              publishedItems.size >= SEARCH_FRONTEND_ITEM_LIMIT ||
+              sourceStatsList.some(
+                (stat) =>
+                  stat.status !== 'success' ||
+                  (typeof stat.resultCount === 'number' &&
+                    stat.resultCount >= MONOTONIC_PREFIX_TRUNCATION_THRESHOLD)
+              )
+            const cachePrefixMeta: SearchCachePrefixMeta | undefined =
+              normalizedQueryText.length >= MONOTONIC_PREFIX_MIN_PARENT_LENGTH &&
+              !/[\s:*?/\\]/.test(normalizedQueryText) &&
+              !(query.inputs && query.inputs.length > 0)
+                ? {
+                    normalizedText: normalizedQueryText,
+                    scopeSignature,
+                    providerIds: participatingProviderIds,
+                    monotonicOnly: isMonotonicOnly,
+                    truncated: isTruncated
+                  }
+                : undefined
+
+            // Cache non-semantic gather results immediately when gather finishes so repeat
+            // keystrokes hit cache right away without waiting for deferred semantic inference.
+            if (!session.signal.aborted) {
+              this.cacheAccumulatedSearchResult({
+                cacheKey,
+                query,
+                items: [...publishedItems.values()],
+                signal: gatherController!.signal,
+                duration: preSemanticDuration,
+                sources: sourceStatsList,
+                activate: preSemanticActivationState,
+                revision: searchRevision,
+                batchCount: publishedBatchCount,
+                sourceGenerations: capturedSourceGenerations,
+                globalAnonymousRevision: capturedGlobalAnonymousRevision,
+                prefixMeta: cachePrefixMeta
+              })
+            }
+
+            const preSemanticCount = publishedItems.size
             await startSemanticRecall()
 
             // Handle final state and notify frontend
@@ -1461,18 +1753,23 @@ export class SearchEngineCore
               providerFilter,
               includeDetails: totalDuration >= SEARCH_TRACE_SLOW_THRESHOLD_MS
             })
-            session.mergeActivations(update.newResults)
             const finalActivationState = session.getActivationState() ?? undefined
-            this.cacheAccumulatedSearchResult({
-              cacheKey,
-              query,
-              items: [...publishedItems.values()],
-              signal: gatherController!.signal,
-              duration: totalDuration,
-              sources: update.sourceStats ?? [],
-              activate: finalActivationState,
-              revision: searchRevision
-            })
+            if (publishedItems.size > preSemanticCount && !session.signal.aborted) {
+              this.cacheAccumulatedSearchResult({
+                cacheKey,
+                query,
+                items: [...publishedItems.values()],
+                signal: gatherController!.signal,
+                duration: totalDuration,
+                sources: sourceStatsList,
+                activate: finalActivationState,
+                revision: searchRevision,
+                batchCount: publishedBatchCount,
+                sourceGenerations: capturedSourceGenerations,
+                globalAnonymousRevision: capturedGlobalAnonymousRevision,
+                prefixMeta: cachePrefixMeta
+              })
+            }
             session.complete({
               activate: finalActivationState,
               sources: update.sourceStats
@@ -1499,8 +1796,7 @@ export class SearchEngineCore
               query,
               items: initialItems,
               signal: gatherController!.signal,
-              includeCompletion: true,
-              enrichmentMode: 'full'
+              includeCompletion: true
             })
             if (gatherController!.signal.aborted || session.signal.aborted) return
             pipelineDurations.mergeRankDuration = mergeRankDuration
@@ -1559,8 +1855,7 @@ export class SearchEngineCore
               query,
               items: subsequentItems,
               signal: gatherController!.signal,
-              includeCompletion: true,
-              enrichmentMode: 'full'
+              includeCompletion: true
             })
             if (gatherController!.signal.aborted || session.signal.aborted) return
             session.mergeActivations(update.newResults)
@@ -1895,12 +2190,18 @@ export class SearchEngineCore
     })
 
     transport.on(CoreBoxEvents.item.execute, (payload) => {
-      const { item, searchResult, actionId } = payload as {
+      const {
+        item: rawItem,
+        searchResult,
+        actionId
+      } = payload as {
         item: TuffItem
         searchResult?: TuffSearchResult
         actionId?: string
         eventId?: string
       }
+      // Lazily hydrate boilerplate file actions stripped by the wire DTO projector before dispatch.
+      const item = hydrateWireTuffItemForExecute(rawItem)
       return instance.withExecuteSourceApp(searchResult?.sessionId, async () => {
         const provider = instance.providerRegistry.get(item.source.id)
 
@@ -1990,7 +2291,7 @@ export class SearchEngineCore
         const result = await instance.recommendationEngine.recommend(options)
 
         return {
-          items: result.items,
+          items: projectWireTuffItems(result.items, 'core-box'),
           duration: result.duration,
           fromCache: result.fromCache,
           containerLayout: result.containerLayout

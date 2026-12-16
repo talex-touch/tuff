@@ -4,7 +4,11 @@ import type * as schema from '../../../db/schema'
 import type { DbUtils, ExecuteRecordResult, UsageBehaviorRow } from '../../../db/utils'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { scheduleDbWrite } from '../../../db/db-write'
-import { getUsageStatsBatchCached, UsageStatsCache } from './usage-stats-cache'
+import {
+  getUsageBehaviorBatchCached,
+  getUsageStatsBatchCached,
+  UsageStatsCache
+} from './usage-stats-cache'
 import { UsageStatsQueue } from './usage-stats-queue'
 import { recommendationExposureService } from './recommendation/recommendation-exposure-service'
 import { recommendationSourceRegistry } from './recommendation/recommendation-source-registry'
@@ -18,25 +22,16 @@ const log = getLogger('search-engine')
 const VISIBLE_RESULTS_MAX_PER_REPORT = 100
 /** Bounded session-key-set map; evicted least-recently-reported first. */
 const VISIBLE_SESSION_MAX_ENTRIES = 20
-/** Bounded LRU cache for per-item 30d/7d behavior evidence on the search hot path. */
-const BEHAVIOR_CACHE_MAX_SIZE = 10_000
-const BEHAVIOR_CACHE_TTL_MS = 5 * 60 * 1_000
-const BEHAVIOR_CACHE_EMPTY_TTL_MS = 60 * 1_000
 /** Pinned state is explicitly invalidated on togglePin & retention cleanup; keep a 60s safety TTL. */
 const PINNED_CACHE_TTL_MS = 60_000
-/** Deferred batching for search-session usage logs so keystrokes never trigger sync SQLite writes. */
-const SEARCH_LOG_FLUSH_DELAY_MS = 2_000
-const SEARCH_LOG_FLUSH_BATCH_SIZE = 32
-const SEARCH_LOG_MAX_PENDING = 500
+/** Fallback deferred batching for search-session usage logs when UsageStatsQueue is absent. */
+const FALLBACK_SEARCH_LOG_FLUSH_DELAY_MS = 2_000
+const FALLBACK_SEARCH_LOG_FLUSH_BATCH_SIZE = 32
+const FALLBACK_SEARCH_LOG_MAX_PENDING = 500
 
 export interface UsageIdentityKey {
   sourceId: string
   itemId: string
-}
-
-interface BehaviorCacheEntry {
-  data: UsageBehaviorRow | null
-  timestamp: number
 }
 
 export interface SearchUsageServiceDeps {
@@ -115,12 +110,10 @@ export class SearchUsageService {
   private pinnedCacheInFlight: Promise<Set<string>> | null = null
   private statsCache: UsageStatsCache | null = null
   private statsQueue: UsageStatsQueue | null = null
-  private readonly behaviorCache = new Map<string, BehaviorCacheEntry>()
-  private behaviorCacheGeneration = 0
-  private readonly pendingSearchLogs: Array<typeof schema.usageLogs.$inferInsert> = []
-  private searchLogFlushTimer: NodeJS.Timeout | null = null
-  private searchLogFlushPromise: Promise<void> | null = null
-  private searchLogClearGeneration = 0
+  private readonly fallbackPendingSearchLogs: Array<typeof schema.usageLogs.$inferInsert> = []
+  private fallbackSearchLogFlushTimer: NodeJS.Timeout | null = null
+  private fallbackSearchLogFlushPromise: Promise<void> | null = null
+  private fallbackSearchLogClearGeneration = 0
   private readonly executeAcceptedListeners = new Set<UsageExecuteAcceptedListener>()
   /**
    * Display-session → the canonical keys already counted as visible in it.
@@ -184,67 +177,56 @@ export class SearchUsageService {
     this.pinnedCacheInFlight = null
   }
 
-  private getBehaviorCacheKey(sourceId: string, itemId: string): string {
-    return `${sourceId}:${itemId}`
-  }
-
-  private invalidateBehaviorEntry(sourceId: string, itemId: string): void {
-    this.behaviorCache.delete(this.getBehaviorCacheKey(sourceId, itemId))
-    this.behaviorCacheGeneration += 1
-  }
-
-  private clearBehaviorCache(): void {
-    this.behaviorCache.clear()
-    this.behaviorCacheGeneration += 1
-  }
-
-  private clearSearchLogTimer(): void {
-    if (this.searchLogFlushTimer) {
-      clearTimeout(this.searchLogFlushTimer)
-      this.searchLogFlushTimer = null
+  private clearFallbackSearchLogTimer(): void {
+    if (this.fallbackSearchLogFlushTimer) {
+      clearTimeout(this.fallbackSearchLogFlushTimer)
+      this.fallbackSearchLogFlushTimer = null
     }
   }
 
   private clearPendingSearchLogs(): void {
-    this.clearSearchLogTimer()
-    this.pendingSearchLogs.length = 0
-    this.searchLogClearGeneration += 1
+    if (typeof this.statsQueue?.clearSearchLogs === 'function') {
+      this.statsQueue.clearSearchLogs()
+    }
+    this.clearFallbackSearchLogTimer()
+    this.fallbackPendingSearchLogs.length = 0
+    this.fallbackSearchLogClearGeneration += 1
   }
 
-  private scheduleSearchLogFlush(delayMs = SEARCH_LOG_FLUSH_DELAY_MS): void {
+  private scheduleFallbackSearchLogFlush(delayMs = FALLBACK_SEARCH_LOG_FLUSH_DELAY_MS): void {
     if (
-      this.searchLogFlushTimer ||
-      this.searchLogFlushPromise ||
-      this.pendingSearchLogs.length === 0
+      this.fallbackSearchLogFlushTimer ||
+      this.fallbackSearchLogFlushPromise ||
+      this.fallbackPendingSearchLogs.length === 0
     ) {
       return
     }
-    this.searchLogFlushTimer = setTimeout(() => {
-      this.searchLogFlushTimer = null
-      void this.flushSearchLogs()
+    this.fallbackSearchLogFlushTimer = setTimeout(() => {
+      this.fallbackSearchLogFlushTimer = null
+      void this.flushFallbackSearchLogs()
     }, delayMs)
-    this.searchLogFlushTimer.unref?.()
+    this.fallbackSearchLogFlushTimer.unref?.()
   }
 
-  private async flushSearchLogs(): Promise<void> {
-    while (this.searchLogFlushPromise) {
-      await this.searchLogFlushPromise
+  private async flushFallbackSearchLogs(): Promise<void> {
+    while (this.fallbackSearchLogFlushPromise) {
+      await this.fallbackSearchLogFlushPromise
     }
-    if (this.pendingSearchLogs.length === 0) return
+    if (this.fallbackPendingSearchLogs.length === 0) return
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils) {
-      this.pendingSearchLogs.length = 0
+      this.fallbackPendingSearchLogs.length = 0
       return
     }
-    const generation = this.searchLogClearGeneration
-    const batch = this.pendingSearchLogs.splice(0, this.pendingSearchLogs.length)
+    const generation = this.fallbackSearchLogClearGeneration
+    const batch = this.fallbackPendingSearchLogs.splice(0, this.fallbackPendingSearchLogs.length)
     let run: Promise<void> | null = null
     run = (async () => {
       try {
         await scheduleDbWrite(
           'usage-logs.search.flush',
           async () => {
-            if (generation !== this.searchLogClearGeneration) return
+            if (generation !== this.fallbackSearchLogClearGeneration) return
             if (batch.length === 0) return
             if (typeof dbUtils.addUsageLogs === 'function') {
               await dbUtils.addUsageLogs(batch)
@@ -271,121 +253,31 @@ export class SearchUsageService {
         }
       }
     })().finally(() => {
-      if (this.searchLogFlushPromise === run) {
-        this.searchLogFlushPromise = null
+      if (this.fallbackSearchLogFlushPromise === run) {
+        this.fallbackSearchLogFlushPromise = null
       }
-      if (this.pendingSearchLogs.length > 0) {
-        this.scheduleSearchLogFlush()
+      if (this.fallbackPendingSearchLogs.length > 0) {
+        this.scheduleFallbackSearchLogFlush()
       }
     })
-    this.searchLogFlushPromise = run
+    this.fallbackSearchLogFlushPromise = run
     await run
   }
 
-  private getBehaviorTtl(entry: BehaviorCacheEntry): number {
-    if (!entry.data || (entry.data.executeCount === 0 && entry.data.executeCount30 === 0)) {
-      return BEHAVIOR_CACHE_EMPTY_TTL_MS
-    }
-    return BEHAVIOR_CACHE_TTL_MS
-  }
-
-  private setBehaviorCacheEntry(
-    key: string,
-    data: UsageBehaviorRow | null,
-    timestamp: number
-  ): void {
-    if (this.behaviorCache.size >= BEHAVIOR_CACHE_MAX_SIZE && !this.behaviorCache.has(key)) {
-      const oldest = this.behaviorCache.keys().next().value
-      if (oldest !== undefined) {
-        this.behaviorCache.delete(oldest)
-      }
-    }
-    this.behaviorCache.delete(key)
-    this.behaviorCache.set(key, { data, timestamp })
-  }
-
-  private async getUsageBehaviorBatchCached(
-    dbUtils: DbUtils,
-    keys: readonly UsageIdentityKey[]
-  ): Promise<Map<string, UsageBehaviorRow>> {
-    const result = new Map<string, UsageBehaviorRow>()
-    if (keys.length === 0) return result
-
-    const now = Date.now()
-    const missingKeys: UsageIdentityKey[] = []
-    const seenMissing = new Set<string>()
-
-    for (const key of keys) {
-      const composite = this.getBehaviorCacheKey(key.sourceId, key.itemId)
-      const entry = this.behaviorCache.get(composite)
-      if (entry) {
-        const age = now - entry.timestamp
-        if (age >= 0 && age <= this.getBehaviorTtl(entry)) {
-          // LRU touch
-          this.behaviorCache.delete(composite)
-          this.behaviorCache.set(composite, entry)
-          if (entry.data) {
-            result.set(composite, entry.data)
-          }
-          continue
-        }
-        this.behaviorCache.delete(composite)
-      }
-
-      if (!seenMissing.has(composite)) {
-        seenMissing.add(composite)
-        missingKeys.push(key)
-      }
-    }
-
-    if (missingKeys.length === 0) {
-      return result
-    }
-
-    const generation = this.behaviorCacheGeneration
-    const fetched = await dbUtils.getUsageBehaviorBatch(missingKeys)
-    const fetchedAt = Date.now()
-    const returnedKeys = new Set<string>()
-
-    for (const row of fetched) {
-      const composite = this.getBehaviorCacheKey(row.sourceId, row.itemId)
-      returnedKeys.add(composite)
-      result.set(composite, row)
-      if (generation === this.behaviorCacheGeneration) {
-        this.setBehaviorCacheEntry(composite, row, fetchedAt)
-      }
-    }
-
-    if (generation === this.behaviorCacheGeneration) {
-      for (const missing of missingKeys) {
-        const composite = this.getBehaviorCacheKey(missing.sourceId, missing.itemId)
-        if (!returnedKeys.has(composite)) {
-          this.setBehaviorCacheEntry(composite, null, fetchedAt)
-        }
-      }
-    }
-
-    return result
-  }
-
   invalidateRetentionCaches(): void {
-    this.statsCache?.clear()
-    this.clearBehaviorCache()
+    this.statsCache?.clear?.()
     this.clearPendingSearchLogs()
     this.invalidatePinnedCache()
   }
 
   /**
-   * Buffer search-session usage logs off the keystroke hot path and flush them asynchronously
-   * through `scheduleDbWrite` so a keystroke never executes synchronous SQLite writes on main.
+   * Buffer search-session usage logs off the keystroke hot path into `UsageStatsQueue` and flush
+   * them asynchronously in batches via `scheduleDbWrite`.
    */
   async recordSearch(sessionId: string, query: TuffQuery): Promise<void> {
     const dbUtils = this.deps.getDbUtils()
     if (!dbUtils) return
-    if (this.pendingSearchLogs.length >= SEARCH_LOG_MAX_PENDING) {
-      this.pendingSearchLogs.shift()
-    }
-    this.pendingSearchLogs.push({
+    const entry: typeof schema.usageLogs.$inferInsert = {
       sessionId,
       itemId: 'search_session',
       source: 'system',
@@ -393,12 +285,20 @@ export class SearchUsageService {
       keyword: query.text,
       timestamp: new Date(),
       context: JSON.stringify(query.context || {})
-    })
-    if (this.pendingSearchLogs.length >= SEARCH_LOG_FLUSH_BATCH_SIZE) {
-      this.clearSearchLogTimer()
-      this.scheduleSearchLogFlush(0)
+    }
+    if (this.statsQueue && typeof this.statsQueue.enqueueSearchLog === 'function') {
+      this.statsQueue.enqueueSearchLog(entry)
+      return
+    }
+    if (this.fallbackPendingSearchLogs.length >= FALLBACK_SEARCH_LOG_MAX_PENDING) {
+      this.fallbackPendingSearchLogs.shift()
+    }
+    this.fallbackPendingSearchLogs.push(entry)
+    if (this.fallbackPendingSearchLogs.length >= FALLBACK_SEARCH_LOG_FLUSH_BATCH_SIZE) {
+      this.clearFallbackSearchLogTimer()
+      this.scheduleFallbackSearchLogFlush(0)
     } else {
-      this.scheduleSearchLogFlush()
+      this.scheduleFallbackSearchLogFlush()
     }
   }
 
@@ -410,13 +310,41 @@ export class SearchUsageService {
     if (!dbUtils || items.length === 0) return
     try {
       const keys = resolvedKeys ?? items.map((item) => resolveUsageIdentity(item))
-      const [stats, behaviorByKey] = await Promise.all([
-        this.statsCache
-          ? getUsageStatsBatchCached(dbUtils, this.statsCache, keys as UsageIdentityKey[])
-          : dbUtils.getUsageStatsBatch(keys as UsageIdentityKey[]),
-        this.getUsageBehaviorBatchCached(dbUtils, keys)
-      ])
+      const cache = this.statsCache
+      const stats =
+        cache && typeof cache.getBatch === 'function'
+          ? await getUsageStatsBatchCached(dbUtils, cache, keys as UsageIdentityKey[])
+          : await dbUtils.getUsageStatsBatch(keys as UsageIdentityKey[])
       const statsByItem = new Map(stats.map((stat) => [`${stat.sourceId}:${stat.itemId}`, stat]))
+
+      // Only keys with recorded executions can have dated behavior evidence in
+      // `usage_execute_events` (every admitted execute increments `item_usage_stats.executeCount`
+      // in the same transaction and retention never decrements it). Skipping zero-history items
+      // avoids querying `usage_execute_events` and allocating 24+7 histograms on untouched results.
+      const keysWithExecutions: UsageIdentityKey[] = []
+      const seenBehaviorKeys = new Set<string>()
+      for (const key of keys) {
+        const composite = `${key.sourceId}:${key.itemId}`
+        if (seenBehaviorKeys.has(composite)) continue
+        const stat = statsByItem.get(composite)
+        if (stat && stat.executeCount > 0) {
+          seenBehaviorKeys.add(composite)
+          keysWithExecutions.push(key)
+        }
+      }
+
+      const behaviorByKey =
+        keysWithExecutions.length === 0
+          ? new Map<string, UsageBehaviorRow>()
+          : cache && typeof cache.getBehaviorBatch === 'function'
+            ? await getUsageBehaviorBatchCached(dbUtils, cache, keysWithExecutions)
+            : new Map(
+                (await dbUtils.getUsageBehaviorBatch(keysWithExecutions)).map((row) => [
+                  `${row.sourceId}:${row.itemId}`,
+                  row
+                ])
+              )
+
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index]
         const key = keys[index]
@@ -439,10 +367,8 @@ export class SearchUsageService {
           lastCancelled: stat?.lastCancelled?.toISOString() ?? null
         }
         // Reliable dated facts, projected from the behaviour row. The tuple/zero fields are
-        // always present so the search-side scorer can never silently fall back to the lifetime
-        // count for an item that has no dated evidence (R2/R9): zero here + null
-        // `lastExecutedAt` means "no reliable acceptance", not "reuse executeCount30 as
-        // executeCount".
+        // always present when behavior evidence exists so the search-side scorer can never silently
+        // fall back to the lifetime count for an item without dated evidence (R2/R9).
         if (behavior) {
           usageStats.executeCount30 = behavior.executeCount30
           usageStats.executeCount7 = behavior.executeCount7
@@ -675,10 +601,6 @@ export class SearchUsageService {
 
     // Notify before the write: consumers drop their caches now, so the next read cannot serve a
     // pre-execute snapshot even if the commit is still queued behind other writes.
-    this.invalidateBehaviorEntry(item.source.id, itemId)
-    if (canonical.sourceId !== item.source.id || canonical.itemId !== itemId) {
-      this.invalidateBehaviorEntry(canonical.sourceId, canonical.itemId)
-    }
     this.notifyExecuteAccepted({
       sourceId: item.source.id,
       itemId,
@@ -707,12 +629,11 @@ export class SearchUsageService {
       return
     }
 
-    // Statistics caches are invalidated only for a write that actually changed the row.
-    this.statsCache?.invalidate(item.source.id, itemId)
-    this.invalidateBehaviorEntry(item.source.id, itemId)
+    // Statistics & behavior caches share one generation and are invalidated atomically for a write
+    // that actually changed the row.
+    this.statsCache?.invalidate?.(item.source.id, itemId)
     if (canonical.sourceId !== item.source.id || canonical.itemId !== itemId) {
-      this.statsCache?.invalidate(canonical.sourceId, canonical.itemId)
-      this.invalidateBehaviorEntry(canonical.sourceId, canonical.itemId)
+      this.statsCache?.invalidate?.(canonical.sourceId, canonical.itemId)
     }
     // Click side of hit-rate@k: only counts when this id was actually shown as
     // a recommendation in this session (no-op for plain search executes).
@@ -747,11 +668,11 @@ export class SearchUsageService {
    * block recommendations (its statistics are simply absent).
    */
   async flush(): Promise<void> {
-    this.clearSearchLogTimer()
-    while (this.pendingSearchLogs.length > 0 || this.searchLogFlushPromise) {
-      await this.flushSearchLogs()
+    this.clearFallbackSearchLogTimer()
+    while (this.fallbackPendingSearchLogs.length > 0 || this.fallbackSearchLogFlushPromise) {
+      await this.flushFallbackSearchLogs()
     }
-    await this.statsQueue?.forceFlush()
+    await this.statsQueue?.forceFlush?.()
     while (this.pendingExecutes.size > 0) {
       await Promise.allSettled([...this.pendingExecutes])
     }

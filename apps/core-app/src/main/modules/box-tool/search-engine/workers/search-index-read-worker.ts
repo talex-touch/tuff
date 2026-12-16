@@ -42,9 +42,17 @@ async function getClient(): Promise<Client> {
       // libSQL opens a missing `file:` target by creating it. Assert first so a
       // reader cannot accidentally become a second database initializer.
       await assertExistingRegularDatabaseFile()
-      const nextClient = createClient({ url: `file:${databasePath}`, concurrency: 1 })
+      const nextClient = createClient({
+        url: `file:${databasePath}`,
+        concurrency: 1,
+        timeout: 3_000
+      })
       try {
         await nextClient.execute('PRAGMA query_only = ON')
+        await nextClient.execute('PRAGMA busy_timeout = 3000')
+        await nextClient.execute('PRAGMA mmap_size = 268435456')
+        await nextClient.execute('PRAGMA cache_size = -32768')
+        await nextClient.execute('PRAGMA temp_store = MEMORY')
         return nextClient
       } catch (error) {
         try {

@@ -2,10 +2,35 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
+import {
+  createNativeFsEventsWatcher,
+  getFileIndexSupport,
+  getFseventsVolumeCheckpoint,
+  type NativeFsEventItem
+} from '@talex-touch/tuff-native/file-index'
 
 const MAX_PENDING_PATHS = 1024
 const MAX_METADATA_CONCURRENCY = 4
 const MAX_WRITE_SETTLE_MS = 30000
+const PARENT_REALPATH_CACHE_TTL_MS = 5_000
+const PARENT_REALPATH_CACHE_MAX = 512
+
+const RUST_FLAG_MUST_SCAN_SUBDIRS = 0x1
+const RUST_FLAG_USER_DROPPED = 0x2
+const RUST_FLAG_KERNEL_DROPPED = 0x4
+const RUST_FLAG_ROOT_CHANGED = 0x20
+const RUST_FLAG_ITEM_CREATED = 0x100
+const RUST_FLAG_ITEM_REMOVED = 0x200
+const RUST_FLAG_ITEM_RENAMED = 0x800
+const RUST_FLAG_ITEM_MODIFIED = 0x1000
+const RUST_FLAG_ITEM_IS_FILE = 0x10000
+const RUST_FLAG_ITEM_IS_DIR = 0x20000
+const RUST_FLAG_ITEM_IS_SYMLINK = 0x40000
+
+interface RootFsEventsCheckpoint {
+  volumeUuid?: string
+  lastEventId?: string
+}
 
 export interface NativeFileEvents {
   watch: (root: string, callback: (filePath: string, flags: number) => void) => () => Promise<void>
@@ -24,12 +49,23 @@ export interface MacOSFileWatchInvalidation {
   reason: 'directory-change' | 'event-loss' | 'overflow' | 'symlink-change'
 }
 
+interface MacOSFileWatcherRustBindings {
+  getFileIndexSupport?: typeof getFileIndexSupport
+  createNativeFsEventsWatcher?: typeof createNativeFsEventsWatcher
+  getFseventsVolumeCheckpoint?: typeof getFseventsVolumeCheckpoint
+}
+
 interface MacOSFileWatcherOptions {
   depth: number
   ignored: (filePath: string) => boolean
+  isExcludedAsync?: (filePath: string) => Promise<boolean>
   stabilityThresholdMs?: number
   pollIntervalMs?: number
   native?: NativeFileEvents
+  /** Optional override for tests that explicitly disable the Rust FSEvents bridge. */
+  preferRustNative?: boolean
+  /** Optional test hook to inject mock Rust FSEvents bindings without mutating module state. */
+  rustNativeBindings?: MacOSFileWatcherRustBindings
 }
 
 interface PendingFile {
@@ -51,6 +87,8 @@ export class MacOSFileWatcher extends EventEmitter {
   private readonly registrations = new Map<string, Promise<void>>()
   private readonly pending = new Map<string, PendingFile>()
   private readonly knownFiles = new Map<string, string>()
+  private readonly parentRealpathCache = new Map<string, { resolved: string; expiresAt: number }>()
+  private readonly rootCheckpoints = new Map<string, RootFsEventsCheckpoint>()
   private readonly workers = new Set<Promise<void>>()
   private readonly overflowRoots = new Map<string, number>()
   private readonly stabilityThresholdMs: number
@@ -194,8 +232,116 @@ export class MacOSFileWatcher extends EventEmitter {
     this.schedule(true)
   }
 
+  private buildRustNativeBackend(): NativeFileEvents | null {
+    if (this.options.preferRustNative === false) return null
+    const getSupport = this.options.rustNativeBindings?.getFileIndexSupport ?? getFileIndexSupport
+    const createWatcher =
+      this.options.rustNativeBindings?.createNativeFsEventsWatcher ?? createNativeFsEventsWatcher
+    const getVolumeCheckpoint =
+      this.options.rustNativeBindings?.getFseventsVolumeCheckpoint ?? getFseventsVolumeCheckpoint
+    try {
+      if (!getSupport().hasNativeFsevents) return null
+    } catch {
+      return null
+    }
+    const checkpoints = this.rootCheckpoints
+    return {
+      constants: {
+        MustScanSubDirs: RUST_FLAG_MUST_SCAN_SUBDIRS,
+        UserDropped: RUST_FLAG_USER_DROPPED,
+        KernelDropped: RUST_FLAG_KERNEL_DROPPED,
+        RootChanged: RUST_FLAG_ROOT_CHANGED
+      },
+      watch: (root, callback) => {
+        const watcher = createWatcher()
+        if (!watcher) {
+          throw new Error('Failed to create Rust NativeFsEventsWatcher')
+        }
+        const prev = checkpoints.get(root)
+        let activeVolumeUuid = prev?.volumeUuid
+        const sinceEventId = prev?.lastEventId
+        if (!activeVolumeUuid) {
+          try {
+            const probe = getVolumeCheckpoint(root)
+            activeVolumeUuid = probe.volumeUuid ?? undefined
+          } catch {
+            // Non-fatal: stream starts from Now without replay.
+          }
+        }
+        const startResult = watcher.start(
+          {
+            roots: [root],
+            ...(activeVolumeUuid ? { volumeUuid: activeVolumeUuid } : {}),
+            ...(sinceEventId ? { sinceEventId } : {}),
+            latencyMs: 50
+          },
+          (events: NativeFsEventItem[]) => {
+            for (const item of events) {
+              if (item.eventId && item.eventId !== '0') {
+                checkpoints.set(root, {
+                  volumeUuid: activeVolumeUuid,
+                  lastEventId: item.eventId
+                })
+              }
+              if (item.isHistoryDone || item.action === 'history-done') continue
+              let synthFlags = item.flags
+              if (item.action === 'must-scan') synthFlags |= RUST_FLAG_MUST_SCAN_SUBDIRS
+              else if (item.action === 'created') synthFlags |= RUST_FLAG_ITEM_CREATED
+              else if (item.action === 'removed') synthFlags |= RUST_FLAG_ITEM_REMOVED
+              else if (item.action === 'renamed') synthFlags |= RUST_FLAG_ITEM_RENAMED
+              else synthFlags |= RUST_FLAG_ITEM_MODIFIED
+
+              if (item.kind === 'dir') synthFlags |= RUST_FLAG_ITEM_IS_DIR
+              else if (item.kind === 'symlink') synthFlags |= RUST_FLAG_ITEM_IS_SYMLINK
+              else if (item.kind === 'file') synthFlags |= RUST_FLAG_ITEM_IS_FILE
+
+              callback(item.path, synthFlags)
+            }
+          }
+        )
+        if (startResult.checkpoint.volumeUuid) {
+          activeVolumeUuid = startResult.checkpoint.volumeUuid
+        }
+        if (activeVolumeUuid || startResult.checkpoint.currentEventId) {
+          const existing = checkpoints.get(root)
+          checkpoints.set(root, {
+            volumeUuid: activeVolumeUuid,
+            lastEventId:
+              existing?.lastEventId ??
+              sinceEventId ??
+              startResult.checkpoint.currentEventId ??
+              undefined
+          })
+        }
+        return async () => {
+          watcher.stop()
+        }
+      },
+      getInfo: (_filePath, eventFlags) => ({
+        event:
+          eventFlags & RUST_FLAG_ITEM_REMOVED
+            ? 'deleted'
+            : eventFlags & RUST_FLAG_ITEM_RENAMED
+              ? 'moved'
+              : eventFlags & RUST_FLAG_ITEM_CREATED
+                ? 'created'
+                : 'modified',
+        type:
+          eventFlags & RUST_FLAG_ITEM_IS_DIR
+            ? 'directory'
+            : eventFlags & RUST_FLAG_ITEM_IS_SYMLINK
+              ? 'symlink'
+              : eventFlags & RUST_FLAG_ITEM_IS_FILE
+                ? 'file'
+                : undefined
+      })
+    }
+  }
+
   private async loadNative(): Promise<NativeFileEvents> {
     if (process.platform !== 'darwin') throw new Error('Native file events require macOS')
+    const rustBackend = this.buildRustNativeBackend()
+    if (rustBackend) return rustBackend
     try {
       const moduleName = 'fsevents'
       return (await import(moduleName)) as NativeFileEvents
@@ -221,6 +367,7 @@ export class MacOSFileWatcher extends EventEmitter {
     reason: MacOSFileWatchInvalidation['reason']
   ): void {
     if (this.closed) return
+    this.parentRealpathCache.clear()
     for (const pending of this.pending.values()) {
       if (pending.path === filePath || pending.path.startsWith(`${filePath}${path.sep}`))
         this.pending.delete(pending.path)
@@ -230,6 +377,24 @@ export class MacOSFileWatcher extends EventEmitter {
       rootPath,
       reason
     } satisfies MacOSFileWatchInvalidation)
+  }
+
+  private async resolveParentRealpath(parentPath: string): Promise<string> {
+    const now = Date.now()
+    const cached = this.parentRealpathCache.get(parentPath)
+    if (cached && cached.expiresAt > now) {
+      return cached.resolved
+    }
+    const resolved = await fs.realpath(parentPath)
+    if (this.parentRealpathCache.size >= PARENT_REALPATH_CACHE_MAX) {
+      const oldest = this.parentRealpathCache.keys().next().value
+      if (oldest !== undefined) this.parentRealpathCache.delete(oldest)
+    }
+    this.parentRealpathCache.set(parentPath, {
+      resolved,
+      expiresAt: now + PARENT_REALPATH_CACHE_TTL_MS
+    })
+    return resolved
   }
 
   private isCurrent(pending: PendingFile, revision: number): boolean {
@@ -286,12 +451,21 @@ export class MacOSFileWatcher extends EventEmitter {
 
   private async inspect(pending: PendingFile): Promise<void> {
     const revision = pending.revision
+    if (this.options.isExcludedAsync) {
+      const excluded = await this.options.isExcludedAsync(pending.path).catch(() => false)
+      if (!this.isCurrent(pending, revision)) return
+      if (excluded) {
+        this.pending.delete(pending.path)
+        return
+      }
+    }
     let stats
     try {
       const parentPath = path.dirname(pending.physicalPath)
-      const resolvedParent = await fs.realpath(parentPath)
+      const resolvedParent = await this.resolveParentRealpath(parentPath)
       if (!this.isCurrent(pending, revision)) return
       if (resolvedParent !== parentPath) {
+        this.parentRealpathCache.delete(parentPath)
         this.invalidate(path.dirname(pending.path), pending.rootPath, 'symlink-change')
         return
       }
@@ -346,8 +520,9 @@ export class MacOSFileWatcher extends EventEmitter {
       if (previous !== fingerprint)
         this.emit(previous === undefined ? pending.event : 'change', pending.path)
     } else {
-      pending.due =
-        now + Math.min(this.pollIntervalMs, this.stabilityThresholdMs - (now - pending.stableSince))
+      // Single settle check after the remaining stabilityThresholdMs instead of polling
+      // fs.lstat + fs.realpath every 100ms (eliminates 6x stat polling overhead).
+      pending.due = now + Math.max(1, this.stabilityThresholdMs - (now - pending.stableSince))
     }
   }
 
@@ -357,6 +532,7 @@ export class MacOSFileWatcher extends EventEmitter {
     if (this.timer) clearTimeout(this.timer)
     this.pending.clear()
     this.knownFiles.clear()
+    this.parentRealpathCache.clear()
     this.overflowRoots.clear()
     this.closing = this.stop()
     return this.closing

@@ -76,11 +76,10 @@ const defaultTuffGatherOptions: Required<ITuffGatherOptions> = {
   taskTimeoutMs: 3000,
   // Layered search options
   fastLayerTimeoutMs: 80,
-  deferredLayerDelayMs: 50,
-  // Sized to the fast provider count plus dynamically promoted fast-ready providers
-  // (e.g. file-provider backed by Rust NativeFileArena). Leaving headroom ensures no fast
-  // provider queues behind another wave inside the 80ms window.
-  fastLayerConcurrency: 10,
+  deferredLayerDelayMs: 0,
+  // Sized to cover all fast providers (apps, plugins, features, files via Rust NativeFileArena,
+  // conversations, clipboard, etc.) in a single wave without queueing.
+  fastLayerConcurrency: 12,
   deferredLayerConcurrency: 2
 }
 
@@ -485,8 +484,10 @@ function createLayeredSearchController(
     // ==================== DEFERRED LAYER ====================
     if (hasPendingSearch && !isAborted) {
       if (deferredProviders.length > 0) {
-        // Delay to let UI render fast layer results
-        await delay(deferredLayerDelayMs)
+        // Skip the deferred delay floor when fast providers already completed early.
+        if (deferredLayerDelayMs > 0 && (!fastLayerOutcome || fastLayerOutcome.didTimeout)) {
+          await delay(deferredLayerDelayMs)
+        }
 
         if (isAborted) {
           return countItems(allResults)

@@ -272,3 +272,39 @@ describe('searchConversations excerpt', () => {
     expect(LONE_SURROGATE.test(excerpt)).toBe(false)
   })
 })
+
+describe('searchConversations in-memory index and AbortSignal', () => {
+  it('returns empty immediately when aborted and invalidates cache on store mutations', async () => {
+    const store = await loadStore()
+    await store.saveConversation({
+      id: 'conv-cache-1',
+      projectId: null,
+      title: 'Initial Alpha Thread',
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          content: 'discussing quantum widgets',
+          status: 'complete'
+        }
+      ]
+    })
+
+    // First query warms the per-DB in-memory index
+    expect((await store.searchConversations('quantum')).map((h) => h.id)).toEqual(['conv-cache-1'])
+
+    // Aborted signal short-circuits immediately
+    const controller = new AbortController()
+    controller.abort()
+    expect(await store.searchConversations('quantum', 6, { signal: controller.signal })).toEqual([])
+
+    // Rename invalidates cache immediately
+    await store.renameConversation('conv-cache-1', 'Renamed Beta Thread')
+    expect((await store.searchConversations('beta')).map((h) => h.id)).toEqual(['conv-cache-1'])
+    expect((await store.searchConversations('alpha')).map((h) => h.id)).toEqual([])
+
+    // Delete invalidates cache immediately
+    await store.deleteConversation('conv-cache-1')
+    expect(await store.searchConversations('beta')).toEqual([])
+  })
+})

@@ -1394,7 +1394,7 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
     sourceId: string,
     records: UpsertFileRecord[],
     items: SearchIndexItem[],
-    options: { legacyItemIds?: readonly string[] } = {}
+    options: { legacyItemIds?: readonly string[]; skipVisibilityBarrier?: boolean } = {}
   ): Promise<SearchIndexPersistAndIndexResult> {
     const writer = this.resolveWriter(sourceId)
     if (!writer.persistAndApplyProviderItems) {
@@ -1407,10 +1407,15 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
       options.legacyItemIds
     )
     const visibilityStartedAt = performance.now()
-    const commit = await this.publishCommit(sourceId, 'index', writer.mode, result.affectedItems, [
-      ...items.map((item) => item.itemId),
-      ...(options.legacyItemIds ?? [])
-    ])
+    const isBulkIngestion = options.skipVisibilityBarrier ?? records.length >= 20
+    const commit = await this.publishCommit(
+      sourceId,
+      'index',
+      writer.mode,
+      result.affectedItems,
+      [...items.map((item) => item.itemId), ...(options.legacyItemIds ?? [])],
+      { skipVisibilityBarrier: isBulkIngestion }
+    )
     return {
       persistedCount: result.persistedCount,
       commit,
@@ -1532,13 +1537,21 @@ export class SourceScopedIndexWriterRouter implements SearchIndexMutationWriter 
     kind: SearchIndexMutationKind,
     writer: SearchIndexWriterMode,
     affectedItems: number,
-    itemIds: readonly string[]
+    itemIds: readonly string[],
+    options: { skipVisibilityBarrier?: boolean } = {}
   ): Promise<SearchIndexWriterCommit> {
     if (affectedItems <= 0) {
       return this.buildCommit(sourceId, kind, writer, affectedItems, null)
     }
 
     const request = { sourceId, kind, itemIds }
+    if (options.skipVisibilityBarrier) {
+      // During bulk ingestion, avoid blocking every 500-row transaction on a synchronous reader
+      // visibility probe; mark committed immediately and coalesce a non-blocking visibility check.
+      const payload = this.commitHub.markCommitted([sourceId])
+      this.scheduleVisibilityRetry(request)
+      return this.buildCommit(sourceId, kind, writer, affectedItems, payload)
+    }
     try {
       await this.options.visibilityBarrier.waitUntilReadable(request)
       return this.buildCommit(

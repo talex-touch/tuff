@@ -4,7 +4,7 @@ import type { ScheduleOptions } from '../../../db/db-write-scheduler'
 import { sql } from 'drizzle-orm'
 import { DbWriteDroppedError, dbWriteScheduler } from '../../../db/db-write-scheduler'
 import { scheduleDbWrite } from '../../../db/db-write'
-import { itemUsageStats } from '../../../db/schema'
+import { itemUsageStats, usageLogs } from '../../../db/schema'
 import { createLogger } from '../../../utils/logger'
 
 const usageStatsQueueLog = createLogger('UsageStatsQueue')
@@ -24,6 +24,9 @@ export interface UsageStatsQueueOptions {
   criticalPressureQueueDepth?: number
   highPressureSearchSampleRate?: number
   criticalPressureSearchSampleRate?: number
+  searchLogFlushDelayMs?: number
+  searchLogFlushBatchSize?: number
+  searchLogMaxPending?: number
 }
 
 const DEFAULT_OPTIONS: Required<UsageStatsQueueOptions> = {
@@ -32,7 +35,10 @@ const DEFAULT_OPTIONS: Required<UsageStatsQueueOptions> = {
   highPressureQueueDepth: 8,
   criticalPressureQueueDepth: 16,
   highPressureSearchSampleRate: 0.3,
-  criticalPressureSearchSampleRate: 0.1
+  criticalPressureSearchSampleRate: 0.1,
+  searchLogFlushDelayMs: 2_000,
+  searchLogFlushBatchSize: 32,
+  searchLogMaxPending: 500
 }
 
 /**
@@ -56,6 +62,10 @@ export class UsageStatsQueue {
   private searchFlushTimer: NodeJS.Timeout | null = null
   private pendingSearchEvents = 0
   private searchFlushing = false
+  private readonly pendingSearchLogs: Array<typeof schema.usageLogs.$inferInsert> = []
+  private searchLogFlushTimer: NodeJS.Timeout | null = null
+  private searchLogFlushPromise: Promise<void> | null = null
+  private searchLogClearGeneration = 0
 
   /**
    * Bumped by clear(). A flush captures it before awaiting and refuses to merge its snapshot back
@@ -134,6 +144,111 @@ export class UsageStatsQueue {
     } else {
       this.scheduleSearchFlush()
     }
+  }
+
+  /**
+   * Buffer a search-session `usage_logs` row off the keystroke hot path and flush it in a single
+   * async batch insert via `scheduleDbWrite`.
+   */
+  enqueueSearchLog(entry: typeof schema.usageLogs.$inferInsert): void {
+    if (this.pendingSearchLogs.length >= this.options.searchLogMaxPending) {
+      this.pendingSearchLogs.shift()
+    }
+    this.pendingSearchLogs.push(entry)
+
+    if (this.pendingSearchLogs.length >= this.options.searchLogFlushBatchSize) {
+      this.clearSearchLogTimer()
+      this.scheduleSearchLogFlush(0)
+    } else {
+      this.scheduleSearchLogFlush()
+    }
+  }
+
+  private clearSearchLogTimer(): void {
+    if (this.searchLogFlushTimer) {
+      clearTimeout(this.searchLogFlushTimer)
+      this.searchLogFlushTimer = null
+    }
+  }
+
+  private scheduleSearchLogFlush(delayMs = this.options.searchLogFlushDelayMs): void {
+    if (
+      this.searchLogFlushTimer ||
+      this.searchLogFlushPromise ||
+      this.pendingSearchLogs.length === 0
+    ) {
+      return
+    }
+    this.searchLogFlushTimer = setTimeout(() => {
+      this.searchLogFlushTimer = null
+      void this.flushSearchLogs()
+    }, delayMs)
+    this.searchLogFlushTimer.unref?.()
+  }
+
+  async flushSearchLogs(): Promise<void> {
+    while (this.searchLogFlushPromise) {
+      await this.searchLogFlushPromise
+    }
+    if (this.pendingSearchLogs.length === 0) return
+
+    const generation = this.searchLogClearGeneration
+    const batch = this.pendingSearchLogs.splice(0, this.pendingSearchLogs.length)
+    let run: Promise<void> | null = null
+    run = (async () => {
+      try {
+        await scheduleDbWrite(
+          'usage-logs.search.flush',
+          async () => {
+            if (generation !== this.searchLogClearGeneration) return
+            if (batch.length === 0) return
+            await this.db.insert(usageLogs).values(batch)
+          },
+          {
+            priority: 'best_effort',
+            dropPolicy: 'drop',
+            maxQueueWaitMs: 10_000
+          }
+        )
+      } catch (error) {
+        const isDropped =
+          error instanceof DbWriteDroppedError ||
+          (error instanceof Error && error.name === 'DbWriteDroppedError')
+        if (isDropped) {
+          usageStatsQueueLog.debug('Search usage log flush dropped under queue pressure', {
+            meta: { count: batch.length }
+          })
+        } else if (generation !== this.searchLogClearGeneration) {
+          usageStatsQueueLog.debug('Search usage log flush failed after a clear; batch discarded', {
+            meta: { count: batch.length }
+          })
+        } else {
+          usageStatsQueueLog.error('Failed to flush search usage logs', {
+            error,
+            meta: { count: batch.length }
+          })
+        }
+      }
+    })().finally(() => {
+      if (this.searchLogFlushPromise === run) {
+        this.searchLogFlushPromise = null
+      }
+      if (this.pendingSearchLogs.length > 0) {
+        this.scheduleSearchLogFlush()
+      }
+    })
+    this.searchLogFlushPromise = run
+    await run
+  }
+
+  clearSearchLogs(): void {
+    this.clearSearchLogTimer()
+    this.pendingSearchLogs.length = 0
+    this.searchLogClearGeneration += 1
+  }
+
+  getSearchLogQueueSize(): number {
+    return this.pendingSearchLogs.length
   }
 
   private scheduleSearchFlush(): void {
@@ -280,6 +395,10 @@ export class UsageStatsQueue {
   }
 
   async forceFlush(): Promise<void> {
+    this.clearSearchLogTimer()
+    while (this.pendingSearchLogs.length > 0 || this.searchLogFlushPromise) {
+      await this.flushSearchLogs()
+    }
     if (this.searchFlushTimer) {
       clearTimeout(this.searchFlushTimer)
       this.searchFlushTimer = null
@@ -292,6 +411,7 @@ export class UsageStatsQueue {
   }
 
   clear(): void {
+    this.clearSearchLogs()
     if (this.searchFlushTimer) {
       clearTimeout(this.searchFlushTimer)
       this.searchFlushTimer = null

@@ -64,6 +64,12 @@ export interface FileProviderIndexFlushExecutorServiceDeps {
   indexEmbeddings?: (
     entries: IndexWorkerFileResult[]
   ) => Promise<FileProviderEmbeddingIndexOutcome | void>
+  /**
+   * Non-blocking async embedding handoff (preferred over synchronous `indexEmbeddings`).
+   * Enqueues committed entries into `EmbeddingBatchCoordinator` so FTS flush/commit throughput
+   * never blocks on neural embedding inference.
+   */
+  enqueueEmbeddings?: (entries: IndexWorkerFileResult[]) => void
   logDebug: (message: string, meta?: Record<string, unknown>) => void
   waitForCapacity?: (maxQueued: number) => Promise<void>
   now?: () => number
@@ -82,6 +88,7 @@ export class FileProviderIndexFlushExecutorService {
   private readonly buildPersistEntries: FileProviderIndexFlushExecutorServiceDeps['buildPersistEntries']
   private readonly publishRecords: FileProviderIndexFlushExecutorServiceDeps['publishRecords']
   private readonly indexEmbeddings: FileProviderIndexFlushExecutorServiceDeps['indexEmbeddings']
+  private readonly enqueueEmbeddings: FileProviderIndexFlushExecutorServiceDeps['enqueueEmbeddings']
   private readonly logDebug: FileProviderIndexFlushExecutorServiceDeps['logDebug']
   private readonly waitForCapacity: NonNullable<
     FileProviderIndexFlushExecutorServiceDeps['waitForCapacity']
@@ -120,6 +127,7 @@ export class FileProviderIndexFlushExecutorService {
       }
     }
     this.indexEmbeddings = deps.indexEmbeddings
+    this.enqueueEmbeddings = deps.enqueueEmbeddings
     this.logDebug = deps.logDebug
     this.waitForCapacity =
       deps.waitForCapacity ?? ((maxQueued) => dbWriteScheduler.waitForCapacity(maxQueued))
@@ -188,18 +196,22 @@ export class FileProviderIndexFlushExecutorService {
         const indexedItems = stage.indexedItems
         assertFlushAllowed()
         // Embeddings are generated only for rows that actually committed, and only after
-        // publishing: a metered provider call must never block the results reaching the UI,
-        // and a failure here must not fail an otherwise-good flush.
-        if (!stage.embeddingsComplete && this.indexEmbeddings && committedEntries.length > 0) {
-          try {
-            const outcome = await this.indexEmbeddings(committedEntries)
-            if (outcome) stage.retryFileIds = new Set(outcome.retryFileIds)
-          } catch (error) {
-            if (error instanceof IndexMaintenanceDeferredError) throw error
-            deps.recordStorageFailure?.(error)
-            this.logDebug('Embedding indexing failed for flushed batch', {
-              error: error instanceof Error ? error.message : String(error)
-            })
+        // publishing. Prefer async handoff (`enqueueEmbeddings` -> `EmbeddingBatchCoordinator`)
+        // so FTS flush commits never stall waiting on neural inference.
+        if (!stage.embeddingsComplete && committedEntries.length > 0) {
+          if (this.enqueueEmbeddings) {
+            this.enqueueEmbeddings(committedEntries)
+          } else if (this.indexEmbeddings) {
+            try {
+              const outcome = await this.indexEmbeddings(committedEntries)
+              if (outcome) stage.retryFileIds = new Set(outcome.retryFileIds)
+            } catch (error) {
+              if (error instanceof IndexMaintenanceDeferredError) throw error
+              deps.recordStorageFailure?.(error)
+              this.logDebug('Embedding indexing failed for flushed batch', {
+                error: error instanceof Error ? error.message : String(error)
+              })
+            }
           }
         }
         stage.embeddingsComplete = true

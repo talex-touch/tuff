@@ -1,8 +1,12 @@
 import type * as schema from '../../../db/schema'
+import type { UsageBehaviorRow } from '../../../db/utils'
 import { performance } from 'node:perf_hooks'
 import { createLogger } from '../../../utils/logger'
 
 const usageStatsCacheLog = createLogger('UsageStatsCache')
+
+const DEFAULT_BEHAVIOR_TTL_MS = 5 * 60 * 1000
+const DEFAULT_BEHAVIOR_ABSENCE_TTL_MS = 60 * 1000
 
 /**
  * Usage stats cache entry
@@ -13,16 +17,25 @@ interface CacheEntry {
   timestamp: number
 }
 
+interface BehaviorCacheEntry {
+  /** null marks a key known to have no dated execution behavior inside the window. */
+  data: UsageBehaviorRow | null
+  timestamp: number
+}
+
 /**
  * LRU Cache for usage stats to optimize query performance
  */
 export class UsageStatsCache {
   private cache = new Map<string, CacheEntry>()
+  private behaviorCache = new Map<string, BehaviorCacheEntry>()
   private readonly maxSize: number
   private readonly ttl: number // Time to live in milliseconds
 
   /** Negative entries expire sooner than real rows; see markAbsent. */
   private readonly absenceTtl: number
+  private readonly behaviorTtl: number
+  private readonly behaviorAbsenceTtl: number
 
   /**
    * Bumped by `invalidate`/`clear`. A caller that read the database captures it before awaiting
@@ -35,11 +48,19 @@ export class UsageStatsCache {
    */
   private generation = 0
 
-  constructor(maxSize = 10000, ttl = 15 * 60 * 1000, absenceTtl = 30 * 1000) {
+  constructor(
+    maxSize = 10000,
+    ttl = 15 * 60 * 1000,
+    absenceTtl = 30 * 1000,
+    behaviorTtl = DEFAULT_BEHAVIOR_TTL_MS,
+    behaviorAbsenceTtl = DEFAULT_BEHAVIOR_ABSENCE_TTL_MS
+  ) {
     // 15 minutes default TTL
     this.maxSize = maxSize
     this.ttl = ttl
     this.absenceTtl = absenceTtl
+    this.behaviorTtl = behaviorTtl
+    this.behaviorAbsenceTtl = behaviorAbsenceTtl
   }
 
   /** The current invalidation generation; pass to `setBatch` to make a write conditional. */
@@ -184,12 +205,85 @@ export class UsageStatsCache {
     return entry.data === null ? this.absenceTtl : this.ttl
   }
 
+  private behaviorTtlFor(entry: BehaviorCacheEntry): number {
+    if (!entry.data || (entry.data.executeCount <= 0 && entry.data.executeCount30 <= 0)) {
+      return this.behaviorAbsenceTtl
+    }
+    return this.behaviorTtl
+  }
+
+  private writeBehaviorEntry(key: string, data: UsageBehaviorRow | null, timestamp: number): void {
+    if (this.behaviorCache.size >= this.maxSize && !this.behaviorCache.has(key)) {
+      const oldest = this.behaviorCache.keys().next().value
+      if (oldest !== undefined) {
+        this.behaviorCache.delete(oldest)
+      }
+    }
+    this.behaviorCache.delete(key)
+    this.behaviorCache.set(key, { data, timestamp })
+  }
+
+  getBehaviorBatch(
+    keys: ReadonlyArray<{ sourceId: string; itemId: string }>,
+    now = Date.now()
+  ): {
+    hits: Map<string, UsageBehaviorRow>
+    missingKeys: Array<{ sourceId: string; itemId: string }>
+  } {
+    const hits = new Map<string, UsageBehaviorRow>()
+    const missingKeys: Array<{ sourceId: string; itemId: string }> = []
+    const seenMissing = new Set<string>()
+
+    for (const key of keys) {
+      const composite = this.getKey(key.sourceId, key.itemId)
+      const entry = this.behaviorCache.get(composite)
+      if (entry) {
+        const age = now - entry.timestamp
+        if (age >= 0 && age <= this.behaviorTtlFor(entry)) {
+          this.behaviorCache.delete(composite)
+          this.behaviorCache.set(composite, entry)
+          if (entry.data) {
+            hits.set(composite, entry.data)
+          }
+          continue
+        }
+        this.behaviorCache.delete(composite)
+      }
+
+      if (!seenMissing.has(composite)) {
+        seenMissing.add(composite)
+        missingKeys.push({ sourceId: key.sourceId, itemId: key.itemId })
+      }
+    }
+
+    return { hits, missingKeys }
+  }
+
+  setBehaviorBatch(rows: readonly UsageBehaviorRow[], generation?: number, now = Date.now()): void {
+    if (generation !== undefined && generation !== this.generation) return
+    for (const row of rows) {
+      this.writeBehaviorEntry(this.getKey(row.sourceId, row.itemId), row, now)
+    }
+  }
+
+  markBehaviorAbsent(
+    keys: ReadonlyArray<{ sourceId: string; itemId: string }>,
+    generation?: number,
+    now = Date.now()
+  ): void {
+    if (generation !== undefined && generation !== this.generation) return
+    for (const key of keys) {
+      this.writeBehaviorEntry(this.getKey(key.sourceId, key.itemId), null, now)
+    }
+  }
+
   /**
-   * Invalidate cache entry
+   * Invalidate cache entry (both cumulative stats and dated behavior evidence)
    */
   invalidate(sourceId: string, itemId: string): void {
     const key = this.getKey(sourceId, itemId)
     this.cache.delete(key)
+    this.behaviorCache.delete(key)
     this.generation += 1
   }
 
@@ -198,6 +292,7 @@ export class UsageStatsCache {
    */
   clear(): void {
     this.cache.clear()
+    this.behaviorCache.clear()
     this.generation += 1
   }
 
@@ -317,4 +412,49 @@ export async function getUsageStatsBatchCached(
   })
 
   return result
+}
+
+/**
+ * Cached wrapper for `DbUtils.getUsageBehaviorBatch`, backed by the unified `UsageStatsCache`
+ * generation and LRU eviction lifecycle so execute invalidations drop both stats and behavior
+ * atomically.
+ */
+export async function getUsageBehaviorBatchCached(
+  dbUtils: {
+    getUsageBehaviorBatch: (
+      keys: Array<{ sourceId: string; itemId: string }>
+    ) => Promise<UsageBehaviorRow[]>
+  },
+  cache: UsageStatsCache,
+  keys: ReadonlyArray<{ sourceId: string; itemId: string }>
+): Promise<Map<string, UsageBehaviorRow>> {
+  if (keys.length === 0) return new Map()
+
+  const { hits, missingKeys } = cache.getBehaviorBatch(keys)
+  if (missingKeys.length === 0) {
+    return hits
+  }
+
+  const generation = cache.getGeneration()
+  const fetched = await dbUtils.getUsageBehaviorBatch(missingKeys)
+  const fetchedAt = Date.now()
+  const returnedKeys = new Set<string>()
+
+  for (const row of fetched) {
+    const composite = cache.getKey(row.sourceId, row.itemId)
+    returnedKeys.add(composite)
+    hits.set(composite, row)
+  }
+
+  if (generation === cache.getGeneration()) {
+    cache.setBehaviorBatch(fetched, generation, fetchedAt)
+    const absentKeys = missingKeys.filter(
+      ({ sourceId, itemId }) => !returnedKeys.has(cache.getKey(sourceId, itemId))
+    )
+    if (absentKeys.length > 0) {
+      cache.markBehaviorAbsent(absentKeys, generation, fetchedAt)
+    }
+  }
+
+  return hits
 }

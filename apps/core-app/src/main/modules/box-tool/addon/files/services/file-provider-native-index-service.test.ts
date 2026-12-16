@@ -892,10 +892,14 @@ describe('FileProviderNativeBridge mutation routing', () => {
       })
       expect(markCommitted).toHaveBeenLastCalledWith([])
 
-      // 5. Suppressed while content indexing is enabled or shutting down.
+      // 5. Continues publishing while content indexing is enabled (always-on arena), suppressed while shutting down.
       markCommitted.mockClear()
       contentIndexingEnabled = true
       emitMutation({ kind: 'full-scan' })
+      expect(markCommitted).toHaveBeenCalledTimes(1)
+      expect(markCommitted).toHaveBeenLastCalledWith(['file-provider'])
+
+      markCommitted.mockClear()
       contentIndexingEnabled = false
       shuttingDown = true
       emitMutation({ kind: 'full-scan' })

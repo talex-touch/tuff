@@ -42,8 +42,8 @@ describe('SearchIndexService provider replacement transactions', () => {
 
       await client.execute(`
         CREATE TRIGGER reject_atomic_provider_apply
-        BEFORE INSERT ON search_keyword_postings
-        WHEN (SELECT item_id FROM search_index_meta WHERE doc_id = NEW.doc_id) = 'file:atomic-new'
+        BEFORE INSERT ON search_index_meta
+        WHEN NEW.item_id = 'file:atomic-new'
         BEGIN
           SELECT RAISE(ABORT, 'atomic provider apply blocked');
         END
@@ -62,7 +62,7 @@ describe('SearchIndexService provider replacement transactions', () => {
             ],
             ['file:old']
           )
-        ).rejects.toThrow('Failed query: INSERT INTO search_keyword_postings')
+        ).rejects.toThrow('Failed query: INSERT INTO search_index_meta')
         await expect(service.countByProvider('file-provider')).resolves.toBe(1)
         await expect(service.search('file-provider', 'old-visible')).resolves.toEqual([
           expect.objectContaining({ itemId: 'file:old' })

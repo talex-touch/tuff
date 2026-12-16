@@ -286,27 +286,27 @@ describe('SearchIndexService read executor parity', () => {
 
       expect(results).toEqual([{ itemId: 'item:network', overlapCount: 2 }])
 
-      // Five bigrams, five probes: each one pinned to the provider+keyword index, scoped to the
-      // caller's provider, and bounded by the caller's limit.
-      expect(reads).toHaveLength(5)
-      const seeds = reads.map((read) =>
-        read.params.find(
-          (param): param is string => typeof param === 'string' && param.startsWith('ng:')
+      // Five bigrams batched into a single multi-seek read pinned to the provider+keyword index,
+      // scoped to the caller's provider, and bounded by the caller's limit.
+      expect(reads).toHaveLength(1)
+      const probe = reads[0]!
+      const seeds = Array.from(
+        new Set(
+          probe.params.filter(
+            (param): param is string => typeof param === 'string' && param.startsWith('ng:')
+          )
         )
       )
       expect([...seeds].sort()).toEqual(['ng:ch', 'ng:ho', 'ng:me', 'ng:or', 'ng:rm'])
-      for (const read of reads) {
-        expect(read.sql).toContain('INDEXED BY idx_keyword_mappings_provider_keyword')
-        expect(read.params).toContain(PROVIDER)
-        expect(read.params).toContain(50)
-      }
+      expect(probe.sql).toContain('INDEXED BY idx_keyword_mappings_provider_keyword')
+      expect(probe.params).toContain(PROVIDER)
+      expect(probe.params).toContain(50)
 
       // The statement actually executed searches through those indexes in both layouts: the
       // postings key, the meta doc id index for the item id, and the pinned legacy index. A plan
-      // that walked the provider is the regression the pin exists to prevent — and the 200
+      // that walked any real table is the regression the pin exists to prevent — and the 200
       // neighbouring rows sharing these same keywords are what makes dropping the provider scope
       // visible above.
-      const probe = reads[0]!
       const plan = await readerClient.execute({
         sql: `EXPLAIN QUERY PLAN ${probe.sql}`,
         args: probe.params
@@ -315,7 +315,9 @@ describe('SearchIndexService read executor parity', () => {
       expect(details).toContain('SEARCH p USING PRIMARY KEY (provider_id=? AND keyword=?)')
       expect(details).toContain('SEARCH m USING INDEX idx_search_index_meta_doc_id (doc_id=?)')
       expect(details).toContain('USING INDEX idx_keyword_mappings_provider_keyword')
-      expect(details).not.toMatch(/\bSCAN\b/)
+      expect(details).not.toMatch(
+        /\bSCAN\s+(?:search_keyword_postings|search_index_meta|keyword_mappings|p|m)\b/
+      )
     })
   })
 
@@ -342,16 +344,18 @@ describe('SearchIndexService read executor parity', () => {
       expect(loaded[0]?.file.path).toBe('/tmp/test.txt')
       expect(loaded[0]?.extensionKey).toBe('customKey')
       expect(loaded[0]?.extensionValue).toBe('customValue')
-      expect(reads).toHaveLength(1)
+      // Split into two queries (files+FTS, then file_extensions) to avoid N-way content cloning.
+      expect(reads).toHaveLength(2)
       expect(reads[0]?.sql).toContain('FROM files f')
-      expect(reads[0]?.sql).toContain('LEFT JOIN file_extensions fe')
+      expect(reads[0]?.sql).not.toContain('LEFT JOIN file_extensions fe')
+      expect(reads[1]?.sql).toContain('FROM file_extensions fe')
       expect(loaded).toEqual(fallback)
 
       reads.length = 0
       const byIds = await reader.loadFileCandidatesByIds([1])
       expect(byIds).toHaveLength(1)
       expect(byIds[0]?.file.id).toBe(1)
-      expect(reads).toHaveLength(1)
+      expect(reads).toHaveLength(2)
       expect(byIds).toEqual(fallback)
 
       // Plan C hydration: when files.content is NULL, candidate reads fall back to search_index via

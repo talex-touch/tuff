@@ -334,11 +334,12 @@ describe('durable orphan discovery identity convergence', () => {
       expect(
         (await search.search('file-provider', 'protectednewtitle')).map((row) => row.itemId)
       ).toEqual([replaced])
+      // File-provider keyword postings are retired in favor of Rust NativeFileArena.
       expect(
         (await search.lookupByKeywords('file-provider', ['protectednewtitle'])).get(
           'protectednewtitle'
         )
-      ).toEqual([{ itemId: replaced, priority: 1.25 }])
+      ).toBeUndefined()
       expect(
         (await search.search('other-provider', 'foreignsharedtitle')).map((row) => row.itemId)
       ).toEqual([shared])
