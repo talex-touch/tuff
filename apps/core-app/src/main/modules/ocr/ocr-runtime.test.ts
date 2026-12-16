@@ -159,4 +159,34 @@ describe('recognizeOcrSourceIsolated', () => {
     expect(runtimeMocks.recognizeImageTextViaRustHelper).not.toHaveBeenCalled()
     expect(runtimeMocks.recognizeImageTextIsolated).toHaveBeenCalledOnce()
   })
+
+  it('forwards quality hint to the binary-framed warm Rust OCR helper when specified', async () => {
+    runtimeMocks.getRustOcrHelperStatus.mockReturnValue({
+      available: true,
+      helperPath: '/tmp/tuff-native-ocr'
+    })
+    runtimeMocks.recognizeImageTextViaRustHelper.mockResolvedValue({
+      text: 'fast ocr',
+      engine: 'apple-vision',
+      durationMs: 12
+    })
+
+    const result = await recognizeOcrSourceIsolated({
+      source: { type: 'file', filePath: '/tmp/live.png' },
+      quality: 'fast',
+      decodeBuffer: vi.fn()
+    })
+
+    expect(result.text).toBe('fast ocr')
+    expect(runtimeMocks.recognizeImageTextViaRustHelper).toHaveBeenCalledWith(
+      {
+        filePath: '/tmp/live.png',
+        languageHint: undefined,
+        includeLayout: undefined,
+        maxBlocks: 120,
+        quality: 'fast'
+      },
+      undefined
+    )
+  })
 })

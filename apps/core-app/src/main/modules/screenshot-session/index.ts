@@ -118,6 +118,8 @@ export class ScreenshotSessionModule extends BaseModule {
 
   private transport: ITuffTransportMain | null = null
   private manager: ScreenshotSessionManager | null = null
+  private windowFactory: ElectronScreenshotWindowFactory | null = null
+  private prewarmTimer: NodeJS.Timeout | null = null
   private readonly disposers: Array<() => void> = []
 
   constructor() {
@@ -128,9 +130,11 @@ export class ScreenshotSessionModule extends BaseModule {
     const runtime = resolveMainRuntime(ctx, 'ScreenshotSessionModule.onInit')
     this.transport = runtime.transport
     const service = getNativeScreenshotService()
+    const windowFactory = createWindowFactory()
+    this.windowFactory = windowFactory
     this.manager = new ScreenshotSessionManager({
       service,
-      windowFactory: createWindowFactory(),
+      windowFactory,
       saveResource: async (resource, parentWebContentsId) => {
         const options: Electron.SaveDialogOptions = {
           title: t('nativeDialogs.files.saveScreenshot'),
@@ -169,12 +173,30 @@ export class ScreenshotSessionModule extends BaseModule {
       }
     )
     screenshotSessionLog.success('Screenshot session module initialized')
+    // Opportunistically prewarm a hidden lightweight overlay window after startup settles so
+    // the first hotkey press skips cold BrowserWindow creation.
+    this.prewarmTimer = setTimeout(() => {
+      this.prewarmTimer = null
+      try {
+        const primary = screen.getPrimaryDisplay?.()
+        this.windowFactory?.prewarm(primary?.bounds)
+      } catch {
+        // Ignore prewarm failures in headless or early environments.
+      }
+    }, 2_000)
+    this.prewarmTimer.unref?.()
   }
 
   async onDestroy(_ctx: ModuleDestroyContext<TalexEvents>): Promise<void> {
+    if (this.prewarmTimer) {
+      clearTimeout(this.prewarmTimer)
+      this.prewarmTimer = null
+    }
     shortcutModule.unregisterMainShortcut(SCREENSHOT_SHORTCUT_ID)
     for (const dispose of this.disposers.splice(0)) dispose()
     await this.manager?.dispose()
+    this.windowFactory?.dispose()
+    this.windowFactory = null
     if (activeManager === this.manager) activeManager = null
     this.manager = null
     this.transport = null

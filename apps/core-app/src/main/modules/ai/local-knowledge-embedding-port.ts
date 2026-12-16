@@ -52,10 +52,16 @@ export interface KnowledgeEmbeddingPort {
     text: string,
     options?: KnowledgeEmbeddingRequestOptions
   ): Promise<RawKnowledgeEmbeddingResult>
+  /** Optional batched embedding generation for multi-chunk indexing. */
+  embedBatch?(
+    texts: readonly string[],
+    options?: KnowledgeEmbeddingRequestOptions
+  ): Promise<RawKnowledgeEmbeddingResult[]>
 }
 
 export interface LocalRuntimeKnowledgeEmbeddingPortOptions {
-  readonly getRuntime?: () => Pick<LocalEmbeddingRuntime, 'isReady' | 'generate'>
+  readonly getRuntime?: () => Pick<LocalEmbeddingRuntime, 'isReady' | 'generate'> &
+    Partial<Pick<LocalEmbeddingRuntime, 'generateBatch'>>
   /**
    * Optional host-governed local embedding invoker (for example `tuffIntelligence.embedding.generate`
    * with `metadata: { localEmbeddingRuntime: 'llama.cpp' }`). Must never fall back to cloud providers.
@@ -355,6 +361,57 @@ export function createLocalRuntimeKnowledgeEmbeddingPort(
         vector: generated.vector,
         model: generated.model || LOCAL_EMBEDDING_MODEL_KEY
       })
+    },
+    async embedBatch(
+      texts: readonly string[],
+      requestOptions: KnowledgeEmbeddingRequestOptions = {}
+    ): Promise<KnowledgeEmbeddingResult[]> {
+      if (!isAvailable()) {
+        throw new Error('LOCAL_KNOWLEDGE_EMBEDDING_UNAVAILABLE')
+      }
+      if (texts.length === 0) return []
+      const purpose = requestOptions.purpose ?? 'document'
+      const priority = purpose === 'query' ? 'interactive' : 'background'
+      const prefix = purpose === 'query' ? 'task: search result | query: ' : ''
+      const maxBodyChars = Math.max(1, maxInputChars - prefix.length)
+      const promptInputs = texts.map((text) => {
+        const trimmed = String(text || '').trim()
+        if (!trimmed) {
+          throw new Error('LOCAL_KNOWLEDGE_EMBEDDING_EMPTY_TEXT')
+        }
+        return `${prefix}${trimmed.slice(0, maxBodyChars)}`
+      })
+
+      const runtime = resolveRuntime()
+      if (!options.invokeLocalEmbedding && typeof runtime.generateBatch === 'function') {
+        const batch = await runWithEmbeddingPriority(priority, async () =>
+          runtime.generateBatch!(promptInputs, requestOptions.signal)
+        )
+        return batch.map((raw) =>
+          normalizeEmbeddingResult({
+            vector: raw.vectorFloat32 ?? raw.vector,
+            model: raw.modelKey || LOCAL_EMBEDDING_MODEL_KEY
+          })
+        )
+      }
+
+      const results: KnowledgeEmbeddingResult[] = []
+      for (const promptInput of promptInputs) {
+        const generated = await runWithEmbeddingPriority(priority, async () => {
+          if (options.invokeLocalEmbedding) {
+            return await options.invokeLocalEmbedding(promptInput, requestOptions.signal)
+          }
+          const raw = await runtime.generate(promptInput, requestOptions.signal)
+          return { vector: raw.vectorFloat32 ?? raw.vector, model: raw.modelKey }
+        })
+        results.push(
+          normalizeEmbeddingResult({
+            vector: generated.vector,
+            model: generated.model || LOCAL_EMBEDDING_MODEL_KEY
+          })
+        )
+      }
+      return results
     }
   }
 }

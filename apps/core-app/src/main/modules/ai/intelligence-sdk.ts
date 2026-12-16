@@ -219,6 +219,7 @@ type HostIntelligenceInvokeOptions = IntelligenceInvokeOptions & {
 
 // Only an in-process host call can create this receipt. IPC payloads/metadata cannot name a file.
 const localImageInputs = new WeakMap<object, LocalEmbeddingImageInput>()
+const localBatchInputs = new WeakMap<object, readonly string[]>()
 
 function isNetworkCooldownError(error: unknown): error is Error & { retryAfterMs?: number } {
   if (error instanceof NetworkCooldownError) {
@@ -750,9 +751,15 @@ export class TuffIntelligenceSDK {
       capabilityId === 'embedding.generate' && payloadRecord
         ? localImageInputs.get(payloadRecord)
         : undefined
+    const localBatchTexts =
+      capabilityId === 'embedding.generate' && payloadRecord
+        ? localBatchInputs.get(payloadRecord)
+        : undefined
     const isLocalEmbeddingInvocation =
       capabilityId === 'embedding.generate' &&
-      (Boolean(localImageInput) || options.metadata?.localEmbeddingRuntime === 'llama.cpp')
+      (Boolean(localImageInput) ||
+        Boolean(localBatchTexts) ||
+        options.metadata?.localEmbeddingRuntime === 'llama.cpp')
     if (!isLocalEmbeddingInvocation) assertCancellableCapability(capabilityId, signal)
     const disposeInvoke = enterPerfContext('Intelligence.invoke', {
       capabilityId,
@@ -793,6 +800,7 @@ export class TuffIntelligenceSDK {
         this.config.enableCache &&
         capabilityId !== 'audio.stt' &&
         !localImageInput &&
+        !localBatchTexts &&
         !NON_CACHEABLE_CAPABILITY_TYPES.has(capability.type)
           ? this.getCacheKey(capabilityId, payload, runtimeOptions)
           : null
@@ -825,6 +833,60 @@ export class TuffIntelligenceSDK {
       // Host-owned local content embeddings use the same admission, cache and audit
       // boundary as providers, but never fall back to a remote provider on failure.
       if (isLocalEmbeddingInvocation) {
+        if (localBatchTexts) {
+          const startTime = Date.now()
+          const providerId = 'local-embeddinggemma-2'
+          try {
+            const generatedBatch = await awaitIntelligenceBoundary(
+              getLocalEmbeddingRuntime().generateBatch(localBatchTexts, signal),
+              signal
+            )
+            throwIfIntelligenceCancelled(signal)
+            for (const entry of generatedBatch) {
+              if (entry.modelKey !== LOCAL_EMBEDDING_MODEL_KEY) {
+                throw new Error('LOCAL_EMBEDDING_MODEL_MISMATCH')
+              }
+            }
+            const result: IntelligenceInvokeResult<number[][]> = {
+              result: generatedBatch.map((entry) => entry.vector),
+              model: LOCAL_EMBEDDING_MODEL_KEY,
+              provider: IntelligenceProviderType.LOCAL,
+              traceId: intelligenceAuditLogger.generateTraceId(),
+              usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 },
+              latency: Date.now() - startTime
+            }
+            if (!outerGoverned)
+              await this.writeSuccessAudit({
+                result,
+                startTime,
+                capabilityId,
+                providerId,
+                caller,
+                userId: runtimeOptions.metadata?.userId,
+                metadata: runtimeOptions.metadata,
+                promptTemplate,
+                promptVariables,
+                usageAdmission
+              })
+            return result as IntelligenceInvokeResult<T>
+          } catch (error) {
+            throwIfIntelligenceCancelled(signal)
+            if (!outerGoverned)
+              await this.writeFailureAudit({
+                error: providerFailureForBoundary(error, Boolean(signal)),
+                startTime,
+                capabilityId,
+                providerId,
+                caller,
+                userId: runtimeOptions.metadata?.userId,
+                metadata: runtimeOptions.metadata,
+                promptTemplate,
+                promptVariables,
+                usageAdmission
+              })
+            throw error
+          }
+        }
         if (!localImageInput && (!payloadRecord || typeof payloadRecord.text !== 'string'))
           throw new Error('LOCAL_EMBEDDING_TEXT_REQUIRED')
         const startTime = Date.now()
@@ -840,13 +902,14 @@ export class TuffIntelligenceSDK {
           throwIfIntelligenceCancelled(signal)
           if (generated.modelKey !== LOCAL_EMBEDDING_MODEL_KEY)
             throw new Error('LOCAL_EMBEDDING_MODEL_MISMATCH')
-          const result: IntelligenceInvokeResult<number[]> = {
+          const result: IntelligenceInvokeResult<number[]> & { contentHash?: string } = {
             result: generated.vector,
             model: generated.modelKey,
             provider: IntelligenceProviderType.LOCAL,
             traceId: intelligenceAuditLogger.generateTraceId(),
             usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 },
-            latency: Date.now() - startTime
+            latency: Date.now() - startTime,
+            ...(generated.contentHash ? { contentHash: generated.contentHash } : {})
           }
           if (cacheKey !== null) this.setToCache(cacheKey, result)
           if (!outerGoverned)
@@ -3169,11 +3232,74 @@ export class TuffIntelligenceSDK {
     generate: (payload: IntelligenceEmbeddingPayload, options?: HostIntelligenceInvokeOptions) =>
       this.invoke<number[]>('embedding.generate', payload, options),
 
+    generateBatch: async (
+      payload: { texts: string[]; model?: string },
+      options?: HostIntelligenceInvokeOptions
+    ): Promise<IntelligenceInvokeResult<number[][]>> => {
+      const texts = Array.isArray(payload?.texts) ? payload.texts : []
+      if (texts.length === 0) {
+        return {
+          result: [],
+          model: payload?.model || LOCAL_EMBEDDING_MODEL_KEY,
+          provider: IntelligenceProviderType.LOCAL,
+          traceId: intelligenceAuditLogger.generateTraceId(),
+          usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 },
+          latency: 0
+        }
+      }
+      if (
+        options?.metadata?.localEmbeddingRuntime === 'llama.cpp' ||
+        options?.metadata?.localEmbeddingRuntime === true
+      ) {
+        const markerPayload: IntelligenceEmbeddingPayload = {
+          text: texts[0] ?? '',
+          ...(payload.model ? { model: payload.model } : {})
+        }
+        localBatchInputs.set(markerPayload, texts)
+        try {
+          return await this.invoke<number[][]>('embedding.generate', markerPayload, {
+            ...options,
+            metadata: { ...options?.metadata, localEmbeddingRuntime: 'llama.cpp' }
+          })
+        } finally {
+          localBatchInputs.delete(markerPayload)
+        }
+      }
+
+      const startTime = Date.now()
+      const settled = await Promise.all(
+        texts.map((text) =>
+          this.invoke<number[]>(
+            'embedding.generate',
+            { text, ...(payload.model ? { model: payload.model } : {}) },
+            options
+          )
+        )
+      )
+      const first = settled[0]!
+      return {
+        result: settled.map((item) => item.result),
+        model: first.model,
+        provider: first.provider,
+        traceId: first.traceId,
+        usage: settled.reduce(
+          (acc, item) => ({
+            promptTokens: acc.promptTokens + (item.usage?.promptTokens ?? 0),
+            completionTokens: acc.completionTokens + (item.usage?.completionTokens ?? 0),
+            totalTokens: acc.totalTokens + (item.usage?.totalTokens ?? 0),
+            cost: (acc.cost ?? 0) + (item.usage?.cost ?? 0)
+          }),
+          { promptTokens: 0, completionTokens: 0, totalTokens: 0, cost: 0 }
+        ),
+        latency: Date.now() - startTime
+      }
+    },
+
     /** Main-process indexer seam: no renderer/plugin counterpart and no cloud fallback. */
     generateLocalImage: async (
       input: LocalEmbeddingImageInput,
       options?: HostIntelligenceInvokeOptions
-    ): Promise<IntelligenceInvokeResult<number[]>> => {
+    ): Promise<IntelligenceInvokeResult<number[]> & { contentHash?: string }> => {
       const payload: IntelligenceEmbeddingPayload = { text: '' }
       localImageInputs.set(payload, { path: input.path, mtime: input.mtime, size: input.size })
       try {

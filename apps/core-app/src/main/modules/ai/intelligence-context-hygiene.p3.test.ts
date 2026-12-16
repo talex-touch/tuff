@@ -252,6 +252,7 @@ describe('ContextHygiene P2/P3 decay scoring & conflict supersession', () => {
     expect(injectedIds[0]).toBe('mem-durable-star')
     expect(injectedIds).not.toContain('mem-weak-0')
 
+    await service.flushPendingWrites()
     const usageRow = await db.execute({
       sql: 'SELECT usage_count, last_used_at FROM intelligence_memory_items WHERE id = ?',
       args: ['mem-durable-star']

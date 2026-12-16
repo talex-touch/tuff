@@ -44,6 +44,7 @@ import { toolGatewayModule } from '../tool-gateway'
 import { intelligenceMcpRegistry } from './intelligence-mcp-registry'
 import { CLI_PROFILE_PROVIDER_MAP } from './providers/pi-cli-runtime'
 import { PI_RUNTIME_PROTOCOL_VERSION, PI_RUNTIME_SERVICE_NAME } from './pi-agent-runtime-protocol'
+import { AiStreamFrameCoalescer } from './ai-stream-coalescer'
 import { PiModelStreamBuffer } from './pi-model-stream-buffer'
 import {
   createApprovalRequiredError,
@@ -917,139 +918,140 @@ export class PiAgentRuntimeHost {
         string,
         { id: string; name: string; arguments: Record<string, unknown> }
       >()
+      const streamCoalescer = new AiStreamFrameCoalescer((kind, delta) => {
+        if (!context.workspace || !delta) return
+        context.pendingEvents = context.pendingEvents.then(async () => {
+          await this.onEvent?.({
+            runId: request.runId,
+            type: 'message_update',
+            payload: {
+              assistantMessageEvent: {
+                type: kind,
+                delta
+              }
+            }
+          })
+        })
+      })
       const streamBuffer = new PiModelStreamBuffer(
         (deltaText) => {
           if (!context.workspace) return
-          if (deltaText) context.textStreamedByHost = true
-          context.pendingEvents = context.pendingEvents.then(async () => {
-            await this.onEvent?.({
-              runId: request.runId,
-              type: 'message_update',
-              payload: {
-                assistantMessageEvent: {
-                  type: 'text_delta',
-                  delta: deltaText
-                }
-              }
-            })
-          })
+          if (deltaText) {
+            context.textStreamedByHost = true
+            streamCoalescer.push('text_delta', deltaText)
+          }
         },
         { toolNames: new Set(request.tools.map((tool) => tool.name)) }
       )
-      const streamOptions = markSchedulerProfileAuthority(
-        {
-          modelPreference: context.workspace?.model
-            ? [context.workspace.model]
-            : request.modelPreference.length > 0
-              ? request.modelPreference
-              : undefined,
-          ...(context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
-            ? {
-                preferredProviderId:
-                  context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
-              }
-            : {}),
-          ...(context.workspace?.reasoningEffort
-            ? { reasoningEffort: context.workspace.reasoningEffort }
-            : {}),
-          signal: context.controller.signal,
-          metadata: {
-            caller: 'ai-cli-orchestrator',
-            runId: request.runId,
-            sessionId: context.run.sessionId,
-            step: request.step,
-            profileId: context.profile.id
-          }
-        },
-        context.profile.id
-      )
-
-      for await (const event of tuffIntelligence.stream<string>(
-        'text.chat',
-        {
-          messages: normalizeModelMessages(
-            request,
-            context.workspace?.modelAttachments,
-            context.steerAttachments
-          ),
-          ...(request.tools.length > 0 ? { tools: toChatTools(request.tools) } : {})
-        },
-        streamOptions
-      )) {
-        if (context.controller.signal.aborted) break
-
-        if (event.type === 'start') {
-          if (event.provider) providerName = event.provider
-          if (event.model) modelName = event.model
-          if (event.reasoningEffort) reasoningEffort = event.reasoningEffort
-          if (context.workspace) {
-            const startProvider = providerName
-            const startModel = modelName
-            const startReasoning = reasoningEffort
-            reportedProvider = startProvider
-            reportedModel = startModel
-            reportedReasoning = startReasoning
-            context.pendingEvents = context.pendingEvents.then(async () => {
-              await this.onEvent?.({
-                runId: request.runId,
-                type: 'provider_response',
-                payload: {
-                  provider: startProvider,
-                  model: startModel,
-                  ...(startReasoning ? { reasoningEffort: startReasoning } : {}),
-                  usageReported: false
+      try {
+        const streamOptions = markSchedulerProfileAuthority(
+          {
+            modelPreference: context.workspace?.model
+              ? [context.workspace.model]
+              : request.modelPreference.length > 0
+                ? request.modelPreference
+                : undefined,
+            ...(context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
+              ? {
+                  preferredProviderId:
+                    context.workspace?.providerId || CLI_PROFILE_PROVIDER_MAP[context.profile.id]
                 }
-              })
-            })
-          }
-        } else if (event.type === 'delta' && event.delta) {
-          fullText += event.delta
-          streamBuffer.pushDelta(event.delta)
-        } else if (event.type === 'part' && event.partEvent) {
-          const part = event.partEvent
-          if (part.kind === 'reasoning-delta') {
+              : {}),
+            ...(context.workspace?.reasoningEffort
+              ? { reasoningEffort: context.workspace.reasoningEffort }
+              : {}),
+            signal: context.controller.signal,
+            metadata: {
+              caller: 'ai-cli-orchestrator',
+              runId: request.runId,
+              sessionId: context.run.sessionId,
+              step: request.step,
+              profileId: context.profile.id
+            }
+          },
+          context.profile.id
+        )
+
+        for await (const event of tuffIntelligence.stream<string>(
+          'text.chat',
+          {
+            messages: normalizeModelMessages(
+              request,
+              context.workspace?.modelAttachments,
+              context.steerAttachments
+            ),
+            ...(request.tools.length > 0 ? { tools: toChatTools(request.tools) } : {})
+          },
+          streamOptions
+        )) {
+          if (context.controller.signal.aborted) break
+
+          if (event.type === 'start') {
+            if (event.provider) providerName = event.provider
+            if (event.model) modelName = event.model
+            if (event.reasoningEffort) reasoningEffort = event.reasoningEffort
             if (context.workspace) {
-              const reasoningDelta = part.delta
+              const startProvider = providerName
+              const startModel = modelName
+              const startReasoning = reasoningEffort
+              reportedProvider = startProvider
+              reportedModel = startModel
+              reportedReasoning = startReasoning
               context.pendingEvents = context.pendingEvents.then(async () => {
                 await this.onEvent?.({
                   runId: request.runId,
-                  type: 'message_update',
+                  type: 'provider_response',
                   payload: {
-                    assistantMessageEvent: {
-                      type: 'thinking_delta',
-                      delta: reasoningDelta
-                    }
+                    provider: startProvider,
+                    model: startModel,
+                    ...(startReasoning ? { reasoningEffort: startReasoning } : {}),
+                    usageReported: false
                   }
                 })
               })
             }
-          } else if (part.kind === 'tool-start') {
-            streamBuffer.markTool()
-            nativeToolCalls.set(part.callId, {
-              id: part.callId,
-              name: part.name,
-              arguments: {}
-            })
-          } else if (part.kind === 'tool-input-end') {
-            const existing = nativeToolCalls.get(part.callId)
-            if (existing && part.input && typeof part.input === 'object') {
-              existing.arguments = part.input as Record<string, unknown>
+          } else if (event.type === 'delta' && event.delta) {
+            fullText += event.delta
+            streamBuffer.pushDelta(event.delta)
+          } else if (event.type === 'part' && event.partEvent) {
+            const part = event.partEvent
+            if (part.kind === 'reasoning-delta') {
+              if (context.workspace && part.delta) {
+                streamCoalescer.push('thinking_delta', part.delta)
+              }
+            } else if (part.kind === 'tool-start') {
+              streamBuffer.markTool()
+              streamCoalescer.flush()
+              nativeToolCalls.set(part.callId, {
+                id: part.callId,
+                name: part.name,
+                arguments: {}
+              })
+            } else if (part.kind === 'tool-input-end') {
+              const existing = nativeToolCalls.get(part.callId)
+              if (existing && part.input && typeof part.input === 'object') {
+                existing.arguments = part.input as Record<string, unknown>
+              }
             }
+          } else if (event.type === 'end') {
+            streamCoalescer.flush()
+            if (event.provider) providerName = event.provider
+            if (event.model) modelName = event.model
+            if (event.reasoningEffort) reasoningEffort = event.reasoningEffort
+          } else if (event.type === 'usage' && event.usage) {
+            promptTokens = event.usage.promptTokens ?? promptTokens
+            completionTokens = event.usage.completionTokens ?? completionTokens
+            totalTokens = event.usage.totalTokens ?? totalTokens
+            cost = event.usage.cost ?? cost
+            cacheReadTokens = event.usage.cacheReadTokens ?? cacheReadTokens
           }
-        } else if (event.type === 'end') {
-          if (event.provider) providerName = event.provider
-          if (event.model) modelName = event.model
-          if (event.reasoningEffort) reasoningEffort = event.reasoningEffort
-        } else if (event.type === 'usage' && event.usage) {
-          promptTokens = event.usage.promptTokens ?? promptTokens
-          completionTokens = event.usage.completionTokens ?? completionTokens
-          totalTokens = event.usage.totalTokens ?? totalTokens
-          cost = event.usage.cost ?? cost
-          cacheReadTokens = event.usage.cacheReadTokens ?? cacheReadTokens
         }
-      }
 
-      streamBuffer.complete()
+        streamBuffer.complete()
+        streamCoalescer.flush()
+      } finally {
+        streamCoalescer.dispose()
+      }
       const reasoningChanged =
         reasoningEffort?.requested !== reportedReasoning?.requested ||
         reasoningEffort?.applied !== reportedReasoning?.applied ||

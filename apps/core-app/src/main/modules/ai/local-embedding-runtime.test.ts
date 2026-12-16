@@ -163,7 +163,8 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
   while (gate && held && fs.existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 5))
   if (label.startsWith('crash:')) process.exit(3)
   try {
-    const values = new Float32Array(info.dim)
+    const count = Array.isArray(request.inputs) ? request.inputs.length : 1
+    const values = new Float32Array(info.dim * count)
     if (request.op === 'image') {
       if (textOnly) throw new Error('IMAGE_SENT_TO_TEXT_ONLY_HELPER')
       if (request.inputs[0] === process.env.TEST_ORIGINAL_IMAGE) throw new Error('UNSAFE_ORIGINAL_PATH_EXPOSED')
@@ -176,11 +177,13 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       values[1] = 1
       if (process.env.TEST_REPLACE_IMAGE === '1') fs.writeFileSync(process.env.TEST_ORIGINAL_IMAGE, 'replaced during inference')
     } else if (request.op === 'text') {
-      values[0] = 1
+      for (let i = 0; i < count; i += 1) {
+        values[i * info.dim] = 1
+      }
     } else {
       throw new Error('UNSUPPORTED_MODEL_OPERATION')
     }
-    send({ id: request.id, ok: true, dim: info.dim, count: 1, vectors: Buffer.from(values.buffer).toString('base64') })
+    send({ id: request.id, ok: true, dim: info.dim, count, vectors: Buffer.from(values.buffer).toString('base64') })
   } catch (error) {
     send({ id: request.id, ok: false, error: error.message })
   }
@@ -818,5 +821,46 @@ describe('LocalEmbeddingRuntime asset verification cache', () => {
     )
     expect(launches(await helperLog(log))).toHaveLength(1)
     expect(hashedFiles.paths.filter((file) => file === helper)).toHaveLength(2)
+  })
+
+  it('cancels an active request on AbortSignal without killing the warm helper', async () => {
+    const fixture = await makeRuntime(false)
+    const { runtime, log, gate } = fixture
+    await writeFile(gate, '')
+    const controller = new AbortController()
+    const active = runtime.generate('hold:cancel-me', controller.signal)
+    await eventually(
+      async () => (await helperLog(log)).includes('text hold:cancel-me'),
+      'helper to receive active request'
+    )
+
+    controller.abort()
+    await expect(active).rejects.toMatchObject({ name: 'AbortError' })
+
+    await rm(gate, { force: true })
+    const next = await runtime.generate('after-abort')
+    expect(next.vector[0]).toBe(1)
+    expect(next.vectorFloat32).toBeInstanceOf(Float32Array)
+    expect(launches(await helperLog(log))).toHaveLength(1)
+  })
+
+  it('supports packed Float32 generateBatch and returns contentHash for generateImage', async () => {
+    const { runtime, input, log } = await makeRuntime(true)
+    const batch = await runtime.generateBatch(['doc-a', 'doc-b', 'doc-c'])
+    expect(batch).toHaveLength(3)
+    for (const item of batch) {
+      expect(item.vector[0]).toBe(1)
+      expect(item.vectorFloat32).toBeInstanceOf(Float32Array)
+      expect(item.vectorFloat32?.[0]).toBe(1)
+      expect(item.modelKey).toBe(models.LOCAL_EMBEDDING_MODEL_KEY)
+    }
+    expect(textRequests(await helperLog(log))).toEqual(['doc-a'])
+
+    const image = await runtime.generateImage(input)
+    const expectedHash = createHash('sha256')
+      .update(await readFile(input.path))
+      .digest('hex')
+    expect(image.contentHash).toBe(expectedHash)
+    expect(image.vectorFloat32).toBeInstanceOf(Float32Array)
   })
 })
