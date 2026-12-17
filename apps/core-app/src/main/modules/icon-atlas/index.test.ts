@@ -91,4 +91,17 @@ describe('main icon-atlas runtime resolver', () => {
     expect(Object.keys(resolved).length).toBe(MAX_ICON_GLYPH_BATCH_SIZE)
     expect(resolved['i-ri-home-line']?.body).toContain('<path')
   })
+
+  it('excludes Object.prototype inherited property names from glyph and alias lookups', async () => {
+    const resolved = await resolveIconGlyphs([
+      'i-ri-constructor',
+      'i-ri-tostring',
+      'i-ri-valueof',
+      'i-ri-hasownproperty'
+    ])
+    expect(resolved['i-ri-constructor']).toBeNull()
+    expect(resolved['i-ri-tostring']).toBeNull()
+    expect(resolved['i-ri-valueof']).toBeNull()
+    expect(resolved['i-ri-hasownproperty']).toBeNull()
+  })
 })

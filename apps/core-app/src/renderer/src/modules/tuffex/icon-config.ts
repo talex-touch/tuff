@@ -7,11 +7,15 @@ import { AppEvents } from '@talex-touch/utils/transport/events'
 import { shallowReactive } from 'vue'
 
 const ICONIFY_CLASS_RE = /^(?:i-)?(ri|carbon|simple-icons)-([a-z0-9-]+)$/
-const STYLESHEET_ICON_SELECTOR_RE = /\.(i-(?:ri|carbon|simple-icons)-[a-z0-9-]+)(?=[,:{.\s]|$)/g
+const GLOBAL_ICON_SELECTOR_RE = /^\.(i-(?:ri|carbon|simple-icons)-[a-z0-9-]+)$/
+const SVG_DATA_URI_RE = /url\(\s*["']?data:image\/svg\+xml/i
 const MAX_BATCH_SIZE = 64
+const MAX_GLYPH_CACHE_ENTRIES = 512
+const MAX_TRANSPORT_RETRIES = 3
 
 const PENDING_GLYPH: TxIconGlyph = Object.freeze({ d: '' })
 const glyphCache = shallowReactive(new Map<string, TxIconGlyph | null>())
+const failedAttempts = new Map<string, number>()
 const inFlightClasses = new Set<string>()
 const pendingBatch = new Set<string>()
 let batchScheduled = false
@@ -60,21 +64,38 @@ export async function fetchCoreAppSvgContent(url: string): Promise<string> {
   return content.value ?? ''
 }
 
+function isGlyphStyleRule(rule: CSSStyleRule): boolean {
+  const unIcon = rule.style?.getPropertyValue?.('--un-icon')?.trim()
+  if (unIcon) return true
+  const cssText = rule.cssText ?? ''
+  return cssText.includes('--un-icon') || SVG_DATA_URI_RE.test(cssText)
+}
+
+function isLayerBlockRule(rule: CSSRule): boolean {
+  const ctorName = rule.constructor?.name
+  if (ctorName === 'CSSLayerBlockRule') return true
+  if (ctorName === 'CSSScopeRule') return false
+  return /^\s*@layer\b/i.test(rule.cssText ?? '')
+}
+
 function collectCssRules(rules: CSSRuleList, out: Set<string>): void {
   for (let i = 0; i < rules.length; i += 1) {
     const rule = rules[i]
     if (!rule) continue
     if ('selectorText' in rule && typeof rule.selectorText === 'string') {
-      const selectorText = rule.selectorText
-      if (selectorText.includes('.i-')) {
-        STYLESHEET_ICON_SELECTOR_RE.lastIndex = 0
-        let match: RegExpExecArray | null
-        while ((match = STYLESHEET_ICON_SELECTOR_RE.exec(selectorText)) !== null) {
-          out.add(match[1]!)
+      const styleRule = rule as CSSStyleRule
+      const selectorText = styleRule.selectorText
+      if (selectorText.includes('.i-') && isGlyphStyleRule(styleRule)) {
+        for (const rawSelector of selectorText.split(',')) {
+          const match = GLOBAL_ICON_SELECTOR_RE.exec(rawSelector.trim())
+          if (match) {
+            out.add(match[1]!)
+          }
         }
       }
+      continue
     }
-    if ('cssRules' in rule && rule.cssRules) {
+    if ('cssRules' in rule && rule.cssRules && isLayerBlockRule(rule)) {
       collectCssRules(rule.cssRules as CSSRuleList, out)
     }
   }
@@ -121,6 +142,27 @@ function normalizeIconifyClassName(raw: string): string | null {
   return `i-${match[1]}-${match[2]}`
 }
 
+function setGlyphCacheEntry(cls: string, value: TxIconGlyph | null): void {
+  if (!glyphCache.has(cls) && glyphCache.size >= MAX_GLYPH_CACHE_ENTRIES) {
+    const oldestKey = glyphCache.keys().next().value
+    if (oldestKey !== undefined) {
+      glyphCache.delete(oldestKey)
+    }
+  }
+  glyphCache.set(cls, value)
+}
+
+function recordTransientFailure(cls: string): void {
+  inFlightClasses.delete(cls)
+  if (!failedAttempts.has(cls) && failedAttempts.size >= MAX_GLYPH_CACHE_ENTRIES) {
+    const oldestKey = failedAttempts.keys().next().value
+    if (oldestKey !== undefined) {
+      failedAttempts.delete(oldestKey)
+    }
+  }
+  failedAttempts.set(cls, (failedAttempts.get(cls) ?? 0) + 1)
+}
+
 async function flushPendingGlyphBatch(): Promise<void> {
   batchScheduled = false
   if (pendingBatch.size === 0) return
@@ -133,8 +175,7 @@ async function flushPendingGlyphBatch(): Promise<void> {
     transport = useTuffTransport()
   } catch {
     for (const cls of allClasses) {
-      inFlightClasses.delete(cls)
-      glyphCache.set(cls, null)
+      recordTransientFailure(cls)
     }
     return
   }
@@ -145,18 +186,18 @@ async function flushPendingGlyphBatch(): Promise<void> {
       const response = await transport.send(AppEvents.icon.resolveGlyph, { classes: slice })
       const resolvedMap = response?.glyphs ?? {}
       for (const cls of slice) {
-        const entry = resolvedMap[cls]
+        failedAttempts.delete(cls)
+        const entry = Object.hasOwn(resolvedMap, cls) ? resolvedMap[cls] : null
         if (entry && typeof entry.body === 'string' && entry.body.length > 0) {
-          glyphCache.set(cls, Object.freeze({ maskUrl: encodeIconGlyphMaskUrl(entry) }))
+          setGlyphCacheEntry(cls, Object.freeze({ maskUrl: encodeIconGlyphMaskUrl(entry) }))
         } else {
-          glyphCache.set(cls, null)
+          setGlyphCacheEntry(cls, null)
         }
         inFlightClasses.delete(cls)
       }
     } catch {
       for (const cls of slice) {
-        inFlightClasses.delete(cls)
-        glyphCache.set(cls, null)
+        recordTransientFailure(cls)
       }
     }
   }
@@ -165,22 +206,28 @@ async function flushPendingGlyphBatch(): Promise<void> {
 /**
  * Runtime `TxIconConfig.classGlyph` resolver backed by the main-process Brotli Icon Atlas.
  *
- * - Frame-0 fast path: returns `null` immediately when the class is already defined in loaded CSS
- *   stylesheets (zero IPC, synchronous CSS rendering).
+ * - Frame-0 fast path: returns `null` immediately when the exact rendered class is already defined
+ *   as a global glyph rule in loaded CSS stylesheets (zero IPC, synchronous CSS rendering).
  * - Runtime atlas path: coalesces unseen dynamic/plugin `i-(ri|carbon|simple-icons)-*` classes in
  *   the same render pass into a single microtask-batched IPC request and caches the encoded SVG
- *   mask URL reactively for the rest of the process lifetime.
+ *   mask URL reactively in a bounded cache. Transient transport errors remain retryable up to
+ *   `MAX_TRANSPORT_RETRIES`.
  */
 export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null {
-  const normalized = normalizeIconifyClassName(className)
+  const trimmed = className.trim()
+  const normalized = normalizeIconifyClassName(trimmed)
   if (!normalized) return null
 
-  if (isIconClassDefinedInStylesheets(normalized)) {
+  if (trimmed === normalized && isIconClassDefinedInStylesheets(normalized)) {
     return null
   }
 
   if (glyphCache.has(normalized)) {
     return glyphCache.get(normalized) ?? null
+  }
+
+  if ((failedAttempts.get(normalized) ?? 0) >= MAX_TRANSPORT_RETRIES) {
+    return null
   }
 
   if (!inFlightClasses.has(normalized)) {
@@ -199,6 +246,7 @@ export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null 
 
 export function resetCoreAppClassGlyphCacheForTesting(): void {
   glyphCache.clear()
+  failedAttempts.clear()
   inFlightClasses.clear()
   pendingBatch.clear()
   batchScheduled = false

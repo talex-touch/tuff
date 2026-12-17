@@ -3,6 +3,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { brotliDecompressSync } from 'node:zlib'
+import { parse as parseSfc } from '@vue/compiler-sfc'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -210,9 +211,9 @@ export function verifyPackagedCoreBoxStyles(
 
     for (const file of vueFiles) {
       const source = readFileSync(file, 'utf8')
-      const tmplMatch = source.match(/<template>([\s\S]*?)<\/template>/)
-      if (!tmplMatch) continue
-      const template = tmplMatch[1]
+      const { descriptor } = parseSfc(source, { filename: file })
+      const template = descriptor.template?.content
+      if (!template) continue
 
       for (const m of template.matchAll(/\bclass="([^"]+)"/g)) {
         for (const cls of m[1].split(/\s+/).filter(Boolean)) {

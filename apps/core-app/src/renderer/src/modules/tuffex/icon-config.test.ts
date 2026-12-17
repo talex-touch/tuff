@@ -8,27 +8,100 @@ import {
 } from './icon-config'
 
 const sendMock = vi.fn()
+const useTransportMock = vi.fn(() => ({
+  send: sendMock
+}))
 
 vi.mock('@talex-touch/utils/transport', () => ({
-  useTuffTransport: () => ({
-    send: sendMock
-  })
+  useTuffTransport: () => useTransportMock()
 }))
 
 describe('renderer icon-config classGlyph runtime resolver', () => {
   afterEach(() => {
     sendMock.mockReset()
+    useTransportMock.mockReset()
+    useTransportMock.mockImplementation(() => ({ send: sendMock }))
     resetCoreAppClassGlyphCacheForTesting()
     document.head.innerHTML = ''
   })
 
-  it('uses zero-IPC fast path when the icon class already exists in loaded stylesheets', () => {
+  it('uses zero-IPC fast path when a global glyph rule already exists for the exact class', () => {
     const style = document.createElement('style')
-    style.textContent = '.i-ri-home-line { display: inline-block; }'
+    style.textContent =
+      '.i-ri-home-line { --un-icon: url("data:image/svg+xml;utf8,%3Csvg/%3E"); display: inline-block; }'
     document.head.appendChild(style)
 
     expect(resolveCoreAppClassGlyph('i-ri-home-line')).toBeNull()
     expect(sendMock).not.toHaveBeenCalled()
+  })
+
+  it('does not short-circuit on appearance-only, descendant, or unprefixed class mismatches', async () => {
+    const style = document.createElement('style')
+    style.textContent = [
+      '.i-ri-home-line { --un-icon: url("data:image/svg+xml;utf8,%3Csvg/%3E"); }',
+      '.i-ri-rocket-2-line { color: red; }',
+      '.plugin-widget .i-ri-star-line { --un-icon: url("data:image/svg+xml;utf8,%3Csvg/%3E"); }'
+    ].join('\n')
+    document.head.appendChild(style)
+
+    sendMock.mockResolvedValueOnce({
+      glyphs: {
+        'i-ri-home-line': { w: 24, h: 24, body: '<path d="M1 1"/>' },
+        'i-ri-rocket-2-line': { w: 24, h: 24, body: '<path d="M2 2"/>' },
+        'i-ri-star-line': { w: 24, h: 24, body: '<path d="M3 3"/>' }
+      }
+    })
+
+    // Unprefixed `ri-home-line` cannot rely on `.i-ri-home-line` CSS fallback.
+    expect(resolveCoreAppClassGlyph('ri-home-line')).toEqual({ d: '' })
+    // Appearance-only rule does not define a glyph.
+    expect(resolveCoreAppClassGlyph('i-ri-rocket-2-line')).toEqual({ d: '' })
+    // Descendant/scoped rule does not define a global glyph.
+    expect(resolveCoreAppClassGlyph('i-ri-star-line')).toEqual({ d: '' })
+
+    await Promise.resolve()
+    await nextTick()
+
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(resolveCoreAppClassGlyph('ri-home-line')?.maskUrl).toContain('data:image/svg+xml;utf8,')
+    expect(resolveCoreAppClassGlyph('i-ri-rocket-2-line')?.maskUrl).toContain(
+      'data:image/svg+xml;utf8,'
+    )
+    expect(resolveCoreAppClassGlyph('i-ri-star-line')?.maskUrl).toContain(
+      'data:image/svg+xml;utf8,'
+    )
+  })
+
+  it('keeps transient transport failures retryable up to bounded retries', async () => {
+    useTransportMock.mockImplementationOnce(() => {
+      throw new Error('transport not ready')
+    })
+
+    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
+    await Promise.resolve()
+    await nextTick()
+
+    // Second attempt: send rejects transiently.
+    sendMock.mockRejectedValueOnce(new Error('ipc disconnected'))
+    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
+    await Promise.resolve()
+    await nextTick()
+    expect(sendMock).toHaveBeenCalledTimes(1)
+
+    // Third attempt: transport recovered and resolves the glyph.
+    sendMock.mockResolvedValueOnce({
+      glyphs: {
+        'i-ri-refresh-line': { w: 24, h: 24, body: '<path d="M4 4"/>' }
+      }
+    })
+    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
+    await Promise.resolve()
+    await nextTick()
+
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')?.maskUrl).toContain(
+      'data:image/svg+xml;utf8,'
+    )
   })
 
   it('ignores non-iconify or compound class strings without triggering IPC', () => {

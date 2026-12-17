@@ -160,15 +160,21 @@ function lookupGlyphInCollection(
 ): IconGlyphPayload | null {
   let name = rawName
   for (let hop = 0; hop < MAX_ALIAS_HOPS; hop += 1) {
-    const direct = collection.icons[name]
-    if (direct !== undefined) {
+    if (Object.hasOwn(collection.icons, name)) {
+      const direct = collection.icons[name]
       if (typeof direct === 'string') {
         return { w: collection.w, h: collection.h, body: direct }
       }
-      return { w: direct[0], h: direct[1], body: direct[2] }
+      if (Array.isArray(direct) && direct.length === 3) {
+        return { w: direct[0], h: direct[1], body: direct[2] }
+      }
+      return null
+    }
+    if (!Object.hasOwn(collection.aliases, name)) {
+      return null
     }
     const nextAlias = collection.aliases[name]
-    if (!nextAlias || nextAlias === name) {
+    if (typeof nextAlias !== 'string' || !nextAlias || nextAlias === name) {
       return null
     }
     name = nextAlias

@@ -64,6 +64,7 @@ describe('CoreBox packaged styles & UnoCSS SSOT contract', () => {
     const coreBoxSource = readFileSync(path.join(RENDERER_SRC, 'views/box/CoreBox.vue'), 'utf8')
     expect(coreBoxSource).toContain("from '@talex-touch/tuffex-fx/base-surface'")
     expect(coreBoxSource).toContain('<TxBaseSurface')
+    expect(coreBoxSource).toContain('mode="refraction"')
     expect(coreBoxSource).not.toContain('CoreBox-Mask--surface')
     expect(coreBoxSource).toContain('div.CoreBoxRes.CoreBoxRes--widget')
   })

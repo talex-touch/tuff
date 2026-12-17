@@ -1520,6 +1520,7 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
   <teleport to="body">
     <TxBaseSurface
       class="CoreBox-Mask"
+      mode="refraction"
       system-backdrop
       fake
       color="var(--tx-fill-color)"
