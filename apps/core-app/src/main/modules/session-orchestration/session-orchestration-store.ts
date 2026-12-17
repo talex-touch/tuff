@@ -282,6 +282,8 @@ function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
     case 'waiting_human':
     case 'pending_approval':
       return 'waiting_human'
+    case 'handed_off':
+      return 'handed_off'
     case 'completed':
       return 'completed'
     case 'failed':
@@ -307,6 +309,7 @@ function toCanonicalWorkspaceStatus(
     case 'waiting_human':
       return 'pending_approval'
     case 'completed':
+    case 'handed_off':
     case 'idle':
       return 'idle'
     case 'failed':
@@ -1510,10 +1513,10 @@ export class SessionOrchestrationStore {
             eq(conversationWorkspaces.status, 'pending_approval')
           )!
         )
-      } else if (filter.status === 'completed') {
+      } else if (filter.status === 'completed' || filter.status === 'handed_off') {
         conditions.push(
           or(
-            eq(conversationWorkspaces.status, 'completed'),
+            eq(conversationWorkspaces.status, filter.status),
             eq(conversationWorkspaces.status, 'idle')
           )!
         )

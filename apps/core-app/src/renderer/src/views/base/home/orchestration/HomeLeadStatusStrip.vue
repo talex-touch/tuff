@@ -21,6 +21,7 @@ const props = withDefaults(
     pendingInboxCount?: number
     railOpen?: boolean
     inboxOpen?: boolean
+    parentSession?: { sessionId: string; title: string } | null
   }>(),
   {
     isDirectExecutor: false,
@@ -30,13 +31,15 @@ const props = withDefaults(
     totalSessionCount: 0,
     pendingInboxCount: 0,
     railOpen: false,
-    inboxOpen: false
+    inboxOpen: false,
+    parentSession: null
   }
 )
 
 const emit = defineEmits<{
   (event: 'toggle-rail'): void
   (event: 'open-inbox'): void
+  (event: 'open-parent', sessionId: string): void
 }>()
 
 const { t } = useI18n()
@@ -70,6 +73,17 @@ const inboxAriaLabel = computed(() =>
     :aria-label="t('home.orchestration.lead.label')"
   >
     <div class="HomeLeadStatusStrip-Identity">
+      <button
+        v-if="parentSession"
+        class="HomeLeadStatusStrip-ParentBack"
+        type="button"
+        data-testid="lead-parent-breadcrumb"
+        :title="t('home.orchestration.lead.backToParent', { title: parentSession.title })"
+        @click="emit('open-parent', parentSession.sessionId)"
+      >
+        <span class="i-ri-arrow-left-line HomeLeadStatusStrip-Icon" aria-hidden="true" />
+        <span class="HomeLeadStatusStrip-ParentTitle">{{ parentSession.title }}</span>
+      </button>
       <span class="HomeLeadStatusStrip-Miko" aria-hidden="true">
         <TxMiko :size="18" :state="mikoState" :interactive="false" :random="false" />
       </span>
@@ -164,6 +178,33 @@ const inboxAriaLabel = computed(() =>
   gap: 6px;
   align-items: center;
   min-width: 0;
+}
+
+.HomeLeadStatusStrip-ParentBack {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--tx-fill-color-light);
+  color: var(--tx-text-color-regular);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--tx-fill-color);
+    color: var(--tx-text-color-primary);
+  }
+}
+
+.HomeLeadStatusStrip-ParentTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .HomeLeadStatusStrip-Miko {

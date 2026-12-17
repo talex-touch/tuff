@@ -44,6 +44,11 @@ const appSettingMock = vi.hoisted(() => ({
     socketPath: '',
     session: 'default',
     binaryPath: ''
+  },
+  sessionOrchestration: {
+    defaultLeadExecutorProfileId: 'default-pi',
+    maxConcurrentChildren: 4,
+    maxAutoTurnsWithoutHuman: 12
   }
 }))
 
@@ -115,6 +120,11 @@ describe('SettingBetaFeatures', () => {
     appSettingMock.herdrCore.socketPath = ''
     appSettingMock.herdrCore.session = 'default'
     appSettingMock.herdrCore.binaryPath = ''
+    appSettingMock.sessionOrchestration = {
+      defaultLeadExecutorProfileId: 'default-pi',
+      maxConcurrentChildren: 4,
+      maxAutoTurnsWithoutHuman: 12
+    }
     connectionRef.value = 'connected'
     ownershipRef.value = 'external'
     snapshotRef.value = null
@@ -320,6 +330,36 @@ describe('SettingBetaFeatures', () => {
       socketPath: '',
       session: 'work',
       binaryPath: ''
+    })
+  })
+
+  it('persists default Lead executor and orchestration concurrency/turn budgets in appSetting.sessionOrchestration', async () => {
+    appSettingMock.betaFeatures.sessionOrchestration = true
+    const wrapper = mount(SettingBetaFeatures)
+    const selects = wrapper.findAllComponents({ name: 'TuffBlockSelect' })
+    const leadSelect = selects.find(
+      (comp) => comp.attributes('data-testid') === 'orchestration-default-lead-select'
+    )
+    const concurrentSelect = selects.find(
+      (comp) => comp.attributes('data-testid') === 'orchestration-max-concurrent-select'
+    )
+    const turnsSelect = selects.find(
+      (comp) => comp.attributes('data-testid') === 'orchestration-max-auto-turns-select'
+    )
+
+    expect(leadSelect).toBeDefined()
+    expect(concurrentSelect).toBeDefined()
+    expect(turnsSelect).toBeDefined()
+
+    leadSelect!.vm.$emit('update:modelValue', 'profile:cli:claude')
+    concurrentSelect!.vm.$emit('update:modelValue', 6)
+    turnsSelect!.vm.$emit('update:modelValue', 20)
+    await flushPromises()
+
+    expect(appSettingMock.sessionOrchestration).toEqual({
+      defaultLeadExecutorProfileId: 'profile:cli:claude',
+      maxConcurrentChildren: 6,
+      maxAutoTurnsWithoutHuman: 20
     })
   })
 })

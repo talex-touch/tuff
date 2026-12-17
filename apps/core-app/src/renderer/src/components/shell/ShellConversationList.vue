@@ -5,6 +5,10 @@ import type {
 } from '@talex-touch/utils/transport/events/local-ai-cli'
 import type { ProjectRecord } from '@talex-touch/utils/transport/sdk/domains/project'
 import type { ConversationRecord } from '@talex-touch/utils/transport/sdk/domains/conversation'
+import type {
+  OrchestrationSessionState,
+  OrchestrationSessionSummary
+} from '@talex-touch/utils/types/session-orchestration'
 import { TxEdgeFadeMask } from '@talex-touch/tuffex/edge-fade-mask'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
@@ -12,10 +16,11 @@ import { appSettingOriginData } from '@talex-touch/utils/common/storage/entity/a
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createAgentWorkspaceSdk } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import { createLocalAiCliSdk } from '@talex-touch/utils/transport/sdk/domains/local-ai-cli'
+import { createSessionOrchestrationSdk } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import { useShellSidebar } from '~/modules/layout/useShellSidebar'
 import { appSetting } from '~/modules/storage/app-storage'
 import { storeToRefs } from 'pinia'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -94,9 +99,82 @@ onMounted(() => {
   })
 })
 
-const groups = computed(() =>
-  projectConversationGroups(projects.value, history.conversations.value, localAiSessions.value)
+const sessionOrchestrationEnabled = computed(() =>
+  isBetaFeatureEnabled(appSetting, 'sessionOrchestration')
 )
+const orchestrationSessions = ref<OrchestrationSessionSummary[]>([])
+let disposeOrchestrationPush: (() => void) | null = null
+
+function stopOrchestrationTreeSync(): void {
+  if (disposeOrchestrationPush) {
+    disposeOrchestrationPush()
+    disposeOrchestrationPush = null
+  }
+  orchestrationSessions.value = []
+}
+
+watch(
+  sessionOrchestrationEnabled,
+  (enabled) => {
+    stopOrchestrationTreeSync()
+    if (!enabled) return
+    const sdk = createSessionOrchestrationSdk(transport)
+    disposeOrchestrationPush = sdk.onSessionUpdated((payload) => {
+      const next = payload.session
+      if (!next?.sessionId) return
+      if (payload.reason === 'removed') {
+        orchestrationSessions.value = orchestrationSessions.value.filter(
+          (entry) => entry.sessionId !== next.sessionId
+        )
+        return
+      }
+      const idx = orchestrationSessions.value.findIndex(
+        (entry) => entry.sessionId === next.sessionId
+      )
+      if (idx >= 0) {
+        const copy = [...orchestrationSessions.value]
+        copy.splice(idx, 1, next)
+        orchestrationSessions.value = copy
+      } else {
+        orchestrationSessions.value = [next, ...orchestrationSessions.value]
+      }
+    })
+    void sdk
+      .listSessions()
+      .then((res) => {
+        if (!sessionOrchestrationEnabled.value) return
+        orchestrationSessions.value = res.sessions ?? []
+      })
+      .catch(() => undefined)
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(stopOrchestrationTreeSync)
+
+const groups = computed(() => {
+  if (!sessionOrchestrationEnabled.value || orchestrationSessions.value.length === 0) {
+    return projectConversationGroups(
+      projects.value,
+      history.conversations.value,
+      localAiSessions.value
+    )
+  }
+  const parentByConversationId = new Map<string, string>()
+  const stateByConversationId = new Map<string, OrchestrationSessionState>()
+  for (const session of orchestrationSessions.value) {
+    if (session.parentSessionId) {
+      parentByConversationId.set(session.sessionId, session.parentSessionId)
+    }
+    stateByConversationId.set(session.sessionId, session.state)
+  }
+  return projectConversationGroups(
+    projects.value,
+    history.conversations.value,
+    localAiSessions.value,
+    { parentByConversationId, stateByConversationId }
+  )
+})
 /** Project names by id, so a row's info dialog can name its project instead of showing an id. */
 const projectNames = computed(() => {
   const names: Record<string, string> = {}

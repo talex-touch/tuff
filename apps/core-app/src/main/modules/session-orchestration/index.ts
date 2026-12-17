@@ -6,6 +6,7 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationExtendBudgetRequest,
   OrchestrationGetCapabilitiesRequest,
+  OrchestrationGetWorktreeDiffRequest,
   OrchestrationListBoardRequest,
   OrchestrationListInboxRequest,
   OrchestrationListSessionsRequest,
@@ -19,6 +20,10 @@ import type {
   OrchestrationWithdrawInboxQuestionRequest
 } from '@talex-touch/utils/types/session-orchestration'
 import { StorageList } from '@talex-touch/utils'
+import {
+  DEFAULT_SESSION_ORCHESTRATION_SETTINGS,
+  normalizeSessionOrchestrationSettings
+} from '@talex-touch/utils/common/storage/entity/app-settings'
 import { SessionOrchestrationEvents } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import { isSessionOrchestrationEnabled } from '../../../shared/beta-features'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
@@ -196,8 +201,28 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       ...deps.artifactLimits
     })
 
+    const readSettings = () => {
+      try {
+        const config = getMainConfig(StorageList.APP_SETTING) as
+          | { sessionOrchestration?: unknown }
+          | undefined
+        return normalizeSessionOrchestrationSettings(config?.sessionOrchestration)
+      } catch {
+        return DEFAULT_SESSION_ORCHESTRATION_SETTINGS
+      }
+    }
+
     this.budgetGuard = new OrchestrationBudgetGuard({
-      defaultPolicy: deps.budgetPolicy
+      defaultPolicy: deps.budgetPolicy,
+      getDefaultPolicy: deps.budgetPolicy
+        ? undefined
+        : () => {
+            const settings = readSettings()
+            return {
+              maxConcurrentChildren: settings.maxConcurrentChildren,
+              maxAutoTurnsWithoutHuman: settings.maxAutoTurnsWithoutHuman
+            }
+          }
     })
 
     this.humanInbox = new HumanInboxService({
@@ -214,6 +239,8 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       humanInbox: this.humanInbox,
       adapter: initialAdapter,
       isEnabled: () => this.isEnabled(),
+      getDefaultLeadExecutorProfileId: () => readSettings().defaultLeadExecutorProfileId,
+      storeArtifact: async (input) => await this.artifactStore.putArtifact(input),
       clock,
       getSecrets
     })
@@ -411,6 +438,21 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     this.artifactStore.setSecretProvider(provider)
     this.humanInbox.setSecretProvider(provider)
     this.sessionBus.setSecretProvider(provider)
+  }
+
+  isSessionHandedOff(sessionId: string): boolean {
+    return this.sessionBus.isSessionHandedOff(sessionId)
+  }
+
+  async markSessionHandedOff(
+    sessionId: string,
+    meta?: { address?: string; mode?: string }
+  ): Promise<void> {
+    await this.sessionBus.markSessionHandedOff(sessionId, meta)
+  }
+
+  async clearSessionHandedOff(sessionId: string): Promise<void> {
+    await this.sessionBus.clearSessionHandedOff(sessionId)
   }
 
   /**
@@ -647,6 +689,15 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       ) => {
         assertHostOwned(context)
         return await this.artifactStore.readArtifact(payload)
+      }) as never),
+
+      transport.on(SessionOrchestrationEvents.getWorktreeDiff, (async (
+        payload: OrchestrationGetWorktreeDiffRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        await this.ensureRuntimeReady()
+        return await this.sessionBus.getWorktreeDiff(createHostHumanCaller(), payload)
       }) as never),
 
       transport.on(SessionOrchestrationEvents.listInbox, (async (

@@ -4,6 +4,8 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationGetWorktreeDiffRequest,
+  OrchestrationGetWorktreeDiffResult,
   OrchestrationListBoardRequest,
   OrchestrationListSessionsRequest,
   OrchestrationReadArtifactRequest,
@@ -76,6 +78,9 @@ export interface UseSessionOrchestrationReturn {
   readArtifact: (
     request: OrchestrationReadArtifactRequest
   ) => Promise<OrchestrationReadArtifactResult>
+  getWorktreeDiff: (
+    request: OrchestrationGetWorktreeDiffRequest
+  ) => Promise<OrchestrationGetWorktreeDiffResult>
   dispose: () => void
 }
 
@@ -370,6 +375,16 @@ export function useSessionOrchestration(
     return await getSdk().readArtifact(request)
   }
 
+  async function getWorktreeDiff(
+    request: OrchestrationGetWorktreeDiffRequest
+  ): Promise<OrchestrationGetWorktreeDiffResult> {
+    const sdk = getSdk()
+    if (!sdk.getWorktreeDiff) {
+      throw new Error('ORCHESTRATION_WORKTREE_DIFF_UNAVAILABLE')
+    }
+    return await sdk.getWorktreeDiff(request)
+  }
+
   function resetState(): void {
     refreshGeneration += 1
     capabilities.value = null
@@ -445,6 +460,7 @@ export function useSessionOrchestration(
     transferSession,
     updateBoard,
     readArtifact,
+    getWorktreeDiff,
     dispose
   }
 }

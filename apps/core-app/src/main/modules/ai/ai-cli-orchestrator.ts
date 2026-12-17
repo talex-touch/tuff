@@ -719,9 +719,9 @@ export function buildPiOrchestrationRolePrompt(scope: SessionTokenScope): string
   return [
     '[Tuff Session Orchestration — Lead Role]',
     `You are the lead coordinator for this conversation (permission ceiling: ${scope.permissionCeiling}).`,
-    '- For independent parallel subtasks, isolated worktree edits, or explicit specialist runtimes, inspect `tuff_orchestrator_capabilities` once and delegate concrete tasks via `tuff_task_delegate` with an explicit `executorProfileId`.',
-    '- After delegating with `awaitsParent: true`, conclude your turn promptly so the host wakes you with worker results; never poll `tuff_task_status` in a loop.',
-    '- When an `[Orchestration Invocation Continuation` or `[Human Answer]` turn arrives with worker results, synthesize and present a clear final answer to the user.'
+    '- For independent parallel subtasks, isolated worktree edits, or explicit specialist runtimes, inspect `tuff_orch_capabilities` once and delegate concrete tasks via `tuff_task_delegate` with an explicit `executorProfileId`.',
+    '- After delegating, conclude your turn promptly so the host wakes you automatically with worker results; never poll `tuff_task_status` in a loop.',
+    '- When an `[Orchestration Invocation Continuation` or `[Human Answer]` turn arrives with worker results, synthesize and present a clear final answer to the user. If a child asked a parent-targeted question, answer it via `tuff_question_answer`.'
   ].join('\n')
 }
 
@@ -2728,8 +2728,18 @@ export class AiCliOrchestrator {
         if (!useExternalCliRuntime && orchestrationScope && bridge) {
           const dispatcher = bridge.getDispatcher()
           if (dispatcher) {
+            // Avoid exposing legacy synchronous `agent.delegate` alongside the canonical
+            // async Task DAG `tuff_task_delegate` tool on the same Pi turn.
+            for (let i = piTools.length - 1; i >= 0; i -= 1) {
+              if (piTools[i]?.id === 'agent.delegate') {
+                piTools.splice(i, 1)
+              }
+            }
+            const exposureContext = dispatcher.resolveToolExposureContext
+              ? await dispatcher.resolveToolExposureContext(orchestrationScope)
+              : undefined
             const existingIds = new Set(piTools.map((tool) => tool.id))
-            for (const spec of resolveOrchestrationPiRuntimeToolSpecs()) {
+            for (const spec of resolveOrchestrationPiRuntimeToolSpecs(exposureContext)) {
               if (!existingIds.has(spec.id)) {
                 piTools.push(spec)
                 existingIds.add(spec.id)
@@ -3737,16 +3747,36 @@ export class AiCliOrchestrator {
             delegationPlan: executingPlan
           })
           try {
-            const results = await this.executeDelegationPlan(executingPlan, approvedParentRun)
+            const execution = await this.executeDelegationPlan(executingPlan, approvedParentRun)
+            if (execution.mode === 'async_dag') {
+              await aiOrchestratorStore.updateOrchestratorRun(parentRun.id, {
+                delegationPlan: { ...executingPlan, status: 'executing' }
+              })
+              await aiOrchestratorStore.appendOrchestratorEvent(
+                parentRun.id,
+                'delegation.plan.dispatched',
+                {
+                  planId: plan.planId,
+                  taskIds: execution.results.map((result) => result.taskId ?? result.runId)
+                }
+              )
+              return {
+                planId: plan.planId,
+                mode: 'async_dag',
+                async: true,
+                note: 'Delegation tasks were dispatched asynchronously to the Session Orchestration Task DAG. End this turn cleanly; the host will automatically wake you when all delegated tasks settle.',
+                results: execution.results
+              }
+            }
             await aiOrchestratorStore.updateOrchestratorRun(parentRun.id, {
               delegationPlan: { ...executingPlan, status: 'completed' }
             })
             await aiOrchestratorStore.appendOrchestratorEvent(
               parentRun.id,
               'delegation.plan.completed',
-              { planId: plan.planId, childRunIds: results.map((result) => result.runId) }
+              { planId: plan.planId, childRunIds: execution.results.map((result) => result.runId) }
             )
-            return { planId: plan.planId, results }
+            return { planId: plan.planId, results: execution.results }
           } catch (error) {
             await aiOrchestratorStore.updateOrchestratorRun(parentRun.id, {
               delegationPlan: { ...executingPlan, status: 'failed' }
@@ -3991,7 +4021,10 @@ export class AiCliOrchestrator {
   private async executeDelegationPlan(
     plan: AiDelegationPlan,
     parentRun: AiOrchestratorRunRecord
-  ): Promise<AiOrchestrationDelegatedNodeResult[]> {
+  ): Promise<{
+    mode: 'async_dag' | 'sync_legacy'
+    results: AiOrchestrationDelegatedNodeResult[]
+  }> {
     const bridge = this.orchestrationBridge
     const canBridgeToTaskDag =
       Boolean(bridge?.isEnabled() && bridge.delegatePlanAsync) &&
@@ -4026,7 +4059,7 @@ export class AiCliOrchestrator {
         permissionCeiling
       })
       if (delegated) {
-        return delegated
+        return { mode: 'async_dag', results: delegated }
       }
     }
 
@@ -4106,7 +4139,7 @@ export class AiCliOrchestrator {
         results.push(result)
       }
     }
-    return results
+    return { mode: 'sync_legacy', results }
   }
 
   private agentError(taskId: string, agentId: string, error: string): AgentResult {

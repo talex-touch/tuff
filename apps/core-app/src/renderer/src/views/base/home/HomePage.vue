@@ -171,6 +171,8 @@ const {
       v-if="sessionOrchestrationEnabled"
       :project-id="projectId"
       :conversation-id="conversationId"
+      :workspace-mode="workspace.settings.value.mode"
+      :active-profile-id="workspace.settings.value.profileId"
       :is-direct-executor="externalCli.isExternalCliActive.value"
       :executor-label="externalCli.activeSchedulerName.value"
       :launch-external-cli-in-herdr="externalCli.launchExternalCliInHerdr"

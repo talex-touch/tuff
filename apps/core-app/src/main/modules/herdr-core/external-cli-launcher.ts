@@ -231,6 +231,8 @@ export interface ZeroInterferenceCliArgv {
   command: string
   displayName: string
   argv: string[]
+  /** True only when the CLI actually accepts resume arguments and received `nativeSessionId`. */
+  resumed: boolean
   nativeSessionId?: string
 }
 
@@ -247,13 +249,15 @@ export function buildZeroInterferenceCliArgv(options: {
   }
   const resumeArgs =
     nativeSessionId && spec.buildResumeArgs ? spec.buildResumeArgs(nativeSessionId) : []
+  const resumed = resumeArgs.length > 0
   return {
     kind: spec.kind,
     provider: spec.provider,
     command: executable,
     displayName: spec.displayName,
     argv: [executable, ...resumeArgs],
-    ...(nativeSessionId ? { nativeSessionId } : {})
+    resumed,
+    ...(resumed && nativeSessionId ? { nativeSessionId } : {})
   }
 }
 

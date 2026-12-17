@@ -1802,26 +1802,53 @@ export class ConversationWorkspaceRunner {
       state.settings.mode === 'agent' ? resolveCliProfileKind(state.settings.profileId) : null
     if (!kind) throw new Error('WORKSPACE_EXTERNAL_CLI_REQUIRED')
 
-    if (this.slots.has(request.conversationId)) {
-      await this.pause(request.conversationId)
+    // Mark any managed orchestration session as `handed_off` BEFORE pausing the active run so
+    // the orchestration lifecycle does not treat the intentional terminal takeover as a crash/cancel.
+    let markedOrchestrationHandoff = false
+    const orchestrationMod = await import('../session-orchestration')
+      .then((m) => m.sessionOrchestrationModule)
+      .catch(() => null)
+    if (orchestrationMod?.isEnabled()) {
+      await orchestrationMod.markSessionHandedOff(request.conversationId).catch(() => undefined)
+      markedOrchestrationHandoff = true
     }
 
-    const project = conversation.projectId ? await getProject(conversation.projectId) : null
-    if (conversation.projectId && (!project || project.archived)) {
-      throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
-    }
-    const defaultRoot =
-      project?.rootPath ?? (await resolveConversationWorkspaceRoot(conversation.id))
-    const root = await realpath(defaultRoot)
+    try {
+      if (this.slots.has(request.conversationId)) {
+        await this.pause(request.conversationId)
+      }
 
-    return await aiCliOrchestrator.handoffExternalCliToTerminal({
-      conversationId: request.conversationId,
-      kind,
-      cwd: root,
-      title: conversation.title,
-      ...(typeof request.cols === 'number' ? { cols: request.cols } : {}),
-      ...(typeof request.rows === 'number' ? { rows: request.rows } : {})
-    })
+      const project = conversation.projectId ? await getProject(conversation.projectId) : null
+      if (conversation.projectId && (!project || project.archived)) {
+        throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
+      }
+      const defaultRoot =
+        project?.rootPath ?? (await resolveConversationWorkspaceRoot(conversation.id))
+      const root = await realpath(defaultRoot)
+
+      const result = await aiCliOrchestrator.handoffExternalCliToTerminal({
+        conversationId: request.conversationId,
+        kind,
+        cwd: root,
+        title: conversation.title,
+        ...(typeof request.cols === 'number' ? { cols: request.cols } : {}),
+        ...(typeof request.rows === 'number' ? { rows: request.rows } : {})
+      })
+      if (markedOrchestrationHandoff && orchestrationMod) {
+        await orchestrationMod
+          .markSessionHandedOff(request.conversationId, {
+            address: result.address,
+            mode: result.mode
+          })
+          .catch(() => undefined)
+      }
+      return result
+    } catch (error) {
+      if (markedOrchestrationHandoff && orchestrationMod) {
+        await orchestrationMod.clearSessionHandedOff(request.conversationId).catch(() => undefined)
+      }
+      throw error
+    }
   }
 
   async rollback(conversationId: string, reviewId: string): Promise<FileReviewRollbackResult> {

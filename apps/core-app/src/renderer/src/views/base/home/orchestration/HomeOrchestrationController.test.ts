@@ -155,6 +155,16 @@ beforeEach(() => {
     readArtifact: vi.fn(async () => {
       throw new Error('unused')
     }),
+    getWorktreeDiff: vi.fn(async ({ sessionId }: { sessionId: string }) => ({
+      sessionId,
+      worktreeId: 'wt-1',
+      branch: 'task/feat/demo',
+      dirty: true,
+      changedFiles: [{ path: 'src/demo.ts', status: 'M', untracked: false }],
+      patch: '+export const ok = true\n',
+      truncated: false,
+      byteLength: 24
+    })),
     listInbox: vi.fn(async () => ({ items: [question], pendingCount: 1 })),
     answerInboxQuestion: mocks.answerInboxQuestion,
     withdrawInboxQuestion: vi.fn(async () => {
@@ -220,5 +230,76 @@ describe('HomeOrchestrationController', () => {
       inboxItemId: 'q-1',
       selectedOptions: ['Yes']
     })
+  })
+
+  it('renders inline HomeDelegationCard for parent thread, opens Worktree Diff drawer, and classifies HTTP-MCP external CLI as Lead Orchestrator', async () => {
+    mocks.sdk!.getCapabilities = vi.fn(async () => ({
+      protocolVersion: '1.0.0',
+      guideResourceUri: 'tuff://orchestration/guide',
+      guideSummary: 'Summary',
+      enabled: true,
+      environmentId: 'local',
+      callerPermissionCeiling: 'workspace-write' as const,
+      budgetPolicy: {
+        maxHopDepth: 4,
+        maxAutoTurnsWithoutHuman: 12,
+        maxConcurrentChildren: 4,
+        maxPingPongTurns: 3
+      },
+      executors: [
+        {
+          profileId: 'profile:cli:claude',
+          label: 'Claude Code',
+          executorKind: 'claude',
+          runtimeProvider: 'cli-claude-stream' as const,
+          available: true,
+          readinessStage: 'http_mcp_ready' as const,
+          supportsHttpMcp: true,
+          models: [],
+          supportsWorktree: true,
+          supportsSteer: false,
+          environmentId: 'local'
+        }
+      ],
+      generatedAt: 1
+    }))
+
+    const Dummy = { render: () => h('div') }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/home', component: Dummy },
+        { path: '/home/c/:id', component: Dummy }
+      ]
+    })
+    await router.push('/home/c/lead-1')
+    await router.isReady()
+
+    const wrapper = mount(HomeOrchestrationController, {
+      props: {
+        projectId: 'proj-1',
+        conversationId: 'lead-1',
+        workspaceMode: 'agent',
+        activeProfileId: 'profile:cli:claude',
+        isDirectExecutor: true,
+        executorLabel: 'Claude Code'
+      },
+      global: { plugins: [router] }
+    })
+    await flushPromises()
+
+    // HTTP-MCP-ready external CLI is honestly classified as Lead Orchestrator, not Direct-only.
+    expect(wrapper.get('[data-testid="lead-mode-indicator"]').text()).toBe(
+      'home.orchestration.lead.modeOrchestrator'
+    )
+
+    // Inline delegation card is visible right inside the parent conversation without opening the rail.
+    expect(wrapper.find('[data-testid="home-delegation-card"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="delegation-diff-s-1"]').trigger('click')
+    await flushPromises()
+    expect(mocks.sdk!.getWorktreeDiff).toHaveBeenCalledWith({ sessionId: 's-1' })
+    expect(wrapper.get('[data-testid="worktree-diff-patch"]').text()).toContain(
+      'export const ok = true'
+    )
   })
 })

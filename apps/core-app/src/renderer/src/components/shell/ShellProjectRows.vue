@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import type { LocalAiCliSessionSummary } from '@talex-touch/utils/transport/events/local-ai-cli'
 import type { ConversationRecord } from '@talex-touch/utils/transport/sdk/domains/conversation'
-import type { ConversationProjectRow } from '~/modules/conversation/conversation-project-groups'
+import type {
+  ConversationProjectRow,
+  ConversationThreadRow
+} from '~/modules/conversation/conversation-project-groups'
+import type { OrchestrationSessionState } from '@talex-touch/utils/types/session-orchestration'
 import { TxBottomDialog } from '@talex-touch/tuffex/dialog'
 import { TxDropdownItem, TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
 import { TxModal } from '@talex-touch/tuffex/modal'
@@ -149,6 +153,41 @@ function formatTimestamp(value: number): string {
   return d(value, 'long')
 }
 
+function orchestrationDotTone(state?: OrchestrationSessionState | null): string | null {
+  switch (state) {
+    case 'working':
+      return 'is-working'
+    case 'waiting_human':
+      return 'is-waiting'
+    case 'handed_off':
+      return 'is-handed-off'
+    case 'completed':
+      return 'is-completed'
+    case 'failed':
+      return 'is-failed'
+    default:
+      return null
+  }
+}
+
+function flattenChildThreads(children?: readonly ConversationThreadRow[]): Array<{
+  row: ConversationThreadRow
+  depth: number
+}> {
+  if (!children || children.length === 0) return []
+  const result: Array<{ row: ConversationThreadRow; depth: number }> = []
+  const walk = (list: readonly ConversationThreadRow[], depth: number): void => {
+    for (const child of list) {
+      result.push({ row: child, depth })
+      if (child.children && child.children.length > 0) {
+        walk(child.children, Math.min(depth + 1, 3))
+      }
+    }
+  }
+  walk(children, 1)
+  return result
+}
+
 const infoRows = computed(() => {
   const conversation = infoConversation.value
   if (!conversation) return []
@@ -267,7 +306,45 @@ const infoRows = computed(() => {
     </div>
 
     <div
-      v-else
+      v-if="row.kind === 'conversation' && row.children && row.children.length > 0"
+      class="ShellProjectRows-Children"
+      role="group"
+      :data-testid="`shell-thread-children-${row.conversation.id}`"
+    >
+      <div
+        v-for="childEntry in flattenChildThreads(row.children)"
+        :key="childEntry.row.key"
+        class="ShellProjectRows-Row ShellProjectRows-Row--child"
+        :class="{
+          active: childEntry.row.conversation.id === activeId,
+          'is-loading': isConversationLoading(childEntry.row.conversation.id)
+        }"
+        :style="{ '--shell-child-depth': String(childEntry.depth) }"
+        :data-testid="`shell-child-row-${childEntry.row.conversation.id}`"
+      >
+        <button
+          class="ShellProjectRows-Open ShellProjectRows-ChildOpen"
+          type="button"
+          :title="conversationTitle(childEntry.row.conversation)"
+          :aria-current="childEntry.row.conversation.id === activeId ? 'page' : undefined"
+          @click="emit('openConversation', childEntry.row.conversation.id)"
+        >
+          <span
+            v-if="orchestrationDotTone(childEntry.row.orchestrationState)"
+            class="ShellProjectRows-OrchDot"
+            :class="orchestrationDotTone(childEntry.row.orchestrationState)"
+            :data-testid="`shell-child-dot-${childEntry.row.conversation.id}`"
+            aria-hidden="true"
+          />
+          <span class="ShellProjectRows-Title">
+            {{ conversationTitle(childEntry.row.conversation) }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-else-if="row.kind === 'session'"
       class="ShellProjectRows-Row ShellProjectRows-Row--session"
       :class="{ 'is-menu-open': openSessionMenuRef === row.session.sessionRef }"
     >
@@ -454,6 +531,53 @@ const infoRows = computed(() => {
   margin-right: 6px;
   border-radius: 999px;
   background: var(--shell-success);
+}
+
+.ShellProjectRows-Children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: calc(var(--shell-row-pad-x) + var(--shell-rows-indent, 0px) + 6px);
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--shell-border) 80%, transparent);
+}
+
+.ShellProjectRows-Row--child {
+  min-height: calc(var(--shell-row-min-height) - 4px);
+}
+
+.ShellProjectRows-ChildOpen {
+  padding-left: calc(4px + (var(--shell-child-depth, 1) - 1) * 10px);
+  font-size: calc(var(--shell-fs-body) - 1px);
+}
+
+.ShellProjectRows-OrchDot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--tx-text-color-secondary);
+
+  &.is-working {
+    background: var(--tx-color-primary);
+  }
+
+  &.is-waiting {
+    background: var(--tx-color-warning);
+  }
+
+  &.is-handed-off {
+    background: var(--tx-color-info, var(--tx-color-primary));
+  }
+
+  &.is-completed {
+    background: var(--tx-color-success);
+  }
+
+  &.is-failed {
+    background: var(--tx-color-danger);
+  }
 }
 
 .ShellProjectRows-Title {

@@ -4,16 +4,20 @@ import type {
   HerdrBinarySource
 } from '@talex-touch/utils/transport/sdk/domains/herdr'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { TxSelectItem } from '@talex-touch/tuffex/select'
 import {
   appSettingOriginData,
   DEFAULT_HERDR_CORE_SETTINGS,
-  normalizeHerdrCoreSettings
+  DEFAULT_SESSION_ORCHESTRATION_SETTINGS,
+  normalizeHerdrCoreSettings,
+  normalizeSessionOrchestrationSettings
 } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import TuffBetaTag from '~/components/tuff/tags/TuffBetaTag.vue'
 import TuffBlockInput from '~/components/tuff/TuffBlockInput.vue'
+import TuffBlockSelect from '~/components/tuff/TuffBlockSelect.vue'
 import TuffBlockSlot from '~/components/tuff/TuffBlockSlot.vue'
 import TuffBlockSwitch from '~/components/tuff/TuffBlockSwitch.vue'
 import TuffGroupBlock from '~/components/tuff/TuffGroupBlock.vue'
@@ -33,6 +37,29 @@ const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secr
 const sessionOrchestrationEnabled = computed(() =>
   isBetaFeatureEnabled(appSetting, 'sessionOrchestration')
 )
+
+const orchestrationSettings = computed(() =>
+  normalizeSessionOrchestrationSettings(appSetting.sessionOrchestration)
+)
+const orchestrationDefaultLead = computed(
+  () => orchestrationSettings.value.defaultLeadExecutorProfileId
+)
+const orchestrationMaxConcurrent = computed(() => orchestrationSettings.value.maxConcurrentChildren)
+const orchestrationMaxAutoTurns = computed(
+  () => orchestrationSettings.value.maxAutoTurnsWithoutHuman
+)
+
+const ORCHESTRATION_LEAD_OPTIONS = [
+  { value: 'default-pi', labelKey: 'settings.sessionOrchestration.leadOptions.defaultPi' },
+  { value: 'profile:cli:claude', labelKey: 'settings.sessionOrchestration.leadOptions.claude' },
+  { value: 'profile:cli:codex', labelKey: 'settings.sessionOrchestration.leadOptions.codex' },
+  { value: 'profile:cli:omp', labelKey: 'settings.sessionOrchestration.leadOptions.omp' },
+  { value: 'profile:cli:opencode', labelKey: 'settings.sessionOrchestration.leadOptions.opencode' },
+  { value: 'profile:cli:gemini', labelKey: 'settings.sessionOrchestration.leadOptions.gemini' }
+] as const
+
+const ORCHESTRATION_CONCURRENCY_OPTIONS = [1, 2, 3, 4, 6, 8] as const
+const ORCHESTRATION_AUTO_TURN_OPTIONS = [6, 12, 20, 32, 64] as const
 
 const herdrAutoStart = computed(() =>
   typeof appSetting.herdrCore?.autoStart === 'boolean'
@@ -214,6 +241,36 @@ function ensureHerdrCoreObject(): void {
   appSetting.herdrCore ??= normalizeHerdrCoreSettings(appSetting.herdrCore)
 }
 
+function ensureSessionOrchestrationObject(): void {
+  appSetting.sessionOrchestration = normalizeSessionOrchestrationSettings(
+    appSetting.sessionOrchestration ?? DEFAULT_SESSION_ORCHESTRATION_SETTINGS
+  )
+}
+
+function updateOrchestrationDefaultLead(value: string | number): void {
+  ensureSessionOrchestrationObject()
+  appSetting.sessionOrchestration = normalizeSessionOrchestrationSettings({
+    ...appSetting.sessionOrchestration,
+    defaultLeadExecutorProfileId: String(value)
+  })
+}
+
+function updateOrchestrationMaxConcurrent(value: string | number): void {
+  ensureSessionOrchestrationObject()
+  appSetting.sessionOrchestration = normalizeSessionOrchestrationSettings({
+    ...appSetting.sessionOrchestration,
+    maxConcurrentChildren: Number(value)
+  })
+}
+
+function updateOrchestrationMaxAutoTurns(value: string | number): void {
+  ensureSessionOrchestrationObject()
+  appSetting.sessionOrchestration = normalizeSessionOrchestrationSettings({
+    ...appSetting.sessionOrchestration,
+    maxAutoTurnsWithoutHuman: Number(value)
+  })
+}
+
 function updateBrowserWorkspace(enabled: boolean): void {
   ensureBetaFeaturesObject()
   appSetting.betaFeatures.browserWorkspace = enabled
@@ -355,6 +412,60 @@ async function handleEnsureStarted(): Promise<void> {
           <TuffBetaTag />
         </template>
       </TuffBlockSwitch>
+    </TuffGroupBlock>
+
+    <TuffGroupBlock
+      data-testid="session-orchestration-settings-group"
+      :name="t('settings.sessionOrchestration.title')"
+      :description="t('settings.sessionOrchestration.desc')"
+      :collapsible="false"
+    >
+      <TuffBlockSelect
+        data-testid="orchestration-default-lead-select"
+        :model-value="orchestrationDefaultLead"
+        :disabled="!sessionOrchestrationEnabled"
+        :title="t('settings.sessionOrchestration.defaultLead.title')"
+        :description="t('settings.sessionOrchestration.defaultLead.desc')"
+        @update:model-value="updateOrchestrationDefaultLead"
+      >
+        <TxSelectItem
+          v-for="option in ORCHESTRATION_LEAD_OPTIONS"
+          :key="option.value"
+          :value="option.value"
+        >
+          {{ t(option.labelKey) }}
+        </TxSelectItem>
+      </TuffBlockSelect>
+
+      <TuffBlockSelect
+        data-testid="orchestration-max-concurrent-select"
+        :model-value="orchestrationMaxConcurrent"
+        :disabled="!sessionOrchestrationEnabled"
+        :title="t('settings.sessionOrchestration.maxConcurrent.title')"
+        :description="t('settings.sessionOrchestration.maxConcurrent.desc')"
+        @update:model-value="updateOrchestrationMaxConcurrent"
+      >
+        <TxSelectItem
+          v-for="count in ORCHESTRATION_CONCURRENCY_OPTIONS"
+          :key="count"
+          :value="count"
+        >
+          {{ t('settings.sessionOrchestration.maxConcurrent.option', { count }) }}
+        </TxSelectItem>
+      </TuffBlockSelect>
+
+      <TuffBlockSelect
+        data-testid="orchestration-max-auto-turns-select"
+        :model-value="orchestrationMaxAutoTurns"
+        :disabled="!sessionOrchestrationEnabled"
+        :title="t('settings.sessionOrchestration.maxAutoTurns.title')"
+        :description="t('settings.sessionOrchestration.maxAutoTurns.desc')"
+        @update:model-value="updateOrchestrationMaxAutoTurns"
+      >
+        <TxSelectItem v-for="turns in ORCHESTRATION_AUTO_TURN_OPTIONS" :key="turns" :value="turns">
+          {{ t('settings.sessionOrchestration.maxAutoTurns.option', { count: turns }) }}
+        </TxSelectItem>
+      </TuffBlockSelect>
     </TuffGroupBlock>
 
     <TuffGroupBlock

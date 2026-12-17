@@ -81,8 +81,8 @@ import {
   executeOrchestrationMcpTool,
   isOrchestrationMcpTool,
   listOrchestrationResources,
-  ORCHESTRATION_MCP_TOOL_SPECS,
-  readOrchestrationResource
+  readOrchestrationResource,
+  selectOrchestrationMcpToolSpecs
 } from './orchestrator-mcp-tools'
 import { SessionTokenRegistry, validateSessionTokenScope } from './session-token-registry'
 
@@ -352,10 +352,17 @@ export class McpHostModule extends BaseModule<TalexEvents> {
    * The tools this host currently offers for `auth`. Read per request so
    * switching a tool or beta flag off takes effect immediately, and external
    * static-token callers NEVER see internal orchestration tools.
+   *
+   * Orchestration callers receive the T3-pruned minimal surface (6 core tools +
+   * contextual optional tools from `resolveToolExposureContext`).
    */
-  private listExposedTools(auth?: McpHostAuthContext): McpToolDescriptor[] {
+  private async listExposedTools(auth?: McpHostAuthContext): Promise<McpToolDescriptor[]> {
     if (auth?.kind === 'orchestration-session') {
-      return this.isOrchestrationAvailable() ? [...ORCHESTRATION_MCP_TOOL_SPECS] : []
+      if (!this.isOrchestrationAvailable()) return []
+      const exposure = this.orchestrationDispatcher?.resolveToolExposureContext
+        ? await this.orchestrationDispatcher.resolveToolExposureContext(auth.scope)
+        : undefined
+      return selectOrchestrationMcpToolSpecs(exposure)
     }
     const toolset = this.ensureToolset()
     return toolset.specs
@@ -365,6 +372,14 @@ export class McpHostModule extends BaseModule<TalexEvents> {
         description: spec.description,
         inputSchema: spec.inputSchema
       }))
+  }
+
+  private async canCallExposedTool(name: string, auth?: McpHostAuthContext): Promise<boolean> {
+    if (auth?.kind === 'orchestration-session') {
+      return this.isOrchestrationAvailable() && isOrchestrationMcpTool(name)
+    }
+    const exposed = await this.listExposedTools(auth)
+    return exposed.some((tool) => tool.name === name)
   }
 
   private listExposedResources(auth: McpHostAuthContext): McpResourceDescriptor[] | undefined {
@@ -558,6 +573,7 @@ export class McpHostModule extends BaseModule<TalexEvents> {
       serverVersion: MCP_HOST_SERVER_VERSION,
       instructions: (auth) => this.getInstructions(auth),
       listTools: (auth) => this.listExposedTools(auth),
+      canCallTool: (name, auth) => this.canCallExposedTool(name, auth),
       callTool: (name, args, signal, auth) => this.callTool(name, args, signal, auth),
       listResources: (auth) => this.listExposedResources(auth),
       readResource: (uri, signal, auth) => this.readExposedResource(uri, signal, auth),

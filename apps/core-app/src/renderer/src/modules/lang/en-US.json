@@ -2615,10 +2615,26 @@
         "modeDirect": "Direct Executor",
         "workingCount": "{count} running",
         "waitingCount": "{count} waiting",
-        "idleSummary": "No active sub-sessions",
-        "toggleRail": "Sessions & Board",
-        "openInbox": "Human Inbox",
-        "inboxUnreadAria": "Human Inbox ({count} pending)"
+        "idleSummary": "No active sub-tasks",
+        "toggleRail": "Sub-tasks",
+        "openInbox": "Confirmations",
+        "inboxUnreadAria": "Confirmations ({count} pending)",
+        "backToParent": "Back to {title}",
+        "parentFallback": "Parent thread"
+      },
+      "delegationCard": {
+        "title": "Delegated Sub-tasks",
+        "counts": "{total} total · {active} active · {completed} done",
+        "pendingConfirm": "{count} pending",
+        "viewDiff": "Changes",
+        "openThread": "Open"
+      },
+      "diffDrawer": {
+        "title": "File Changes",
+        "titleWithBranch": "File Changes ({branch})",
+        "loadError": "Could not load worktree diff",
+        "cleanTitle": "No file changes yet",
+        "cleanDesc": "This isolated branch currently matches its base commit."
       },
       "worktree": {
         "branchAria": "Git worktree branch: {branch}",
@@ -2627,7 +2643,8 @@
       "states": {
         "idle": "Idle",
         "working": "Working",
-        "waiting_human": "Waiting human",
+        "waiting_human": "Waiting confirmation",
+        "handed_off": "In terminal",
         "completed": "Completed",
         "failed": "Failed",
         "cancelled": "Cancelled"
@@ -2645,40 +2662,41 @@
         "cancelled": "Cancelled"
       },
       "rail": {
-        "title": "Session & Board Rail",
+        "title": "Sub-tasks",
         "tabs": {
-          "sessions": "Sessions",
-          "board": "Whiteboard"
+          "sessions": "Sub-tasks",
+          "board": "Notes"
         },
         "refresh": "Refresh",
-        "close": "Close rail",
-        "emptySessionsTitle": "No orchestrated sessions yet",
-        "emptySessionsDesc": "Ask Lead Tuffer to delegate tasks or spawn a worker session to track progress here.",
-        "emptyBoardTitle": "Whiteboard is clear",
-        "emptyBoardDesc": "Shared status cards, branch claims, and linked artifacts from active sessions appear here.",
-        "loadErrorTitle": "Unable to load orchestration state",
+        "close": "Close panel",
+        "emptySessionsTitle": "No sub-tasks yet",
+        "emptySessionsDesc": "Ask Lead Tuffer to delegate parallel work and live progress will appear here.",
+        "emptyBoardTitle": "No shared notes",
+        "emptyBoardDesc": "Shared status notes and branch claims from active sub-tasks appear here.",
+        "loadErrorTitle": "Unable to load sub-task state",
         "retry": "Retry",
-        "pendingInbox": "{count} pending in inbox",
+        "pendingInbox": "{count} awaiting confirmation",
         "actions": {
           "steer": "Steer",
-          "steerPlaceholder": "Send a steering note to this session…",
+          "steerPlaceholder": "Send a steering note to this sub-task…",
           "sendSteer": "Send",
           "cancelSteer": "Cancel",
-          "handoff": "Herdr PTY",
+          "handoff": "Open in Terminal",
           "cancelTask": "Cancel",
-          "mergeBack": "Merge Back",
+          "mergeBack": "Send Summary",
           "markCompleted": "Mark done"
         },
-        "artifactsHeading": "Artifacts",
+        "artifactsHeading": "Result Files",
         "unblocksLabel": "Unblocks",
         "ownerLabel": "Owner",
-        "artifactPreviewTitle": "Artifact preview",
+        "artifactPreviewTitle": "File Preview",
         "artifactTruncated": "Preview truncated to the first chunk ({shown} / {total} chars).",
-        "artifactLoadError": "Could not load artifact content.",
+        "artifactLoadError": "Could not load file content.",
         "steerSent": "Steering note sent",
-        "actionFailed": "Orchestration action failed",
-        "taskCancelled": "Task cancelled",
-        "mergedBack": "Session merged back into thread"
+        "actionFailed": "Action failed",
+        "taskCancelled": "Sub-task cancelled",
+        "mergedBack": "Summary sent to parent thread",
+        "mergedBackWithFiles": "{count} changed file(s) on branch {branch}"
       },
       "inbox": {
         "title": "Human Inbox",
@@ -8450,8 +8468,34 @@
         "desc": "Enable Tuff's built-in Secret Vault broker for external MCP tools and `tuff vault` CLI with on-demand secure desktop prompts, blind command injection, `.gitignore`-guarded `.env` writes, and stream redaction. Never touches OS Keychain."
       },
       "sessionOrchestration": {
-        "title": "Lead Tuffer & Multi-Session Orchestration",
-        "desc": "Enable Lead Tuffer (Miko) multi-session orchestration with a collapsible Session & Board Rail, isolated worktree badges, artifact previews, and a unified Human Inbox drawer. All orchestration tables and artifacts stay local-only."
+        "title": "Lead Tuffer & Sub-task Orchestration",
+        "desc": "Enable multi-thread sub-task delegation with nested sidebar threads, inline progress cards, isolated worktree diffs, and unified confirmation handling. All orchestration state stays local-only."
+      }
+    },
+    "sessionOrchestration": {
+      "title": "Sub-task Orchestration Defaults",
+      "desc": "Configure the default Lead executor and safety budgets for delegated sub-tasks.",
+      "defaultLead": {
+        "title": "Default Lead Executor",
+        "desc": "Preferred coordinator runtime when starting a new orchestrated thread."
+      },
+      "leadOptions": {
+        "defaultPi": "Built-in Tuff (Pi)",
+        "claude": "Claude Code",
+        "codex": "Codex",
+        "omp": "Oh-My-Pi",
+        "opencode": "OpenCode",
+        "gemini": "Gemini CLI"
+      },
+      "maxConcurrent": {
+        "title": "Max Concurrent Sub-tasks",
+        "desc": "Maximum number of child sub-tasks allowed to run simultaneously per thread.",
+        "option": "{count} concurrent"
+      },
+      "maxAutoTurns": {
+        "title": "Max Auto-turns Before Check-in",
+        "desc": "Pause automatic delegation and request human confirmation after this many consecutive automatic turns.",
+        "option": "{count} turns"
       }
     },
     "secretVault": {

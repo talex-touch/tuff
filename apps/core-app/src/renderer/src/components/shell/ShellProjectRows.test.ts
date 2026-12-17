@@ -4,6 +4,7 @@
 import type { ConversationRecord } from '@talex-touch/utils/transport/sdk/domains/conversation'
 import type { VueWrapper } from '@vue/test-utils'
 import type { ConversationProjectRow } from '~/modules/conversation/conversation-project-groups'
+import { projectConversationGroups } from '~/modules/conversation/conversation-project-groups'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -314,5 +315,44 @@ describe('shellProjectRows loading state', () => {
     } finally {
       resetConversationActivity()
     }
+  })
+
+  it('nests child conversations under their parent row via projectConversationGroups and renders T3-style child tree rows with status dots', async () => {
+    const parentConv: ConversationRecord = {
+      id: 'lead-conv',
+      title: 'Lead Feature',
+      projectId: null,
+      createdAt: 1,
+      updatedAt: 20
+    }
+    const childConv: ConversationRecord = {
+      id: 'worker-conv',
+      title: 'Refactor Cache',
+      projectId: null,
+      createdAt: 2,
+      updatedAt: 15
+    }
+    const projection = projectConversationGroups([], [parentConv, childConv], [], {
+      parentByConversationId: new Map([['worker-conv', 'lead-conv']]),
+      stateByConversationId: new Map([
+        ['lead-conv', 'idle'],
+        ['worker-conv', 'working']
+      ])
+    })
+
+    expect(projection.home.rows).toHaveLength(1)
+    const rootRow = projection.home.rows[0]!
+    expect(rootRow.kind).toBe('conversation')
+    if (rootRow.kind === 'conversation') {
+      expect(rootRow.children?.map((c) => c.conversation.id)).toEqual(['worker-conv'])
+    }
+
+    const wrapper = mountRows(projection.home.rows)
+    expect(wrapper.find('[data-testid="shell-thread-children-lead-conv"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="shell-child-dot-worker-conv"]').classes()).toContain(
+      'is-working'
+    )
+    await wrapper.get('[data-testid="shell-child-row-worker-conv"] button').trigger('click')
+    expect(wrapper.emitted('openConversation')).toEqual([['worker-conv']])
   })
 })

@@ -276,4 +276,55 @@ describe('HomeLeadStatusStrip', () => {
     expect(wrapper.emitted('toggle-rail')).toHaveLength(1)
     expect(wrapper.emitted('open-inbox')).toHaveLength(1)
   })
+
+  it('renders parent breadcrumb on child sessions and emits open-parent when clicked', async () => {
+    const wrapper = mount(HomeLeadStatusStrip, {
+      props: {
+        parentSession: { sessionId: 'lead-root', title: 'Main Refactor Thread' }
+      }
+    })
+    const breadcrumb = wrapper.get('[data-testid="lead-parent-breadcrumb"]')
+    expect(breadcrumb.text()).toContain('Main Refactor Thread')
+    await breadcrumb.trigger('click')
+    expect(wrapper.emitted('open-parent')).toEqual([['lead-root']])
+  })
+})
+
+describe('HomeOrchestrationRail Batch 4 fixes', () => {
+  it('resolves cancel button from tasks even when session.activeTaskId is null, hides empty whiteboard tab, renders handed_off state, and emits view-diff', async () => {
+    const workingWithoutActiveTaskId = makeSession('s-race', {
+      state: 'working',
+      activeTaskId: null
+    })
+    const handedOffSession = makeSession('s-term', {
+      state: 'handed_off',
+      activeTaskId: null
+    })
+    const wrapper = mount(HomeOrchestrationRail, {
+      props: {
+        open: true,
+        sessions: [workingWithoutActiveTaskId, handedOffSession],
+        tasks: [makeTask('task-from-dag', 's-race')],
+        boardItems: []
+      }
+    })
+
+    // Whiteboard tab is hidden by default when there are no board items.
+    expect(wrapper.find('[data-testid="rail-tab-board"]').exists()).toBe(false)
+
+    // Handed-off state renders cleanly.
+    expect(wrapper.get('[data-testid="session-state-badge-s-term"]').text()).toContain(
+      'home.orchestration.states.handed_off'
+    )
+
+    // Cancel button still renders via tasksBySessionId fallback and emits the active taskId!
+    await wrapper.get('[data-testid="rail-cancel-btn-s-race"]').trigger('click')
+    expect(wrapper.emitted('cancel-task')).toEqual([
+      [{ taskId: 'task-from-dag', sessionId: 's-race' }]
+    ])
+
+    // View Changes emits view-diff for worktree sessions.
+    await wrapper.get('[data-testid="rail-diff-btn-s-race"]').trigger('click')
+    expect(wrapper.emitted('view-diff')).toEqual([['s-race']])
+  })
 })

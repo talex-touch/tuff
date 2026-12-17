@@ -87,7 +87,12 @@ export interface McpResourceContent {
 export interface McpDispatchDeps {
   serverVersion: string
   /** The tools this server currently exposes, already filtered by the user's choices. */
-  listTools: () => McpToolDescriptor[]
+  listTools: () => McpToolDescriptor[] | Promise<McpToolDescriptor[]>
+  /**
+   * Optional callable check when a server intentionally hides secondary tools from
+   * `tools/list` while still accepting explicit `tools/call` invocations for them.
+   */
+  canCallTool?: (name: string) => boolean | Promise<boolean>
   /** Runs one call after the confirmation gate has had its say. */
   callTool: (
     name: string,
@@ -194,8 +199,8 @@ function initializeResult(params: unknown, deps: McpDispatchDeps): unknown {
   }
 }
 
-function toolsListResult(deps: McpDispatchDeps): unknown {
-  return { tools: deps.listTools() }
+async function toolsListResult(deps: McpDispatchDeps): Promise<unknown> {
+  return { tools: await deps.listTools() }
 }
 
 async function resourcesReadResult(
@@ -259,7 +264,9 @@ async function toolsCallResult(
 
   // An unknown name is a protocol-level mistake by the client, not a tool that
   // ran and failed — those are reported as `isError` results below.
-  const known = deps.listTools().some((tool) => tool.name === name)
+  const known = deps.canCallTool
+    ? await deps.canCallTool(name)
+    : (await deps.listTools()).some((tool) => tool.name === name)
   if (!known) {
     return errorResponse(id, {
       code: JSON_RPC_INVALID_PARAMS,
@@ -306,7 +313,7 @@ export async function dispatchMcpRequest(
     case 'ping':
       return { jsonrpc: '2.0', id, result: {} }
     case 'tools/list':
-      return { jsonrpc: '2.0', id, result: toolsListResult(deps) }
+      return { jsonrpc: '2.0', id, result: await toolsListResult(deps) }
     case 'tools/call':
       return toolsCallResult(request, deps, signal)
     case 'resources/list':
