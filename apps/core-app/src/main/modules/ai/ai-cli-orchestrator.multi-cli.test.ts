@@ -19,6 +19,7 @@ import {
   CodexAppServerClient,
   OmpAcpClient
 } from '@talex-touch/tuff-intelligence'
+import { SessionTokenRegistry } from '../mcp-host/session-token-registry'
 
 const mocks = vi.hoisted(() => {
   const profiles = new Map<string, AiAgentProfile>()
@@ -1666,6 +1667,172 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
 
       orchestrator.setOrchestrationBridge(null)
       await orchestrator.shutdown()
+    })
+
+    it('suspends & resumes stable session MCP tokens across warm Codex turns, isolates concurrent Codex sessions, and enforces read-only ceiling', async () => {
+      const registry = new SessionTokenRegistry()
+      const spawnedCodexClients: Array<{
+        mcpServers: AcpMcpServerConfig[]
+        createSession: ReturnType<typeof vi.fn>
+        close: ReturnType<typeof vi.fn>
+        onPermission?: (
+          req: CliPermissionRequest
+        ) => CliPermissionDecision | Promise<CliPermissionDecision>
+      }> = []
+
+      vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async (opts) => {
+        const idx = spawnedCodexClients.length + 1
+        const close = vi.fn(async () => undefined)
+        const createSession = vi.fn(async (sessionOpts: Record<string, unknown>) => ({
+          sessionId: `codex-thr-${idx}`,
+          nativeSessionId: `codex-thr-${idx}`,
+          protocol: 'codex-app-server' as const,
+          supportsSteering: true,
+          promptStream: async function* (prompt: unknown) {
+            if (typeof prompt === 'string' && prompt.includes('trigger-write-check')) {
+              const decision = await opts?.onPermission?.({
+                sessionId: `codex-thr-${idx}`,
+                protocol: 'codex-app-server',
+                toolName: 'fileChange',
+                kind: 'write',
+                riskHint: 'write',
+                summary: 'Edit README'
+              })
+              yield {
+                type: 'delta' as const,
+                text: `perm=${decision?.approved ? 'allow' : 'deny'}:${decision?.reason ?? ''}`
+              }
+              return
+            }
+            yield {
+              type: 'delta' as const,
+              text: `codex-client-${idx}:mode=${String(sessionOpts.permissionMode)}`
+            }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+        const record = {
+          mcpServers: opts?.mcpServers ?? [],
+          createSession,
+          close,
+          onPermission: opts?.onPermission
+        }
+        spawnedCodexClients.push(record)
+        return {
+          protocol: 'codex-app-server' as const,
+          agentInfo: { name: 'codex', version: '1.0.0' },
+          supportsHttpMcp: true,
+          httpMcpStatus: 'supported' as const,
+          isClosed: () => false,
+          stderrTail: () => '',
+          on: vi.fn(),
+          createSession,
+          close
+        } as unknown as CodexAppServerClient
+      })
+
+      mocks.profiles.set(CODEX_CLI_PROFILE_ID, makeProfile(CODEX_CLI_PROFILE_ID))
+      mocks.gatewayMode = 'full'
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      const issuedByTokenId = new Map<string, string>()
+
+      orchestrator.setOrchestrationBridge({
+        isEnabled: () => true,
+        resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+          callerSessionId: sessionId,
+          callerRunId: runId,
+          permissionCeiling: fallbackPermissionCeiling,
+          hopDepth: 0,
+          runGroupId: `rg_${sessionId}`,
+          environmentId: 'local'
+        }),
+        issueSessionEndpoint: async (scope) => {
+          const issued = registry.issueToken(scope)
+          issuedByTokenId.set(issued.tokenId, issued.token)
+          return {
+            url: 'http://127.0.0.1:44999/mcp',
+            port: 44999,
+            token: issued.token,
+            tokenId: issued.tokenId,
+            scope: issued.scope,
+            revoke: () => {
+              issued.revoke()
+            }
+          }
+        },
+        suspendSessionEndpoint: (tokenId) => registry.suspendToken(tokenId),
+        resumeSessionEndpoint: async (tokenId, scope) => {
+          const resumed = registry.resumeTokenForRun(tokenId, scope)
+          if (!resumed) return null
+          return { url: 'http://127.0.0.1:44999/mcp', port: 44999, scope: resumed }
+        },
+        getDispatcher: () => null
+      })
+
+      // 1) Session A Turn 1 -> spawns client #1 with workspace-write, then suspends token while pooled
+      const a1 = await orchestrator.executeOrchestrated(
+        { objective: 'Turn 1 on A', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-A',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-A1' }
+      )
+      expect(a1.status).toBe('completed')
+      expect(a1.output).toBe('codex-client-1:mode=workspace-write')
+      expect(spawnedCodexClients).toHaveLength(1)
+      expect(registry.getActiveCount()).toBe(0) // suspended between turns!
+      expect(registry.hasRegisteredTokens()).toBe(true)
+
+      // 2) Session B Turn 1 (read-only ceiling) -> spawns isolated client #2 WITHOUT closing client #1!
+      const b1 = await orchestrator.executeOrchestrated(
+        { objective: 'trigger-write-check', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-B',
+          permissionCeiling: 'read-only',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-B1' }
+      )
+      expect(b1.status).toBe('completed')
+      expect(b1.output).toContain('perm=deny:Blocked by read-only permission ceiling')
+      expect(spawnedCodexClients).toHaveLength(2)
+      expect(spawnedCodexClients[0]?.close).not.toHaveBeenCalled()
+      expect(spawnedCodexClients[1]?.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ permissionMode: 'read-only' })
+      )
+
+      // 3) Session A Turn 2 -> resumes SAME token & reuses warm pooled session on client #1 (0 respawns!)
+      const a2 = await orchestrator.executeOrchestrated(
+        { objective: 'Turn 2 on A', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-A',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-A2' }
+      )
+      expect(a2.status).toBe('completed')
+      expect(a2.output).toBe('codex-client-1:mode=workspace-write')
+      expect(spawnedCodexClients).toHaveLength(2)
+      expect(spawnedCodexClients[0]?.createSession).toHaveBeenCalledTimes(1)
+      expect(registry.getActiveCount()).toBe(0)
+
+      // 4) Shutdown revokes all session endpoints cleanly
+      await orchestrator.shutdown()
+      expect(registry.hasRegisteredTokens()).toBe(false)
+      expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
+      orchestrator.setOrchestrationBridge(null)
     })
   })
 })

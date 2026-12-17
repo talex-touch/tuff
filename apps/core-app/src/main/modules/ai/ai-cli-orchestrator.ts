@@ -34,7 +34,10 @@ import type {
   AiDelegationPlan
 } from '@talex-touch/utils/types/ai-orchestrator'
 import type { SessionPermissionLevel } from '@talex-touch/utils/types/session-orchestration'
-import type { IssuedOrchestrationSessionEndpoint } from '../mcp-host'
+import type {
+  IssuedOrchestrationSessionEndpoint,
+  ResumedOrchestrationSessionEndpoint
+} from '../mcp-host'
 import type { OrchestrationMcpDispatcher } from '../mcp-host/orchestrator-mcp-tools'
 import type { SessionTokenScope } from '../mcp-host/session-token-registry'
 import type { PiExecuteRuntimeOptions, PiWorkspaceAuthority } from './pi-agent-runtime-host'
@@ -55,9 +58,12 @@ import type {
   CliPermissionRequest,
   CliPermissionRequestContext,
   CliRuntimeKind,
+  CliRuntimePermissionMode,
   CliWorktreeRequestOptions,
   ClosedCliConversationSession,
-  ExternalCliHandoffRequest
+  ExternalCliHandoffRequest,
+  LiveCliKindCapabilitySnapshot,
+  ValidClaudePermissionMode
 } from './cli-runtime'
 import type {
   ReleaseWorktreeOptions,
@@ -147,12 +153,62 @@ export interface AiOrchestrationBridge {
   issueSessionEndpoint: (
     scope: SessionTokenScope
   ) => Promise<IssuedOrchestrationSessionEndpoint | null>
+  suspendSessionEndpoint?: (tokenId: string) => boolean
+  resumeSessionEndpoint?: (
+    tokenId: string,
+    scope: SessionTokenScope
+  ) => Promise<ResumedOrchestrationSessionEndpoint | null>
   getDispatcher: () => OrchestrationMcpDispatcher | null
   delegatePlanAsync?: (params: {
     parentRun: AiOrchestratorRunRecord
     plan: AiDelegationPlan
     permissionCeiling: SessionPermissionLevel
   }) => Promise<AiOrchestrationDelegatedNodeResult[] | null>
+}
+
+const CLI_PERMISSION_MODE_RANK: Readonly<Record<CliRuntimePermissionMode, number>> = Object.freeze({
+  'read-only': 0,
+  review: 1,
+  'workspace-write': 2,
+  full: 3
+})
+
+const CLAUDE_PERMISSION_RANK_LIMIT_BY_CLI_MODE: Readonly<Record<CliRuntimePermissionMode, number>> =
+  Object.freeze({
+    'read-only': 0,
+    review: 1,
+    'workspace-write': 2,
+    full: 4
+  })
+
+const CLAUDE_PERMISSION_MODE_RANK: Readonly<Record<ValidClaudePermissionMode, number>> =
+  Object.freeze({
+    plan: 0,
+    manual: 1,
+    acceptEdits: 2,
+    dontAsk: 3,
+    auto: 4
+  })
+
+function normalizeExternalCliPermissionModeValue(
+  value: unknown
+): CliRuntimePermissionMode | undefined {
+  if (
+    value === 'read-only' ||
+    value === 'review' ||
+    value === 'workspace-write' ||
+    value === 'full'
+  ) {
+    return value
+  }
+  return undefined
+}
+
+function minCliPermissionMode(
+  left: CliRuntimePermissionMode,
+  right: CliRuntimePermissionMode
+): CliRuntimePermissionMode {
+  return CLI_PERMISSION_MODE_RANK[left] <= CLI_PERMISSION_MODE_RANK[right] ? left : right
 }
 
 const MAX_DELEGATION_UPSTREAM_SUMMARY_CHARS = 4_096
@@ -685,11 +741,20 @@ export class AiCliOrchestrator {
     string,
     Omit<SessionTokenScope, 'callerRunId'>
   >()
-  /** Active per-session ephemeral Orchestrator MCP endpoints revoked in `finally` or on cancel. */
+  /** Resolved server-verified orchestration scope per active run (for monotonic permission clamping). */
+  private readonly activeOrchestrationScopes = new Map<string, Readonly<SessionTokenScope>>()
+  /** Active per-run Orchestrator MCP endpoints (points to session-scoped reusable endpoint when pooled). */
   private readonly activeOrchestrationEndpoints = new Map<
     string,
     IssuedOrchestrationSessionEndpoint
   >()
+  /** Session-scoped Orchestrator MCP endpoints kept suspended between warm pooled CLI turns. */
+  private readonly sessionOrchestrationEndpoints = new Map<
+    string,
+    IssuedOrchestrationSessionEndpoint
+  >()
+  /** Reverse lookup from runId to its session endpoint cache key. */
+  private readonly runToSessionEndpointKey = new Map<string, string>()
   /** Tracks plugin-originated runs so orchestration tokens are never issued to plugins. */
   private readonly pluginCallerRunIds = new Set<string>()
 
@@ -697,31 +762,138 @@ export class AiCliOrchestrator {
     this.orchestrationBridge = bridge
   }
 
-  getLiveCliCapabilitiesByKind(): Partial<
-    Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
-  > {
+  getLiveCliCapabilitiesByKind(): Partial<Record<CliRuntimeKind, LiveCliKindCapabilitySnapshot>> {
     return this.cliRuntimeHost.getLiveCliCapabilitiesByKind()
   }
 
   /**
-   * Internal-only accessor for active in-memory orchestration Bearer tokens so
+   * Internal-only accessor for active & suspended-pooled in-memory orchestration Bearer tokens so
    * `StreamSecretRedactor` can scrub them before artifacts/board/inbox persistence.
    * Never logged, serialized, or exposed over IPC.
    */
   getActiveOrchestrationTokenSecrets(): string[] {
-    const tokens: string[] = []
+    const tokens = new Set<string>()
     for (const endpoint of this.activeOrchestrationEndpoints.values()) {
       if (endpoint.token) {
-        tokens.push(endpoint.token)
+        tokens.add(endpoint.token)
       }
     }
-    return tokens
+    for (const endpoint of this.sessionOrchestrationEndpoints.values()) {
+      if (endpoint.token) {
+        tokens.add(endpoint.token)
+      }
+    }
+    return Array.from(tokens)
+  }
+
+  revokeSessionOrchestrationEndpoint(sessionId: string): void {
+    const key = sessionId.trim()
+    if (!key) return
+    const endpoint = this.sessionOrchestrationEndpoints.get(key)
+    if (!endpoint) return
+    this.sessionOrchestrationEndpoints.delete(key)
+    for (const [runId, activeEndpoint] of Array.from(this.activeOrchestrationEndpoints.entries())) {
+      if (activeEndpoint === endpoint) {
+        this.activeOrchestrationEndpoints.delete(runId)
+        this.runToSessionEndpointKey.delete(runId)
+      }
+    }
+    try {
+      endpoint.revoke()
+    } catch {
+      // Token revocation must remain idempotent and non-throwing.
+    }
   }
 
   private revokeRunOrchestrationEndpoint(runId: string): void {
+    this.activeOrchestrationScopes.delete(runId)
+    const sessionKey = this.runToSessionEndpointKey.get(runId)
+    this.runToSessionEndpointKey.delete(runId)
     const endpoint = this.activeOrchestrationEndpoints.get(runId)
     if (!endpoint) return
     this.activeOrchestrationEndpoints.delete(runId)
+    if (sessionKey && this.sessionOrchestrationEndpoints.get(sessionKey) === endpoint) {
+      this.sessionOrchestrationEndpoints.delete(sessionKey)
+    }
+    try {
+      endpoint.revoke()
+    } catch {
+      // Token revocation must remain idempotent and non-throwing.
+    }
+  }
+
+  private async acquireExternalCliOrchestrationEndpoint(
+    bridge: AiOrchestrationBridge,
+    sessionKey: string,
+    runId: string,
+    scope: SessionTokenScope
+  ): Promise<IssuedOrchestrationSessionEndpoint | null> {
+    const canReuseAcrossTurns =
+      Boolean(sessionKey) &&
+      typeof bridge.suspendSessionEndpoint === 'function' &&
+      typeof bridge.resumeSessionEndpoint === 'function'
+
+    if (canReuseAcrossTurns) {
+      const cached = this.sessionOrchestrationEndpoints.get(sessionKey)
+      if (cached) {
+        const resumed = await bridge.resumeSessionEndpoint!(cached.tokenId, scope).catch(() => null)
+        if (resumed && resumed.url === cached.url) {
+          cached.scope = resumed.scope
+          this.activeOrchestrationEndpoints.set(runId, cached)
+          this.runToSessionEndpointKey.set(runId, sessionKey)
+          return cached
+        }
+        this.revokeSessionOrchestrationEndpoint(sessionKey)
+      }
+    }
+
+    const issued = await bridge.issueSessionEndpoint(scope)
+    if (!issued) return null
+    this.activeOrchestrationEndpoints.set(runId, issued)
+    if (canReuseAcrossTurns) {
+      this.sessionOrchestrationEndpoints.set(sessionKey, issued)
+      this.runToSessionEndpointKey.set(runId, sessionKey)
+    }
+    return issued
+  }
+
+  private finalizeRunOrchestrationEndpoint(
+    runId: string,
+    sessionKey: string,
+    externalCliKind: CliRuntimeKind | null,
+    runCompletedCleanly: boolean
+  ): void {
+    this.activeOrchestrationScopes.delete(runId)
+    const cachedKey = this.runToSessionEndpointKey.get(runId) ?? sessionKey
+    this.runToSessionEndpointKey.delete(runId)
+    const endpoint = this.activeOrchestrationEndpoints.get(runId)
+    if (!endpoint) return
+    this.activeOrchestrationEndpoints.delete(runId)
+
+    const cached = cachedKey ? this.sessionOrchestrationEndpoints.get(cachedKey) : undefined
+    const bridge = this.orchestrationBridge
+    const canSuspend =
+      runCompletedCleanly &&
+      Boolean(externalCliKind) &&
+      Boolean(cachedKey) &&
+      cached === endpoint &&
+      typeof bridge?.suspendSessionEndpoint === 'function' &&
+      typeof bridge?.resumeSessionEndpoint === 'function' &&
+      this.cliRuntimeHost.hasPooledSession(cachedKey, externalCliKind!)
+
+    if (canSuspend) {
+      try {
+        if (bridge!.suspendSessionEndpoint!(endpoint.tokenId)) {
+          return
+        }
+      } catch {
+        // Fall through to hard revoke if suspend fails.
+      }
+    }
+
+    if (cached === endpoint && cachedKey) {
+      this.sessionOrchestrationEndpoints.delete(cachedKey)
+    }
     try {
       endpoint.revoke()
     } catch {
@@ -847,6 +1019,69 @@ export class AiCliOrchestrator {
     return servers
   }
 
+  /**
+   * Monotonically computes the effective permission mode for an external CLI run by
+   * intersecting Tool Gateway mode, automation policy, server-verified orchestration
+   * permission ceiling, and any narrower request-level permission hint.
+   * Never widens past the strictest server-side ceiling.
+   */
+  private resolveEffectiveExternalCliPermissionMode(
+    runId: string,
+    rawMetadata: unknown
+  ): CliRuntimePermissionMode {
+    const metadata = toRecord(rawMetadata)
+    const automationPolicy = metadata.automationPolicy as AiAutomationPolicy | undefined
+    const gatewayMode = toolGatewayModule.getGatewayState().mode
+    let effective: CliRuntimePermissionMode =
+      !automationPolicy && gatewayMode === 'full' ? 'full' : 'review'
+
+    const orchestrationCeiling =
+      this.activeOrchestrationScopes.get(runId)?.permissionCeiling ??
+      this.orchestrationAuthorities.get(runId)?.permissionCeiling
+    if (orchestrationCeiling) {
+      effective = minCliPermissionMode(effective, orchestrationCeiling)
+    }
+
+    const requestedMode = normalizeExternalCliPermissionModeValue(metadata.permissionMode)
+    if (requestedMode) {
+      effective = minCliPermissionMode(effective, requestedMode)
+    }
+
+    return effective
+  }
+
+  private resolveExternalCliCodexPermissionMode(payload: {
+    run: { id: string }
+    request: AiOrchestratorExecuteRequest
+  }): CliRuntimePermissionMode {
+    return this.resolveEffectiveExternalCliPermissionMode(payload.run.id, payload.request.metadata)
+  }
+
+  private resolveExternalCliClaudePermissionMode(payload: {
+    run: { id: string }
+    request: AiOrchestratorExecuteRequest
+  }): ValidClaudePermissionMode | undefined {
+    const effective = this.resolveEffectiveExternalCliPermissionMode(
+      payload.run.id,
+      payload.request.metadata
+    )
+    const metadata = toRecord(payload.request.metadata)
+    const requested = normalizeClaudePermissionMode(metadata.claudePermissionMode)
+
+    if (effective === 'read-only') {
+      return 'plan'
+    }
+    if (!requested) {
+      // Keep Claude default (--permission-prompt-tool stdio) when no explicit mode was requested.
+      return undefined
+    }
+    const maxRank = CLAUDE_PERMISSION_RANK_LIMIT_BY_CLI_MODE[effective]
+    if (CLAUDE_PERMISSION_MODE_RANK[requested] <= maxRank) {
+      return requested
+    }
+    return effective === 'workspace-write' ? 'acceptEdits' : 'manual'
+  }
+
   private async handleExternalCliPermissionRequest(
     request: CliPermissionRequest,
     context: CliPermissionRequestContext
@@ -865,8 +1100,20 @@ export class AiCliOrchestrator {
     const automationPolicy = toRecord(context.payload.request.metadata).automationPolicy as
       | AiAutomationPolicy
       | undefined
-    const isFullPermission =
-      !automationPolicy && toolGatewayModule.getGatewayState().mode === 'full'
+    const effectivePermissionMode = this.resolveEffectiveExternalCliPermissionMode(
+      context.runId,
+      context.payload.request.metadata
+    )
+
+    if (effectivePermissionMode === 'read-only' && (risk === 'write' || risk === 'execute')) {
+      return {
+        approved: false,
+        cancelled: false,
+        reason: 'Blocked by read-only permission ceiling'
+      }
+    }
+
+    const isFullPermission = !automationPolicy && effectivePermissionMode === 'full'
 
     if (isFullPermission) {
       return { approved: true, remember: false }
@@ -950,8 +1197,15 @@ export class AiCliOrchestrator {
         }
       }
     },
+    onSessionEvicted: (conversationId) => {
+      if (!this.cliRuntimeHost.hasPooledSession(conversationId)) {
+        this.revokeSessionOrchestrationEndpoint(conversationId)
+      }
+    },
     sanitizeToolOutput: sanitizeToolOutputForRuntime,
     resolveMcpServers: (payload) => this.resolveExternalCliMcpServers(payload),
+    resolveClaudePermissionMode: (payload) => this.resolveExternalCliClaudePermissionMode(payload),
+    resolveCodexPermissionMode: (payload) => this.resolveExternalCliCodexPermissionMode(payload),
     resolveHerdrCapabilityBridge: (payload, workspace, effectiveCwd) =>
       this.resolveExternalCliHerdrBridge(payload, workspace, effectiveCwd),
     onPermissionRequest: (request, context) =>
@@ -1282,6 +1536,11 @@ export class AiCliOrchestrator {
     for (const runId of Array.from(this.activeOrchestrationEndpoints.keys())) {
       this.revokeRunOrchestrationEndpoint(runId)
     }
+    for (const sessionId of Array.from(this.sessionOrchestrationEndpoints.keys())) {
+      this.revokeSessionOrchestrationEndpoint(sessionId)
+    }
+    this.activeOrchestrationScopes.clear()
+    this.runToSessionEndpointKey.clear()
     this.orchestrationAuthorities.clear()
     this.pluginCallerRunIds.clear()
     this.suspendedForRestartRunIds.clear()
@@ -1741,6 +2000,11 @@ export class AiCliOrchestrator {
     for (const runId of Array.from(this.activeOrchestrationEndpoints.keys())) {
       this.revokeRunOrchestrationEndpoint(runId)
     }
+    for (const sessionId of Array.from(this.sessionOrchestrationEndpoints.keys())) {
+      this.revokeSessionOrchestrationEndpoint(sessionId)
+    }
+    this.activeOrchestrationScopes.clear()
+    this.runToSessionEndpointKey.clear()
     this.orchestrationAuthorities.clear()
     this.pluginCallerRunIds.clear()
     this.suspendedForRestartRunIds.clear()
@@ -1783,8 +2047,13 @@ export class AiCliOrchestrator {
     }
   }
 
-  private clearInMemoryRunState(runId: string): void {
-    this.revokeRunOrchestrationEndpoint(runId)
+  private clearInMemoryRunState(
+    runId: string,
+    options?: { preserveOrchestrationEndpoint?: boolean }
+  ): void {
+    if (options?.preserveOrchestrationEndpoint !== true) {
+      this.revokeRunOrchestrationEndpoint(runId)
+    }
     this.orchestrationAuthorities.delete(runId)
     this.pluginCallerRunIds.delete(runId)
     this.volatileRunInputs.delete(runId)
@@ -1798,8 +2067,11 @@ export class AiCliOrchestrator {
     this.resumedExternalRunIds.delete(runId)
   }
 
-  private clearVolatileRunState(runId: string): void {
-    this.clearInMemoryRunState(runId)
+  private clearVolatileRunState(
+    runId: string,
+    options?: { preserveOrchestrationEndpoint?: boolean }
+  ): void {
+    this.clearInMemoryRunState(runId, options)
     // The stored copies go wherever the in-memory ones do: every terminal path calls this.
     const discard = this.discardStoredRunState(runId)
     this.pendingInputDiscards.add(discard)
@@ -2251,8 +2523,11 @@ export class AiCliOrchestrator {
     budget: AiExecutionBudget
   ): Promise<AiOrchestratorRunRecord> {
     const releaseWriteLease = this.acquireRunWriteLease(run.id)
+    const workspace = this.workspaceAuthorities.get(run.id)
+    const sessionEndpointKey = workspace?.conversationId?.trim() || run.sessionId
+    let runCompletedCleanly = false
+    let resolvedExternalCliKind: CliRuntimeKind | null = null
     try {
-      const workspace = this.workspaceAuthorities.get(run.id)
       const startedAt = Date.now()
       try {
         if (this.cancelledRecoveryRunIds.has(run.id)) throw createRunCancelledError()
@@ -2265,7 +2540,9 @@ export class AiCliOrchestrator {
         await aiOrchestratorStore.appendOrchestratorEvent(run.id, 'run.started')
 
         await workspace?.assertAuthority()
-        const useExternalCliRuntime = this.resolveExternalCliKind(profile.id) !== null
+        const externalCliKind = this.resolveExternalCliKind(profile.id)
+        resolvedExternalCliKind = externalCliKind
+        const useExternalCliRuntime = externalCliKind !== null
         const history =
           workspace?.history ??
           (await aiOrchestratorStore.listSessionHistory(run.sessionId, run.id))
@@ -2312,7 +2589,7 @@ export class AiCliOrchestrator {
               }
             : undefined
 
-        let issuedOrchestrationEndpoint: IssuedOrchestrationSessionEndpoint | null = null
+        let orchestrationScope: SessionTokenScope | null = null
         let piRuntimeOptions: PiExecuteRuntimeOptions | undefined
         const bridge = this.orchestrationBridge
         const requestMeta = toRecord(request.metadata)
@@ -2333,21 +2610,29 @@ export class AiCliOrchestrator {
           const explicitAuthority = this.orchestrationAuthorities.get(run.id)
           const fallbackCeiling: SessionPermissionLevel =
             toolGatewayModule.getGatewayState().mode === 'full' ? 'full' : 'review'
-          const scope: SessionTokenScope = explicitAuthority
+          orchestrationScope = explicitAuthority
             ? { ...explicitAuthority, callerRunId: run.id }
             : await bridge.resolveSessionScope({
-                sessionId: run.sessionId,
+                sessionId: sessionEndpointKey,
                 runId: run.id,
                 fallbackPermissionCeiling: fallbackCeiling
               })
-          issuedOrchestrationEndpoint = await bridge.issueSessionEndpoint(scope)
-          if (issuedOrchestrationEndpoint) {
-            this.activeOrchestrationEndpoints.set(run.id, issuedOrchestrationEndpoint)
+          this.activeOrchestrationScopes.set(run.id, orchestrationScope)
+
+          // Only external CLI subprocesses require an HTTP loopback Orchestrator MCP endpoint.
+          // Built-in Pi invokes orchestration tools directly in-process via `dispatcher`.
+          if (useExternalCliRuntime) {
+            await this.acquireExternalCliOrchestrationEndpoint(
+              bridge,
+              sessionEndpointKey,
+              run.id,
+              orchestrationScope
+            )
           }
         }
 
         const piTools = useExternalCliRuntime ? [] : resolvePiRuntimeToolSpecs(allowedToolIds)
-        if (!useExternalCliRuntime && issuedOrchestrationEndpoint && bridge) {
+        if (!useExternalCliRuntime && orchestrationScope && bridge) {
           const dispatcher = bridge.getDispatcher()
           if (dispatcher) {
             const existingIds = new Set(piTools.map((tool) => tool.id))
@@ -2359,7 +2644,7 @@ export class AiCliOrchestrator {
             }
             piRuntimeOptions = {
               orchestration: {
-                scope: issuedOrchestrationEndpoint.scope,
+                scope: orchestrationScope,
                 dispatcher
               }
             }
@@ -2378,6 +2663,7 @@ export class AiCliOrchestrator {
         const result = useExternalCliRuntime
           ? await this.cliRuntimeHost.execute(startPayload, workspace, cliRuntimeOptions)
           : await this.runtimeHost.execute(startPayload, workspace, piRuntimeOptions)
+        runCompletedCleanly = true
         const completedAt = Date.now()
         const persisted = await aiOrchestratorStore.getOrchestratorRun(run.id)
         const metadata = projectPersistedRunMetadata(persisted?.metadata ?? run.metadata)
@@ -2394,7 +2680,7 @@ export class AiCliOrchestrator {
           outputLength: result.output.length,
           usage: result.usage
         })
-        this.clearVolatileRunState(run.id)
+        this.clearVolatileRunState(run.id, { preserveOrchestrationEndpoint: true })
         return {
           ...run,
           status: 'completed',
@@ -2516,7 +2802,12 @@ export class AiCliOrchestrator {
         }
       }
     } finally {
-      this.revokeRunOrchestrationEndpoint(run.id)
+      this.finalizeRunOrchestrationEndpoint(
+        run.id,
+        sessionEndpointKey,
+        resolvedExternalCliKind,
+        runCompletedCleanly
+      )
       this.orchestrationAuthorities.delete(run.id)
       this.pluginCallerRunIds.delete(run.id)
       releaseWriteLease()
@@ -2524,6 +2815,7 @@ export class AiCliOrchestrator {
   }
 
   async cancelSessionRuns(sessionId: string): Promise<number> {
+    this.revokeSessionOrchestrationEndpoint(sessionId)
     const runs = await this.listRuns({ limit: 200 })
     const cancellable = runs.filter(
       (run) =>
@@ -2566,6 +2858,21 @@ export class AiCliOrchestrator {
       return this.cliRuntimeHost.syncSteers(runId, items, attachmentsById)
     }
     return this.runtimeHost.syncSteers(runId, items, attachmentsById)
+  }
+
+  /**
+   * Append a single mid-turn steer item to an active run without overwriting
+   * earlier unconsumed steers.
+   */
+  appendRunSteer(
+    runId: string,
+    item: PiRuntimeSteerItem,
+    attachments?: IntelligenceMessageAttachment[]
+  ): boolean {
+    if (this.cliRuntimeHost.isRunActive(runId)) {
+      return this.cliRuntimeHost.appendSteer(runId, item, attachments)
+    }
+    return this.runtimeHost.appendSteer(runId, item, attachments)
   }
 
   getRunWorktreeLease(runId: string): WorktreeLease | undefined {

@@ -2030,4 +2030,213 @@ describe('CliAgentRuntimeHost', () => {
 
     await host.stop()
   })
+
+  it('appendSteer accumulates consecutive steers without overwriting unconsumed steers', async () => {
+    let releaseTurn: (() => void) | undefined
+    let releaseFirstSteer: (() => void) | undefined
+    const receivedSteers: string[] = []
+
+    const fakeOmp = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'omp', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'omp-append-steer-sess',
+        nativeSessionId: 'omp-append-steer-sess',
+        protocol: 'acp' as const,
+        supportsSteering: true,
+        steer: vi.fn(async (content: unknown) => {
+          const text = typeof content === 'string' ? content : JSON.stringify(content)
+          receivedSteers.push(text)
+          if (receivedSteers.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstSteer = resolve
+            })
+          }
+        }),
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'start' }
+          await new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          })
+          yield { type: 'delta' as const, text: ' end' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+
+    vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeOmp as unknown as OmpAcpClient)
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['--acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    const runPromise = host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'append-steer-run',
+          sessionId: 'conv-append-steer',
+          objective: 'Long task',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    for (let i = 0; i < 40 && !releaseTurn; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-1', text: 'First steer', createdAt: 1 })
+    ).toBe(true)
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-2', text: 'Second steer', createdAt: 2 })
+    ).toBe(true)
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-3', text: 'Third steer', createdAt: 3 })
+    ).toBe(true)
+
+    for (let i = 0; i < 40 && !releaseFirstSteer; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    releaseFirstSteer?.()
+    for (let i = 0; i < 40 && receivedSteers.length < 3; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    expect(receivedSteers).toEqual(['First steer', 'Second steer', 'Third steer'])
+    releaseTurn?.()
+    await expect(runPromise).resolves.toMatchObject({ output: 'start end' })
+    await host.stop()
+  })
+
+  it('reports tiered per-(kind, protocol) live capabilities without cross-protocol overwrite', async () => {
+    const fakeAcpNoHttp = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'codex-acp', version: '1.0.0' },
+      agentCapabilities: { loadSession: true, mcpCapabilities: { http: false } },
+      httpMcpStatus: 'unsupported' as const,
+      supportsHttpMcp: false,
+      supportsSteering: false,
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'acp-codex-1',
+        nativeSessionId: 'acp-codex-1',
+        protocol: 'acp' as const,
+        supportsSteering: false,
+        getConfigOptions: () => [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select' as const,
+            currentValue: 'gpt-5-acp',
+            options: [{ value: 'gpt-5-acp', name: 'GPT-5 ACP' }]
+          }
+        ],
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'ok' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+    const fakeCodexApp = {
+      protocol: 'codex-app-server' as const,
+      agentInfo: { name: 'codex', version: '1.0.0' },
+      supportsHttpMcp: true,
+      httpMcpStatus: 'supported' as const,
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'app-codex-1',
+        nativeSessionId: 'app-codex-1',
+        protocol: 'codex-app-server' as const,
+        supportsSteering: true,
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'ok' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+
+    vi.spyOn(AcpClient, 'spawn').mockResolvedValue(fakeAcpNoHttp as unknown as AcpClient)
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue(
+      fakeCodexApp as unknown as CodexAppServerClient
+    )
+
+    let nextProtocol: 'acp' | 'codex-app-server' = 'acp'
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () =>
+        nextProtocol === 'acp'
+          ? {
+              kind: 'codex',
+              protocol: 'acp',
+              executablePath: '/mock/bin/codex-acp',
+              args: [],
+              adapterName: 'codex-acp'
+            }
+          : {
+              kind: 'codex',
+              protocol: 'codex-app-server',
+              executablePath: '/mock/bin/codex',
+              adapterName: 'codex'
+            }
+    })
+
+    // Run 1 via ACP (http: false)
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'cap-acp-1',
+          sessionId: 'conv-cap-acp',
+          objective: 'hi',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    const afterAcp = host.getLiveCliCapabilitiesByKind().codex
+    expect(afterAcp?.readinessStage).toBe('handshake_ok')
+    expect(afterAcp?.supportsHttpMcp).toBe(false)
+    expect(afterAcp?.httpMcpStatus).toBe('unsupported')
+    expect(afterAcp?.models).toContain('gpt-5-acp')
+
+    // Run 2 via codex-app-server on a second conversation -> per-protocol map keeps BOTH cleanly!
+    nextProtocol = 'codex-app-server'
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'cap-app-1',
+          sessionId: 'conv-cap-app',
+          objective: 'hi',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    const afterBoth = host.getLiveCliCapabilitiesByKind().codex
+    expect(afterBoth?.readinessStage).toBe('http_mcp_ready')
+    expect(afterBoth?.supportsHttpMcp).toBe(true)
+    expect(afterBoth?.byProtocol?.acp?.readinessStage).toBe('handshake_ok')
+    expect(afterBoth?.byProtocol?.acp?.supportsHttpMcp).toBe(false)
+    expect(afterBoth?.byProtocol?.['codex-app-server']?.readinessStage).toBe('http_mcp_ready')
+    expect(afterBoth?.byProtocol?.['codex-app-server']?.supportsSteering).toBe(true)
+
+    await host.stop()
+  })
 })

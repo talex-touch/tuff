@@ -13,7 +13,7 @@ import type {
   AiOrchestrationBridge,
   AiOrchestrationDelegatedNodeResult
 } from '../ai/ai-cli-orchestrator'
-import type { CliRuntimeKind } from '../ai/cli-runtime/types'
+import type { CliRuntimeKind, LiveCliKindCapabilitySnapshot } from '../ai/cli-runtime/types'
 import type { PiRuntimeSteerItem } from '../ai/pi-agent-runtime-protocol'
 import type { GitWorktreeManager } from '../ai/worktree'
 import type { IssuedOrchestrationSessionEndpoint, McpHostModule } from '../mcp-host'
@@ -61,13 +61,15 @@ export interface OrchestrationAiRuntimeTarget {
     options?: { runId?: string }
   ) => Promise<AiOrchestratorRunRecord>
   syncRunSteers: (runId: string, items: PiRuntimeSteerItem[]) => boolean
+  appendRunSteer?: (runId: string, item: PiRuntimeSteerItem) => boolean
   cancelRun: (runId: string) => Promise<boolean>
   listProfiles: () => Promise<AiAgentProfile[]>
   getRun?: (runId: string) => Promise<AiOrchestratorRunRecord | null>
   getLiveCliCapabilitiesByKind?: () => Partial<
-    Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
+    Record<CliRuntimeKind, LiveCliKindCapabilitySnapshot>
   >
   getActiveOrchestrationTokenSecrets?: () => string[]
+  revokeSessionOrchestrationEndpoint?: (sessionId: string) => void
   setOrchestrationBridge: (bridge: AiOrchestrationBridge | null) => void
 }
 
@@ -91,7 +93,10 @@ export interface OrchestrationMcpHostTarget extends Pick<
   | 'issueOrchestrationSessionToken'
   | 'revokeOrchestrationSessionTokens'
   | 'getActiveServerConfig'
-> {}
+> {
+  suspendOrchestrationSessionToken?: McpHostModule['suspendOrchestrationSessionToken']
+  resumeOrchestrationSessionToken?: McpHostModule['resumeOrchestrationSessionToken']
+}
 
 export interface OrchestrationWiringDeps {
   sessionOrchestration: SessionOrchestrationModule
@@ -476,10 +481,31 @@ export function wireSessionOrchestrationRuntime(
               ? liveCap.supportsSteering
               : descriptor.supportsSteer
 
+        const readinessStage = !available
+          ? ('unavailable' as const)
+          : descriptor.profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID
+            ? ('http_mcp_ready' as const)
+            : (liveCap?.readinessStage ?? ('binary_found' as const))
+
+        const protocol =
+          descriptor.profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID
+            ? 'pi-in-process'
+            : liveCap?.protocol
+
+        const supportsHttpMcp =
+          descriptor.profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID
+            ? true
+            : typeof liveCap?.supportsHttpMcp === 'boolean'
+              ? liveCap.supportsHttpMcp
+              : undefined
+
         return {
           ...descriptor,
           available,
           ...(unavailableReason ? { unavailableReason } : {}),
+          readinessStage,
+          ...(protocol ? { protocol } : {}),
+          ...(typeof supportsHttpMcp === 'boolean' ? { supportsHttpMcp } : {}),
           models: mergedModels,
           supportsSteer
         }
@@ -520,13 +546,15 @@ export function wireSessionOrchestrationRuntime(
             `Session '${request.sessionId}' has no active run to steer`
           )
         }
-        const steered = aiOrchestrator.syncRunSteers(activeRunId, [
-          {
-            id: `steer_${randomUUID()}`,
-            text: request.prompt,
-            createdAt: clock.now()
-          }
-        ])
+        const steerItem: PiRuntimeSteerItem = {
+          id: `steer_${randomUUID()}`,
+          text: request.prompt,
+          createdAt: clock.now()
+        }
+        const steered =
+          typeof aiOrchestrator.appendRunSteer === 'function'
+            ? aiOrchestrator.appendRunSteer(activeRunId, steerItem)
+            : aiOrchestrator.syncRunSteers(activeRunId, [steerItem])
         if (!steered) {
           throw new SessionOrchestrationError(
             SessionOrchestrationErrorCode.InvalidInput,
@@ -642,6 +670,7 @@ export function wireSessionOrchestrationRuntime(
     },
 
     revokeSessionToken(sessionId: string): void {
+      aiOrchestrator.revokeSessionOrchestrationEndpoint?.(sessionId)
       mcpHost.revokeOrchestrationSessionTokens(sessionId)
     }
   }
@@ -879,8 +908,24 @@ export function wireSessionOrchestrationRuntime(
       return await mcpHost.issueOrchestrationSessionToken(scope)
     },
 
+    ...(typeof mcpHost.suspendOrchestrationSessionToken === 'function'
+      ? {
+          suspendSessionEndpoint: (tokenId: string) =>
+            mcpHost.suspendOrchestrationSessionToken!(tokenId)
+        }
+      : {}),
+
+    ...(typeof mcpHost.resumeOrchestrationSessionToken === 'function'
+      ? {
+          resumeSessionEndpoint: async (tokenId: string, scope: SessionTokenScope) => {
+            if (!mcpHost.isOrchestrationAvailable()) return null
+            return await mcpHost.resumeOrchestrationSessionToken!(tokenId, scope)
+          }
+        }
+      : {}),
+
     getDispatcher: () => {
-      return mcpHost.isOrchestrationAvailable() ? dispatcher : null
+      return sessionOrchestration.isEnabled() ? dispatcher : null
     },
 
     delegatePlanAsync: async ({

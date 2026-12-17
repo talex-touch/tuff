@@ -33,6 +33,7 @@ import { join } from 'node:path'
 import {
   AcpClient,
   AcpSession,
+  resolveCodexSandboxConfig,
   type AcpConfigOption,
   type AcpSessionModeState
 } from '@talex-touch/tuff-intelligence'
@@ -2047,6 +2048,10 @@ export class LocalAiCliModule extends BaseModule {
     const requestProviderPrompt = (nativeSessionId: string): void => {
       if (!spec.prompt) throw new Error('PROTOCOL_INVALID')
       if (spec.protocol === 'codex-app-server') {
+        const { sandboxPolicy } = resolveCodexSandboxConfig(
+          request.access === 'workspace-write' ? 'review' : 'read-only',
+          execution.cwd
+        )
         writeProtocol({
           id: 3,
           method: 'turn/start',
@@ -2055,14 +2060,7 @@ export class LocalAiCliModule extends BaseModule {
             input: [{ type: 'text', text: spec.prompt }],
             cwd: execution.cwd,
             approvalPolicy: request.access === 'workspace-write' ? 'untrusted' : 'never',
-            sandboxPolicy:
-              request.access === 'workspace-write'
-                ? {
-                    type: 'workspaceWrite',
-                    writableRoots: [execution.cwd],
-                    networkAccess: false
-                  }
-                : { type: 'readOnly' }
+            sandboxPolicy
           }
         })
       }
@@ -2145,6 +2143,10 @@ export class LocalAiCliModule extends BaseModule {
 
       if (spec.protocol === 'codex-app-server' && nativeEvent.id === 1) {
         if (!nativeEvent.result) throw new Error('PROTOCOL_INVALID')
+        const { sandbox } = resolveCodexSandboxConfig(
+          request.access === 'workspace-write' ? 'review' : 'read-only',
+          execution.cwd
+        )
         writeProtocol({
           id: 2,
           method: pointer ? 'thread/resume' : 'thread/start',
@@ -2153,13 +2155,13 @@ export class LocalAiCliModule extends BaseModule {
                 threadId: pointer.nativeSessionId,
                 cwd: execution.cwd,
                 approvalPolicy: request.access === 'workspace-write' ? 'untrusted' : 'never',
-                sandbox: request.access === 'workspace-write' ? 'workspace-write' : 'read-only',
+                sandbox,
                 excludeTurns: true
               }
             : {
                 cwd: execution.cwd,
                 approvalPolicy: request.access === 'workspace-write' ? 'untrusted' : 'never',
-                sandbox: request.access === 'workspace-write' ? 'workspace-write' : 'read-only',
+                sandbox,
                 serviceName: 'talex-touch',
                 sessionStartSource: 'startup'
               }

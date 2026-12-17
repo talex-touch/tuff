@@ -5,6 +5,7 @@ import type {
   AcpClientCapabilities,
   AcpClientInfo,
   AcpConfigOption,
+  AcpHttpMcpSupportStatus,
   AcpInitializeParams,
   AcpInitializeResult,
   AcpMcpServerConfig,
@@ -969,6 +970,65 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
   public capabilities?: AcpInitializeResult['agentCapabilities']
   public supportsSteering = false
 
+  get agentCapabilities(): AcpInitializeResult['agentCapabilities'] {
+    return this.capabilities
+  }
+
+  /**
+   * Honest HTTP MCP transport readiness derived from `initialize.agentCapabilities.mcpCapabilities.http`.
+   * - `'supported'`: agent explicitly advertised `mcpCapabilities.http === true`.
+   * - `'unsupported'`: agent explicitly advertised `mcpCapabilities` without `http: true` (e.g. `{ http: false }` or `{}`).
+   * - `'unknown'`: agent omitted `mcpCapabilities` from `initialize`.
+   */
+  get httpMcpStatus(): AcpHttpMcpSupportStatus {
+    const mcpCaps = this.capabilities?.mcpCapabilities
+    if (!mcpCaps) return 'unknown'
+    return mcpCaps.http === true ? 'supported' : 'unsupported'
+  }
+
+  get supportsHttpMcp(): boolean | undefined {
+    const status = this.httpMcpStatus
+    if (status === 'unknown') return undefined
+    return status === 'supported'
+  }
+
+  private filterMcpServersForCapabilities(
+    mcpServers?: AcpMcpServerConfig[],
+  ): AcpMcpServerConfig[] {
+    if (!Array.isArray(mcpServers) || mcpServers.length === 0)
+      return []
+    const mcpCaps = this.capabilities?.mcpCapabilities
+    if (!mcpCaps)
+      return mcpServers
+
+    const allowHttp = mcpCaps.http === true
+    const allowSse = mcpCaps.sse === true
+    const kept: AcpMcpServerConfig[] = []
+    const droppedNames: string[] = []
+
+    for (const server of mcpServers) {
+      const inferredType = server.type ?? (server.url && !server.command ? 'http' : 'stdio')
+      if (inferredType === 'http' && !allowHttp) {
+        droppedNames.push(server.name)
+        continue
+      }
+      if (inferredType === 'sse' && !allowSse) {
+        droppedNames.push(server.name)
+        continue
+      }
+      kept.push(server)
+    }
+
+    if (droppedNames.length > 0) {
+      this.emit('mcp_servers_filtered', {
+        droppedServerNames: droppedNames,
+        httpMcpStatus: this.httpMcpStatus,
+      })
+    }
+
+    return kept
+  }
+
   constructor(
     protected readonly childProcess: ChildProcess,
     options: AcpClientOptions = {},
@@ -1358,10 +1418,11 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
             mcpServers: mcpServers ?? [],
           }
         : sessionIdOrOptions
+    const filteredMcpServers = this.filterMcpServersForCapabilities(options.mcpServers)
     const result = await this.sendRequest<AcpSessionLoadResult>('session/load', {
       sessionId: options.sessionId,
       cwd: options.cwd,
-      mcpServers: options.mcpServers ?? [],
+      mcpServers: filteredMcpServers,
       ...(options._meta ? { _meta: options._meta } : {}),
     })
     if (!asRecord(result)) {
@@ -1398,9 +1459,10 @@ export class AcpClient extends EventEmitter implements CliRuntimeClient {
       })
     }
 
+    const filteredMcpServers = this.filterMcpServersForCapabilities(options.mcpServers)
     const result = await this.sendRequest<AcpSessionNewResult>('session/new', {
       cwd,
-      mcpServers: options.mcpServers || [],
+      mcpServers: filteredMcpServers,
       ...(options._meta ? { _meta: options._meta } : {}),
     })
     if (!asRecord(result)) {

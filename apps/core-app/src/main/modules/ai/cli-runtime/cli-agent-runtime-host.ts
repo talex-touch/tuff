@@ -1,6 +1,7 @@
 import type {
   AcpClientCapabilities,
   AcpConfigOption,
+  AcpHttpMcpSupportStatus,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
@@ -11,6 +12,7 @@ import type {
   CliAgentRuntimeHostOptions,
   CliAuditRecord,
   CliAvailableCommand,
+  CliCapabilityReadinessStage,
   CliDriverResolution,
   CliExecuteRuntimeOptions,
   CliNativeSessionRecord,
@@ -21,11 +23,14 @@ import type {
   CliPlanEntry,
   CliRuntimeClient,
   CliRuntimeKind,
+  CliRuntimePermissionMode,
   CliRuntimeProtocol,
   CliWorktreeRequestOptions,
   ClosedCliConversationSession,
   ExtendedCliRuntimeSession,
   ExtendedCliRuntimeStreamEvent,
+  LiveCliKindCapabilitySnapshot,
+  LiveCliProtocolCapabilitySnapshot,
   ReleaseWorktreeOptions,
   ReleaseWorktreeResult,
   ValidClaudePermissionMode,
@@ -96,6 +101,7 @@ const MAX_CLI_TOOL_OUTPUT_CHARS = 64 * 1024
 const MAX_TRACKED_RUN_PROTOCOLS = 256
 const MAX_TRACKED_CONVERSATION_STATES = 256
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
+const DEFAULT_MAX_PERSISTENT_CODEX_CLIENTS = 6
 const PROVIDER_MODEL_SENTINELS = new Set<string>([
   PI_CLI_PROVIDER_ID,
   ...Object.values(CLI_DRIVER_REGISTRY).map((descriptor) => descriptor.providerId)
@@ -107,6 +113,45 @@ const VALID_CLAUDE_PERMISSION_MODES = new Set<string>([
   'dontAsk',
   'auto'
 ])
+const VALID_CLI_PERMISSION_MODES = new Set<CliRuntimePermissionMode>([
+  'read-only',
+  'review',
+  'workspace-write',
+  'full'
+])
+const READINESS_STAGE_RANK: Record<CliCapabilityReadinessStage, number> = {
+  binary_found: 1,
+  handshake_ok: 2,
+  http_mcp_ready: 3
+}
+
+function normalizeCliPermissionMode(value: unknown): CliRuntimePermissionMode | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim() as CliRuntimePermissionMode
+  return VALID_CLI_PERMISSION_MODES.has(trimmed) ? trimmed : undefined
+}
+
+function resolveClientHttpMcpStatus(
+  protocol: CliRuntimeProtocol,
+  client: CliRuntimeClient
+): AcpHttpMcpSupportStatus {
+  if (protocol === 'codex-app-server' || protocol === 'claude-stream-json') {
+    return 'supported'
+  }
+  if (
+    client.httpMcpStatus === 'supported' ||
+    client.httpMcpStatus === 'unsupported' ||
+    client.httpMcpStatus === 'unknown'
+  ) {
+    return client.httpMcpStatus
+  }
+  if (typeof client.supportsHttpMcp === 'boolean') {
+    return client.supportsHttpMcp ? 'supported' : 'unsupported'
+  }
+  const mcpCaps = client.agentCapabilities?.mcpCapabilities
+  if (!mcpCaps) return 'unknown'
+  return mcpCaps.http === true ? 'supported' : 'unsupported'
+}
 const CAPABILITY_PERMISSION_OPTIONS: readonly AcpPermissionOption[] = Object.freeze([
   { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
   { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }
@@ -152,12 +197,15 @@ function buildSteerPromptContent(
 }
 
 interface PersistentClientEntry {
+  slotKey: string
   kind: CliRuntimeKind
   protocol: CliRuntimeProtocol
   executablePath: string
   argsKey: string
   mcpFingerprint: string
+  hasMcpConfig: boolean
   hasHerdrCapabilities: boolean
+  lastUsedAt: number
   client: CliRuntimeClient
 }
 
@@ -169,6 +217,7 @@ interface PooledCliSession {
   cwd: string
   driverKey: string
   mcpFingerprint: string
+  permissionMode?: string
   client: CliRuntimeClient
   ownsClient: boolean
   session: ExtendedCliRuntimeSession
@@ -646,7 +695,7 @@ function createDefaultAuditRecorder(): (record: CliAuditRecord) => Promise<void>
 
 export class CliAgentRuntimeHost {
   private generation = 0
-  private readonly persistentClients = new Map<CliRuntimeKind, PersistentClientEntry>()
+  private readonly persistentClients = new Map<string, PersistentClientEntry>()
   private readonly startPromises = new Map<string, Promise<PersistentClientEntry>>()
   private readonly clientActiveRuns = new WeakMap<CliRuntimeClient, Set<string>>()
   private readonly retiredClients = new Set<CliRuntimeClient>()
@@ -664,13 +713,16 @@ export class CliAgentRuntimeHost {
   private readonly onRecord?: CliAgentRuntimeHostOptions['onRecord']
   private readonly onWorktreeBound?: CliAgentRuntimeHostOptions['onWorktreeBound']
   private readonly onExternalCliStateChanged?: CliAgentRuntimeHostOptions['onExternalCliStateChanged']
+  private readonly onSessionEvicted?: CliAgentRuntimeHostOptions['onSessionEvicted']
   private readonly onAuditRecord: (record: CliAuditRecord) => void | Promise<void>
   private readonly resolveMcpServers?: CliAgentRuntimeHostOptions['resolveMcpServers']
   private readonly onPermissionRequest?: CliAgentRuntimeHostOptions['onPermissionRequest']
   private readonly resolveHerdrCapabilityBridge?: CliAgentRuntimeHostOptions['resolveHerdrCapabilityBridge']
   private readonly resolveClaudePermissionMode?: CliAgentRuntimeHostOptions['resolveClaudePermissionMode']
+  private readonly resolveCodexPermissionMode?: CliAgentRuntimeHostOptions['resolveCodexPermissionMode']
   private readonly sessionStore: CliNativeSessionStore | null
   private readonly sessionIdleTtlMs: number
+  private readonly maxPersistentCodexClients: number
   private readonly leaseRegistry: NativeSessionLeaseRegistry
   private readonly sanitizeToolOutput: (value: unknown) => unknown
   private readonly worktreeManager: GitWorktreeManager
@@ -681,17 +733,25 @@ export class CliAgentRuntimeHost {
     this.onRecord = options.onRecord
     this.onWorktreeBound = options.onWorktreeBound
     this.onExternalCliStateChanged = options.onExternalCliStateChanged
+    this.onSessionEvicted = options.onSessionEvicted
     this.onAuditRecord = options.onAuditRecord ?? createDefaultAuditRecorder()
     this.resolveMcpServers = options.resolveMcpServers
     this.onPermissionRequest = options.onPermissionRequest
     this.resolveHerdrCapabilityBridge = options.resolveHerdrCapabilityBridge
     this.resolveClaudePermissionMode = options.resolveClaudePermissionMode
+    this.resolveCodexPermissionMode = options.resolveCodexPermissionMode
     this.sessionStore =
       options.sessionStore === undefined ? createDefaultNativeSessionStore() : options.sessionStore
     this.sessionIdleTtlMs =
       typeof options.sessionIdleTtlMs === 'number' && options.sessionIdleTtlMs >= 0
         ? options.sessionIdleTtlMs
         : DEFAULT_SESSION_IDLE_TTL_MS
+    this.maxPersistentCodexClients =
+      typeof options.maxPersistentCodexClients === 'number' &&
+      Number.isInteger(options.maxPersistentCodexClients) &&
+      options.maxPersistentCodexClients > 0
+        ? options.maxPersistentCodexClients
+        : DEFAULT_MAX_PERSISTENT_CODEX_CLIENTS
     this.leaseRegistry = options.leaseRegistry ?? nativeSessionLeaseRegistry
     this.sanitizeToolOutput = options.sanitizeToolOutput ?? defaultSanitizeValue
     this.worktreeManager = options.worktreeManager ?? gitWorktreeManager
@@ -702,22 +762,122 @@ export class CliAgentRuntimeHost {
     return `${conversationId}:${kind}`
   }
 
-  private isPersistentEntryReady(kind: CliRuntimeKind): boolean {
-    const entry = this.persistentClients.get(kind)
-    if (!entry) return false
-    if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) {
-      this.persistentClients.delete(kind)
-      return false
+  private persistentClientSlotKey(
+    kind: CliRuntimeKind,
+    protocol: CliRuntimeProtocol,
+    mcpFingerprint: string
+  ): string {
+    return protocol === 'codex-app-server' ? `${kind}:${mcpFingerprint}` : kind
+  }
+
+  private notifySessionEvicted(conversationId: string, kind: CliRuntimeKind, reason: string): void {
+    if (!conversationId || !this.onSessionEvicted) return
+    try {
+      this.onSessionEvicted(conversationId, kind, reason)
+    } catch {
+      // Eviction listener failure must never disturb CLI session cleanup.
     }
-    return true
+  }
+
+  private hasPooledSessionsForClient(client: CliRuntimeClient): boolean {
+    for (const entry of this.pooledSessions.values()) {
+      if (entry.client === client) return true
+    }
+    return false
+  }
+
+  private hasActiveRunsForClient(client: CliRuntimeClient): boolean {
+    const runs = this.clientActiveRuns.get(client)
+    return Boolean(runs && runs.size > 0)
+  }
+
+  private pruneIdleCodexClients(
+    excludeSlotKey?: string,
+    options?: { enforceCap?: boolean; onlyScoped?: boolean }
+  ): void {
+    const codexEntries: Array<[string, PersistentClientEntry]> = []
+    for (const [slotKey, entry] of Array.from(this.persistentClients.entries())) {
+      if (entry.protocol !== 'codex-app-server') continue
+      if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) {
+        this.persistentClients.delete(slotKey)
+        continue
+      }
+      codexEntries.push([slotKey, entry])
+    }
+
+    for (const [slotKey, entry] of codexEntries) {
+      if (excludeSlotKey && slotKey === excludeSlotKey) continue
+      if (options?.onlyScoped && !entry.hasMcpConfig) continue
+      if (
+        this.hasActiveRunsForClient(entry.client) ||
+        this.hasPooledSessionsForClient(entry.client)
+      ) {
+        continue
+      }
+      this.persistentClients.delete(slotKey)
+      this.retireClient(entry.client)
+    }
+
+    if (!options?.enforceCap) return
+
+    const remaining = Array.from(this.persistentClients.entries())
+      .filter(([, entry]) => entry.protocol === 'codex-app-server')
+      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
+
+    let excess = remaining.length - this.maxPersistentCodexClients
+    for (const [slotKey, entry] of remaining) {
+      if (excess <= 0) break
+      if (excludeSlotKey && slotKey === excludeSlotKey) continue
+      if (this.hasActiveRunsForClient(entry.client)) continue
+      this.persistentClients.delete(slotKey)
+      this.retireClient(entry.client)
+      excess -= 1
+    }
+  }
+
+  hasPooledSession(conversationId: string, kind?: CliRuntimeKind): boolean {
+    const normalizedId = conversationId.trim()
+    if (!normalizedId) return false
+    if (kind) {
+      const entry = this.pooledSessions.get(this.poolKey(normalizedId, kind))
+      return Boolean(
+        entry && !(typeof entry.client.isClosed === 'function' && entry.client.isClosed())
+      )
+    }
+    for (const entry of this.pooledSessions.values()) {
+      if (
+        entry.conversationId === normalizedId &&
+        !(typeof entry.client.isClosed === 'function' && entry.client.isClosed())
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private isPersistentEntryReady(kind: CliRuntimeKind): boolean {
+    let foundOpen = false
+    for (const [slotKey, entry] of Array.from(this.persistentClients.entries())) {
+      if (entry.kind !== kind) continue
+      if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) {
+        this.persistentClients.delete(slotKey)
+        continue
+      }
+      foundOpen = true
+    }
+    return foundOpen
   }
 
   isReady(kind?: CliRuntimeKind): boolean {
     if (kind) {
       return this.isPersistentEntryReady(kind) || this.readyKinds.has(kind)
     }
-    for (const registeredKind of Array.from(this.persistentClients.keys())) {
-      if (this.isPersistentEntryReady(registeredKind)) return true
+    for (const [slotKey, entry] of Array.from(this.persistentClients.entries())) {
+      if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) {
+        this.persistentClients.delete(slotKey)
+        continue
+      }
+      return true
     }
     return this.readyKinds.size > 0
   }
@@ -735,47 +895,178 @@ export class CliAgentRuntimeHost {
   }
 
   /**
-   * Read-only snapshot of live steering & model capabilities discovered across active/pooled
-   * external CLI sessions without spawning any subprocesses.
+   * Read-only snapshot of live steering, HTTP MCP readiness & model capabilities discovered
+   * across active/pooled external CLI sessions and handshaked clients, scoped per
+   * `(kind, protocol)` so sessions on different protocols never overwrite each other.
    */
-  getLiveCliCapabilitiesByKind(): Partial<
-    Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
-  > {
-    const result: Partial<
-      Record<CliRuntimeKind, { supportsSteering?: boolean; models: string[] }>
-    > = {}
-    const ensure = (kind: CliRuntimeKind) => {
-      if (!result[kind]) {
-        result[kind] = { models: [] }
+  getLiveCliCapabilitiesByKind(): Partial<Record<CliRuntimeKind, LiveCliKindCapabilitySnapshot>> {
+    const byKindProtocol = new Map<
+      CliRuntimeKind,
+      Map<CliRuntimeProtocol, LiveCliProtocolCapabilitySnapshot>
+    >()
+
+    const ensureProtocolBucket = (
+      kind: CliRuntimeKind,
+      protocol: CliRuntimeProtocol
+    ): LiveCliProtocolCapabilitySnapshot => {
+      let protocolMap = byKindProtocol.get(kind)
+      if (!protocolMap) {
+        protocolMap = new Map()
+        byKindProtocol.set(kind, protocolMap)
       }
-      return result[kind]!
+      let bucket = protocolMap.get(protocol)
+      if (!bucket) {
+        const defaultHttpStatus: AcpHttpMcpSupportStatus =
+          protocol === 'codex-app-server' || protocol === 'claude-stream-json'
+            ? 'supported'
+            : 'unknown'
+        bucket = {
+          kind,
+          protocol,
+          readinessStage: 'binary_found',
+          httpMcpStatus: defaultHttpStatus,
+          ...(defaultHttpStatus === 'supported' ? { supportsHttpMcp: true } : {}),
+          models: []
+        }
+        protocolMap.set(protocol, bucket)
+      }
+      return bucket
+    }
+
+    const upgradeReadiness = (
+      bucket: LiveCliProtocolCapabilitySnapshot,
+      stage: CliCapabilityReadinessStage
+    ): void => {
+      if (READINESS_STAGE_RANK[stage] > READINESS_STAGE_RANK[bucket.readinessStage]) {
+        bucket.readinessStage = stage
+      }
+    }
+
+    const mergeHttpStatus = (
+      bucket: LiveCliProtocolCapabilitySnapshot,
+      status: AcpHttpMcpSupportStatus
+    ): void => {
+      if (status === 'supported') {
+        bucket.httpMcpStatus = 'supported'
+        bucket.supportsHttpMcp = true
+        upgradeReadiness(bucket, 'http_mcp_ready')
+      } else if (status === 'unsupported') {
+        if (bucket.httpMcpStatus !== 'supported') {
+          bucket.httpMcpStatus = 'unsupported'
+          bucket.supportsHttpMcp = false
+        }
+        upgradeReadiness(bucket, 'handshake_ok')
+      } else {
+        upgradeReadiness(bucket, 'handshake_ok')
+      }
+    }
+
+    const mergeSteering = (
+      bucket: LiveCliProtocolCapabilitySnapshot,
+      supportsSteering: boolean | undefined
+    ): void => {
+      if (typeof supportsSteering !== 'boolean') return
+      if (supportsSteering) {
+        bucket.supportsSteering = true
+      } else if (bucket.supportsSteering === undefined) {
+        bucket.supportsSteering = false
+      }
+    }
+
+    const mergeModelsFromConfigOptions = (
+      bucket: LiveCliProtocolCapabilitySnapshot,
+      configOptions: readonly AcpConfigOption[] | undefined
+    ): void => {
+      if (!Array.isArray(configOptions)) return
+      for (const option of configOptions) {
+        const isModelOption =
+          option.category === 'model' || option.id.toLowerCase().includes('model')
+        if (!isModelOption || !Array.isArray(option.options)) continue
+        for (const choice of option.options) {
+          const value = typeof choice.value === 'string' ? choice.value.trim() : ''
+          if (value && !bucket.models.includes(value)) {
+            bucket.models.push(value)
+          }
+        }
+      }
+    }
+
+    for (const entry of this.persistentClients.values()) {
+      if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) continue
+      const bucket = ensureProtocolBucket(entry.kind, entry.protocol)
+      mergeHttpStatus(bucket, resolveClientHttpMcpStatus(entry.protocol, entry.client))
+      const clientSteering = (entry.client as { supportsSteering?: unknown }).supportsSteering
+      if (typeof clientSteering === 'boolean') {
+        mergeSteering(bucket, clientSteering)
+      }
     }
 
     for (const entry of this.pooledSessions.values()) {
-      const bucket = ensure(entry.kind)
-      if (typeof entry.supportsSteering === 'boolean') {
-        bucket.supportsSteering = entry.supportsSteering
-      }
+      if (typeof entry.client.isClosed === 'function' && entry.client.isClosed()) continue
+      const bucket = ensureProtocolBucket(entry.kind, entry.protocol)
+      mergeHttpStatus(bucket, resolveClientHttpMcpStatus(entry.protocol, entry.client))
+      mergeSteering(bucket, entry.supportsSteering)
+      mergeModelsFromConfigOptions(bucket, entry.configOptions)
     }
 
     for (const state of this.conversationStates.values()) {
       if (!(state.kind in CLI_DRIVER_REGISTRY)) continue
-      const bucket = ensure(state.kind as CliRuntimeKind)
-      if (typeof state.supportsSteering === 'boolean') {
-        bucket.supportsSteering = state.supportsSteering
+      const kind = state.kind as CliRuntimeKind
+      const protocol = state.protocol as CliRuntimeProtocol
+      if (
+        protocol !== 'acp' &&
+        protocol !== 'codex-app-server' &&
+        protocol !== 'claude-stream-json'
+      ) {
+        continue
       }
-      if (Array.isArray(state.configOptions)) {
-        for (const option of state.configOptions) {
-          const isModelOption =
-            option.category === 'model' || option.id.toLowerCase().includes('model')
-          if (!isModelOption || !Array.isArray(option.options)) continue
-          for (const choice of option.options) {
-            const value = typeof choice.value === 'string' ? choice.value.trim() : ''
-            if (value && !bucket.models.includes(value)) {
-              bucket.models.push(value)
-            }
+      const bucket = ensureProtocolBucket(kind, protocol)
+      upgradeReadiness(
+        bucket,
+        protocol === 'codex-app-server' || protocol === 'claude-stream-json'
+          ? 'http_mcp_ready'
+          : 'handshake_ok'
+      )
+      mergeSteering(bucket, state.supportsSteering)
+      mergeModelsFromConfigOptions(bucket, state.configOptions)
+    }
+
+    const result: Partial<Record<CliRuntimeKind, LiveCliKindCapabilitySnapshot>> = {}
+    for (const [kind, protocolMap] of byKindProtocol.entries()) {
+      const snapshots = Array.from(protocolMap.values())
+      if (snapshots.length === 0) continue
+
+      const primary = snapshots.reduce((best, candidate) => {
+        const bestRank = READINESS_STAGE_RANK[best.readinessStage]
+        const candRank = READINESS_STAGE_RANK[candidate.readinessStage]
+        if (candRank !== bestRank) return candRank > bestRank ? candidate : best
+        if (candidate.supportsSteering && !best.supportsSteering) return candidate
+        return best
+      })
+
+      const mergedModels: string[] = []
+      const byProtocol: Partial<Record<CliRuntimeProtocol, LiveCliProtocolCapabilitySnapshot>> = {}
+      for (const snap of snapshots) {
+        byProtocol[snap.protocol] = { ...snap, models: [...snap.models] }
+        for (const model of snap.models) {
+          if (!mergedModels.includes(model)) {
+            mergedModels.push(model)
           }
         }
+      }
+
+      result[kind] = {
+        protocol: primary.protocol,
+        readinessStage: primary.readinessStage,
+        ...(typeof primary.supportsSteering === 'boolean'
+          ? { supportsSteering: primary.supportsSteering }
+          : {}),
+        ...(typeof primary.supportsHttpMcp === 'boolean'
+          ? { supportsHttpMcp: primary.supportsHttpMcp }
+          : {}),
+        httpMcpStatus: primary.httpMcpStatus,
+        models: mergedModels,
+        byProtocol
       }
     }
 
@@ -994,6 +1285,8 @@ export class CliAgentRuntimeHost {
     if (entry.ownsClient) {
       this.ephemeralClients.delete(entry.client)
       await entry.client.close().catch(() => undefined)
+    } else if (entry.protocol === 'codex-app-server') {
+      this.pruneIdleCodexClients(undefined, { onlyScoped: true })
     }
     const state = this.conversationStates.get(entry.conversationId)
     if (state && state.kind === entry.kind) {
@@ -1004,6 +1297,7 @@ export class CliAgentRuntimeHost {
         updatedAt: Date.now()
       })
     }
+    this.notifySessionEvicted(entry.conversationId, entry.kind, reason)
   }
 
   private purgePooledSessionsForClient(client: CliRuntimeClient): void {
@@ -1020,6 +1314,7 @@ export class CliAgentRuntimeHost {
           updatedAt: Date.now()
         })
       }
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'client_closed')
     }
   }
 
@@ -1067,7 +1362,10 @@ export class CliAgentRuntimeHost {
       if (entry.ownsClient) {
         this.ephemeralClients.delete(entry.client)
         await entry.client.close().catch(() => undefined)
+      } else if (entry.protocol === 'codex-app-server') {
+        this.pruneIdleCodexClients(undefined, { onlyScoped: true })
       }
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'conversation_closed')
     }
 
     if (!closedInfo) {
@@ -1209,9 +1507,13 @@ export class CliAgentRuntimeHost {
       driver.protocol === 'codex-app-server'
         ? computeMcpFingerprint(options.mcpServers, options.strictMcpServers)
         : ''
+    const hasMcpConfig =
+      driver.protocol === 'codex-app-server' &&
+      (options.mcpServers.length > 0 || options.strictMcpServers)
     const hasHerdrCapabilities = Boolean(options.clientCapabilities)
+    const slotKey = this.persistentClientSlotKey(driver.kind, driver.protocol, mcpFingerprint)
 
-    const existing = this.persistentClients.get(driver.kind)
+    const existing = this.persistentClients.get(slotKey)
     if (
       existing &&
       !(typeof existing.client.isClosed === 'function' && existing.client.isClosed()) &&
@@ -1221,10 +1523,11 @@ export class CliAgentRuntimeHost {
       existing.mcpFingerprint === mcpFingerprint &&
       existing.hasHerdrCapabilities === hasHerdrCapabilities
     ) {
+      existing.lastUsedAt = Date.now()
       return existing
     }
 
-    const flightKey = `${driver.kind}:${driver.protocol}:${driver.executablePath}:${argsKey}:${mcpFingerprint}:${hasHerdrCapabilities ? 'herdr' : 'plain'}`
+    const flightKey = `${slotKey}:${driver.protocol}:${driver.executablePath}:${argsKey}:${hasHerdrCapabilities ? 'herdr' : 'plain'}`
     const inFlight = this.startPromises.get(flightKey)
     if (inFlight) return inFlight
 
@@ -1268,29 +1571,35 @@ export class CliAgentRuntimeHost {
       }
 
       const entry: PersistentClientEntry = {
+        slotKey,
         kind: driver.kind,
         protocol: driver.protocol,
         executablePath: driver.executablePath,
         argsKey,
         mcpFingerprint,
+        hasMcpConfig,
         hasHerdrCapabilities,
+        lastUsedAt: Date.now(),
         client: spawned
       }
 
       if (typeof spawned.on === 'function') {
         spawned.on('close', () => {
-          if (this.persistentClients.get(driver.kind)?.client === spawned) {
-            this.persistentClients.delete(driver.kind)
+          if (this.persistentClients.get(slotKey)?.client === spawned) {
+            this.persistentClients.delete(slotKey)
           }
           this.retiredClients.delete(spawned)
           this.purgePooledSessionsForClient(spawned)
         })
       }
 
-      const previous = this.persistentClients.get(driver.kind)
-      this.persistentClients.set(driver.kind, entry)
+      const previous = this.persistentClients.get(slotKey)
+      this.persistentClients.set(slotKey, entry)
       if (previous && previous.client !== spawned) {
         this.retireClient(previous.client)
+      }
+      if (driver.protocol === 'codex-app-server') {
+        this.pruneIdleCodexClients(slotKey, { enforceCap: true })
       }
 
       cliHostLog.info(`${driver.kind} (${driver.protocol}) CLI runtime client initialized`, {
@@ -1335,6 +1644,7 @@ export class CliAgentRuntimeHost {
       if (entry.ownsClient) {
         clientsToClose.add(entry.client)
       }
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'host_stop')
     }
 
     for (const entry of this.persistentClients.values()) {
@@ -1791,6 +2101,24 @@ export class CliAgentRuntimeHost {
       const driverArgs = driver.args ? [...driver.args] : []
       const driverKey = `${driver.protocol}:${driver.executablePath}:${JSON.stringify(driverArgs)}:${clientCapabilities ? 'herdr' : 'plain'}`
       const mcpFingerprint = computeMcpFingerprint(mcpServers, hasAutomationPolicy)
+      const resolvedClaudePermissionMode =
+        driver.protocol === 'claude-stream-json'
+          ? normalizeClaudePermissionMode(
+              (await this.resolveClaudePermissionMode?.(payload, workspace)) ??
+                requestMetadata.claudePermissionMode
+            )
+          : undefined
+      const resolvedCodexPermissionMode: CliRuntimePermissionMode | undefined =
+        driver.protocol === 'codex-app-server'
+          ? (normalizeCliPermissionMode(
+              (await this.resolveCodexPermissionMode?.(payload, workspace)) ??
+                requestMetadata.permissionMode
+            ) ?? 'review')
+          : undefined
+      const effectivePermissionMode =
+        driver.protocol === 'claude-stream-json'
+          ? resolvedClaudePermissionMode
+          : resolvedCodexPermissionMode
       const poolKey = conversationId ? this.poolKey(conversationId, kind) : ''
 
       const controller = new AbortController()
@@ -1808,7 +2136,8 @@ export class CliAgentRuntimeHost {
           existingPooled.cwd === effectiveCwd &&
           existingPooled.protocol === driver.protocol &&
           existingPooled.driverKey === driverKey &&
-          existingPooled.mcpFingerprint === mcpFingerprint
+          existingPooled.mcpFingerprint === mcpFingerprint &&
+          existingPooled.permissionMode === effectivePermissionMode
 
         if (canReuse) {
           acquireNativeLease(
@@ -1869,10 +2198,7 @@ export class CliAgentRuntimeHost {
         }
 
         if (driver.protocol === 'claude-stream-json') {
-          const claudePermissionMode = normalizeClaudePermissionMode(
-            (await this.resolveClaudePermissionMode?.(payload, workspace)) ??
-              requestMetadata.claudePermissionMode
-          )
+          const claudePermissionMode = resolvedClaudePermissionMode
           const spawnClaude = async (
             resumeId?: string
           ): Promise<{ client: ClaudeStreamClient; session: ExtendedCliRuntimeSession }> => {
@@ -1969,7 +2295,7 @@ export class CliAgentRuntimeHost {
               ...(resumeId ? { resumeSessionId: resumeId } : {}),
               ...(preferredModel ? { model: preferredModel } : {}),
               ...(reasoningEffort ? { reasoningEffort } : {}),
-              permissionMode: 'review'
+              permissionMode: resolvedCodexPermissionMode ?? 'review'
             })) as ExtendedCliRuntimeSession
           }
 
@@ -2000,6 +2326,7 @@ export class CliAgentRuntimeHost {
             cwd: effectiveCwd,
             driverKey,
             mcpFingerprint,
+            ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
             client: sessionClient,
             ownsClient: Boolean(runOwnedClient),
             session,
@@ -2419,6 +2746,7 @@ export class CliAgentRuntimeHost {
         activeRun?.timedOut !== true &&
         canPreserveAfterOutcome
 
+      let removedPooledEntry = false
       if (keepSessionAlive && pooledEntry && this.generation === runGen) {
         pooledEntry.inUse = false
         pooledEntry.lastUsedAt = Date.now()
@@ -2439,6 +2767,7 @@ export class CliAgentRuntimeHost {
         if (pooledEntry && this.pooledSessions.get(pooledEntry.key) === pooledEntry) {
           this.clearIdleTimer(pooledEntry)
           this.pooledSessions.delete(pooledEntry.key)
+          removedPooledEntry = true
         }
         if (session) {
           await session.close().catch(() => undefined)
@@ -2460,12 +2789,22 @@ export class CliAgentRuntimeHost {
             })
           }
         }
+        if (removedPooledEntry && pooledEntry) {
+          this.notifySessionEvicted(
+            pooledEntry.conversationId,
+            pooledEntry.kind,
+            'run_not_preserved'
+          )
+        }
       }
 
       releaseCurrentNativeLease()
 
       if (retainedPersistentClient) {
         await this.releaseClientForRun(retainedPersistentClient, runId)
+        if (removedPooledEntry && driver?.protocol === 'codex-app-server') {
+          this.pruneIdleCodexClients(undefined, { onlyScoped: true })
+        }
       }
 
       const interruptedByShutdown = activeRun?.interrupted === true || this.generation !== runGen
@@ -2534,6 +2873,40 @@ export class CliAgentRuntimeHost {
     if (run.pendingSteers.length > 0) {
       this.drainRunSteers(run)
     }
+    return true
+  }
+
+  /**
+   * Append a single mid-turn steer item to an active CLI run without wiping
+   * previously queued unconsumed steers.
+   */
+  appendSteer(
+    runId: string,
+    item: PiRuntimeSteerItem,
+    attachments?: IntelligenceMessageAttachment[]
+  ): boolean {
+    const run = this.activeRuns.get(runId)
+    if (!run || run.controller.signal.aborted || run.cancelled || run.interrupted || run.timedOut) {
+      return false
+    }
+    if (!run.session.supportsSteering || typeof run.session.steer !== 'function') {
+      return false
+    }
+    if (run.dispatchedSteerIds.has(item.id)) {
+      return true
+    }
+    const existingIndex = run.pendingSteers.findIndex((existing) => existing.id === item.id)
+    if (existingIndex >= 0) {
+      run.pendingSteers[existingIndex] = item
+    } else {
+      run.pendingSteers.push(item)
+    }
+    if (attachments && attachments.length > 0) {
+      run.steerAttachments.set(item.id, attachments)
+    } else if (attachments) {
+      run.steerAttachments.delete(item.id)
+    }
+    this.drainRunSteers(run)
     return true
   }
 

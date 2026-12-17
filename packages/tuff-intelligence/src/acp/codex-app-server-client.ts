@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import type { ProcessLifecycleController, StderrTailCollector } from './process-utils'
 import type {
   AcpAgentInfo,
+  AcpHttpMcpSupportStatus,
   AcpMcpServerConfig,
   AcpPromptContent,
   AcpPromptStreamOptions,
@@ -10,6 +11,7 @@ import type {
   CliPermissionHandler,
   CliPermissionRequest,
   CliRuntimeClient,
+  CliRuntimePermissionMode,
   CliRuntimeSession,
   CliRuntimeSessionOptions,
   CliRuntimeSteerOptions,
@@ -68,6 +70,42 @@ function encodeTomlKey(key: string): string {
 export interface CodexAppServerSpawnConfig {
   args: string[]
   env: Record<string, string | undefined>
+}
+
+export interface CodexSandboxResolution {
+  sandbox: 'read-only' | 'workspace-write'
+  sandboxPolicy: {
+    type: 'readOnly' | 'workspaceWrite'
+    writableRoots?: string[]
+    networkAccess?: boolean
+  }
+}
+
+/**
+ * Maps a session's effective permission mode to Codex app-server sandbox settings.
+ * `approvalPolicy` always remains `'untrusted'` per `agent-tool-gateway-contracts.md §4`
+ * so tool approvals route deterministically through `onPermission` -> `toolGatewayModule`.
+ */
+export function resolveCodexSandboxConfig(
+  permissionMode: CliRuntimePermissionMode | undefined,
+  cwd: string,
+): CodexSandboxResolution {
+  if (permissionMode === 'read-only') {
+    return {
+      sandbox: 'read-only',
+      sandboxPolicy: {
+        type: 'readOnly',
+      },
+    }
+  }
+  return {
+    sandbox: 'workspace-write',
+    sandboxPolicy: {
+      type: 'workspaceWrite',
+      writableRoots: [cwd],
+      networkAccess: permissionMode === 'full',
+    },
+  }
 }
 
 /**
@@ -566,6 +604,10 @@ export class CodexAppServerSession implements CliRuntimeSession {
     const input = formatCodexInput(content)
     const model = readNonEmptyString(this.sessionOptions.model)
     const reasoningEffort = readNonEmptyString(this.sessionOptions.reasoningEffort)
+    const { sandboxPolicy } = resolveCodexSandboxConfig(
+      this.sessionOptions.permissionMode,
+      this.sessionOptions.cwd,
+    )
     const startPromise = this.client
       .sendRequest<Record<string, unknown>>('turn/start', {
         threadId: this.sessionId,
@@ -575,11 +617,7 @@ export class CodexAppServerSession implements CliRuntimeSession {
         ...(reasoningEffort ? { effort: reasoningEffort } : {}),
         // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
         approvalPolicy: 'untrusted',
-        sandboxPolicy: {
-          type: 'workspaceWrite',
-          writableRoots: [this.sessionOptions.cwd],
-          networkAccess: false,
-        },
+        sandboxPolicy,
       })
       .then((res) => {
         const resRecord = asRecord(res)
@@ -689,6 +727,8 @@ export class CodexAppServerSession implements CliRuntimeSession {
 
 export class CodexAppServerClient extends EventEmitter implements CliRuntimeClient {
   readonly protocol = 'codex-app-server' as const
+  readonly supportsHttpMcp = true
+  readonly httpMcpStatus: AcpHttpMcpSupportStatus = 'supported'
   private nextRequestId = 1
   private readonly pendingRequests = new Map<
     number | string,
@@ -1051,6 +1091,7 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
     const resumeSessionId = readNonEmptyString(options.resumeSessionId)
     const model = readNonEmptyString(options.model)
     const developerInstructions = readNonEmptyString(options.systemPrompt)
+    const { sandbox } = resolveCodexSandboxConfig(options.permissionMode, cwd)
     const method = resumeSessionId ? 'thread/resume' : 'thread/start'
     const params = resumeSessionId
       ? {
@@ -1060,7 +1101,7 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
           ...(developerInstructions ? { developerInstructions } : {}),
           // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
           approvalPolicy: 'untrusted',
-          sandbox: 'workspace-write',
+          sandbox,
           excludeTurns: true,
         }
       : {
@@ -1069,7 +1110,7 @@ export class CodexAppServerClient extends EventEmitter implements CliRuntimeClie
           ...(developerInstructions ? { developerInstructions } : {}),
           // Per agent-tool-gateway-contracts.md §4: always route approvals per call.
           approvalPolicy: 'untrusted',
-          sandbox: 'workspace-write',
+          sandbox,
           serviceName: 'tuff',
           sessionStartSource: 'startup',
         }

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAgentProfiles, conversations } from '../../db/schema'
 import * as schema from '../../db/schema'
 import { upsertConversationExternalCliSession } from '../local-ai-cli/session-store'
+import { resolveProductionExternalCliMetadata } from './index'
 import { buildExternalCliExecutionMetadata, ConversationWorkspaceRunner } from './workspace-runner'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
@@ -301,5 +302,92 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       }
     })
     await runner.close()
+  })
+
+  it('resolveProductionExternalCliMetadata respects host defaults, conversation opt-outs, and orchestration ceilings', async () => {
+    // 1. Default fail-closed returns null when neither host defaults nor ceiling restrict/opt in
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-1',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({}),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toBeNull()
+
+    // 2. Host defaults apply when conversation has no explicit setting, but explicit opt-out wins
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-2',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true, permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toEqual({ bridgeTuffMcp: true, permissionMode: 'full' })
+
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-3',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: { bridgeTuffMcp: false }
+        },
+        {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true } }),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toBeNull()
+
+    // 3. Managed orchestration session with read-only ceiling forces read-only (and Claude plan)
+    const roOverride = await resolveProductionExternalCliMetadata(
+      {
+        conversationId: 'conv-prod-ro',
+        projectId: null,
+        profileId: 'profile:cli:claude',
+        kind: 'claude',
+        settings: { claudePermissionMode: 'auto' }
+      },
+      {
+        getAppSetting: () => ({}),
+        getSessionPermissionCeiling: async () => 'read-only' as const
+      }
+    )
+    expect(roOverride).toEqual({ permissionMode: 'read-only', claudePermissionMode: 'plan' })
+
+    // 4. buildExternalCliExecutionMetadata monotonically clamps permissionMode too
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { permissionMode: 'full' },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toEqual({ permissionMode: 'review' })
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { permissionMode: 'full' },
+        override: { permissionMode: 'read-only' },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toEqual({ permissionMode: 'read-only' })
   })
 })

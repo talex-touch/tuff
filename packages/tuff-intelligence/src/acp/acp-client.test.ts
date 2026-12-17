@@ -1317,4 +1317,105 @@ rl.on('line', (line) => {
       await client.close()
     }
   })
+
+  it('enforces mcpCapabilities.http on session/new & session/load and exposes honest httpMcpStatus', async () => {
+    const makeMcpServerScript = (mcpCapsJson: string) => `
+const readline = require('node:readline');
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+const receivedMcp = [];
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'acp-mcp-test', version: '1.0.0' },
+        agentCapabilities: { loadSession: true, ${mcpCapsJson} },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'session/new' || msg.method === 'session/load') {
+    receivedMcp.push({ method: msg.method, mcpServers: msg.params.mcpServers });
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId || 'sess-mcp' } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: JSON.stringify(receivedMcp) },
+        },
+      },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    return;
+  }
+  if (msg.method === 'session/close') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { closed: true } });
+  }
+});
+`
+    const mixedServers = [
+      { name: 'tuff-orchestrator', type: 'http' as const, url: 'http://127.0.0.1:41234/mcp' },
+      { name: 'local-stdio', type: 'stdio' as const, command: '/usr/bin/mcp-stdio' },
+    ]
+
+    // 1. Explicitly unsupported HTTP MCP -> filters HTTP server, keeps stdio, emits event
+    const unsupportedClient = await spawnFakeAcpClient(makeMcpServerScript('mcpCapabilities: { http: false }'))
+    try {
+      expect(unsupportedClient.httpMcpStatus).toBe('unsupported')
+      expect(unsupportedClient.supportsHttpMcp).toBe(false)
+      const filteredEvents: unknown[] = []
+      unsupportedClient.on('mcp_servers_filtered', payload => filteredEvents.push(payload))
+
+      const created = await unsupportedClient.createSession({ cwd: process.cwd(), mcpServers: mixedServers })
+      const loaded = await unsupportedClient.loadSession('sess-mcp', process.cwd(), mixedServers)
+      const res = await loaded.prompt('inspect')
+      const seen = JSON.parse(res.output) as Array<{ method: string, mcpServers: Array<{ name: string }> }>
+      expect(seen).toHaveLength(2)
+      expect(seen[0]?.mcpServers.map(s => s.name)).toEqual(['local-stdio'])
+      expect(seen[1]?.mcpServers.map(s => s.name)).toEqual(['local-stdio'])
+      expect(filteredEvents).toHaveLength(2)
+      await created.close()
+    }
+    finally {
+      await unsupportedClient.close()
+    }
+
+    // 2. Explicitly supported HTTP MCP -> passes all servers through verbatim
+    const supportedClient = await spawnFakeAcpClient(makeMcpServerScript('mcpCapabilities: { http: true }'))
+    try {
+      expect(supportedClient.httpMcpStatus).toBe('supported')
+      expect(supportedClient.supportsHttpMcp).toBe(true)
+      const created = await supportedClient.createSession({ cwd: process.cwd(), mcpServers: mixedServers })
+      const res = await created.prompt('inspect')
+      const seen = JSON.parse(res.output) as Array<{ method: string, mcpServers: Array<{ name: string }> }>
+      expect(seen[0]?.mcpServers.map(s => s.name)).toEqual(['tuff-orchestrator', 'local-stdio'])
+      await created.close()
+    }
+    finally {
+      await supportedClient.close()
+    }
+
+    // 3. Omitted mcpCapabilities -> reports unknown (never falsely claims supported)
+    const unknownClient = await spawnFakeAcpClient(makeMcpServerScript(''))
+    try {
+      expect(unknownClient.httpMcpStatus).toBe('unknown')
+      expect(unknownClient.supportsHttpMcp).toBeUndefined()
+    }
+    finally {
+      await unknownClient.close()
+    }
+  })
 })

@@ -7,7 +7,13 @@
 
 import type { MaybePromise, ModuleInitContext } from '@talex-touch/utils'
 import type { HandlerContext } from '@talex-touch/utils/transport/main'
-import type { WorkspaceStartupRecoveryResult } from './workspace-runner'
+import type { SessionPermissionLevel } from '@talex-touch/utils/types/session-orchestration'
+import type { CliRuntimeKind } from '../ai/cli-runtime'
+import type {
+  WorkspaceExternalCliMetadataInput,
+  WorkspaceStartupRecoveryResult
+} from './workspace-runner'
+import { StorageList } from '@talex-touch/utils/common/storage/constants'
 import { ConversationEvents } from '@talex-touch/utils/transport/sdk/domains/conversation'
 import { AgentWorkspaceEvents } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
 import { ConversationReviewEvents } from '@talex-touch/utils/transport/sdk/domains/conversation-review'
@@ -46,6 +52,7 @@ import {
   revertWorkspaceGitTurnFile
 } from './workspace-git-turn-review'
 import { toolGatewayModule } from '../tool-gateway'
+import { getMainConfig } from '../storage'
 import { ConversationWorkspaceRunner } from './workspace-runner'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
@@ -63,6 +70,115 @@ import {
 export * from './conversation-store'
 
 const conversationLog = getLogger('conversation')
+
+export interface ProductionExternalCliMetadataDeps {
+  getAppSetting?: () => Record<string, unknown> | null | undefined
+  getSessionPermissionCeiling?: (
+    conversationId: string
+  ) => Promise<SessionPermissionLevel | null> | SessionPermissionLevel | null
+}
+
+function readPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/**
+ * Production resolver wired into `ConversationWorkspaceRunner.resolveExternalCliMetadata`.
+ * - Reads host-level `appSetting.externalCli` defaults while respecting per-conversation opt-outs.
+ * - Enforces stricter session-orchestration `permissionCeiling` bounds (`read-only` -> Codex
+ *   `read-only`, Claude `plan`) when the conversation belongs to a managed orchestration session.
+ * - Fails closed (`null`) when no host override applies so Zero-Interference defaults stay intact.
+ */
+export async function resolveProductionExternalCliMetadata(
+  context: {
+    conversationId: string
+    projectId: string | null
+    profileId: string
+    kind: CliRuntimeKind
+    settings: unknown
+  },
+  deps: ProductionExternalCliMetadataDeps = {}
+): Promise<WorkspaceExternalCliMetadataInput | null> {
+  const settingsRecord = readPlainRecord(context.settings)
+  const nestedSettings = readPlainRecord(settingsRecord?.externalCli)
+
+  let appSetting: Record<string, unknown> | null = null
+  try {
+    const raw = deps.getAppSetting
+      ? deps.getAppSetting()
+      : (getMainConfig(StorageList.APP_SETTING) as Record<string, unknown> | null | undefined)
+    appSetting = readPlainRecord(raw)
+  } catch {
+    appSetting = null
+  }
+
+  const hostDefaults = readPlainRecord(appSetting?.externalCli)
+  const override: WorkspaceExternalCliMetadataInput = {}
+
+  const explicitConversationBridge =
+    settingsRecord?.bridgeTuffMcp !== undefined
+      ? settingsRecord.bridgeTuffMcp
+      : nestedSettings?.bridgeTuffMcp
+  if (explicitConversationBridge === undefined && hostDefaults?.bridgeTuffMcp === true) {
+    override.bridgeTuffMcp = true
+  }
+
+  const explicitConversationWorktree =
+    settingsRecord?.worktree !== undefined ? settingsRecord.worktree : nestedSettings?.worktree
+  if (explicitConversationWorktree === undefined && hostDefaults?.worktree !== undefined) {
+    override.worktree = hostDefaults.worktree
+  }
+
+  const explicitConversationPermission =
+    settingsRecord?.permissionMode !== undefined
+      ? settingsRecord.permissionMode
+      : nestedSettings?.permissionMode
+  if (explicitConversationPermission === undefined && hostDefaults?.permissionMode !== undefined) {
+    override.permissionMode = hostDefaults.permissionMode
+  }
+
+  const explicitConversationClaudeMode =
+    settingsRecord?.claudePermissionMode !== undefined
+      ? settingsRecord.claudePermissionMode
+      : nestedSettings?.claudePermissionMode
+  if (
+    context.kind === 'claude' &&
+    explicitConversationClaudeMode === undefined &&
+    hostDefaults?.claudePermissionMode !== undefined
+  ) {
+    override.claudePermissionMode = hostDefaults.claudePermissionMode
+  }
+
+  let sessionCeiling: SessionPermissionLevel | null = null
+  try {
+    if (deps.getSessionPermissionCeiling) {
+      sessionCeiling = await deps.getSessionPermissionCeiling(context.conversationId)
+    } else {
+      const { sessionOrchestrationModule } = await import('../session-orchestration')
+      if (sessionOrchestrationModule.isEnabled()) {
+        const record = await sessionOrchestrationModule.store.getSessionRecord(
+          context.conversationId
+        )
+        sessionCeiling = record?.permissionCeiling ?? null
+      }
+    }
+  } catch {
+    sessionCeiling = null
+  }
+
+  if (sessionCeiling === 'read-only') {
+    override.permissionMode = 'read-only'
+    if (context.kind === 'claude') {
+      override.claudePermissionMode = 'plan'
+    }
+  } else if (sessionCeiling === 'review' && override.permissionMode === undefined) {
+    override.permissionMode = 'review'
+  }
+
+  return Object.keys(override).length > 0 ? override : null
+}
 
 function assertHostOwned(context: HandlerContext): void {
   const pluginId = context?.plugin?.name
@@ -86,7 +202,8 @@ export class ConversationModule extends BaseModule<TalexEvents> {
     const transport = runtime.transport
     const runner = new ConversationWorkspaceRunner({
       onChanged: (state) => transport.broadcast(AgentWorkspaceEvents.changed, state),
-      onMessageUpdate: (update) => transport.broadcast(AgentWorkspaceEvents.messageUpdate, update)
+      onMessageUpdate: (update) => transport.broadcast(AgentWorkspaceEvents.messageUpdate, update),
+      resolveExternalCliMetadata: (context) => resolveProductionExternalCliMetadata(context)
     })
     this.runner = runner
     const handleBeforeModulesUnload = (): void => {
