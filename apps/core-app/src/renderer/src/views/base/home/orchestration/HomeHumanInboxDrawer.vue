@@ -21,7 +21,7 @@ import { TxInput } from '@talex-touch/tuffex/input'
 import { TxRowSkeleton, useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { TxTag } from '@talex-touch/tuffex/tag'
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 /**
@@ -41,12 +41,16 @@ const props = withDefaults(
     budgetEscalations: readonly BudgetEscalationInboxItem[]
     loading?: boolean
     showSkeleton?: boolean
+    hasMore?: boolean
+    loadingMore?: boolean
     error?: string | null
     submittingIds?: ReadonlySet<string>
   }>(),
   {
     loading: false,
     showSkeleton: undefined,
+    hasMore: false,
+    loadingMore: false,
     error: null,
     submittingIds: () => new Set<string>()
   }
@@ -55,6 +59,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'update:visible', visible: boolean): void
   (event: 'refresh'): void
+  (event: 'load-more'): void
   (event: 'open-session', sessionId: string): void
   (event: 'answer-question', request: OrchestrationAnswerInboxQuestionRequest): void
   (event: 'withdraw-question', request: OrchestrationWithdrawInboxQuestionRequest): void
@@ -72,6 +77,23 @@ const drawerVisible = computed({
 
 const selectedOptionsMap = reactive<Record<string, string[]>>({})
 const replyDraftMap = reactive<Record<string, string>>({})
+
+// Retain user drafts on failed submission; clear ONLY once an item is actually resolved or removed.
+watch(
+  () => props.humanQuestions,
+  (questions) => {
+    const pendingIds = new Set(
+      questions.filter((item) => item.status === 'pending').map((item) => item.id)
+    )
+    for (const id of Object.keys(selectedOptionsMap)) {
+      if (!pendingIds.has(id)) delete selectedOptionsMap[id]
+    }
+    for (const id of Object.keys(replyDraftMap)) {
+      if (!pendingIds.has(id)) delete replyDraftMap[id]
+    }
+  },
+  { deep: true }
+)
 
 const totalItems = computed(
   () =>
@@ -150,8 +172,6 @@ function submitQuestion(item: HumanQuestionInboxItem): void {
     ...(selectedOptions.length > 0 ? { selectedOptions: [...selectedOptions] } : {}),
     ...(text ? { text } : {})
   })
-  delete selectedOptionsMap[item.id]
-  delete replyDraftMap[item.id]
 }
 
 function handleWithdraw(item: HumanQuestionInboxItem): void {
@@ -556,6 +576,22 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
             </li>
           </ul>
         </section>
+
+        <div v-if="hasMore" class="HomeHumanInbox-Footer">
+          <TxButton
+            size="sm"
+            variant="ghost"
+            :loading="loadingMore"
+            data-testid="inbox-load-more-btn"
+            @click="emit('load-more')"
+          >
+            {{
+              loadingMore
+                ? t('home.orchestration.inbox.loadingMore')
+                : t('home.orchestration.inbox.loadMore')
+            }}
+          </TxButton>
+        </div>
       </template>
     </div>
   </TxDrawer>
@@ -572,6 +608,12 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
 .HomeHumanInbox-Toolbar {
   display: flex;
   justify-content: flex-end;
+}
+
+.HomeHumanInbox-Footer {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
 }
 
 .HomeHumanInbox-Skeleton {

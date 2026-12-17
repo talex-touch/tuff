@@ -674,27 +674,13 @@ export class SessionBusService {
     return validateExplicitExecutorProfile(executorProfileId, executors)
   }
 
-  async buildSessionSummary(
-    record: StoredOrchestrationSession
-  ): Promise<OrchestrationSessionSummary> {
-    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
-      this.store.countPendingInboxItems(record.sessionId),
-      this.store.listTasks({
-        childSessionId: record.sessionId,
-        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
-        limit: 1
-      }),
-      record.state === 'idle'
-        ? this.store.listTasks({
-            childSessionId: record.sessionId,
-            limit: 1
-          })
-        : Promise.resolve([]),
-      this.resolveWorktreeMeta(record.worktreeId)
-    ])
-
-    const activeTask = activeTasks[0] ?? null
-    const latestTask = latestChildTasks[0] ?? null
+  private projectSessionSummary(
+    record: StoredOrchestrationSession,
+    pendingInboxCount: number,
+    activeTask: { id: string; status: string } | null,
+    latestTask: { id: string; status: string } | null,
+    worktreeInfo: { branch: string | null; path: string | null } | null
+  ): OrchestrationSessionSummary {
     let projectedState: OrchestrationSessionState = record.state
     if (
       this.handedOffSessions.has(record.sessionId) &&
@@ -737,6 +723,77 @@ export class SessionBusService {
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
+  }
+
+  async buildSessionSummary(
+    record: StoredOrchestrationSession
+  ): Promise<OrchestrationSessionSummary> {
+    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
+      this.store.countPendingInboxItems(record.sessionId),
+      this.store.listTasks({
+        childSessionId: record.sessionId,
+        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
+        limit: 1
+      }),
+      record.state === 'idle'
+        ? this.store.listTasks({
+            childSessionId: record.sessionId,
+            limit: 1
+          })
+        : Promise.resolve([]),
+      this.resolveWorktreeMeta(record.worktreeId)
+    ])
+
+    return this.projectSessionSummary(
+      record,
+      pendingInboxCount,
+      activeTasks[0] ?? null,
+      latestChildTasks[0] ?? null,
+      worktreeInfo
+    )
+  }
+
+  /**
+   * Batch-projects session summaries in O(1) SQLite queries (1 grouped inbox count + 1
+   * `IN (...)` task lookup + deduplicated worktree metadata) instead of 3N N+1 queries.
+   */
+  async buildSessionSummariesBatch(
+    records: readonly StoredOrchestrationSession[]
+  ): Promise<OrchestrationSessionSummary[]> {
+    if (records.length === 0) return []
+    const sessionIds = records.map((record) => record.sessionId)
+    const uniqueWorktreeIds = Array.from(
+      new Set(
+        records
+          .map((record) => record.worktreeId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      )
+    )
+
+    const [pendingCounts, tasksByChildSession, worktreeEntries] = await Promise.all([
+      this.store.countPendingInboxItemsBySessions(sessionIds),
+      this.store.listTasksByChildSessions(sessionIds),
+      Promise.all(
+        uniqueWorktreeIds.map(
+          async (worktreeId) => [worktreeId, await this.resolveWorktreeMeta(worktreeId)] as const
+        )
+      )
+    ])
+    const worktreeById = new Map(worktreeEntries)
+    const activeStatuses = new Set(['dispatched', 'waiting_human', 'ready', 'pending'])
+
+    return records.map((record) => {
+      const childTasks = tasksByChildSession.get(record.sessionId) ?? []
+      const activeTask = childTasks.find((task) => activeStatuses.has(task.status)) ?? null
+      const latestTask = childTasks[0] ?? null
+      return this.projectSessionSummary(
+        record,
+        pendingCounts.get(record.sessionId) ?? 0,
+        activeTask,
+        latestTask,
+        record.worktreeId ? (worktreeById.get(record.worktreeId) ?? null) : null
+      )
+    })
   }
 
   /**
@@ -1274,9 +1331,7 @@ export class SessionBusService {
       })
     ])
 
-    const allSessions = await Promise.all(
-      sessionRecords.map((record) => this.buildSessionSummary(record))
-    )
+    const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
     const sessions = request?.status
       ? allSessions.filter((session) => session.state === request.status)
       : allSessions

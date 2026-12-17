@@ -2,6 +2,7 @@
 import type {
   OrchestrationInboxItem,
   OrchestrationInboxUpdatedPayload,
+  OrchestrationListInboxResult,
   SessionOrchestrationSdk
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -85,10 +86,12 @@ function makeBudgetItem(id = 'b-1'): OrchestrationInboxItem {
 function createHarness() {
   const inboxListeners = new Set<(payload: OrchestrationInboxUpdatedPayload) => void>()
 
-  const listInbox = vi.fn(async () => ({
-    items: [makePermissionItem(), makeQuestionItem(), makeBudgetItem()],
-    pendingCount: 3
-  }))
+  const listInbox = vi.fn(
+    async (): Promise<OrchestrationListInboxResult> => ({
+      items: [makePermissionItem(), makeQuestionItem(), makeBudgetItem()],
+      pendingCount: 3
+    })
+  )
   const answerInboxQuestion = vi.fn(async ({ inboxItemId, selectedOptions, text }) => ({
     item: {
       ...makeQuestionItem(inboxItemId),
@@ -328,5 +331,61 @@ describe('useHumanInbox', () => {
     scope.stop()
     expect(harness.inboxListeners.size).toBe(0)
     expect(inbox.items.value.length).toBeGreaterThanOrEqual(0)
+  })
+
+  it('paginates inbox items via loadMore and preserves newer pushed resolutions over stale refresh snapshots', async () => {
+    const harness = createHarness()
+    const slowRefresh = Promise.withResolvers<{
+      items: OrchestrationInboxItem[]
+      pendingCount: number
+      totalCount: number
+      hasMore: boolean
+      nextOffset: number | null
+    }>()
+    harness.listInbox
+      .mockImplementationOnce(() => slowRefresh.promise)
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-page-2')],
+        pendingCount: 1,
+        totalCount: 2,
+        hasMore: false,
+        nextOffset: null
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true, pageSize: 1 }))!
+    cleanups.push(() => scope.stop())
+
+    // While initial refresh is in flight, a newer push marks q-page-1 answered!
+    for (const listener of harness.inboxListeners) {
+      listener({
+        item: {
+          ...makeQuestionItem('q-page-1'),
+          status: 'answered',
+          resolvedAt: 999
+        },
+        pendingCount: 1,
+        reason: 'answered'
+      })
+    }
+
+    // Stale refresh resolves with q-page-1 still `pending` — revision merge MUST keep `answered`!
+    slowRefresh.resolve({
+      items: [makeQuestionItem('q-page-1')],
+      pendingCount: 2,
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(inbox.items.value.find((i) => i.id === 'q-page-1')?.status).toBe('answered')
+    expect(inbox.hasMore.value).toBe(true)
+
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenLastCalledWith({ limit: 1, offset: 1 })
+    expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-page-1', 'q-page-2'])
+    expect(inbox.hasMore.value).toBe(false)
   })
 })

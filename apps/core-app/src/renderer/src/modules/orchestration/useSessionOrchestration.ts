@@ -159,6 +159,11 @@ export function useSessionOrchestration(
   )
 
   let refreshGeneration = 0
+  let pushSeq = 0
+  const sessionPushSeq = new Map<string, number>()
+  const taskPushSeq = new Map<string, number>()
+  const boardPushSeq = new Map<string, number>()
+  const removedSessionSeq = new Map<string, number>()
   let disposed = false
   let pushDisposers: Array<() => void> = []
 
@@ -190,11 +195,20 @@ export function useSessionOrchestration(
     if (disposed || !isEnabled.value) return
     const next = payload.session
     if (!next?.sessionId) return
+    pushSeq += 1
     if (payload.reason === 'removed' || !matchesSessionScope(next)) {
+      removedSessionSeq.set(next.sessionId, pushSeq)
+      sessionPushSeq.set(next.sessionId, pushSeq)
       sessions.value = sessions.value.filter((entry) => entry.sessionId !== next.sessionId)
       return
     }
     const existingIndex = sessions.value.findIndex((entry) => entry.sessionId === next.sessionId)
+    const existing = existingIndex >= 0 ? sessions.value[existingIndex] : undefined
+    if (existing && next.updatedAt < existing.updatedAt) {
+      return
+    }
+    removedSessionSeq.delete(next.sessionId)
+    sessionPushSeq.set(next.sessionId, pushSeq)
     if (existingIndex >= 0) {
       const copy = [...sessions.value]
       copy.splice(existingIndex, 1, next)
@@ -209,6 +223,12 @@ export function useSessionOrchestration(
     const next = payload.task
     if (!next?.id) return
     const existingIndex = tasks.value.findIndex((entry) => entry.id === next.id)
+    const existing = existingIndex >= 0 ? tasks.value[existingIndex] : undefined
+    if (existing && next.updatedAt < existing.updatedAt) {
+      return
+    }
+    pushSeq += 1
+    taskPushSeq.set(next.id, pushSeq)
     if (existingIndex >= 0) {
       const copy = [...tasks.value]
       copy.splice(existingIndex, 1, next)
@@ -226,6 +246,12 @@ export function useSessionOrchestration(
     if (scopeFilter && next.scopeId !== scopeFilter) return
     const id = boardItemIdentity(next)
     const existingIndex = boardItems.value.findIndex((entry) => boardItemIdentity(entry) === id)
+    const existing = existingIndex >= 0 ? boardItems.value[existingIndex] : undefined
+    if (existing && next.updatedAt < existing.updatedAt) {
+      return
+    }
+    pushSeq += 1
+    boardPushSeq.set(id, pushSeq)
     if (existingIndex >= 0) {
       const copy = [...boardItems.value]
       copy.splice(existingIndex, 1, next)
@@ -233,6 +259,35 @@ export function useSessionOrchestration(
     } else {
       boardItems.value = sortBoardByRecency([next, ...boardItems.value])
     }
+  }
+
+  function mergeTimestampedSnapshot<T extends { updatedAt: number }>(
+    current: readonly T[],
+    incoming: readonly T[],
+    getId: (item: T) => string,
+    pushedSeqMap: ReadonlyMap<string, number>,
+    startedAtPushSeq: number,
+    removedSeqMap?: ReadonlyMap<string, number>
+  ): T[] {
+    const merged = new Map<string, T>()
+    for (const existing of current) {
+      const id = getId(existing)
+      if ((pushedSeqMap.get(id) ?? 0) > startedAtPushSeq) {
+        merged.set(id, existing)
+      }
+    }
+    for (const item of incoming) {
+      const id = getId(item)
+      if (removedSeqMap && (removedSeqMap.get(id) ?? 0) > startedAtPushSeq) {
+        continue
+      }
+      const existing = merged.get(id)
+      if (existing && existing.updatedAt > item.updatedAt) {
+        continue
+      }
+      merged.set(id, item)
+    }
+    return Array.from(merged.values())
   }
 
   function resolveBoardScopeId(): string | undefined {
@@ -278,6 +333,7 @@ export function useSessionOrchestration(
   async function refresh(override?: OrchestrationListSessionsRequest): Promise<void> {
     if (disposed || !isEnabled.value) return
     const generation = ++refreshGeneration
+    const startedAtPushSeq = pushSeq
     const isInitial = !hasLoadedOnce.value
     if (isInitial) {
       loading.value = true
@@ -304,9 +360,34 @@ export function useSessionOrchestration(
       if (disposed || generation !== refreshGeneration || !isEnabled.value) return
 
       capabilities.value = capResult
-      sessions.value = sortSessionsByRecency(sessionResult.sessions ?? [])
-      tasks.value = sortTasksByRecency(sessionResult.tasks ?? [])
-      boardItems.value = sortBoardByRecency(boardResult.items ?? [])
+      sessions.value = sortSessionsByRecency(
+        mergeTimestampedSnapshot(
+          sessions.value,
+          sessionResult.sessions ?? [],
+          (entry) => entry.sessionId,
+          sessionPushSeq,
+          startedAtPushSeq,
+          removedSessionSeq
+        )
+      )
+      tasks.value = sortTasksByRecency(
+        mergeTimestampedSnapshot(
+          tasks.value,
+          sessionResult.tasks ?? [],
+          (entry) => entry.id,
+          taskPushSeq,
+          startedAtPushSeq
+        )
+      )
+      boardItems.value = sortBoardByRecency(
+        mergeTimestampedSnapshot(
+          boardItems.value,
+          boardResult.items ?? [],
+          boardItemIdentity,
+          boardPushSeq,
+          startedAtPushSeq
+        )
+      )
       hasLoadedOnce.value = true
     } catch (err) {
       if (disposed || generation !== refreshGeneration) return
@@ -387,6 +468,10 @@ export function useSessionOrchestration(
 
   function resetState(): void {
     refreshGeneration += 1
+    sessionPushSeq.clear()
+    taskPushSeq.clear()
+    boardPushSeq.clear()
+    removedSessionSeq.clear()
     capabilities.value = null
     sessions.value = []
     tasks.value = []

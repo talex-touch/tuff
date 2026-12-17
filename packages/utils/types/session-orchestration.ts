@@ -638,11 +638,15 @@ export interface OrchestrationListInboxRequest {
   kind?: OrchestrationInboxKind;
   status?: OrchestrationInboxStatus;
   limit?: number;
+  offset?: number;
 }
 
 export interface OrchestrationListInboxResult {
   items: OrchestrationInboxItem[];
   pendingCount: number;
+  totalCount?: number;
+  hasMore?: boolean;
+  nextOffset?: number | null;
 }
 
 export interface OrchestrationAnswerInboxQuestionRequest {

@@ -906,9 +906,13 @@ export class SessionOrchestrationStore {
     return rows[0] ? mapInboxRow(rows[0]) : null
   }
 
-  async listInboxItems(
-    filter: OrchestrationListInboxRequest = {}
-  ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
+  async listInboxItems(filter: OrchestrationListInboxRequest = {}): Promise<{
+    items: OrchestrationInboxItem[]
+    pendingCount: number
+    totalCount: number
+    hasMore: boolean
+    nextOffset: number | null
+  }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
     if (filter.sessionId) {
@@ -924,7 +928,11 @@ export class SessionOrchestrationStore {
       conditions.push(eq(orchestrationInboxItems.status, filter.status))
     }
 
-    const limit = normalizeLimit(filter.limit, 100, 500)
+    const limit = normalizeLimit(filter.limit, 50, 500)
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
     const pendingConditions: SQL[] = [eq(orchestrationInboxItems.status, 'pending')]
     if (filter.sessionId) {
       pendingConditions.push(eq(orchestrationInboxItems.sessionId, filter.sessionId))
@@ -936,29 +944,114 @@ export class SessionOrchestrationStore {
       pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
     }
 
-    const [rows, pendingRows] = await Promise.all([
+    const pendingFirstOrder = sql`CASE WHEN ${orchestrationInboxItems.status} = 'pending' THEN 0 ELSE 1 END`
+
+    const [rows, pendingRows, totalRows] = await Promise.all([
       conditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
             .where(and(...conditions))
-            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit)
+            .orderBy(
+              asc(pendingFirstOrder),
+              desc(orchestrationInboxItems.createdAt),
+              asc(orchestrationInboxItems.id)
+            )
+            .limit(limit + 1)
+            .offset(offset)
         : db
             .select()
             .from(orchestrationInboxItems)
-            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit),
+            .orderBy(
+              asc(pendingFirstOrder),
+              desc(orchestrationInboxItems.createdAt),
+              asc(orchestrationInboxItems.id)
+            )
+            .limit(limit + 1)
+            .offset(offset),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)
-        .where(and(...pendingConditions))
+        .where(and(...pendingConditions)),
+      conditions.length > 0
+        ? db
+            .select({ count: sql<number>`count(*)` })
+            .from(orchestrationInboxItems)
+            .where(and(...conditions))
+        : db.select({ count: sql<number>`count(*)` }).from(orchestrationInboxItems)
     ])
 
+    const hasMore = rows.length > limit
+    const pageRows = hasMore ? rows.slice(0, limit) : rows
     return {
-      items: rows.map(mapInboxRow),
-      pendingCount: Number(pendingRows[0]?.count ?? 0)
+      items: pageRows.map(mapInboxRow),
+      pendingCount: Number(pendingRows[0]?.count ?? 0),
+      totalCount: Number(totalRows[0]?.count ?? pageRows.length),
+      hasMore,
+      nextOffset: hasMore ? offset + pageRows.length : null
     }
+  }
+
+  async countPendingInboxItemsBySessions(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, number>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const counts = new Map<string, number>()
+    if (uniqueIds.length === 0) return counts
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select({
+          sessionId: orchestrationInboxItems.sessionId,
+          count: sql<number>`count(*)`
+        })
+        .from(orchestrationInboxItems)
+        .where(
+          and(
+            eq(orchestrationInboxItems.status, 'pending'),
+            inArray(orchestrationInboxItems.sessionId, chunk)
+          )
+        )
+        .groupBy(orchestrationInboxItems.sessionId)
+      for (const row of rows) {
+        counts.set(row.sessionId, Number(row.count ?? 0))
+      }
+    }
+    return counts
+  }
+
+  async listTasksByChildSessions(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, OrchestrationTaskRecord[]>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const bySession = new Map<string, OrchestrationTaskRecord[]>()
+    if (uniqueIds.length === 0) return bySession
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(inArray(orchestrationTasks.childSessionId, chunk))
+        .orderBy(
+          desc(orchestrationTasks.updatedAt),
+          desc(orchestrationTasks.createdAt),
+          asc(orchestrationTasks.id)
+        )
+      for (const row of rows) {
+        const mapped = mapTaskRow(row)
+        if (!mapped.childSessionId) continue
+        const existing = bySession.get(mapped.childSessionId)
+        if (existing) existing.push(mapped)
+        else bySession.set(mapped.childSessionId, [mapped])
+      }
+    }
+    return bySession
   }
 
   async countPendingInboxItems(sessionId?: string): Promise<number> {

@@ -38,6 +38,7 @@ const props = withDefaults(
     showSkeleton?: boolean
     error?: string | null
     readArtifact?: (artifactId: string) => Promise<OrchestrationReadArtifactResult>
+    submitSteer?: (payload: { sessionId: string; message: string }) => Promise<boolean>
   }>(),
   {
     tasks: () => [],
@@ -46,7 +47,8 @@ const props = withDefaults(
     loading: false,
     showSkeleton: undefined,
     error: null,
-    readArtifact: undefined
+    readArtifact: undefined,
+    submitSteer: undefined
   }
 )
 
@@ -77,6 +79,7 @@ const { t } = useI18n()
 const activeTab = ref<'sessions' | 'board'>('sessions')
 const steeringSessionId = ref<string | null>(null)
 const steerDraft = ref('')
+const steerSubmitting = ref(false)
 
 const artifactDrawerOpen = ref(false)
 const artifactLoading = ref(false)
@@ -260,9 +263,22 @@ function toggleSteerComposer(sessionId: string): void {
   steerDraft.value = ''
 }
 
-function submitSteer(sessionId: string): void {
+async function submitSteer(sessionId: string): Promise<void> {
   const message = steerDraft.value.trim()
-  if (!message) return
+  if (!message || steerSubmitting.value) return
+  if (props.submitSteer) {
+    steerSubmitting.value = true
+    try {
+      const ok = await props.submitSteer({ sessionId, message })
+      if (ok) {
+        steeringSessionId.value = null
+        steerDraft.value = ''
+      }
+    } finally {
+      steerSubmitting.value = false
+    }
+    return
+  }
   emit('steer', { sessionId, message })
   steeringSessionId.value = null
   steerDraft.value = ''
@@ -593,7 +609,8 @@ function formatByteSize(bytes: number): string {
                   size="sm"
                   variant="primary"
                   native-type="submit"
-                  :disabled="!steerDraft.trim()"
+                  :loading="steerSubmitting"
+                  :disabled="!steerDraft.trim() || steerSubmitting"
                   :data-testid="`rail-steer-submit-${session.sessionId}`"
                 >
                   {{ t('home.orchestration.rail.actions.sendSteer') }}

@@ -2702,6 +2702,8 @@
         "title": "人类收件箱",
         "close": "关闭收件箱",
         "refresh": "刷新收件箱",
+        "loadMore": "加载更多",
+        "loadingMore": "加载中…",
         "emptyTitle": "暂无待处理事项",
         "emptyDesc": "后台子会话的高危权限审批、阻塞提问与预算超限放行都将汇总于此。",
         "loadErrorTitle": "无法加载人类收件箱",

@@ -2702,6 +2702,8 @@
         "title": "Human Inbox",
         "close": "Close inbox",
         "refresh": "Refresh inbox",
+        "loadMore": "Load more",
+        "loadingMore": "Loading…",
         "emptyTitle": "All clear",
         "emptyDesc": "Permission confirmations, blocking agent questions, and budget escalations from background sessions appear here.",
         "loadErrorTitle": "Unable to load Human Inbox",

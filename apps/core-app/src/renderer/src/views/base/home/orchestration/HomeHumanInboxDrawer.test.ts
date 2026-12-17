@@ -261,4 +261,36 @@ describe('HomeHumanInboxDrawer', () => {
     })
     expect(emptyWrapper.find('[data-testid="inbox-empty-state"]').exists()).toBe(true)
   })
+
+  it('retains question reply draft on submission failure, clears once resolved, and emits load-more when paginated', async () => {
+    const q: HumanQuestionInboxItem = {
+      ...makeSingleQuestion(),
+      id: 'q-retry'
+    }
+    const wrapper = mount(HomeHumanInboxDrawer, {
+      props: {
+        visible: true,
+        permissionApprovals: [],
+        humanQuestions: [q],
+        budgetEscalations: [],
+        hasMore: true
+      }
+    })
+
+    const input = wrapper.get('[data-testid="inbox-question-card-q-retry"] input')
+    await input.setValue('Keep my detailed reply draft')
+    await wrapper.get('[data-testid="inbox-question-submit-q-retry"]').trigger('click')
+    // Item is still pending (e.g. submission failed) -> draft MUST remain intact!
+    expect((input.element as HTMLInputElement).value).toBe('Keep my detailed reply draft')
+
+    // Load more pagination button emits load-more.
+    await wrapper.get('[data-testid="inbox-load-more-btn"]').trigger('click')
+    expect(wrapper.emitted('load-more')).toHaveLength(1)
+
+    // Once item resolves, draft cleans up automatically.
+    await wrapper.setProps({
+      humanQuestions: [{ ...q, status: 'answered', resolvedAt: 500 }]
+    })
+    expect(wrapper.find('[data-testid="inbox-question-submit-q-retry"]').exists()).toBe(false)
+  })
 })

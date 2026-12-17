@@ -145,7 +145,7 @@ function openSession(sessionId: string): void {
   void router.push(`/home/c/${encodeURIComponent(sessionId)}`)
 }
 
-async function handleSteer(payload: { sessionId: string; message: string }): Promise<void> {
+async function handleSteer(payload: { sessionId: string; message: string }): Promise<boolean> {
   try {
     // Use 'auto' so Main steers live when the executor supports steering and is working,
     // queues cleanly when working without live steer support (e.g. cli-claude-stream /
@@ -156,10 +156,12 @@ async function handleSteer(payload: { sessionId: string; message: string }): Pro
       mode: 'auto'
     })
     toast.success(t('home.orchestration.rail.steerSent'))
+    return true
   } catch (error) {
     toast.error(t('home.orchestration.rail.actionFailed'), {
       description: error instanceof Error ? error.message : String(error ?? '')
     })
+    return false
   }
 }
 
@@ -342,6 +344,7 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
         :show-skeleton="orchestration.showSkeleton.value"
         :error="orchestration.error.value"
         :read-artifact="handleReadArtifact"
+        :submit-steer="handleSteer"
         @close="railOpen = false"
         @refresh="orchestration.refresh()"
         @open-inbox="inboxOpen = true"
@@ -414,9 +417,12 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
       :budget-escalations="inbox.budgetEscalations.value"
       :loading="inbox.loading.value"
       :show-skeleton="inbox.showSkeleton.value"
+      :has-more="inbox.hasMore.value"
+      :loading-more="inbox.loadingMore.value"
       :error="inbox.error.value"
       :submitting-ids="inbox.submittingIds.value"
       @refresh="inbox.refresh()"
+      @load-more="inbox.loadMore()"
       @open-session="openSession"
       @answer-question="handleAnswerQuestion"
       @withdraw-question="handleWithdrawQuestion"
