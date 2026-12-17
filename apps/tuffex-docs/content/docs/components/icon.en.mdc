@@ -299,6 +299,10 @@ code: |
 ---
 :::
 
+### Host Icon Config (`TX_ICON_CONFIG_KEY`)
+
+Provide `TX_ICON_CONFIG_KEY` at the app root to resolve `class` icons dynamically via `classGlyph` (`{ d, viewBox }` for single-path SVGs, or `{ maskUrl }` for multi-element SVG data URIs painted with `currentColor`). Returning `null` falls back to CSS class rendering.
+
 ## Icon sets
 
 | Set | Prefix | Description |

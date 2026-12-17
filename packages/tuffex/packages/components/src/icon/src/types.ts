@@ -23,13 +23,18 @@ export interface TxIconSource {
 }
 
 /**
- * Path data a `class` icon is drawn with instead of its class: `d` filled with
- * the icon color inside `viewBox` (default `0 0 24 24`). An empty `d` draws
- * nothing, which is what a glyph whose data is still loading should look like.
+ * Glyph data a `class` icon is drawn with instead of its CSS class.
+ *
+ * - Single-path glyphs pass `d` (filled with `currentColor` inside `viewBox`, default `0 0 24 24`).
+ *   An empty `d` draws nothing, which is what a glyph whose data is still loading should look like.
+ * - Multi-element SVG glyphs (e.g. Carbon/Remix icons containing `<circle>`, `<rect>`, or multiple
+ *   `<path>` nodes) pass a pre-encoded `maskUrl` (`data:image/svg+xml;utf8,...`) rendered via CSS
+ *   `mask-image` + `background-color: currentColor` with zero `v-html` execution.
  */
 export interface TxIconGlyph {
-  d: string
+  d?: string
   viewBox?: string
+  maskUrl?: string
 }
 
 /**

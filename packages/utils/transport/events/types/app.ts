@@ -555,3 +555,34 @@ export interface CspViolationReport {
   sourceFile?: string
   lineNumber?: number
 }
+
+// ============================================================================
+// Runtime Icon Atlas Types
+// ============================================================================
+
+/**
+ * Compact SVG glyph payload returned by the local runtime Icon Atlas.
+ */
+export interface IconGlyphPayload {
+  /** Intrinsic SVG viewBox width. */
+  w: number
+  /** Intrinsic SVG viewBox height. */
+  h: number
+  /** Raw SVG inner markup (paths / shapes) from the bundled Iconify collection. */
+  body: string
+}
+
+/**
+ * Request to resolve one or more Iconify class names (e.g. `i-ri-apps-line`, `i-carbon-code`).
+ */
+export interface ResolveIconGlyphRequest {
+  /** Bounded batch of icon class names (max 64 per request). */
+  classes: string[]
+}
+
+/**
+ * Response mapping each requested icon class name to its SVG glyph payload or `null` if unknown.
+ */
+export interface ResolveIconGlyphResponse {
+  glyphs: Record<string, IconGlyphPayload | null>
+}
