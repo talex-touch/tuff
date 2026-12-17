@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { TX_ICON_CONFIG_KEY, TxIcon } from '@talex-touch/tuffex/icon'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { createApp, h, nextTick } from 'vue'
 import {
+  createCoreAppIconConfig,
   encodeIconGlyphMaskUrl,
   resetCoreAppClassGlyphCacheForTesting,
   resolveCoreAppClassGlyph
@@ -18,11 +20,13 @@ vi.mock('@talex-touch/utils/transport', () => ({
 
 describe('renderer icon-config classGlyph runtime resolver', () => {
   afterEach(() => {
+    vi.useRealTimers()
     sendMock.mockReset()
     useTransportMock.mockReset()
     useTransportMock.mockImplementation(() => ({ send: sendMock }))
     resetCoreAppClassGlyphCacheForTesting()
     document.head.innerHTML = ''
+    document.body.innerHTML = ''
   })
 
   it('uses zero-IPC fast path when a global glyph rule already exists for the exact class', () => {
@@ -72,36 +76,52 @@ describe('renderer icon-config classGlyph runtime resolver', () => {
     )
   })
 
-  it('keeps transient transport failures retryable up to bounded retries', async () => {
+  it('recovers already-mounted TxIcon instances after transient transport setup and send failures', async () => {
+    vi.useFakeTimers()
+
+    // Attempt 1: transport setup throws.
     useTransportMock.mockImplementationOnce(() => {
       throw new Error('transport not ready')
     })
-
-    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
-    await Promise.resolve()
-    await nextTick()
-
-    // Second attempt: send rejects transiently.
+    // Attempt 2: transport send rejects.
     sendMock.mockRejectedValueOnce(new Error('ipc disconnected'))
-    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
-    await Promise.resolve()
-    await nextTick()
-    expect(sendMock).toHaveBeenCalledTimes(1)
-
-    // Third attempt: transport recovered and resolves the glyph.
+    // Attempt 3: transport recovers and resolves the glyph.
     sendMock.mockResolvedValueOnce({
       glyphs: {
         'i-ri-refresh-line': { w: 24, h: 24, body: '<path d="M4 4"/>' }
       }
     })
-    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')).toEqual({ d: '' })
-    await Promise.resolve()
-    await nextTick()
 
-    expect(sendMock).toHaveBeenCalledTimes(2)
-    expect(resolveCoreAppClassGlyph('i-ri-refresh-line')?.maskUrl).toContain(
-      'data:image/svg+xml;utf8,'
-    )
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () => h(TxIcon, { name: 'i-ri-refresh-line' })
+    })
+    app.provide(TX_ICON_CONFIG_KEY, createCoreAppIconConfig())
+    app.mount(host)
+
+    try {
+      // Flush initial microtask batch (transport setup failure).
+      await Promise.resolve()
+      await nextTick()
+      expect(host.querySelector('.tuff-icon__svg-mask')).toBeNull()
+
+      // First scheduled retry (150ms): transport send rejects.
+      await vi.advanceTimersByTimeAsync(150)
+      await nextTick()
+      expect(sendMock).toHaveBeenCalledTimes(1)
+      expect(host.querySelector('.tuff-icon__svg-mask')).toBeNull()
+
+      // Second scheduled retry (300ms): transport succeeds and mounted TxIcon updates reactively.
+      await vi.advanceTimersByTimeAsync(300)
+      await nextTick()
+      expect(sendMock).toHaveBeenCalledTimes(2)
+      const maskEl = host.querySelector('.tuff-icon__svg-mask') as HTMLElement | null
+      expect(maskEl).not.toBeNull()
+      expect(maskEl?.getAttribute('style') ?? '').toContain('data:image/svg+xml;utf8,')
+    } finally {
+      app.unmount()
+    }
   })
 
   it('ignores non-iconify or compound class strings without triggering IPC', () => {

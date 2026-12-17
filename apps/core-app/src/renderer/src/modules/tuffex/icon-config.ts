@@ -12,10 +12,12 @@ const SVG_DATA_URI_RE = /url\(\s*["']?data:image\/svg\+xml/i
 const MAX_BATCH_SIZE = 64
 const MAX_GLYPH_CACHE_ENTRIES = 512
 const MAX_TRANSPORT_RETRIES = 3
+const RETRY_BASE_DELAY_MS = 150
 
 const PENDING_GLYPH: TxIconGlyph = Object.freeze({ d: '' })
 const glyphCache = shallowReactive(new Map<string, TxIconGlyph | null>())
 const failedAttempts = new Map<string, number>()
+const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const inFlightClasses = new Set<string>()
 const pendingBatch = new Set<string>()
 let batchScheduled = false
@@ -152,15 +154,46 @@ function setGlyphCacheEntry(cls: string, value: TxIconGlyph | null): void {
   glyphCache.set(cls, value)
 }
 
+function clearRetryTimer(cls: string): void {
+  const timer = retryTimers.get(cls)
+  if (timer !== undefined) {
+    clearTimeout(timer)
+    retryTimers.delete(cls)
+  }
+}
+
+function enqueueGlyphLookup(cls: string): void {
+  if (inFlightClasses.has(cls)) return
+  inFlightClasses.add(cls)
+  pendingBatch.add(cls)
+  if (!batchScheduled) {
+    batchScheduled = true
+    queueMicrotask(() => {
+      void flushPendingGlyphBatch()
+    })
+  }
+}
+
 function recordTransientFailure(cls: string): void {
   inFlightClasses.delete(cls)
   if (!failedAttempts.has(cls) && failedAttempts.size >= MAX_GLYPH_CACHE_ENTRIES) {
     const oldestKey = failedAttempts.keys().next().value
     if (oldestKey !== undefined) {
       failedAttempts.delete(oldestKey)
+      clearRetryTimer(oldestKey)
     }
   }
-  failedAttempts.set(cls, (failedAttempts.get(cls) ?? 0) + 1)
+  const attempts = (failedAttempts.get(cls) ?? 0) + 1
+  failedAttempts.set(cls, attempts)
+  if (attempts < MAX_TRANSPORT_RETRIES && !retryTimers.has(cls)) {
+    const delayMs = RETRY_BASE_DELAY_MS * 2 ** (attempts - 1)
+    const timer = setTimeout(() => {
+      retryTimers.delete(cls)
+      if (glyphCache.has(cls) || inFlightClasses.has(cls)) return
+      enqueueGlyphLookup(cls)
+    }, delayMs)
+    retryTimers.set(cls, timer)
+  }
 }
 
 async function flushPendingGlyphBatch(): Promise<void> {
@@ -187,6 +220,7 @@ async function flushPendingGlyphBatch(): Promise<void> {
       const resolvedMap = response?.glyphs ?? {}
       for (const cls of slice) {
         failedAttempts.delete(cls)
+        clearRetryTimer(cls)
         const entry = Object.hasOwn(resolvedMap, cls) ? resolvedMap[cls] : null
         if (entry && typeof entry.body === 'string' && entry.body.length > 0) {
           setGlyphCacheEntry(cls, Object.freeze({ maskUrl: encodeIconGlyphMaskUrl(entry) }))
@@ -210,8 +244,8 @@ async function flushPendingGlyphBatch(): Promise<void> {
  *   as a global glyph rule in loaded CSS stylesheets (zero IPC, synchronous CSS rendering).
  * - Runtime atlas path: coalesces unseen dynamic/plugin `i-(ri|carbon|simple-icons)-*` classes in
  *   the same render pass into a single microtask-batched IPC request and caches the encoded SVG
- *   mask URL reactively in a bounded cache. Transient transport errors remain retryable up to
- *   `MAX_TRANSPORT_RETRIES`.
+ *   mask URL reactively in a bounded cache. Transient transport errors schedule bounded one-shot
+ *   retries up to `MAX_TRANSPORT_RETRIES` so already-mounted `TxIcon` instances recover reactively.
  */
 export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null {
   const trimmed = className.trim()
@@ -230,21 +264,18 @@ export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null 
     return null
   }
 
-  if (!inFlightClasses.has(normalized)) {
-    inFlightClasses.add(normalized)
-    pendingBatch.add(normalized)
-    if (!batchScheduled) {
-      batchScheduled = true
-      queueMicrotask(() => {
-        void flushPendingGlyphBatch()
-      })
-    }
+  if (!inFlightClasses.has(normalized) && !retryTimers.has(normalized)) {
+    enqueueGlyphLookup(normalized)
   }
 
   return PENDING_GLYPH
 }
 
 export function resetCoreAppClassGlyphCacheForTesting(): void {
+  for (const timer of retryTimers.values()) {
+    clearTimeout(timer)
+  }
+  retryTimers.clear()
   glyphCache.clear()
   failedAttempts.clear()
   inFlightClasses.clear()
