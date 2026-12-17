@@ -34,14 +34,12 @@ const selectionBlockRef = ref<ComponentPublicInstance | null>(null)
 function resolveScrollContainer(): HTMLElement | null {
   const viewport = props.getViewportEl()
   if (!viewport) return null
-  if (
-    viewport.matches('.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap, .corebox-scroll')
-  ) {
+  if (viewport.matches('.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap')) {
     return viewport
   }
   return (
     viewport.querySelector<HTMLElement>(
-      '.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap, .tx-scroll-wrap, .el-scrollbar__wrap, .corebox-scroll'
+      '.tx-scroll__native, .tx-scroll__wrapper, .tx-scroll__wrap, .tx-scroll-wrap, .el-scrollbar__wrap'
     ) ?? viewport
   )
 }
@@ -153,35 +151,6 @@ defineExpose({
 </template>
 
 <style lang="scss">
-div.CoreBoxRes.CoreBoxRes--widget {
-  overflow: hidden;
-
-  .CoreBoxRes-Main {
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-  }
-
-  .CoreBoxRes-Widget {
-    flex: 1;
-    width: 100%;
-    height: 100%;
-    display: flex;
-  }
-
-  .CoreBoxRender-Widget {
-    width: 100%;
-    height: 100%;
-  }
-
-  .CoreBoxRender-Custom {
-    margin: 0;
-    height: 100%;
-    border-radius: 0;
-    border-color: transparent;
-  }
-}
-
 .CoreBoxRes-Main > .scroll-area .item-list {
   position: relative;
   isolation: isolate;

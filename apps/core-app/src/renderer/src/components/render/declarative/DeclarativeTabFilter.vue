@@ -3,6 +3,7 @@ import type {
   TuffDeclarativeTabFilter,
   TuffDeclarativeTabOption
 } from '@talex-touch/utils/core-box'
+import { TxIcon } from '@talex-touch/tuffex/icon'
 import {
   sanitizeDeclarativeIcon,
   sanitizeTabFilter,
@@ -126,7 +127,7 @@ function handleTabKeydown(event: KeyboardEvent, currentIndex: number): void {
       @keydown="handleTabKeydown($event, index)"
     >
       <span v-if="tab.icon?.type === 'class'" class="DeclarativeTabFilter-Icon" aria-hidden="true">
-        <i :class="tab.icon.value" />
+        <TxIcon :icon="{ type: 'class', value: tab.icon.value }" />
       </span>
       <span
         v-else-if="tab.icon?.type === 'emoji'"

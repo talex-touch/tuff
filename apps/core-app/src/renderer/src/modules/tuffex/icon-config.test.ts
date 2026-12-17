@@ -1,42 +1,93 @@
-import { describe, expect, it } from 'vitest'
-import { resolveCoreAppIconUrl } from './icon-config'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import {
+  encodeIconGlyphMaskUrl,
+  resetCoreAppClassGlyphCacheForTesting,
+  resolveCoreAppClassGlyph
+} from './icon-config'
 
-describe('core app tuffex icon config', () => {
-  it('keeps api paths untouched', () => {
-    expect(resolveCoreAppIconUrl('/api/plugin/icon.svg', 'url')).toBe('/api/plugin/icon.svg')
-    expect(resolveCoreAppIconUrl('i-/api/plugin/icon.svg', 'url')).toBe('/api/plugin/icon.svg')
+const sendMock = vi.fn()
+
+vi.mock('@talex-touch/utils/transport', () => ({
+  useTuffTransport: () => ({
+    send: sendMock
+  })
+}))
+
+describe('renderer icon-config classGlyph runtime resolver', () => {
+  afterEach(() => {
+    sendMock.mockReset()
+    resetCoreAppClassGlyphCacheForTesting()
+    document.head.innerHTML = ''
   })
 
-  it('resolves local file urls through tfile protocol', () => {
-    expect(resolveCoreAppIconUrl('/Users/tuff/icon.svg', 'url')).toBe(
-      'tfile:///Users/tuff/icon.svg'
-    )
-    expect(resolveCoreAppIconUrl('/Users/tuff/icon.svg', 'file')).toBe(
-      'tfile:///Users/tuff/icon.svg'
-    )
+  it('uses zero-IPC fast path when the icon class already exists in loaded stylesheets', () => {
+    const style = document.createElement('style')
+    style.textContent = '.i-ri-home-line { display: inline-block; }'
+    document.head.appendChild(style)
+
+    expect(resolveCoreAppClassGlyph('i-ri-home-line')).toBeNull()
+    expect(sendMock).not.toHaveBeenCalled()
   })
 
-  it('resolves Windows local icon paths through tfile protocol', () => {
-    expect(resolveCoreAppIconUrl('C:\\Users\\tuff\\icon.svg', 'url')).toBe(
-      'tfile://C%3A/Users/tuff/icon.svg'
-    )
-    expect(resolveCoreAppIconUrl('file:///C:/Users/tuff/icon.svg', 'url')).toBe(
-      'tfile://C%3A/Users/tuff/icon.svg'
-    )
-    expect(resolveCoreAppIconUrl('tfile://C:/Users/tuff/icon.svg', 'url')).toBe(
-      'tfile://C%3A/Users/tuff/icon.svg'
-    )
+  it('ignores non-iconify or compound class strings without triggering IPC', () => {
+    expect(resolveCoreAppClassGlyph('custom-badge-icon')).toBeNull()
+    expect(resolveCoreAppClassGlyph('i-ri-home-line text-sm')).toBeNull()
+    expect(resolveCoreAppClassGlyph('')).toBeNull()
+    expect(sendMock).not.toHaveBeenCalled()
   })
 
-  it('resolves Windows UNC icon paths through tfile protocol', () => {
-    expect(resolveCoreAppIconUrl('\\\\server\\share\\icon.svg', 'url')).toBe(
-      'tfile:////server/share/icon.svg'
-    )
+  it('coalesces multiple unseen icons into one microtask-batched IPC and caches mask URLs', async () => {
+    sendMock.mockResolvedValueOnce({
+      glyphs: {
+        'i-ri-rocket-2-line': {
+          w: 24,
+          h: 24,
+          body: '<path fill="currentColor" d="M1 1h22v22H1z"/>'
+        },
+        'i-carbon-circle-filled': { w: 32, h: 32, body: '<circle cx="16" cy="16" r="10"/>' },
+        'i-ri-unknown-xyz': null
+      }
+    })
+
+    const p1 = resolveCoreAppClassGlyph('i-ri-rocket-2-line')
+    const p2 = resolveCoreAppClassGlyph('i-carbon-circle-filled')
+    const p3 = resolveCoreAppClassGlyph('i-ri-unknown-xyz')
+
+    // Pending empty path avoids a blank square flash while IPC is in-flight.
+    expect(p1).toEqual({ d: '' })
+    expect(p2).toEqual({ d: '' })
+    expect(p3).toEqual({ d: '' })
+
+    await Promise.resolve()
+    await nextTick()
+
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    expect(sendMock.mock.calls[0]?.[1]).toEqual({
+      classes: ['i-ri-rocket-2-line', 'i-carbon-circle-filled', 'i-ri-unknown-xyz']
+    })
+
+    const resolved1 = resolveCoreAppClassGlyph('i-ri-rocket-2-line')
+    const resolved2 = resolveCoreAppClassGlyph('i-carbon-circle-filled')
+    const resolved3 = resolveCoreAppClassGlyph('i-ri-unknown-xyz')
+
+    expect(resolved1?.maskUrl).toContain('data:image/svg+xml;utf8,')
+    expect(decodeURIComponent(resolved1?.maskUrl ?? '')).toContain('viewBox="0 0 24 24"')
+    expect(decodeURIComponent(resolved2?.maskUrl ?? '')).toContain('viewBox="0 0 32 32"')
+    expect(decodeURIComponent(resolved2?.maskUrl ?? '')).toContain('<circle')
+    expect(resolved3).toBeNull()
+    // Cached — zero additional IPC calls.
+    expect(sendMock).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps remote urls addressable', () => {
-    expect(resolveCoreAppIconUrl('https://example.test/icon.svg', 'url')).toBe(
-      'https://example.test/icon.svg'
-    )
+  it('escapes single quotes when encoding SVG mask URLs', () => {
+    const url = encodeIconGlyphMaskUrl({
+      w: 24,
+      h: 24,
+      body: `<path d='M0 0h24v24H0z'/>`
+    })
+    expect(url).not.toContain("'")
+    expect(url).toContain('%27')
   })
 })
