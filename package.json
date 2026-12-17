@@ -52,7 +52,7 @@
     "version:sync": "node scripts/version-sync.mjs"
   },
   "dependencies": {
-    "electron": "^43.8.13",
+    "electron": "^45.7.0",
     "vite-plugin-electron": "^0.29.1"
   },
   "devDependencies": {
