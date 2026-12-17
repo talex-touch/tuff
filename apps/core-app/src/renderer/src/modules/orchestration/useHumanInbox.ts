@@ -11,6 +11,8 @@ import type {
   OrchestrationInboxQuestionPayload,
   OrchestrationInboxUpdatedPayload,
   OrchestrationListInboxRequest,
+  OrchestrationResolvePermissionApprovalRequest,
+  OrchestrationResolvePermissionApprovalResult,
   OrchestrationWithdrawInboxQuestionRequest,
   OrchestrationWithdrawInboxQuestionResult,
   SessionOrchestrationSdk
@@ -70,6 +72,9 @@ export interface UseHumanInboxReturn {
   withdrawQuestion: (
     request: OrchestrationWithdrawInboxQuestionRequest
   ) => Promise<OrchestrationWithdrawInboxQuestionResult>
+  resolvePermissionApproval: (
+    request: OrchestrationResolvePermissionApprovalRequest
+  ) => Promise<OrchestrationResolvePermissionApprovalResult>
   extendBudget: (
     request: OrchestrationExtendBudgetRequest
   ) => Promise<OrchestrationExtendBudgetResult>
@@ -297,6 +302,30 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
   }
 
+  async function resolvePermissionApproval(
+    request: OrchestrationResolvePermissionApprovalRequest
+  ): Promise<OrchestrationResolvePermissionApprovalResult> {
+    const existing = items.value.find((entry) => entry.id === request.inboxItemId)
+    const wasPending = existing?.status === 'pending'
+    const sdk = getSdk()
+    if (typeof sdk.resolvePermissionApproval !== 'function') {
+      throw new Error('PERMISSION_APPROVAL_CHANNEL_UNAVAILABLE')
+    }
+    setSubmitting(request.inboxItemId, true)
+    try {
+      const result = await sdk.resolvePermissionApproval(request)
+      if (!disposed && result.item) {
+        upsertItem(result.item)
+        if (wasPending && result.item.status !== 'pending') {
+          decrementPendingCount(1)
+        }
+      }
+      return result
+    } finally {
+      setSubmitting(request.inboxItemId, false)
+    }
+  }
+
   async function extendBudget(
     request: OrchestrationExtendBudgetRequest
   ): Promise<OrchestrationExtendBudgetResult> {
@@ -416,6 +445,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     refresh,
     answerQuestion,
     withdrawQuestion,
+    resolvePermissionApproval,
     extendBudget,
     cancelTask,
     dispose

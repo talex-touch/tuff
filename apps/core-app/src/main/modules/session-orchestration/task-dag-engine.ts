@@ -161,7 +161,7 @@ function buildParentWakeupPrompt(event: ReactiveWakeupEvent): string {
         null,
         2
       ),
-      'Respond by answering this inbox item so the blocked worker can resume.'
+      'Respond by calling `tuff_question_answer` with this `inboxItemId` so the blocked worker can resume.'
     ].join('\n')
   }
 
@@ -572,7 +572,9 @@ export class TaskDagEngine {
 
   /**
    * Dispatches queued `ready` tasks for a parent session up to `maxConcurrentChildren`
-   * and `maxAutoTurnsWithoutHuman`, automatically assembling upstream task results.
+   * and `maxAutoTurnsWithoutHuman`, using atomic SQLite CAS claims (`ready -> dispatched`)
+   * with pre-allocated `childSessionId` and `runId` so concurrent callers can never
+   * double-dispatch the same task and worktree leases share the authoritative run ID.
    */
   async tryDispatchReadyTasks(parentSessionId: string, runGroupId: string): Promise<string[]> {
     const readyTasks = await this.store.listTasks({
@@ -592,11 +594,14 @@ export class TaskDagEngine {
         break
       }
 
-      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
-        sessionId: parentSessionId,
-        taskId: task.id
-      })
-      if (!turnCheck.allowed) {
+      const usageBeforeClaim = this.budgetGuard.getUsage(runGroupId)
+      if (
+        usageBeforeClaim.autoTurnsWithoutHuman >= usageBeforeClaim.policy.maxAutoTurnsWithoutHuman
+      ) {
+        const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+          sessionId: parentSessionId,
+          taskId: task.id
+        })
         await this.humanInbox.createBudgetEscalation({
           sessionId: parentSessionId,
           taskId: task.id,
@@ -611,6 +616,55 @@ export class TaskDagEngine {
         break
       }
 
+      const preallocatedChildSessionId = task.childSessionId?.trim() || `sess_${randomUUID()}`
+      const preallocatedRunId = `orch_run_${randomUUID()}`
+      const nextAttemptCount = task.attemptCount + 1
+
+      const claim = await this.store.transitionTaskAtomic(
+        task.id,
+        ['ready'],
+        {
+          status: 'dispatched',
+          childSessionId: preallocatedChildSessionId,
+          latestRunId: preallocatedRunId,
+          attemptCount: nextAttemptCount
+        },
+        { expectedAttemptCount: task.attemptCount }
+      )
+      if (!claim.updated || !claim.task) {
+        // Another concurrent caller already claimed, cancelled, or failed this task.
+        continue
+      }
+
+      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+        sessionId: parentSessionId,
+        taskId: task.id
+      })
+      if (!turnCheck.allowed) {
+        // Roll back claim to ready if a concurrent sibling exhausted budget in the narrow window.
+        await this.store.updateTask(task.id, {
+          status: 'ready',
+          latestRunId: task.latestRunId,
+          attemptCount: task.attemptCount,
+          childSessionId: task.childSessionId
+        })
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: parentSessionId,
+          taskId: task.id,
+          payload: {
+            runGroupId,
+            reason: 'auto_turns',
+            currentCount: turnCheck.currentCount,
+            limit: turnCheck.limit,
+            summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
+          }
+        })
+        break
+      }
+
+      const claimedTask = claim.task
+      this.emitTaskUpdated(claimedTask, 'status_changed')
+
       const upstreamTasks = await this.collectUpstreamResults(task.dependsOn)
       const spec = this.launchSpecs.get(task.id)
       const parentSession = await this.store.getSessionRecord(parentSessionId)
@@ -624,7 +678,8 @@ export class TaskDagEngine {
           taskId: task.id,
           runGroupId: task.runGroupId,
           parentSessionId: task.parentSessionId,
-          existingChildSessionId: task.childSessionId,
+          existingChildSessionId: preallocatedChildSessionId,
+          runId: preallocatedRunId,
           title: task.objective.slice(0, 72),
           objective: task.objective,
           prompt,
@@ -640,16 +695,32 @@ export class TaskDagEngine {
           hopDepth: task.hopDepth
         })
 
-        await this.transitionTask(task.id, 'dispatched', {
-          childSessionId: dispatch.childSessionId,
-          latestRunId: dispatch.runId,
-          attemptCount: task.attemptCount + 1
-        })
+        const resolvedRunId = dispatch.runId ?? preallocatedRunId
+        if (
+          dispatch.childSessionId !== preallocatedChildSessionId ||
+          resolvedRunId !== preallocatedRunId
+        ) {
+          const synced = await this.store.transitionTaskAtomic(
+            task.id,
+            ['dispatched'],
+            {
+              status: 'dispatched',
+              childSessionId: dispatch.childSessionId,
+              latestRunId: resolvedRunId
+            },
+            { expectedAttemptCount: claimedTask.attemptCount }
+          )
+          if (synced.updated && synced.task) {
+            this.emitTaskUpdated(synced.task, 'status_changed')
+          }
+        }
         activeCount += 1
         dispatchedIds.push(task.id)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        await this.failTask(task.id, `Dispatch failed: ${message}`)
+        await this.failTask(task.id, `Dispatch failed: ${message}`, undefined, {
+          expectedAttemptCount: claimedTask.attemptCount
+        })
       }
     }
 
@@ -657,9 +728,39 @@ export class TaskDagEngine {
   }
 
   /**
+   * Unified post-terminal convergence shared across `completeTask`, `failTask`, and `cancelTask`:
+   * cleans child session state/tokens, promotes or cascades dependents, drains ready siblings,
+   * and triggers atomic parent Reactive Wakeup when the invocation wave settles.
+   */
+  private async convergeTerminalTask(
+    settledTask: OrchestrationTaskRecord,
+    options: {
+      promoteDependents?: boolean
+      propagateFailure?: boolean
+      triggerParentWakeup?: boolean
+      skipParentDrain?: boolean
+    }
+  ): Promise<void> {
+    this.launchSpecs.delete(settledTask.id)
+
+    if (options.promoteDependents) {
+      await this.promoteReadyDependents(settledTask)
+    }
+    if (options.propagateFailure) {
+      await this.propagateUpstreamFailure(settledTask)
+    }
+    if (!options.skipParentDrain) {
+      await this.tryDispatchReadyTasks(settledTask.parentSessionId, settledTask.runGroupId)
+    }
+    if (options.triggerParentWakeup !== false) {
+      await this.maybeTriggerParentWakeup(settledTask)
+    }
+  }
+
+  /**
    * Marks a dispatched task as `completed`, enforces `outputSchema` when declared,
-   * automatically promotes & injects upstream results into dependent ready tasks,
-   * frees concurrency slots, and triggers Reactive Wakeup on `awaitsParentSessionId`.
+   * validates optional `expectedRunId`/`expectedAttemptCount` guards against stale settlements,
+   * promotes downstream dependents, frees concurrency slots, and triggers Reactive Wakeup.
    */
   async completeTask(
     taskId: string,
@@ -667,7 +768,11 @@ export class TaskDagEngine {
       summary?: string | null
       structuredOutput?: unknown
       artifactIds?: string[]
-    } = {}
+    } = {},
+    guards?: {
+      expectedRunId?: string
+      expectedAttemptCount?: number
+    }
   ): Promise<OrchestrationTaskRecord> {
     const existing = await this.store.getTask(taskId)
     if (!existing) {
@@ -677,7 +782,18 @@ export class TaskDagEngine {
       )
     }
 
-    assertValidTaskTransition(existing.status, 'completed', taskId)
+    if (guards) {
+      if (
+        (guards.expectedRunId !== undefined && existing.latestRunId !== guards.expectedRunId) ||
+        (guards.expectedAttemptCount !== undefined &&
+          existing.attemptCount !== guards.expectedAttemptCount) ||
+        existing.status !== 'dispatched'
+      ) {
+        return existing
+      }
+    } else {
+      assertValidTaskTransition(existing.status, 'completed', taskId)
+    }
 
     let structuredOutput =
       result.structuredOutput !== undefined ? result.structuredOutput : existing.structuredOutput
@@ -705,12 +821,36 @@ export class TaskDagEngine {
         ? Array.from(new Set(result.artifactIds))
         : existing.artifactIds
 
-    const completed = await this.transitionTask(taskId, 'completed', {
-      summary: result.summary ?? existing.summary ?? 'Completed',
-      structuredOutput: structuredOutput ?? null,
-      artifactIds,
-      completedAt: this.clock.now()
-    })
+    const transition = await this.store.transitionTaskAtomic(
+      taskId,
+      ['dispatched'],
+      {
+        status: 'completed',
+        summary: result.summary ?? existing.summary ?? 'Completed',
+        structuredOutput: structuredOutput ?? null,
+        artifactIds,
+        completedAt: this.clock.now()
+      },
+      {
+        ...(guards?.expectedRunId !== undefined
+          ? { expectedLatestRunId: guards.expectedRunId }
+          : {}),
+        ...(guards?.expectedAttemptCount !== undefined
+          ? { expectedAttemptCount: guards.expectedAttemptCount }
+          : {})
+      }
+    )
+
+    if (!transition.updated || !transition.task) {
+      if (guards) {
+        return transition.task ?? existing
+      }
+      assertValidTaskTransition(transition.task?.status ?? existing.status, 'completed', taskId)
+      return transition.task ?? existing
+    }
+
+    const completed = transition.task
+    this.emitTaskUpdated(completed, 'completed')
 
     if (completed.childSessionId) {
       this.sessionBus.clearExpectedOutputSchema(completed.childSessionId)
@@ -719,33 +859,31 @@ export class TaskDagEngine {
         activeRunId: null
       })
       if (updatedSession) {
-        // Revoke ephemeral per-session token on completion.
         await this.sessionBus.getAdapter().revokeSessionToken?.(completed.childSessionId)
       }
     }
 
-    this.launchSpecs.delete(completed.id)
-
-    // 1. Promote downstream dependents and inject upstream results before checking parent wakeup.
-    await this.promoteReadyDependents(completed)
-
-    // 2. Drain any queued sibling ready tasks now that a concurrency slot opened.
-    await this.tryDispatchReadyTasks(completed.parentSessionId, completed.runGroupId)
-
-    // 3. Trigger Reactive Wakeup / Invocation Continuation when awaited tasks settle.
-    await this.maybeTriggerParentWakeup(completed)
+    await this.convergeTerminalTask(completed, {
+      promoteDependents: true,
+      triggerParentWakeup: true
+    })
 
     return completed
   }
 
   /**
-   * Marks a task as `failed`, fail-closed propagates failure to dependent pending tasks,
-   * frees concurrency slots, and wakes the awaiting parent.
+   * Marks a task as `failed`, validates optional attempt/run guards against stale settlements,
+   * fail-closed propagates failure to dependent pending tasks, frees concurrency slots,
+   * and wakes the awaiting parent.
    */
   async failTask(
     taskId: string,
     errorSummary: string,
-    artifactIds?: string[]
+    artifactIds?: string[],
+    guards?: {
+      expectedRunId?: string
+      expectedAttemptCount?: number
+    }
   ): Promise<OrchestrationTaskRecord> {
     const existing = await this.store.getTask(taskId)
     if (!existing) {
@@ -755,15 +893,48 @@ export class TaskDagEngine {
       )
     }
 
-    if (isTerminalOrchestrationTaskStatus(existing.status)) {
+    if (guards) {
+      if (
+        (guards.expectedRunId !== undefined && existing.latestRunId !== guards.expectedRunId) ||
+        (guards.expectedAttemptCount !== undefined &&
+          existing.attemptCount !== guards.expectedAttemptCount) ||
+        isTerminalOrchestrationTaskStatus(existing.status)
+      ) {
+        return existing
+      }
+    } else if (isTerminalOrchestrationTaskStatus(existing.status)) {
       assertValidTaskTransition(existing.status, 'failed', taskId)
     }
 
-    const failed = await this.transitionTask(taskId, 'failed', {
-      summary: errorSummary || 'Task failed',
-      ...(artifactIds ? { artifactIds } : {}),
-      completedAt: this.clock.now()
-    })
+    const transition = await this.store.transitionTaskAtomic(
+      taskId,
+      ['pending', 'ready', 'dispatched', 'waiting_human'],
+      {
+        status: 'failed',
+        summary: errorSummary || 'Task failed',
+        ...(artifactIds ? { artifactIds } : {}),
+        completedAt: this.clock.now()
+      },
+      {
+        ...(guards?.expectedRunId !== undefined
+          ? { expectedLatestRunId: guards.expectedRunId }
+          : {}),
+        ...(guards?.expectedAttemptCount !== undefined
+          ? { expectedAttemptCount: guards.expectedAttemptCount }
+          : {})
+      }
+    )
+
+    if (!transition.updated || !transition.task) {
+      if (guards) {
+        return transition.task ?? existing
+      }
+      assertValidTaskTransition(transition.task?.status ?? existing.status, 'failed', taskId)
+      return transition.task ?? existing
+    }
+
+    const failed = transition.task
+    this.emitTaskUpdated(failed, 'status_changed')
 
     if (failed.childSessionId) {
       this.sessionBus.clearExpectedOutputSchema(failed.childSessionId)
@@ -774,13 +945,11 @@ export class TaskDagEngine {
       await this.sessionBus.getAdapter().revokeSessionToken?.(failed.childSessionId)
     }
     await this.humanInbox.withdrawPendingForTask(failed.id, `Task failed: ${errorSummary}`)
-    this.launchSpecs.delete(failed.id)
 
-    // Fail-closed cascade to pending downstream dependents.
-    await this.propagateUpstreamFailure(failed)
-
-    await this.tryDispatchReadyTasks(failed.parentSessionId, failed.runGroupId)
-    await this.maybeTriggerParentWakeup(failed)
+    await this.convergeTerminalTask(failed, {
+      propagateFailure: true,
+      triggerParentWakeup: true
+    })
 
     return failed
   }
@@ -833,9 +1002,14 @@ export class TaskDagEngine {
   }
 
   /**
-   * Transitions a dispatched task into `waiting_human` (decoupled from running stale timeout).
+   * Transitions a dispatched task into `waiting_human` (decoupled from running stale timeout)
+   * and schedules pausing the current active worker attempt once the in-flight `worker_ask`
+   * call settles, preventing runaway token burn while preserving fast-answer races.
    */
-  async markTaskWaitingHuman(taskId: string): Promise<OrchestrationTaskRecord> {
+  async markTaskWaitingHuman(
+    taskId: string,
+    options: { pauseActiveRun?: boolean } = {}
+  ): Promise<OrchestrationTaskRecord> {
     const existing = await this.store.getTask(taskId)
     if (!existing) {
       throw new SessionOrchestrationError(
@@ -846,17 +1020,61 @@ export class TaskDagEngine {
     if (existing.status === 'waiting_human') {
       return existing
     }
-    const updated = await this.transitionTask(taskId, 'waiting_human')
+
+    const transition = await this.store.transitionTaskAtomic(
+      taskId,
+      ['dispatched'],
+      { status: 'waiting_human' },
+      { expectedAttemptCount: existing.attemptCount }
+    )
+    if (!transition.updated || !transition.task) {
+      const latest = transition.task ?? existing
+      if (latest.status === 'waiting_human') return latest
+      assertValidTaskTransition(latest.status, 'waiting_human', taskId)
+      return latest
+    }
+
+    const updated = transition.task
+    this.emitTaskUpdated(updated, 'status_changed')
+
     if (updated.childSessionId) {
       await this.sessionBus.updateSessionState(updated.childSessionId, {
-        state: 'waiting_human'
+        state: 'waiting_human',
+        activeRunId: null
       })
     }
+
+    // Pause the currently running attempt asynchronously after the `tuff_worker_ask` MCP response
+    // returns, ONLY if the task is still parked in `waiting_human` on the same runId/attemptCount.
+    const pausedRunId = updated.latestRunId
+    const pausedAttemptCount = updated.attemptCount
+    if (options.pauseActiveRun !== false && pausedRunId) {
+      setImmediate(() => {
+        void (async () => {
+          const latest = await this.store.getTask(taskId).catch(() => null)
+          if (
+            !latest ||
+            latest.status !== 'waiting_human' ||
+            latest.latestRunId !== pausedRunId ||
+            latest.attemptCount !== pausedAttemptCount
+          ) {
+            return
+          }
+          await this.sessionBus
+            .getAdapter()
+            .cancelRun?.(pausedRunId, 'Paused waiting for human or parent answer')
+            .catch(() => undefined)
+        })()
+      })
+    }
+
     return updated
   }
 
   /**
-   * Resumes a `waiting_human` task after its inbox question is answered.
+   * Resumes a `waiting_human` task after its inbox question is answered, allocating a fresh
+   * `runId` and incrementing `attemptCount` atomically so late settlements from the paused
+   * prior attempt are rejected as stale.
    */
   async resumeTaskFromHuman(
     taskId: string,
@@ -867,21 +1085,115 @@ export class TaskDagEngine {
       return null
     }
 
-    const resumed = await this.transitionTask(taskId, 'dispatched')
+    const resumeRunId = `orch_run_${randomUUID()}`
+    const nextAttemptCount = existing.attemptCount + 1
+    const transition = await this.store.transitionTaskAtomic(
+      taskId,
+      ['waiting_human'],
+      {
+        status: 'dispatched',
+        latestRunId: resumeRunId,
+        attemptCount: nextAttemptCount
+      },
+      { expectedAttemptCount: existing.attemptCount }
+    )
+    if (!transition.updated || !transition.task) {
+      return null
+    }
+
+    const resumed = transition.task
+    this.emitTaskUpdated(resumed, 'status_changed')
+
     if (resumed.childSessionId) {
       const answerPrompt = [
         `[Inbox Answer for ${answeredItem.id}]`,
         JSON.stringify(answeredItem.answer ?? {}, null, 2)
       ].join('\n')
-      await this.sessionBus.dispatchControlPlaneContinuation({
+      const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
         targetSessionId: resumed.childSessionId,
         runGroupId: resumed.runGroupId,
         taskId: resumed.id,
+        runId: resumeRunId,
         prompt: answerPrompt,
         dispatchKind: 'human_answer'
       })
+      if (dispatch.runId && dispatch.runId !== resumeRunId) {
+        await this.store.transitionTaskAtomic(
+          resumed.id,
+          ['dispatched'],
+          { status: 'dispatched', latestRunId: dispatch.runId },
+          { expectedAttemptCount: resumed.attemptCount }
+        )
+      }
     }
-    return resumed
+    return (await this.store.getTask(taskId)) ?? resumed
+  }
+
+  /**
+   * Resumes a `waiting_human` task if its blocking question is withdrawn and no other pending
+   * inbox items remain for that task.
+   */
+  async resumeTaskFromWithdrawal(
+    taskId: string,
+    withdrawnItem: OrchestrationInboxItem
+  ): Promise<OrchestrationTaskRecord | null> {
+    const existing = await this.store.getTask(taskId)
+    if (!existing || existing.status !== 'waiting_human') {
+      return null
+    }
+
+    const stillPending = await this.humanInbox.isTaskWaitingHuman(taskId)
+    if (stillPending) {
+      return null
+    }
+
+    const resumeRunId = `orch_run_${randomUUID()}`
+    const nextAttemptCount = existing.attemptCount + 1
+    const transition = await this.store.transitionTaskAtomic(
+      taskId,
+      ['waiting_human'],
+      {
+        status: 'dispatched',
+        latestRunId: resumeRunId,
+        attemptCount: nextAttemptCount
+      },
+      { expectedAttemptCount: existing.attemptCount }
+    )
+    if (!transition.updated || !transition.task) {
+      return null
+    }
+
+    const resumed = transition.task
+    this.emitTaskUpdated(resumed, 'status_changed')
+
+    if (resumed.childSessionId) {
+      const reason =
+        withdrawnItem.answer && typeof withdrawnItem.answer.text === 'string'
+          ? withdrawnItem.answer.text
+          : 'Question withdrawn'
+      const withdrawPrompt = [
+        `[Inbox Question Withdrawn for ${withdrawnItem.id}]`,
+        `Reason: ${reason}`,
+        'Proceed with your assigned objective without waiting for this question.'
+      ].join('\n')
+      const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
+        targetSessionId: resumed.childSessionId,
+        runGroupId: resumed.runGroupId,
+        taskId: resumed.id,
+        runId: resumeRunId,
+        prompt: withdrawPrompt,
+        dispatchKind: 'human_answer'
+      })
+      if (dispatch.runId && dispatch.runId !== resumeRunId) {
+        await this.store.transitionTaskAtomic(
+          resumed.id,
+          ['dispatched'],
+          { status: 'dispatched', latestRunId: dispatch.runId },
+          { expectedAttemptCount: resumed.attemptCount }
+        )
+      }
+    }
+    return (await this.store.getTask(taskId)) ?? resumed
   }
 
   /**
@@ -918,29 +1230,19 @@ export class TaskDagEngine {
     const parentSessionId = settledTask.awaitsParentSessionId
     if (!parentSessionId) return
 
-    const awaitedTasks = await this.store.listTasks({
+    const claimedWave = await this.store.claimAwaitedTasksForWakeup({
       runGroupId: settledTask.runGroupId,
-      awaitsParentSessionId: parentSessionId,
-      limit: 500
+      parentSessionId,
+      policy: this.wakeupPolicy,
+      settledTaskId: settledTask.id
     })
-
-    if (this.wakeupPolicy === 'all_settled') {
-      const hasNonTerminal = awaitedTasks.some(
-        (task) => !isTerminalOrchestrationTaskStatus(task.status)
-      )
-      if (hasNonTerminal) return
-    }
-
-    const settledList =
-      this.wakeupPolicy === 'all_settled'
-        ? awaitedTasks.map(toUpstreamResult)
-        : [toUpstreamResult(settledTask)]
+    if (claimedWave.length === 0) return
 
     await this.triggerParentWakeup({
       reason: 'tasks_settled',
       parentSessionId,
       runGroupId: settledTask.runGroupId,
-      settledTasks: settledList
+      settledTasks: claimedWave.map(toUpstreamResult)
     })
   }
 
@@ -1054,6 +1356,8 @@ export class TaskDagEngine {
 
     const cancelledTaskIds: string[] = []
     const cancelledRunIds: string[] = []
+    const cancelledChildSessionIds = new Set<string>()
+    const cancelledTasks: OrchestrationTaskRecord[] = []
     const affectedParents = new Set<string>()
     const reason = request.reason?.trim() || 'Cancelled'
     const adapter = this.sessionBus.getAdapter()
@@ -1061,29 +1365,40 @@ export class TaskDagEngine {
     for (const task of cascadeMap.values()) {
       if (isTerminalOrchestrationTaskStatus(task.status)) continue
 
-      await this.transitionTask(task.id, 'cancelled', {
-        summary: reason,
-        completedAt: this.clock.now()
-      })
-      cancelledTaskIds.push(task.id)
-      affectedParents.add(task.parentSessionId)
-      this.launchSpecs.delete(task.id)
-
-      if (task.latestRunId) {
-        if (adapter.cancelRun) {
-          await adapter.cancelRun(task.latestRunId, reason)
+      const transition = await this.store.transitionTaskAtomic(
+        task.id,
+        ['pending', 'ready', 'dispatched', 'waiting_human'],
+        {
+          status: 'cancelled',
+          summary: reason,
+          completedAt: this.clock.now()
         }
-        cancelledRunIds.push(task.latestRunId)
+      )
+      if (!transition.updated || !transition.task) continue
+
+      const cancelled = transition.task
+      this.emitTaskUpdated(cancelled, 'cancelled')
+      cancelledTaskIds.push(cancelled.id)
+      cancelledTasks.push(cancelled)
+      affectedParents.add(cancelled.parentSessionId)
+      this.launchSpecs.delete(cancelled.id)
+
+      if (cancelled.latestRunId) {
+        if (adapter.cancelRun) {
+          await adapter.cancelRun(cancelled.latestRunId, reason).catch(() => false)
+        }
+        cancelledRunIds.push(cancelled.latestRunId)
       }
 
-      if (task.childSessionId) {
-        this.sessionBus.clearExpectedOutputSchema(task.childSessionId)
-        const sessionRecord = await this.store.getSessionRecord(task.childSessionId)
-        await this.sessionBus.updateSessionState(task.childSessionId, {
+      if (cancelled.childSessionId) {
+        cancelledChildSessionIds.add(cancelled.childSessionId)
+        this.sessionBus.clearExpectedOutputSchema(cancelled.childSessionId)
+        const sessionRecord = await this.store.getSessionRecord(cancelled.childSessionId)
+        await this.sessionBus.updateSessionState(cancelled.childSessionId, {
           state: 'cancelled',
           activeRunId: null
         })
-        await adapter.revokeSessionToken?.(task.childSessionId)
+        await adapter.revokeSessionToken?.(cancelled.childSessionId)
 
         // Only release clean worktrees; preserve dirty worktrees with uncommitted changes.
         if (sessionRecord?.worktreeId && adapter.releaseWorktreeIfClean) {
@@ -1091,12 +1406,30 @@ export class TaskDagEngine {
         }
       }
 
-      await this.humanInbox.withdrawPendingForTask(task.id, reason)
+      await this.humanInbox.withdrawPendingForTask(cancelled.id, reason)
     }
 
     // Drain any queued ready tasks for unaffected siblings.
     for (const parentId of affectedParents) {
-      await this.tryDispatchReadyTasks(parentId, rootTask.runGroupId)
+      if (!cancelledChildSessionIds.has(parentId)) {
+        await this.tryDispatchReadyTasks(parentId, rootTask.runGroupId)
+      }
+    }
+
+    // Unified convergence: if cancelling these tasks settled the last remaining awaited tasks
+    // for a surviving parent session, trigger its Reactive Wakeup so it never hangs forever!
+    const notifiedParents = new Set<string>()
+    for (const cancelled of cancelledTasks) {
+      const awaitingParent = cancelled.awaitsParentSessionId
+      if (
+        !awaitingParent ||
+        cancelledChildSessionIds.has(awaitingParent) ||
+        notifiedParents.has(awaitingParent)
+      ) {
+        continue
+      }
+      notifiedParents.add(awaitingParent)
+      await this.maybeTriggerParentWakeup(cancelled)
     }
 
     return {

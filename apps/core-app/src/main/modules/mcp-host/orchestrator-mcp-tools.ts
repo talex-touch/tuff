@@ -15,6 +15,8 @@
  */
 
 import type {
+  OrchestrationAnswerInboxQuestionRequest,
+  OrchestrationAnswerInboxQuestionResult,
   OrchestrationArtifactKind,
   OrchestrationBoardStatus,
   OrchestrationCancelTaskRequest,
@@ -424,6 +426,29 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
     }
   },
   {
+    name: 'tuff_question_answer',
+    description:
+      'Answer a pending child `human_question` targeted at `"parent"` so the blocked child worker resumes cleanly. Strictly rejects `"human"` questions, `permission_approval`, and `budget_escalation` with `HUMAN_APPROVAL_REQUIRED`.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        inboxItemId: { type: 'string', description: 'Pending child question inbox item id' },
+        selectedOptions: {
+          type: 'array',
+          items: { type: 'string' },
+          maxItems: 20,
+          description: 'Optional selected option labels matching the question choices'
+        },
+        text: {
+          type: 'string',
+          description: 'Optional free-form guidance text for the child worker'
+        }
+      },
+      required: ['inboxItemId'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'tuff_board_read',
     description:
       'Read structured collaboration whiteboard items, including active repo/branch claims and linked artifacts.',
@@ -662,6 +687,12 @@ export interface OrchestrationMcpDispatcher {
     input: OrchestrationWithdrawInboxQuestionRequest,
     signal: AbortSignal
   ) => Promise<OrchestrationWithdrawInboxQuestionResult>
+
+  answerQuestion?: (
+    caller: SessionTokenScope,
+    input: OrchestrationAnswerInboxQuestionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationAnswerInboxQuestionResult>
 
   readBoard: (
     caller: SessionTokenScope,
@@ -1015,6 +1046,7 @@ const SESSION_TRANSFER_KEYS = new Set([
 ])
 const WORKER_ASK_KEYS = new Set(['question', 'options', 'multiple', 'target', 'blocking'])
 const QUESTION_WITHDRAW_KEYS = new Set(['inboxItemId', 'reason'])
+const QUESTION_ANSWER_KEYS = new Set(['inboxItemId', 'selectedOptions', 'text'])
 const BOARD_READ_KEYS = new Set(['scopeId', 'status'])
 const BOARD_UPDATE_KEYS = new Set([
   'scopeId',
@@ -1391,6 +1423,44 @@ export async function executeOrchestrationMcpTool(
           {
             inboxItemId: inboxItemId.value,
             ...(reason.value !== undefined ? { reason: reason.value } : {})
+          },
+          signal
+        )
+        return serializeOutcome(result)
+      }
+
+      case 'tuff_question_answer': {
+        const keyError = checkAllowedKeys(name, args, QUESTION_ANSWER_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const inboxItemId = readRequiredString(args, 'inboxItemId')
+        if ('error' in inboxItemId) return invalidInput(inboxItemId.error)
+        const selectedOptions = readOptionalStringArray(args, 'selectedOptions', 20)
+        if ('error' in selectedOptions) return invalidInput(selectedOptions.error)
+        const text = readOptionalString(args, 'text')
+        if ('error' in text) return invalidInput(text.error)
+        if (
+          (!selectedOptions.value || selectedOptions.value.length === 0) &&
+          (!text.value || !text.value.trim())
+        ) {
+          return invalidInput('tuff_question_answer requires non-empty selectedOptions and/or text')
+        }
+        if (!dispatcher.answerQuestion) {
+          return {
+            isError: true,
+            output: JSON.stringify({
+              error: SessionOrchestrationErrorCode.Disabled,
+              message: 'tuff_question_answer is not wired on the active orchestration dispatcher'
+            })
+          }
+        }
+        const result = await dispatcher.answerQuestion(
+          caller,
+          {
+            inboxItemId: inboxItemId.value,
+            ...(selectedOptions.value !== undefined
+              ? { selectedOptions: selectedOptions.value }
+              : {}),
+            ...(text.value !== undefined ? { text: text.value } : {})
           },
           signal
         )

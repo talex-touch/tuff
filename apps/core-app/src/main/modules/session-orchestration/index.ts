@@ -10,6 +10,7 @@ import type {
   OrchestrationListInboxRequest,
   OrchestrationListSessionsRequest,
   OrchestrationReadArtifactRequest,
+  OrchestrationResolvePermissionApprovalRequest,
   OrchestrationSendSessionRequest,
   OrchestrationSpawnSessionRequest,
   OrchestrationTaskUpdatedPayload,
@@ -64,6 +65,21 @@ const orchLog = createLogger('session-orchestration')
 export interface SessionOrchestrationTransport {
   on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
   broadcast?: (event: unknown, payload: unknown) => void
+}
+
+export interface OrchestrationStartupReconcileDeps {
+  getRunRecord?: (
+    runId: string
+  ) => Promise<{ status: string; output?: string | null; error?: string | null } | null>
+  isLiveConfirmation?: (confirmationId: string) => boolean
+}
+
+export interface OrchestrationStartupReconcileResult {
+  recoveredCompletedTaskIds: string[]
+  interruptedTaskIds: string[]
+  expiredPermissionInboxIds: string[]
+  reconciledWaitingTaskIds: string[]
+  rehydratedRunGroups: number
 }
 
 export interface SessionOrchestrationModuleDeps {
@@ -258,6 +274,10 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         const resumed = await this.taskDag.resumeTaskFromHuman(item.taskId, item)
         return resumed?.id ?? null
       },
+      onQuestionWithdrawn: async (item) => {
+        if (!item.taskId) return
+        await this.taskDag.resumeTaskFromWithdrawal(item.taskId, item)
+      },
       onHumanAnswered: async (item) => {
         const task = item.taskId ? await this.store.getTask(item.taskId) : null
         const session = task ? null : await this.store.getSessionRecord(item.sessionId)
@@ -393,6 +413,140 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     this.sessionBus.setSecretProvider(provider)
   }
 
+  /**
+   * Idempotent crash/restart reconciliation across `task -> attempt -> run -> inbox -> budget`:
+   * 1. Rehydrates `BudgetGuard` turn counters from persisted tasks.
+   * 2. Expires orphaned pending `permission_approval` inbox items with no live `ToolGateway` prompt.
+   * 3. Reconciles non-live `dispatched` tasks against persisted `ai_orchestrator_runs` (settling
+   *    completed runs or failing interrupted ones cleanly so parents wake up instead of hanging).
+   * 4. Fails orphaned `waiting_human` tasks that have zero remaining pending inbox items.
+   */
+  async reconcileOnStartup(
+    deps: OrchestrationStartupReconcileDeps = {}
+  ): Promise<OrchestrationStartupReconcileResult> {
+    const result: OrchestrationStartupReconcileResult = {
+      recoveredCompletedTaskIds: [],
+      interruptedTaskIds: [],
+      expiredPermissionInboxIds: [],
+      reconciledWaitingTaskIds: [],
+      rehydratedRunGroups: 0
+    }
+    if (this.destroyed) return result
+
+    const adapter = this.sessionBus.getAdapter()
+
+    const activeTasks = await this.store.listTasks({
+      statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
+      limit: 500
+    })
+    const activeRunGroups = new Set(activeTasks.map((task) => task.runGroupId))
+    for (const runGroupId of activeRunGroups) {
+      const groupTasks = await this.store.listTasks({ runGroupId, limit: 500 })
+      const totalAttempts = groupTasks.reduce(
+        (sum, task) => sum + Math.max(0, task.attemptCount),
+        0
+      )
+      if (totalAttempts > 0) {
+        this.budgetGuard.rehydrateRunGroupUsage(runGroupId, totalAttempts)
+        result.rehydratedRunGroups += 1
+      }
+    }
+
+    const pendingPermissions = await this.humanInbox.listInbox({
+      kind: 'permission_approval',
+      status: 'pending',
+      limit: 500
+    })
+    for (const item of pendingPermissions.items) {
+      const payload = item.payload as { confirmationId?: unknown }
+      const confirmationId =
+        typeof payload.confirmationId === 'string' ? payload.confirmationId.trim() : ''
+      const isLive =
+        Boolean(confirmationId) &&
+        typeof deps.isLiveConfirmation === 'function' &&
+        deps.isLiveConfirmation(confirmationId)
+      if (!isLive) {
+        const expired = await this.humanInbox.syncMirroredPermissionSettlement(item.id, 'expired')
+        if (expired) {
+          result.expiredPermissionInboxIds.push(item.id)
+        }
+      }
+    }
+
+    const dispatchedTasks = await this.store.listTasks({
+      statuses: ['dispatched'],
+      limit: 500
+    })
+    for (const task of dispatchedTasks) {
+      if (task.latestRunId && adapter.isRunActive?.(task.latestRunId)) {
+        continue
+      }
+      const persistedRun =
+        task.latestRunId && deps.getRunRecord
+          ? await deps.getRunRecord(task.latestRunId).catch(() => null)
+          : null
+
+      if (persistedRun?.status === 'completed') {
+        try {
+          const settled = await this.taskDag.completeTask(
+            task.id,
+            { summary: persistedRun.output?.trim() || 'Recovered completed run' },
+            { expectedAttemptCount: task.attemptCount }
+          )
+          if (settled.status === 'completed') {
+            result.recoveredCompletedTaskIds.push(task.id)
+            continue
+          }
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          await this.taskDag
+            .failTask(
+              task.id,
+              `ORCHESTRATION_INTERRUPTED_ON_RESTART: Recovery completion failed (${reason})`,
+              undefined,
+              { expectedAttemptCount: task.attemptCount }
+            )
+            .catch(() => undefined)
+          result.interruptedTaskIds.push(task.id)
+          continue
+        }
+      }
+
+      const failReason = persistedRun?.error
+        ? `ORCHESTRATION_INTERRUPTED_ON_RESTART: ${persistedRun.error}`
+        : 'ORCHESTRATION_INTERRUPTED_ON_RESTART: Worker execution was interrupted by application restart'
+      const failed = await this.taskDag
+        .failTask(task.id, failReason, undefined, { expectedAttemptCount: task.attemptCount })
+        .catch(() => null)
+      if (failed?.status === 'failed') {
+        result.interruptedTaskIds.push(task.id)
+      }
+    }
+
+    const waitingTasks = await this.store.listTasks({
+      statuses: ['waiting_human'],
+      limit: 500
+    })
+    for (const task of waitingTasks) {
+      const hasPendingInbox = await this.humanInbox.isTaskWaitingHuman(task.id)
+      if (!hasPendingInbox) {
+        const failed = await this.taskDag
+          .failTask(
+            task.id,
+            'ORCHESTRATION_WAITING_HUMAN_EXPIRED: Pending approval or question expired across restart',
+            undefined,
+            { expectedAttemptCount: task.attemptCount }
+          )
+          .catch(() => null)
+        if (failed?.status === 'failed') {
+          result.reconciledWaitingTaskIds.push(task.id)
+        }
+      }
+    }
+
+    return result
+  }
+
   onTaskUpdated(listener: (payload: OrchestrationTaskUpdatedPayload) => void): () => void {
     this.taskUpdatedListeners.add(listener)
     return () => {
@@ -519,6 +673,18 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         assertHostOwned(context)
         await this.ensureRuntimeReady()
         return await this.humanInbox.withdrawInboxQuestion(createHostHumanCaller(), payload)
+      }) as never),
+
+      transport.on(SessionOrchestrationEvents.resolvePermissionApproval, (async (
+        payload: OrchestrationResolvePermissionApprovalRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        await this.ensureRuntimeReady()
+        return await this.humanInbox.resolvePermissionApprovalFromHost(
+          createHostHumanCaller(),
+          payload
+        )
       }) as never),
 
       transport.on(SessionOrchestrationEvents.extendBudget, (async (

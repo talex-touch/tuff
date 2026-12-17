@@ -10,6 +10,8 @@ import {
   type OrchestrationInboxUpdatedPayload,
   type OrchestrationListInboxRequest,
   type OrchestrationListInboxResult,
+  type OrchestrationResolvePermissionApprovalRequest,
+  type OrchestrationResolvePermissionApprovalResult,
   type OrchestrationWithdrawInboxQuestionRequest,
   type OrchestrationWithdrawInboxQuestionResult,
   type OrchestrationWorkerAskRequest,
@@ -47,6 +49,14 @@ export interface HumanInboxHooks {
   resolveParentSessionId?: (item: OrchestrationInboxItem) => Promise<string | null>
   /** Notifies budget guard when a real human interacts with the inbox. */
   onHumanAnswered?: (item: OrchestrationInboxItem) => Promise<void> | void
+  /**
+   * Passthrough to the live `ToolGatewayModule` confirmation promise when a local human
+   * approves or rejects a mirrored `permission_approval` directly inside Human Inbox.
+   */
+  resolveLivePermissionConfirmation?: (
+    confirmationId: string,
+    decision: ConfirmationDecision
+  ) => boolean | Promise<boolean>
 }
 
 export interface HumanInboxServiceOptions {
@@ -280,6 +290,96 @@ export class HumanInboxService {
     await this.hooks.onHumanAnswered?.(resolved.item)
     await this.emitUpdated(resolved.item, 'answered')
     return resolved.item
+  }
+
+  /**
+   * Host-only Human Inbox passthrough that drives the live `ToolGatewayModule` confirmation gate
+   * directly. Fails closed (`expired_no_live_request`, marks item `expired`) if the live gateway
+   * confirmation already timed out, was interrupted across restart, or had no live confirmationId.
+   */
+  async resolvePermissionApprovalFromHost(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationResolvePermissionApprovalRequest
+  ): Promise<OrchestrationResolvePermissionApprovalResult> {
+    if (caller.kind !== 'human') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.HumanApprovalRequired,
+        'Permission approvals require direct human confirmation via CoreApp Host UI'
+      )
+    }
+
+    const inboxItemId = request.inboxItemId?.trim()
+    if (!inboxItemId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'inboxItemId is required'
+      )
+    }
+
+    const existing = await this.store.getInboxItem(inboxItemId)
+    if (!existing) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InboxItemNotFound,
+        `Inbox item '${inboxItemId}' not found`
+      )
+    }
+    if (existing.kind !== 'permission_approval') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Inbox item '${inboxItemId}' is of kind '${existing.kind}', not 'permission_approval'`
+      )
+    }
+    if (existing.status !== 'pending') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InboxItemResolved,
+        `Permission approval '${inboxItemId}' is already '${existing.status}'`,
+        { status: existing.status }
+      )
+    }
+
+    const payload = existing.payload as OrchestrationInboxPermissionPayload
+    const confirmationId =
+      typeof payload.confirmationId === 'string' && payload.confirmationId.trim()
+        ? payload.confirmationId.trim()
+        : null
+
+    if (confirmationId && this.hooks.resolveLivePermissionConfirmation) {
+      const settledLive = await this.hooks.resolveLivePermissionConfirmation(confirmationId, {
+        approved: request.approved === true,
+        remember: request.remember === true
+      })
+      if (settledLive) {
+        const current = await this.store.getInboxItem(inboxItemId)
+        if (current && current.status === 'pending') {
+          const fallbackResolved = await this.store.resolveInboxItem(inboxItemId, 'answered', {
+            approved: request.approved === true,
+            answeredBy: 'human'
+          })
+          if (fallbackResolved.updated && fallbackResolved.item) {
+            await this.hooks.onHumanAnswered?.(fallbackResolved.item)
+            await this.emitUpdated(fallbackResolved.item, 'answered')
+            return {
+              item: fallbackResolved.item,
+              liveConfirmationSettled: true,
+              status: 'settled_live'
+            }
+          }
+        }
+        const finalItem = (await this.store.getInboxItem(inboxItemId)) ?? existing
+        return {
+          item: finalItem,
+          liveConfirmationSettled: true,
+          status: 'settled_live'
+        }
+      }
+    }
+
+    const expired = await this.syncMirroredPermissionSettlement(inboxItemId, 'expired')
+    return {
+      item: expired ?? (await this.store.getInboxItem(inboxItemId)) ?? existing,
+      liveConfirmationSettled: false,
+      status: 'expired_no_live_request'
+    }
   }
 
   /**

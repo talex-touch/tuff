@@ -789,4 +789,83 @@ describe('conversation deletion cascades to tds_canvas_sessions and fences late 
     expect(marked).toEqual(['sync-home'])
     expect(deletedViaCascade).toEqual(['sync-home'])
   })
+
+  it('isolates internal orchestration continuation messages and local-only worker sub-sessions from cloud sync', async () => {
+    const {
+      getConversation,
+      getConversationSyncState,
+      listConversationIdsForSync,
+      listConversationSyncStates,
+      saveConversation,
+      toConversationSyncSnapshot
+    } = await loadStore()
+
+    // 1. Projectless Lead conversation stays sync-eligible, but internal orchestration turns & metadata are stripped.
+    await saveConversation({
+      id: 'lead-sync-home',
+      projectId: null,
+      title: 'Lead Home Chat',
+      messages: [
+        { id: 'u1', role: 'user', content: 'Audit API in parallel', status: 'complete' },
+        {
+          id: 'u-internal-wakeup',
+          role: 'user',
+          content: '[Orchestration Invocation Continuation: Delegated Tasks Settled]\n{}',
+          status: 'complete',
+          meta: {
+            orchestrationInternal: true,
+            orchestrationDispatchKind: 'continuation_wakeup',
+            runGroupId: 'rg_lead-sync-home'
+          }
+        },
+        {
+          id: 'a2',
+          role: 'assistant',
+          content: 'Synthesized final answer for user',
+          status: 'complete',
+          meta: {
+            provider: 'openai',
+            model: 'gpt-5.4',
+            runGroupId: 'rg_lead-sync-home',
+            taskId: 'task-1'
+          }
+        }
+      ]
+    })
+
+    const savedLead = (await getConversation('lead-sync-home'))!
+    const snapshot = toConversationSyncSnapshot(savedLead)
+    expect(snapshot.messages.map((m) => m.id)).toEqual(['u1', 'a2'])
+    expect(snapshot.messages.map((m) => m.seq)).toEqual([0, 1])
+    expect(snapshot.messages[1]?.meta).toEqual({ provider: 'openai', model: 'gpt-5.4' })
+
+    // 2. Worker / child sub-session (projectId === null) is strictly Local-Only and excluded from cloud sync!
+    await saveConversation({
+      id: 'worker-local-only',
+      projectId: null,
+      title: 'Worker Subsession',
+      messages: [{ id: 'wu1', role: 'user', content: 'Internal worker prompt', status: 'complete' }]
+    })
+    await client.execute({
+      sql: `INSERT INTO conversation_workspaces (
+        conversation_id, settings_json, status, queue_held, revision, updated_at,
+        session_role, parent_session_id, root_run_group_id, executor_kind, permission_ceiling, environment_id
+      ) VALUES ('worker-local-only', '{"mode":"agent"}', 'idle', 0, 0, 1000, 'worker', 'lead-sync-home', 'rg_lead-sync-home', 'pi-core', 'workspace-write', 'local')`
+    })
+
+    // Re-saving worker removes any stale sync-state and never marks it dirty again.
+    await saveConversation({
+      id: 'worker-local-only',
+      projectId: null,
+      title: 'Worker Subsession Updated',
+      messages: [{ id: 'wu1', role: 'user', content: 'Internal worker prompt', status: 'complete' }]
+    })
+
+    expect(await getConversationSyncState('worker-local-only')).toBeNull()
+    expect(await listConversationIdsForSync()).not.toContain('worker-local-only')
+    expect(await listConversationIdsForSync()).toContain('lead-sync-home')
+    const dirtyIds = (await listConversationSyncStates()).map((s) => s.conversationId)
+    expect(dirtyIds).not.toContain('worker-local-only')
+    expect(dirtyIds).toContain('lead-sync-home')
+  })
 })

@@ -2692,6 +2692,9 @@
           "title": "High-Risk Permission Approvals",
           "notice": "Requires explicit human confirmation on the host card. Agents can never auto-approve permissions.",
           "openHostCard": "Review in Host Confirmation",
+          "approve": "Approve",
+          "reject": "Reject",
+          "expiredNotice": "Confirmation request already expired or interrupted; reopen the session to retry.",
           "workspaceLabel": "Workspace",
           "risk": {
             "read": "Read",

@@ -392,6 +392,20 @@ export class OrchestrationBudgetGuard {
   }
 
   /**
+   * Rehydrates persisted automated-turn counts after process restart without lowering an
+   * already-higher in-memory counter.
+   */
+  rehydrateRunGroupUsage(runGroupId: string, observedAutoTurns: number): void {
+    const trimmed = runGroupId.trim()
+    if (!trimmed || !Number.isFinite(observedAutoTurns) || observedAutoTurns <= 0) return
+    const state = this.getOrCreateState(trimmed)
+    state.autoTurnsWithoutHuman = Math.max(
+      state.autoTurnsWithoutHuman,
+      Math.floor(observedAutoTurns)
+    )
+  }
+
+  /**
    * Human-only override extending loop budgets for a run group.
    * Any non-human/agent caller is strictly refused with `HUMAN_APPROVAL_REQUIRED`.
    */

@@ -88,7 +88,10 @@ export interface OrchestrationWorktreeTarget extends Pick<
 export interface OrchestrationToolGatewayTarget extends Pick<
   ToolGatewayModule,
   'registerConfirmationObserver' | 'getRuntimeConfig'
-> {}
+> {
+  hasPendingConfirmation?: ToolGatewayModule['hasPendingConfirmation']
+  resolveConfirmation?: ToolGatewayModule['resolveConfirmation']
+}
 
 /**
  * Minimal subset of `ConversationWorkspaceRunner` required to route delegated workers,
@@ -351,22 +354,35 @@ export function wireSessionOrchestrationRuntime(
       if (latestTask.status === 'waiting_human') {
         return
       }
+      // Reject late settlements from superseded attempts/runs (`attemptId` / `latestRunId` guard).
+      if (latestTask.latestRunId && latestTask.latestRunId !== runId) {
+        return
+      }
       if (outcome.status === 'completed') {
         try {
-          await sessionOrchestration.taskDag.completeTask(request.taskId, {
-            summary: trimmedOutput || 'Completed'
-          })
+          await sessionOrchestration.taskDag.completeTask(
+            request.taskId,
+            {
+              summary: trimmedOutput || 'Completed'
+            },
+            { expectedRunId: runId }
+          )
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           await sessionOrchestration.taskDag
-            .failTask(request.taskId, message)
+            .failTask(request.taskId, message, undefined, { expectedRunId: runId })
             .catch(() => undefined)
         }
       } else if (outcome.status === 'cancelled') {
         return
       } else {
         await sessionOrchestration.taskDag
-          .failTask(request.taskId, outcome.error || `Run ended with status ${outcome.status}`)
+          .failTask(
+            request.taskId,
+            outcome.error || `Run ended with status ${outcome.status}`,
+            undefined,
+            { expectedRunId: runId }
+          )
           .catch(() => undefined)
       }
     } else if (activeRunBySession.get(request.sessionId) === runId) {
@@ -756,7 +772,7 @@ export function wireSessionOrchestrationRuntime(
       }
 
       if (workspaceRunner) {
-        const runId = `orch_run_${randomUUID()}`
+        const runId = request.runId?.trim() || `orch_run_${randomUUID()}`
         if (!activeRunBySession.has(request.sessionId) || request.mode === 'restart') {
           activeRunBySession.set(request.sessionId, runId)
         }
@@ -795,7 +811,7 @@ export function wireSessionOrchestrationRuntime(
         }
       }
 
-      const runId = `orch_run_${randomUUID()}`
+      const runId = request.runId?.trim() || `orch_run_${randomUUID()}`
       activeRunBySession.set(request.sessionId, runId)
       launchExecution(request, runId)
       return {
@@ -804,6 +820,15 @@ export function wireSessionOrchestrationRuntime(
         runId,
         queueId: null
       }
+    },
+
+    isRunActive(runId: string): boolean {
+      const target = runId.trim()
+      if (!target) return false
+      for (const activeId of activeRunBySession.values()) {
+        if (activeId === target) return true
+      }
+      return false
     },
 
     async cancelRun(runId: string): Promise<boolean> {
@@ -977,6 +1002,13 @@ export function wireSessionOrchestrationRuntime(
 
     withdrawQuestion: async (caller, input) => {
       return await sessionOrchestration.humanInbox.withdrawInboxQuestion(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
+    answerQuestion: async (caller, input) => {
+      return await sessionOrchestration.humanInbox.answerInboxQuestion(
         toSessionCallerContext(caller),
         input
       )
@@ -1337,6 +1369,12 @@ export function wireSessionOrchestrationRuntime(
   mcpHost.setOrchestrationDispatcher(dispatcher)
   sessionOrchestration.setSecretProvider(collectActiveSecrets)
   sessionOrchestration.setExecutionAdapter(adapter)
+  sessionOrchestration.humanInbox.setHooks({
+    resolveLivePermissionConfirmation: (confirmationId, decision) => {
+      if (typeof toolGateway.resolveConfirmation !== 'function') return false
+      return toolGateway.resolveConfirmation(confirmationId, decision)
+    }
+  })
   aiOrchestrator.setOrchestrationBridge(aiBridge)
   const disposeConfirmationObserver = toolGateway.registerConfirmationObserver(confirmationObserver)
 
@@ -1367,6 +1405,9 @@ export function wireSessionOrchestrationRuntime(
     worktreePathToRepoRoot.clear()
     mirroredRequestToInboxId.clear()
     aiOrchestrator.setOrchestrationBridge(null)
+    sessionOrchestration.humanInbox.setHooks({
+      resolveLivePermissionConfirmation: undefined
+    })
     mcpHost.setOrchestrationDispatcher(null)
     mcpHost.setSessionOrchestrationEnabledCheck(null)
   }
@@ -1405,7 +1446,7 @@ export async function wireDefaultSessionOrchestrationRuntime(
     import('../conversation')
   ])
 
-  return wireSessionOrchestrationRuntime({
+  const runtime = wireSessionOrchestrationRuntime({
     sessionOrchestration,
     mcpHost: mcpHostModule,
     aiOrchestrator: aiCliOrchestrator,
@@ -1422,4 +1463,22 @@ export async function wireDefaultSessionOrchestrationRuntime(
     isLocalCliProfileAvailable: (profileId) =>
       aiOrchestratorStore.isLocalCliProfileAvailable(profileId)
   })
+
+  // Reconcile any interrupted tasks, orphaned approvals, and budget counters off the critical
+  // startup path once DB and modules are live.
+  setImmediate(() => {
+    void sessionOrchestration
+      .reconcileOnStartup({
+        getRunRecord: (runId) => aiOrchestratorStore.getOrchestratorRun(runId),
+        isLiveConfirmation: (confirmationId) =>
+          toolGatewayModule.hasPendingConfirmation(confirmationId)
+      })
+      .catch((error) => {
+        wiringLog.warn('Session orchestration startup reconciliation failed', {
+          error: error instanceof Error ? error.message : String(error)
+        })
+      })
+  })
+
+  return runtime
 }

@@ -6,6 +6,7 @@ import type {
   OrchestrationExtendBudgetRequest,
   OrchestrationInboxBudgetPayload,
   OrchestrationInboxPermissionPayload,
+  OrchestrationResolvePermissionApprovalRequest,
   OrchestrationWithdrawInboxQuestionRequest
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import type {
@@ -57,6 +58,7 @@ const emit = defineEmits<{
   (event: 'open-session', sessionId: string): void
   (event: 'answer-question', request: OrchestrationAnswerInboxQuestionRequest): void
   (event: 'withdraw-question', request: OrchestrationWithdrawInboxQuestionRequest): void
+  (event: 'resolve-permission', request: OrchestrationResolvePermissionApprovalRequest): void
   (event: 'extend-budget', request: OrchestrationExtendBudgetRequest): void
   (event: 'cancel-task', request: OrchestrationCancelTaskRequest): void
 }>()
@@ -155,6 +157,22 @@ function submitQuestion(item: HumanQuestionInboxItem): void {
 function handleWithdraw(item: HumanQuestionInboxItem): void {
   if (item.status !== 'pending' || isSubmitting(item.id)) return
   emit('withdraw-question', { inboxItemId: item.id })
+}
+
+function hasLivePermissionConfirmation(item: PermissionApprovalInboxItem): boolean {
+  return (
+    item.status === 'pending' &&
+    typeof item.payload.confirmationId === 'string' &&
+    item.payload.confirmationId.trim().length > 0
+  )
+}
+
+function handleResolvePermission(item: PermissionApprovalInboxItem, approved: boolean): void {
+  if (!hasLivePermissionConfirmation(item) || isSubmitting(item.id)) return
+  emit('resolve-permission', {
+    inboxItemId: item.id,
+    approved
+  })
 }
 
 function handleExtendBudget(item: BudgetEscalationInboxItem): void {
@@ -280,7 +298,30 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
               </p>
 
               <div class="HomeHumanInbox-ItemActions">
+                <template v-if="hasLivePermissionConfirmation(item)">
+                  <TxButton
+                    size="sm"
+                    variant="primary"
+                    icon="i-ri-check-line"
+                    :disabled="isSubmitting(item.id)"
+                    :data-testid="`inbox-permission-approve-${item.id}`"
+                    @click="handleResolvePermission(item, true)"
+                  >
+                    {{ t('home.orchestration.inbox.permissions.approve') }}
+                  </TxButton>
+                  <TxButton
+                    size="sm"
+                    variant="danger"
+                    icon="i-ri-close-line"
+                    :disabled="isSubmitting(item.id)"
+                    :data-testid="`inbox-permission-reject-${item.id}`"
+                    @click="handleResolvePermission(item, false)"
+                  >
+                    {{ t('home.orchestration.inbox.permissions.reject') }}
+                  </TxButton>
+                </template>
                 <TxButton
+                  v-else
                   size="sm"
                   variant="primary"
                   icon="i-ri-shield-check-line"

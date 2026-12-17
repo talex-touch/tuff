@@ -193,6 +193,23 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     }
   }
 
+  hasPendingConfirmation(requestId: string): boolean {
+    return this.pending.has(requestId)
+  }
+
+  /**
+   * Host-only settlement helper shared by the inline confirmation card (`confirmDecision` IPC)
+   * and the Human Inbox drawer passthrough. Returns `false` if the request already timed out,
+   * cancelled, or was answered elsewhere.
+   */
+  resolveConfirmation(requestId: string, decision: ConfirmationDecision): boolean {
+    const settle = this.pending.get(requestId)
+    if (!settle) return false
+    this.pending.delete(requestId)
+    settle({ approved: decision.approved === true, remember: decision.remember === true })
+    return true
+  }
+
   private notifyConfirmationObservers(
     invoke: (observer: ToolConfirmationObserver) => void | Promise<void>
   ): void {
@@ -468,11 +485,11 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        const settle = this.pending.get(payload.requestId)
-        if (!settle) return { accepted: false }
-        this.pending.delete(payload.requestId)
-        settle({ approved: payload.approved === true, remember: payload.remember === true })
-        return { accepted: true }
+        const accepted = this.resolveConfirmation(payload.requestId, {
+          approved: payload.approved === true,
+          remember: payload.remember === true
+        })
+        return { accepted }
       }) as never),
 
       transport.on(AgentToolEvents.resetApprovals, ((

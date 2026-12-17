@@ -351,4 +351,77 @@ describe('HumanInboxService', () => {
     expect(updatedEscalation?.status).toBe('withdrawn')
     expect(updatedEscalation?.answer).toBeNull()
   })
+
+  it('passthrough resolves live ToolGateway confirmation from Host Inbox and expires stale/offline approvals honestly', async () => {
+    const gatewayDecisions: Array<{
+      confirmationId: string
+      approved: boolean
+      remember?: boolean
+    }> = []
+    const liveIds = new Set(['confirm-live-1'])
+    inbox.setHooks({
+      resolveLivePermissionConfirmation: (confirmationId, decision) => {
+        if (!liveIds.has(confirmationId)) return false
+        liveIds.delete(confirmationId)
+        gatewayDecisions.push({
+          confirmationId,
+          approved: decision.approved,
+          remember: decision.remember
+        })
+        return true
+      }
+    })
+
+    const liveItem = await inbox.createPermissionApproval({
+      sessionId: 'sess-worker',
+      taskId: 'task-live-perm',
+      payload: {
+        toolName: 'system.exec',
+        risk: 'execute',
+        summary: 'Run unit tests',
+        confirmationId: 'confirm-live-1'
+      }
+    })
+
+    // Non-human callers are strictly rejected with HUMAN_APPROVAL_REQUIRED.
+    await expect(
+      inbox.resolvePermissionApprovalFromHost(
+        { kind: 'session', sessionId: 'sess-lead', permissionCeiling: 'full', hopDepth: 0 },
+        { inboxItemId: liveItem.id, approved: true }
+      )
+    ).rejects.toMatchObject({ code: SessionOrchestrationErrorCode.HumanApprovalRequired })
+
+    // Human approves -> settles live ToolGateway confirmation and marks inbox item answered.
+    const liveResult = await inbox.resolvePermissionApprovalFromHost(createHostHumanCaller(), {
+      inboxItemId: liveItem.id,
+      approved: true,
+      remember: false
+    })
+    expect(liveResult.liveConfirmationSettled).toBe(true)
+    expect(liveResult.status).toBe('settled_live')
+    expect(liveResult.item.status).toBe('answered')
+    expect(liveResult.item.answer).toEqual({ approved: true, answeredBy: 'human' })
+    expect(gatewayDecisions).toEqual([
+      { confirmationId: 'confirm-live-1', approved: true, remember: false }
+    ])
+
+    // Offline / post-restart confirmation with no live gateway promise expires honestly (never lies).
+    const staleItem = await inbox.createPermissionApproval({
+      sessionId: 'sess-worker',
+      taskId: 'task-stale-perm',
+      payload: {
+        toolName: 'file.write',
+        risk: 'write',
+        summary: 'Write stale patch',
+        confirmationId: 'confirm-already-gone'
+      }
+    })
+    const staleResult = await inbox.resolvePermissionApprovalFromHost(createHostHumanCaller(), {
+      inboxItemId: staleItem.id,
+      approved: true
+    })
+    expect(staleResult.liveConfirmationSettled).toBe(false)
+    expect(staleResult.status).toBe('expired_no_live_request')
+    expect(staleResult.item.status).toBe('expired')
+  })
 })

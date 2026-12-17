@@ -67,9 +67,17 @@ describe('TaskDagEngine (upstream injection, reactive wakeup, cascade cancel)', 
     releasedWorktrees = []
     wakeupEvents = []
 
+    let writeTail: Promise<unknown> = Promise.resolve()
     store = new SessionOrchestrationStore({
       getDb: () => db,
-      scheduleWrite: async (_label, op) => await op(),
+      scheduleWrite: async <T>(_label: string, op: () => Promise<T>): Promise<T> => {
+        const next = writeTail.then(op, op)
+        writeTail = next.then(
+          () => undefined,
+          () => undefined
+        )
+        return await next
+      },
       clock: { now: () => clockMs }
     })
     budgetGuard = new OrchestrationBudgetGuard({
@@ -91,7 +99,7 @@ describe('TaskDagEngine (upstream injection, reactive wakeup, cascade cancel)', 
       async dispatchSession(request) {
         dispatches.push(request)
         runSeq += 1
-        return { accepted: true, mode: request.mode, runId: `run-${runSeq}` }
+        return { accepted: true, mode: request.mode, runId: request.runId ?? `run-${runSeq}` }
       },
       async cancelRun(runId) {
         cancelledRuns.push(runId)
@@ -517,5 +525,116 @@ describe('TaskDagEngine (upstream injection, reactive wakeup, cascade cancel)', 
     expect(extended.policy.maxAutoTurnsWithoutHuman).toBe(6)
     expect(tightWakeups).toHaveLength(1)
     expect((await humanInbox.getInboxItem(inboxList.items[0]!.id))?.status).toBe('answered')
+  })
+
+  it('enforces atomic CAS dispatch claim, stale-attempt rejection, per-wave wakeup isolation, cancel-last wakeup, and blocking ask pause/resume/withdraw', async () => {
+    // 1. Atomic CAS claim: two concurrent tryDispatchReadyTasks calls on one ready task dispatch it exactly once.
+    const manualTask = await store.createTask({
+      id: 'task-cas-1',
+      runGroupId: 'rg-cas',
+      parentSessionId: 'sess-lead',
+      awaitsParentSessionId: 'sess-lead',
+      objective: 'Single dispatch under concurrency',
+      executorProfileId: 'default-pi',
+      status: 'ready',
+      hopDepth: 1
+    })
+    const dispatchCountBefore = dispatches.length
+    const [r1, r2] = await Promise.all([
+      dag.tryDispatchReadyTasks('sess-lead', 'rg-cas'),
+      dag.tryDispatchReadyTasks('sess-lead', 'rg-cas')
+    ])
+    expect([...r1, ...r2]).toEqual([manualTask.task.id])
+    expect(dispatches.length - dispatchCountBefore).toBe(1)
+
+    // 2. Blocking worker_ask pauses active run, resume allocates fresh runId/attemptCount, and stale settlement is ignored!
+    const dispatchedBeforeAsk = (await store.getTask(manualTask.task.id))!
+    const firstRunId = dispatchedBeforeAsk.latestRunId!
+    const firstAttempt = dispatchedBeforeAsk.attemptCount
+    expect(firstRunId).toBeTruthy()
+    expect(firstAttempt).toBe(1)
+
+    await dag.markTaskWaitingHuman(manualTask.task.id)
+    // Wait one tick for deferred setImmediate pause of the old active run.
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(cancelledRuns).toContain(firstRunId)
+
+    const { inboxItem: askItem } = await humanInbox.askQuestion(
+      {
+        kind: 'session',
+        sessionId: dispatchedBeforeAsk.childSessionId!,
+        runGroupId: 'rg-cas',
+        permissionCeiling: 'workspace-write',
+        hopDepth: 1
+      },
+      {
+        question: 'Proceed with plan A?',
+        target: 'human',
+        blocking: true,
+        taskId: manualTask.task.id
+      }
+    )
+    const resumed = await dag.resumeTaskFromHuman(manualTask.task.id, {
+      ...askItem,
+      status: 'answered',
+      answer: { text: 'Yes', answeredBy: 'human' }
+    })
+    expect(resumed?.status).toBe('dispatched')
+    expect(resumed?.attemptCount).toBe(2)
+    expect(resumed?.latestRunId).not.toBe(firstRunId)
+
+    // Late stale settlement from firstRunId MUST be rejected cleanly without completing the resumed task!
+    await dag.completeTask(
+      manualTask.task.id,
+      { summary: 'Stale old attempt completion' },
+      { expectedRunId: firstRunId, expectedAttemptCount: firstAttempt }
+    )
+    expect((await store.getTask(manualTask.task.id))?.status).toBe('dispatched')
+
+    // Withdrawing a blocking question also unsticks a waiting_human task via resumeTaskFromWithdrawal.
+    await dag.markTaskWaitingHuman(manualTask.task.id, { pauseActiveRun: false })
+    await humanInbox.withdrawPendingForTask(manualTask.task.id, 'Resolved autonomously')
+    const resumedAfterWithdraw = await dag.resumeTaskFromWithdrawal(manualTask.task.id, {
+      ...askItem,
+      status: 'withdrawn',
+      answer: { text: 'Resolved autonomously', answeredBy: 'parent' }
+    })
+    expect(resumedAfterWithdraw?.status).toBe('dispatched')
+    expect(resumedAfterWithdraw?.attemptCount).toBe(3)
+
+    // Complete task with current attempt -> Wave 1 wakes Lead once with [task-cas-1].
+    const wakeupsBeforeWave = wakeupEvents.length
+    const latestBeforeComplete = (await store.getTask(manualTask.task.id))!
+    await dag.completeTask(
+      manualTask.task.id,
+      { summary: 'Wave 1 done' },
+      { expectedRunId: latestBeforeComplete.latestRunId! }
+    )
+    expect(wakeupEvents.length).toBe(wakeupsBeforeWave + 1)
+    expect(wakeupEvents.at(-1)?.settledTasks?.map((t) => t.taskId)).toEqual([manualTask.task.id])
+
+    // 3. Wave 2 in the SAME runGroupId wakes with ONLY Wave 2 tasks (no Wave 1 leakage),
+    //    AND cancelling the last remaining awaited task triggers parent wakeup!
+    const wave2A = await dag.delegateTask(
+      { ...leadCaller(), runGroupId: 'rg-cas' },
+      { objective: 'Wave 2 task A', executorProfileId: 'default-pi' }
+    )
+    const wave2B = await dag.delegateTask(
+      { ...leadCaller(), runGroupId: 'rg-cas' },
+      { objective: 'Wave 2 task B', executorProfileId: 'default-pi' }
+    )
+    await dag.completeTask(wave2A.taskId, { summary: 'A finished' })
+    // B is still dispatched -> Lead not woken yet.
+    expect(wakeupEvents.length).toBe(wakeupsBeforeWave + 1)
+
+    // Cancelling the LAST remaining awaited task (wave2B) MUST converge and wake Lead with [wave2A, wave2B]!
+    await dag.cancelTask(createHostHumanCaller(), { taskId: wave2B.taskId, reason: 'Stop B' })
+    expect(wakeupEvents.length).toBe(wakeupsBeforeWave + 2)
+    expect(
+      wakeupEvents
+        .at(-1)
+        ?.settledTasks?.map((t) => t.taskId)
+        .sort()
+    ).toEqual([wave2A.taskId, wave2B.taskId].sort())
   })
 })

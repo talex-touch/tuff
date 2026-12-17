@@ -135,6 +135,37 @@ describe('HomeHumanInboxDrawer', () => {
     expect(wrapper.emitted('answer-question')).toBeUndefined()
   })
 
+  it('renders live Approve/Reject ToolGateway passthrough controls when confirmationId is present', async () => {
+    const livePerm: PermissionApprovalInboxItem = {
+      ...makePermission(),
+      id: 'perm-live',
+      payload: {
+        ...makePermission().payload,
+        confirmationId: 'confirm-gw-42'
+      }
+    }
+    const wrapper = mount(HomeHumanInboxDrawer, {
+      props: {
+        visible: true,
+        permissionApprovals: [livePerm],
+        humanQuestions: [],
+        budgetEscalations: []
+      }
+    })
+
+    expect(wrapper.find('[data-testid="inbox-permission-approve-perm-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inbox-permission-reject-perm-live"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inbox-permission-review-perm-live"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="inbox-permission-approve-perm-live"]').trigger('click')
+    await wrapper.get('[data-testid="inbox-permission-reject-perm-live"]').trigger('click')
+    expect(wrapper.emitted('resolve-permission')).toEqual([
+      [{ inboxItemId: 'perm-live', approved: true }],
+      [{ inboxItemId: 'perm-live', approved: false }]
+    ])
+    expect(wrapper.emitted('answer-question')).toBeUndefined()
+  })
+
   it('supports single-select and multi-select options with custom reply text and question withdrawal', async () => {
     const wrapper = mount(HomeHumanInboxDrawer, {
       props: {
