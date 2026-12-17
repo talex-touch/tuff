@@ -280,6 +280,7 @@ function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
     case 'running':
       return 'working'
     case 'waiting_human':
+    case 'pending_approval':
       return 'waiting_human'
     case 'completed':
       return 'completed'
@@ -289,6 +290,29 @@ function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
       return 'cancelled'
     default:
       return 'idle'
+  }
+}
+
+/**
+ * Maps orchestration session states onto canonical `ConversationWorkspaceStatus` values so
+ * `conversation_workspaces.status` never contains non-Workspace strings like `'working'`
+ * or `'waiting_human'`.
+ */
+function toCanonicalWorkspaceStatus(
+  state: OrchestrationSessionState
+): 'idle' | 'running' | 'pending_approval' | 'failed' | 'cancelled' {
+  switch (state) {
+    case 'working':
+      return 'running'
+    case 'waiting_human':
+      return 'pending_approval'
+    case 'completed':
+    case 'idle':
+      return 'idle'
+    case 'failed':
+      return 'failed'
+    case 'cancelled':
+      return 'cancelled'
   }
 }
 
@@ -1128,7 +1152,7 @@ export class SessionOrchestrationStore {
           await tx.insert(conversationWorkspaces).values({
             conversationId: sessionId,
             settingsJson,
-            status: input.state ?? 'idle',
+            status: toCanonicalWorkspaceStatus(input.state ?? 'idle'),
             queueHeld: false,
             activeTurnId: null,
             runId: input.activeRunId ?? null,
@@ -1145,12 +1169,17 @@ export class SessionOrchestrationStore {
             environmentId
           })
         } else {
+          const workspaceOwnsTurn = Boolean(existingWs[0].activeTurnId)
           await tx
             .update(conversationWorkspaces)
             .set({
               settingsJson,
-              status: input.state ?? existingWs[0].status,
-              runId: input.activeRunId !== undefined ? input.activeRunId : existingWs[0].runId,
+              ...(!workspaceOwnsTurn && input.state !== undefined
+                ? { status: toCanonicalWorkspaceStatus(input.state) }
+                : {}),
+              ...(!workspaceOwnsTurn && input.activeRunId !== undefined
+                ? { runId: input.activeRunId }
+                : {}),
               updatedAt: now,
               sessionRole: input.role,
               parentSessionId:
@@ -1232,8 +1261,17 @@ export class SessionOrchestrationStore {
         }
         if (patch.worktreeId !== undefined) wsUpdates.worktreeId = patch.worktreeId
         if (patch.environmentId !== undefined) wsUpdates.environmentId = patch.environmentId
-        if (patch.state !== undefined) wsUpdates.status = patch.state
-        if (patch.activeRunId !== undefined) wsUpdates.runId = patch.activeRunId
+        // ConversationWorkspaceService is the sole writer of `status` and `runId` while a turn
+        // is active (`activeTurnId !== null`). Only update them when idle / unmanaged.
+        const workspaceOwnsTurn = Boolean(existingWs.activeTurnId)
+        if (!workspaceOwnsTurn) {
+          if (patch.state !== undefined) {
+            wsUpdates.status = toCanonicalWorkspaceStatus(patch.state)
+          }
+          if (patch.activeRunId !== undefined) {
+            wsUpdates.runId = patch.activeRunId
+          }
+        }
 
         await tx
           .update(conversationWorkspaces)
@@ -1271,6 +1309,20 @@ export class SessionOrchestrationStore {
           or(
             eq(conversationWorkspaces.status, 'working'),
             eq(conversationWorkspaces.status, 'running')
+          )!
+        )
+      } else if (filter.status === 'waiting_human') {
+        conditions.push(
+          or(
+            eq(conversationWorkspaces.status, 'waiting_human'),
+            eq(conversationWorkspaces.status, 'pending_approval')
+          )!
+        )
+      } else if (filter.status === 'completed') {
+        conditions.push(
+          or(
+            eq(conversationWorkspaces.status, 'completed'),
+            eq(conversationWorkspaces.status, 'idle')
           )!
         )
       } else {

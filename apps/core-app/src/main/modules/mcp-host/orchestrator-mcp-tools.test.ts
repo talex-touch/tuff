@@ -351,11 +351,6 @@ function createFakeDispatcher(
       worktreePath: '/tmp/wt-1',
       branch: `orch/${input.slug}`
     })),
-    createSchedule: vi.fn(async (_caller, input) => ({
-      scheduleId: 'sched-1',
-      targetSessionId: input.targetSessionId,
-      nextRunAt: input.runAt ?? now + 60_000
-    })),
     ...overrides
   }
 }
@@ -398,7 +393,7 @@ function createModule(options: {
 }
 
 describe('orchestrator MCP tool schemas & truncation', () => {
-  it('defines all 18 orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
+  it('defines all 17 active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
     const expectedTools = [
       'tuff_orch_capabilities',
       'tuff_task_delegate',
@@ -416,11 +411,11 @@ describe('orchestrator MCP tool schemas & truncation', () => {
       'tuff_board_update',
       'tuff_artifact_put',
       'tuff_artifact_get',
-      'tuff_worktree_handoff',
-      'tuff_schedule_create'
+      'tuff_worktree_handoff'
     ]
 
     expect(ORCHESTRATION_MCP_TOOL_NAMES).toEqual(expectedTools)
+    expect(ORCHESTRATION_MCP_TOOL_NAMES).not.toContain('tuff_schedule_create')
 
     const forbiddenIdentityProps = [
       'callerSessionId',
@@ -1011,11 +1006,7 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
         expectError: true
       },
       { name: 'tuff_artifact_get', arguments: { artifactId: 'art_1', offset: 0, maxChars: 1024 } },
-      { name: 'tuff_worktree_handoff', arguments: { slug: 'fix-cache' } },
-      {
-        name: 'tuff_schedule_create',
-        arguments: { targetSessionId: 'sess-lead', memo: 'check CI', cron: '*/5 * * * *' }
-      }
+      { name: 'tuff_worktree_handoff', arguments: { slug: 'fix-cache' } }
     ]
 
     let rpcId = 1
@@ -1069,8 +1060,8 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
     expect(oversizeArtifact.isError).toBe(true)
     expect(oversizeArtifact.output).toContain(SessionOrchestrationErrorCode.ArtifactTooLarge)
 
-    // Verify `tuff_schedule_create` requires exactly one of runAt or cron.
-    const badSchedule = await sendRpc(session.url, {
+    // Verify `tuff_schedule_create` is rejected as an unknown tool over MCP RPC and fails closed if invoked directly.
+    const disabledSchedule = await sendRpc(session.url, {
       token: session.token,
       body: {
         jsonrpc: '2.0',
@@ -1078,11 +1069,23 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
         method: 'tools/call',
         params: {
           name: 'tuff_schedule_create',
-          arguments: { targetSessionId: 'sess-lead', memo: 'missing trigger' }
+          arguments: { targetSessionId: 'sess-lead', memo: 'check CI', cron: '*/5 * * * *' }
         }
       }
     })
-    expect(badSchedule.body?.result).toMatchObject({ isError: true })
+    expect(disabledSchedule.body?.error).toMatchObject({
+      code: -32602,
+      message: 'Unknown tool: tuff_schedule_create'
+    })
+    const directDisabledSchedule = await executeOrchestrationMcpTool(
+      'tuff_schedule_create',
+      { targetSessionId: 'sess-lead', memo: 'check CI', cron: '*/5 * * * *' },
+      session.scope,
+      dispatcher,
+      new AbortController().signal
+    )
+    expect(directDisabledSchedule.isError).toBe(true)
+    expect(directDisabledSchedule.output).toContain('Unknown tool: tuff_schedule_create')
   })
 
   it('fails closed when sessionOrchestration flag is disabled or dispatcher is unbound, and enforces 401/413/revocation abort', async () => {

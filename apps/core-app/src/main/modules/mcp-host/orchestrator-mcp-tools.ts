@@ -550,31 +550,6 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
       required: ['slug'],
       additionalProperties: false
     }
-  },
-  {
-    name: 'tuff_schedule_create',
-    description:
-      'Persist a control-plane scheduled wakeup (`runAt` epoch ms or `cron` expression) targeting a session; survives subprocess exit.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        targetSessionId: { type: 'string', description: 'Session id to wake when due' },
-        memo: { type: 'string', description: 'Wakeup memo delivered to the target session' },
-        runAt: {
-          type: 'integer',
-          minimum: 1,
-          description:
-            'One-shot Unix epoch timestamp in milliseconds (mutually exclusive with cron)'
-        },
-        cron: {
-          type: 'string',
-          description:
-            '5-field cron expression for recurring wakeups (mutually exclusive with runAt)'
-        }
-      },
-      required: ['targetSessionId', 'memo'],
-      additionalProperties: false
-    }
   }
 ]
 
@@ -718,7 +693,7 @@ export interface OrchestrationMcpDispatcher {
     signal: AbortSignal
   ) => Promise<OrchestrationWorktreeHandoffResult>
 
-  createSchedule: (
+  createSchedule?: (
     caller: SessionTokenScope,
     input: OrchestrationScheduleCreateRequest,
     signal: AbortSignal
@@ -1053,7 +1028,6 @@ const BOARD_UPDATE_KEYS = new Set([
 const ARTIFACT_PUT_KEYS = new Set(['kind', 'title', 'content', 'taskId', 'ttlMs'])
 const ARTIFACT_GET_KEYS = new Set(['artifactId', 'offset', 'maxChars'])
 const WORKTREE_HANDOFF_KEYS = new Set(['slug', 'baseRef', 'continuationPrompt'])
-const SCHEDULE_CREATE_KEYS = new Set(['targetSessionId', 'memo', 'runAt', 'cron'])
 
 /**
  * Validates arguments strictly against the tool's schema (rejecting any unknown
@@ -1589,34 +1563,16 @@ export async function executeOrchestrationMcpTool(
       }
 
       case 'tuff_schedule_create': {
-        const keyError = checkAllowedKeys(name, args, SCHEDULE_CREATE_KEYS)
-        if (keyError) return invalidInput(keyError)
-        const targetSessionId = readRequiredString(args, 'targetSessionId')
-        if ('error' in targetSessionId) return invalidInput(targetSessionId.error)
-        const memo = readRequiredString(args, 'memo')
-        if ('error' in memo) return invalidInput(memo.error)
-        const runAt = readOptionalInteger(args, 'runAt', 1)
-        if ('error' in runAt) return invalidInput(runAt.error)
-        const cron = readOptionalString(args, 'cron')
-        if ('error' in cron) return invalidInput(cron.error)
-
-        const hasRunAt = runAt.value !== undefined
-        const hasCron = cron.value !== undefined
-        if (hasRunAt === hasCron) {
-          return invalidInput('Specify exactly one of "runAt" or "cron"')
+        return {
+          output: JSON.stringify({
+            error: {
+              code: SessionOrchestrationErrorCode.Disabled,
+              message:
+                'tuff_schedule_create is disabled until backed by a persistent scheduler (no in-memory stub schedules)'
+            }
+          }),
+          isError: true
         }
-
-        const result = await dispatcher.createSchedule(
-          caller,
-          {
-            targetSessionId: targetSessionId.value,
-            memo: memo.value,
-            ...(runAt.value !== undefined ? { runAt: runAt.value } : {}),
-            ...(cron.value !== undefined ? { cron: cron.value } : {})
-          },
-          signal
-        )
-        return serializeOutcome(result)
       }
 
       default:

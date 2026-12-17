@@ -383,14 +383,16 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
       handoff.worktreeId
     )
 
-    // scheduleCreate validates cron & runAt.
-    const cronSchedule = await moduleInstance.sessionBus.scheduleCreate(human, {
-      targetSessionId: gemini.sessionId,
-      memo: 'Check CI status',
-      cron: '*/15 * * * *'
+    // scheduleCreate validates cron & runAt and fails closed when no real persistent scheduler adapter is bound.
+    await expect(
+      moduleInstance.sessionBus.scheduleCreate(human, {
+        targetSessionId: gemini.sessionId,
+        memo: 'Check CI status',
+        cron: '*/15 * * * *'
+      })
+    ).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.Disabled
     })
-    expect(cronSchedule.scheduleId).toMatch(/^sched_/)
-    expect(cronSchedule.nextRunAt).toBeGreaterThan(clockMs)
 
     await expect(
       moduleInstance.sessionBus.scheduleCreate(human, {
@@ -596,5 +598,78 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     })
     await moduleInstance.taskDag.cancelTask(human, { taskId: tCancel.taskId, reason: 'Stop' })
     expect(observedStates(tCancel.childSessionId!)).toContain('cancelled')
+  })
+
+  it('fails closed with ORCHESTRATION_RUNTIME_NOT_READY until autoWire succeeds and retries cleanly via ensureRuntimeReady()', async () => {
+    let attempts = 0
+    const dispatched: SessionDispatchRequest[] = []
+    const autoWireModule = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-autowire'),
+      isEnabled: () => true,
+      autoWire: true,
+      clock: { now: () => clockMs },
+      wireRuntime: async (mod) => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error('simulated transient wiring failure')
+        }
+        mod.setExecutionAdapter({
+          async listExecutors() {
+            return buildBuiltinExecutorDescriptors('local')
+          },
+          async dispatchSession(request) {
+            dispatched.push(request)
+            return {
+              accepted: true,
+              mode: request.mode,
+              runId: `wired-run-${dispatched.length}`,
+              queueId: null
+            }
+          },
+          async cancelRun() {
+            return true
+          }
+        })
+        return {
+          dispose: () => undefined
+        }
+      }
+    })
+
+    // Before wiring completes, capabilities report unavailable and dispatch fails closed.
+    const unwiredCaps = await autoWireModule.sessionBus.getCapabilities(createHostHumanCaller())
+    expect(
+      unwiredCaps.executors.every((e) => !e.available && e.readinessStage === 'unavailable')
+    ).toBe(true)
+
+    // Attempt 1 fails transiently -> ensureRuntimeReady rejects with ORCHESTRATION_RUNTIME_NOT_READY.
+    await expect(autoWireModule.ensureRuntimeReady()).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.ExecutorUnavailable
+    })
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('failed')
+    expect(autoWireModule.getRuntimeReadiness().lastError).toContain(
+      'simulated transient wiring failure'
+    )
+
+    // Attempt 2 retries and succeeds cleanly.
+    await autoWireModule.ensureRuntimeReady()
+    expect(attempts).toBe(2)
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('ready')
+
+    const spawned = await autoWireModule.sessionBus.spawnSession(createHostHumanCaller(), {
+      title: 'Wired Lead',
+      executorProfileId: 'default-pi',
+      initialPrompt: 'Run via wired adapter'
+    })
+    expect(spawned.sessionId).toBeTruthy()
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0]?.prompt).toBe('Run via wired adapter')
+
+    await autoWireModule.onDestroy()
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('unwired')
   })
 })

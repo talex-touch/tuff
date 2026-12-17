@@ -163,6 +163,11 @@ export interface WorkspaceInitializeOptions {
   autoResumeOnStartup?: boolean
 }
 
+/** Main-only metadata attached to an admitted user message (never exposed on renderer IPC). */
+export interface WorkspaceInternalAdmissionOptions {
+  userMeta?: Record<string, unknown>
+}
+
 export interface WorkspaceServiceOptions {
   getDb?: () => MainDatabase
   attachments?: WorkspaceAttachmentStore
@@ -206,6 +211,7 @@ export class ConversationWorkspaceService {
   private readonly queues = new Map<string, TurnQueue>()
   private readonly admissions = new Map<string, PendingAdmission>()
   private readonly claims = new Map<string, PendingClaim>()
+  private readonly internalUserMeta = new Map<string, Record<string, unknown>>()
   private readonly recoverableActiveTurns = new Map<string, string>()
   private readonly recoverableQueueConversations = new Set<string>()
   private readonly startupInterruptedConversations = new Set<string>()
@@ -1005,7 +1011,12 @@ export class ConversationWorkspaceService {
               .where(eq(conversationWorkspaces.conversationId, conversationId))
             return true
           })
-        )
+        ).then((removed) => {
+          if (removed) {
+            this.internalUserMeta.delete(key(conversationId, id))
+          }
+          return removed
+        })
       },
       prioritize: async (id) => {
         const db = this.db()
@@ -1233,7 +1244,10 @@ export class ConversationWorkspaceService {
     })
   }
 
-  async enqueue(raw: WorkspaceSubmitRequest): Promise<WorkspaceSubmitResult> {
+  async enqueue(
+    raw: WorkspaceSubmitRequest,
+    internal?: WorkspaceInternalAdmissionOptions
+  ): Promise<WorkspaceSubmitResult> {
     const request = submitSchema.parse(raw)
     if (
       !isContextInputProviderSafe(
@@ -1334,6 +1348,9 @@ export class ConversationWorkspaceService {
         create: held ? undefined : request.create,
         attachments: stored
       })
+      if (internal?.userMeta) {
+        this.internalUserMeta.set(key(request.conversationId, request.id), { ...internal.userMeta })
+      }
       try {
         await queue.push({
           id: input.id,
@@ -1347,6 +1364,7 @@ export class ConversationWorkspaceService {
           await queue.promote(request.conversationId, input.id)
         }
       } catch (error) {
+        this.internalUserMeta.delete(key(request.conversationId, request.id))
         await this.attachments.remove(stored)
         throw error
       } finally {
@@ -1378,7 +1396,10 @@ export class ConversationWorkspaceService {
     })
   }
 
-  async admitDirectly(raw: WorkspaceSubmitRequest): Promise<WorkspaceDirectAdmission> {
+  async admitDirectly(
+    raw: WorkspaceSubmitRequest,
+    internal?: WorkspaceInternalAdmissionOptions
+  ): Promise<WorkspaceDirectAdmission> {
     const request = submitSchema.parse(raw)
     if (
       !isContextInputProviderSafe(
@@ -1492,6 +1513,7 @@ export class ConversationWorkspaceService {
         role: 'user',
         content: input.text,
         status: 'complete',
+        ...(internal?.userMeta ? { meta: { ...internal.userMeta } } : {}),
         seq: 0,
         createdAt: now
       }
@@ -1706,11 +1728,13 @@ export class ConversationWorkspaceService {
       const previousUser = input.retryOfMessageId
         ? [...state.messages].reverse().find((message) => message.role === 'user')
         : undefined
+      const internalMeta = this.internalUserMeta.get(key(conversationId, input.id))
       const user: StoredConversationMessage = previousUser ?? {
         id: `user-${input.id}`,
         role: 'user',
         content: input.text,
         status: 'complete',
+        ...(internalMeta ? { meta: { ...internalMeta } } : {}),
         seq: 0,
         createdAt: now
       }
@@ -2378,6 +2402,10 @@ export class ConversationWorkspaceService {
       if (existing) return
       await this.attachments.cleanupOwner(conversationId)
       this.queues.delete(conversationId)
+      const prefix = `${conversationId}\0`
+      for (const metaKey of this.internalUserMeta.keys()) {
+        if (metaKey.startsWith(prefix)) this.internalUserMeta.delete(metaKey)
+      }
       this.recoverableActiveTurns.delete(conversationId)
       this.recoverableQueueConversations.delete(conversationId)
       this.startupInterruptedConversations.delete(conversationId)

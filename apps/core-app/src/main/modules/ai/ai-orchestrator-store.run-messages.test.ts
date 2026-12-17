@@ -220,4 +220,51 @@ describe('AiOrchestratorStore run messages', () => {
       Buffer.byteLength(envelope, 'utf8')
     )
   })
+
+  it('returns the newest session history turns when a session exceeds 100 completed runs', async () => {
+    const store = new AiOrchestratorStore()
+    const fixture = storeMocks.fixture!
+    const sessionId = 'session-over-100-runs'
+    for (let i = 1; i <= 115; i += 1) {
+      const ts = 100_000 + i * 1_000
+      await fixture.client.execute({
+        sql: `INSERT INTO ai_orchestrator_runs (
+          id, automation_id, session_id, objective, profile_id, runtime_provider, cwd, status,
+          output, error, usage, metadata, parent_run_id, delegation_plan, approval_reason,
+          created_at, started_at, completed_at, updated_at
+        ) VALUES (?, NULL, ?, ?, 'profile', 'pi-core', '/repo', 'completed', ?, NULL, '{}', '{}', NULL, NULL, NULL, ?, ?, ?, ?)`,
+        args: [
+          `run-hist-${String(i).padStart(3, '0')}`,
+          sessionId,
+          `Prompt #${i}`,
+          `Answer #${i}`,
+          ts,
+          ts + 10,
+          ts + 20,
+          ts + 20
+        ]
+      })
+    }
+
+    // Also insert a failed run after #115 to verify non-completed runs are filtered out in SQL.
+    await fixture.client.execute({
+      sql: `INSERT INTO ai_orchestrator_runs (
+        id, automation_id, session_id, objective, profile_id, runtime_provider, cwd, status,
+        output, error, usage, metadata, parent_run_id, delegation_plan, approval_reason,
+        created_at, started_at, completed_at, updated_at
+      ) VALUES ('run-hist-failed', NULL, ?, 'Failed prompt', 'profile', 'pi-core', '/repo', 'failed', NULL, 'boom', '{}', '{}', NULL, NULL, NULL, 999999, 999999, NULL, 999999)`,
+      args: [sessionId]
+    })
+
+    const history = await store.listSessionHistory(sessionId, 'run-hist-115', 6)
+    expect(history).toHaveLength(6)
+    expect(history.map((m) => m.text)).toEqual([
+      'Prompt #112',
+      'Answer #112',
+      'Prompt #113',
+      'Answer #113',
+      'Prompt #114',
+      'Answer #114'
+    ])
+  })
 })
