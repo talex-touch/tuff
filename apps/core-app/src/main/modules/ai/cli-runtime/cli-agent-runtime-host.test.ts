@@ -2947,4 +2947,248 @@ describe('CliAgentRuntimeHost', () => {
 
     await host.stop()
   })
+
+  it('persists explicit -1 unsynced watermark on failed fresh rotation so retries avoid legacy NULL amnesia, and marks same-CLI cold recovery cleanly', async () => {
+    const prompts: string[] = []
+    const emittedEvents: PiRuntimeRunEvent[] = []
+    let failNextTurn = false
+    const storedByKey = new Map<string, CliNativeSessionRecord>()
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(async (conversationId, provider) => {
+        return storedByKey.get(`${conversationId}:${provider}`) ?? null
+      }),
+      upsertForConversation: vi.fn(async (input) => {
+        const key = `${input.conversationId}:${input.provider}`
+        const existing = storedByKey.get(key)
+        storedByKey.set(key, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          syncedThroughMessageSeq:
+            input.syncedThroughMessageSeq !== undefined
+              ? input.syncedThroughMessageSeq
+              : (existing?.syncedThroughMessageSeq ?? null)
+        })
+      })
+    }
+
+    let sessionCounter = 0
+    const spawnCodex = () => {
+      const createSession = vi.fn(async (opts?: Record<string, unknown>) => {
+        const id =
+          typeof opts?.resumeSessionId === 'string'
+            ? opts.resumeSessionId
+            : `codex-rot-${++sessionCounter}`
+        return {
+          sessionId: id,
+          nativeSessionId: id,
+          protocol: 'codex-app-server' as const,
+          promptStream: async function* (prompt: unknown) {
+            prompts.push(String(prompt))
+            if (failNextTurn) {
+              failNextTurn = false
+              throw new Error('simulated transient upstream failure during rotated handoff')
+            }
+            yield { type: 'delta' as const, text: 'ok' }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }
+      })
+      return {
+        protocol: 'codex-app-server' as const,
+        agentInfo: { name: 'codex', version: '1.0.0' },
+        isClosed: vi.fn(() => false),
+        stderrTail: vi.fn(() => ''),
+        on: vi.fn(),
+        off: vi.fn(),
+        close: vi.fn(async () => undefined),
+        createSession
+      } as unknown as CodexAppServerClient
+    }
+    vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async () => spawnCodex())
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      onEvent: (event) => {
+        emittedEvents.push(event)
+      },
+      collectGitStateDigest: async () => 'Branch: main\nStatus: (clean)',
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    const ws = (
+      u: number,
+      a: number,
+      prev?: { profileId?: string; provider?: string; model?: string },
+      extra?: { providerId?: string; model?: string }
+    ) => ({
+      conversationId: 'conv-rot-fail',
+      turnId: `t-${u}`,
+      projectId: null,
+      history: [],
+      turnUserSeq: u,
+      turnAssistantSeq: a,
+      ...(prev ? { previousTurnMeta: prev } : {}),
+      ...(extra ?? {}),
+      assertAuthority: async () => undefined
+    })
+
+    // Turn 1: Codex succeeds (s1, watermark = 1).
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'rot-1',
+          sessionId: 'conv-rot-fail',
+          objective: 'Init auth',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Init auth', cwd: '/tmp' },
+        history: []
+      }),
+      ws(0, 1)
+    )
+    expect(storedByKey.get('conv-rot-fail:codex')?.nativeSessionId).toBe('codex-rot-1')
+    expect(storedByKey.get('conv-rot-fail:codex')?.syncedThroughMessageSeq).toBe(1)
+
+    // Turn 2: Huge foreign turn -> delta overflow rotates Codex to fresh s2, which FAILS before completing!
+    const historyWithHugeForeign = [
+      { role: 'user' as const, text: 'Init auth', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant' as const,
+        text: 'CODEX_T1_MEMORY: created auth.ts',
+        createdAt: 2,
+        seq: 1,
+        provider: CODEX_CLI_PROVIDER_ID,
+        profileId: CODEX_CLI_PROFILE_ID
+      },
+      { role: 'user' as const, text: 'Claude big refactor', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant' as const,
+        text: `CLAUDE_BIG_WORK_${'X'.repeat(14 * 1024)}`,
+        createdAt: 4,
+        seq: 3,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID
+      }
+    ]
+    failNextTurn = true
+    await expect(
+      host.execute(
+        createPayload(CODEX_CLI_PROFILE_ID, {
+          run: {
+            id: 'rot-2-fail',
+            sessionId: 'conv-rot-fail',
+            objective: 'Verify refactor',
+            cwd: '/tmp'
+          } as PiRuntimeStartPayload['run'],
+          request: { objective: 'Verify refactor', cwd: '/tmp' },
+          history: historyWithHugeForeign
+        }),
+        ws(
+          4,
+          5,
+          {
+            profileId: CLAUDE_CLI_PROFILE_ID,
+            provider: CLAUDE_CLI_PROVIDER_ID,
+            model: 'claude-sonnet-4-5'
+          },
+          { providerId: CODEX_CLI_PROVIDER_ID, model: 'gpt-5.4' }
+        )
+      )
+    ).rejects.toThrow()
+    // Fresh rotated s2 MUST be persisted with explicit -1 (NOT null!), preventing legacy NULL inference amnesia!
+    expect(storedByKey.get('conv-rot-fail:codex')?.nativeSessionId).toBe('codex-rot-2')
+    expect(storedByKey.get('conv-rot-fail:codex')?.syncedThroughMessageSeq).toBe(-1)
+
+    // Retry on warm pooled s2 -> MUST receive full Portable Handoff including Turn 1's CODEX_T1_MEMORY (seq 0..3)!
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'rot-2-retry',
+          sessionId: 'conv-rot-fail',
+          objective: 'Verify refactor',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Verify refactor', cwd: '/tmp' },
+        profile: {
+          ...createPayload(CODEX_CLI_PROFILE_ID).profile,
+          modelPreference: ['codex-cli', 'gpt-5.4']
+        },
+        history: historyWithHugeForeign
+      }),
+      ws(
+        4,
+        5,
+        {
+          profileId: CLAUDE_CLI_PROFILE_ID,
+          provider: CLAUDE_CLI_PROVIDER_ID,
+          model: 'claude-sonnet-4-5'
+        },
+        { providerId: CODEX_CLI_PROVIDER_ID, model: 'gpt-5.4' }
+      )
+    )
+    expect(prompts.at(-1)).toContain('[Tuff Portable Handoff')
+    expect(prompts.at(-1)).toContain('Original objective:\nInit auth')
+    expect(prompts.at(-1)).toContain('CLAUDE_BIG_WORK_')
+    expect(storedByKey.get('conv-rot-fail:codex')?.syncedThroughMessageSeq).toBe(5)
+    const switchEvent = emittedEvents.find(
+      (e) => e.runId === 'rot-2-retry' && e.type === 'provider_handoff'
+    )
+    expect(switchEvent?.payload).toMatchObject({
+      fromModel: 'claude-sonnet-4-5',
+      toModel: 'gpt-5.4',
+      isSameRuntimeRecovery: false
+    })
+
+    // Same-CLI cold recovery (no persisted session, previous turn was also Codex) -> isSameRuntimeRecovery: true!
+    await host.stop()
+    storedByKey.clear()
+    const coldHost = new CliAgentRuntimeHost({
+      sessionStore,
+      onEvent: (event) => {
+        emittedEvents.push(event)
+      },
+      collectGitStateDigest: async () => 'Branch: main\nStatus: (clean)',
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+    await coldHost.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'rot-3-recover',
+          sessionId: 'conv-rot-fail',
+          objective: 'Follow up',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Follow up', cwd: '/tmp' },
+        history: historyWithHugeForeign.slice(0, 2)
+      }),
+      ws(6, 7, {
+        profileId: CODEX_CLI_PROFILE_ID,
+        provider: CODEX_CLI_PROVIDER_ID,
+        model: 'gpt-5.4'
+      })
+    )
+    expect(prompts.at(-1)).toContain('[Tuff Portable Handoff — Resuming Codex context]')
+    expect(prompts.at(-1)).not.toContain('Switched from Codex -> Codex')
+    const recoveryEvent = emittedEvents.find(
+      (e) => e.runId === 'rot-3-recover' && e.type === 'provider_handoff'
+    )
+    expect(recoveryEvent?.payload).toMatchObject({
+      isSameRuntimeRecovery: true,
+      fromModel: 'gpt-5.4'
+    })
+    await coldHost.stop()
+  })
 })

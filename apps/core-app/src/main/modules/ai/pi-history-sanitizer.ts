@@ -51,6 +51,7 @@ export interface PiHistorySanitizationStats {
   downgradedThinkingBlocks: number
   normalizedToolCallIds: number
   skippedErroredTurns: number
+  droppedOrphanedToolResults: number
 }
 
 export interface PiHistorySanitizationResult {
@@ -213,19 +214,27 @@ export function resolveProviderApiFamily(input: {
   }
 
   // OpenAI / Codex family (Responses API vs Chat Completions API are distinct wire families)
+  const isCodexResponsesProvider =
+    rawProvider === 'openai-codex' ||
+    rawProvider === 'codex-config' ||
+    rawProvider === 'codex-cli' ||
+    rawProvider === 'codex'
+  const explicitlyChatCompletions =
+    rawApi === 'openai-completions' ||
+    rawTransport === 'chat-completions' ||
+    rawTransport === 'completions'
   const prefersResponsesApi =
-    rawApi === 'openai-responses' ||
-    rawApi === 'openai-codex-responses' ||
-    rawTransport === 'responses' ||
-    RESPONSES_MODEL_MARKERS.some((marker) => rawModel.includes(marker))
+    !explicitlyChatCompletions &&
+    (rawApi === 'openai-responses' ||
+      rawApi === 'openai-codex-responses' ||
+      rawTransport === 'responses' ||
+      isCodexResponsesProvider ||
+      RESPONSES_MODEL_MARKERS.some((marker) => rawModel.includes(marker)))
 
   if (
     rawProvider === 'openai' ||
     rawType === 'openai' ||
-    rawProvider === 'openai-codex' ||
-    rawProvider === 'codex-config' ||
-    rawProvider === 'codex-cli' ||
-    rawProvider === 'codex' ||
+    isCodexResponsesProvider ||
     rawApi === 'openai-responses' ||
     rawApi === 'openai-codex-responses'
   ) {
@@ -305,10 +314,13 @@ export function sanitizePiHistoryMessagesForTarget(
     droppedRedactedBlocks: 0,
     downgradedThinkingBlocks: 0,
     normalizedToolCallIds: 0,
-    skippedErroredTurns: 0
+    skippedErroredTurns: 0,
+    droppedOrphanedToolResults: 0
   }
 
   const toolCallIdMap = new Map<string, string>()
+  const skippedToolCallIds = new Set<string>()
+  const emittedRawToolCallIds = new Set<string>()
   const messages: SanitizedPiHistoryMessage[] = []
 
   for (const raw of rawMessages) {
@@ -323,6 +335,15 @@ export function sanitizePiHistoryMessagesForTarget(
     if (role === 'assistant') {
       if (msg.stopReason === 'error' || msg.stopReason === 'aborted') {
         stats.skippedErroredTurns += 1
+        if (Array.isArray(msg.content)) {
+          for (const rawBlock of msg.content) {
+            const block = toRecord(rawBlock)
+            if (block && block.type === 'toolCall') {
+              const skippedId = readNonEmptyString(block.id)
+              if (skippedId) skippedToolCallIds.add(skippedId)
+            }
+          }
+        }
         continue
       }
 
@@ -440,6 +461,7 @@ export function sanitizePiHistoryMessagesForTarget(
                 stats.normalizedToolCallIds += 1
               }
             }
+            emittedRawToolCallIds.add(rawId)
             contentBlocks.push({
               type: 'toolCall',
               id: normalizedId,
@@ -458,6 +480,12 @@ export function sanitizePiHistoryMessagesForTarget(
         }
       }
 
+      // Omit empty assistant turns whose only content was stripped/dropped (e.g. redacted_thinking
+      // crossing vendor boundaries) so Anthropic/OpenAI/Gemini never reject empty assistant blocks.
+      if (contentBlocks.length === 0) {
+        continue
+      }
+
       messages.push({
         role: 'assistant',
         content: contentBlocks,
@@ -471,9 +499,17 @@ export function sanitizePiHistoryMessagesForTarget(
 
     if (role === 'toolResult') {
       const rawToolCallId = readNonEmptyString(msg.toolCallId)
-      const mappedToolCallId = rawToolCallId
-        ? (toolCallIdMap.get(rawToolCallId) ?? rawToolCallId)
-        : undefined
+      // Drop orphaned toolResult messages referencing errored/aborted/dropped assistant turns or
+      // missing an emitted matching assistant toolCall to prevent provider HTTP 400 errors.
+      if (
+        !rawToolCallId ||
+        skippedToolCallIds.has(rawToolCallId) ||
+        !emittedRawToolCallIds.has(rawToolCallId)
+      ) {
+        stats.droppedOrphanedToolResults += 1
+        continue
+      }
+      const mappedToolCallId = toolCallIdMap.get(rawToolCallId) ?? rawToolCallId
       const contentBlocks: SanitizedPiContentBlock[] = []
       const rawContent = msg.content
       if (typeof rawContent === 'string') {

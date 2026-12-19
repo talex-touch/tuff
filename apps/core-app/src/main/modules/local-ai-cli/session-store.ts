@@ -141,7 +141,9 @@ function normalizeSyncedThroughMessageSeq(
 ): number | null | undefined {
   if (value === undefined) return undefined
   if (value === null) return null
-  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+  // -1 is the explicit sentinel for a newly created/rotated session with 0 completed turns synced,
+  // distinct from NULL (legacy pre-0061 rows that use assistant-turn watermark inference).
+  if (typeof value === 'number' && Number.isInteger(value) && value >= -1) {
     return value
   }
   return undefined

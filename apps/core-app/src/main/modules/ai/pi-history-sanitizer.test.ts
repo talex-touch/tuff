@@ -365,4 +365,71 @@ describe('pi-history-sanitizer', () => {
     expect(crossJson).not.toContain('anth_sig_keep_same_vendor')
     expect(crossJson).not.toContain('anth_redacted_opaque_data')
   })
+
+  it('drops orphaned toolResult after skipped errored/aborted assistant turn, omits empty cross-vendor assistant turns, and maps codex providers to openai-responses', () => {
+    expect(resolveProviderApiFamily({ providerId: 'codex-cli', model: 'gpt-5' })).toEqual({
+      provider: 'openai',
+      api: 'openai-responses'
+    })
+    expect(resolveProviderApiFamily({ providerId: 'codex-config', model: 'o3' })).toEqual({
+      provider: 'openai',
+      api: 'openai-responses'
+    })
+    expect(resolveProviderApiFamily({ providerId: 'openai-codex', model: 'gpt-5' })).toEqual({
+      provider: 'openai',
+      api: 'openai-responses'
+    })
+
+    const openaiFamily = resolveProviderApiFamily({ providerId: 'openai', model: 'gpt-5.6' })
+    const result = sanitizePiHistoryMessagesForTarget(
+      [
+        { role: 'user', content: [{ type: 'text', text: 'Inspect files' }] },
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          api: 'anthropic-messages',
+          model: 'claude-sonnet-4-5',
+          stopReason: 'stop',
+          content: [{ type: 'redacted_thinking', data: 'opaque_only_block' }]
+        },
+        {
+          role: 'assistant',
+          provider: 'anthropic',
+          api: 'anthropic-messages',
+          model: 'claude-sonnet-4-5',
+          stopReason: 'aborted',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'toolu_aborted_01',
+              name: 'file.read',
+              arguments: { path: 'secret.ts' }
+            }
+          ]
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'toolu_aborted_01',
+          toolName: 'file.read',
+          content: [{ type: 'text', text: 'orphaned tool output' }]
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'toolu_never_called',
+          toolName: 'file.read',
+          content: [{ type: 'text', text: 'ghost output' }]
+        },
+        { role: 'user', content: [{ type: 'text', text: 'Try again' }] }
+      ],
+      openaiFamily
+    )
+
+    expect(result.stats.skippedErroredTurns).toBe(1)
+    expect(result.stats.droppedRedactedBlocks).toBe(1)
+    expect(result.stats.droppedOrphanedToolResults).toBe(2)
+    expect(result.messages.map((m) => m.role)).toEqual(['user', 'user'])
+    expect(JSON.stringify(result.messages)).not.toContain('toolu_aborted_01')
+    expect(JSON.stringify(result.messages)).not.toContain('orphaned tool output')
+    expect(JSON.stringify(result.messages)).not.toContain('opaque_only_block')
+  })
 })

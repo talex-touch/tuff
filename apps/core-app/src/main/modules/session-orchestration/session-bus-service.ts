@@ -1445,22 +1445,32 @@ export class SessionBusService {
       requestedStatus === 'handed_off'
 
     if (!needsProjectedStatusFilter) {
+      const requestedLimit =
+        typeof scopedRequest.limit === 'number' &&
+        Number.isFinite(scopedRequest.limit) &&
+        scopedRequest.limit > 0
+          ? Math.min(500, Math.floor(scopedRequest.limit))
+          : 100
       const [sessionRecords, tasks] = await Promise.all([
-        this.store.listSessionRecords({ ...scopedRequest, offset }),
+        this.store.listSessionRecords({
+          ...scopedRequest,
+          limit: undefined,
+          offset: undefined,
+          unbounded: true
+        }),
         fetchTasks()
       ])
       const visibleRecords = sessionRecords.filter(canSee)
       const allSessions = await this.buildSessionSummariesBatch(visibleRecords)
-      const sessions = requestedStatus
+      const filteredSessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
         : allSessions
+      const page = filteredSessions.slice(offset, offset + requestedLimit)
+      const hasMore = offset + page.length < filteredSessions.length
       return {
-        sessions: redactSessions(sessions),
+        sessions: redactSessions(page),
         tasks,
-        nextCursor:
-          scopedRequest.limit && sessions.length >= scopedRequest.limit
-            ? String(offset + sessions.length)
-            : null
+        nextCursor: hasMore ? String(offset + page.length) : null
       }
     }
 
@@ -1554,39 +1564,50 @@ export class SessionBusService {
         ).values()
       )
     )
+    const secrets = this.getSecrets()
     const normalizedQuery = request.query.trim().toLocaleLowerCase()
     const messageMatches = await Promise.all(
       summaries.map(async (session) => {
         const messages = await this.store.listConversationMessages(session.sessionId)
         return messages.some((message) =>
-          redactOrchestrationText(message.content, this.getSecrets())
+          redactOrchestrationText(message.content, secrets)
             .text.toLocaleLowerCase()
             .includes(normalizedQuery)
         )
       })
     )
     const sessions = summaries
-      .filter(
-        (session, index) =>
-          (searchedIds.has(session.sessionId) &&
-            !messageMatches[index] &&
-            (session.title.toLocaleLowerCase().includes(normalizedQuery) ||
-              session.worktreeBranch?.toLocaleLowerCase().includes(normalizedQuery) ||
-              messageMatches[index])) ||
-          messageMatches[index] ||
-          session.title.toLocaleLowerCase().includes(normalizedQuery) ||
-          session.worktreeBranch?.toLocaleLowerCase().includes(normalizedQuery)
-      )
-      .slice(0, Math.min(50, request.limit ?? 50))
-    return {
-      sessions: sessions.map((session) => ({
-        ...session,
-        title: redactOrchestrationText(session.title, this.getSecrets()).text,
-        worktreeBranch: session.worktreeBranch
-          ? redactOrchestrationText(session.worktreeBranch, this.getSecrets()).text
+      .map((session, index) => {
+        const titleResult = redactOrchestrationText(session.title, secrets)
+        const branchResult = session.worktreeBranch
+          ? redactOrchestrationText(session.worktreeBranch, secrets)
           : null
-      }))
-    }
+        const redactedTitle = titleResult.text
+        const redactedBranch = branchResult ? branchResult.text : null
+        const titleMatches = redactedTitle.toLocaleLowerCase().includes(normalizedQuery)
+        const branchMatches = redactedBranch?.toLocaleLowerCase().includes(normalizedQuery) ?? false
+        const rawTitleOracleOnly =
+          titleResult.redacted &&
+          !titleMatches &&
+          session.title.toLocaleLowerCase().includes(normalizedQuery)
+        const matched =
+          messageMatches[index] ||
+          titleMatches ||
+          branchMatches ||
+          (searchedIds.has(session.sessionId) && !rawTitleOracleOnly)
+        return {
+          matched,
+          session: {
+            ...session,
+            title: redactedTitle,
+            worktreeBranch: redactedBranch
+          }
+        }
+      })
+      .filter((entry) => entry.matched)
+      .slice(0, Math.min(50, request.limit ?? 50))
+      .map((entry) => entry.session)
+    return { sessions }
   }
 
   async readSession(
@@ -1682,17 +1703,23 @@ export class SessionBusService {
           )
         : (() => {
             let start = Math.max(0, beforePosition - boundedMaxChars)
-            while (start > 0 && start < redacted.length) {
+            if (start > 0 && start < beforePosition) {
               const code = redacted.charCodeAt(start)
               const prev = redacted.charCodeAt(start - 1)
-              if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) start -= 1
+              if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+                start += 1
+              }
+            }
+            while (start < beforePosition) {
               const candidate = redacted.slice(start, beforePosition)
               if (
                 Buffer.byteLength(candidate, 'utf8') <=
                 ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
-              )
+              ) {
                 break
-              start += 1
+              }
+              const code = redacted.charCodeAt(start)
+              start += code >= 0xd800 && code <= 0xdbff && start + 1 < beforePosition ? 2 : 1
             }
             return {
               content: redacted.slice(start, beforePosition),
@@ -1750,22 +1777,31 @@ export class SessionBusService {
       const latest = await this.store.getSessionRecord(sessionId)
       return Boolean(latest?.state === 'working' && latest.activeRunId === runId)
     }
+    if (signal?.aborted) {
+      throw new DOMException('The wait was aborted', 'AbortError')
+    }
     let active = await hasWork()
     while (active && this.clock.now() - startedAt < timeoutMs) {
       if (signal?.aborted) throw new DOMException('The wait was aborted', 'AbortError')
       await new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
         const wake = () => {
+          if (timer !== undefined) clearTimeout(timer)
           this.waiters.delete(wake)
           signal?.removeEventListener('abort', abort)
           resolve()
         }
         const abort = () => {
+          if (timer !== undefined) clearTimeout(timer)
           this.waiters.delete(wake)
           reject(new DOMException('The wait was aborted', 'AbortError'))
         }
         this.waiters.add(wake)
         signal?.addEventListener('abort', abort, { once: true })
-        setTimeout(wake, Math.min(250, Math.max(1, timeoutMs - (this.clock.now() - startedAt))))
+        timer = setTimeout(
+          wake,
+          Math.min(250, Math.max(1, timeoutMs - (this.clock.now() - startedAt)))
+        )
       })
       active = await hasWork()
     }

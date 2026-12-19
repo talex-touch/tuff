@@ -99,7 +99,7 @@ export interface ConversationTurnMeta {
     toModel?: string
     fromLabel: string
     toLabel: string
-    kind: 'cli_switch' | 'provider_switch'
+    kind: 'cli_switch' | 'provider_switch' | 'cli_recovery'
     mode: 'portable' | 'delta' | 'pi_replay' | 'native'
     summary: string
     syncedFromSeq?: number

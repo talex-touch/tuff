@@ -99,7 +99,8 @@ import {
   findPreviousExecutorLabel,
   formatExecutorDisplayLabel,
   getLatestHistorySeq,
-  resolveCliHandoffWindow
+  resolveCliHandoffWindow,
+  UNSYNCED_HANDOFF_WATERMARK_SEQ
 } from './portable-handoff'
 
 const cliHostLog = createLogger('Intelligence').child('CliAgentRuntimeHost')
@@ -811,12 +812,28 @@ export class CliAgentRuntimeHost {
     provider: LocalAiCliProviderId,
     seq: number
   ): void {
-    if (!conversationId || !Number.isInteger(seq) || seq < 0) return
+    if (!conversationId || !Number.isInteger(seq) || seq < UNSYNCED_HANDOFF_WATERMARK_SEQ) return
     const key = this.watermarkKey(conversationId, provider)
     const prev = this.syncedWatermarkByKey.get(key)
     const next = prev !== undefined ? Math.max(prev, seq) : seq
     this.syncedWatermarkByKey.delete(key)
     this.syncedWatermarkByKey.set(key, next)
+    while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
+      const oldest = this.syncedWatermarkByKey.keys().next().value
+      if (oldest === undefined) break
+      this.syncedWatermarkByKey.delete(oldest)
+    }
+  }
+
+  private setSyncedWatermarkExact(
+    conversationId: string,
+    provider: LocalAiCliProviderId,
+    seq: number
+  ): void {
+    if (!conversationId || !Number.isInteger(seq) || seq < UNSYNCED_HANDOFF_WATERMARK_SEQ) return
+    const key = this.watermarkKey(conversationId, provider)
+    this.syncedWatermarkByKey.delete(key)
+    this.syncedWatermarkByKey.set(key, seq)
     while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
       const oldest = this.syncedWatermarkByKey.keys().next().value
       if (oldest === undefined) break
@@ -2103,6 +2120,7 @@ export class CliAgentRuntimeHost {
       totalTokens: 0
     }
     let runSucceeded = false
+    let hasNativeSession = false
     let runError: unknown = null
     let auditErrorCode: string | undefined
 
@@ -2228,7 +2246,6 @@ export class CliAgentRuntimeHost {
       const poolKey = conversationId ? this.poolKey(conversationId, kind) : ''
 
       const controller = new AbortController()
-      let hasNativeSession = false
       let activeSessionClient: CliRuntimeClient | null = null
       const freshContext =
         runtimeOptions?.freshContext === true || requestMetadata.freshContext === true
@@ -2267,7 +2284,7 @@ export class CliAgentRuntimeHost {
           if (
             typeof inMemorySeq === 'number' &&
             Number.isInteger(inMemorySeq) &&
-            inMemorySeq >= 0
+            inMemorySeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
           ) {
             candidateBaseline = inMemorySeq
           } else if (this.sessionStore && conversationId) {
@@ -2277,7 +2294,7 @@ export class CliAgentRuntimeHost {
             if (
               typeof storedMeta?.syncedThroughMessageSeq === 'number' &&
               Number.isInteger(storedMeta.syncedThroughMessageSeq) &&
-              storedMeta.syncedThroughMessageSeq >= 0
+              storedMeta.syncedThroughMessageSeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
             ) {
               candidateBaseline = storedMeta.syncedThroughMessageSeq
             }
@@ -2376,10 +2393,15 @@ export class CliAgentRuntimeHost {
             const dbWatermark =
               typeof stored.syncedThroughMessageSeq === 'number' &&
               Number.isInteger(stored.syncedThroughMessageSeq) &&
-              stored.syncedThroughMessageSeq >= 0
+              stored.syncedThroughMessageSeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
                 ? stored.syncedThroughMessageSeq
                 : null
-            if (memWatermark !== undefined && dbWatermark !== null) {
+            if (
+              memWatermark === UNSYNCED_HANDOFF_WATERMARK_SEQ ||
+              dbWatermark === UNSYNCED_HANDOFF_WATERMARK_SEQ
+            ) {
+              persistedWatermark = UNSYNCED_HANDOFF_WATERMARK_SEQ
+            } else if (memWatermark !== undefined && dbWatermark !== null) {
               persistedWatermark = Math.max(memWatermark, dbWatermark)
             } else if (memWatermark !== undefined) {
               persistedWatermark = memWatermark
@@ -2688,6 +2710,15 @@ export class CliAgentRuntimeHost {
           handoffWindow.entries.length > 0 ? handoffWindow.entries : payload.history,
           workspace?.previousTurnMeta
         )
+        const prevProfileId = workspace?.previousTurnMeta?.profileId
+        const prevKind = resolveCliProfileKind(prevProfileId)
+        const isSameRuntimeRecovery =
+          handoffWindow.mode === 'portable' &&
+          (prevKind === kind ||
+            (Boolean(prevProfileId) && prevProfileId === payload.profile.id) ||
+            (!prevProfileId &&
+              !workspace?.previousTurnMeta?.provider &&
+              previousLabel === targetLabel))
         const handoff = buildCliHandoffPrompt({
           mode: handoffWindow.mode,
           allHistory: payload.history,
@@ -2695,6 +2726,7 @@ export class CliAgentRuntimeHost {
           targetKind: kind,
           targetLabel,
           previousLabel,
+          isSameRuntimeRecovery,
           gitStateDigest,
           dynamicSecrets
         })
@@ -2707,15 +2739,18 @@ export class CliAgentRuntimeHost {
             mode: handoffWindow.mode,
             fromLabel: previousLabel,
             toLabel: targetLabel,
-            ...(workspace?.previousTurnMeta?.profileId
-              ? { fromProfileId: workspace.previousTurnMeta.profileId }
-              : {}),
+            ...(prevProfileId ? { fromProfileId: prevProfileId } : {}),
             toProfileId: payload.profile.id,
             ...(workspace?.previousTurnMeta?.provider
               ? { fromProvider: workspace.previousTurnMeta.provider }
               : {}),
             toProvider: providerId,
+            ...(workspace?.previousTurnMeta?.model
+              ? { fromModel: workspace.previousTurnMeta.model }
+              : {}),
+            ...(preferredModel ? { toModel: preferredModel } : {}),
             toKind: kind,
+            isSameRuntimeRecovery,
             ...(handoffWindow.baselineSeq !== null
               ? { syncedFromSeq: handoffWindow.baselineSeq }
               : {}),
@@ -2985,7 +3020,10 @@ export class CliAgentRuntimeHost {
       }
 
       // Advance per-(conversationId, provider) sync watermark ONLY on clean run completion so
-      // cancelled/failed turns never skip delta turns on retry.
+      // cancelled/failed turns never skip delta turns on retry. If a brand-new/rotated session
+      // (`!hasNativeSession`) fails/cancels before completing its first turn, persist explicit `-1`
+      // ("0 synced", distinct from legacy NULL) so retries deliver a full Portable Handoff instead
+      // of triggering legacy NULL watermark inference.
       const providerForStore = localAiCliProviderForKind(kind)
       let completedWatermarkSeq: number | undefined
       if (runSucceeded) {
@@ -3013,6 +3051,18 @@ export class CliAgentRuntimeHost {
                 ? Math.max(pooledEntry.syncedThroughMessageSeq, completedWatermarkSeq)
                 : completedWatermarkSeq
           }
+        }
+      } else if (!hasNativeSession && session) {
+        completedWatermarkSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+        if (conversationId) {
+          this.setSyncedWatermarkExact(
+            conversationId,
+            providerForStore,
+            UNSYNCED_HANDOFF_WATERMARK_SEQ
+          )
+        }
+        if (pooledEntry) {
+          pooledEntry.syncedThroughMessageSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
         }
       }
 

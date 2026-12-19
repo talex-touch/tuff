@@ -14,6 +14,8 @@ const execFileAsync = promisify(execFile)
 
 export const DEFAULT_PORTABLE_HANDOFF_MAX_BYTES = 24 * 1024
 export const DEFAULT_DELTA_HANDOFF_MAX_BYTES = 16 * 1024
+export const DEFAULT_DELTA_OVERHEAD_RESERVE_BYTES = 4608
+export const UNSYNCED_HANDOFF_WATERMARK_SEQ = -1
 export const DEFAULT_HANDOFF_OBJECTIVE_MAX_BYTES = 2 * 1024
 export const DEFAULT_HANDOFF_GIT_DIGEST_MAX_BYTES = 4 * 1024
 export const DEFAULT_PORTABLE_TOOL_SUMMARY_MAX_BYTES = 4 * 1024
@@ -62,9 +64,74 @@ const OPAQUE_TEXT_PATTERNS: readonly RegExp[] = [
   /<redacted_thinking\b[^>]*>[\s\S]*?<\/redacted_thinking>/gi,
   /<thinking_signature\b[^>]*>[\s\S]*?<\/thinking_signature>/gi,
   /<thought_signature\b[^>]*>[\s\S]*?<\/thought_signature>/gi,
-  /"(?:encrypted_content|encryptedContent|thinkingSignature|thinking_signature|thoughtSignature|thought_signature|redacted_thinking|redactedThinking|reasoning_signature|reasoningSignature)"\s*:\s*"(?:\\.|[^"\\])*"\s*,?/g,
-  /"(?:reasoning_details|reasoningDetails)"\s*:\s*(?:\[[\s\S]*?\]|\{[\s\S]*?\})\s*,?/g
+  /"(?:encrypted_content|encryptedContent|thinkingSignature|thinking_signature|thoughtSignature|thought_signature|redacted_thinking|redactedThinking|reasoning_signature|reasoningSignature)"\s*:\s*"(?:\\.|[^"\\])*"\s*,?/g
 ]
+
+const BALANCED_OPAQUE_JSON_PROP_PATTERN = /"(?:reasoning_details|reasoningDetails)"\s*:\s*/g
+
+/**
+ * Strips JSON properties whose values are arbitrarily nested objects/arrays (e.g.
+ * `"reasoning_details": [{"type": "...", "nested": [1, 2]}]`) using a balanced scanner that
+ * respects quoted strings and escapes.
+ */
+function stripBalancedOpaqueJsonProperties(text: string): string {
+  if (!text.includes('reasoning_details') && !text.includes('reasoningDetails')) return text
+  BALANCED_OPAQUE_JSON_PROP_PATTERN.lastIndex = 0
+  let result = ''
+  let cursor = 0
+  let match: RegExpExecArray | null
+  while ((match = BALANCED_OPAQUE_JSON_PROP_PATTERN.exec(text)) !== null) {
+    const start = match.index
+    if (start < cursor) continue
+    let valueIdx = start + match[0].length
+    const openChar = text[valueIdx]
+    if (openChar !== '[' && openChar !== '{') {
+      continue
+    }
+    const closeChar = openChar === '[' ? ']' : '}'
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let endIdx = -1
+    for (let i = valueIdx; i < text.length; i += 1) {
+      const ch = text[i]!
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === openChar) {
+        depth += 1
+      } else if (ch === closeChar) {
+        depth -= 1
+        if (depth === 0) {
+          endIdx = i + 1
+          break
+        }
+      }
+    }
+    if (endIdx === -1) {
+      // Unterminated container: strip through end of string fail-closed so no opaque payload leaks.
+      result += text.slice(cursor, start)
+      cursor = text.length
+      break
+    }
+    while (endIdx < text.length && /\s/.test(text[endIdx]!)) endIdx += 1
+    if (text[endIdx] === ',') endIdx += 1
+    result += text.slice(cursor, start)
+    cursor = endIdx
+    BALANCED_OPAQUE_JSON_PROP_PATTERN.lastIndex = cursor
+  }
+  result += text.slice(cursor)
+  return result
+}
 
 export type CliHandoffMode = 'none' | 'portable' | 'delta'
 
@@ -87,6 +154,8 @@ export interface BuildCliHandoffPromptInput {
   targetKind: CliRuntimeKind
   targetLabel?: string
   previousLabel?: string
+  /** True when re-hydrating a cold session for the SAME CLI runtime (not a cross-CLI switch). */
+  isSameRuntimeRecovery?: boolean
   gitStateDigest?: string | null
   dynamicSecrets?: readonly string[]
   maxBytes?: number
@@ -169,7 +238,7 @@ export function boundedUtf8Tail(
  */
 export function stripOpaqueVendorReasoningText(text: string): string {
   if (!text) return ''
-  let cleaned = text
+  let cleaned = stripBalancedOpaqueJsonProperties(text)
   for (const pattern of OPAQUE_TEXT_PATTERNS) {
     pattern.lastIndex = 0
     cleaned = cleaned.replace(pattern, '')
@@ -399,9 +468,15 @@ function estimateRawDeltaBytes(
   gitStateDigest: string | null | undefined,
   dynamicSecrets: readonly string[]
 ): number {
-  let total = gitStateDigest
-    ? Buffer.byteLength(sanitizeHandoffText(gitStateDigest, dynamicSecrets).text, 'utf8')
-    : 0
+  // When pre-checking before collecting git state (`gitStateDigest === undefined`), reserve
+  // ~4.5 KiB for the git digest cap (4 KiB) + envelope/headings so 12-15.5 KiB deltas promote
+  // cleanly to a fresh Portable Handoff instead of silently truncating.
+  let total =
+    gitStateDigest === undefined
+      ? DEFAULT_DELTA_OVERHEAD_RESERVE_BYTES
+      : (gitStateDigest
+          ? Buffer.byteLength(sanitizeHandoffText(gitStateDigest, dynamicSecrets).text, 'utf8')
+          : 0) + 512
   for (const entry of entries) {
     total += Buffer.byteLength(sanitizeHandoffText(entry.text, dynamicSecrets).text, 'utf8') + 24
     for (const tool of entry.toolSummaries ?? []) {
@@ -446,7 +521,10 @@ export function resolveCliHandoffWindow(params: {
     }
   }
 
-  if (!params.hasNativeSession) {
+  if (
+    !params.hasNativeSession ||
+    params.syncedThroughMessageSeq === UNSYNCED_HANDOFF_WATERMARK_SEQ
+  ) {
     return {
       mode: 'portable',
       entries: indexed.map((item) => item.entry),
@@ -558,17 +636,21 @@ function formatTranscriptEntry(
 ): { line: string; redacted: boolean } {
   const safeText = sanitizeHandoffText(entry.text, dynamicSecrets)
   if (!safeText.text) return { line: '', redacted: safeText.redacted }
-  const roleTag =
-    entry.role === 'assistant' && (entry.provider || entry.profileId)
-      ? `assistant (${formatExecutorDisplayLabel({
-          profileId: entry.profileId,
-          provider: entry.provider,
-          model: entry.model
-        })})`
-      : entry.role
+  let roleTag: string = entry.role
+  let labelRedacted = false
+  if (entry.role === 'assistant' && (entry.provider || entry.profileId)) {
+    const rawLabel = formatExecutorDisplayLabel({
+      profileId: entry.profileId,
+      provider: entry.provider,
+      model: entry.model
+    })
+    const safeLabel = sanitizeHandoffText(rawLabel, dynamicSecrets)
+    labelRedacted = safeLabel.redacted
+    roleTag = `assistant (${safeLabel.text || 'assistant'})`
+  }
   return {
     line: `${roleTag}: ${safeText.text}`,
-    redacted: safeText.redacted
+    redacted: safeText.redacted || labelRedacted
   }
 }
 
@@ -585,17 +667,23 @@ export function buildCliHandoffPrompt(
     (input.mode === 'portable'
       ? DEFAULT_PORTABLE_HANDOFF_MAX_BYTES
       : DEFAULT_DELTA_HANDOFF_MAX_BYTES)
-  const targetLabel = input.targetLabel || formatExecutorDisplayLabel({ kind: input.targetKind })
-  const previousLabel =
+  const rawTargetLabel = input.targetLabel || formatExecutorDisplayLabel({ kind: input.targetKind })
+  const rawPreviousLabel =
     input.previousLabel ||
     findPreviousExecutorLabel(input.entries.length ? input.entries : input.allHistory)
+  const safeTarget = sanitizeHandoffText(rawTargetLabel, dynamicSecrets)
+  const safePrevious = sanitizeHandoffText(rawPreviousLabel, dynamicSecrets)
+  const targetLabel = safeTarget.text || formatExecutorDisplayLabel({ kind: input.targetKind })
+  const previousLabel = safePrevious.text || 'Previous Runtime'
 
-  let anyRedacted = false
+  let anyRedacted = safeTarget.redacted || safePrevious.redacted
   let anyTruncated = false
 
   const headerLine =
     input.mode === 'portable'
-      ? `[Tuff Portable Handoff — Switched from ${previousLabel} -> ${targetLabel}]`
+      ? input.isSameRuntimeRecovery
+        ? `[Tuff Portable Handoff — Resuming ${targetLabel} context]`
+        : `[Tuff Portable Handoff — Switched from ${previousLabel} -> ${targetLabel}]`
       : `[Tuff Delta Handoff — Syncing ${input.entries.length} missed message(s) from ${previousLabel} -> ${targetLabel}]`
 
   const guidanceLine =

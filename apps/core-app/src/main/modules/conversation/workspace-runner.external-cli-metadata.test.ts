@@ -680,4 +680,212 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
 
     await runner.close()
   })
+
+  it('preserves fromModel/toModel on switch, avoids false Switched-from-X->X on same-CLI cold recovery, and preserves >320B tool summaries for redact-before-truncate', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+
+    const capturedWorkspaces: Array<Record<string, unknown>> = []
+    const dynamicTokenAcross320 = 'tuff_dyn_token_across_320_boundary_ABCDEF123456'
+    const longToolOutput = `${'P'.repeat(305)}${dynamicTokenAcross320} trailing`
+
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown) => Promise<void>
+        }
+      ) => {
+        capturedWorkspaces.push(workspace as unknown as Record<string, unknown>)
+        const idx = capturedWorkspaces.length
+        if (idx === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'tool_execution_start',
+            level: 'info',
+            payload: { toolCallId: 'tc-long', toolName: 'system.exec', args: { cmd: 'env' } }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'tool_execution_end',
+            level: 'info',
+            payload: { toolCallId: 'tc-long', toolName: 'system.exec', result: longToolOutput }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Turn 1 Claude' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-rec-1',
+            status: 'completed',
+            output: 'Turn 1 Claude',
+            updatedAt: Date.now()
+          })
+          return
+        }
+        if (idx === 2) {
+          // Same-CLI cold recovery on Claude -> must NOT emit cliSwitch or "Switched from Claude Code -> Claude Code".
+          await workspace.onEvent?.({
+            runId: 'run-rec-2',
+            type: 'provider_handoff',
+            level: 'info',
+            payload: {
+              mode: 'portable',
+              fromLabel: 'Claude Code',
+              toLabel: 'Claude Code',
+              fromProfileId: 'profile:cli:claude',
+              toProfileId: 'profile:cli:claude',
+              fromProvider: 'claude-cli',
+              toProvider: 'claude-cli',
+              toKind: 'claude',
+              isSameRuntimeRecovery: true,
+              at: 1787702400010
+            }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-2',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Turn 2 Claude recovered' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-rec-2',
+            status: 'completed',
+            output: 'Turn 2 Claude recovered',
+            updatedAt: Date.now()
+          })
+          return
+        }
+        // Turn 3: real switch Claude -> Codex where provider_handoff omits fromModel/toModel -> preserved from assembler!
+        await workspace.onEvent?.({
+          runId: 'run-rec-3',
+          type: 'provider_handoff',
+          level: 'info',
+          payload: {
+            mode: 'portable',
+            fromLabel: 'Claude Code',
+            toLabel: 'Codex',
+            fromProfileId: 'profile:cli:claude',
+            toProfileId: 'profile:cli:codex',
+            fromProvider: 'claude-cli',
+            toProvider: 'codex-cli',
+            toKind: 'codex',
+            at: 1787702400020
+          }
+        })
+        await workspace.onEvent?.({
+          runId: 'run-rec-3',
+          type: 'text',
+          level: 'info',
+          payload: { delta: 'Turn 3 Codex' }
+        })
+        await workspace.onRunResult?.({
+          id: 'run-rec-3',
+          status: 'completed',
+          output: 'Turn 3 Codex',
+          updatedAt: Date.now()
+        })
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      model: 'claude-sonnet-4-5'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-1',
+      text: 'Step 1',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
+    })
+    for (let i = 0; i < 40 && capturedWorkspaces.length < 1; i += 1)
+      await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Turn 2: same-CLI recovery
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-2',
+      text: 'Step 2',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
+    })
+    for (let i = 0; i < 40 && capturedWorkspaces.length < 2; i += 1)
+      await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Tool summary in Turn 2 history kept complete dynamic token past byte 320 so portable-handoff can redact before truncating.
+    const t2History = capturedWorkspaces[1]!.history as Array<{
+      role: string
+      toolSummaries?: Array<{ summary?: string }>
+    }>
+    expect(t2History[1]?.toolSummaries?.[0]?.summary).toContain(dynamicTokenAcross320)
+
+    const afterT2 = await getConversation('conv-ext-meta-1')
+    const recoveredMsg = afterT2?.messages.find((m) => m.seq === 3)
+    expect(recoveredMsg?.meta?.providerHandoff).toMatchObject({
+      kind: 'cli_recovery',
+      summary: 'Resumed Claude Code context',
+      mode: 'portable'
+    })
+    expect(recoveredMsg?.meta?.cliSwitch).toBeUndefined()
+
+    // Turn 3: cross-CLI switch preserving fromModel & toModel
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex',
+      model: 'gpt-5.4'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-3',
+      text: 'Step 3',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex', model: 'gpt-5.4' }
+    })
+    for (let i = 0; i < 40 && capturedWorkspaces.length < 3; i += 1)
+      await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setTimeout(r, 40))
+
+    const afterT3 = await getConversation('conv-ext-meta-1')
+    const switchedMsg = afterT3?.messages.find((m) => m.seq === 5)
+    expect(switchedMsg?.meta?.providerHandoff).toMatchObject({
+      kind: 'cli_switch',
+      summary: 'Switched from Claude Code -> Codex',
+      fromModel: 'claude-sonnet-4-5',
+      toModel: 'gpt-5.4'
+    })
+    expect(switchedMsg?.meta?.cliSwitch).toMatchObject({
+      from: 'Claude Code',
+      to: 'Codex'
+    })
+
+    await runner.close()
+  })
 })

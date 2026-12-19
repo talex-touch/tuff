@@ -14,7 +14,8 @@ import {
   resolveCliHandoffWindow,
   sanitizeHandoffText,
   stripOpaqueVendorReasoningFields,
-  stripOpaqueVendorReasoningText
+  stripOpaqueVendorReasoningText,
+  UNSYNCED_HANDOFF_WATERMARK_SEQ
 } from './portable-handoff'
 
 const execFileAsync = promisify(execFile)
@@ -354,5 +355,79 @@ describe('portable-handoff', () => {
     expect(digest!).toContain('M app.ts')
     expect(digest!).toContain('?? notes.md')
     expect(digest!).toContain('app.ts')
+  })
+
+  it('handles explicit -1 unsynced watermark, 4.5 KiB delta overhead reserve, nested reasoning_details, label redaction, and same-CLI recovery headers', () => {
+    const history: AiSessionHistoryMessage[] = [
+      { role: 'user', text: 'Original goal', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant',
+        text: 'Claude turn 1',
+        createdAt: 2,
+        seq: 1,
+        provider: 'claude-cli',
+        profileId: 'profile:cli:claude'
+      },
+      { role: 'user', text: 'Codex turn 2', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant',
+        text: 'B'.repeat(13 * 1024),
+        createdAt: 4,
+        seq: 3,
+        provider: 'codex-cli',
+        profileId: 'profile:cli:codex'
+      }
+    ]
+
+    // Explicit -1 ("failed fresh session with 0 synced") must bypass legacy NULL inference and emit portable handoff.
+    const unsyncedWindow = resolveCliHandoffWindow({
+      history,
+      hasNativeSession: true,
+      targetKind: 'claude',
+      syncedThroughMessageSeq: UNSYNCED_HANDOFF_WATERMARK_SEQ
+    })
+    expect(unsyncedWindow.mode).toBe('portable')
+    expect(unsyncedWindow.entries.map((e) => e.seq)).toEqual([0, 1, 2, 3])
+    expect(unsyncedWindow.baselineSeq).toBeNull()
+
+    // 13 KiB delta + 4.5 KiB reserved git-digest/envelope overhead > 16 KiB -> promotes cleanly before git spawn.
+    const preCheck = resolveCliHandoffWindow({
+      history,
+      hasNativeSession: true,
+      targetKind: 'claude',
+      syncedThroughMessageSeq: 1
+    })
+    expect(preCheck.mode).toBe('delta')
+    expect(preCheck.deltaExceedsBudget).toBe(true)
+
+    // Nested reasoning_details arrays/objects with brackets inside quoted strings are completely stripped.
+    const nested =
+      'Prefix {"reasoning_details":[{"type":"encrypted","chunks":["a]b","c}d"],"meta":{"nested":[1,[2,3]]}}],"visible":"ok"} Suffix'
+    const stripped = stripOpaqueVendorReasoningText(nested)
+    expect(stripped).toContain('Prefix')
+    expect(stripped).toContain('"visible":"ok"')
+    expect(stripped).toContain('Suffix')
+    expect(stripped).not.toContain('reasoning_details')
+    expect(stripped).not.toContain('encrypted')
+    expect(stripped).not.toContain('[2,3]')
+
+    // Same-CLI cold recovery uses recovery wording (no false "Switched from X -> X") and redacts sensitive labels.
+    const secretInModel = 'tuff_secret_custom_model_token_999'
+    const recovered = buildCliHandoffPrompt({
+      mode: 'portable',
+      allHistory: history.slice(0, 2),
+      entries: history.slice(0, 2),
+      targetKind: 'claude',
+      targetLabel: `Claude Code (${secretInModel})`,
+      previousLabel: `Claude Code (${secretInModel})`,
+      isSameRuntimeRecovery: true,
+      dynamicSecrets: [secretInModel]
+    })
+    expect(recovered.redacted).toBe(true)
+    expect(recovered.text).toContain(
+      '[Tuff Portable Handoff — Resuming Claude Code ([REDACTED]) context]'
+    )
+    expect(recovered.text).not.toContain('Switched from')
+    expect(recovered.text).not.toContain(secretInModel)
   })
 })

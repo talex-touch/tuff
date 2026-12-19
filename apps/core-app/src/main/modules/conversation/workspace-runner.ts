@@ -267,8 +267,11 @@ function extractMessageToolSummaries(
           : typeof part.input === 'string' && part.input.trim()
             ? part.input.trim()
             : ''
+    // Keep a generous pre-redaction window (4 KiB) so `portable-handoff.ts` always runs
+    // `sanitizeHandoffText(..., dynamicSecrets)` on complete dynamic tokens BEFORE truncating
+    // each tool summary line to 320 bytes.
     const summary = rawDetail
-      ? boundedUtf8Text(sanitizeRecoveryText(rawDetail, true).replace(/\s+/g, ' ').trim(), 320)
+      ? boundedUtf8Text(sanitizeRecoveryText(rawDetail, true).replace(/\s+/g, ' ').trim(), 4096)
       : undefined
     summaries.push({
       name,
@@ -1758,6 +1761,7 @@ export class ConversationWorkspaceRunner {
     const hadSuspended = slot.assembler.hasApprovalSuspendedTools
     let needsSnapshot = false
     if (event.type === 'provider_handoff') {
+      const existing = slot.assembler.getProviderHandoff()
       const rawMode = readString('mode')
       const mode: WorkspaceProviderHandoffMeta['mode'] =
         rawMode === 'delta'
@@ -1767,14 +1771,24 @@ export class ConversationWorkspaceRunner {
             : rawMode === 'pi_replay'
               ? 'pi_replay'
               : 'native'
-      const fromLabel = readString('fromLabel') || 'Previous Runtime'
-      const toLabel = readString('toLabel') || readString('toKind') || 'CLI'
-      const fromProfileId = readString('fromProfileId')
-      const toProfileId = readString('toProfileId') || slot.turn.input.settings.profileId || ''
-      const fromProvider = readString('fromProvider')
-      const toProvider = readString('toProvider')
+      const fromLabel = readString('fromLabel') || existing?.fromLabel || 'Previous Runtime'
+      const toLabel = readString('toLabel') || existing?.toLabel || readString('toKind') || 'CLI'
+      const fromProfileId = readString('fromProfileId') ?? existing?.fromProfileId
+      const toProfileId =
+        readString('toProfileId') ||
+        existing?.toProfileId ||
+        slot.turn.input.settings.profileId ||
+        ''
+      const fromProvider = readString('fromProvider') ?? existing?.fromProvider
+      const toProvider = readString('toProvider') ?? existing?.toProvider
+      const fromModel = readString('fromModel') ?? existing?.fromModel
+      const toModel = readString('toModel') ?? existing?.toModel ?? slot.turn.input.settings.model
       const toKind = readString('toKind')
       const fromKind = resolveCliProfileKind(fromProfileId) ?? undefined
+      const isSameRuntimeRecovery =
+        payload.isSameRuntimeRecovery === true ||
+        (Boolean(fromKind) && Boolean(toKind) && fromKind === toKind) ||
+        (Boolean(fromProfileId) && Boolean(toProfileId) && fromProfileId === toProfileId)
       const at =
         typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now()
       const syncedFromSeq =
@@ -1794,11 +1808,19 @@ export class ConversationWorkspaceRunner {
         toProfileId,
         ...(fromProvider ? { fromProvider } : {}),
         ...(toProvider ? { toProvider } : {}),
+        ...(fromModel ? { fromModel } : {}),
+        ...(toModel ? { toModel } : {}),
         fromLabel,
         toLabel,
-        kind: fromKind || toKind ? 'cli_switch' : 'provider_switch',
+        kind: isSameRuntimeRecovery
+          ? 'cli_recovery'
+          : fromKind || toKind
+            ? 'cli_switch'
+            : 'provider_switch',
         mode,
-        summary: `Switched from ${fromLabel} -> ${toLabel}`,
+        summary: isSameRuntimeRecovery
+          ? `Resumed ${toLabel} context`
+          : `Switched from ${fromLabel} -> ${toLabel}`,
         ...(syncedFromSeq !== undefined ? { syncedFromSeq } : {}),
         ...(syncedThroughSeq !== undefined ? { syncedThroughSeq } : {}),
         ...(unsyncedCount !== undefined ? { unsyncedCount } : {}),
@@ -1806,7 +1828,7 @@ export class ConversationWorkspaceRunner {
         at
       }
       const cliSwitchMeta: WorkspaceCliSwitchMeta | undefined =
-        fromKind || toKind
+        !isSameRuntimeRecovery && (fromKind || toKind)
           ? {
               from: fromLabel,
               to: toLabel,

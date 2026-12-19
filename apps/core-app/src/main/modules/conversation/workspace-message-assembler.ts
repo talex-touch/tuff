@@ -51,7 +51,7 @@ export interface WorkspaceProviderHandoffMeta {
   toModel?: string
   fromLabel: string
   toLabel: string
-  kind: 'cli_switch' | 'provider_switch'
+  kind: 'cli_switch' | 'provider_switch' | 'cli_recovery'
   mode: 'portable' | 'delta' | 'pi_replay' | 'native'
   summary: string
   syncedFromSeq?: number
@@ -276,6 +276,11 @@ export class WorkspaceMessageAssembler {
     this.providerActivity = true
   }
 
+  getProviderHandoff(): WorkspaceProviderHandoffMeta | undefined {
+    const raw = this.meta.providerHandoff
+    return raw && typeof raw === 'object' ? (raw as WorkspaceProviderHandoffMeta) : undefined
+  }
+
   /**
    * Attaches local-only timeline switch/handoff boundary metadata (`providerHandoff` and optional
    * `cliSwitch`) to the assistant message so UI and replays render `Switched from X -> Y` without
@@ -288,6 +293,8 @@ export class WorkspaceMessageAssembler {
     this.meta.providerHandoff = { ...handoff }
     if (cliSwitch) {
       this.meta.cliSwitch = { ...cliSwitch }
+    } else {
+      delete this.meta.cliSwitch
     }
   }
 
