@@ -888,4 +888,67 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
 
     await runner.close()
   })
+
+  it('reports live queued turns via hasQueuedSessionInput for orchestrated waitSession visibility', async () => {
+    const releaseFirstTurn = Promise.withResolvers<void>()
+    let turnCount = 0
+    mocks.executeWorkspace.mockImplementation(
+      async (_request: unknown, workspace: { onRunResult?: (r: unknown) => Promise<void> }) => {
+        turnCount += 1
+        if (turnCount === 1) {
+          await releaseFirstTurn.promise
+        }
+        await workspace.onRunResult?.({
+          id: `run-q-${turnCount}`,
+          status: 'completed',
+          output: `ok-${turnCount}`,
+          updatedAt: Date.now()
+        })
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(false)
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-q-1',
+      text: 'Active first turn',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    // Wait until turn 1 is active inside executeWorkspace, then submit a queued follow-up.
+    for (let i = 0; i < 40 && turnCount < 1; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(turnCount).toBe(1)
+
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-q-2',
+      text: 'Queued follow-up turn',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(true)
+
+    releaseFirstTurn.resolve()
+    for (
+      let i = 0;
+      i < 60 && (turnCount < 2 || (await runner.hasQueuedSessionInput('conv-ext-meta-1')));
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    expect(turnCount).toBe(2)
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(false)
+
+    await runner.close()
+  })
 })

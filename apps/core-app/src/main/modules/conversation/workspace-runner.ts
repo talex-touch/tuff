@@ -870,6 +870,13 @@ export class ConversationWorkspaceRunner {
     return turnId ? (this.orchestratedTurns.get(turnId)?.runId ?? null) : null
   }
 
+  async hasQueuedSessionInput(conversationId: string): Promise<boolean> {
+    const targetId = conversationId.trim()
+    if (!targetId) return false
+    const state = await this.service.get(targetId).catch(() => null)
+    return Boolean(state && Array.isArray(state.queue) && state.queue.length > 0)
+  }
+
   async pauseByRunId(runId: string): Promise<boolean> {
     const targetRunId = runId.trim()
     if (!targetRunId) return false

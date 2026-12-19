@@ -281,7 +281,11 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
         sessionId: session.session.sessionId,
         timeoutMs: 30_000
       })
-    ).resolves.toMatchObject({ settled: true, state: 'waiting_human' })
+    ).resolves.toMatchObject({
+      settled: false,
+      state: 'waiting_human',
+      next: expect.stringContaining('Waiting for human or parent guidance')
+    })
 
     await db
       .update(schema.conversationWorkspaces)
@@ -328,6 +332,191 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
         timeoutMs: 0
       })
     ).resolves.toMatchObject({ settled: false, runId: 'queued-run' })
+  })
+
+  it('hardens Round 3B projected waiting_human wait, ceiling-safe project search & chunked message scan, and filtered listSessions task visibility', async () => {
+    const human = createHostHumanCaller()
+    const lead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Alpha Lead Orchestrator',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'review'
+    })
+    const worker = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Alpha Worker Child',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'worker',
+      permissionMode: 'review'
+    })
+    const privLead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Alpha Full Privileged Lead',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'full'
+    })
+    const betaLead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Beta Other Space Lead',
+      projectId: 'proj-beta',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'review'
+    })
+
+    const reviewCaller: OrchestrationCallerContext = {
+      kind: 'session',
+      sessionId: lead.session.sessionId,
+      permissionCeiling: 'review',
+      hopDepth: 0
+    }
+
+    // 1. Projected waiting_human fast return: underlying workspace stays `running` (`working`) with an
+    //    active runId while a waiting_human task + pending inbox item blocks the worker -> waitSession
+    //    must return immediately (< 1s, NOT 30s!) with `{ settled: false, state: 'waiting_human' }`.
+    const now = Date.now()
+    await moduleInstance.sessionBus.updateSessionState(worker.session.sessionId, {
+      state: 'working',
+      activeRunId: 'live-blocked-run'
+    })
+    activeRuns.add('live-blocked-run')
+    await db.insert(schema.orchestrationTasks).values({
+      id: 'task-wait-human-proj',
+      runGroupId: 'grp-r3b',
+      parentSessionId: lead.session.sessionId,
+      childSessionId: worker.session.sessionId,
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      objective: 'Needs human input',
+      status: 'waiting_human',
+      hopDepth: 1,
+      dependsOnJson: '[]',
+      artifactIdsJson: '[]',
+      createdAt: now,
+      updatedAt: now
+    })
+    await moduleInstance.store.createInboxItem({
+      sessionId: worker.session.sessionId,
+      taskId: 'task-wait-human-proj',
+      kind: 'human_question',
+      payload: { question: 'SQLite or Postgres?', target: 'human', blocking: true }
+    })
+
+    const waitStart = Date.now()
+    const waitResult = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: worker.session.sessionId,
+      runId: 'live-blocked-run',
+      timeoutMs: 30_000
+    })
+    expect(Date.now() - waitStart).toBeLessThan(1_000)
+    expect(waitResult).toMatchObject({
+      settled: false,
+      state: 'waiting_human',
+      next: expect.stringContaining('Waiting for human or parent guidance')
+    })
+    activeRuns.delete('live-blocked-run')
+
+    // 2. listSessions task visibility under narrowing filters (`includeSubagents: false`, `role: 'lead'`,
+    //    `titleContains`): lead's delegated worker task stays visible while higher-ceiling & cross-project
+    //    tasks stay hidden and cannot starve the SQL limit.
+    await db.insert(schema.orchestrationTasks).values([
+      {
+        id: 'task-priv-starve-1',
+        runGroupId: 'grp-r3b-priv',
+        parentSessionId: privLead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        objective: 'Full priv task 1',
+        status: 'pending',
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: now + 10,
+        updatedAt: now + 10
+      },
+      {
+        id: 'task-priv-starve-2',
+        runGroupId: 'grp-r3b-priv',
+        parentSessionId: privLead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        objective: 'Full priv task 2',
+        status: 'pending',
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: now + 11,
+        updatedAt: now + 11
+      },
+      {
+        id: 'task-beta-other-proj',
+        runGroupId: 'grp-r3b-beta',
+        parentSessionId: betaLead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        objective: 'Beta space task',
+        status: 'pending',
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: now + 12,
+        updatedAt: now + 12
+      }
+    ])
+
+    const filteredList = await moduleInstance.sessionBus.listSessions(reviewCaller, {
+      includeSubagents: false,
+      role: 'lead',
+      titleContains: 'Alpha Lead',
+      limit: 2
+    })
+    expect(filteredList.sessions.map((s) => s.sessionId)).toEqual([lead.session.sessionId])
+    expect(filteredList.tasks.map((t) => t.id)).toContain('task-wait-human-proj')
+    expect(filteredList.tasks.map((t) => t.id)).not.toContain('task-priv-starve-1')
+    expect(filteredList.tasks.map((t) => t.id)).not.toContain('task-beta-other-proj')
+
+    // 3. searchSessions project-name match under ceiling: even when higher-privilege ('full') sessions
+    //    occupy the top `limit` rows of SQL `searchSessionRecords`, visible project-name matches still appear.
+    for (let i = 0; i < 4; i += 1) {
+      await moduleInstance.sessionBus.spawnSession(human, {
+        title: `Beta Full Admin ${i}`,
+        projectId: 'proj-beta',
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        role: 'peer',
+        permissionMode: 'full'
+      })
+    }
+    const betaSearch = await moduleInstance.sessionBus.searchSessions(reviewCaller, {
+      query: 'Beta Space',
+      allProjects: true,
+      limit: 2
+    })
+    expect(betaSearch.sessions.map((s) => s.sessionId)).toContain(betaLead.session.sessionId)
+    expect(betaSearch.sessions.every((s) => s.permissionCeiling !== 'full')).toBe(true)
+
+    // 4. searchSessions bounded chunked message scan with early exit: with 22 matching sessions and
+    //    `limit: 2`, it stops after the first 16-session batch instead of reading all 22+ histories.
+    for (let i = 0; i < 22; i += 1) {
+      const peer = await moduleInstance.sessionBus.spawnSession(human, {
+        title: `Batch Peer ${i}`,
+        projectId: 'proj-alpha',
+        executorProfileId: CODEX_CLI_PROFILE_ID,
+        role: 'peer',
+        permissionMode: 'review'
+      })
+      await appendMessages(peer.session.sessionId, [
+        { role: 'user', content: `chunked_body_needle_${i} shared_chunk_needle` }
+      ])
+    }
+    const msgSpy = vi.spyOn(moduleInstance.store, 'listConversationMessages')
+    const bodySearch = await moduleInstance.sessionBus.searchSessions(reviewCaller, {
+      query: 'shared_chunk_needle',
+      projectId: 'proj-alpha',
+      limit: 2
+    })
+    expect(bodySearch.sessions).toHaveLength(2)
+    expect(msgSpy.mock.calls.length).toBeLessThanOrEqual(16)
+    msgSpy.mockRestore()
   })
 
   async function appendMessages(

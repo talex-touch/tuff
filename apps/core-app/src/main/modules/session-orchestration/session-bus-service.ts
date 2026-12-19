@@ -1441,30 +1441,64 @@ export class SessionBusService {
           ? redactOrchestrationText(session.worktreeBranch, this.getSecrets()).text
           : null
       }))
-    const filterVisibleTasks = (
-      tasks: Awaited<ReturnType<SessionOrchestrationStore['listTasks']>>,
-      visibleRecords: readonly StoredOrchestrationSession[]
-    ) => {
-      const visibleIds = new Set(visibleRecords.map((record) => record.sessionId))
-      return tasks.filter(
-        (task) =>
-          visibleIds.has(task.parentSessionId) &&
-          (task.childSessionId === null || visibleIds.has(task.childSessionId))
-      )
+    const canSee = (session: StoredOrchestrationSession): boolean =>
+      comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) <= 0
+
+    const requestedLimit =
+      typeof scopedRequest.limit === 'number' &&
+      Number.isFinite(scopedRequest.limit) &&
+      scopedRequest.limit > 0
+        ? Math.min(500, Math.floor(scopedRequest.limit))
+        : 100
+
+    const hasSessionNarrowingFilter =
+      scopedRequest.role !== undefined ||
+      scopedRequest.includeSubagents === false ||
+      Boolean(scopedRequest.titleContains?.trim()) ||
+      scopedRequest.status !== undefined ||
+      Boolean(scopedRequest.rootRunGroupId) ||
+      Boolean(scopedRequest.parentSessionId)
+
+    const resolveTaskVisibleIds = async (
+      fallbackVisibleRecords: readonly StoredOrchestrationSession[]
+    ): Promise<Set<string>> => {
+      if (!hasSessionNarrowingFilter) {
+        return new Set(fallbackVisibleRecords.map((record) => record.sessionId))
+      }
+      // Task visibility depends strictly on project + environment + caller permission ceiling,
+      // NOT on role/includeSubagents/titleContains/status display filters (otherwise listing with
+      // `includeSubagents: false` or `role: 'lead'` would hide the lead's delegated worker tasks).
+      const scopeRecords = await this.store.listSessionRecords({
+        ...(scopedRequest.projectId !== undefined ? { projectId: scopedRequest.projectId } : {}),
+        ...(scopedRequest.environmentId ? { environmentId: scopedRequest.environmentId } : {}),
+        includeSubagents: true,
+        status: undefined,
+        unbounded: true
+      })
+      return new Set(scopeRecords.filter(canSee).map((record) => record.sessionId))
     }
-    const fetchTasks = (visibleRecords: readonly StoredOrchestrationSession[]) =>
-      this.store
-        .listTasks({
+
+    const fetchTasks = async (fallbackVisibleRecords: readonly StoredOrchestrationSession[]) => {
+      const [tasks, taskVisibleIds] = await Promise.all([
+        this.store.listTasks({
           ...(scopedRequest.rootRunGroupId ? { runGroupId: scopedRequest.rootRunGroupId } : {}),
           ...(scopedRequest.parentSessionId
             ? { parentSessionId: scopedRequest.parentSessionId }
             : {}),
-          limit: scopedRequest.limit
-        })
-        .then((tasks) => filterVisibleTasks(tasks, visibleRecords))
-
-    const canSee = (session: StoredOrchestrationSession): boolean =>
-      comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) <= 0
+          // Fetch full safe cap before scoping by visible session IDs so higher-privilege or
+          // cross-project tasks cannot fill SQL `limit` and starve visible tasks.
+          limit: 500
+        }),
+        resolveTaskVisibleIds(fallbackVisibleRecords)
+      ])
+      return tasks
+        .filter(
+          (task) =>
+            taskVisibleIds.has(task.parentSessionId) &&
+            (task.childSessionId === null || taskVisibleIds.has(task.childSessionId))
+        )
+        .slice(0, requestedLimit)
+    }
 
     const requestedStatus = scopedRequest.status
     const needsProjectedStatusFilter =
@@ -1474,12 +1508,6 @@ export class SessionBusService {
       requestedStatus === 'handed_off'
 
     if (!needsProjectedStatusFilter) {
-      const requestedLimit =
-        typeof scopedRequest.limit === 'number' &&
-        Number.isFinite(scopedRequest.limit) &&
-        scopedRequest.limit > 0
-          ? Math.min(500, Math.floor(scopedRequest.limit))
-          : 100
       const sessionRecords = await this.store.listSessionRecords({
         ...scopedRequest,
         limit: undefined,
@@ -1487,8 +1515,10 @@ export class SessionBusService {
         unbounded: true
       })
       const visibleRecords = sessionRecords.filter(canSee)
-      const tasks = await fetchTasks(visibleRecords)
-      const allSessions = await this.buildSessionSummariesBatch(visibleRecords)
+      const [tasks, allSessions] = await Promise.all([
+        fetchTasks(visibleRecords),
+        this.buildSessionSummariesBatch(visibleRecords)
+      ])
       const filteredSessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
         : allSessions
@@ -1505,21 +1535,15 @@ export class SessionBusService {
     // `completed` from terminal child task on an idle workspace, `handed_off` from live
     // handoff state) cannot be pre-filtered in SQL or paged via mutable `updated_at` OFFSETs
     // without risking skip drift. Capture a single consistent SQLite snapshot in stable order
-    // and batch-project chunks until `limit` is satisfied, observing both the session scan and
-    // task query together in `Promise.all`.
-    const requestedLimit =
-      typeof scopedRequest.limit === 'number' &&
-      Number.isFinite(scopedRequest.limit) &&
-      scopedRequest.limit > 0
-        ? Math.min(500, Math.floor(scopedRequest.limit))
-        : 100
+    // and batch-project chunks until `limit` is satisfied while reusing the same snapshot for
+    // task scoping (zero duplicate DB scan).
+    const snapshot = await this.store.listSessionRecords({
+      ...scopedRequest,
+      status: undefined,
+      unbounded: true
+    })
+    const visibleSnapshot = snapshot.filter(canSee)
     const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
-      const snapshot = await this.store.listSessionRecords({
-        ...scopedRequest,
-        status: undefined,
-        unbounded: true
-      })
-      const visibleSnapshot = snapshot.filter(canSee)
       const matched: OrchestrationSessionSummary[] = []
       const chunkSize = 50
       for (
@@ -1539,13 +1563,10 @@ export class SessionBusService {
       return matched
     }
 
-    const sessions = await scanProjectedSessions()
-    const visibleRecords = await this.store.listSessionRecords({
-      ...scopedRequest,
-      status: undefined,
-      unbounded: true
-    })
-    const tasks = await fetchTasks(visibleRecords.filter(canSee))
+    const [sessions, tasks] = await Promise.all([
+      scanProjectedSessions(),
+      fetchTasks(visibleSnapshot)
+    ])
     return { sessions: redactSessions(sessions), tasks, nextCursor: null }
   }
 
@@ -1569,56 +1590,58 @@ export class SessionBusService {
             ? (callerSession?.projectId ?? null)
             : undefined
     const includeSubagents = request.includeSubagents === true
-    const records = (
-      await this.store.searchSessionRecords(request.query, {
+    const targetLimit = Math.min(50, Math.max(1, Math.floor(request.limit ?? 50)))
+    const canSee = (record: StoredOrchestrationSession): boolean =>
+      comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
+    const [rawRecords, rawBranchCandidates, allProjects] = await Promise.all([
+      this.store.searchSessionRecords(request.query, {
         projectId,
         includeSubagents,
-        limit: Math.min(50, request.limit ?? 50)
-      })
-    ).filter(
-      (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
-    )
-    const branchCandidates = (
-      await this.store.listSessionRecords({
+        limit: targetLimit
+      }),
+      this.store.listSessionRecords({
         projectId,
         includeSubagents,
         limit: 500,
         statuses: ['idle', 'running', 'pending_approval', 'working', 'waiting_human']
-      })
-    ).filter(
-      (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
-    )
-    const summaries = await this.buildSessionSummariesBatch(
-      Array.from(
-        new Map(
-          [...records, ...branchCandidates].map((record) => [record.sessionId, record])
-        ).values()
-      )
-    )
+      }),
+      this.store.listProjects()
+    ])
+    const records = rawRecords.filter(canSee)
+    const branchCandidates = rawBranchCandidates.filter(canSee)
+    const candidateById = new Map<string, StoredOrchestrationSession>()
+    for (const record of records) candidateById.set(record.sessionId, record)
+    for (const record of branchCandidates) {
+      if (!candidateById.has(record.sessionId)) {
+        candidateById.set(record.sessionId, record)
+      }
+    }
+    const summaries = await this.buildSessionSummariesBatch(Array.from(candidateById.values()))
     const secrets = this.getSecrets()
+    const redactedProjectNameById = new Map<string, string>()
+    for (const project of allProjects) {
+      redactedProjectNameById.set(project.id, redactOrchestrationText(project.name, secrets).text)
+    }
     const normalizedQuery = request.query.trim().toLocaleLowerCase()
-    const metadataMatches = new Set<string>()
-    const sessions = summaries.map((session) => {
+    const entries = summaries.map((session) => {
       const titleResult = redactOrchestrationText(session.title, secrets)
       const branchResult = session.worktreeBranch
         ? redactOrchestrationText(session.worktreeBranch, secrets)
         : null
-      const record = [...records, ...branchCandidates].find(
-        (candidate) => candidate.sessionId === session.sessionId
-      )
-      const projectResult = record?.projectName
-        ? redactOrchestrationText(record.projectName, secrets)
-        : null
+      const record = candidateById.get(session.sessionId)
+      const redactedProjectName = record?.projectName
+        ? redactOrchestrationText(record.projectName, secrets).text
+        : session.projectId
+          ? (redactedProjectNameById.get(session.projectId) ?? null)
+          : null
       const redactedTitle = titleResult.text
       const redactedBranch = branchResult ? branchResult.text : null
       const titleMatches = redactedTitle.toLocaleLowerCase().includes(normalizedQuery)
       const branchMatches = redactedBranch?.toLocaleLowerCase().includes(normalizedQuery) ?? false
       const projectMatches =
-        projectResult?.text.toLocaleLowerCase().includes(normalizedQuery) ?? false
-      const matched = titleMatches || branchMatches || projectMatches
-      if (matched) metadataMatches.add(session.sessionId)
+        redactedProjectName?.toLocaleLowerCase().includes(normalizedQuery) ?? false
       return {
-        matched,
+        matched: titleMatches || branchMatches || projectMatches,
         session: {
           ...session,
           title: redactedTitle,
@@ -1626,31 +1649,47 @@ export class SessionBusService {
         }
       }
     })
-    const messageMatches = await Promise.all(
-      summaries
-        .filter((session) => !metadataMatches.has(session.sessionId))
-        .map(async (session) => {
-          const messages = await this.store.listConversationMessages(session.sessionId)
-          return {
-            sessionId: session.sessionId,
-            matched: messages.some((message) =>
-              redactOrchestrationText(message.content, secrets)
-                .text.toLocaleLowerCase()
-                .includes(normalizedQuery)
-            )
+
+    // Scan remaining non-metadata candidates in small bounded chunks with early exit once
+    // `targetLimit` total matches are found so message-body search never fires 500 concurrent
+    // full-history queries at once.
+    const matchedIds = new Set(
+      entries.filter((entry) => entry.matched).map((entry) => entry.session.sessionId)
+    )
+    if (matchedIds.size < targetLimit) {
+      const pendingMessageCandidates = entries.filter((entry) => !entry.matched)
+      const batchSize = 16
+      for (
+        let i = 0;
+        i < pendingMessageCandidates.length && matchedIds.size < targetLimit;
+        i += batchSize
+      ) {
+        const batch = pendingMessageCandidates.slice(i, i + batchSize)
+        const batchResults = await Promise.all(
+          batch.map(async (entry) => {
+            const messages = await this.store.listConversationMessages(entry.session.sessionId)
+            return {
+              sessionId: entry.session.sessionId,
+              matched: messages.some((message) =>
+                redactOrchestrationText(message.content, secrets)
+                  .text.toLocaleLowerCase()
+                  .includes(normalizedQuery)
+              )
+            }
+          })
+        )
+        for (const result of batchResults) {
+          if (result.matched) {
+            matchedIds.add(result.sessionId)
+            if (matchedIds.size >= targetLimit) break
           }
-        })
-    )
-    const messageMatchIds = new Set(
-      messageMatches.filter((entry) => entry.matched).map((entry) => entry.sessionId)
-    )
-    const sessionsWithMessages = sessions
-      .map((entry) => ({
-        ...entry,
-        matched: entry.matched || messageMatchIds.has(entry.session.sessionId)
-      }))
-      .filter((entry) => entry.matched)
-      .slice(0, Math.min(50, request.limit ?? 50))
+        }
+      }
+    }
+
+    const sessionsWithMessages = entries
+      .filter((entry) => matchedIds.has(entry.session.sessionId))
+      .slice(0, targetLimit)
       .map((entry) => entry.session)
     return { sessions: sessionsWithMessages }
   }
@@ -1814,16 +1853,24 @@ export class SessionBusService {
       if (await this.adapter.hasQueuedSessionInput?.(sessionId)) return true
       const tasks = await this.store.listTasks({
         childSessionId: sessionId,
-        statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
+        statuses: ['pending', 'ready', 'dispatched'],
         limit: 1
       })
       return tasks.length > 0
+    }
+    const isProjectedWaitingHuman = async (
+      latest: StoredOrchestrationSession | null
+    ): Promise<boolean> => {
+      if (!latest) return false
+      if (latest.state === 'waiting_human') return true
+      const summary = await this.buildSessionSummary(latest)
+      return summary.state === 'waiting_human'
     }
     const hasWork = async (): Promise<boolean> => {
       if (request.untilOutput && this.getSubmittedOutputForSession(sessionId)?.accepted)
         return false
       const latest = await this.store.getSessionRecord(sessionId)
-      if (latest?.state === 'waiting_human') return false
+      if (await isProjectedWaitingHuman(latest)) return false
       if (runId && this.adapter.isRunActive?.(runId)) return true
       if (await isQueued()) return true
       return Boolean(latest?.state === 'working' && latest.activeRunId === runId)
@@ -1858,8 +1905,11 @@ export class SessionBusService {
       active = await hasWork()
     }
     const latest = (await this.store.getSessionRecord(sessionId)) ?? session
+    const latestSummary = await this.buildSessionSummary(latest)
+    const effectiveState = latestSummary.state
+    const waitingHuman = effectiveState === 'waiting_human'
     const output = this.getSubmittedOutputForSession(sessionId)
-    const settled = !active || Boolean(request.untilOutput && output?.accepted)
+    const settled = !waitingHuman && (!active || Boolean(request.untilOutput && output?.accepted))
     const summaryRaw =
       (await this.adapter.getLatestAssistantSummary?.(sessionId)) ??
       (await this.store.listConversationMessages(sessionId))
@@ -1879,16 +1929,15 @@ export class SessionBusService {
       : null
     return {
       settled,
-      state: latest.state,
+      state: effectiveState,
       runId,
       latestAssistantSummary,
       structuredOutput,
-      next:
-        latest.state === 'waiting_human'
-          ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
-          : settled
-            ? null
-            : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
+      next: waitingHuman
+        ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
+        : settled
+          ? null
+          : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
     }
   }
 
