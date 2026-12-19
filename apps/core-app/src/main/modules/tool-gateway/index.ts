@@ -134,7 +134,11 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
   private mode: AgentToolPermissionMode = 'review'
   private pending = new Map<
     string,
-    (decision: ConfirmationDecision, reason?: AgentToolConfirmSettlementReason) => void
+    (
+      decision: ConfirmationDecision,
+      reason?: AgentToolConfirmSettlementReason,
+      broadcastReason?: AgentToolConfirmSettlementReason
+    ) => void
   >()
   private readonly confirmationObservers = new Set<ToolConfirmationObserver>()
   /**
@@ -202,11 +206,19 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
    * and the Human Inbox drawer passthrough. Returns `false` if the request already timed out,
    * cancelled, or was answered elsewhere.
    */
-  resolveConfirmation(requestId: string, decision: ConfirmationDecision): boolean {
+  resolveConfirmation(
+    requestId: string,
+    decision: ConfirmationDecision,
+    options?: { notifyRenderer?: boolean }
+  ): boolean {
     const settle = this.pending.get(requestId)
     if (!settle) return false
     this.pending.delete(requestId)
-    settle({ approved: decision.approved === true, remember: decision.remember === true })
+    settle(
+      { approved: decision.approved === true, remember: decision.remember === true },
+      undefined,
+      options?.notifyRenderer ? 'answered' : undefined
+    )
     return true
   }
 
@@ -329,7 +341,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
       }
       const settle = (
         decision: ConfirmationDecision,
-        reason?: AgentToolConfirmSettlementReason
+        reason?: AgentToolConfirmSettlementReason,
+        broadcastReason?: AgentToolConfirmSettlementReason
       ): void => {
         if (settled) return
         settled = true
@@ -339,7 +352,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         this.notifyConfirmationObservers((observer) =>
           observer.onConfirmationSettled?.({ requestId, decision, reason })
         )
-        if (reason) notifySettlement(reason)
+        const terminalBroadcast = broadcastReason ?? reason
+        if (terminalBroadcast) notifySettlement(terminalBroadcast)
         resolveDecision(decision)
       }
       const onAbort = (): void => {

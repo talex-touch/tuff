@@ -140,13 +140,43 @@ async function writeConversationSnapshot(
             }
           })
 
+        let preservedInternalMessages: StoredConversationMessage[] = []
+        if (notifySource === 'sync') {
+          const existingRows = await tx
+            .select()
+            .from(conversationMessages)
+            .where(eq(conversationMessages.conversationId, snapshot.id))
+            .orderBy(asc(conversationMessages.seq), asc(conversationMessages.createdAt))
+          const incomingIds = new Set(snapshot.messages.map((message) => message.id))
+          for (const row of existingRows) {
+            if (incomingIds.has(row.id)) continue
+            const mapped: StoredConversationMessage = {
+              id: row.id,
+              role: row.role as StoredConversationMessage['role'],
+              content: row.content,
+              status: row.status as StoredConversationMessage['status'],
+              seq: row.seq,
+              createdAt: row.createdAt,
+              ...(row.meta ? { meta: parseMeta(row.meta) } : {})
+            }
+            if (isOrchestrationInternalMessage(mapped)) {
+              preservedInternalMessages.push(mapped)
+            }
+          }
+        }
+
         await tx
           .delete(conversationMessages)
           .where(eq(conversationMessages.conversationId, snapshot.id))
 
-        if (snapshot.messages.length > 0) {
+        const finalMessages =
+          preservedInternalMessages.length > 0
+            ? [...snapshot.messages, ...preservedInternalMessages]
+            : snapshot.messages
+
+        if (finalMessages.length > 0) {
           await tx.insert(conversationMessages).values(
-            snapshot.messages.map((message, index) => ({
+            finalMessages.map((message, index) => ({
               id: message.id,
               conversationId: snapshot.id,
               role: message.role,
@@ -780,6 +810,27 @@ export async function listConversationSyncStates(): Promise<ConversationSyncStat
         or(isNotNull(conversations.id), isNotNull(conversationSyncState.deletedAt))
       )
     )
+}
+
+export async function isConversationSyncEligible(id: string): Promise<boolean> {
+  const [row] = await databaseModule
+    .getDb()
+    .select({ id: conversations.id })
+    .from(conversations)
+    .leftJoin(conversationWorkspaces, eq(conversationWorkspaces.conversationId, conversations.id))
+    .where(
+      and(
+        eq(conversations.id, id),
+        isNull(conversations.projectId),
+        isNull(conversationWorkspaces.parentSessionId),
+        or(
+          isNull(conversationWorkspaces.sessionRole),
+          ne(conversationWorkspaces.sessionRole, 'worker')
+        )
+      )
+    )
+    .limit(1)
+  return Boolean(row)
 }
 
 export async function getConversationSyncState(id: string): Promise<ConversationSyncState | null> {

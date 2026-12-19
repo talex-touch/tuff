@@ -24,7 +24,20 @@ import {
   type OrchestrationUpdateBoardResult,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
-import { and, asc, desc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
   conversationMessages,
@@ -88,6 +101,7 @@ export interface ListOrchestrationTasksFilter {
   awaitsParentSessionId?: string
   statuses?: readonly OrchestrationTaskStatus[]
   limit?: number
+  unbounded?: boolean
 }
 
 export interface CreateOrchestrationInboxInput {
@@ -572,8 +586,18 @@ export class SessionOrchestrationStore {
       conditions.push(inArray(orchestrationTasks.status, [...filter.statuses]))
     }
 
-    const limit = normalizeLimit(filter.limit, 200, 1000)
     const query = db.select().from(orchestrationTasks)
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await query
+              .where(and(...conditions))
+              .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+          : await query.orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+      return rows.map(mapTaskRow)
+    }
+
+    const limit = normalizeLimit(filter.limit, 200, 1000)
     const rows =
       conditions.length > 0
         ? await query
@@ -833,6 +857,45 @@ export class SessionOrchestrationStore {
     })
   }
 
+  /**
+   * Restores `awaitsParentSessionId` on claimed wave tasks if parent continuation admission
+   * fails (e.g. `WORKSPACE_QUEUE_FULL`), keeping the wakeup durably retryable.
+   */
+  async restoreAwaitedTasksForWakeup(
+    taskIds: readonly string[],
+    parentSessionId: string
+  ): Promise<void> {
+    if (taskIds.length === 0) return
+    const now = this.clock.now()
+    await this.scheduleWrite('session-orchestration:restore-wakeup-wave', async () => {
+      const db = this.requireDb()
+      await db
+        .update(orchestrationTasks)
+        .set({ awaitsParentSessionId: parentSessionId, updatedAt: now })
+        .where(
+          and(
+            inArray(orchestrationTasks.id, [...taskIds]),
+            isNull(orchestrationTasks.awaitsParentSessionId)
+          )
+        )
+    })
+  }
+
+  async listPendingAwaitedTerminalTasks(): Promise<OrchestrationTaskRecord[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationTasks)
+      .where(
+        and(
+          inArray(orchestrationTasks.status, ['completed', 'failed', 'cancelled']),
+          isNotNull(orchestrationTasks.awaitsParentSessionId)
+        )
+      )
+      .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+    return rows.map(mapTaskRow)
+  }
+
   async countTasksByParentAndStatus(
     parentSessionId: string,
     statuses: readonly OrchestrationTaskStatus[]
@@ -904,7 +967,7 @@ export class SessionOrchestrationStore {
   }
 
   async listInboxItems(
-    filter: OrchestrationListInboxRequest = {}
+    filter: OrchestrationListInboxRequest & { unbounded?: boolean } = {}
   ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -933,19 +996,20 @@ export class SessionOrchestrationStore {
       pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
     }
 
-    const [rows, pendingRows] = await Promise.all([
+    const itemQuery =
       conditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
             .where(and(...conditions))
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit)
         : db
             .select()
             .from(orchestrationInboxItems)
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit),
+
+    const [rows, pendingRows] = await Promise.all([
+      filter.unbounded ? itemQuery : itemQuery.limit(limit),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)

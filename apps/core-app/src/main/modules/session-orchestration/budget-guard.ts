@@ -28,9 +28,19 @@ export interface BudgetCheckResult {
   message?: string
 }
 
+export interface PersistedRunGroupBudgetState {
+  autoTurnsWithoutHuman: number
+  policy: OrchestrationBudgetPolicy
+  updatedAt: number
+}
+
 export interface OrchestrationBudgetGuardOptions {
   defaultPolicy?: Partial<OrchestrationBudgetPolicy>
   onEscalation?: (event: BudgetEscalationEvent) => void | Promise<void>
+  onStateChanged?: (
+    runGroupId: string,
+    snapshot: PersistedRunGroupBudgetState
+  ) => void | Promise<void>
 }
 
 interface PairExchangeState {
@@ -100,16 +110,45 @@ export class OrchestrationBudgetGuard {
   private readonly basePolicy: OrchestrationBudgetPolicy
   private readonly runGroups = new Map<string, RunGroupBudgetState>()
   private onEscalation?: (event: BudgetEscalationEvent) => void | Promise<void>
+  private onStateChanged?: (
+    runGroupId: string,
+    snapshot: PersistedRunGroupBudgetState
+  ) => void | Promise<void>
 
   constructor(options: OrchestrationBudgetGuardOptions = {}) {
     this.basePolicy = clampBudgetPolicy(options.defaultPolicy, DEFAULT_ORCHESTRATION_BUDGET_POLICY)
     this.onEscalation = options.onEscalation
+    this.onStateChanged = options.onStateChanged
   }
 
   setEscalationHandler(
     handler: ((event: BudgetEscalationEvent) => void | Promise<void>) | undefined
   ): void {
     this.onEscalation = handler
+  }
+
+  setStateChangeHandler(
+    handler:
+      | ((runGroupId: string, snapshot: PersistedRunGroupBudgetState) => void | Promise<void>)
+      | undefined
+  ): void {
+    this.onStateChanged = handler
+  }
+
+  private notifyStateChanged(runGroupId: string, state: RunGroupBudgetState): void {
+    if (!this.onStateChanged) return
+    try {
+      const result = this.onStateChanged(runGroupId, {
+        autoTurnsWithoutHuman: state.autoTurnsWithoutHuman,
+        policy: { ...state.policy },
+        updatedAt: Date.now()
+      })
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        void (result as Promise<void>).catch(() => undefined)
+      }
+    } catch {
+      // Persistence hook errors must never bypass budget enforcement.
+    }
   }
 
   private getOrCreateState(runGroupId: string): RunGroupBudgetState {
@@ -267,6 +306,7 @@ export class OrchestrationBudgetGuard {
     }
 
     state.autoTurnsWithoutHuman += 1
+    this.notifyStateChanged(runGroupId, state)
     return {
       allowed: true,
       currentCount: state.autoTurnsWithoutHuman,
@@ -385,10 +425,10 @@ export class OrchestrationBudgetGuard {
 
   /** Resets automated turn counter and ping-pong counters upon genuine human input. */
   recordHumanInput(runGroupId: string): void {
-    const state = this.runGroups.get(runGroupId)
-    if (!state) return
+    const state = this.getOrCreateState(runGroupId)
     state.autoTurnsWithoutHuman = 0
     state.pairExchanges.clear()
+    this.notifyStateChanged(runGroupId, state)
   }
 
   /**
@@ -403,6 +443,32 @@ export class OrchestrationBudgetGuard {
       state.autoTurnsWithoutHuman,
       Math.floor(observedAutoTurns)
     )
+  }
+
+  /**
+   * Restores an exact persisted budget epoch snapshot (current epoch turn counter + extended
+   * policy) after restart without re-charging pre-human-reset historical task attempts.
+   */
+  rehydratePersistedRunGroupState(
+    runGroupId: string,
+    snapshot: Partial<PersistedRunGroupBudgetState>
+  ): void {
+    const trimmed = runGroupId.trim()
+    if (!trimmed) return
+    const state = this.getOrCreateState(trimmed)
+    if (snapshot.policy) {
+      state.policy = clampBudgetPolicy(snapshot.policy, state.policy)
+    }
+    if (
+      typeof snapshot.autoTurnsWithoutHuman === 'number' &&
+      Number.isFinite(snapshot.autoTurnsWithoutHuman) &&
+      snapshot.autoTurnsWithoutHuman >= 0
+    ) {
+      state.autoTurnsWithoutHuman = Math.max(
+        state.autoTurnsWithoutHuman,
+        Math.floor(snapshot.autoTurnsWithoutHuman)
+      )
+    }
   }
 
   /**
@@ -468,6 +534,7 @@ export class OrchestrationBudgetGuard {
 
     // Human explicitly approved continuing this run group: clear tripped ping-pong breaker.
     state.pairExchanges.clear()
+    this.notifyStateChanged(runGroupId, state)
 
     return { ...state.policy }
   }

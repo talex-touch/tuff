@@ -380,10 +380,14 @@ export function wireSessionOrchestrationRuntime(
         }
       } else if (outcome.status === 'cancelled') {
         await sessionOrchestration.taskDag
-          .cancelTask(createHostHumanCaller(), {
-            taskId: request.taskId,
-            reason: outcome.error || 'Workspace turn cancelled'
-          })
+          .cancelTask(
+            createHostHumanCaller(),
+            {
+              taskId: request.taskId,
+              reason: outcome.error || 'Workspace turn cancelled'
+            },
+            { expectedRunId: runId }
+          )
           .catch(() => undefined)
         return
       } else {
@@ -1389,7 +1393,7 @@ export function wireSessionOrchestrationRuntime(
   sessionOrchestration.humanInbox.setHooks({
     resolveLivePermissionConfirmation: (confirmationId, decision) => {
       if (typeof toolGateway.resolveConfirmation !== 'function') return false
-      return toolGateway.resolveConfirmation(confirmationId, decision)
+      return toolGateway.resolveConfirmation(confirmationId, decision, { notifyRenderer: true })
     }
   })
   aiOrchestrator.setOrchestrationBridge(aiBridge)

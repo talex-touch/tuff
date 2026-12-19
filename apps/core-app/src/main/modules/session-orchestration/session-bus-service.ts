@@ -974,6 +974,8 @@ export class SessionBusService {
     upstreamTasks?: OrchestrationUpstreamTaskResult[]
     outputSchema?: Record<string, unknown> | null
     hopDepth: number
+    /** Re-checks that the caller's atomic task claim is still active before persisting/admitting. */
+    assertClaimValid?: () => Promise<boolean>
   }): Promise<{
     childSessionId: string
     runId: string | null
@@ -987,8 +989,17 @@ export class SessionBusService {
     const effectiveRunId = params.runId?.trim() || `orch_run_${randomUUID()}`
     let childSessionId = params.existingChildSessionId?.trim() || ''
     let worktreeId: string | null = null
+    let newlyAcquiredWorktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
+
+    const releaseAcquiredWorktree = async (): Promise<void> => {
+      if (!newlyAcquiredWorktreeId) return
+      const targetId = newlyAcquiredWorktreeId
+      newlyAcquiredWorktreeId = null
+      this.worktreeMetaCache.delete(targetId)
+      await this.adapter.releaseWorktreeIfClean?.(targetId).catch(() => undefined)
+    }
 
     const existingSession = childSessionId
       ? await this.store.getSessionRecord(childSessionId)
@@ -1015,9 +1026,20 @@ export class SessionBusService {
           slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
         })
         worktreeId = acquired.worktreeId
+        newlyAcquiredWorktreeId = acquired.worktreeId
         worktreePath = acquired.worktreePath
         worktreeBranch = acquired.branch
         this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      }
+
+      // If the task claim was cancelled/superseded while worktree setup ran, clean up the
+      // newly acquired worktree and abort BEFORE creating the worker record or admitting a turn.
+      if (params.assertClaimValid && !(await params.assertClaimValid())) {
+        await releaseAcquiredWorktree()
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Task '${params.taskId}' dispatch claim lost ownership before session creation`
+        )
       }
 
       const created = await this.store.ensureSessionRecord({
@@ -1041,6 +1063,20 @@ export class SessionBusService {
       const meta = await this.resolveWorktreeMeta(worktreeId)
       worktreePath = meta?.path ?? null
       worktreeBranch = meta?.branch ?? null
+    }
+
+    if (params.assertClaimValid && !(await params.assertClaimValid())) {
+      await releaseAcquiredWorktree()
+      if (!existingSession && childSessionId) {
+        await this.updateSessionState(childSessionId, {
+          state: 'cancelled',
+          activeRunId: null
+        }).catch(() => undefined)
+      }
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Task '${params.taskId}' dispatch claim lost ownership before workspace admission`
+      )
     }
 
     if (params.outputSchema) {
