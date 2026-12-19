@@ -39,9 +39,17 @@ export const appSetting = reactive<Record<string, unknown>>({
     coreBoxResize: true,
     autoDisableOnLowBattery: true
   },
+  betaFeatures: {
+    coreBoxWidgets: false
+  },
   coreBox: {
     customPlaceholder: '',
-    quickSelectAction: 'execute'
+    quickSelectAction: 'execute',
+    widgets: {
+      hidden: false,
+      maskTitles: false,
+      cards: []
+    }
   },
   diagnostics: {
     verboseLogs: false
