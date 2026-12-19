@@ -29,6 +29,8 @@ import { TxScroll } from '@talex-touch/tuffex/scroll'
 import { TxBaseSurface } from '@talex-touch/tuffex-fx/base-surface'
 
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
+import { isCompositorFrozen } from '~/modules/platform/compositor-freeze'
+import BoxGrid from '~/components/render/BoxGrid.vue'
 import type { TuffContainerLayout } from '@talex-touch/utils'
 import type { CoreBoxPluginUiStatePayload } from '~/modules/plugin/plugin-declarative-ui-events'
 import { coreBoxPluginUiStateEvent } from '~/modules/plugin/plugin-declarative-ui-events'
@@ -129,9 +131,6 @@ const CoreBoxRender = defineAsyncComponent(() =>
 )
 const CoreBoxMetaDrawer = defineAsyncComponent(() =>
   import('./CoreBoxMetaDrawer.vue').then((m) => m.default)
-)
-const BoxGrid = defineAsyncComponent(() =>
-  import('~/components/render/BoxGrid.vue').then((m) => m.default)
 )
 const PluginEmptyState = defineAsyncComponent(() =>
   import('~/components/render/PluginEmptyState.vue').then((m) => m.default)
@@ -660,6 +659,15 @@ watch(res, (newRes) => {
     resWatchTimerId = null
   }
 
+  // Do not start entrance stagger timers while the hidden window compositor is frozen (e.g. cold
+  // boot warm-up recommendations), otherwise animations stay paused while the clear timer expires.
+  if (isCompositorFrozen.value) {
+    renderedItemIds.value = new Set(currentIds)
+    newItemIds.value = new Set()
+    lastResultIds = currentIds
+    return
+  }
+
   if (isFullRefresh && currentIds.size > 0) {
     renderedItemIds.value = new Set(currentIds)
     newItemIds.value = new Set(currentIds)
@@ -981,18 +989,21 @@ onMounted(() => {
   window.addEventListener('corebox:flow-item', handleLazyFlowEvent)
   window.addEventListener('corebox:meta-action', handleLazyMetaActionEvent)
   focusCoreBoxInput()
-  // Warm result list, footer, clipboard & telemetry chunks right after frame-1 paint.
+  // Warm footer, clipboard & telemetry chunks right after frame-1 paint.
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
       void ensureClipboardRuntime().catch(() => {})
       void startResultExposure().catch(() => {})
-      void import('./CoreBoxResultList.vue').catch(() => {})
       void import('~/components/render/CoreBoxFooter.vue').catch(() => {})
     })
   }
 })
 
 onBeforeUnmount(() => {
+  if (resWatchTimerId !== null) {
+    clearTimeout(resWatchTimerId)
+    resWatchTimerId = null
+  }
   cleanupClipboard()
   resultExposureDisposed = true
   resultExposureScope?.stop()
@@ -1980,6 +1991,32 @@ div.CoreBoxRes.CoreBoxRes--widget {
 
 .CoreBoxRes-Main > .scroll-area .item-list.item-list--flip {
   overflow-anchor: none;
+}
+
+// Shared layout entrance for both BoxGrid and CoreBoxResultList (when stagger is off).
+// Lives in eager CoreBox.vue so BoxGrid always has the keyframes on Frame 0 before list mode mounts.
+.result-layout-motion {
+  animation: result-layout-in 0.14s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  animation-fill-mode: both;
+}
+
+@keyframes result-layout-in {
+  0% {
+    transform: translateY(8px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .result-layout-motion {
+    animation: none;
+  }
+}
+
+html[data-low-battery-motion='1'] .result-layout-motion {
+  animation: none;
 }
 
 .CoreBoxRes-ScrollContent.has-footer {

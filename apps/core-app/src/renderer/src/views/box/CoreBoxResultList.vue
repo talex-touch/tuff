@@ -1,7 +1,7 @@
 <script setup lang="ts" name="CoreBoxResultList">
 import type { TuffItem } from '@talex-touch/utils'
 import type { ComponentPublicInstance } from 'vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CoreBoxSelectionBlock from '~/components/render/CoreBoxSelectionBlock.vue'
 import { useListFlip } from '~/modules/box/adapter/hooks/useListFlip'
 import { useSelectionBlock } from '~/modules/box/adapter/hooks/useSelectionBlock'
@@ -46,10 +46,44 @@ function resolveScrollContainer(): HTMLElement | null {
 
 const itemsRef = computed(() => props.items)
 
+// Normal CoreBox searches cap at ~80 results and `useListFlip` already bisects only rows near the
+// viewport. Keep virtualization above normal search lists while `resultTransitionEnabled` is on so
+// FLIP transitions aren't silently disabled past 18 rows; very large lists (> 100) still virtualize.
 const virtualList = useVirtualList({
   items: itemsRef,
-  getScrollElement: resolveScrollContainer
+  getScrollElement: resolveScrollContainer,
+  virtualizeThreshold: () => (props.resultTransitionEnabled ? 100 : 18)
 })
+
+// Suppress stagger entrance animations on rows that are only revealed by scrolling mid-batch.
+const scrolledDuringBatch = ref(false)
+let scrollListenerTarget: HTMLElement | null = null
+
+function handleBatchScroll(): void {
+  if (props.newItemIds.size > 0) {
+    scrolledDuringBatch.value = true
+  }
+}
+
+function attachBatchScrollListener(): void {
+  const nextEl = resolveScrollContainer()
+  if (nextEl === scrollListenerTarget) return
+  if (scrollListenerTarget) {
+    scrollListenerTarget.removeEventListener('scroll', handleBatchScroll)
+    scrollListenerTarget = null
+  }
+  if (nextEl) {
+    nextEl.addEventListener('scroll', handleBatchScroll, { passive: true })
+    scrollListenerTarget = nextEl
+  }
+}
+
+watch(
+  () => props.newItemIds,
+  () => {
+    scrolledDuringBatch.value = false
+  }
+)
 
 const listStyle = computed(() => {
   const top = virtualList.paddingTop.value
@@ -80,6 +114,10 @@ const selectionBlock = useSelectionBlock({
   pointerIdleHost: pointerIdleHostRef
 })
 
+const effectiveListFlipEnabled = computed(
+  () => props.listFlipEnabled && !virtualList.isVirtualized.value
+)
+
 useListFlip({
   container: listRef,
   viewport: props.getViewportEl,
@@ -91,12 +129,21 @@ useListFlip({
 
 onMounted(() => {
   virtualList.syncScrollElement()
+  attachBatchScrollListener()
+})
+
+onBeforeUnmount(() => {
+  if (scrollListenerTarget) {
+    scrollListenerTarget.removeEventListener('scroll', handleBatchScroll)
+    scrollListenerTarget = null
+  }
 })
 
 watch(
   () => props.items.length,
   () => {
     virtualList.syncScrollElement()
+    attachBatchScrollListener()
   },
   { flush: 'post' }
 )
@@ -115,8 +162,8 @@ defineExpose({
     ref="listRef"
     class="item-list"
     :class="{
-      'result-layout-motion': resultTransitionEnabled,
-      'item-list--flip': listFlipEnabled
+      'result-layout-motion': resultTransitionEnabled && !staggerEnabled,
+      'item-list--flip': effectiveListFlipEnabled
     }"
     :style="listStyle"
   >
@@ -141,7 +188,7 @@ defineExpose({
         :index="entry.index"
         :compact="compact"
         :hide-source-badge="shouldHideSourceBadge(entry.item)"
-        :is-new="staggerEnabled && newItemIds.has(entry.item.id)"
+        :is-new="staggerEnabled && !scrolledDuringBatch && newItemIds.has(entry.item.id)"
         :stagger-delay-sec="staggerEnabled ? getStaggerDelay(entry.index, items.length) : undefined"
         @trigger="(idx, it) => emit('trigger', idx, it)"
       />
@@ -163,26 +210,12 @@ defineExpose({
   overflow-anchor: none;
 }
 
-.result-layout-motion {
-  animation: result-layout-in 0.12s ease-out;
-  animation-fill-mode: both;
-}
-
-@keyframes result-layout-in {
-  0% {
-    transform: translateY(8px);
-  }
-  100% {
-    transform: translateY(0);
-  }
-}
-
 .item-list > .CoreBoxRender {
   animation: none;
 }
 
 .item-list > .CoreBoxRender.is-new-item {
-  animation: item-stagger-in 0.14s ease-out;
+  animation: item-stagger-in 0.16s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   animation-fill-mode: both;
   animation-delay: var(--stagger-delay, 0s);
 }
@@ -197,10 +230,13 @@ defineExpose({
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .result-layout-motion,
   .item-list > .CoreBoxRender.is-new-item {
     animation: none;
   }
+}
+
+html[data-low-battery-motion='1'] .item-list > .CoreBoxRender.is-new-item {
+  animation: none;
 }
 
 .CoreBox-ListSectionHeader {

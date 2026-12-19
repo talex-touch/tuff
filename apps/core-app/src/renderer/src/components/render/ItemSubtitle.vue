@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { TuffItem, TuffRender } from '@talex-touch/utils'
+import { TxIcon } from '@talex-touch/tuffex/icon'
 import { FileType } from '@talex-touch/utils'
 import { displayParentName } from '@talex-touch/utils/common/utils/safe-path'
 import { computed, inject } from 'vue'
@@ -267,7 +268,12 @@ const badgeStyle = computed(() => {
         class="flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
         :class="badgeStyle"
       >
-        <i v-if="recommendationBadgeIcon" :class="recommendationBadgeIcon" aria-hidden="true" />
+        <TxIcon
+          v-if="recommendationBadgeIcon"
+          :name="recommendationBadgeIcon"
+          :size="11"
+          aria-hidden="true"
+        />
         <span>{{ recommendationBadgeText }}</span>
       </div>
 

@@ -30,6 +30,7 @@ import type {
 } from '@talex-touch/utils/transport/events/types/meta-overlay'
 import type { TouchApp } from '../../../core/touch-app'
 import crypto from 'node:crypto'
+import { BrowserWindow } from 'electron'
 import { DivisionBoxErrorCode } from '@talex-touch/utils'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
@@ -368,12 +369,11 @@ export class IpcManager {
     this.transportDisposers.push(transport.on(CoreBoxEvents.ui.hide, handleHide))
 
     this.transportDisposers.push(
-      transport.on(CoreBoxEvents.ui.getVisibility, () => {
-        const currentWindow = windowManager.current?.window
+      transport.on(CoreBoxEvents.ui.getVisibility, (_payload, context) => {
+        const senderWindow = context?.sender ? BrowserWindow.fromWebContents(context.sender) : null
+        const targetWindow = senderWindow ?? windowManager.current?.window
         return {
-          visible: Boolean(
-            currentWindow && !currentWindow.isDestroyed() && currentWindow.isVisible()
-          )
+          visible: Boolean(targetWindow && !targetWindow.isDestroyed() && targetWindow.isVisible())
         }
       })
     )

@@ -118,6 +118,27 @@ export class CoreBoxModule extends BaseModule {
           return
         }
 
+        // During a Settings guide replay (`beginner.init === true` with `Done.vue` mounted and
+        // Main Window focused), route the CoreBox shortcut to the interactive shortcut tutorial.
+        const appSettingConfig = getMainConfig(StorageList.APP_SETTING) as
+          | { beginner?: { shortcutArmed?: boolean } }
+          | undefined
+        const mainWindow = getCoreBoxRuntimeOrNull()?.app.window.window
+        if (
+          appSettingConfig?.beginner?.shortcutArmed === true &&
+          mainWindow &&
+          !mainWindow.isDestroyed() &&
+          mainWindow.isFocused() &&
+          this.transport
+        ) {
+          void this.transport
+            .sendToWindow(mainWindow.id, CoreBoxEvents.beginner.shortcutTriggered, undefined)
+            .catch((error) => {
+              coreBoxLog.warn('Failed to notify beginner shortcut event', { error })
+            })
+          return
+        }
+
         const curScreen = windowManager.getCurScreen()
 
         const currentWindow = windowManager.current

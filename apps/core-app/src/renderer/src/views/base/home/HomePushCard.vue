@@ -80,24 +80,23 @@ const emit = defineEmits<{
  * Holds the mode's tallest page (`slotStyle`), so the card can shrink inside it — a shorter
  * page, fewer rows, rows replacing their skeleton — without the centred stage moving the composer.
  *
- * The arithmetic is TxChoiceCard's own box: 10px of block padding and a 2px gap in each option, 6px
- * between rows, and a head of 6px + a 20px title line + 10px, with a 24px pager and a 4px gap above
- * the title when there are pages to turn. Only the two text lines and the inset are variables; the
- * rest is restated here, so a change to the card's spacing shows up as a slot that no longer fits.
+ * The arithmetic matches TxChoiceCard's actual box: 10px of block padding and a 2px gap in each
+ * option, 6px between rows, and a horizontal head with 12px bottom padding around a 20px title
+ * (32px without pager) or 28px side-by-side pager (40px with pager).
  */
 .HomePushCard-Slot {
   --home-push-row: calc(
     20px + var(--tx-choice-card-label-line) + 2px + var(--tx-choice-card-desc-line)
   );
   --home-push-rows: var(--home-push-rows-1);
-  --home-push-head: calc(36px + var(--home-push-pager) * 28px);
+  --home-push-head: calc(32px + var(--home-push-pager) * 8px);
   --home-push-list: calc(var(--home-push-rows) * (var(--home-push-row) + 6px) - 6px);
 
   min-height: calc(2 * var(--tx-choice-card-pad) + var(--home-push-head) + var(--home-push-list));
 }
 
-/* TxChoiceCard turns to two columns at 480px of its content box, inside its two 6px insets. */
-@container home-push (width >= 492px) {
+/* TxChoiceCard turns to two columns at 480px of its outer container (which fills HomePushCard). */
+@container home-push (width >= 480px) {
   .HomePushCard-Slot {
     --home-push-rows: var(--home-push-rows-2);
   }

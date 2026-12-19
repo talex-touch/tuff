@@ -21,15 +21,21 @@ const accountDoLog = createRendererLogger('AccountDo')
 const { signIn, isAuthenticated, authLoadingState, initializeAuth } = useAuth()
 const learnMoreUrl = computed(() => `${getAuthBaseUrl().replace(/\/$/, '')}/sign-in`)
 const isActionLoading = computed(
-  () => choice.value === 0 && (authLoadingState.isSigningIn || authLoadingState.isLoggingIn)
+  () =>
+    !isAuthenticated.value &&
+    choice.value === 0 &&
+    (authLoadingState.isSigningIn || authLoadingState.isLoggingIn)
 )
 
-onMounted(() => {
-  void initializeAuth()
+let authHydrated = false
+
+onMounted(async () => {
+  await initializeAuth()
+  authHydrated = true
 })
 
-watch(isAuthenticated, (authenticated) => {
-  if (authenticated) {
+watch(isAuthenticated, (authenticated, previous) => {
+  if (authenticated && previous === false && authHydrated) {
     toast.success(t('beginner.account.toastSignInSuccess'))
     step({
       comp: SetupPermissions
@@ -51,13 +57,13 @@ function openLearnMore(): void {
 }
 
 function handleAgree(): void {
-  if (choice.value === 0) {
-    handleBrowserSignIn()
-  } else {
+  if (isAuthenticated.value || choice.value !== 0) {
     step({
       comp: SetupPermissions
     })
+    return
   }
+  void handleBrowserSignIn()
 }
 </script>
 
@@ -110,7 +116,11 @@ function handleAgree(): void {
     <div class="AccountDo-Next">
       <TxButton variant="flat" type="primary" :loading="isActionLoading" @click="handleAgree">
         {{
-          choice === 0 ? t('beginner.account.signIn.action') : t('beginner.account.offline.action')
+          isAuthenticated
+            ? t('beginner.language.next')
+            : choice === 0
+              ? t('beginner.account.signIn.action')
+              : t('beginner.account.offline.action')
         }}
       </TxButton>
     </div>

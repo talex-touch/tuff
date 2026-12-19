@@ -65,6 +65,7 @@ const isShortcutSuccess = ref(false)
 const showShortcutCompletionChoice = ref(false)
 const isShortcutFlowRunning = ref(false)
 const isDoneClosing = ref(false)
+const isReplay = appSetting.beginner?.init === true
 let removeShortcutTriggeredListener: (() => void) | null = null
 
 /** The word printed on a modifier key: `option` on a Mac keyboard, `alt` on a PC one. */
@@ -241,7 +242,7 @@ async function resolveShortcutCompletion(hideMainWindow: boolean): Promise<void>
 }
 
 function goon(): void {
-  void completeBeginner()
+  void completeBeginner({ hideMainWindow: !isReplay })
 }
 
 function syncHeldModifiers(event: KeyboardEvent): void {
@@ -403,6 +404,7 @@ onUnmounted(() => {
 
   &-Welcome {
     width: 630px;
+    max-width: 100%;
     height: 128px;
     display: flex;
     align-items: center;

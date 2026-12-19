@@ -28,7 +28,9 @@ export const REQUIRED_COREBOX_ENTRY_CSS_SELECTORS = [
   '.tx-base-surface',
   '.tx-prism-glow',
   '.tuff-icon',
-  '.tx-scroll'
+  '.tx-scroll',
+  '.i-ri-fire-line',
+  '.i-ri-lightbulb-line'
 ]
 
 /**
@@ -241,6 +243,33 @@ export function verifyPackagedCoreBoxStyles(
         `Built CoreBox CSS is missing ${missingStaticIcons.size} static template icon classes: ${[...missingStaticIcons].slice(0, 15).join(', ')}`
       )
     }
+  }
+
+  // Verify compiled UnoCSS icon manifest was injected into CoreBox JS chunks (so packaged file://
+  // windows never fall back to IPC + Brotli for built-in CoreBox icons).
+  const coreboxJsFiles = assetNames.filter(
+    (name) => name.startsWith('corebox-') && name.endsWith('.js')
+  )
+  let foundUnreplacedIconManifest = false
+  let foundInjectedIconManifest = false
+  for (const fileName of coreboxJsFiles) {
+    const js = readFileSync(path.join(assetsDir, fileName), 'utf8')
+    if (js.includes('__TUFF_COMPILED_ICON_CLASSES_MANIFEST__')) {
+      foundUnreplacedIconManifest = true
+    }
+    if (js.includes('i-ri-fire-line') && js.includes('i-ri-lightbulb-line')) {
+      foundInjectedIconManifest = true
+    }
+  }
+  if (foundUnreplacedIconManifest) {
+    errors.push(
+      'CoreBox JS chunks still contain unreplaced __TUFF_COMPILED_ICON_CLASSES_MANIFEST__ placeholder.'
+    )
+  }
+  if (!foundInjectedIconManifest) {
+    errors.push(
+      'CoreBox JS chunks are missing injected compiled UnoCSS icon manifest (expected i-ri-fire-line & i-ri-lightbulb-line).'
+    )
   }
 
   // Verify Brotli Icon Atlas artifacts emitted alongside out/main/index.js.

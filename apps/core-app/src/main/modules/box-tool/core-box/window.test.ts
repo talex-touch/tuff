@@ -430,40 +430,57 @@ describe('WindowManager CoreBox compact bounds', () => {
     )
   })
 
-  // Single-step discrete resize: even when legacy animation.coreBoxResize is set, bounds land
-  // synchronously in one step without spinning up a 60Hz PollingService setBounds loop.
-  it('applies single-step discrete bounds updates synchronously without leaving a resize in flight', () => {
-    const manager = new WindowManager()
-    const browserWindow = {
-      isDestroyed: vi.fn(() => false),
-      isVisible: vi.fn(() => true),
-      isResizable: vi.fn(() => false),
-      setResizable: vi.fn(),
-      getBounds: vi.fn(() => ({ x: 600, y: 260, width: COREBOX_WIDTH, height: 300 })),
-      setMinimumSize: vi.fn(),
-      setBounds: vi.fn(),
-      getMinimumSize: vi.fn(() => [COREBOX_WIDTH, COREBOX_MIN_HEIGHT])
+  // Demand-driven resize animation: when animation.coreBoxResize is true, bounds interpolate
+  // smoothly via a self-contained timer (zero idle timers) and expose isResizing() / settled height;
+  // when disabled or unset, bounds land synchronously in a single discrete step.
+  it('animates bounds smoothly when coreBoxResize is enabled and lands discretely when disabled', () => {
+    vi.useFakeTimers()
+    try {
+      const manager = new WindowManager()
+      const browserWindow = {
+        isDestroyed: vi.fn(() => false),
+        isVisible: vi.fn(() => true),
+        isResizable: vi.fn(() => false),
+        setResizable: vi.fn(),
+        getBounds: vi.fn(() => ({ x: 600, y: 260, width: COREBOX_WIDTH, height: 300 })),
+        setMinimumSize: vi.fn(),
+        setBounds: vi.fn(),
+        getMinimumSize: vi.fn(() => [COREBOX_WIDTH, COREBOX_MIN_HEIGHT])
+      }
+      manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
+      expect(manager.isResizing()).toBe(false)
+
+      mocks.getMainConfig.mockReturnValue({ animation: { coreBoxResize: true } })
+      manager.setHeight(416)
+      expect(manager.isResizing()).toBe(true)
+      expect(manager.getSettledHeight()).toBe(416)
+
+      vi.advanceTimersByTime(32)
+      expect(browserWindow.setBounds).toHaveBeenCalled()
+      const intermediateCall = browserWindow.setBounds.mock.calls[0]?.[0] as { height: number }
+      expect(intermediateCall.height).toBeGreaterThan(300)
+      expect(intermediateCall.height).toBeLessThan(416)
+
+      vi.advanceTimersByTime(220)
+      expect(manager.isResizing()).toBe(false)
+      expect(manager.getSettledHeight()).toBe(416)
+      expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ height: 416 }),
+        false
+      )
+      expect(browserWindow.setResizable).toHaveBeenLastCalledWith(false)
+
+      mocks.getMainConfig.mockReturnValue({})
+      manager.setHeight(360)
+      expect(manager.isResizing()).toBe(false)
+      expect(manager.getSettledHeight()).toBe(360)
+      expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ height: 360 }),
+        false
+      )
+    } finally {
+      vi.useRealTimers()
     }
-    manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
-    expect(manager.isResizing()).toBe(false)
-
-    mocks.getMainConfig.mockReturnValue({ animation: { coreBoxResize: true } })
-    manager.setHeight(416)
-    expect(manager.isResizing()).toBe(false)
-    expect(manager.getSettledHeight()).toBe(416)
-    expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
-      expect.objectContaining({ height: 416 }),
-      false
-    )
-
-    mocks.getMainConfig.mockReturnValue({})
-    manager.setHeight(360)
-    expect(manager.isResizing()).toBe(false)
-    expect(manager.getSettledHeight()).toBe(360)
-    expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
-      expect.objectContaining({ height: 360 }),
-      false
-    )
   })
 
   it('shows the box on macOS without activating the application', () => {

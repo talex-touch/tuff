@@ -1,8 +1,7 @@
 import { defineAsyncComponent } from 'vue'
+import CoreBoxResultList from '~/views/box/CoreBoxResultList.vue'
 
-export const CoreBoxResultList = defineAsyncComponent(() =>
-  import('~/views/box/CoreBoxResultList.vue').then((m) => m.default)
-)
+export { CoreBoxResultList }
 
 export const TuffItemAddon = defineAsyncComponent(() =>
   import('~/components/render/addon/TuffItemAddon.vue').then((m) => m.default)

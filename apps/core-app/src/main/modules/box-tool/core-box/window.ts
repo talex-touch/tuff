@@ -662,16 +662,21 @@ export class WindowManager {
       })
       if (!bounds) return
 
-      this.boundsController.stopAnimation()
-      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
-      try {
-        currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
-        this.boundsController.setBounds(currentWindow.window, bounds)
-        currentWindow.window.setMinimumSize(COREBOX_WIDTH, height)
-      } catch (error) {
-        coreBoxWindowLog.error('Failed to update window bounds', { error })
-      } finally {
-        restoreResizable()
+      const settings = this.getAppSettingConfig()
+      if (settings.animation?.coreBoxResize === true && currentWindow.window.isVisible()) {
+        this.boundsController.animate(currentWindow.window, bounds, { minHeight: height })
+      } else {
+        this.boundsController.stopAnimation()
+        const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+        try {
+          currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+          this.boundsController.setBounds(currentWindow.window, bounds)
+          currentWindow.window.setMinimumSize(COREBOX_WIDTH, height)
+        } catch (error) {
+          coreBoxWindowLog.error('Failed to update window bounds', { error })
+        } finally {
+          restoreResizable()
+        }
       }
     } else {
       coreBoxWindowLog.error('No current window available for expansion')
@@ -699,6 +704,7 @@ export class WindowManager {
 
       const currentBounds = this.boundsController.getCurrentBounds(currentWindow.window)
       if (
+        !this.boundsController.isAnimating() &&
         Math.abs(currentBounds.x - bounds.x) < 3 &&
         Math.abs(currentBounds.y - bounds.y) < 3 &&
         Math.abs(currentBounds.width - bounds.width) < 3 &&
@@ -711,28 +717,34 @@ export class WindowManager {
       const logVerbose =
         settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
 
-      this.boundsController.stopAnimation()
-      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
-      try {
-        currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
-        this.boundsController.setBounds(currentWindow.window, bounds)
-        const [, minHeightAfter] = currentWindow.window.getMinimumSize()
-        const finalBounds = currentWindow.window.getBounds()
-        const shrinkMeta = {
-          targetHeight: bounds.height,
-          finalHeight: finalBounds.height,
-          minHeightAfter,
-          visible: currentWindow.window.isVisible()
+      if (settings.animation?.coreBoxResize === true && currentWindow.window.isVisible()) {
+        this.boundsController.animate(currentWindow.window, bounds, {
+          minHeight: COREBOX_MIN_HEIGHT
+        })
+      } else {
+        this.boundsController.stopAnimation()
+        const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+        try {
+          currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+          this.boundsController.setBounds(currentWindow.window, bounds)
+          const [, minHeightAfter] = currentWindow.window.getMinimumSize()
+          const finalBounds = currentWindow.window.getBounds()
+          const shrinkMeta = {
+            targetHeight: bounds.height,
+            finalHeight: finalBounds.height,
+            minHeightAfter,
+            visible: currentWindow.window.isVisible()
+          }
+          if (logVerbose) {
+            coreBoxWindowLog.info('CoreBox shrink applied', { meta: shrinkMeta })
+          } else {
+            coreBoxWindowLog.debug('CoreBox shrink applied', { meta: shrinkMeta })
+          }
+        } catch (error) {
+          coreBoxWindowLog.error('Failed to update window bounds', { error })
+        } finally {
+          restoreResizable()
         }
-        if (logVerbose) {
-          coreBoxWindowLog.info('CoreBox shrink applied', { meta: shrinkMeta })
-        } else {
-          coreBoxWindowLog.debug('CoreBox shrink applied', { meta: shrinkMeta })
-        }
-      } catch (error) {
-        coreBoxWindowLog.error('Failed to update window bounds', { error })
-      } finally {
-        restoreResizable()
       }
     } else {
       coreBoxWindowLog.debug('CoreBox window is not created yet, skipping shrink')
@@ -777,9 +789,9 @@ export class WindowManager {
       return
     }
 
-    // Skip if already at target height (within tolerance)
-    const currentHeight = this.boundsController.getCurrentHeight(currentWindow.window)
-    if (Math.abs(currentHeight - safeHeight) < COREBOX_HEIGHT_TARGET_TOLERANCE) {
+    // Skip if already settling at target height (within tolerance)
+    const targetHeight = this.boundsController.getTargetHeight(currentWindow.window)
+    if (Math.abs(targetHeight - safeHeight) < COREBOX_HEIGHT_TARGET_TOLERANCE) {
       return
     }
 
@@ -794,29 +806,33 @@ export class WindowManager {
     const logVerbose =
       settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
 
-    this.boundsController.stopAnimation()
-    const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
-    try {
-      currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
-      this.boundsController.setBounds(currentWindow.window, bounds)
-      currentWindow.window.setMinimumSize(COREBOX_WIDTH, safeHeight)
-      const [, minHeightAfter] = currentWindow.window.getMinimumSize()
-      const finalBounds = currentWindow.window.getBounds()
-      const setHeightMeta = {
-        targetHeight: safeHeight,
-        finalHeight: finalBounds.height,
-        minHeightAfter,
-        visible: currentWindow.window.isVisible()
+    if (settings.animation?.coreBoxResize === true) {
+      this.boundsController.animate(currentWindow.window, bounds, { minHeight: safeHeight })
+    } else {
+      this.boundsController.stopAnimation()
+      const restoreResizable = this.boundsController.prepareTemporaryResize(currentWindow.window)
+      try {
+        currentWindow.window.setMinimumSize(COREBOX_WIDTH, COREBOX_MIN_HEIGHT)
+        this.boundsController.setBounds(currentWindow.window, bounds)
+        currentWindow.window.setMinimumSize(COREBOX_WIDTH, safeHeight)
+        const [, minHeightAfter] = currentWindow.window.getMinimumSize()
+        const finalBounds = currentWindow.window.getBounds()
+        const setHeightMeta = {
+          targetHeight: safeHeight,
+          finalHeight: finalBounds.height,
+          minHeightAfter,
+          visible: currentWindow.window.isVisible()
+        }
+        if (logVerbose) {
+          coreBoxWindowLog.info('CoreBox setHeight applied', { meta: setHeightMeta })
+        } else {
+          coreBoxWindowLog.debug('CoreBox setHeight applied', { meta: setHeightMeta })
+        }
+      } catch (error) {
+        coreBoxWindowLog.error('Failed to set window height', { error })
+      } finally {
+        restoreResizable()
       }
-      if (logVerbose) {
-        coreBoxWindowLog.info('CoreBox setHeight applied', { meta: setHeightMeta })
-      } else {
-        coreBoxWindowLog.debug('CoreBox setHeight applied', { meta: setHeightMeta })
-      }
-    } catch (error) {
-      coreBoxWindowLog.error('Failed to set window height', { error })
-    } finally {
-      restoreResizable()
     }
 
     coreBoxWindowLog.debug(`Window height set to ${safeHeight}px`)

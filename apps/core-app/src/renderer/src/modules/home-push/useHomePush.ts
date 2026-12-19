@@ -276,6 +276,17 @@ export function useHomePush(options: UseHomePushOptions): UseHomePushReturn {
   /** Shared by every entry: one entered while the first load is still out waits on the same read. */
   let storesLoaded: Promise<void> | null = null
 
+  function loadStoresOnce(): Promise<void> {
+    if (!storesLoaded) {
+      storesLoaded = data.load().catch((error) => {
+        // Never cache a transient load rejection permanently across subsequent Home entries.
+        storesLoaded = null
+        throw error
+      })
+    }
+    return storesLoaded
+  }
+
   async function enter(): Promise<void> {
     const sequence = ++entry
     const startedAt = now()
@@ -288,7 +299,7 @@ export function useHomePush(options: UseHomePushOptions): UseHomePushReturn {
     opening.cancel()
 
     const loaded = settleWithin(
-      () => (storesLoaded ??= data.load()).then(() => true),
+      () => loadStoresOnce().then(() => true),
       HOME_PUSH_SOURCE_BUDGET_MS,
       false
     )

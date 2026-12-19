@@ -1,10 +1,8 @@
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { StorageEvents } from '@talex-touch/utils/transport/events'
-import { StorageList } from '@talex-touch/utils'
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
-import { appSetting } from '~/modules/storage/app-storage'
+import { appSetting, appSettingStore } from '~/modules/storage/app-storage'
 import {
   createRequiredFileAccessRootKey,
   type FileAccessRootCheckResult,
@@ -77,11 +75,9 @@ export function useFileAccessPermission() {
   }
 
   async function persist(): Promise<void> {
-    await transport.send(StorageEvents.app.save, {
-      key: StorageList.APP_SETTING,
-      value: toRaw(appSetting),
-      clear: false
-    })
+    if (typeof appSettingStore?.saveToRemote === 'function') {
+      await appSettingStore.saveToRemote({ force: true })
+    }
   }
 
   async function check(options: { silent?: boolean } = {}): Promise<void> {

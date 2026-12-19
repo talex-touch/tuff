@@ -24,9 +24,9 @@ function applyFreezeState(): void {
 
 function handleVisibilityChange(): void {
   if (hasDocument() && document.hidden === false && explicitHiddenOverride === true) {
-    // Keep explicit hidden override if native window has not explicitly revealed yet,
-    // otherwise sync directly with document.hidden.
-    return
+    // Chromium just reported the window visible again — clear any stale hidden override so
+    // reveal animations (CoreBox summon, DivisionBox entrance) are never stuck frozen.
+    explicitHiddenOverride = null
   }
   applyFreezeState()
 }

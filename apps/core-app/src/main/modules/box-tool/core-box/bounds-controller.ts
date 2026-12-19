@@ -12,15 +12,22 @@ export interface WindowBoundsControllerOptions {
 }
 
 /**
- * Single-step discrete bounds controller for CoreBox.
+ * Demand-driven bounds controller for CoreBox.
  *
- * Replaces the former 60Hz `PollingService` `BrowserWindow.setBounds` loop (which caused
- * synchronous WindowServer IPC thrashing on macOS/Windows during every resize) with an
- * atomic single-step discrete bounds update while preserving height-ownership contracts.
+ * Uses a self-contained `setTimeout(..., 16)` easeOutCubic interpolator only while a resize
+ * animation is actively in flight (0 Hz / zero timers when idle), avoiding both a persistent
+ * 60Hz `PollingService` tick and macOS AppKit's blocking modal `setBounds(bounds, true)` loop.
  */
 export class WindowBoundsController {
   private lastSetBounds: { height: number; y: number } | null = null
   private customTopPercent: number | null = null
+  private animationTimer: ReturnType<typeof setTimeout> | null = null
+  private targetBounds: Electron.Rectangle | null = null
+  private restoreAnimationResizable: (() => void) | null = null
+
+  private static readonly FRAME_INTERVAL_MS = 16
+  private static readonly MIN_DURATION_MS = 120
+  private static readonly MAX_DURATION_MS = 200
 
   constructor(private readonly options: WindowBoundsControllerOptions) {}
 
@@ -73,14 +80,14 @@ export class WindowBoundsController {
     return this.lastSetBounds?.height ?? browserWindow.getBounds().height
   }
 
-  /** The height the window is settling at (lands immediately in discrete single-step mode). */
+  /** The height the window is settling at (the in-flight animation target, or current height). */
   public getTargetHeight(browserWindow: Electron.BrowserWindow): number {
-    return this.getCurrentHeight(browserWindow)
+    return this.targetBounds?.height ?? this.getCurrentHeight(browserWindow)
   }
 
-  /** Discrete single-step bounds updates land synchronously, never leaving a resize in flight. */
+  /** Whether a demand-driven bounds animation is currently in flight. */
   public isAnimating(): boolean {
-    return false
+    return this.animationTimer !== null
   }
 
   public setBounds(browserWindow: Electron.BrowserWindow, bounds: Electron.Rectangle): void {
@@ -116,7 +123,16 @@ export class WindowBoundsController {
   }
 
   public stopAnimation(): void {
-    // No-op in single-step discrete mode (no active 60Hz PollingService task).
+    if (this.animationTimer !== null) {
+      clearTimeout(this.animationTimer)
+      this.animationTimer = null
+    }
+    this.targetBounds = null
+    if (this.restoreAnimationResizable) {
+      const restore = this.restoreAnimationResizable
+      this.restoreAnimationResizable = null
+      restore()
+    }
   }
 
   public prepareTemporaryResize(browserWindow: Electron.BrowserWindow): () => void {
@@ -142,7 +158,9 @@ export class WindowBoundsController {
   }
 
   /**
-   * Applies target bounds in a single discrete step (no 60Hz PollingService setBounds ticks).
+   * Smoothly animates the window to `target` using an easeOutCubic curve driven by a
+   * self-contained demand-only timer (zero timers when idle). Retargets seamlessly if a new
+   * target arrives mid-flight.
    */
   public animate(
     browserWindow: Electron.BrowserWindow,
@@ -151,28 +169,135 @@ export class WindowBoundsController {
   ): void {
     if (browserWindow.isDestroyed()) return
 
-    const isClose = (a: number, b: number, tolerance = 3): boolean => Math.abs(a - b) < tolerance
-    const currentBounds = this.getCurrentBounds(browserWindow)
+    const tolerance = Math.max(1, this.options.animationRetargetTolerance)
+    const isClose = (a: number, b: number, tol = tolerance): boolean => Math.abs(a - b) < tol
+
     if (
-      isClose(currentBounds.x, target.x) &&
-      isClose(currentBounds.y, target.y) &&
-      isClose(currentBounds.width, target.width) &&
-      isClose(currentBounds.height, target.height)
+      this.animationTimer !== null &&
+      this.targetBounds &&
+      isClose(this.targetBounds.x, target.x) &&
+      isClose(this.targetBounds.y, target.y) &&
+      isClose(this.targetBounds.width, target.width) &&
+      isClose(this.targetBounds.height, target.height)
     ) {
       return
     }
 
-    const restoreResizable = this.prepareTemporaryResize(browserWindow)
+    const startBounds = this.getCurrentBounds(browserWindow)
+    if (
+      isClose(startBounds.x, target.x) &&
+      isClose(startBounds.y, target.y) &&
+      isClose(startBounds.width, target.width) &&
+      isClose(startBounds.height, target.height)
+    ) {
+      this.stopAnimation()
+      const restoreResizable = this.prepareTemporaryResize(browserWindow)
+      try {
+        browserWindow.setMinimumSize(this.options.defaultWidth, this.options.minHeight)
+        this.setBounds(browserWindow, target)
+        if (typeof options?.minHeight === 'number') {
+          browserWindow.setMinimumSize(this.options.defaultWidth, options.minHeight)
+        }
+      } catch (error) {
+        boundsLog.warn('Failed to settle window bounds update', { error })
+      } finally {
+        restoreResizable()
+      }
+      return
+    }
+
+    // Preserve resizable restore callback across mid-flight retargets so we don't flip resizable
+    // off and back on between consecutive frames.
+    if (this.animationTimer !== null) {
+      clearTimeout(this.animationTimer)
+      this.animationTimer = null
+    }
+    if (!this.restoreAnimationResizable) {
+      this.restoreAnimationResizable = this.prepareTemporaryResize(browserWindow)
+    }
+
     try {
       browserWindow.setMinimumSize(this.options.defaultWidth, this.options.minHeight)
-      this.setBounds(browserWindow, target)
-      if (typeof options?.minHeight === 'number') {
-        browserWindow.setMinimumSize(this.options.defaultWidth, options.minHeight)
-      }
     } catch (error) {
-      boundsLog.warn('Failed to apply discrete window bounds update', { error })
-    } finally {
-      restoreResizable()
+      boundsLog.warn('Failed to relax minimum size before animated resize', { error })
     }
+
+    const delta = Math.max(
+      Math.abs(target.height - startBounds.height),
+      Math.abs(target.y - startBounds.y),
+      Math.abs(target.width - startBounds.width)
+    )
+    const durationMs = Math.min(
+      WindowBoundsController.MAX_DURATION_MS,
+      Math.max(
+        WindowBoundsController.MIN_DURATION_MS,
+        Math.round(WindowBoundsController.MIN_DURATION_MS + (delta / 540) * 80)
+      )
+    )
+
+    const startTime = Date.now()
+    this.targetBounds = { ...target }
+    let lastApplied: Electron.Rectangle = { ...startBounds }
+
+    const finish = (): void => {
+      this.animationTimer = null
+      this.targetBounds = null
+      const restore = this.restoreAnimationResizable
+      this.restoreAnimationResizable = null
+      try {
+        if (!browserWindow.isDestroyed()) {
+          this.setBounds(browserWindow, target)
+          if (typeof options?.minHeight === 'number') {
+            browserWindow.setMinimumSize(this.options.defaultWidth, options.minHeight)
+          }
+        }
+      } catch (error) {
+        boundsLog.warn('Failed to finalize animated window bounds', { error })
+      } finally {
+        restore?.()
+      }
+    }
+
+    const step = (): void => {
+      if (browserWindow.isDestroyed()) {
+        this.stopAnimation()
+        return
+      }
+
+      const elapsed = Date.now() - startTime
+      const progress = Math.min(1, elapsed / durationMs)
+      if (progress >= 1) {
+        finish()
+        return
+      }
+
+      const eased = 1 - (1 - progress) ** 3
+      const nextBounds: Electron.Rectangle = {
+        x: Math.round(startBounds.x + (target.x - startBounds.x) * eased),
+        y: Math.round(startBounds.y + (target.y - startBounds.y) * eased),
+        width: Math.round(startBounds.width + (target.width - startBounds.width) * eased),
+        height: Math.round(startBounds.height + (target.height - startBounds.height) * eased)
+      }
+
+      if (
+        nextBounds.x !== lastApplied.x ||
+        nextBounds.y !== lastApplied.y ||
+        nextBounds.width !== lastApplied.width ||
+        nextBounds.height !== lastApplied.height
+      ) {
+        try {
+          this.setBounds(browserWindow, nextBounds)
+          lastApplied = nextBounds
+        } catch (error) {
+          boundsLog.warn('Failed to apply animated window bounds frame', { error })
+          this.stopAnimation()
+          return
+        }
+      }
+
+      this.animationTimer = setTimeout(step, WindowBoundsController.FRAME_INTERVAL_MS)
+    }
+
+    this.animationTimer = setTimeout(step, WindowBoundsController.FRAME_INTERVAL_MS)
   }
 }
