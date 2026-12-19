@@ -17,6 +17,10 @@ import type {
 import type { FileReviewRollbackAuthority } from './file-review-service'
 import type { FileReviewRollbackResult } from '@talex-touch/utils/transport/sdk/domains/conversation-review'
 import type {
+  AiSessionHistoryMessage,
+  AiSessionHistoryToolSummary
+} from '@talex-touch/utils/types/ai-orchestrator'
+import type {
   IntelligenceChatPayload,
   IntelligenceInvokeOptions,
   IntelligenceMessageAttachment,
@@ -60,21 +64,27 @@ import type {
 import {
   CLI_DRIVER_REGISTRY,
   cliProviderIdForKind,
+  formatExecutorDisplayLabel,
   localAiCliProviderForKind,
   normalizeClaudePermissionMode,
   parseWorktreeRequestOptions,
   resolveCliProfileKind
 } from '../ai/cli-runtime'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
+import { resolveProviderApiFamily } from '../ai/pi-history-sanitizer'
 import { getLocalAiCliSessionForConversation } from '../local-ai-cli/session-store'
 import { resolveConversationWorkspaceRoot } from '../local-ai-cli/workspace-root'
 import { getProject } from '../project/project-store'
 import { toolGatewayModule } from '../tool-gateway'
 import { voiceKeptRecordings } from '../voice/voice-kept-recordings'
-import { getConversation } from './conversation-store'
+import { getConversation, type StoredConversationMessage } from './conversation-store'
 import { fileReviewService } from './file-review-service'
 import { ConversationWorkspaceService } from './workspace-service'
-import { WorkspaceMessageAssembler } from './workspace-message-assembler'
+import {
+  WorkspaceMessageAssembler,
+  type WorkspaceCliSwitchMeta,
+  type WorkspaceProviderHandoffMeta
+} from './workspace-message-assembler'
 
 const log = getLogger('conversation-workspace')
 const PERSIST_INTERVAL_MS = 250
@@ -196,6 +206,107 @@ function extractConsumedSteerEntries(message: {
     }
   }
   return entries
+}
+
+interface TurnProvenanceMeta {
+  profileId?: string
+  provider?: string
+  model?: string
+  api?: string
+}
+
+function readTurnProvenance(meta?: Record<string, unknown>): TurnProvenanceMeta {
+  if (!meta) return {}
+  const admitted = readObjectRecord(meta.admittedSettings)
+  const profileId =
+    typeof meta.executorProfileId === 'string' && meta.executorProfileId.trim()
+      ? meta.executorProfileId.trim()
+      : typeof admitted?.profileId === 'string' && admitted.profileId.trim()
+        ? admitted.profileId.trim()
+        : undefined
+  const provider =
+    typeof meta.provider === 'string' && meta.provider.trim()
+      ? meta.provider.trim()
+      : typeof admitted?.providerId === 'string' && admitted.providerId.trim()
+        ? admitted.providerId.trim()
+        : undefined
+  const model =
+    typeof meta.model === 'string' && meta.model.trim()
+      ? meta.model.trim()
+      : typeof admitted?.model === 'string' && admitted.model.trim()
+        ? admitted.model.trim()
+        : undefined
+  const family = resolveProviderApiFamily({ providerId: provider, model })
+  return {
+    ...(profileId ? { profileId } : {}),
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(family.api !== 'unknown' ? { api: family.api } : {})
+  }
+}
+
+function extractMessageToolSummaries(
+  meta?: Record<string, unknown>
+): AiSessionHistoryToolSummary[] {
+  const parts = Array.isArray(meta?.parts) ? meta.parts : []
+  if (parts.length === 0) return []
+  const summaries: AiSessionHistoryToolSummary[] = []
+  for (const rawPart of parts) {
+    if (!rawPart || typeof rawPart !== 'object' || !('type' in rawPart)) continue
+    const part = rawPart as Record<string, unknown>
+    if (part.type !== 'tool-call') continue
+    const name = typeof part.name === 'string' && part.name.trim() ? part.name.trim() : 'tool'
+    const rawStatus =
+      typeof part.status === 'string' && part.status.trim() ? part.status.trim() : 'done'
+    const status = rawStatus === 'running' || rawStatus === 'pending' ? 'interrupted' : rawStatus
+    const rawDetail =
+      typeof part.output === 'string' && part.output.trim()
+        ? part.output.trim()
+        : typeof part.error === 'string' && part.error.trim()
+          ? part.error.trim()
+          : typeof part.input === 'string' && part.input.trim()
+            ? part.input.trim()
+            : ''
+    const summary = rawDetail
+      ? boundedUtf8Text(sanitizeRecoveryText(rawDetail, true).replace(/\s+/g, ' ').trim(), 320)
+      : undefined
+    summaries.push({
+      name,
+      status,
+      ...(summary ? { summary } : {})
+    })
+  }
+  return summaries
+}
+
+function buildAgentHistoryEntries(message: StoredConversationMessage): AiSessionHistoryMessage[] {
+  const expanded =
+    message.status === 'complete'
+      ? expandMessageWithSteers(message)
+      : extractConsumedSteerEntries(message)
+  if (expanded.length === 0) return []
+  const provenance = message.role === 'assistant' ? readTurnProvenance(message.meta) : {}
+  const toolSummaries =
+    message.role === 'assistant' && message.status === 'complete'
+      ? extractMessageToolSummaries(message.meta)
+      : []
+  let attachedTools = false
+  return expanded.map((entry) => {
+    const isAssistant = entry.role === 'assistant'
+    const attachTools = isAssistant && !attachedTools && toolSummaries.length > 0
+    if (attachTools) attachedTools = true
+    return {
+      role: entry.role,
+      text: entry.text,
+      createdAt: entry.createdAt,
+      seq: message.seq,
+      ...(isAssistant && provenance.provider ? { provider: provenance.provider } : {}),
+      ...(isAssistant && provenance.model ? { model: provenance.model } : {}),
+      ...(isAssistant && provenance.api ? { api: provenance.api } : {}),
+      ...(isAssistant && provenance.profileId ? { profileId: provenance.profileId } : {}),
+      ...(attachTools ? { toolSummaries } : {})
+    }
+  })
 }
 
 const contextSummarySchema = z
@@ -1390,19 +1501,88 @@ export class ConversationWorkspaceRunner {
       .filter(
         (message) =>
           message.id !== turn.user.id &&
+          message.id !== turn.assistant.id &&
           (message.status === 'complete' ||
             ((message.status === 'failed' || message.status === 'streaming') &&
               message.role === 'assistant'))
       )
-      .flatMap((message) =>
-        message.status === 'complete'
-          ? expandMessageWithSteers(message)
-          : extractConsumedSteerEntries(message)
+      .flatMap((message) => buildAgentHistoryEntries(message))
+    const previousCompletedAssistant = [...conversation.messages]
+      .reverse()
+      .find(
+        (message) =>
+          message.id !== turn.assistant.id &&
+          message.role === 'assistant' &&
+          message.status === 'complete'
       )
+    const previousTurnMeta = previousCompletedAssistant
+      ? readTurnProvenance(previousCompletedAssistant.meta)
+      : undefined
     const allowedToolIds = [...profile.allowedToolIds]
     const modelAttachments = await this.service.getModelAttachments(turn.input)
     const externalCliKind = resolveCliProfileKind(profile.id)
     const isExternalCli = externalCliKind !== null
+    const targetModel = orchestrated?.model?.trim() || turn.input.settings.model
+    const targetProvider = externalCliKind
+      ? cliProviderIdForKind(externalCliKind)
+      : turn.input.settings.providerId
+    const isFreshContext = orchestrated?.metadata?.freshContext === true
+    if (previousTurnMeta && !isFreshContext) {
+      const prevCliKind = resolveCliProfileKind(previousTurnMeta.profileId)
+      const switchedExecutor =
+        (Boolean(previousTurnMeta.profileId) && previousTurnMeta.profileId !== profile.id) ||
+        prevCliKind !== externalCliKind ||
+        (!externalCliKind &&
+          !prevCliKind &&
+          Boolean(previousTurnMeta.provider) &&
+          Boolean(targetProvider) &&
+          previousTurnMeta.provider !== targetProvider)
+      if (switchedExecutor) {
+        const fromLabel = formatExecutorDisplayLabel({
+          kind: prevCliKind,
+          profileId: previousTurnMeta.profileId,
+          provider: previousTurnMeta.provider,
+          model: previousTurnMeta.model
+        })
+        const toLabel = formatExecutorDisplayLabel({
+          kind: externalCliKind,
+          profileId: profile.id,
+          provider: targetProvider,
+          model: targetModel
+        })
+        const isCliSwitch = Boolean(prevCliKind || externalCliKind)
+        const mode: WorkspaceProviderHandoffMeta['mode'] = externalCliKind
+          ? 'portable'
+          : 'pi_replay'
+        const at = Date.now()
+        const handoffMeta: WorkspaceProviderHandoffMeta = {
+          ...(previousTurnMeta.profileId ? { fromProfileId: previousTurnMeta.profileId } : {}),
+          toProfileId: profile.id,
+          ...(previousTurnMeta.provider ? { fromProvider: previousTurnMeta.provider } : {}),
+          ...(targetProvider ? { toProvider: targetProvider } : {}),
+          ...(previousTurnMeta.model ? { fromModel: previousTurnMeta.model } : {}),
+          ...(targetModel ? { toModel: targetModel } : {}),
+          fromLabel,
+          toLabel,
+          kind: isCliSwitch ? 'cli_switch' : 'provider_switch',
+          mode,
+          summary: `Switched from ${fromLabel} -> ${toLabel}`,
+          at
+        }
+        const cliSwitchMeta: WorkspaceCliSwitchMeta | undefined = isCliSwitch
+          ? {
+              from: fromLabel,
+              to: toLabel,
+              ...(prevCliKind ? { fromKind: prevCliKind } : {}),
+              ...(externalCliKind ? { toKind: externalCliKind } : {}),
+              mode,
+              at
+            }
+          : undefined
+        slot.assembler!.setProviderHandoff(handoffMeta, cliSwitchMeta)
+        this.snapshot(slot)
+      }
+    }
     const baseObjective = isExternalCli
       ? turn.input.text
       : (
@@ -1473,6 +1653,9 @@ export class ConversationWorkspaceRunner {
           : {}),
         history,
         modelAttachments,
+        turnUserSeq: turn.user.seq,
+        turnAssistantSeq: turn.assistant.seq,
+        ...(previousTurnMeta ? { previousTurnMeta } : {}),
         assertAuthority: async () => {
           const current = await getConversation(slot.conversationId)
           const currentProfile = await aiOrchestratorStore.getProfile(profile.id)
@@ -1574,6 +1757,70 @@ export class ConversationWorkspaceRunner {
       typeof payload[key] === 'string' ? payload[key] : undefined
     const hadSuspended = slot.assembler.hasApprovalSuspendedTools
     let needsSnapshot = false
+    if (event.type === 'provider_handoff') {
+      const rawMode = readString('mode')
+      const mode: WorkspaceProviderHandoffMeta['mode'] =
+        rawMode === 'delta'
+          ? 'delta'
+          : rawMode === 'portable'
+            ? 'portable'
+            : rawMode === 'pi_replay'
+              ? 'pi_replay'
+              : 'native'
+      const fromLabel = readString('fromLabel') || 'Previous Runtime'
+      const toLabel = readString('toLabel') || readString('toKind') || 'CLI'
+      const fromProfileId = readString('fromProfileId')
+      const toProfileId = readString('toProfileId') || slot.turn.input.settings.profileId || ''
+      const fromProvider = readString('fromProvider')
+      const toProvider = readString('toProvider')
+      const toKind = readString('toKind')
+      const fromKind = resolveCliProfileKind(fromProfileId) ?? undefined
+      const at =
+        typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now()
+      const syncedFromSeq =
+        typeof payload.syncedFromSeq === 'number' && Number.isInteger(payload.syncedFromSeq)
+          ? payload.syncedFromSeq
+          : undefined
+      const syncedThroughSeq =
+        typeof payload.syncedThroughSeq === 'number' && Number.isInteger(payload.syncedThroughSeq)
+          ? payload.syncedThroughSeq
+          : undefined
+      const unsyncedCount =
+        typeof payload.unsyncedCount === 'number' && Number.isInteger(payload.unsyncedCount)
+          ? payload.unsyncedCount
+          : undefined
+      const handoffMeta: WorkspaceProviderHandoffMeta = {
+        ...(fromProfileId ? { fromProfileId } : {}),
+        toProfileId,
+        ...(fromProvider ? { fromProvider } : {}),
+        ...(toProvider ? { toProvider } : {}),
+        fromLabel,
+        toLabel,
+        kind: fromKind || toKind ? 'cli_switch' : 'provider_switch',
+        mode,
+        summary: `Switched from ${fromLabel} -> ${toLabel}`,
+        ...(syncedFromSeq !== undefined ? { syncedFromSeq } : {}),
+        ...(syncedThroughSeq !== undefined ? { syncedThroughSeq } : {}),
+        ...(unsyncedCount !== undefined ? { unsyncedCount } : {}),
+        ...(payload.promotedFromDeltaOverflow === true ? { promotedFromDeltaOverflow: true } : {}),
+        at
+      }
+      const cliSwitchMeta: WorkspaceCliSwitchMeta | undefined =
+        fromKind || toKind
+          ? {
+              from: fromLabel,
+              to: toLabel,
+              ...(fromKind ? { fromKind } : {}),
+              ...(toKind ? { toKind } : {}),
+              mode,
+              at
+            }
+          : undefined
+      slot.assembler.setProviderHandoff(handoffMeta, cliSwitchMeta)
+      this.snapshot(slot)
+      await this.persist(slot, true)
+      return
+    }
     if (event.type === 'provider_response') {
       const response = providerResponseSchema.safeParse(payload)
       if (response.success) {

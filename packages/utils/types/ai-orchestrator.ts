@@ -423,10 +423,28 @@ export interface AiAgentProfile {
   updatedAt: number;
 }
 
+export interface AiSessionHistoryToolSummary {
+  name: string;
+  status: string;
+  summary?: string;
+}
+
 export interface AiSessionHistoryMessage {
   role: "user" | "assistant";
   text: string;
   createdAt: number;
+  /** Monotonic `conversation_messages.seq` when sourced from a workspace thread. */
+  seq?: number;
+  /** Provider id that produced this assistant message (e.g. `claude-cli`, `codex-cli`, `anthropic`). */
+  provider?: string;
+  /** Model id that produced this assistant message. */
+  model?: string;
+  /** Wire API family when known (e.g. `anthropic-messages`, `openai-responses`). */
+  api?: string;
+  /** Executor profile id that produced this turn (e.g. `default-pi`, `profile:cli:claude`). */
+  profileId?: string;
+  /** Compact redacted tool-call summaries for Portable / Delta Handoff context. */
+  toolSummaries?: AiSessionHistoryToolSummary[];
 }
 
 export type AiOrchestratorRunStatus =

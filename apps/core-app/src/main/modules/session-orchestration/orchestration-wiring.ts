@@ -1255,6 +1255,7 @@ export function wireSessionOrchestrationRuntime(
   // 4. AI Orchestrator Bridge (auto-inject scoped Orchestrator MCP + async `agent.delegate`)
   const aiBridge: AiOrchestrationBridge = {
     isEnabled: () => sessionOrchestration.isEnabled(),
+    collectActiveSecrets,
 
     resolveSessionScope: async ({ sessionId, runId, fallbackPermissionCeiling }) => {
       const existing = await sessionOrchestration.store.getSessionRecord(sessionId)

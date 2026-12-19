@@ -29,6 +29,25 @@ export {
   type HerdrLaunchExternalCliRequest,
   type HerdrLaunchExternalCliResult
 } from './external-cli-handoff'
+export {
+  buildCliHandoffPrompt,
+  collectWorkspaceGitStateDigest,
+  DEFAULT_DELTA_HANDOFF_MAX_BYTES,
+  DEFAULT_PORTABLE_HANDOFF_MAX_BYTES,
+  findPreviousExecutorLabel,
+  formatExecutorDisplayLabel,
+  getLatestHistorySeq,
+  indexHistoryWithSeq,
+  OPAQUE_VENDOR_REASONING_KEYS,
+  resolveCliHandoffWindow,
+  sanitizeHandoffText,
+  stripOpaqueVendorReasoningFields,
+  stripOpaqueVendorReasoningText,
+  type BuildCliHandoffPromptInput,
+  type BuildCliHandoffPromptResult,
+  type CliHandoffMode,
+  type CliHandoffWindow
+} from './portable-handoff'
 export type {
   AcpClientCapabilities,
   AcpConfigOption,

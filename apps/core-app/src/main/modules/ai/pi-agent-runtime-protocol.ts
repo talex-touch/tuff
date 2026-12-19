@@ -87,6 +87,7 @@ export interface PiRuntimeModelResponse {
   }>
   usage?: PiRuntimeUsage
   provider?: string
+  api?: string
   model?: string
   error?: string
 }

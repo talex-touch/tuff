@@ -159,6 +159,7 @@ export interface AiOrchestrationBridge {
     scope: SessionTokenScope
   ) => Promise<ResumedOrchestrationSessionEndpoint | null>
   getDispatcher: () => OrchestrationMcpDispatcher | null
+  collectActiveSecrets?: () => readonly string[]
   delegatePlanAsync?: (params: {
     parentRun: AiOrchestratorRunRecord
     plan: AiDelegationPlan
@@ -442,6 +443,22 @@ function projectPiEvent(
       return undefined
     case 'steer_consumed':
       return { steerConsumed: true }
+    case 'provider_handoff': {
+      const mode = record.mode === 'portable' || record.mode === 'delta' ? record.mode : undefined
+      const toKind = typeof record.toKind === 'string' ? record.toKind : undefined
+      const unsyncedCount =
+        typeof record.unsyncedCount === 'number' && Number.isInteger(record.unsyncedCount)
+          ? Math.max(0, record.unsyncedCount)
+          : undefined
+      return {
+        ...(mode ? { mode } : {}),
+        ...(toKind ? { toKind } : {}),
+        ...(unsyncedCount !== undefined ? { unsyncedCount } : {}),
+        ...(record.promotedFromDeltaOverflow === true ? { promotedFromDeltaOverflow: true } : {}),
+        ...(record.redacted === true ? { redacted: true } : {}),
+        ...(record.truncated === true ? { truncated: true } : {})
+      }
+    }
     case 'tool_execution_start':
     case 'tool_execution_end': {
       const toolCallId = typeof record.toolCallId === 'string' ? record.toolCallId : ''
@@ -1343,8 +1360,29 @@ export class AiCliOrchestrator {
       this.resolveExternalCliHerdrBridge(payload, workspace, effectiveCwd),
     onPermissionRequest: (request, context) =>
       this.handleExternalCliPermissionRequest(request, context),
+    collectDynamicSecrets: () => this.collectRuntimeRedactionSecrets(),
     worktreeManager: gitWorktreeManager
   })
+
+  private collectRuntimeRedactionSecrets(): string[] {
+    const secrets = new Set<string>(this.getActiveOrchestrationTokenSecrets())
+    try {
+      const gatewayToken = toolGatewayModule.getRuntimeConfig?.()?.token
+      if (gatewayToken) secrets.add(gatewayToken)
+    } catch {
+      // Ignore unavailable gateway config during tests or early startup.
+    }
+    try {
+      for (const secret of this.orchestrationBridge?.collectActiveSecrets?.() ?? []) {
+        if (typeof secret === 'string' && secret.length > 0) {
+          secrets.add(secret)
+        }
+      }
+    } catch {
+      // Ignore bridge secret collection failures.
+    }
+    return Array.from(secrets)
+  }
 
   private readonly externalCliHandoffService = new ExternalCliHandoffService({
     closeConversationSession: (conversationId, kind) =>
@@ -2589,6 +2627,7 @@ export class AiCliOrchestrator {
       !Array.isArray(rawMetadata.outputSchema)
         ? (rawMetadata.outputSchema as Record<string, unknown>)
         : undefined
+    const freshContext = !isPluginCaller && rawMetadata.freshContext === true
     const preparedMetadataObj: Record<string, unknown> = {
       ...(automationPolicy ? { automationPolicy } : {}),
       ...(worktreeOption ? { worktree: worktreeOption } : {}),
@@ -2600,7 +2639,8 @@ export class AiCliOrchestrator {
       ...(taskId ? { taskId } : {}),
       ...(dispatchKind ? { dispatchKind } : {}),
       ...(upstreamTasks ? { upstreamTasks } : {}),
-      ...(outputSchema ? { outputSchema } : {})
+      ...(outputSchema ? { outputSchema } : {}),
+      ...(freshContext ? { freshContext: true } : {})
     }
     const preparedMetadata: Record<string, unknown> | undefined =
       Object.keys(preparedMetadataObj).length > 0 ? preparedMetadataObj : undefined
@@ -2751,9 +2791,13 @@ export class AiCliOrchestrator {
         const externalCliKind = this.resolveExternalCliKind(profile.id)
         resolvedExternalCliKind = externalCliKind
         const useExternalCliRuntime = externalCliKind !== null
-        const history =
-          workspace?.history ??
-          (await aiOrchestratorStore.listSessionHistory(run.sessionId, run.id))
+        const requestMeta = toRecord(request.metadata)
+        const isPluginRun = this.pluginCallerRunIds.has(run.id)
+        const freshContext = !isPluginRun && requestMeta.freshContext === true
+        const history = freshContext
+          ? []
+          : (workspace?.history ??
+            (await aiOrchestratorStore.listSessionHistory(run.sessionId, run.id)))
         let runtimeProfile: AiAgentProfile
         if (useExternalCliRuntime) {
           // Strict Zero-Interference Boundary: external CLIs (`profile:cli:*`) run with their own
@@ -2790,17 +2834,17 @@ export class AiCliOrchestrator {
         this.recoveryWorktreeIds.delete(run.id)
         const resumedFromInterruption = this.resumedExternalRunIds.delete(run.id)
         const cliRuntimeOptions: CliExecuteRuntimeOptions | undefined =
-          reattachWorktreeId || resumedFromInterruption
+          reattachWorktreeId || resumedFromInterruption || freshContext
             ? {
                 ...(reattachWorktreeId ? { reattachWorktreeId } : {}),
-                ...(resumedFromInterruption ? { resumedFromInterruption } : {})
+                ...(resumedFromInterruption ? { resumedFromInterruption } : {}),
+                ...(freshContext ? { freshContext: true } : {})
               }
             : undefined
 
         let orchestrationScope: SessionTokenScope | null = null
         let piRuntimeOptions: PiExecuteRuntimeOptions | undefined
         const bridge = this.orchestrationBridge
-        const requestMeta = toRecord(request.metadata)
         const requestedModel =
           typeof requestMeta.model === 'string' && requestMeta.model.trim()
             ? requestMeta.model.trim()
@@ -2817,7 +2861,6 @@ export class AiCliOrchestrator {
         const activeAutomationPolicy = requestMeta.automationPolicy as
           | AiAutomationPolicy
           | undefined
-        const isPluginRun = this.pluginCallerRunIds.has(run.id)
         const automationAllowsOrchestration =
           !activeAutomationPolicy ||
           activeAutomationPolicy.allowedMcpServerIds.includes('tuff-orchestrator') ||

@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAgentProfiles, conversations } from '../../db/schema'
 import * as schema from '../../db/schema'
 import { upsertConversationExternalCliSession } from '../local-ai-cli/session-store'
+import { getConversation } from './conversation-store'
 import { resolveProductionExternalCliMetadata } from './index'
 import { buildExternalCliExecutionMetadata, ConversationWorkspaceRunner } from './workspace-runner'
 
@@ -493,6 +494,189 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
         claudePermissionMode: 'bypassPermissions' as never
       })
     ).rejects.toThrow()
+
+    await runner.close()
+  })
+
+  it('enriches handoff history with seq/provenance/toolSummaries and persists timeline cliSwitch + providerHandoff markers across switches', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+    const capturedWorkspaces: Array<Record<string, unknown>> = []
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown) => Promise<void>
+        }
+      ) => {
+        capturedWorkspaces.push(workspace as unknown as Record<string, unknown>)
+        const turnIndex = capturedWorkspaces.length
+        if (turnIndex === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'reasoning',
+            level: 'info',
+            payload: { delta: 'private chain of thought must not leak into toolSummaries' }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'tool_execution_start',
+            level: 'info',
+            payload: { toolCallId: 'tc-1', toolName: 'file.write', args: { path: 'src/a.ts' } }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'tool_execution_end',
+            level: 'info',
+            payload: { toolCallId: 'tc-1', toolName: 'file.write', result: 'Wrote src/a.ts' }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Done on Claude.' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-switch-1',
+            status: 'completed',
+            output: 'Done on Claude.',
+            updatedAt: Date.now()
+          })
+          return
+        }
+
+        await workspace.onEvent?.({
+          runId: 'run-switch-2',
+          type: 'provider_handoff',
+          level: 'info',
+          payload: {
+            mode: 'portable',
+            fromLabel: 'Claude Code',
+            toLabel: 'Codex',
+            fromProfileId: 'profile:cli:claude',
+            toProfileId: 'profile:cli:codex',
+            fromProvider: 'claude-cli',
+            toProvider: 'codex-cli',
+            toKind: 'codex',
+            syncedThroughSeq: 1,
+            unsyncedCount: 2,
+            at: 1787702400001
+          }
+        })
+        await workspace.onEvent?.({
+          runId: 'run-switch-2',
+          type: 'text',
+          level: 'info',
+          payload: { delta: 'Continued on Codex.' }
+        })
+        await workspace.onRunResult?.({
+          id: 'run-switch-2',
+          status: 'completed',
+          output: 'Continued on Codex.',
+          updatedAt: Date.now()
+        })
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    // Turn 1 on Claude Code
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-switch-1',
+      text: 'Scaffold src/a.ts',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    for (let i = 0; i < 40 && capturedWorkspaces.length < 1; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    // Wait for Turn 1 completion to persist
+    await new Promise((r) => setTimeout(r, 40))
+
+    // Turn 2 switches to Codex
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-switch-2',
+      text: 'Add tests for src/a.ts',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex' }
+    })
+    for (let i = 0; i < 40 && capturedWorkspaces.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    await new Promise((r) => setTimeout(r, 40))
+
+    expect(capturedWorkspaces).toHaveLength(2)
+    const ws2 = capturedWorkspaces[1]!
+    expect(ws2.turnUserSeq).toBe(2)
+    expect(ws2.turnAssistantSeq).toBe(3)
+    expect(ws2.previousTurnMeta).toMatchObject({ profileId: 'profile:cli:claude' })
+
+    const history = ws2.history as Array<{
+      role: string
+      seq?: number
+      profileId?: string
+      toolSummaries?: Array<{ name: string; status?: string; summary?: string }>
+    }>
+    expect(history).toHaveLength(2)
+    expect(history[0]).toMatchObject({ role: 'user', seq: 0 })
+    expect(history[1]).toMatchObject({
+      role: 'assistant',
+      seq: 1,
+      profileId: 'profile:cli:claude'
+    })
+    expect(history[1]?.toolSummaries).toEqual([
+      expect.objectContaining({ name: 'file.write', status: 'done', summary: 'Wrote src/a.ts' })
+    ])
+    expect(JSON.stringify(history[1]?.toolSummaries)).not.toContain('private chain of thought')
+
+    const saved = await getConversation('conv-ext-meta-1')
+    const codexAssistant = saved?.messages.find((m) => m.seq === 3)
+    expect(codexAssistant?.meta?.providerHandoff).toMatchObject({
+      fromLabel: 'Claude Code',
+      toLabel: 'Codex',
+      mode: 'portable',
+      summary: 'Switched from Claude Code -> Codex',
+      syncedThroughSeq: 1,
+      unsyncedCount: 2
+    })
+    expect(codexAssistant?.meta?.cliSwitch).toMatchObject({
+      from: 'Claude Code',
+      to: 'Codex',
+      fromKind: 'claude',
+      toKind: 'codex',
+      mode: 'portable'
+    })
 
     await runner.close()
   })

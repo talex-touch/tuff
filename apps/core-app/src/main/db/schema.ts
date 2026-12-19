@@ -2193,6 +2193,7 @@ export const localAiCliSessions = sqliteTable(
     state: text('state').notNull().default('available'),
     origin: text('origin').notNull().default('tuff'),
     expectedHeadId: text('expected_head_id'),
+    syncedThroughMessageSeq: integer('synced_through_message_seq'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
     lastSeenAt: integer('last_seen_at').notNull()

@@ -2474,4 +2474,477 @@ describe('CliAgentRuntimeHost', () => {
     expect(delivered).toEqual(['workspace-1', 'orchestration-1'])
     await host.stop()
   })
+
+  it('eliminates A -> B -> A amnesia across warm pool and cold SQLite resume with Portable + Delta Handoff, git digest, and secret redaction', async () => {
+    const claudePrompts: string[] = []
+    const codexPrompts: string[] = []
+    const emittedEvents: PiRuntimeRunEvent[] = []
+    const storedByKey = new Map<string, CliNativeSessionRecord>()
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(async (conversationId, provider) => {
+        return storedByKey.get(`${conversationId}:${provider}`) ?? null
+      }),
+      upsertForConversation: vi.fn(async (input) => {
+        const key = `${input.conversationId}:${input.provider}`
+        const existing = storedByKey.get(key)
+        storedByKey.set(key, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          syncedThroughMessageSeq:
+            input.syncedThroughMessageSeq !== undefined
+              ? input.syncedThroughMessageSeq
+              : (existing?.syncedThroughMessageSeq ?? null)
+        })
+      })
+    }
+
+    const claudeClient = makeFakeClient({
+      protocol: 'claude-stream-json',
+      sessionId: 'claude-native-1',
+      onPrompt: (prompt) => {
+        claudePrompts.push(String(prompt))
+        return (async function* () {
+          yield { type: 'delta' as const, text: 'Claude reply' }
+        })()
+      }
+    })
+    const codexClients: Array<ReturnType<typeof makeFakeClient>> = []
+    vi.spyOn(ClaudeStreamClient, 'spawn').mockResolvedValue(
+      claudeClient.client as unknown as ClaudeStreamClient
+    )
+    vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async () => {
+      const fake = makeFakeClient({
+        protocol: 'codex-app-server',
+        sessionId: 'codex-native-1',
+        onPrompt: (prompt) => {
+          codexPrompts.push(String(prompt))
+          return (async function* () {
+            yield { type: 'delta' as const, text: 'Codex reply' }
+          })()
+        }
+      })
+      codexClients.push(fake)
+      return fake.client as unknown as CodexAppServerClient
+    })
+
+    const liveSecret = 'tuff_orch_deadbeefcafebabe0123456789abcdef01'
+    const collectGitStateDigest = vi.fn(
+      async () => `Branch: task/handoff-test\nStatus:\n M src/auth.ts\n?? leak_${liveSecret}.tmp`
+    )
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      onEvent: (event) => {
+        emittedEvents.push(event)
+      },
+      collectDynamicSecrets: () => [liveSecret],
+      collectGitStateDigest,
+      resolveDriver: async (kind) =>
+        kind === 'claude'
+          ? {
+              kind: 'claude',
+              protocol: 'claude-stream-json',
+              executablePath: '/mock/bin/claude',
+              adapterName: 'claude'
+            }
+          : {
+              kind: 'codex',
+              protocol: 'codex-app-server',
+              executablePath: '/mock/bin/codex',
+              adapterName: 'codex'
+            }
+    })
+
+    const makeWorkspace = (
+      turnUserSeq: number,
+      turnAssistantSeq: number,
+      prevProvider?: string
+    ) => ({
+      conversationId: 'conv-aba',
+      turnId: `turn-${turnUserSeq}`,
+      projectId: null,
+      history: [],
+      turnUserSeq,
+      turnAssistantSeq,
+      ...(prevProvider ? { previousTurnMeta: { provider: prevProvider } } : {}),
+      assertAuthority: async () => undefined
+    })
+
+    // Turn 1 (seq 0, 1): Cold Claude -> empty history -> zero handoff overhead & zero git probe.
+    await host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-1',
+          sessionId: 'conv-aba',
+          objective: 'Init auth module',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Init auth module', cwd: '/tmp' },
+        history: []
+      }),
+      makeWorkspace(0, 1)
+    )
+    expect(claudePrompts[0]).toBe('Init auth module')
+    expect(collectGitStateDigest).toHaveBeenCalledTimes(0)
+    expect(storedByKey.get('conv-aba:claude')?.syncedThroughMessageSeq).toBe(1)
+
+    // Turn 1b (seq 2, 3): Same-CLI consecutive turn on warm Claude -> ZERO handoff, ZERO git probe!
+    const historyAfterT1 = [
+      { role: 'user' as const, text: 'Init auth module', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant' as const,
+        text: 'Scaffolded auth.ts',
+        createdAt: 2,
+        seq: 1,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID
+      }
+    ]
+    await host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-1b',
+          sessionId: 'conv-aba',
+          objective: 'Add JWT helper',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Add JWT helper', cwd: '/tmp' },
+        history: historyAfterT1
+      }),
+      makeWorkspace(2, 3, CLAUDE_CLI_PROVIDER_ID)
+    )
+    expect(claudePrompts[1]).toBe('Add JWT helper')
+    expect(collectGitStateDigest).toHaveBeenCalledTimes(0)
+    expect(storedByKey.get('conv-aba:claude')?.syncedThroughMessageSeq).toBe(3)
+
+    // Turn 2 (seq 4, 5): Switch A -> B (cold Codex) -> full Portable Handoff with objective, git digest, secret redaction, signature stripping!
+    const historyAfterT1b = [
+      ...historyAfterT1,
+      { role: 'user' as const, text: 'Add JWT helper', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant' as const,
+        text: `Added JWT helper with token ${liveSecret} {"thinkingSignature":"anth_sig_999"}`,
+        createdAt: 4,
+        seq: 3,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID,
+        toolSummaries: [{ name: 'file.write', status: 'done', summary: 'Wrote src/jwt.ts' }]
+      }
+    ]
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-2',
+          sessionId: 'conv-aba',
+          objective: 'Add rate limiter',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Add rate limiter', cwd: '/tmp' },
+        history: historyAfterT1b
+      }),
+      makeWorkspace(4, 5, CLAUDE_CLI_PROVIDER_ID)
+    )
+    expect(codexPrompts[0]).toContain('[Tuff Portable Handoff')
+    expect(codexPrompts[0]).toContain('Original objective:\nInit auth module')
+    expect(codexPrompts[0]).toContain('Branch: task/handoff-test')
+    expect(codexPrompts[0]).toContain('Wrote src/jwt.ts')
+    expect(codexPrompts[0]).toContain('Add rate limiter')
+    expect(codexPrompts[0]).not.toContain(liveSecret)
+    expect(codexPrompts[0]).not.toContain('anth_sig_999')
+    expect(storedByKey.get('conv-aba:codex')?.syncedThroughMessageSeq).toBe(5)
+    expect(storedByKey.get('conv-aba:claude')?.syncedThroughMessageSeq).toBe(3)
+
+    // Turn 3 (seq 6, 7): Switch B -> A back to warm pooled Claude -> Delta Handoff of ONLY seq 4..5!
+    const historyAfterT2 = [
+      ...historyAfterT1b,
+      { role: 'user' as const, text: 'Add rate limiter', createdAt: 5, seq: 4 },
+      {
+        role: 'assistant' as const,
+        text: 'Implemented sliding-window limiter in rate-limit.ts.',
+        createdAt: 6,
+        seq: 5,
+        provider: CODEX_CLI_PROVIDER_ID,
+        profileId: CODEX_CLI_PROFILE_ID,
+        toolSummaries: [
+          { name: 'file.write', status: 'done', summary: 'Created src/rate-limit.ts' }
+        ]
+      }
+    ]
+    await host.execute(
+      createPayload(CLAUDE_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-3',
+          sessionId: 'conv-aba',
+          objective: 'Write integration tests',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Write integration tests', cwd: '/tmp' },
+        history: historyAfterT2
+      }),
+      makeWorkspace(6, 7, CODEX_CLI_PROVIDER_ID)
+    )
+    expect(claudePrompts[2]).toContain('[Tuff Delta Handoff')
+    expect(claudePrompts[2]).toContain('Implemented sliding-window limiter in rate-limit.ts.')
+    expect(claudePrompts[2]).toContain('Created src/rate-limit.ts')
+    expect(claudePrompts[2]).toContain('Branch: task/handoff-test')
+    expect(claudePrompts[2]).not.toContain('Scaffolded auth.ts')
+    expect(storedByKey.get('conv-aba:claude')?.syncedThroughMessageSeq).toBe(7)
+    expect(
+      emittedEvents.some(
+        (event) =>
+          event.runId === 'run-3' &&
+          event.type === 'provider_handoff' &&
+          event.payload?.mode === 'delta'
+      )
+    ).toBe(true)
+
+    // Simulate process restart: new host instance resumes Codex from SQLite (watermark=5) after Claude's Turn 3 (seq 6..7) -> Delta Handoff!
+    await host.stop()
+    const restartedHost = new CliAgentRuntimeHost({
+      sessionStore,
+      collectDynamicSecrets: () => [liveSecret],
+      collectGitStateDigest,
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+    const historyAfterT3 = [
+      ...historyAfterT2,
+      { role: 'user' as const, text: 'Write integration tests', createdAt: 7, seq: 6 },
+      {
+        role: 'assistant' as const,
+        text: 'Added auth.integration.test.ts with 12 passing cases.',
+        createdAt: 8,
+        seq: 7,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID
+      }
+    ]
+    await restartedHost.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-4',
+          sessionId: 'conv-aba',
+          objective: 'Run final lint',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Run final lint', cwd: '/tmp' },
+        history: historyAfterT3
+      }),
+      makeWorkspace(8, 9, CLAUDE_CLI_PROVIDER_ID)
+    )
+    expect(codexClients.at(-1)?.createSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resumeSessionId: 'codex-native-1' })
+    )
+    expect(codexPrompts[1]).toContain('[Tuff Delta Handoff')
+    expect(codexPrompts[1]).toContain('Added auth.integration.test.ts with 12 passing cases.')
+    expect(codexPrompts[1]).not.toContain('Scaffolded auth.ts')
+    expect(storedByKey.get('conv-aba:codex')?.syncedThroughMessageSeq).toBe(9)
+    await restartedHost.stop()
+  })
+
+  it('honors freshContext, promotes overflowing delta to fresh Portable Handoff, and never advances watermark on failed turns', async () => {
+    const prompts: string[] = []
+    let failNextTurn = false
+    const storedByKey = new Map<string, CliNativeSessionRecord>()
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(async (conversationId, provider) => {
+        return storedByKey.get(`${conversationId}:${provider}`) ?? null
+      }),
+      upsertForConversation: vi.fn(async (input) => {
+        const key = `${input.conversationId}:${input.provider}`
+        const existing = storedByKey.get(key)
+        storedByKey.set(key, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          syncedThroughMessageSeq:
+            input.syncedThroughMessageSeq !== undefined
+              ? input.syncedThroughMessageSeq
+              : (existing?.syncedThroughMessageSeq ?? null)
+        })
+      })
+    }
+
+    let sessionSeq = 0
+    const createSession = vi.fn(async (_sessionOpts?: Record<string, unknown>) => {
+      const id = `codex-sess-${++sessionSeq}`
+      return {
+        sessionId: id,
+        nativeSessionId: id,
+        protocol: 'codex-app-server' as const,
+        promptStream: async function* (prompt: unknown) {
+          prompts.push(String(prompt))
+          if (failNextTurn) {
+            failNextTurn = false
+            throw new Error('simulated transient upstream failure')
+          }
+          yield { type: 'delta' as const, text: 'ok' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }
+    })
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue({
+      protocol: 'codex-app-server' as const,
+      agentInfo: { name: 'codex', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      off: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession
+    } as unknown as CodexAppServerClient)
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      collectGitStateDigest: async () => 'Branch: main\nStatus: (clean working tree)',
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    const ws = (u: number, a: number) => ({
+      conversationId: 'conv-edge',
+      turnId: `t-${u}`,
+      projectId: null,
+      history: [],
+      turnUserSeq: u,
+      turnAssistantSeq: a,
+      assertAuthority: async () => undefined
+    })
+
+    // Turn 1 succeeds -> watermark = 1, native = codex-sess-1.
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'r-1',
+          sessionId: 'conv-edge',
+          objective: 'Start task',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Start task', cwd: '/tmp' },
+        history: []
+      }),
+      ws(0, 1)
+    )
+    expect(storedByKey.get('conv-edge:codex')?.syncedThroughMessageSeq).toBe(1)
+
+    // Turn 2 fails after missed foreign turn -> watermark MUST stay at 1 so retry still receives delta!
+    const missedForeignHistory = [
+      { role: 'user' as const, text: 'Start task', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant' as const,
+        text: 'Started',
+        createdAt: 2,
+        seq: 1,
+        provider: CODEX_CLI_PROVIDER_ID
+      },
+      { role: 'user' as const, text: 'Foreign turn', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant' as const,
+        text: 'Claude did work',
+        createdAt: 4,
+        seq: 3,
+        provider: CLAUDE_CLI_PROVIDER_ID
+      }
+    ]
+    failNextTurn = true
+    await expect(
+      host.execute(
+        createPayload(CODEX_CLI_PROFILE_ID, {
+          run: {
+            id: 'r-2-fail',
+            sessionId: 'conv-edge',
+            objective: 'Continue',
+            cwd: '/tmp'
+          } as PiRuntimeStartPayload['run'],
+          request: { objective: 'Continue', cwd: '/tmp' },
+          history: missedForeignHistory
+        }),
+        ws(4, 5)
+      )
+    ).rejects.toThrow()
+    expect(storedByKey.get('conv-edge:codex')?.syncedThroughMessageSeq).toBe(1)
+
+    // Retry of Turn 2 still receives Delta Handoff containing Claude's turn!
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'r-2-retry',
+          sessionId: 'conv-edge',
+          objective: 'Continue',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Continue', cwd: '/tmp' },
+        history: missedForeignHistory
+      }),
+      ws(4, 5)
+    )
+    expect(prompts.at(-1)).toContain('[Tuff Delta Handoff')
+    expect(prompts.at(-1)).toContain('Claude did work')
+    expect(storedByKey.get('conv-edge:codex')?.syncedThroughMessageSeq).toBe(5)
+
+    // Delta overflow (> 16 KiB missed foreign output) rotates warm pooled session to a fresh Portable Handoff!
+    const overflowHistory = [
+      ...missedForeignHistory,
+      { role: 'user' as const, text: 'Huge foreign refactor', createdAt: 5, seq: 6 },
+      {
+        role: 'assistant' as const,
+        text: `MASSIVE_FOREIGN_DIFF_${'Z'.repeat(18 * 1024)}`,
+        createdAt: 6,
+        seq: 7,
+        provider: CLAUDE_CLI_PROVIDER_ID
+      }
+    ]
+    const sessionsBeforeOverflow = createSession.mock.calls.length
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'r-3-overflow',
+          sessionId: 'conv-edge',
+          objective: 'Review huge diff',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Review huge diff', cwd: '/tmp' },
+        history: overflowHistory
+      }),
+      ws(8, 9)
+    )
+    expect(createSession.mock.calls.length).toBe(sessionsBeforeOverflow + 1)
+    expect(createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('resumeSessionId')
+    expect(prompts.at(-1)).toContain('[Tuff Portable Handoff')
+    expect(prompts.at(-1)).toContain('Original objective:\nStart task')
+
+    // freshContext: true evicts warm pooled session, bypasses persisted nativeSessionId, and omits handoff!
+    const sessionsBeforeFresh = createSession.mock.calls.length
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'r-4-fresh',
+          sessionId: 'conv-edge',
+          objective: 'Brand new clean slate',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Brand new clean slate', cwd: '/tmp' },
+        history: overflowHistory
+      }),
+      ws(10, 11),
+      { freshContext: true }
+    )
+    expect(createSession.mock.calls.length).toBe(sessionsBeforeFresh + 1)
+    expect(createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('resumeSessionId')
+    expect(prompts.at(-1)).toBe('Brand new clean slate')
+
+    await host.stop()
+  })
 })

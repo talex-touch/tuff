@@ -42,6 +42,34 @@ export interface WorkspaceSteerPart {
   createdAt?: number
 }
 
+export interface WorkspaceProviderHandoffMeta {
+  fromProfileId?: string
+  toProfileId: string
+  fromProvider?: string
+  toProvider?: string
+  fromModel?: string
+  toModel?: string
+  fromLabel: string
+  toLabel: string
+  kind: 'cli_switch' | 'provider_switch'
+  mode: 'portable' | 'delta' | 'pi_replay' | 'native'
+  summary: string
+  syncedFromSeq?: number
+  syncedThroughSeq?: number
+  unsyncedCount?: number
+  promotedFromDeltaOverflow?: boolean
+  at: number
+}
+
+export interface WorkspaceCliSwitchMeta {
+  from: string
+  to: string
+  fromKind?: string
+  toKind?: string
+  mode: 'portable' | 'delta' | 'pi_replay' | 'native'
+  at: number
+}
+
 export type WorkspaceMessagePart = AiMessagePart | WorkspaceSteerPart
 
 export interface WorkspaceMessageAssemblerOptions {
@@ -246,6 +274,21 @@ export class WorkspaceMessageAssembler {
     }
     this.meta.usageSource = 'provider'
     this.providerActivity = true
+  }
+
+  /**
+   * Attaches local-only timeline switch/handoff boundary metadata (`providerHandoff` and optional
+   * `cliSwitch`) to the assistant message so UI and replays render `Switched from X -> Y` without
+   * polluting cloud sync snapshots.
+   */
+  setProviderHandoff(
+    handoff: WorkspaceProviderHandoffMeta,
+    cliSwitch?: WorkspaceCliSwitchMeta
+  ): void {
+    this.meta.providerHandoff = { ...handoff }
+    if (cliSwitch) {
+      this.meta.cliSwitch = { ...cliSwitch }
+    }
   }
 
   applyStream(event: IntelligenceStreamEvent<string>): void {
