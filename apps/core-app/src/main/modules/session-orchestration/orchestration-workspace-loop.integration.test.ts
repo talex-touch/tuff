@@ -288,11 +288,14 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
   })
 
   afterEach(async () => {
-    cancelRunHandler = null
-    wired?.dispose()
-    wired = null
-    await runner?.close()
-    runner = null
+    try {
+      wired?.dispose()
+      wired = null
+      await runner?.close()
+      runner = null
+    } finally {
+      cancelRunHandler = null
+    }
     await sessionOrchestration?.onDestroy()
     sessionOrchestration = null
     await mcpHost?.onDestroy()

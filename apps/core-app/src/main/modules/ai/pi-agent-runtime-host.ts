@@ -96,6 +96,8 @@ export interface PiWorkspaceAuthority {
   readonly conversationId: string
   readonly turnId: string
   readonly projectId: string | null
+  /** Main-only canonical root for an orchestrated worktree/explicit cwd turn outside the project root. */
+  readonly worktreeRoot?: string
   readonly providerId?: string
   readonly model?: string
   readonly reasoningEffort?: IntelligenceReasoningEffort

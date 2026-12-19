@@ -614,6 +614,17 @@ export class TaskDagEngine {
       // setup) can never double-dispatch the same ready task or overshoot maxConcurrentChildren.
       this.dispatchingTaskIds.add(task.id)
       this.inflightDispatchesByParent.set(parentSessionId, inflightCount + 1)
+      let slotReleased = false
+      const releaseInflightSlot = (): void => {
+        if (slotReleased) return
+        slotReleased = true
+        const remaining = (this.inflightDispatchesByParent.get(parentSessionId) ?? 1) - 1
+        if (remaining <= 0) {
+          this.inflightDispatchesByParent.delete(parentSessionId)
+        } else {
+          this.inflightDispatchesByParent.set(parentSessionId, remaining)
+        }
+      }
 
       let budgetExhausted = false
       try {
@@ -672,22 +683,22 @@ export class TaskDagEngine {
             latestRunId: dispatch.runId,
             attemptCount: latestTask.attemptCount + 1
           })
+          // Persisted `dispatched` row now accounts for the concurrency slot.
+          releaseInflightSlot()
           dispatchedIds.push(latestTask.id)
         }
       } catch (error) {
+        // Release the inflight capacity slot BEFORE failTask drains waiting ready siblings,
+        // while keeping `dispatchingTaskIds` held until failure cleanup completes.
+        releaseInflightSlot()
         const current = await this.store.getTask(latestTask.id)
         if (current && !isTerminalOrchestrationTaskStatus(current.status)) {
           const message = error instanceof Error ? error.message : String(error)
           await this.failTask(latestTask.id, `Dispatch failed: ${message}`)
         }
       } finally {
+        releaseInflightSlot()
         this.dispatchingTaskIds.delete(task.id)
-        const remaining = (this.inflightDispatchesByParent.get(parentSessionId) ?? 1) - 1
-        if (remaining <= 0) {
-          this.inflightDispatchesByParent.delete(parentSessionId)
-        } else {
-          this.inflightDispatchesByParent.set(parentSessionId, remaining)
-        }
       }
 
       if (budgetExhausted) {
@@ -915,13 +926,28 @@ export class TaskDagEngine {
         `[Inbox Answer for ${answeredItem.id}]`,
         JSON.stringify(answeredItem.answer ?? {}, null, 2)
       ].join('\n')
-      await this.sessionBus.dispatchControlPlaneContinuation({
-        targetSessionId: resumed.childSessionId,
-        runGroupId: resumed.runGroupId,
-        taskId: resumed.id,
-        prompt: answerPrompt,
-        dispatchKind: 'human_answer'
-      })
+      try {
+        await this.sessionBus.dispatchControlPlaneContinuation({
+          targetSessionId: resumed.childSessionId,
+          runGroupId: resumed.runGroupId,
+          taskId: resumed.id,
+          prompt: answerPrompt,
+          dispatchKind: 'human_answer'
+        })
+      } catch (error) {
+        // Roll back task & child session state to waiting_human so the human can retry once
+        // workspace queue capacity or runtime availability recovers.
+        const reverted = await this.store
+          .updateTask(taskId, { status: 'waiting_human' })
+          .catch(() => null)
+        if (reverted) {
+          this.emitTaskUpdated(reverted, 'status_changed')
+        }
+        await this.sessionBus
+          .updateSessionState(resumed.childSessionId, { state: 'waiting_human' })
+          .catch(() => undefined)
+        throw error
+      }
     }
     return resumed
   }

@@ -2257,6 +2257,7 @@ export class AiCliOrchestrator {
     allowedToolIds: string[]
     automationPolicy?: AiAutomationPolicy
     input?: unknown
+    model?: string
   }> {
     const metadata = toRecord(run.metadata)
     if (metadata.workspaceExecution === true) {
@@ -2331,9 +2332,19 @@ export class AiCliOrchestrator {
       throw new Error(AI_RUN_AUTHORITY_CHANGED)
     }
 
+    const rawTrustedModel = metadata.trustedModel
+    let trustedModel: string | undefined
+    if (rawTrustedModel !== undefined) {
+      if (typeof rawTrustedModel !== 'string' || !rawTrustedModel.trim()) {
+        throw new Error(AI_RUN_AUTHORITY_CHANGED)
+      }
+      trustedModel = rawTrustedModel.trim()
+      this.trustedRunModels.set(run.id, trustedModel)
+    }
+
     this.trustedAllowedToolIds.set(run.id, Object.freeze([...allowedToolIds]))
     if (automationPolicy) this.trustedAutomationPolicies.set(run.id, automationPolicy)
-    return { profile, allowedToolIds, automationPolicy, input }
+    return { profile, allowedToolIds, automationPolicy, input, model: trustedModel }
   }
 
   /** Main-only orchestrated session dispatch with authoritative server-derived scope. */
@@ -2472,6 +2483,14 @@ export class AiCliOrchestrator {
       ? digestStructuredValue(request.input)
       : undefined
     const worktreeOption = parseWorktreeRequestOptions(toRecord(request.metadata).worktree)
+    const requestedModel =
+      !isPluginCaller && typeof rawMetadata.model === 'string' && rawMetadata.model.trim()
+        ? rawMetadata.model.trim()
+        : undefined
+    const authorizedWorkspaceRoot =
+      workspace?.worktreeRoot && workspace.worktreeRoot.trim()
+        ? workspace.worktreeRoot.trim()
+        : undefined
     const run: AiOrchestratorRunRecord = {
       id: runId,
       automationId,
@@ -2484,6 +2503,8 @@ export class AiCliOrchestrator {
       metadata: {
         schemaVersion: AI_RUN_METADATA_SCHEMA_VERSION,
         ...(workspace ? { workspaceExecution: true } : {}),
+        ...(authorizedWorkspaceRoot ? { authorizedWorkspaceRoot } : {}),
+        ...(requestedModel ? { trustedModel: requestedModel } : {}),
         executionBudget: budget,
         allowedToolRefs: toAllowedToolRefs(allowedToolIds),
         requestInputPresent,
@@ -2540,10 +2561,6 @@ export class AiCliOrchestrator {
     const claudePermissionMode = !isPluginCaller
       ? normalizeClaudePermissionMode(rawMetadata.claudePermissionMode)
       : undefined
-    const requestedModel =
-      !isPluginCaller && typeof rawMetadata.model === 'string' && rawMetadata.model.trim()
-        ? rawMetadata.model.trim()
-        : undefined
     if (requestedModel) {
       this.trustedRunModels.set(run.id, requestedModel)
     }
@@ -2623,6 +2640,7 @@ export class AiCliOrchestrator {
       allowedToolIds: string[]
       automationPolicy?: AiAutomationPolicy
       input?: unknown
+      model?: string
     }
     try {
       authority = await this.restoreRunAuthority(run)
@@ -2676,7 +2694,7 @@ export class AiCliOrchestrator {
         delegationPlanId: approvedRun.delegationPlan?.planId
       })
     })
-    const trustedModel = this.trustedRunModels.get(run.id)
+    const trustedModel = authority.model ?? this.trustedRunModels.get(run.id)
     const result = await this.executePreparedRun(
       approvedRun,
       {

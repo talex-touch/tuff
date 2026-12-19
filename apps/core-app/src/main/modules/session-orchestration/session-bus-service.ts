@@ -1161,11 +1161,12 @@ export class SessionBusService {
     _caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const tasksPromise = this.store.listTasks({
-      ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
-      ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
-      limit: request?.limit
-    })
+    const fetchTasks = () =>
+      this.store.listTasks({
+        ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
+        ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
+        limit: request?.limit
+      })
 
     const requestedStatus = request?.status
     const needsProjectedStatusFilter =
@@ -1176,7 +1177,7 @@ export class SessionBusService {
     if (!needsProjectedStatusFilter) {
       const [sessionRecords, tasks] = await Promise.all([
         this.store.listSessionRecords(request),
-        tasksPromise
+        fetchTasks()
       ])
       const allSessions = await Promise.all(
         sessionRecords.map((record) => this.buildSessionSummary(record))
@@ -1188,37 +1189,37 @@ export class SessionBusService {
     }
 
     // Projected states (`working` from active task, `waiting_human` from pending inbox,
-    // `completed` from terminal child task on an idle workspace) cannot be safely pre-filtered
-    // or pre-truncated in SQL. Page candidate rows until the requested limit is satisfied.
+    // `completed` from terminal child task on an idle workspace) cannot be pre-filtered in SQL
+    // or paged via mutable `updated_at` OFFSETs without risking skip drift. Capture a single
+    // consistent SQLite snapshot in stable order and project chunks until `limit` is satisfied,
+    // observing both the session scan and task query together in `Promise.all`.
     const requestedLimit =
       typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
         ? Math.min(500, Math.floor(request.limit))
         : 100
-    const pageSize = Math.min(500, Math.max(50, requestedLimit * 2))
-    const matched: OrchestrationSessionSummary[] = []
-    let offset = 0
-
-    while (matched.length < requestedLimit) {
-      const batch = await this.store.listSessionRecords({
+    const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
+      const snapshot = await this.store.listSessionRecords({
         ...request,
         status: undefined,
-        limit: pageSize,
-        offset
+        unbounded: true
       })
-      if (batch.length === 0) break
-      const summaries = await Promise.all(batch.map((record) => this.buildSessionSummary(record)))
-      for (const summary of summaries) {
-        if (summary.state === requestedStatus) {
-          matched.push(summary)
-          if (matched.length >= requestedLimit) break
+      const matched: OrchestrationSessionSummary[] = []
+      const chunkSize = 50
+      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
+        const chunk = snapshot.slice(i, i + chunkSize)
+        const summaries = await Promise.all(chunk.map((record) => this.buildSessionSummary(record)))
+        for (const summary of summaries) {
+          if (summary.state === requestedStatus) {
+            matched.push(summary)
+            if (matched.length >= requestedLimit) break
+          }
         }
       }
-      if (batch.length < pageSize) break
-      offset += batch.length
+      return matched
     }
 
-    const tasks = await tasksPromise
-    return { sessions: matched, tasks }
+    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
+    return { sessions, tasks }
   }
 
   async readSession(

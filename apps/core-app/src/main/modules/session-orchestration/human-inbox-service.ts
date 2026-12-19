@@ -600,14 +600,21 @@ export class HumanInboxService {
       )
     }
 
-    if (caller.kind === 'human') {
-      await this.hooks.onHumanAnswered?.(resolved.item)
-    }
-
     let resumedTaskId: string | null = null
     if (this.hooks.onQuestionAnswered) {
-      const resumed = await this.hooks.onQuestionAnswered(resolved.item)
-      resumedTaskId = typeof resumed === 'string' ? resumed : null
+      try {
+        const resumed = await this.hooks.onQuestionAnswered(resolved.item)
+        resumedTaskId = typeof resumed === 'string' ? resumed : null
+      } catch (error) {
+        // Keep the inbox question recoverable if resuming/admitting the continuation fails
+        // (e.g. WORKSPACE_QUEUE_FULL), instead of stranding an answered item with no resumed run.
+        await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        throw error
+      }
+    }
+
+    if (caller.kind === 'human') {
+      await this.hooks.onHumanAnswered?.(resolved.item)
     }
 
     await this.emitUpdated(resolved.item, 'answered')

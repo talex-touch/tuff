@@ -1465,6 +1465,7 @@ export class ConversationWorkspaceRunner {
         conversationId: slot.conversationId,
         turnId: turn.input.id,
         projectId: turn.input.projectId,
+        ...(explicitCwd ? { worktreeRoot: root } : {}),
         providerId: turn.input.settings.providerId,
         model: orchestrated?.model?.trim() || turn.input.settings.model,
         ...(turn.input.settings.reasoningEffort && turn.input.settings.reasoningEffort !== 'auto'
@@ -1878,11 +1879,26 @@ export class ConversationWorkspaceRunner {
     }
   }
 
-  private async reviewedRoot(authority: FileReviewRollbackAuthority): Promise<string | null> {
-    if (!authority.projectId)
+  private async reviewedRoot(
+    authority: FileReviewRollbackAuthority,
+    run?: { metadata?: Record<string, unknown> } | null
+  ): Promise<string | null> {
+    const project = authority.projectId ? await getProject(authority.projectId) : null
+    if (authority.projectId && (!project || project.archived)) {
+      return null
+    }
+    const authorizedWorktreeRoot =
+      typeof run?.metadata?.authorizedWorkspaceRoot === 'string' &&
+      run.metadata.authorizedWorkspaceRoot.trim()
+        ? run.metadata.authorizedWorkspaceRoot.trim()
+        : null
+    if (authorizedWorktreeRoot) {
+      return realpath(authorizedWorktreeRoot).catch(() => null)
+    }
+    if (!project) {
       return realpath(await resolveConversationWorkspaceRoot(authority.conversationId))
-    const project = await getProject(authority.projectId)
-    return project && !project.archived ? realpath(project.rootPath) : null
+    }
+    return realpath(project.rootPath)
   }
 
   private async validateRollbackAuthority(
@@ -1903,7 +1919,7 @@ export class ConversationWorkspaceRunner {
       !run ||
       run.profileId !== profile.id ||
       run.sessionId !== conversation.id ||
-      (await this.reviewedRoot(authority)) !== authority.canonicalRoot ||
+      (await this.reviewedRoot(authority, run)) !== authority.canonicalRoot ||
       (await realpath(run.cwd)) !== authority.canonicalRoot ||
       !profile.allowedToolIds.includes(`file.${authority.operation}`)
     )

@@ -236,6 +236,30 @@ interface PendingClaim {
   assistant: StoredConversationMessage
 }
 
+const MAIN_ONLY_USER_META_KEYS = new Set([
+  'orchestrationDispatchKind',
+  'executorProfileId',
+  'runGroupId',
+  'taskId'
+])
+
+function stripMainOnlyMessageMeta(
+  meta: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!meta) return undefined
+  let stripped = false
+  const next: Record<string, unknown> = {}
+  for (const [entryKey, value] of Object.entries(meta)) {
+    if (MAIN_ONLY_USER_META_KEYS.has(entryKey)) {
+      stripped = true
+      continue
+    }
+    next[entryKey] = value
+  }
+  if (!stripped) return meta
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
 const DEFAULT_SETTINGS: ConversationWorkspaceSettings = {
   mode: 'chat',
   reasoningEffort: 'auto',
@@ -307,12 +331,23 @@ export class ConversationWorkspaceService {
               }
             }
             if (orphanedOrchestratedIds.length > 0) {
+              const cleanupNow = Date.now()
               await tx
                 .delete(conversationQueuedInputs)
                 .where(
                   and(
                     eq(conversationQueuedInputs.conversationId, workspace.conversationId),
                     inArray(conversationQueuedInputs.id, orphanedOrchestratedIds)
+                  )
+                )
+              await tx
+                .update(conversationWorkspaceReceipts)
+                .set({ status: 'interrupted', updatedAt: cleanupNow })
+                .where(
+                  and(
+                    eq(conversationWorkspaceReceipts.conversationId, workspace.conversationId),
+                    inArray(conversationWorkspaceReceipts.id, orphanedOrchestratedIds),
+                    eq(conversationWorkspaceReceipts.status, 'queued')
                   )
                 )
             }
@@ -1206,23 +1241,28 @@ export class ConversationWorkspaceService {
       .where(eq(conversationAttachments.conversationId, conversationId))
     const publicAssets = new Map<string, WorkspaceAttachmentRef>()
     for (const asset of assets) publicAssets.set(asset.id, await this.attachments.publicRef(asset))
-    const messages: WorkspaceHostMessage[] = conversation.messages.map((message) => ({
-      ...message,
-      ...(Array.isArray(message.meta?.parts) ? { parts: message.meta.parts } : {}),
-      // As the runner sent it live (`wireMessage`): a reload that dropped the detail would leave a
-      // failure main caught with no words but its code.
-      ...(typeof message.meta?.errorCode === 'string'
-        ? {
-            error: {
-              code: message.meta.errorCode,
-              detail: typeof message.meta.errorDetail === 'string' ? message.meta.errorDetail : ''
+    const messages: WorkspaceHostMessage[] = conversation.messages.map((message) => {
+      const { meta: rawMeta, ...restMessage } = message
+      const publicMeta = stripMainOnlyMessageMeta(rawMeta)
+      return {
+        ...restMessage,
+        ...(publicMeta ? { meta: publicMeta } : {}),
+        ...(Array.isArray(rawMeta?.parts) ? { parts: rawMeta.parts } : {}),
+        // As the runner sent it live (`wireMessage`): a reload that dropped the detail would leave a
+        // failure main caught with no words but its code.
+        ...(typeof rawMeta?.errorCode === 'string'
+          ? {
+              error: {
+                code: rawMeta.errorCode,
+                detail: typeof rawMeta.errorDetail === 'string' ? rawMeta.errorDetail : ''
+              }
             }
-          }
-        : {}),
-      attachments: links
-        .filter((link) => link.messageId === message.id)
-        .flatMap((link) => publicAssets.get(link.attachmentId) ?? [])
-    }))
+          : {}),
+        attachments: links
+          .filter((link) => link.messageId === message.id)
+          .flatMap((link) => publicAssets.get(link.attachmentId) ?? [])
+      }
+    })
     const queue = await this.queue(conversationId)
     const inputs = queue.list(conversationId).map((record) => {
       const {
@@ -1379,6 +1419,9 @@ export class ConversationWorkspaceService {
         )
       if (receipt) {
         if (receipt.inputHash !== digest) throw new Error('WORKSPACE_STALE_TURN')
+        if (receipt.status === 'interrupted' && internal?.orchestrated) {
+          throw new Error('WORKSPACE_TURN_INTERRUPTED')
+        }
         return { disposition: 'duplicate', state: (await this.readState(request.conversationId))! }
       }
       const queue = await this.queue(request.conversationId)
@@ -1558,6 +1601,9 @@ export class ConversationWorkspaceService {
         )
       if (receipt) {
         if (receipt.inputHash !== digest) throw new Error('WORKSPACE_STALE_TURN')
+        if (receipt.status === 'interrupted' && internal?.orchestrated) {
+          throw new Error('WORKSPACE_TURN_INTERRUPTED')
+        }
         return { disposition: 'duplicate', state: (await this.readState(request.conversationId))! }
       }
       const stored = await this.attachments.persist(
