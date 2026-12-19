@@ -261,4 +261,71 @@ describe('HomeHumanInboxDrawer', () => {
     })
     expect(emptyWrapper.find('[data-testid="inbox-empty-state"]').exists()).toBe(true)
   })
+
+  it('retains question reply draft on submission failure, clears once resolved, and emits load-more when paginated', async () => {
+    const q: HumanQuestionInboxItem = {
+      ...makeSingleQuestion(),
+      id: 'q-retry'
+    }
+    const wrapper = mount(HomeHumanInboxDrawer, {
+      props: {
+        visible: true,
+        permissionApprovals: [],
+        humanQuestions: [q],
+        budgetEscalations: [],
+        hasMore: true
+      }
+    })
+
+    const input = wrapper.get('[data-testid="inbox-question-card-q-retry"] input')
+    await input.setValue('Keep my detailed reply draft')
+    await wrapper.get('[data-testid="inbox-question-submit-q-retry"]').trigger('click')
+    // Item is still pending (e.g. submission failed) -> draft MUST remain intact!
+    expect((input.element as HTMLInputElement).value).toBe('Keep my detailed reply draft')
+
+    // Load more pagination button emits load-more.
+    await wrapper.get('[data-testid="inbox-load-more-btn"]').trigger('click')
+    expect(wrapper.emitted('load-more')).toHaveLength(1)
+
+    // Simulate paginated Refresh: page 2 item `q-retry` is temporarily omitted while `hasMore: true`.
+    // Its draft MUST NOT be erased as if it were removed!
+    const qPage1: HumanQuestionInboxItem = {
+      ...makeSingleQuestion(),
+      id: 'q-page-1'
+    }
+    await wrapper.setProps({
+      humanQuestions: [qPage1],
+      hasMore: true
+    })
+    // Load page 2 again -> `q-retry` returns with its retained draft intact!
+    await wrapper.setProps({
+      humanQuestions: [qPage1, q],
+      hasMore: false
+    })
+    expect(
+      (wrapper.get('[data-testid="inbox-question-card-q-retry"] input').element as HTMLInputElement)
+        .value
+    ).toBe('Keep my detailed reply draft')
+
+    // Interleaved refresh observes transient `answered` while `q-retry` is still submitting ->
+    // draft MUST be deferred (not deleted) until submission settles, then kept if reopened!
+    await wrapper.setProps({
+      submittingIds: new Set(['q-retry']),
+      humanQuestions: [qPage1, { ...q, status: 'answered', resolvedAt: 400 }]
+    })
+    await wrapper.setProps({
+      submittingIds: new Set(),
+      humanQuestions: [qPage1, q]
+    })
+    expect(
+      (wrapper.get('[data-testid="inbox-question-card-q-retry"] input').element as HTMLInputElement)
+        .value
+    ).toBe('Keep my detailed reply draft')
+
+    // Once item resolves, draft cleans up automatically.
+    await wrapper.setProps({
+      humanQuestions: [qPage1, { ...q, status: 'answered', resolvedAt: 500 }]
+    })
+    expect(wrapper.find('[data-testid="inbox-question-submit-q-retry"]').exists()).toBe(false)
+  })
 })

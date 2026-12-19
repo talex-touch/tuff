@@ -29,9 +29,11 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   or,
@@ -201,6 +203,28 @@ function parseStringArrayJson(raw: string | null | undefined): string[] {
 function normalizeLimit(limit: number | undefined, fallback = 100, max = 500): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return fallback
   return Math.min(max, Math.floor(limit))
+}
+
+interface ParsedInboxCursor {
+  pendingBucket: 0 | 1
+  createdAt: number
+  id: string
+}
+
+function encodeInboxCursor(row: { status: string; createdAt: number; id: string }): string {
+  const bucket = row.status === 'pending' ? 0 : 1
+  return `v1:${bucket}:${row.createdAt}:${row.id}`
+}
+
+function parseInboxCursor(raw: string | undefined): ParsedInboxCursor | null {
+  if (typeof raw !== 'string') return null
+  const match = /^v1:([01]):(\d+):(.+)$/.exec(raw.trim())
+  if (!match) return null
+  const pendingBucket = match[1] === '0' ? 0 : 1
+  const createdAt = Number(match[2])
+  const id = match[3]
+  if (!Number.isSafeInteger(createdAt) || !id) return null
+  return { pendingBucket, createdAt, id }
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
@@ -431,14 +455,28 @@ export class SessionOrchestrationStore {
   private readonly scheduleWrite: <T>(label: string, op: () => Promise<T>) => Promise<T>
   private readonly clock: OrchestrationClock
   private getSecrets: () => readonly string[]
+  private mutationRevision = 0
 
   constructor(options: SessionOrchestrationStoreOptions = {}) {
     this.getDb = options.getDb ?? (() => databaseModule.getDb())
-    this.scheduleWrite =
+    const baseScheduleWrite =
       options.scheduleWrite ??
-      ((label, op) => scheduleDbWrite(label, op, { priority: 'interactive' }))
+      (<T>(label: string, op: () => Promise<T>) =>
+        scheduleDbWrite(label, op, { priority: 'interactive' }))
+    this.scheduleWrite = async <T>(label: string, op: () => Promise<T>): Promise<T> =>
+      await baseScheduleWrite(label, async () => {
+        try {
+          return await op()
+        } finally {
+          this.mutationRevision += 1
+        }
+      })
     this.clock = options.clock ?? systemOrchestrationClock
     this.getSecrets = options.getSecrets ?? (() => [])
+  }
+
+  getMutationRevision(): number {
+    return this.mutationRevision
   }
 
   setSecretProvider(provider: () => readonly string[]): void {
@@ -971,7 +1009,14 @@ export class SessionOrchestrationStore {
 
   async listInboxItems(
     filter: OrchestrationListInboxRequest & { unbounded?: boolean } = {}
-  ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
+  ): Promise<{
+    items: OrchestrationInboxItem[]
+    pendingCount: number
+    totalCount: number
+    hasMore: boolean
+    nextOffset: number | null
+    nextCursor: string | null
+  }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
     if (filter.sessionId) {
@@ -987,7 +1032,15 @@ export class SessionOrchestrationStore {
       conditions.push(eq(orchestrationInboxItems.status, filter.status))
     }
 
-    const limit = normalizeLimit(filter.limit, 100, 500)
+    const limit = normalizeLimit(filter.limit, 50, 500)
+    const parsedCursor = filter.unbounded ? null : parseInboxCursor(filter.cursor)
+    const offset =
+      !parsedCursor &&
+      typeof filter.offset === 'number' &&
+      Number.isFinite(filter.offset) &&
+      filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
     const pendingConditions: SQL[] = [eq(orchestrationInboxItems.status, 'pending')]
     if (filter.sessionId) {
       pendingConditions.push(eq(orchestrationInboxItems.sessionId, filter.sessionId))
@@ -999,30 +1052,137 @@ export class SessionOrchestrationStore {
       pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
     }
 
+    const pendingFirstOrder = sql`CASE WHEN ${orchestrationInboxItems.status} = 'pending' THEN 0 ELSE 1 END`
+    const itemConditions: SQL[] = [...conditions]
+    if (parsedCursor) {
+      const afterCursor = or(
+        sql`(${pendingFirstOrder}) > ${parsedCursor.pendingBucket}`,
+        and(
+          sql`(${pendingFirstOrder}) = ${parsedCursor.pendingBucket}`,
+          lt(orchestrationInboxItems.createdAt, parsedCursor.createdAt)
+        ),
+        and(
+          sql`(${pendingFirstOrder}) = ${parsedCursor.pendingBucket}`,
+          eq(orchestrationInboxItems.createdAt, parsedCursor.createdAt),
+          gt(orchestrationInboxItems.id, parsedCursor.id)
+        )
+      )
+      if (afterCursor) {
+        itemConditions.push(afterCursor)
+      }
+    }
+
     const itemQuery =
-      conditions.length > 0
+      itemConditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
-            .where(and(...conditions))
-            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
+            .where(and(...itemConditions))
+            .orderBy(
+              asc(pendingFirstOrder),
+              desc(orchestrationInboxItems.createdAt),
+              asc(orchestrationInboxItems.id)
+            )
         : db
             .select()
             .from(orchestrationInboxItems)
-            .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
+            .orderBy(
+              asc(pendingFirstOrder),
+              desc(orchestrationInboxItems.createdAt),
+              asc(orchestrationInboxItems.id)
+            )
 
-    const [rows, pendingRows] = await Promise.all([
-      filter.unbounded ? itemQuery : itemQuery.limit(limit),
+    const [rows, pendingRows, totalRows] = await Promise.all([
+      filter.unbounded
+        ? itemQuery
+        : parsedCursor
+          ? itemQuery.limit(limit + 1)
+          : itemQuery.limit(limit + 1).offset(offset),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)
-        .where(and(...pendingConditions))
+        .where(and(...pendingConditions)),
+      conditions.length > 0
+        ? db
+            .select({ count: sql<number>`count(*)` })
+            .from(orchestrationInboxItems)
+            .where(and(...conditions))
+        : db.select({ count: sql<number>`count(*)` }).from(orchestrationInboxItems)
     ])
 
+    const hasMore = !filter.unbounded && rows.length > limit
+    const pageRows = hasMore ? rows.slice(0, limit) : rows
+    const lastRow = pageRows[pageRows.length - 1]
     return {
-      items: rows.map(mapInboxRow),
-      pendingCount: Number(pendingRows[0]?.count ?? 0)
+      items: pageRows.map(mapInboxRow),
+      pendingCount: Number(pendingRows[0]?.count ?? 0),
+      totalCount: Number(totalRows[0]?.count ?? pageRows.length),
+      hasMore,
+      nextOffset: hasMore && !parsedCursor ? offset + pageRows.length : null,
+      nextCursor: hasMore && lastRow ? encodeInboxCursor(lastRow) : null
     }
+  }
+
+  async countPendingInboxItemsBySessions(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, number>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const counts = new Map<string, number>()
+    if (uniqueIds.length === 0) return counts
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select({
+          sessionId: orchestrationInboxItems.sessionId,
+          count: sql<number>`count(*)`
+        })
+        .from(orchestrationInboxItems)
+        .where(
+          and(
+            eq(orchestrationInboxItems.status, 'pending'),
+            inArray(orchestrationInboxItems.sessionId, chunk)
+          )
+        )
+        .groupBy(orchestrationInboxItems.sessionId)
+      for (const row of rows) {
+        counts.set(row.sessionId, Number(row.count ?? 0))
+      }
+    }
+    return counts
+  }
+
+  async listTasksByChildSessions(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, OrchestrationTaskRecord[]>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const bySession = new Map<string, OrchestrationTaskRecord[]>()
+    if (uniqueIds.length === 0) return bySession
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(inArray(orchestrationTasks.childSessionId, chunk))
+        .orderBy(
+          desc(orchestrationTasks.updatedAt),
+          desc(orchestrationTasks.createdAt),
+          asc(orchestrationTasks.id)
+        )
+      for (const row of rows) {
+        const mapped = mapTaskRow(row)
+        if (!mapped.childSessionId) continue
+        const existing = bySession.get(mapped.childSessionId)
+        if (existing) existing.push(mapped)
+        else bySession.set(mapped.childSessionId, [mapped])
+      }
+    }
+    return bySession
   }
 
   async countPendingInboxItems(sessionId?: string): Promise<number> {
@@ -1506,6 +1666,33 @@ export class SessionOrchestrationStore {
       .limit(1)
     const row = rows[0]
     return row ? mapSessionRow(row.conv, row.ws) : null
+  }
+
+  async getSessionRecordsByIds(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, StoredOrchestrationSession>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const byId = new Map<string, StoredOrchestrationSession>()
+    if (uniqueIds.length === 0) return byId
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select({
+          conv: conversations,
+          ws: conversationWorkspaces
+        })
+        .from(conversationWorkspaces)
+        .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+        .where(inArray(conversationWorkspaces.conversationId, chunk))
+      for (const row of rows) {
+        const mapped = mapSessionRow(row.conv, row.ws)
+        byId.set(mapped.sessionId, mapped)
+      }
+    }
+    return byId
   }
 
   async updateSessionMetadata(

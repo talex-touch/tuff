@@ -45,6 +45,8 @@ export interface UseHumanInboxOptions {
   enabled?: MaybeRefOrGetter<boolean>
   /** Optional session filter. */
   sessionId?: MaybeRefOrGetter<string | null | undefined>
+  /** Page size for pending-first pagination. Defaults to `50`. */
+  pageSize?: number
   /** Whether to load immediately when enabled becomes true. Defaults to `true`. */
   autoLoad?: boolean
   /** Injectable SDK for isolated unit tests. */
@@ -60,12 +62,16 @@ export interface UseHumanInboxReturn {
   /** Run-group safety-budget escalations awaiting human extend or cancel. */
   budgetEscalations: ComputedRef<BudgetEscalationInboxItem[]>
   pendingCount: ComputedRef<number>
+  hasMore: Readonly<Ref<boolean>>
+  loadingMore: Readonly<Ref<boolean>>
+  totalCount: Readonly<Ref<number>>
   loading: Readonly<Ref<boolean>>
   refreshing: Readonly<Ref<boolean>>
   showSkeleton: Readonly<Ref<boolean>>
   error: Readonly<Ref<string | null>>
   submittingIds: Readonly<Ref<ReadonlySet<string>>>
   refresh: (override?: OrchestrationListInboxRequest) => Promise<void>
+  loadMore: () => Promise<void>
   answerQuestion: (
     request: OrchestrationAnswerInboxQuestionRequest
   ) => Promise<OrchestrationAnswerInboxQuestionResult>
@@ -87,8 +93,28 @@ function sortInboxItems(items: readonly OrchestrationInboxItem[]): Orchestration
     const aPending = a.status === 'pending' ? 0 : 1
     const bPending = b.status === 'pending' ? 0 : 1
     if (aPending !== bPending) return aPending - bPending
-    return b.createdAt - a.createdAt
+    return b.createdAt - a.createdAt || a.id.localeCompare(b.id)
   })
+}
+
+/**
+ * Revision/freshness comparison preventing stale snapshots or out-of-order push events from
+ * rolling an already-resolved inbox item back to `pending` or to an earlier resolution timestamp.
+ */
+function shouldAcceptInboxItem(
+  existing: OrchestrationInboxItem | undefined,
+  incoming: OrchestrationInboxItem
+): boolean {
+  if (!existing) return true
+  if (existing.status !== 'pending' && incoming.status === 'pending') {
+    return false
+  }
+  if (existing.status === 'pending' && incoming.status !== 'pending') {
+    return true
+  }
+  const existingTs = existing.resolvedAt ?? existing.createdAt
+  const incomingTs = incoming.resolvedAt ?? incoming.createdAt
+  return incomingTs >= existingTs
 }
 
 function isPermissionApprovalItem(
@@ -121,6 +147,12 @@ function extractErrorMessage(err: unknown): string {
  */
 export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInboxReturn {
   const autoLoad = options.autoLoad ?? true
+  const pageSize =
+    typeof options.pageSize === 'number' &&
+    Number.isFinite(options.pageSize) &&
+    options.pageSize > 0
+      ? Math.min(200, Math.floor(options.pageSize))
+      : 50
 
   let resolvedSdk: SessionOrchestrationSdk | null = options.sdk ?? null
   function getSdk(): SessionOrchestrationSdk {
@@ -132,11 +164,22 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
 
   const items = ref<OrchestrationInboxItem[]>([])
   const serverPendingCount = ref<number | null>(null)
+  const totalCount = ref(0)
+  const hasMore = ref(false)
+  const loadingMore = ref(false)
+  const nextOffset = ref<number | null>(null)
+  const nextCursor = ref<string | null>(null)
   const loading = ref(false)
   const refreshing = ref(false)
   const error = ref<string | null>(null)
   const hasLoadedOnce = ref(false)
   const submittingIds = ref<Set<string>>(new Set())
+
+  let refreshGeneration = 0
+  let pushSeq = 0
+  const pushedAtSeqById = new Map<string, number>()
+  const deferredSnapshotWhileSubmitting = new Set<string>()
+  let lastRequestFilter: OrchestrationListInboxRequest | undefined
 
   const initialLoading = computed(() => loading.value && !hasLoadedOnce.value)
   const showSkeleton = useDeferredLoading(initialLoading)
@@ -159,7 +202,6 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     return Math.max(serverPendingCount.value, localPending)
   })
 
-  let refreshGeneration = 0
   let authoritativeCountSeq = 0
   let disposed = false
   let disposePush: (() => void) | null = null
@@ -171,10 +213,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     submittingIds.value = next
   }
 
-  function upsertItem(next: OrchestrationInboxItem): void {
+  function upsertItem(next: OrchestrationInboxItem, fromPush = false): void {
     const sessionFilter = toValue(options.sessionId)
     if (sessionFilter && next.sessionId !== sessionFilter) return
     const index = items.value.findIndex((entry) => entry.id === next.id)
+    const existing = index >= 0 ? items.value[index] : undefined
+    if (!shouldAcceptInboxItem(existing, next)) return
+    if (fromPush) {
+      pushSeq += 1
+      pushedAtSeqById.set(next.id, pushSeq)
+    }
     if (index >= 0) {
       const copy = [...items.value]
       copy.splice(index, 1, next)
@@ -184,11 +232,60 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
   }
 
+  function mergeSnapshotItems(
+    snapshotItems: readonly OrchestrationInboxItem[],
+    startedAtPushSeq: number,
+    append: boolean
+  ): void {
+    const mergedById = new Map<string, OrchestrationInboxItem>()
+    if (append) {
+      for (const existing of items.value) {
+        mergedById.set(existing.id, existing)
+      }
+    } else {
+      for (const existing of items.value) {
+        const pushedAt = pushedAtSeqById.get(existing.id) ?? 0
+        if (pushedAt > startedAtPushSeq || submittingIds.value.has(existing.id)) {
+          mergedById.set(existing.id, existing)
+        }
+      }
+    }
+    for (const incoming of snapshotItems) {
+      const current = mergedById.get(incoming.id)
+      // Defer tentative non-pending statuses seen by an interleaved refresh while a submission is
+      // still in flight (e.g. host stores `answered` before `onQuestionAnswered` fails & reopens).
+      if (
+        submittingIds.value.has(incoming.id) &&
+        current?.status === 'pending' &&
+        incoming.status !== 'pending'
+      ) {
+        deferredSnapshotWhileSubmitting.add(incoming.id)
+        continue
+      }
+      const pushedAt = pushedAtSeqById.get(incoming.id) ?? 0
+      if (current && pushedAt > startedAtPushSeq) {
+        // Keep the live push unless the snapshot is strictly newer (e.g. settled a pending item or
+        // carries a strictly greater timestamp — protects same-ms push transitions).
+        const strictlyNewer =
+          (current.status === 'pending' && incoming.status !== 'pending') ||
+          (current.status === incoming.status &&
+            (incoming.resolvedAt ?? incoming.createdAt) > (current.resolvedAt ?? current.createdAt))
+        if (!strictlyNewer) {
+          continue
+        }
+      }
+      if (!current || shouldAcceptInboxItem(current, incoming)) {
+        mergedById.set(incoming.id, incoming)
+      }
+    }
+    items.value = sortInboxItems(Array.from(mergedById.values()))
+  }
+
   function applyInboxPush(payload: OrchestrationInboxUpdatedPayload): void {
     if (disposed || !isEnabled.value) return
     const sessionFilter = toValue(options.sessionId)
     if (payload.item?.id) {
-      upsertItem(payload.item)
+      upsertItem(payload.item, true)
     }
     if (
       !sessionFilter &&
@@ -213,6 +310,8 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   async function refresh(override?: OrchestrationListInboxRequest): Promise<void> {
     if (disposed || !isEnabled.value) return
     const generation = ++refreshGeneration
+    const startedAtPushSeq = pushSeq
+    loadingMore.value = false
     const isInitial = !hasLoadedOnce.value
     if (isInitial) {
       loading.value = true
@@ -220,23 +319,45 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       refreshing.value = true
     }
     error.value = null
+    lastRequestFilter = override
 
     try {
       const sessionId = toValue(options.sessionId) ?? undefined
       const request: OrchestrationListInboxRequest = {
         ...(sessionId ? { sessionId } : {}),
-        ...(override ?? {})
+        ...(override ?? {}),
+        ...(override?.limit !== undefined ? {} : pageSize !== 50 ? { limit: pageSize } : {})
       }
       const result = await getSdk().listInbox(request)
       if (disposed || generation !== refreshGeneration || !isEnabled.value) return
-      items.value = sortInboxItems(result.items ?? [])
-      serverPendingCount.value = sessionId
-        ? null
-        : typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
-          ? Math.max(0, Math.floor(result.pendingCount))
-          : items.value.filter((item) => item.status === 'pending').length
-      if (!sessionId) {
-        authoritativeCountSeq += 1
+      const fetched = result.items ?? []
+      mergeSnapshotItems(fetched, startedAtPushSeq, false)
+      totalCount.value =
+        typeof result.totalCount === 'number' && Number.isFinite(result.totalCount)
+          ? Math.max(items.value.length, Math.floor(result.totalCount))
+          : items.value.length
+      hasMore.value = result.hasMore === true
+      nextCursor.value =
+        result.hasMore === true &&
+        typeof result.nextCursor === 'string' &&
+        result.nextCursor.trim().length > 0
+          ? result.nextCursor.trim()
+          : null
+      nextOffset.value =
+        typeof result.nextOffset === 'number' && Number.isFinite(result.nextOffset)
+          ? result.nextOffset
+          : result.hasMore === true
+            ? fetched.length
+            : null
+      if (pushSeq === startedAtPushSeq) {
+        serverPendingCount.value = sessionId
+          ? null
+          : typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
+            ? Math.max(0, Math.floor(result.pendingCount))
+            : items.value.filter((item) => item.status === 'pending').length
+        if (!sessionId) {
+          authoritativeCountSeq += 1
+        }
       }
       hasLoadedOnce.value = true
     } catch (err) {
@@ -248,6 +369,65 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       if (generation === refreshGeneration) {
         loading.value = false
         refreshing.value = false
+      }
+    }
+  }
+
+  async function loadMore(): Promise<void> {
+    if (
+      disposed ||
+      !isEnabled.value ||
+      loading.value ||
+      refreshing.value ||
+      loadingMore.value ||
+      !hasMore.value
+    ) {
+      return
+    }
+    const cursor = nextCursor.value
+    const offset = nextOffset.value
+    if (cursor === null && offset === null) return
+    const generation = refreshGeneration
+    const startedAtPushSeq = pushSeq
+    loadingMore.value = true
+    error.value = null
+    try {
+      const sessionId = toValue(options.sessionId) ?? undefined
+      const request: OrchestrationListInboxRequest = {
+        ...(sessionId ? { sessionId } : {}),
+        ...(lastRequestFilter ?? {}),
+        limit: lastRequestFilter?.limit ?? pageSize,
+        ...(cursor !== null ? { cursor } : { offset: offset! })
+      }
+      const result = await getSdk().listInbox(request)
+      if (disposed || generation !== refreshGeneration || !isEnabled.value) return
+      const fetched = result.items ?? []
+      mergeSnapshotItems(fetched, startedAtPushSeq, true)
+      totalCount.value =
+        typeof result.totalCount === 'number' && Number.isFinite(result.totalCount)
+          ? Math.max(items.value.length, Math.floor(result.totalCount))
+          : items.value.length
+      hasMore.value = result.hasMore === true
+      nextCursor.value =
+        result.hasMore === true &&
+        typeof result.nextCursor === 'string' &&
+        result.nextCursor.trim().length > 0
+          ? result.nextCursor.trim()
+          : null
+      nextOffset.value =
+        typeof result.nextOffset === 'number' && Number.isFinite(result.nextOffset)
+          ? result.nextOffset
+          : result.hasMore === true
+            ? (offset ?? items.value.length) + fetched.length
+            : null
+    } catch (err) {
+      if (disposed || generation !== refreshGeneration) return
+      const message = extractErrorMessage(err)
+      error.value = message
+      inboxLog.warn('Failed to load more human inbox items', message)
+    } finally {
+      if (generation === refreshGeneration) {
+        loadingMore.value = false
       }
     }
   }
@@ -270,9 +450,11 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
     const wasPending = existing?.status === 'pending'
     const countSeqBefore = authoritativeCountSeq
+    let shouldReconcileAfterFailure = false
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().answerInboxQuestion(request)
+      deferredSnapshotWhileSubmitting.delete(request.inboxItemId)
       if (!disposed && result.item) {
         upsertItem(result.item)
         if (
@@ -284,8 +466,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         }
       }
       return result
+    } catch (err) {
+      if (deferredSnapshotWhileSubmitting.delete(request.inboxItemId)) {
+        shouldReconcileAfterFailure = true
+      }
+      throw err
     } finally {
       setSubmitting(request.inboxItemId, false)
+      if (shouldReconcileAfterFailure && !disposed && isEnabled.value) {
+        void refresh(lastRequestFilter)
+      }
     }
   }
 
@@ -298,9 +488,11 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
     const wasPending = existing?.status === 'pending'
     const countSeqBefore = authoritativeCountSeq
+    let shouldReconcileAfterFailure = false
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().withdrawInboxQuestion(request)
+      deferredSnapshotWhileSubmitting.delete(request.inboxItemId)
       if (!disposed && result.item) {
         upsertItem(result.item)
         if (
@@ -312,8 +504,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         }
       }
       return result
+    } catch (err) {
+      if (deferredSnapshotWhileSubmitting.delete(request.inboxItemId)) {
+        shouldReconcileAfterFailure = true
+      }
+      throw err
     } finally {
       setSubmitting(request.inboxItemId, false)
+      if (shouldReconcileAfterFailure && !disposed && isEnabled.value) {
+        void refresh(lastRequestFilter)
+      }
     }
   }
 
@@ -379,6 +579,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   async function cancelTask(
     request: OrchestrationCancelTaskRequest
   ): Promise<OrchestrationCancelTaskResult> {
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.taskId, true)
     try {
       const result = await getSdk().cancelTask(request)
@@ -395,7 +596,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
             return item
           })
         )
-        if (transitioned > 0) {
+        if (transitioned > 0 && authoritativeCountSeq === countSeqBefore) {
           decrementPendingCount(transitioned)
         }
       }
@@ -407,8 +608,17 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
 
   function resetState(): void {
     refreshGeneration += 1
+    pushSeq += 1
+    authoritativeCountSeq += 1
+    pushedAtSeqById.clear()
+    deferredSnapshotWhileSubmitting.clear()
     items.value = []
     serverPendingCount.value = null
+    totalCount.value = 0
+    hasMore.value = false
+    loadingMore.value = false
+    nextOffset.value = null
+    nextCursor.value = null
     loading.value = false
     refreshing.value = false
     error.value = null
@@ -458,12 +668,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     humanQuestions,
     budgetEscalations,
     pendingCount,
+    hasMore: computed(() => hasMore.value),
+    loadingMore: computed(() => loadingMore.value),
+    totalCount: computed(() => totalCount.value),
     loading: computed(() => loading.value),
     refreshing: computed(() => refreshing.value),
     showSkeleton: computed(() => showSkeleton.value),
     error: computed(() => error.value),
     submittingIds: computed(() => submittingIds.value),
     refresh,
+    loadMore,
     answerQuestion,
     withdrawQuestion,
     resolvePermissionApproval,

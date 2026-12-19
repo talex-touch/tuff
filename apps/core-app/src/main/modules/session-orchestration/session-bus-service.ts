@@ -571,6 +571,11 @@ export class SessionBusService {
     string,
     { address?: string; mode?: string; handedOffAt: number }
   >()
+  private handoffRevision = 0
+
+  private getSummaryRevision(): number {
+    return this.store.getMutationRevision() + this.handoffRevision
+  }
 
   constructor(options: SessionBusServiceOptions) {
     this.store = options.store
@@ -674,27 +679,14 @@ export class SessionBusService {
     return validateExplicitExecutorProfile(executorProfileId, executors)
   }
 
-  async buildSessionSummary(
-    record: StoredOrchestrationSession
-  ): Promise<OrchestrationSessionSummary> {
-    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
-      this.store.countPendingInboxItems(record.sessionId),
-      this.store.listTasks({
-        childSessionId: record.sessionId,
-        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
-        limit: 1
-      }),
-      record.state === 'idle'
-        ? this.store.listTasks({
-            childSessionId: record.sessionId,
-            limit: 1
-          })
-        : Promise.resolve([]),
-      this.resolveWorktreeMeta(record.worktreeId)
-    ])
-
-    const activeTask = activeTasks[0] ?? null
-    const latestTask = latestChildTasks[0] ?? null
+  private projectSessionSummary(
+    record: StoredOrchestrationSession,
+    pendingInboxCount: number,
+    activeTask: { id: string; status: string } | null,
+    latestTask: { id: string; status: string } | null,
+    worktreeInfo: { branch: string | null; path: string | null } | null,
+    summaryRevision: number
+  ): OrchestrationSessionSummary {
     let projectedState: OrchestrationSessionState = record.state
     if (
       this.handedOffSessions.has(record.sessionId) &&
@@ -734,9 +726,101 @@ export class SessionBusService {
       activeTaskId: activeTask?.id ?? null,
       activeRunId: record.activeRunId,
       pendingInboxCount,
+      summaryRevision,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
+  }
+
+  async buildSessionSummary(
+    record: StoredOrchestrationSession
+  ): Promise<OrchestrationSessionSummary> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const revBefore = this.getSummaryRevision()
+      const currentRecord = (await this.store.getSessionRecord(record.sessionId)) ?? record
+      const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
+        this.store.countPendingInboxItems(currentRecord.sessionId),
+        this.store.listTasks({
+          childSessionId: currentRecord.sessionId,
+          statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
+          limit: 1
+        }),
+        currentRecord.state === 'idle'
+          ? this.store.listTasks({
+              childSessionId: currentRecord.sessionId,
+              limit: 1
+            })
+          : Promise.resolve([]),
+        this.resolveWorktreeMeta(currentRecord.worktreeId)
+      ])
+      const revAfter = this.getSummaryRevision()
+      if (revBefore === revAfter || attempt === 2) {
+        return this.projectSessionSummary(
+          currentRecord,
+          pendingInboxCount,
+          activeTasks[0] ?? null,
+          latestChildTasks[0] ?? null,
+          worktreeInfo,
+          revBefore
+        )
+      }
+    }
+    // Unreachable, satisfies strict return typing.
+    return this.projectSessionSummary(record, 0, null, null, null, this.getSummaryRevision())
+  }
+
+  /**
+   * Batch-projects session summaries in O(1) SQLite queries (1 session batch read + 1 grouped
+   * inbox count + 1 `IN (...)` task lookup + deduplicated worktree metadata) inside a
+   * revision-checked read so stale session records can never be stamped with a newer revision.
+   */
+  async buildSessionSummariesBatch(
+    records: readonly StoredOrchestrationSession[]
+  ): Promise<OrchestrationSessionSummary[]> {
+    if (records.length === 0) return []
+    const sessionIds = records.map((record) => record.sessionId)
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const revBefore = this.getSummaryRevision()
+      const freshById = await this.store.getSessionRecordsByIds(sessionIds)
+      const currentRecords = records.map((record) => freshById.get(record.sessionId) ?? record)
+      const uniqueWorktreeIds = Array.from(
+        new Set(
+          currentRecords
+            .map((record) => record.worktreeId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        )
+      )
+      const [pendingCounts, tasksByChildSession, worktreeEntries] = await Promise.all([
+        this.store.countPendingInboxItemsBySessions(sessionIds),
+        this.store.listTasksByChildSessions(sessionIds),
+        Promise.all(
+          uniqueWorktreeIds.map(
+            async (worktreeId) => [worktreeId, await this.resolveWorktreeMeta(worktreeId)] as const
+          )
+        )
+      ])
+      const revAfter = this.getSummaryRevision()
+      if (revBefore === revAfter || attempt === 2) {
+        const worktreeById = new Map(worktreeEntries)
+        const activeStatuses = new Set(['dispatched', 'waiting_human', 'ready', 'pending'])
+
+        return currentRecords.map((record) => {
+          const childTasks = tasksByChildSession.get(record.sessionId) ?? []
+          const activeTask = childTasks.find((task) => activeStatuses.has(task.status)) ?? null
+          const latestTask = childTasks[0] ?? null
+          return this.projectSessionSummary(
+            record,
+            pendingCounts.get(record.sessionId) ?? 0,
+            activeTask,
+            latestTask,
+            record.worktreeId ? (worktreeById.get(record.worktreeId) ?? null) : null,
+            revBefore
+          )
+        })
+      }
+    }
+    return []
   }
 
   /**
@@ -750,8 +834,9 @@ export class SessionBusService {
   ): Promise<StoredOrchestrationSession | null> {
     if (patch.state === 'handed_off') {
       this.handedOffSessions.set(sessionId, { handedOffAt: this.clock.now() })
-    } else {
-      this.handedOffSessions.delete(sessionId)
+      this.handoffRevision += 1
+    } else if (this.handedOffSessions.delete(sessionId)) {
+      this.handoffRevision += 1
     }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (updated) {
@@ -778,6 +863,7 @@ export class SessionBusService {
       ...(meta?.mode ? { mode: meta.mode } : {}),
       handedOffAt: this.clock.now()
     })
+    this.handoffRevision += 1
     const existing = await this.store.getSessionRecord(sessionId)
     if (!existing) return null
     const updated = await this.store.updateSessionMetadata(sessionId, {
@@ -793,6 +879,7 @@ export class SessionBusService {
   async clearSessionHandedOff(sessionId: string): Promise<void> {
     const existed = this.handedOffSessions.delete(sessionId)
     if (!existed) return
+    this.handoffRevision += 1
     const existing = await this.store.getSessionRecord(sessionId)
     if (existing) {
       this.emitSessionUpdated(await this.buildSessionSummary(existing), 'state_changed')
@@ -1316,9 +1403,7 @@ export class SessionBusService {
         this.store.listSessionRecords(request),
         fetchTasks()
       ])
-      const allSessions = await Promise.all(
-        sessionRecords.map((record) => this.buildSessionSummary(record))
-      )
+      const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
       const sessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
         : allSessions
@@ -1326,10 +1411,11 @@ export class SessionBusService {
     }
 
     // Projected states (`working` from active task, `waiting_human` from pending inbox,
-    // `completed` from terminal child task on an idle workspace) cannot be pre-filtered in SQL
-    // or paged via mutable `updated_at` OFFSETs without risking skip drift. Capture a single
-    // consistent SQLite snapshot in stable order and project chunks until `limit` is satisfied,
-    // observing both the session scan and task query together in `Promise.all`.
+    // `completed` from terminal child task on an idle workspace, `handed_off` from live
+    // handoff state) cannot be pre-filtered in SQL or paged via mutable `updated_at` OFFSETs
+    // without risking skip drift. Capture a single consistent SQLite snapshot in stable order
+    // and batch-project chunks until `limit` is satisfied, observing both the session scan and
+    // task query together in `Promise.all`.
     const requestedLimit =
       typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
         ? Math.min(500, Math.floor(request.limit))
@@ -1344,7 +1430,7 @@ export class SessionBusService {
       const chunkSize = 50
       for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
         const chunk = snapshot.slice(i, i + chunkSize)
-        const summaries = await Promise.all(chunk.map((record) => this.buildSessionSummary(record)))
+        const summaries = await this.buildSessionSummariesBatch(chunk)
         for (const summary of summaries) {
           if (summary.state === requestedStatus) {
             matched.push(summary)

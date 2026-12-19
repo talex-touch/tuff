@@ -327,4 +327,32 @@ describe('HomeOrchestrationRail Batch 4 fixes', () => {
     await wrapper.get('[data-testid="rail-diff-btn-s-race"]').trigger('click')
     expect(wrapper.emitted('view-diff')).toEqual([['s-race']])
   })
+
+  it('retains steer draft when async submitSteer fails and clears only on success', async () => {
+    const submitSteer = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const wrapper = mount(HomeOrchestrationRail, {
+      props: {
+        open: true,
+        sessions: [makeSession('s-steer')],
+        tasks: [],
+        boardItems: [],
+        submitSteer
+      }
+    })
+
+    await wrapper.get('[data-testid="rail-steer-toggle-s-steer"]').trigger('click')
+    const input = wrapper.get('[data-testid="rail-steer-form-s-steer"] input')
+    await input.setValue('Do not wipe this steer note')
+    await wrapper.get('[data-testid="rail-steer-form-s-steer"]').trigger('submit')
+    await flushPromises()
+
+    // Failed submit MUST keep the form open and preserve the draft!
+    expect(wrapper.find('[data-testid="rail-steer-form-s-steer"]').exists()).toBe(true)
+    expect((input.element as HTMLInputElement).value).toBe('Do not wipe this steer note')
+
+    // Retry succeeds -> form closes cleanly.
+    await wrapper.get('[data-testid="rail-steer-form-s-steer"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="rail-steer-form-s-steer"]').exists()).toBe(false)
+  })
 })

@@ -2,6 +2,7 @@
 import type {
   OrchestrationInboxItem,
   OrchestrationInboxUpdatedPayload,
+  OrchestrationListInboxResult,
   SessionOrchestrationSdk
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -85,10 +86,12 @@ function makeBudgetItem(id = 'b-1'): OrchestrationInboxItem {
 function createHarness() {
   const inboxListeners = new Set<(payload: OrchestrationInboxUpdatedPayload) => void>()
 
-  const listInbox = vi.fn(async () => ({
-    items: [makePermissionItem(), makeQuestionItem(), makeBudgetItem()],
-    pendingCount: 3
-  }))
+  const listInbox = vi.fn(
+    async (): Promise<OrchestrationListInboxResult> => ({
+      items: [makePermissionItem(), makeQuestionItem(), makeBudgetItem()],
+      pendingCount: 3
+    })
+  )
   const answerInboxQuestion = vi.fn(async ({ inboxItemId, selectedOptions, text }) => ({
     item: {
       ...makeQuestionItem(inboxItemId),
@@ -328,5 +331,161 @@ describe('useHumanInbox', () => {
     scope.stop()
     expect(harness.inboxListeners.size).toBe(0)
     expect(inbox.items.value.length).toBeGreaterThanOrEqual(0)
+  })
+
+  it('paginates inbox items via loadMore and preserves newer pushed resolutions over stale refresh snapshots', async () => {
+    const harness = createHarness()
+    const slowRefresh = Promise.withResolvers<{
+      items: OrchestrationInboxItem[]
+      pendingCount: number
+      totalCount: number
+      hasMore: boolean
+      nextOffset: number | null
+    }>()
+    harness.listInbox
+      .mockImplementationOnce(() => slowRefresh.promise)
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-page-2')],
+        pendingCount: 1,
+        totalCount: 2,
+        hasMore: false,
+        nextOffset: null
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true, pageSize: 1 }))!
+    cleanups.push(() => scope.stop())
+
+    // While initial refresh is in flight, a newer push marks q-page-1 answered!
+    for (const listener of harness.inboxListeners) {
+      listener({
+        item: {
+          ...makeQuestionItem('q-page-1'),
+          status: 'answered',
+          resolvedAt: 999
+        },
+        pendingCount: 1,
+        reason: 'answered'
+      })
+    }
+
+    // Stale refresh resolves with q-page-1 still `pending` — revision merge MUST keep `answered`!
+    slowRefresh.resolve({
+      items: [makeQuestionItem('q-page-1')],
+      pendingCount: 2,
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(inbox.items.value.find((i) => i.id === 'q-page-1')?.status).toBe('answered')
+    expect(inbox.hasMore.value).toBe(true)
+
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenLastCalledWith({ limit: 1, offset: 1 })
+    expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-page-1', 'q-page-2'])
+    expect(inbox.hasMore.value).toBe(false)
+  })
+
+  it('uses keyset cursor for loadMore and blocks loadMore while a refresh is pending', async () => {
+    const harness = createHarness()
+    const slowRefresh2 = Promise.withResolvers<{
+      items: OrchestrationInboxItem[]
+      pendingCount: number
+      totalCount: number
+      hasMore: boolean
+      nextOffset: number | null
+      nextCursor: string | null
+    }>()
+    harness.listInbox
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 2,
+        totalCount: 2,
+        hasMore: true,
+        nextOffset: 1,
+        nextCursor: 'v1:0:100:q-1'
+      })
+      .mockImplementationOnce(() => slowRefresh2.promise)
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-2')],
+        pendingCount: 2,
+        totalCount: 2,
+        hasMore: false,
+        nextOffset: null,
+        nextCursor: null
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true, pageSize: 1 }))!
+    cleanups.push(() => scope.stop())
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(inbox.hasMore.value).toBe(true)
+
+    // Start refresh; calling loadMore() while refresh is pending MUST be rejected as a no-op!
+    const refreshPromise = inbox.refresh()
+    expect(inbox.refreshing.value).toBe(true)
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenCalledTimes(2)
+
+    slowRefresh2.resolve({
+      items: [makeQuestionItem('q-1')],
+      pendingCount: 2,
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1,
+      nextCursor: 'v1:0:100:q-1'
+    })
+    await refreshPromise
+
+    // Once refresh settles, loadMore() sends the stable keyset cursor instead of mutable offset.
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenLastCalledWith({ limit: 1, cursor: 'v1:0:100:q-1' })
+    expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-1', 'q-2'])
+  })
+
+  it('defers tentative non-pending refresh status while answerQuestion is in flight and reconciles after failure', async () => {
+    const harness = createHarness()
+    const pendingAnswer =
+      Promise.withResolvers<Awaited<ReturnType<typeof harness.answerInboxQuestion>>>()
+    harness.answerInboxQuestion.mockImplementationOnce(() => pendingAnswer.promise)
+    harness.listInbox
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 1
+      })
+      // Interleaved refresh sees tentative `answered` before host hook rollback.
+      .mockResolvedValueOnce({
+        items: [{ ...makeQuestionItem('q-1'), status: 'answered', resolvedAt: 300 }],
+        pendingCount: 0
+      })
+      // Post-failure reconciliation refresh reads the reopened `pending` row from host.
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 1
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true }))!
+    cleanups.push(() => scope.stop())
+
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const submitPromise = inbox.answerQuestion({ inboxItemId: 'q-1', text: 'Retryable answer' })
+    await inbox.refresh()
+    // Must stay pending while submission is still in flight!
+    expect(inbox.humanQuestions.value[0]?.status).toBe('pending')
+
+    pendingAnswer.reject(new Error('admission failed'))
+    await expect(submitPromise).rejects.toThrow('admission failed')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(inbox.humanQuestions.value[0]?.status).toBe('pending')
   })
 })

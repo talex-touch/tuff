@@ -425,4 +425,134 @@ describe('useSessionOrchestration', () => {
     expect(state.showSkeleton.value).toBe(false)
     expect(setIntervalSpy).not.toHaveBeenCalled()
   })
+
+  it('prevents stale refresh snapshots and out-of-order push events from clobbering newer session/task updates', async () => {
+    const harness = createHarness()
+    const slowSessions = Promise.withResolvers<{
+      sessions: OrchestrationSessionSummary[]
+      tasks: OrchestrationTaskRecord[]
+    }>()
+    harness.listSessions.mockImplementationOnce(() => slowSessions.promise)
+
+    const scope = effectScope()
+    const state = scope.run(() => useSessionOrchestration({ enabled: true, projectId: 'proj-1' }))!
+    cleanups.push(() => scope.stop())
+
+    // Push arrives while refresh is in flight with newer updatedAt=500.
+    for (const listener of harness.sessionListeners) {
+      listener({
+        session: makeSession('s1', { state: 'completed', updatedAt: 500 }),
+        reason: 'state_changed'
+      })
+    }
+    for (const listener of harness.taskListeners) {
+      listener({
+        task: makeTask('task-s1', { status: 'completed', updatedAt: 500 }),
+        reason: 'completed'
+      })
+    }
+
+    // Stale refresh returns older updatedAt=100 -> newer push state MUST survive!
+    slowSessions.resolve({
+      sessions: [makeSession('s1', { state: 'working', updatedAt: 100 })],
+      tasks: [makeTask('task-s1', { status: 'dispatched', updatedAt: 100 })]
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(state.sessions.value[0]?.state).toBe('completed')
+    expect(state.tasks.value[0]?.status).toBe('completed')
+
+    // Late out-of-order push with older updatedAt=200 MUST be ignored!
+    for (const listener of harness.sessionListeners) {
+      listener({
+        session: makeSession('s1', { state: 'working', updatedAt: 200 }),
+        reason: 'updated'
+      })
+    }
+    expect(state.sessions.value[0]?.state).toBe('completed')
+  })
+
+  it('uses summaryRevision so equal-updatedAt projected inbox changes win while stale same-ms snapshots lose', async () => {
+    const harness = createHarness()
+    const slowRefresh = Promise.withResolvers<{
+      sessions: OrchestrationSessionSummary[]
+      tasks: OrchestrationTaskRecord[]
+    }>()
+    harness.listSessions.mockImplementationOnce(() => slowRefresh.promise)
+
+    const scope = effectScope()
+    const state = scope.run(() => useSessionOrchestration({ enabled: true, projectId: 'proj-1' }))!
+    cleanups.push(() => scope.stop())
+
+    // Push arrives at updatedAt=500, summaryRevision=10 with pendingInboxCount=0.
+    for (const listener of harness.sessionListeners) {
+      listener({
+        session: makeSession('s1', {
+          state: 'working',
+          pendingInboxCount: 0,
+          updatedAt: 500,
+          summaryRevision: 10
+        }),
+        reason: 'updated'
+      })
+    }
+
+    // Refresh saw a newer nonblocking inbox item (same session updatedAt=500, summaryRevision=11)
+    // -> MUST replace the older rev-10 push!
+    slowRefresh.resolve({
+      sessions: [
+        makeSession('s1', {
+          state: 'waiting_human',
+          pendingInboxCount: 1,
+          updatedAt: 500,
+          summaryRevision: 11
+        })
+      ],
+      tasks: []
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    await nextTick()
+
+    expect(state.sessions.value[0]?.state).toBe('waiting_human')
+    expect(state.sessions.value[0]?.pendingInboxCount).toBe(1)
+
+    // Now test the opposite: a same-ms push at rev=12 arrives before a stale rev=11 refresh resolves.
+    const staleRefresh = Promise.withResolvers<{
+      sessions: OrchestrationSessionSummary[]
+      tasks: OrchestrationTaskRecord[]
+    }>()
+    harness.listSessions.mockImplementationOnce(() => staleRefresh.promise)
+    const refresh2 = state.refresh()
+
+    for (const listener of harness.sessionListeners) {
+      listener({
+        session: makeSession('s1', {
+          state: 'completed',
+          pendingInboxCount: 0,
+          updatedAt: 500,
+          summaryRevision: 12
+        }),
+        reason: 'state_changed'
+      })
+    }
+
+    staleRefresh.resolve({
+      sessions: [
+        makeSession('s1', {
+          state: 'waiting_human',
+          pendingInboxCount: 1,
+          updatedAt: 500,
+          summaryRevision: 11
+        })
+      ],
+      tasks: []
+    })
+    await refresh2
+
+    expect(state.sessions.value[0]?.state).toBe('completed')
+    expect(state.sessions.value[0]?.pendingInboxCount).toBe(0)
+  })
 })

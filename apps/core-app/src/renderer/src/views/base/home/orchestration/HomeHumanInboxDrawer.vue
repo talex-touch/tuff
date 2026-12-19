@@ -21,7 +21,7 @@ import { TxInput } from '@talex-touch/tuffex/input'
 import { TxRowSkeleton, useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { TxTag } from '@talex-touch/tuffex/tag'
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 /**
@@ -41,12 +41,16 @@ const props = withDefaults(
     budgetEscalations: readonly BudgetEscalationInboxItem[]
     loading?: boolean
     showSkeleton?: boolean
+    hasMore?: boolean
+    loadingMore?: boolean
     error?: string | null
     submittingIds?: ReadonlySet<string>
   }>(),
   {
     loading: false,
     showSkeleton: undefined,
+    hasMore: false,
+    loadingMore: false,
     error: null,
     submittingIds: () => new Set<string>()
   }
@@ -55,6 +59,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (event: 'update:visible', visible: boolean): void
   (event: 'refresh'): void
+  (event: 'load-more'): void
   (event: 'open-session', sessionId: string): void
   (event: 'answer-question', request: OrchestrationAnswerInboxQuestionRequest): void
   (event: 'withdraw-question', request: OrchestrationWithdrawInboxQuestionRequest): void
@@ -72,6 +77,30 @@ const drawerVisible = computed({
 
 const selectedOptionsMap = reactive<Record<string, string[]>>({})
 const replyDraftMap = reactive<Record<string, string>>({})
+
+// Retain user drafts on failed submission, while a submission is in flight (protecting against
+// interleaved refreshes observing a pre-rollback status), and across paginated refreshes where
+// page 2+ items are temporarily unloaded (`hasMore === true`). Clear only once a non-submitting
+// item is confirmed resolved or when all pages are loaded (`!hasMore`) and the item is absent.
+watch(
+  [() => props.humanQuestions, () => props.hasMore, () => props.submittingIds],
+  ([questions, hasMore, submittingIds]) => {
+    const statusById = new Map(questions.map((item) => [item.id, item.status]))
+    const shouldClear = (id: string): boolean => {
+      if (submittingIds.has(id)) return false
+      const status = statusById.get(id)
+      if (status !== undefined) return status !== 'pending'
+      return !hasMore
+    }
+    for (const id of Object.keys(selectedOptionsMap)) {
+      if (shouldClear(id)) delete selectedOptionsMap[id]
+    }
+    for (const id of Object.keys(replyDraftMap)) {
+      if (shouldClear(id)) delete replyDraftMap[id]
+    }
+  },
+  { deep: true }
+)
 
 const totalItems = computed(
   () =>
@@ -150,8 +179,6 @@ function submitQuestion(item: HumanQuestionInboxItem): void {
     ...(selectedOptions.length > 0 ? { selectedOptions: [...selectedOptions] } : {}),
     ...(text ? { text } : {})
   })
-  delete selectedOptionsMap[item.id]
-  delete replyDraftMap[item.id]
 }
 
 function handleWithdraw(item: HumanQuestionInboxItem): void {
@@ -556,6 +583,23 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
             </li>
           </ul>
         </section>
+
+        <div v-if="hasMore" class="HomeHumanInbox-Footer">
+          <TxButton
+            size="sm"
+            variant="ghost"
+            :loading="loadingMore"
+            :disabled="loading || loadingMore"
+            data-testid="inbox-load-more-btn"
+            @click="emit('load-more')"
+          >
+            {{
+              loadingMore
+                ? t('home.orchestration.inbox.loadingMore')
+                : t('home.orchestration.inbox.loadMore')
+            }}
+          </TxButton>
+        </div>
       </template>
     </div>
   </TxDrawer>
@@ -572,6 +616,12 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
 .HomeHumanInbox-Toolbar {
   display: flex;
   justify-content: flex-end;
+}
+
+.HomeHumanInbox-Footer {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
 }
 
 .HomeHumanInbox-Skeleton {
