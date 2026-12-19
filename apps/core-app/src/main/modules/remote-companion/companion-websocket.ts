@@ -10,6 +10,9 @@ export interface CompanionWebSocket {
   close(code?: number, reason?: string): void
 }
 
+export const COMPANION_WS_MAX_FRAME_BYTES = 256 * 1024
+export const COMPANION_WS_MAX_BUFFER_BYTES = COMPANION_WS_MAX_FRAME_BYTES + 64 * 1024
+
 const OPEN = 1
 const CLOSING = 2
 const CLOSED = 3
@@ -80,7 +83,12 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
   }
 
   private consume(chunk: Buffer): void {
-    if (this.state === CLOSED) return
+    if (this.state !== OPEN) return
+    if (this.buffer.length + chunk.length > COMPANION_WS_MAX_BUFFER_BYTES) {
+      this.buffer = Buffer.alloc(0)
+      this.close(1009, 'frame buffer limit exceeded')
+      return
+    }
     this.buffer = Buffer.concat([this.buffer, chunk])
     while (this.buffer.length >= 2) {
       const first = this.buffer[0]
@@ -96,12 +104,18 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
       } else if (length === 127) {
         if (this.buffer.length < 10) return
         const large = this.buffer.readBigUInt64BE(2)
-        if (large > BigInt(256 * 1024)) {
+        if (large > BigInt(COMPANION_WS_MAX_FRAME_BYTES)) {
+          this.buffer = Buffer.alloc(0)
           this.close(1009, 'frame too large')
           return
         }
         length = Number(large)
         offset = 10
+      }
+      if (length > COMPANION_WS_MAX_FRAME_BYTES) {
+        this.buffer = Buffer.alloc(0)
+        this.close(1009, 'frame too large')
+        return
       }
       const maskOffset = masked ? 4 : 0
       const total = offset + maskOffset + length
@@ -133,7 +147,7 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
         this.close(1002, 'unsupported opcode')
         return
       }
-      if (payload.length > 256 * 1024) {
+      if (payload.length > COMPANION_WS_MAX_FRAME_BYTES) {
         this.close(1009, 'frame too large')
         return
       }

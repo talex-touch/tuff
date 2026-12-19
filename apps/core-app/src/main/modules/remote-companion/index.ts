@@ -255,7 +255,12 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   async revokeDevice(deviceId: string): Promise<RemoteCompanionState> {
     await this.ensureLoaded()
     const device = this.pairedDevices.find((item) => item.id === deviceId)
-    if (device) device.revokedAt = Date.now()
+    if (device) {
+      device.revokedAt = Date.now()
+      device.connected = false
+      device.transport = 'offline'
+      this.server?.disconnectDevice(device.publicKeyFingerprint)
+    }
     await this.persistPairedDevices()
     return this.getState()
   }
@@ -365,16 +370,24 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         bindAddress: '0.0.0.0',
         advertisedHost: resolveLanAddress(),
         adapter: createOrchestrationSessionAdapter(),
+        isDeviceRevoked: (fingerprint) =>
+          this.pairedDevices.some(
+            (device) =>
+              device.publicKeyFingerprint === fingerprint && typeof device.revokedAt === 'number'
+          ),
         onDevicePaired: ({ publicKeyB64, fingerprint }) => {
           const normalizedFp = fingerprint || formatKeyFingerprint(publicKeyB64)
           const existing = this.pairedDevices.find(
             (device) => device.publicKeyFingerprint === normalizedFp
           )
           if (existing) {
+            if (typeof existing.revokedAt === 'number') {
+              this.server?.disconnectDevice(normalizedFp)
+              return
+            }
             existing.lastSeenAt = Date.now()
             existing.transport = 'lan'
             existing.connected = true
-            existing.revokedAt = undefined
           } else {
             this.pairedDevices.push({
               id: randomUUID(),

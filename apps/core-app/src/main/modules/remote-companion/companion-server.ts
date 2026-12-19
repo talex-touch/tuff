@@ -42,6 +42,7 @@ export interface CompanionServerOptions {
   advertisedHost?: string
   adapter: RemoteCompanionSessionAdapter
   pairing?: CompanionServerPairing | null
+  isDeviceRevoked?: (fingerprint: string) => boolean
   onDevicePaired?: (device: { publicKeyB64: string; fingerprint: string }) => void
   onDeviceDisconnected?: (device: { fingerprint: string }) => void
   onLog?: (message: string, meta?: Record<string, unknown>) => void
@@ -52,6 +53,7 @@ export interface CompanionServerHandle {
   readonly url: string
   readonly healthUrl: string
   setPairing(pairing: CompanionServerPairing | null): void
+  disconnectDevice(fingerprint: string): number
   publish(
     sessionId: string,
     type: CompanionStreamEvent['type'],
@@ -327,6 +329,17 @@ export async function startCompanionServer(
             reject(1008, 'pairing rejected')
             return
           }
+          let fingerprint: string
+          try {
+            fingerprint = formatKeyFingerprint(parsed.publicKeyB64)
+          } catch {
+            reject(1008, 'invalid public key')
+            return
+          }
+          if (options.isDeviceRevoked?.(fingerprint)) {
+            reject(1008, 'device revoked')
+            return
+          }
           void deriveCompanionSessionKey(
             options.hostKeyPair.privateKey,
             parsed.publicKeyB64,
@@ -335,7 +348,10 @@ export async function startCompanionServer(
             pairing.pairingCode
           )
             .then((sessionKey) => {
-              const fingerprint = formatKeyFingerprint(parsed.publicKeyB64)
+              if (options.isDeviceRevoked?.(fingerprint)) {
+                reject(1008, 'device revoked')
+                return
+              }
               client = {
                 socket,
                 sessionKey,
@@ -364,6 +380,10 @@ export async function startCompanionServer(
         }
         if (!isCompanionEncryptedFrame(parsed)) {
           reject(1008, 'encrypted frame required')
+          return
+        }
+        if (parsed.sender !== 'mobile') {
+          reject(1008, 'reflected frame rejected')
           return
         }
         const activeClient = client
@@ -431,6 +451,16 @@ export async function startCompanionServer(
     healthUrl: `http://${host}:${port}/health`,
     setPairing(next) {
       pairing = next
+    },
+    disconnectDevice(fingerprint: string) {
+      let disconnected = 0
+      for (const connected of [...clients]) {
+        if (connected.fingerprint !== fingerprint) continue
+        clients.delete(connected)
+        connected.socket.close(1008, 'device revoked')
+        disconnected += 1
+      }
+      return disconnected
     },
     publish(sessionId, type, payload) {
       const event: CompanionStreamEvent = {

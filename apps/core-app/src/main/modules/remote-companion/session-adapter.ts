@@ -75,7 +75,27 @@ function getPayloadString(payload: Record<string, unknown>, key: string): string
   return typeof value === 'string' ? value : ''
 }
 
-function mapInboxItem(item: OrchestrationInboxItem, sessionTitle: string): CompanionInboxItem {
+export function isSecretVaultInboxItem(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false
+  const candidate = item as Record<string, unknown>
+  if (candidate.kind === 'secret_vault_handoff' || candidate.desktopOnly === true) return true
+  const payload =
+    candidate.payload && typeof candidate.payload === 'object'
+      ? (candidate.payload as Record<string, unknown>)
+      : null
+  if (!payload) return false
+  if (payload.desktopOnly === true || payload.kind === 'secret_vault_handoff') return true
+  const origin = getPayloadString(payload, 'origin').trim().toLowerCase()
+  if (origin === 'secret_vault' || origin === 'secret-vault') return true
+  const toolName = getPayloadString(payload, 'toolName').trim().toLowerCase()
+  if (toolName.startsWith('vault.') || toolName.startsWith('secret_vault')) return true
+  return false
+}
+
+export function mapInboxItem(
+  item: OrchestrationInboxItem,
+  sessionTitle: string
+): CompanionInboxItem {
   const payload =
     item.payload && typeof item.payload === 'object'
       ? (item.payload as Record<string, unknown>)
@@ -87,15 +107,17 @@ function mapInboxItem(item: OrchestrationInboxItem, sessionTitle: string): Compa
         .filter((value): value is string => typeof value === 'string')
         .map((value) => ({ id: value, label: value }))
     : undefined
+  const secretVault = isSecretVaultInboxItem(item)
   return {
     id: item.id,
     sessionId: item.sessionId,
     sessionTitle,
     ...(item.taskId ? { taskId: item.taskId } : {}),
-    kind: item.kind,
+    kind: secretVault ? 'secret_vault_handoff' : item.kind,
     status: item.status,
-    title:
-      item.kind === 'permission_approval'
+    title: secretVault
+      ? 'Secret Vault handoff'
+      : item.kind === 'permission_approval'
         ? 'Permission approval'
         : item.kind === 'human_question'
           ? 'Human question'
@@ -114,22 +136,30 @@ function mapInboxItem(item: OrchestrationInboxItem, sessionTitle: string): Compa
       : {}),
     ...(options && options.length > 0 ? { options } : {}),
     ...(typeof payload.multiple === 'boolean' ? { multiple: payload.multiple } : {}),
-    ...(item.kind === 'permission_approval' ? { desktopOnly: true } : {}),
+    desktopOnly: secretVault,
     createdAt: item.createdAt
   }
 }
 
-export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapter {
+export interface OrchestrationSessionAdapterDeps {
+  orchestration?: Pick<typeof sessionOrchestrationModule, 'sessionBus' | 'taskDag' | 'humanInbox'>
+  floatingNotes?: Pick<typeof floatingNotesModule, 'createNote'>
+}
+
+export function createOrchestrationSessionAdapter(
+  deps: OrchestrationSessionAdapterDeps = {}
+): RemoteCompanionSessionAdapter {
+  const orchestration = deps.orchestration ?? sessionOrchestrationModule
+  const floatingNotes = deps.floatingNotes ?? floatingNotesModule
   return {
     async listSessions() {
-      const result = await sessionOrchestrationModule.sessionBus.listSessions(
-        createHostHumanCaller(),
-        { limit: 500 }
-      )
+      const result = await orchestration.sessionBus.listSessions(createHostHumanCaller(), {
+        limit: 500
+      })
       return result.sessions.map(mapSession)
     },
     async readSession(sessionId, view = 'messages', cursor) {
-      return await sessionOrchestrationModule.sessionBus.readSession(createHostHumanCaller(), {
+      return await orchestration.sessionBus.readSession(createHostHumanCaller(), {
         sessionId,
         view,
         ...(cursor ? { cursor } : {})
@@ -137,14 +167,14 @@ export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapt
     },
     async sendSession(sessionId, message, mode) {
       const orchestrationMode: OrchestrationSendMode = mode === 'send' ? 'auto' : mode
-      return await sessionOrchestrationModule.sessionBus.sendSession(createHostHumanCaller(), {
+      return await orchestration.sessionBus.sendSession(createHostHumanCaller(), {
         sessionId,
         message,
         mode: orchestrationMode
       })
     },
     async createSession(input) {
-      return await sessionOrchestrationModule.sessionBus.spawnSession(createHostHumanCaller(), {
+      return await orchestration.sessionBus.spawnSession(createHostHumanCaller(), {
         title: input.title,
         executorProfileId: input.executorProfileId ?? 'default-pi',
         ...(input.initialPrompt ? { initialPrompt: input.initialPrompt } : {}),
@@ -154,19 +184,19 @@ export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapt
     },
     async cancelSession(sessionId, reason) {
       const summary = (
-        await sessionOrchestrationModule.sessionBus.listSessions(createHostHumanCaller(), {
+        await orchestration.sessionBus.listSessions(createHostHumanCaller(), {
           limit: 500
         })
       ).sessions.find((item) => item.sessionId === sessionId)
       if (!summary?.activeTaskId) {
-        await sessionOrchestrationModule.sessionBus.updateSessionState(
+        await orchestration.sessionBus.updateSessionState(
           sessionId,
           { state: 'cancelled', activeRunId: null },
           'state_changed'
         )
         return { sessionId, cancelledTaskIds: [], cancelledRunIds: [] }
       }
-      return await sessionOrchestrationModule.taskDag.cancelTask(createHostHumanCaller(), {
+      return await orchestration.taskDag.cancelTask(createHostHumanCaller(), {
         taskId: summary.activeTaskId,
         reason: reason ?? 'Cancelled from mobile companion'
       })
@@ -177,7 +207,7 @@ export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapt
         ...(filter?.status ? { status: filter.status } : {}),
         limit: 500
       }
-      const result = await sessionOrchestrationModule.humanInbox.listInbox(request)
+      const result = await orchestration.humanInbox.listInbox(request)
       const sessions = await this.listSessions()
       const titles = new Map(sessions.map((session) => [session.id, session.title]))
       return result.items.map((item) =>
@@ -185,21 +215,21 @@ export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapt
       )
     },
     async resolveInbox(input) {
-      const item = await sessionOrchestrationModule.humanInbox.getInboxItem(input.inboxItemId)
+      const item = await orchestration.humanInbox.getInboxItem(input.inboxItemId)
       if (!item) throw new Error('INBOX_ITEM_NOT_FOUND')
+      if (isSecretVaultInboxItem(item)) throw new Error('DESKTOP_ONLY_SECRET_VAULT')
       if (item.kind === 'permission_approval') {
-        const result =
-          await sessionOrchestrationModule.humanInbox.resolvePermissionApprovalFromHost(
-            createHostHumanCaller(),
-            {
-              inboxItemId: input.inboxItemId,
-              approved: input.approved === true
-            }
-          )
+        const result = await orchestration.humanInbox.resolvePermissionApprovalFromHost(
+          createHostHumanCaller(),
+          {
+            inboxItemId: input.inboxItemId,
+            approved: input.approved === true
+          }
+        )
         return mapInboxItem(result.item, item.sessionId)
       }
       if (item.kind === 'budget_escalation') {
-        const result = await sessionOrchestrationModule.humanInbox.resolveBudgetEscalation(
+        const result = await orchestration.humanInbox.resolveBudgetEscalation(
           createHostHumanCaller(),
           input.inboxItemId,
           input.additionalAutoTurns
@@ -211,14 +241,14 @@ export function createOrchestrationSessionAdapter(): RemoteCompanionSessionAdapt
         ...(input.text ? { text: input.text } : {}),
         ...(input.selectedOptions ? { selectedOptions: input.selectedOptions } : {})
       }
-      const result = await sessionOrchestrationModule.humanInbox.answerInboxQuestion(
+      const result = await orchestration.humanInbox.answerInboxQuestion(
         createHostHumanCaller(),
         answer
       )
       return mapInboxItem(result.item, item.sessionId)
     },
     async quickCapture(content, title) {
-      const note = await floatingNotesModule.createNote({
+      const note = await floatingNotes.createNote({
         title: title ?? 'Mobile capture',
         content
       })

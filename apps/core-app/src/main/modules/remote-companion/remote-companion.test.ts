@@ -1,12 +1,61 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { RemoteCompanionClient } from '@talex-touch/utils/remote-companion'
+import { EventEmitter } from 'node:events'
+import { Buffer } from 'node:buffer'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('electron', () => ({
+  app: { getPath: () => '/tmp/tuff-test' },
+  ipcMain: { on: vi.fn(), handle: vi.fn(), removeHandler: vi.fn() },
+  MessageChannelMain: vi.fn()
+}))
+vi.mock('../../core/runtime-accessor', () => ({
+  resolveMainRuntime: () => ({ transport: { on: vi.fn(() => () => {}) } })
+}))
+vi.mock('../session-orchestration', () => ({ sessionOrchestrationModule: {} }))
+vi.mock('../floating-notes', () => ({ floatingNotesModule: {} }))
+vi.mock('../storage', () => ({
+  useMainStorage: () => ({ getConfig: () => undefined, saveConfigDurable: vi.fn() }),
+  waitForMainStorageReady: vi.fn().mockResolvedValue(undefined)
+}))
+vi.mock('../../utils/secure-store', () => ({
+  getSecureStoreValue: vi.fn().mockResolvedValue(null),
+  isSecureStoreAvailable: vi.fn().mockReturnValue(true),
+  setSecureStoreValue: vi.fn().mockResolvedValue(true)
+}))
+vi.mock('../../utils/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
+}))
+
+import {
+  deriveCompanionSessionKey,
+  encryptCompanionFrame,
+  formatKeyFingerprint,
+  generateCompanionKeyPair,
+  RemoteCompanionClient,
+  type CompanionHello,
+  type CompanionHelloAck
+} from '@talex-touch/utils/remote-companion'
+import type { OrchestrationInboxItem } from '@talex-touch/utils/types/session-orchestration'
+import { startCompanionServer, type CompanionServerHandle } from './companion-server'
+import { COMPANION_WS_MAX_BUFFER_BYTES, upgradeCompanionWebSocket } from './companion-websocket'
+import { createDemoHostAdapter, createDemoHostServer, type DemoHost } from './demo-host-server'
+import { RemoteCompanionModule } from './index'
 import { assertHostOwned } from './security'
-import { createDemoHostServer, type DemoHost } from './demo-host-server'
+import {
+  createOrchestrationSessionAdapter,
+  isSecretVaultInboxItem,
+  mapInboxItem
+} from './session-adapter'
 
 describe('remote companion loopback host', () => {
   let demo: DemoHost | null = null
+  let extraServer: CompanionServerHandle | null = null
+  let extraModule: RemoteCompanionModule | null = null
 
   afterEach(async () => {
+    await extraModule?.onDestroy()
+    extraModule = null
+    await extraServer?.close()
+    extraServer = null
     await demo?.server.close()
     demo = null
   })
@@ -60,5 +109,331 @@ describe('remote companion loopback host', () => {
       'cannot control'
     )
     expect(() => assertHostOwned({} as never)).not.toThrow()
+  })
+
+  it('enforces server-side Secret Vault guard and accurate desktopOnly mapping in session-adapter', async () => {
+    const regularPermission: OrchestrationInboxItem = {
+      id: 'inbox-perm-regular',
+      sessionId: 'sess-1',
+      taskId: null,
+      kind: 'permission_approval',
+      status: 'pending',
+      payload: {
+        toolName: 'shell.exec',
+        risk: 'execute',
+        summary: 'Run unit test suite'
+      },
+      answer: null,
+      createdAt: Date.now(),
+      resolvedAt: null
+    }
+    const vaultPermission: OrchestrationInboxItem = {
+      id: 'inbox-vault-tool',
+      sessionId: 'sess-1',
+      taskId: null,
+      kind: 'permission_approval',
+      status: 'pending',
+      payload: {
+        toolName: 'vault.run',
+        risk: 'execute',
+        summary: 'Execute command with secret vault binding'
+      },
+      answer: null,
+      createdAt: Date.now(),
+      resolvedAt: null
+    }
+    const explicitVaultItem = {
+      ...regularPermission,
+      id: 'inbox-vault-explicit',
+      kind: 'secret_vault_handoff',
+      desktopOnly: true
+    } as unknown as OrchestrationInboxItem
+    const payloadDesktopOnlyItem: OrchestrationInboxItem = {
+      ...regularPermission,
+      id: 'inbox-vault-payload',
+      payload: {
+        toolName: 'custom.tool',
+        desktopOnly: true,
+        summary: 'Desktop-only handoff'
+      }
+    }
+
+    expect(isSecretVaultInboxItem(regularPermission)).toBe(false)
+    expect(isSecretVaultInboxItem(vaultPermission)).toBe(true)
+    expect(isSecretVaultInboxItem(explicitVaultItem)).toBe(true)
+    expect(isSecretVaultInboxItem(payloadDesktopOnlyItem)).toBe(true)
+
+    const mappedRegular = mapInboxItem(regularPermission, 'Worker session')
+    expect(mappedRegular.kind).toBe('permission_approval')
+    expect(mappedRegular.desktopOnly).toBe(false)
+
+    const mappedVault = mapInboxItem(vaultPermission, 'Worker session')
+    expect(mappedVault.kind).toBe('secret_vault_handoff')
+    expect(mappedVault.desktopOnly).toBe(true)
+
+    const itemsById = new Map<string, OrchestrationInboxItem>([
+      [regularPermission.id, regularPermission],
+      [vaultPermission.id, vaultPermission],
+      [explicitVaultItem.id, explicitVaultItem],
+      [payloadDesktopOnlyItem.id, payloadDesktopOnlyItem]
+    ])
+    const resolvePermissionApprovalFromHost = vi.fn().mockResolvedValue({
+      item: { ...regularPermission, status: 'answered' },
+      liveConfirmationSettled: true,
+      status: 'settled_live'
+    })
+    const answerInboxQuestion = vi.fn()
+
+    const adapter = createOrchestrationSessionAdapter({
+      orchestration: {
+        sessionBus: {} as never,
+        taskDag: {} as never,
+        humanInbox: {
+          getInboxItem: vi.fn(async (id: string) => itemsById.get(id) ?? null),
+          resolvePermissionApprovalFromHost,
+          answerInboxQuestion,
+          resolveBudgetEscalation: vi.fn(),
+          listInbox: vi.fn()
+        } as never
+      },
+      floatingNotes: { createNote: vi.fn() }
+    })
+
+    // Authoritative server-side guard rejects Secret Vault items even when client omits or spoofs kind.
+    await expect(
+      adapter.resolveInbox({ inboxItemId: explicitVaultItem.id, approved: true })
+    ).rejects.toThrow('DESKTOP_ONLY_SECRET_VAULT')
+    await expect(
+      adapter.resolveInbox({ inboxItemId: vaultPermission.id, approved: true })
+    ).rejects.toThrow('DESKTOP_ONLY_SECRET_VAULT')
+    await expect(
+      adapter.resolveInbox({ inboxItemId: payloadDesktopOnlyItem.id, approved: true })
+    ).rejects.toThrow('DESKTOP_ONLY_SECRET_VAULT')
+    expect(resolvePermissionApprovalFromHost).not.toHaveBeenCalled()
+    expect(answerInboxQuestion).not.toHaveBeenCalled()
+
+    // Regular permission_approval still resolves cleanly from mobile.
+    const resolved = await adapter.resolveInbox({
+      inboxItemId: regularPermission.id,
+      approved: true
+    })
+    expect(resolved.status).toBe('answered')
+    expect(resolved.desktopOnly).toBe(false)
+    expect(resolvePermissionApprovalFromHost).toHaveBeenCalledTimes(1)
+  })
+
+  it('disconnects active sessions on revokeDevice and blocks revoked fingerprints from reconnecting', async () => {
+    const configStore = new Map<string, unknown>()
+    const secretStore = new Map<string, string>()
+
+    extraModule = new RemoteCompanionModule({
+      resolveRootPath: () => '/tmp/remote-companion-revoke-test',
+      listenPortOverride: 0,
+      storage: {
+        waitForReady: async () => {},
+        getConfig: (key) => configStore.get(key),
+        saveConfigDurable: async (key, value) => {
+          configStore.set(key, value)
+          return { success: true }
+        }
+      },
+      secureStore: {
+        isAvailable: () => true,
+        getValue: async (_root, key) => secretStore.get(key) ?? null,
+        setValue: async (_root, key, value) => {
+          if (value === null) secretStore.delete(key)
+          else secretStore.set(key, value)
+          return true
+        }
+      },
+      startServer: (opts) =>
+        startCompanionServer({
+          ...opts,
+          bindAddress: '127.0.0.1',
+          advertisedHost: '127.0.0.1',
+          adapter: createDemoHostAdapter(() => {})
+        })
+    })
+
+    const enabled = await extraModule.setEnabled(true)
+    expect(enabled.running).toBe(true)
+    const pairing = await extraModule.createPairing()
+    const mobileKeys = await generateCompanionKeyPair()
+    const mobileFingerprint = formatKeyFingerprint(mobileKeys.publicKeyB64)
+
+    // 1. Connect mobile device with hello -> hello_ack
+    const ws1 = new WebSocket(pairing.lanUrl!)
+    const closedAfterRevoke = new Promise<{ code: number; reason: string }>((resolve) => {
+      ws1.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason }))
+    })
+    await new Promise<void>((resolve, reject) => {
+      ws1.addEventListener('open', () => {
+        const hello: CompanionHello = {
+          kind: 'hello',
+          v: 1,
+          roomId: pairing.roomId,
+          pairingCode: pairing.pairingCode,
+          curve: mobileKeys.curve,
+          publicKeyB64: mobileKeys.publicKeyB64,
+          sender: 'mobile'
+        }
+        ws1.send(JSON.stringify(hello))
+      })
+      ws1.addEventListener('message', (event) => {
+        const ack = JSON.parse(String(event.data)) as CompanionHelloAck
+        if (ack.kind === 'hello_ack') resolve()
+      })
+      ws1.addEventListener('error', () => reject(new Error('ws1 error')))
+    })
+
+    const pairedState = extraModule.getState()
+    const device = pairedState.pairedDevices.find(
+      (entry) => entry.publicKeyFingerprint === mobileFingerprint
+    )
+    expect(device).toBeDefined()
+    expect(device?.connected).toBe(true)
+
+    // 2. Revoke device -> active WebSocket immediately closed with 1008 "device revoked"
+    const afterRevoke = await extraModule.revokeDevice(device!.id)
+    expect(afterRevoke.pairedDevices).toHaveLength(0)
+    const closeInfo = await closedAfterRevoke
+    expect(closeInfo.code).toBe(1008)
+    expect(closeInfo.reason).toContain('revoked')
+
+    // 3. Reconnecting with the SAME revoked key must fail closed with 1008 even with valid pairingCode
+    const ws2 = new WebSocket(pairing.lanUrl!)
+    const reconnectClose = await new Promise<{ code: number; reason: string }>(
+      (resolve, reject) => {
+        ws2.addEventListener('open', () => {
+          const hello: CompanionHello = {
+            kind: 'hello',
+            v: 1,
+            roomId: pairing.roomId,
+            pairingCode: pairing.pairingCode,
+            curve: mobileKeys.curve,
+            publicKeyB64: mobileKeys.publicKeyB64,
+            sender: 'mobile'
+          }
+          ws2.send(JSON.stringify(hello))
+        })
+        ws2.addEventListener('message', () =>
+          reject(new Error('revoked device must not receive hello_ack'))
+        )
+        ws2.addEventListener('close', (event) =>
+          resolve({ code: event.code, reason: event.reason })
+        )
+      }
+    )
+    expect(reconnectClose.code).toBe(1008)
+    expect(reconnectClose.reason).toContain('revoked')
+    expect(extraModule.getState().pairedDevices).toHaveLength(0)
+  })
+
+  it('rejects reflected host frames before decryption on companion-server', async () => {
+    const hostKeyPair = await generateCompanionKeyPair()
+    const mobileKeyPair = await generateCompanionKeyPair()
+    const roomId = 'room-reflect-test'
+    const pairingCode = '112233'
+
+    extraServer = await startCompanionServer({
+      hostId: 'reflect-host',
+      hostName: 'Reflect Host',
+      platform: 'darwin',
+      hostKeyPair,
+      port: 0,
+      adapter: createDemoHostAdapter(() => {}),
+      pairing: { roomId, pairingCode, expiresAt: Date.now() + 60_000 }
+    })
+
+    const ws = new WebSocket(extraServer.url)
+    const ack = await new Promise<CompanionHelloAck>((resolve, reject) => {
+      ws.addEventListener('open', () => {
+        const hello: CompanionHello = {
+          kind: 'hello',
+          v: 1,
+          roomId,
+          pairingCode,
+          curve: mobileKeyPair.curve,
+          publicKeyB64: mobileKeyPair.publicKeyB64,
+          sender: 'mobile'
+        }
+        ws.send(JSON.stringify(hello))
+      })
+      ws.addEventListener('message', (event) => {
+        resolve(JSON.parse(String(event.data)) as CompanionHelloAck)
+      })
+      ws.addEventListener('error', () => reject(new Error('ws error')))
+    })
+
+    const sessionKey = await deriveCompanionSessionKey(
+      mobileKeyPair.privateKey,
+      ack.publicKeyB64,
+      ack.curve,
+      roomId,
+      pairingCode
+    )
+
+    // Craft a validly encrypted AES-256-GCM frame stamped with sender:'host' (reflection attack)
+    const reflectedFrame = await encryptCompanionFrame(
+      sessionKey,
+      { kind: 'rpc_request', id: 'reflect-1', method: 'host.info', params: {} },
+      1,
+      'host'
+    )
+
+    const closeEvent = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+      ws.addEventListener('message', () =>
+        reject(new Error('reflected frame must not receive RPC response'))
+      )
+      ws.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason }))
+      ws.send(JSON.stringify(reflectedFrame))
+    })
+
+    expect(closeEvent.code).toBe(1008)
+    expect(closeEvent.reason).toContain('reflected')
+  })
+
+  it('caps incomplete WebSocket buffer accumulation with close 1009 before frame assembly', () => {
+    const writes: Buffer[] = []
+    let ended = false
+    const fakeSocket = Object.assign(new EventEmitter(), {
+      write(chunk: Buffer | string, cb?: () => void) {
+        writes.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+        cb?.()
+        return true
+      },
+      end() {
+        ended = true
+      },
+      destroy() {
+        ended = true
+      }
+    })
+
+    const ws = upgradeCompanionWebSocket(
+      { headers: { 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } } as never,
+      fakeSocket as never,
+      Buffer.alloc(0)
+    )
+
+    // Craft an incomplete masked frame header declaring 256 KiB payload (within frame limit),
+    // accumulate 192 KiB (still incomplete), then deliver another 160 KiB pushing buffer > 320 KiB cap.
+    const header = Buffer.alloc(14)
+    header[0] = 0x81 // FIN + text
+    header[1] = 0x80 | 127 // masked + 64-bit length
+    header.writeBigUInt64BE(BigInt(256 * 1024), 2)
+    header.writeUInt32BE(0x11223344, 10)
+    fakeSocket.emit('data', header)
+    fakeSocket.emit('data', Buffer.alloc(192 * 1024, 0x41))
+    expect(ws.readyState).toBe(1)
+
+    // Pushing buffer past COMPANION_WS_MAX_BUFFER_BYTES closes immediately with 1009 before frame assembly.
+    fakeSocket.emit('data', Buffer.alloc(COMPANION_WS_MAX_BUFFER_BYTES - 128 * 1024, 0x42))
+
+    expect(ended).toBe(true)
+    const closeFrame = writes.at(-1)!
+    expect(closeFrame[0]).toBe(0x88) // FIN + Close control frame
+    const closeCode = closeFrame.readUInt16BE(2)
+    expect(closeCode).toBe(1009)
   })
 })
