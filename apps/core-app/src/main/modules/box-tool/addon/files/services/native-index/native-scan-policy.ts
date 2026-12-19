@@ -138,6 +138,11 @@ export function sortWatchRootsLongestFirst(watchRoots: readonly string[]): strin
   return Array.from(normalized).sort((a, b) => b.length - a.length)
 }
 
+function isStrictlyWithinPrefix(candidate: string, prefix: string): boolean {
+  if (candidate.length <= prefix.length) return false
+  return isWithinOrEqualPrefix(candidate, prefix)
+}
+
 export function resolveWatchRootBase(
   normalizedPath: string,
   watchRoots: readonly string[]
@@ -145,11 +150,7 @@ export function resolveWatchRootBase(
   let best: string | null = null
   for (const root of watchRoots) {
     if (!root) continue
-    if (
-      root === '/'
-        ? normalizedPath.startsWith('/')
-        : normalizedPath === root || normalizedPath.startsWith(`${root}${path.sep}`)
-    ) {
+    if (isWithinOrEqualPrefix(normalizedPath, root)) {
       if (best === null || root.length > best.length) {
         best = root
       }
@@ -457,10 +458,7 @@ export class NativeScanPolicy {
     if (!matchedRoot) return false
 
     const startDir = isDir ? normalized : path.dirname(normalized)
-    if (
-      startDir.length <= matchedRoot.length ||
-      (matchedRoot !== '/' && !startDir.startsWith(`${matchedRoot}${path.sep}`))
-    ) {
+    if (!isStrictlyWithinPrefix(startDir, matchedRoot)) {
       return false
     }
 
@@ -480,10 +478,7 @@ export class NativeScanPolicy {
   }
 
   private isDirectoryExcludedCached(directoryPath: string, matchedRoot: string): Promise<boolean> {
-    if (
-      directoryPath.length <= matchedRoot.length ||
-      (matchedRoot !== '/' && !directoryPath.startsWith(`${matchedRoot}${path.sep}`))
-    ) {
+    if (!isStrictlyWithinPrefix(directoryPath, matchedRoot)) {
       return Promise.resolve(false)
     }
 
@@ -511,11 +506,7 @@ export class NativeScanPolicy {
     matchedRoot: string
   ): Promise<boolean> {
     const parentDir = path.dirname(directoryPath)
-    if (
-      parentDir !== directoryPath &&
-      parentDir.length > matchedRoot.length &&
-      (matchedRoot === '/' || parentDir.startsWith(`${matchedRoot}${path.sep}`))
-    ) {
+    if (parentDir !== directoryPath && isStrictlyWithinPrefix(parentDir, matchedRoot)) {
       if (await this.isDirectoryExcludedCached(parentDir, matchedRoot)) {
         return true
       }

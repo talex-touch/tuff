@@ -45,6 +45,23 @@ const DEFAULT_HOT_SUBTREE_NAMES = ['Desktop', 'Downloads', 'Documents', 'Picture
 const NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const NATIVE_RECENT_CREATE_SETTLE_MS = 60_000
 const NATIVE_SUBTREE_SETTLE_LSTAT_CAP = 16
+const NATIVE_RECENT_OBSERVED_FILES_LIMIT = 64
+
+export interface NativeObservedRecentFile {
+  path: string
+  name: string
+  extension: string
+  size: number | null
+  mtimeMs: number
+  ctimeMs: number
+  observedAtMs: number
+}
+
+function toRealPath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  return normalizeFsPath(trimmed)
+}
 
 export interface NativeFsDeltaPayload {
   upserts: NativeDeltaEntry[]
@@ -187,16 +204,26 @@ export function isPathEqualOrDescendant(candidatePath: string, ancestorPath: str
  * Deduplicates and collapses nested `must-scan` directory paths so scanning an ancestor
  * covers all descendants without redundant bulk scans.
  */
-export function collapseSubtreePaths(rawPaths: readonly string[]): string[] {
+export function collapseSubtreePaths(
+  rawPaths: readonly string[],
+  normalizeKey: (rawPath: string) => string = (p) => p
+): string[] {
   if (rawPaths.length === 0) return []
-  const unique = Array.from(new Set(rawPaths.filter(Boolean))).sort((a, b) => a.length - b.length)
-  const kept: string[] = []
-  for (const candidate of unique) {
-    if (!kept.some((ancestor) => isPathEqualOrDescendant(candidate, ancestor))) {
-      kept.push(candidate)
+  const byKey = new Map<string, string>()
+  for (const raw of rawPaths) {
+    if (!raw) continue
+    const key = normalizeKey(raw)
+    if (!key || byKey.has(key)) continue
+    byKey.set(key, raw)
+  }
+  const unique = Array.from(byKey.entries()).sort((a, b) => a[0].length - b[0].length)
+  const kept: Array<{ key: string; real: string }> = []
+  for (const [key, real] of unique) {
+    if (!kept.some((ancestor) => isPathEqualOrDescendant(key, ancestor.key))) {
+      kept.push({ key, real })
     }
   }
-  return kept
+  return kept.map((entry) => entry.real)
 }
 
 /**
@@ -210,27 +237,44 @@ export function collapseSubtreesToDepthOneChildren(
   normalizePath: (rawPath: string) => string = (p) => p
 ): string[] {
   if (dirs.length === 0) return []
-  const normalizedRoots = Array.from(
-    new Set(activeRoots.map((root) => normalizePath(root)).filter(Boolean))
-  ).sort((a, b) => b.length - a.length)
+  const rootsByKey = new Map<string, string>()
+  for (const root of activeRoots) {
+    const real = toRealPath(root)
+    const key = real ? normalizePath(real) : ''
+    if (real && key && !rootsByKey.has(key)) {
+      rootsByKey.set(key, real)
+    }
+  }
+  const normalizedRoots = Array.from(rootsByKey.entries())
+    .map(([key, real]) => ({ key, real }))
+    .sort((a, b) => b.key.length - a.key.length)
 
   const candidates: string[] = []
   for (const dir of dirs) {
-    const matchedRoot = normalizedRoots.find((root) => isPathEqualOrDescendant(dir, root))
-    if (!matchedRoot || dir === matchedRoot) {
-      candidates.push(dir)
+    const realDir = toRealPath(dir)
+    const dirKey = realDir ? normalizePath(realDir) : ''
+    if (!realDir || !dirKey) continue
+    const matchedRoot = normalizedRoots.find((root) => isPathEqualOrDescendant(dirKey, root.key))
+    if (!matchedRoot || dirKey === matchedRoot.key) {
+      candidates.push(realDir)
       continue
     }
-    const relative = path.relative(matchedRoot, dir)
-    const firstSegment = relative.split(path.sep).find(Boolean)
+    const relativeTail =
+      matchedRoot.real === '/'
+        ? realDir.slice(1)
+        : realDir.length > matchedRoot.real.length &&
+            normalizePath(realDir.slice(0, matchedRoot.real.length)) === matchedRoot.key
+          ? realDir.slice(matchedRoot.real.length)
+          : path.relative(matchedRoot.key, dirKey)
+    const firstSegment = relativeTail.split(path.sep).find(Boolean)
     if (!firstSegment || firstSegment === '.' || firstSegment === '..') {
-      candidates.push(matchedRoot)
+      candidates.push(matchedRoot.real)
       continue
     }
-    const depthOne = normalizePath(path.join(matchedRoot, firstSegment))
-    candidates.push(depthOne || matchedRoot)
+    const depthOne = toRealPath(path.join(matchedRoot.real, firstSegment))
+    candidates.push(depthOne || matchedRoot.real)
   }
-  return collapseSubtreePaths(candidates)
+  return collapseSubtreePaths(candidates, normalizePath)
 }
 
 async function runWithConcurrency<T>(
@@ -275,6 +319,7 @@ export class NativeIndexFsEventsController {
   private rootInvalidationSeq = 0
   private readonly deferredRootMustScans = new Map<string, DeferredRootMustScanEntry>()
   private readonly unresolvedDeferredRoots = new Map<string, UnresolvedDeferredRootEntry>()
+  private readonly recentObservedFiles = new Map<string, NativeObservedRecentFile>()
   private hasHydratedPersistedDeferredRoots = false
   private deferredRootTimer: NodeJS.Timeout | null = null
   private deferredRootTimerDueAt: number | null = null
@@ -346,8 +391,8 @@ export class NativeIndexFsEventsController {
     const persistedDeferredRoots = this.collectPersistedDeferredRoots(roots, checkpoint)
     this.hasHydratedPersistedDeferredRoots = true
     for (const activeRoot of persistedDeferredRoots) {
-      const key = normalizeFsPath(activeRoot)
-      if (!this.unresolvedDeferredRoots.has(key)) {
+      const key = this.toCompareKey(activeRoot)
+      if (key && !this.unresolvedDeferredRoots.has(key)) {
         this.markActiveRootInvalidation(key, activeRoot)
       }
     }
@@ -418,25 +463,24 @@ export class NativeIndexFsEventsController {
     const activeRootSet = new Set(
       this.deps
         .getActiveRoots()
-        .map((root) => this.deps.normalizePath(root))
+        .map((root) => this.toCompareKey(root))
         .filter(Boolean)
-        .map((root) => normalizeFsPath(root))
     )
     if (!this.hasHydratedPersistedDeferredRoots) {
       const checkpoint = this.deps.getCheckpoint()
       for (const persistedRoot of checkpoint?.deferredMustScanRoots ?? []) {
-        const normalized = this.deps.normalizePath(persistedRoot)
-        if (!normalized) continue
-        const key = normalizeFsPath(normalized)
+        const realRoot = toRealPath(persistedRoot)
+        const key = this.toCompareKey(realRoot)
+        if (!realRoot || !key) continue
         if (!this.unresolvedDeferredRoots.has(key)) {
-          this.markActiveRootInvalidation(key, normalized)
+          this.markActiveRootInvalidation(key, realRoot)
         }
       }
     }
     for (const event of this.pendingEvents.values()) {
       if (event.action === 'must-scan') {
-        const key = normalizeFsPath(event.path)
-        if (activeRootSet.has(key)) {
+        const key = this.toCompareKey(event.path)
+        if (key && activeRootSet.has(key)) {
           this.markActiveRootInvalidation(key, event.path)
         }
       }
@@ -449,9 +493,86 @@ export class NativeIndexFsEventsController {
     await this.deltaFlushInFlight?.catch(() => undefined)
     this.syncDeferredRootsToCheckpoint()
     this.unresolvedDeferredRoots.clear()
+    this.recentObservedFiles.clear()
     this.hasHydratedPersistedDeferredRoots = false
     this.lastRootScanAt.clear()
     this.reconcileRetryCounts.clear()
+  }
+
+  public getRecentObservedFiles(
+    limit = NATIVE_RECENT_OBSERVED_FILES_LIMIT
+  ): NativeObservedRecentFile[] {
+    if (limit <= 0 || this.recentObservedFiles.size === 0) return []
+    const now = this.nowFn()
+    const cutoff = now - NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS
+    const items: NativeObservedRecentFile[] = []
+    for (const [key, entry] of this.recentObservedFiles) {
+      if (entry.ctimeMs < cutoff) {
+        this.recentObservedFiles.delete(key)
+        continue
+      }
+      items.push(entry)
+    }
+    items.sort((a, b) => b.ctimeMs - a.ctimeMs || b.observedAtMs - a.observedAtMs)
+    return items.slice(0, limit)
+  }
+
+  public recordObservedRecentFile(
+    filePath: string,
+    stat: { size?: number; mtimeMs: number; birthtimeMs?: number; ctimeMs?: number },
+    now = this.nowFn()
+  ): void {
+    const realPath = toRealPath(filePath)
+    const key = this.toCompareKey(realPath)
+    if (!realPath || !key) return
+    if (!isRecommendableNewFile({ path: realPath, size: stat.size, isDir: false })) {
+      this.recentObservedFiles.delete(key)
+      return
+    }
+    const ctimeMs = resolveStatCreatedAtMs(stat)
+    if (!Number.isFinite(ctimeMs) || now - ctimeMs > NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS) {
+      this.recentObservedFiles.delete(key)
+      return
+    }
+    const name = path.basename(realPath)
+    const entry: NativeObservedRecentFile = {
+      path: realPath,
+      name,
+      extension: path.extname(name).replace(/^\./, '').toLowerCase(),
+      size: typeof stat.size === 'number' && Number.isFinite(stat.size) ? stat.size : null,
+      mtimeMs: stat.mtimeMs,
+      ctimeMs,
+      observedAtMs: now
+    }
+    this.recentObservedFiles.delete(key)
+    this.recentObservedFiles.set(key, entry)
+    while (this.recentObservedFiles.size > NATIVE_RECENT_OBSERVED_FILES_LIMIT) {
+      const oldest = this.recentObservedFiles.keys().next().value
+      if (oldest === undefined) break
+      this.recentObservedFiles.delete(oldest)
+    }
+  }
+
+  public evictObservedRecentPath(filePath: string): void {
+    const key = this.toCompareKey(filePath)
+    if (key) {
+      this.recentObservedFiles.delete(key)
+    }
+  }
+
+  public evictObservedRecentPrefix(dirPath: string): void {
+    const prefixKey = this.toCompareKey(dirPath)
+    if (!prefixKey) return
+    for (const key of this.recentObservedFiles.keys()) {
+      if (isPathEqualOrDescendant(key, prefixKey)) {
+        this.recentObservedFiles.delete(key)
+      }
+    }
+  }
+
+  private toCompareKey(rawPath: string): string {
+    const real = toRealPath(rawPath)
+    return real ? this.deps.normalizePath(real) : ''
   }
 
   public resetStoppingState(): void {
@@ -508,28 +629,29 @@ export class NativeIndexFsEventsController {
     const rawHotDirs =
       this.deps.getHotSubtreeDirs?.() ??
       DEFAULT_HOT_SUBTREE_NAMES.map((name) => path.join(os.homedir(), name))
-    const normalizedTargets = targetRoots
-      .map((root) => this.deps.normalizePath(root))
-      .filter(Boolean)
-    if (normalizedTargets.length === 0) return []
+    const targetKeys = targetRoots.map((root) => this.toCompareKey(root)).filter(Boolean)
+    if (targetKeys.length === 0) return []
     const matched: string[] = []
     for (const rawHot of rawHotDirs) {
-      const normalized = this.deps.normalizePath(rawHot)
-      if (!normalized) continue
-      const normalizedFs = normalizeFsPath(normalized)
-      const strictlyUnderTarget = normalizedTargets.some(
-        (root) => normalized !== root && isPathEqualOrDescendant(normalized, root)
+      const realHot = toRealPath(rawHot)
+      const hotKey = this.toCompareKey(realHot)
+      if (!realHot || !hotKey) continue
+      const strictlyUnderTarget = targetKeys.some(
+        (rootKey) => hotKey !== rootKey && isPathEqualOrDescendant(hotKey, rootKey)
       )
       if (!strictlyUnderTarget) continue
       if (
-        !this.deps.isPathAdmitted(normalized) ||
-        hasExcludedPathSegmentNormalized(normalizedFs, activeRoots, true)
+        !this.deps.isPathAdmitted(realHot) ||
+        hasExcludedPathSegmentNormalized(realHot, activeRoots, true)
       ) {
         continue
       }
-      matched.push(normalized)
+      matched.push(realHot)
     }
-    return collapseSubtreePaths(matched).slice(0, NATIVE_FSEVENTS_MAX_STORM_SUBTREES)
+    return collapseSubtreePaths(matched, (p) => this.toCompareKey(p)).slice(
+      0,
+      NATIVE_FSEVENTS_MAX_STORM_SUBTREES
+    )
   }
 
   private enqueueOverflowHotSubtreeCatchup(
@@ -542,7 +664,9 @@ export class NativeIndexFsEventsController {
     const hotDirs = this.resolveHotSubtreesForRoots(affectedRoots, activeRoots)
     let queued = false
     for (const hotDir of hotDirs) {
-      this.pendingEvents.set(hotDir, {
+      const hotKey = this.toCompareKey(hotDir)
+      if (!hotKey) continue
+      this.pendingEvents.set(hotKey, {
         eventId,
         path: hotDir,
         kind: 'dir',
@@ -554,19 +678,19 @@ export class NativeIndexFsEventsController {
     }
     if (includeRoots) {
       for (const rawRoot of affectedRoots) {
-        const normalized = this.deps.normalizePath(rawRoot)
-        if (!normalized) continue
-        this.pendingEvents.set(normalized, {
+        const realRoot = toRealPath(rawRoot)
+        const rootKey = this.toCompareKey(realRoot)
+        if (!realRoot || !rootKey) continue
+        this.pendingEvents.set(rootKey, {
           eventId,
-          path: normalized,
+          path: realRoot,
           kind: 'dir',
           action: 'must-scan',
           flags: 0,
           isHistoryDone: false
         })
-        const rootKey = normalizeFsPath(normalized)
         if (activeRootSet.has(rootKey)) {
-          this.markActiveRootInvalidation(rootKey, normalized)
+          this.markActiveRootInvalidation(rootKey, realRoot)
         }
         queued = true
       }
@@ -592,13 +716,11 @@ export class NativeIndexFsEventsController {
       }
     )
     const activeRoots = this.deps.getActiveRoots()
-    const normalizedActiveRoots = activeRoots
-      .map((root) => this.deps.normalizePath(root))
-      .filter(Boolean)
-    const activeRootSet = new Set(normalizedActiveRoots.map((root) => normalizeFsPath(root)))
+    const realActiveRoots = activeRoots.map(toRealPath).filter(Boolean)
+    const activeRootSet = new Set(realActiveRoots.map((root) => this.toCompareKey(root)))
     if (
       this.enqueueOverflowHotSubtreeCatchup(
-        normalizedActiveRoots,
+        realActiveRoots,
         activeRoots,
         activeRootSet,
         eventId,
@@ -628,9 +750,8 @@ export class NativeIndexFsEventsController {
     let clearedDeferred = false
     let clearedUnresolved = false
     for (const rawRoot of roots) {
-      const normalized = this.deps.normalizePath(rawRoot)
-      if (!normalized) continue
-      const key = normalizeFsPath(normalized)
+      const key = this.toCompareKey(rawRoot)
+      if (!key) continue
       this.lastRootScanAt.set(key, timestamp)
       const deferred = this.deferredRootMustScans.get(key)
       if (deferred && (upToSeq === undefined || deferred.seq <= upToSeq)) {
@@ -656,17 +777,15 @@ export class NativeIndexFsEventsController {
     if (this.stopping || events.length === 0) return
 
     const activeRoots = this.deps.getActiveRoots()
-    const normalizedActiveRoots = activeRoots
-      .map((root) => this.deps.normalizePath(root))
-      .filter(Boolean)
-    const normalizedActiveRootsFs = normalizedActiveRoots.map((root) => normalizeFsPath(root))
-    const activeRootSet = new Set(normalizedActiveRootsFs)
+    const realActiveRoots = activeRoots.map(toRealPath).filter(Boolean)
+    const activeRootKeys = realActiveRoots.map((root) => this.toCompareKey(root)).filter(Boolean)
+    const activeRootSet = new Set(activeRootKeys)
     const rawStorageDir = this.deps.getStorageDir?.()
-    const normalizedStorageDir = rawStorageDir ? this.deps.normalizePath(rawStorageDir) : null
-    const ignoredStorageDir =
-      normalizedStorageDir &&
-      !normalizedActiveRoots.some((root) => isPathEqualOrDescendant(root, normalizedStorageDir))
-        ? normalizedStorageDir
+    const storageDirKey = rawStorageDir ? this.toCompareKey(rawStorageDir) : null
+    const ignoredStorageDirKey =
+      storageDirKey &&
+      !activeRootKeys.some((rootKey) => isPathEqualOrDescendant(rootKey, storageDirKey))
+        ? storageDirKey
         : null
     const arena = this.deps.getArena()
     const droppedPolicyInvalidations: string[] = []
@@ -685,7 +804,7 @@ export class NativeIndexFsEventsController {
       )
       if (
         this.enqueueOverflowHotSubtreeCatchup(
-          normalizedActiveRoots,
+          realActiveRoots,
           activeRoots,
           activeRootSet,
           '0',
@@ -701,19 +820,19 @@ export class NativeIndexFsEventsController {
       if (event.isHistoryDone || event.action === 'history-done') {
         continue
       }
-      const normalized = this.deps.normalizePath(event.path)
-      if (!normalized) continue
+      const realPath = toRealPath(event.path)
+      const key = this.toCompareKey(realPath)
+      if (!realPath || !key) continue
 
       // Never feed Tuff's own snapshot/checkpoint/DB directory churn back into FSEvents.
-      if (ignoredStorageDir && isPathEqualOrDescendant(normalized, ignoredStorageDir)) {
+      if (ignoredStorageDirKey && isPathEqualOrDescendant(key, ignoredStorageDirKey)) {
         continue
       }
 
-      const normalizedFs = normalizeFsPath(normalized)
       const isDirLike = event.kind === 'dir' || event.action === 'must-scan'
       const isExcluded =
-        !this.deps.isPathAdmitted(normalized) ||
-        hasExcludedPathSegmentNormalized(normalizedFs, activeRoots, isDirLike)
+        !this.deps.isPathAdmitted(realPath) ||
+        hasExcludedPathSegmentNormalized(realPath, activeRoots, isDirLike)
 
       // Drop excluded churn (~/Library, .git, node_modules, .t3, atomic temp writes) for ALL
       // actions including removed/renamed unless the exact path is currently indexed in the arena.
@@ -723,10 +842,10 @@ export class NativeIndexFsEventsController {
         const keepIndexedRemoval =
           (event.action === 'removed' || event.action === 'renamed') &&
           typeof arena?.hasPath === 'function' &&
-          arena.hasPath(normalized)
+          (arena.hasPath(realPath) || (key !== realPath && arena.hasPath(key)))
         if (!keepIndexedRemoval) {
-          if (this.shouldInvalidatePolicyForDroppedPath(normalizedFs, normalizedActiveRootsFs)) {
-            droppedPolicyInvalidations.push(normalized)
+          if (this.shouldInvalidatePolicyForDroppedPath(realPath, realActiveRoots)) {
+            droppedPolicyInvalidations.push(realPath)
           }
           continue
         }
@@ -735,7 +854,7 @@ export class NativeIndexFsEventsController {
       if (
         event.action === 'must-scan' &&
         (event.flags & NATIVE_FSEVENTS_FLAG_USER_DROPPED) !== 0 &&
-        activeRootSet.has(normalizedFs)
+        activeRootSet.has(key)
       ) {
         this.deps.logWarn(
           'Native FSEvents stream signaled user-dropped overflow; scheduling bounded hot-subtree catch-up',
@@ -743,7 +862,7 @@ export class NativeIndexFsEventsController {
           { eventId: event.eventId }
         )
         this.enqueueOverflowHotSubtreeCatchup(
-          [normalized],
+          [realPath],
           activeRoots,
           activeRootSet,
           event.eventId,
@@ -751,24 +870,24 @@ export class NativeIndexFsEventsController {
         )
       }
 
-      const existing = this.pendingEvents.get(normalized)
+      const existing = this.pendingEvents.get(key)
       if (existing?.action === 'must-scan' && event.action !== 'must-scan') {
         // Never downgrade a subtree invalidation into a single-item modification/creation.
         queuedAny = true
         continue
       }
 
-      const nextItem = normalized === event.path ? event : { ...event, path: normalized }
+      const nextItem = realPath === event.path ? event : { ...event, path: realPath }
 
       if (!existing && this.pendingEvents.size >= this.maxPendingEvents) {
-        this.collapsePendingStorm(normalized, nextItem, activeRoots, activeRootSet)
+        this.collapsePendingStorm(realPath, nextItem, activeRoots, activeRootSet)
         queuedAny = true
         continue
       }
 
-      this.pendingEvents.set(normalized, nextItem)
-      if (nextItem.action === 'must-scan' && activeRootSet.has(normalizedFs)) {
-        this.markActiveRootInvalidation(normalizedFs, normalized)
+      this.pendingEvents.set(key, nextItem)
+      if (nextItem.action === 'must-scan' && activeRootSet.has(key)) {
+        this.markActiveRootInvalidation(key, realPath)
       }
       queuedAny = true
     }
@@ -871,13 +990,13 @@ export class NativeIndexFsEventsController {
   ): void {
     this.overflowCollapseCount += 1
     const parentDirs: string[] = []
-    for (const [eventPath, existing] of this.pendingEvents) {
+    for (const existing of this.pendingEvents.values()) {
       if (existing.action === 'must-scan') {
-        parentDirs.push(eventPath)
+        parentDirs.push(existing.path)
       } else if (existing.kind === 'dir') {
-        parentDirs.push(eventPath)
+        parentDirs.push(existing.path)
       } else {
-        parentDirs.push(path.dirname(eventPath))
+        parentDirs.push(path.dirname(existing.path))
       }
     }
     parentDirs.push(
@@ -886,23 +1005,20 @@ export class NativeIndexFsEventsController {
         : path.dirname(incomingPath)
     )
 
-    let collapsed = collapseSubtreePaths(parentDirs)
+    const compareKey = (p: string): string => this.toCompareKey(p)
+    let collapsed = collapseSubtreePaths(parentDirs, compareKey)
     if (collapsed.length > NATIVE_FSEVENTS_MAX_STORM_SUBTREES) {
-      collapsed = collapseSubtreesToDepthOneChildren(
-        collapsed,
-        activeRoots,
-        this.deps.normalizePath
-      )
+      collapsed = collapseSubtreesToDepthOneChildren(collapsed, activeRoots, compareKey)
     }
     if (collapsed.length > NATIVE_FSEVENTS_MAX_STORM_SUBTREES) {
-      collapsed = collapseSubtreePaths(
-        activeRoots.map((root) => this.deps.normalizePath(root)).filter(Boolean)
-      )
+      collapsed = collapseSubtreePaths(activeRoots.map(toRealPath).filter(Boolean), compareKey)
     }
 
     this.pendingEvents.clear()
     for (const dirPath of collapsed) {
-      this.pendingEvents.set(dirPath, {
+      const key = this.toCompareKey(dirPath)
+      if (!key) continue
+      this.pendingEvents.set(key, {
         eventId: incomingItem.eventId,
         path: dirPath,
         kind: 'dir',
@@ -910,7 +1026,6 @@ export class NativeIndexFsEventsController {
         flags: incomingItem.flags,
         isHistoryDone: false
       })
-      const key = normalizeFsPath(dirPath)
       if (activeRootSet.has(key)) {
         this.markActiveRootInvalidation(key, dirPath)
       }
@@ -990,15 +1105,15 @@ export class NativeIndexFsEventsController {
     if (!persisted || persisted.length === 0) return []
     const activeRootsByKey = new Map<string, string>()
     for (const rawRoot of roots) {
-      const normalized = this.deps.normalizePath(rawRoot)
-      if (!normalized) continue
-      activeRootsByKey.set(normalizeFsPath(normalized), normalized)
+      const realRoot = toRealPath(rawRoot)
+      const key = this.toCompareKey(realRoot)
+      if (!realRoot || !key) continue
+      activeRootsByKey.set(key, realRoot)
     }
     const matched = new Map<string, string>()
     for (const rawDeferred of persisted) {
-      const normalized = this.deps.normalizePath(rawDeferred)
-      if (!normalized) continue
-      const key = normalizeFsPath(normalized)
+      const key = this.toCompareKey(rawDeferred)
+      if (!key) continue
       const activeRoot = activeRootsByKey.get(key)
       if (activeRoot) {
         matched.set(key, activeRoot)
@@ -1018,12 +1133,13 @@ export class NativeIndexFsEventsController {
       return
     }
     for (const activeRoot of matchedRoots) {
-      const key = normalizeFsPath(activeRoot)
+      const key = this.toCompareKey(activeRoot)
+      if (!key) continue
       this.lastRootScanAt.delete(key)
       if (!this.unresolvedDeferredRoots.has(key)) {
         this.markActiveRootInvalidation(key, activeRoot)
       }
-      this.pendingEvents.set(activeRoot, {
+      this.pendingEvents.set(key, {
         eventId: '0',
         path: activeRoot,
         kind: 'dir',
@@ -1175,7 +1291,7 @@ export class NativeIndexFsEventsController {
       if (now >= entry.dueAt) {
         this.deferredRootMustScans.delete(key)
         dueEntries.push({ key, entry })
-        this.pendingEvents.set(entry.dir, {
+        this.pendingEvents.set(key, {
           eventId: '0',
           path: entry.dir,
           kind: 'dir',
@@ -1231,11 +1347,9 @@ export class NativeIndexFsEventsController {
 
     const activeRoots = this.deps.getActiveRoots()
     const activeRootSet = new Set(
-      activeRoots
-        .map((root) => this.deps.normalizePath(root))
-        .filter(Boolean)
-        .map((root) => normalizeFsPath(root))
+      activeRoots.map((root) => this.toCompareKey(root)).filter(Boolean)
     )
+    const compareKey = (p: string): string => this.toCompareKey(p)
     this.deps.scanPolicy.invalidatePaths(batch.map((event) => event.path))
 
     const now = this.nowFn()
@@ -1244,7 +1358,7 @@ export class NativeIndexFsEventsController {
     const itemEvents: NativeFsEventItem[] = []
     for (const event of batch) {
       if (event.action === 'must-scan') {
-        const normalizedRootKey = normalizeFsPath(event.path)
+        const normalizedRootKey = this.toCompareKey(event.path)
         if (this.shouldDeferRootMustScan(normalizedRootKey, activeRootSet, now)) {
           this.deferRootMustScan(event.path, normalizedRootKey, now, stormCollapsed)
           continue
@@ -1262,40 +1376,85 @@ export class NativeIndexFsEventsController {
     }
     const batchStartSeq = this.captureRootInvalidationSeq()
 
-    const dedupedMustScanDirs = collapseSubtreePaths(rawMustScanDirs)
-    const hasPathInArena = (fullPath: string): boolean =>
+    const dedupedMustScanDirs = collapseSubtreePaths(rawMustScanDirs, compareKey)
+    const hasExactPathInArena = (fullPath: string): boolean =>
       typeof arena.hasPath === 'function' ? arena.hasPath(fullPath) : false
+    const hasPathInArena = (fullPath: string): boolean => {
+      if (hasExactPathInArena(fullPath)) return true
+      const legacyKey = this.toCompareKey(fullPath)
+      return Boolean(legacyKey && legacyKey !== fullPath && hasExactPathInArena(legacyKey))
+    }
     let hasFreshRecommendableFile = false
     let hasSubtreeRecommendableFile = false
     const upserts: NativeDeltaEntry[] = []
     const removedPaths: string[] = []
     const removedPrefixes: string[] = []
     const validMustScanDirs: string[] = []
+    const pushRemovedPath = (filePath: string): void => {
+      removedPaths.push(filePath)
+      const legacyKey = this.toCompareKey(filePath)
+      if (legacyKey && legacyKey !== filePath && hasExactPathInArena(legacyKey)) {
+        removedPaths.push(legacyKey)
+      }
+      this.evictObservedRecentPath(filePath)
+    }
+    const pushRemovedPrefix = (dirPath: string): void => {
+      removedPrefixes.push(dirPath)
+      this.evictObservedRecentPrefix(dirPath)
+    }
+    const expandRemovedPrefixesWithLegacy = (
+      prefixes: readonly string[],
+      extraLegacyOnlyDirs: readonly string[] = []
+    ): string[] => {
+      const expanded: string[] = []
+      const seen = new Set<string>()
+      for (const prefix of prefixes) {
+        if (prefix && !seen.has(prefix)) {
+          seen.add(prefix)
+          expanded.push(prefix)
+        }
+        const legacyKey = this.toCompareKey(prefix)
+        if (legacyKey && legacyKey !== prefix && !seen.has(legacyKey)) {
+          seen.add(legacyKey)
+          expanded.push(legacyKey)
+        }
+      }
+      for (const dir of extraLegacyOnlyDirs) {
+        const legacyKey = this.toCompareKey(dir)
+        if (legacyKey && legacyKey !== dir && !seen.has(legacyKey)) {
+          seen.add(legacyKey)
+          expanded.push(legacyKey)
+        }
+      }
+      return expanded
+    }
 
     await runWithConcurrency(
       dedupedMustScanDirs,
       this.lstatConcurrency,
       () => this.stopping,
       async (dirPath) => {
-        const normalized = normalizeFsPath(dirPath)
+        const normalized = toRealPath(dirPath)
         if (
-          !this.deps.isPathAdmitted(dirPath) ||
+          !this.deps.isPathAdmitted(normalized) ||
           hasExcludedPathSegmentNormalized(normalized, activeRoots, true) ||
-          (await this.deps.scanPolicy.hasExcludedAncestorDirectory(dirPath, activeRoots, true))
+          (await this.deps.scanPolicy.hasExcludedAncestorDirectory(normalized, activeRoots, true))
         ) {
-          removedPrefixes.push(dirPath)
+          pushRemovedPrefix(normalized)
           return
         }
-        validMustScanDirs.push(dirPath)
+        validMustScanDirs.push(normalized)
       }
     )
 
-    const activeMustScans = collapseSubtreePaths(validMustScanDirs)
+    const activeMustScans = collapseSubtreePaths(validMustScanDirs, compareKey)
+    const activeMustScanKeys = activeMustScans.map(compareKey)
     const filteredEvents =
-      activeMustScans.length > 0
-        ? itemEvents.filter(
-            (event) => !activeMustScans.some((dir) => isPathEqualOrDescendant(event.path, dir))
-          )
+      activeMustScanKeys.length > 0
+        ? itemEvents.filter((event) => {
+            const eventKey = this.toCompareKey(event.path)
+            return !activeMustScanKeys.some((dirKey) => isPathEqualOrDescendant(eventKey, dirKey))
+          })
         : itemEvents
 
     const renamedDirsToScan: string[] = []
@@ -1305,67 +1464,82 @@ export class NativeIndexFsEventsController {
       this.lstatConcurrency,
       () => this.stopping,
       async (event) => {
-        const normalized = normalizeFsPath(event.path)
+        const realPath = toRealPath(event.path)
         if (
-          hasExcludedPathSegmentNormalized(normalized, activeRoots, event.kind === 'dir') ||
-          !this.deps.isPathAdmitted(event.path)
+          !realPath ||
+          hasExcludedPathSegmentNormalized(realPath, activeRoots, event.kind === 'dir') ||
+          !this.deps.isPathAdmitted(realPath)
         ) {
-          if (event.kind === 'dir') removedPrefixes.push(event.path)
-          else removedPaths.push(event.path)
+          if (event.kind === 'dir') pushRemovedPrefix(realPath || event.path)
+          else pushRemovedPath(realPath || event.path)
           return
         }
 
         try {
-          const stat = await this.lstatFn(event.path)
+          const stat = await this.lstatFn(realPath)
           if (stat.isSymbolicLink()) {
-            if (event.kind === 'dir') removedPrefixes.push(event.path)
-            else removedPaths.push(event.path)
+            if (event.kind === 'dir') pushRemovedPrefix(realPath)
+            else pushRemovedPath(realPath)
             return
           }
           const isDir = stat.isDirectory()
-          const name = path.basename(event.path)
+          const name = path.basename(realPath)
           const excludedAncestor = await this.deps.scanPolicy.hasExcludedAncestorDirectory(
-            event.path,
+            realPath,
             activeRoots,
             isDir
           )
-          if (excludedAncestor || !isSearchableNativeEntry(event.path, name, isDir, activeRoots)) {
-            if (isDir) removedPrefixes.push(event.path)
-            else removedPaths.push(event.path)
+          if (excludedAncestor || !isSearchableNativeEntry(realPath, name, isDir, activeRoots)) {
+            if (isDir) pushRemovedPrefix(realPath)
+            else pushRemovedPath(realPath)
             return
           }
+          const createdAtMs = resolveStatCreatedAtMs(stat)
           upserts.push({
-            dir: path.dirname(event.path),
+            dir: path.dirname(realPath),
             name,
             isDir,
-            mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000))
+            mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000)),
+            ...(!isDir && typeof stat.size === 'number' && Number.isFinite(stat.size)
+              ? { size: Math.max(0, Math.floor(stat.size)) }
+              : {}),
+            ...(!isDir && Number.isFinite(createdAtMs) && createdAtMs > 0
+              ? { ctimeSec: Math.max(0, Math.floor(createdAtMs / 1000)) }
+              : {})
           })
+          // Self-heal any legacy lowercased arena record for this file so search & hasPath stay clean.
+          const legacyKey = this.toCompareKey(realPath)
+          if (legacyKey && legacyKey !== realPath && hasExactPathInArena(legacyKey)) {
+            removedPaths.push(legacyKey)
+          }
+          if (!isDir) {
+            this.recordObservedRecentFile(realPath, stat, now)
+          }
           if (!stormCollapsed && !isDir && !hasFreshRecommendableFile) {
-            const createdAtMs = resolveStatCreatedAtMs(stat)
             const ageMs = now - createdAtMs
             if (
               ageMs <= NATIVE_RECOMMENDATION_NOVELTY_MAX_AGE_MS &&
-              isRecommendableNewFile({ path: event.path, size: stat.size, isDir: false })
+              isRecommendableNewFile({ path: realPath, size: stat.size, isDir: false })
             ) {
-              const wasAlreadyIndexed = hasPathInArena(event.path)
+              const wasAlreadyIndexed = hasPathInArena(realPath)
               if (!wasAlreadyIndexed || ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS) {
                 hasFreshRecommendableFile = true
               }
             }
           }
           if (isDir && event.action === 'renamed') {
-            renamedDirsToScan.push(event.path)
+            renamedDirsToScan.push(realPath)
           }
         } catch (error) {
           if (isMissingFileError(error) || event.action === 'removed') {
-            if (event.kind === 'dir') removedPrefixes.push(event.path)
-            else removedPaths.push(event.path)
+            if (event.kind === 'dir') pushRemovedPrefix(realPath)
+            else pushRemovedPath(realPath)
           }
         }
       }
     )
 
-    const dirsToScan = collapseSubtreePaths([...activeMustScans, ...renamedDirsToScan])
+    const dirsToScan = collapseSubtreePaths([...activeMustScans, ...renamedDirsToScan], compareKey)
     const inspectSettleCandidates = async (candidatePaths: readonly string[]): Promise<void> => {
       if (
         stormCollapsed ||
@@ -1391,6 +1565,7 @@ export class NativeIndexFsEventsController {
               ageMs <= NATIVE_RECENT_CREATE_SETTLE_MS &&
               isRecommendableNewFile({ path: entryPath, size: stat.size, isDir: false })
             ) {
+              this.recordObservedRecentFile(entryPath, stat, now)
               hasSubtreeRecommendableFile = true
             }
           } catch {
@@ -1416,8 +1591,7 @@ export class NativeIndexFsEventsController {
         this.lstatConcurrency,
         () => this.stopping,
         async (dir) => {
-          const normalizedDir = normalizeFsPath(dir)
-          if (activeRootSet.has(normalizedDir)) return
+          if (activeRootSet.has(this.toCompareKey(dir))) return
           try {
             const dirStat = await this.lstatFn(dir)
             const dirName = path.basename(dir)
@@ -1440,7 +1614,11 @@ export class NativeIndexFsEventsController {
       )
       if (this.stopping) return
 
-      const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
+      const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes, compareKey)
+      const effectiveReconcileRemovedPrefixes = expandRemovedPrefixesWithLegacy(
+        collapsedRemovedPrefixes,
+        dirsToScan
+      )
       const checkNovelty = !stormCollapsed && !hasFreshRecommendableFile
       const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
       const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
@@ -1450,7 +1628,7 @@ export class NativeIndexFsEventsController {
           dirsToScan,
           combinedUpserts,
           removedPaths,
-          collapsedRemovedPrefixes,
+          effectiveReconcileRemovedPrefixes,
           {
             scanOptions: this.getReconcileScanOptions(),
             ...(walSnapshotPath ? { walSnapshotPath } : {}),
@@ -1491,9 +1669,9 @@ export class NativeIndexFsEventsController {
 
       if (reconciled) {
         for (const dir of dirsToScan) {
-          this.reconcileRetryCounts.delete(dir)
+          this.reconcileRetryCounts.delete(this.toCompareKey(dir))
         }
-        const scannedRoots = dirsToScan.filter((dir) => activeRootSet.has(normalizeFsPath(dir)))
+        const scannedRoots = dirsToScan.filter((dir) => activeRootSet.has(this.toCompareKey(dir)))
         if (scannedRoots.length > 0) {
           this.recordRootScanCompleted(scannedRoots, {
             timestamp: this.nowFn(),
@@ -1557,8 +1735,10 @@ export class NativeIndexFsEventsController {
         const summary: NativeFsDeltaSummary = {
           upserts: combinedUpserts.length + reconciled.scannedCount,
           removedPaths: removedPaths.length,
-          removedPrefixes: collapseSubtreePaths([...collapsedRemovedPrefixes, ...dirsToScan])
-            .length,
+          removedPrefixes: collapseSubtreePaths(
+            [...collapsedRemovedPrefixes, ...dirsToScan],
+            compareKey
+          ).length,
           hasFreshRecommendableFile,
           hasSubtreeRecommendableFile,
           stormCollapsed,
@@ -1579,10 +1759,11 @@ export class NativeIndexFsEventsController {
       // Once a subtree exhausts retries, hand it to the JS `scanBulkFn` fallback so the `must-scan`
       // invalidation is not dropped silently.
       for (const dir of dirsToScan) {
-        const attempts = this.reconcileRetryCounts.get(dir) ?? 0
-        if (attempts < 3 && !this.stopping && !this.pendingEvents.has(dir)) {
-          this.reconcileRetryCounts.set(dir, attempts + 1)
-          this.pendingEvents.set(dir, {
+        const dirKey = this.toCompareKey(dir)
+        const attempts = this.reconcileRetryCounts.get(dirKey) ?? 0
+        if (attempts < 3 && !this.stopping && !this.pendingEvents.has(dirKey)) {
+          this.reconcileRetryCounts.set(dirKey, attempts + 1)
+          this.pendingEvents.set(dirKey, {
             eventId: '0',
             path: dir,
             kind: 'dir',
@@ -1593,7 +1774,7 @@ export class NativeIndexFsEventsController {
           hasUnappliedSubtrees = true
           this.pendingMaxEventId = maxFsEventId(this.pendingMaxEventId, batchMaxEventId)
         } else {
-          this.reconcileRetryCounts.delete(dir)
+          this.reconcileRetryCounts.delete(dirKey)
           fallbackDirsToScan.push(dir)
         }
       }
@@ -1627,7 +1808,7 @@ export class NativeIndexFsEventsController {
             absentFallbackDirs.push(dir)
           } else {
             hasUnappliedSubtrees = true
-            if (activeRootSet.has(normalizeFsPath(dir))) {
+            if (activeRootSet.has(this.toCompareKey(dir))) {
               hasErroredFallbackRoot = true
             }
             this.deps.logWarn(
@@ -1651,7 +1832,7 @@ export class NativeIndexFsEventsController {
               absentFallbackDirs.push(dir)
             } else {
               hasUnappliedSubtrees = true
-              if (activeRootSet.has(normalizeFsPath(dir))) {
+              if (activeRootSet.has(this.toCompareKey(dir))) {
                 hasErroredFallbackRoot = true
               }
               this.deps.logWarn(
@@ -1673,12 +1854,11 @@ export class NativeIndexFsEventsController {
         }
         const resolvedFallbackDirs = [...succeededFallbackDirs, ...absentFallbackDirs]
         fallbackScannedRoots = resolvedFallbackDirs.filter((dir) =>
-          activeRootSet.has(normalizeFsPath(dir))
+          activeRootSet.has(this.toCompareKey(dir))
         )
         for (const dir of succeededFallbackDirs) {
           removedPrefixes.push(dir)
-          const normalizedDir = normalizeFsPath(dir)
-          if (!activeRootSet.has(normalizedDir)) {
+          if (!activeRootSet.has(this.toCompareKey(dir))) {
             try {
               const dirStat = await this.lstatFn(dir)
               const dirName = path.basename(dir)
@@ -1700,7 +1880,7 @@ export class NativeIndexFsEventsController {
           }
         }
         for (const dir of absentFallbackDirs) {
-          removedPrefixes.push(dir)
+          pushRemovedPrefix(dir)
         }
         const recentIndexedSubtreeCandidates: string[] = []
         for (const entry of fallbackEntries) {
@@ -1746,9 +1926,10 @@ export class NativeIndexFsEventsController {
       })
     }
 
-    const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes)
+    const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes, compareKey)
+    const effectiveRemovedPrefixes = expandRemovedPrefixesWithLegacy(collapsedRemovedPrefixes)
     if (
-      (upserts.length > 0 || removedPaths.length > 0 || collapsedRemovedPrefixes.length > 0) &&
+      (upserts.length > 0 || removedPaths.length > 0 || effectiveRemovedPrefixes.length > 0) &&
       arena
     ) {
       const extArena = arena as ExtendedNativeFileArenaHandle
@@ -1759,8 +1940,8 @@ export class NativeIndexFsEventsController {
       }> => {
         const stats: NativeArenaIndexStats =
           typeof arena.applyDeltaAsync === 'function'
-            ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
-            : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+            ? await arena.applyDeltaAsync(upserts, removedPaths, effectiveRemovedPrefixes)
+            : arena.applyDelta(upserts, removedPaths, effectiveRemovedPrefixes)
         const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
         if (
           walSnapshotPath &&
@@ -1774,13 +1955,13 @@ export class NativeIndexFsEventsController {
                     walSnapshotPath,
                     upserts,
                     removedPaths,
-                    collapsedRemovedPrefixes
+                    effectiveRemovedPrefixes
                   )
                 : extArena.appendDeltaWalSync!(
                     walSnapshotPath,
                     upserts,
                     removedPaths,
-                    collapsedRemovedPrefixes
+                    effectiveRemovedPrefixes
                   )
             return { stats, walAppended: true, walStats }
           } catch (error) {
@@ -1819,7 +2000,7 @@ export class NativeIndexFsEventsController {
               deltaPayload: {
                 upserts,
                 removedPaths,
-                removedPrefixes: collapsedRemovedPrefixes
+                removedPrefixes: effectiveRemovedPrefixes
               }
             })
       }

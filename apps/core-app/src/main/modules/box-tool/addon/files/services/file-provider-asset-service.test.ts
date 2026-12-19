@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { THUMBNAIL_ENCODER_VERSION, THUMBNAIL_STATUS_EXTENSION_KEY } from '../thumbnail-config'
 import { FileProviderAssetService } from './file-provider-asset-service'
@@ -348,5 +351,119 @@ describe('FileProviderAssetService shutdown fencing', () => {
     await ensure
 
     expect(completionOrder).toEqual(['write', 'close'])
+  })
+})
+
+describe('FileProviderAssetService ephemeral path thumbnails', () => {
+  it('generates, single-flight dedupes, caches, and invalidates missing on-disk thumbnails for synthetic Arena files', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-asset-ephemeral-thumb-'))
+    const thumbFile = path.join(tmpDir, 'thumb.png')
+    await fs.writeFile(thumbFile, 'png-bytes')
+    const { service, deps } = createHarness()
+    deps.thumbnailWorker.generate.mockResolvedValue({
+      status: 'generated',
+      kind: 'image',
+      path: thumbFile,
+      mimeType: 'image/png',
+      sizeBytes: 9,
+      durationMs: 4
+    })
+
+    const syntheticFile = {
+      id: -1,
+      path: '/Users/dev/Pictures/PixPinAutoSave/PixPin_2026.png',
+      name: 'PixPin_2026.png',
+      extension: 'png',
+      size: 102_859,
+      mtime: new Date('2026-12-19T13:12:56.000Z'),
+      ctime: new Date('2026-12-19T13:12:56.000Z'),
+      isDir: false
+    } as never
+
+    try {
+      expect(service.getCachedPathThumbnail(syntheticFile)).toBeNull()
+
+      const [first, second] = await Promise.all([
+        service.ensurePathThumbnail(syntheticFile),
+        service.ensurePathThumbnail(syntheticFile)
+      ])
+      expect(deps.thumbnailWorker.generate).toHaveBeenCalledTimes(1)
+      expect(first?.thumbnail).toBe(thumbFile)
+      expect(second?.thumbnail).toBe(thumbFile)
+
+      const cached = service.getCachedPathThumbnail(syntheticFile)
+      expect(cached?.thumbnail).toBe(thumbFile)
+      expect(JSON.parse(cached![THUMBNAIL_STATUS_EXTENSION_KEY]!)).toMatchObject({
+        status: 'generated',
+        v: THUMBNAIL_ENCODER_VERSION
+      })
+
+      // Once temp cleanup deletes the cached file, synchronous lookup invalidates cleanly.
+      await fs.rm(thumbFile, { force: true })
+      expect(service.getCachedPathThumbnail(syntheticFile)).toBeNull()
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves path casing in the ephemeral thumbnail cache key so case-distinct files do not collide', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-asset-ephemeral-case-'))
+    const upperThumb = path.join(tmpDir, 'upper.png')
+    const lowerThumb = path.join(tmpDir, 'lower.png')
+    await fs.writeFile(upperThumb, 'upper')
+    await fs.writeFile(lowerThumb, 'lower')
+    const { service, deps } = createHarness()
+    deps.thumbnailWorker.generate
+      .mockResolvedValueOnce({
+        status: 'generated',
+        kind: 'image',
+        path: upperThumb,
+        mimeType: 'image/png',
+        sizeBytes: 5,
+        durationMs: 2
+      })
+      .mockResolvedValueOnce({
+        status: 'generated',
+        kind: 'image',
+        path: lowerThumb,
+        mimeType: 'image/png',
+        sizeBytes: 5,
+        durationMs: 2
+      })
+
+    const sharedMtime = new Date('2026-12-19T13:12:56.000Z')
+    const upperFile = {
+      id: -1,
+      path: '/Volumes/CaseSensitive/A.png',
+      name: 'A.png',
+      extension: 'png',
+      size: 4096,
+      mtime: sharedMtime,
+      ctime: sharedMtime,
+      isDir: false
+    } as never
+    const lowerFile = {
+      id: -2,
+      path: '/Volumes/CaseSensitive/a.png',
+      name: 'a.png',
+      extension: 'png',
+      size: 4096,
+      mtime: sharedMtime,
+      ctime: sharedMtime,
+      isDir: false
+    } as never
+
+    try {
+      const upperResult = await service.ensurePathThumbnail(upperFile)
+      const lowerResult = await service.ensurePathThumbnail(lowerFile)
+
+      expect(deps.thumbnailWorker.generate).toHaveBeenCalledTimes(2)
+      expect(upperResult?.thumbnail).toBe(upperThumb)
+      expect(lowerResult?.thumbnail).toBe(lowerThumb)
+      expect(service.getCachedPathThumbnail(upperFile)?.thumbnail).toBe(upperThumb)
+      expect(service.getCachedPathThumbnail(lowerFile)?.thumbnail).toBe(lowerThumb)
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
   })
 })

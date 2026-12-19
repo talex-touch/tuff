@@ -42,6 +42,22 @@ describe('clipboard-freshness', () => {
     expect(state.captureSource).toBe('corebox-show-baseline')
   })
 
+  it('preserves auto-paste eligibility when a live native-watch signal merged into a CoreBox show baseline', () => {
+    const state = createClipboardFreshnessState({
+      source: 'corebox-show-baseline',
+      observedAt: 10_000,
+      previousScanAt: 5_000,
+      hasLiveChangeSignal: true
+    })
+
+    expect(state).toEqual({
+      eligible: true,
+      captureSource: 'corebox-show-baseline',
+      observedAt: 10_000,
+      freshnessBaseAt: 10_000
+    })
+  })
+
   it('creates ineligible state for startup and app-owned writes', () => {
     expect(createIneligibleClipboardFreshnessState('startup-bootstrap', 42)).toEqual({
       eligible: false,

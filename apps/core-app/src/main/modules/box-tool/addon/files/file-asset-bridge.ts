@@ -97,6 +97,16 @@ export interface FileAssetBridge {
    * to the file's extension rows or known to be unavailable. Never rejects for an ordinary failure.
    */
   ensureThumbnail(file: IndexedFileRow, extensions: Record<string, string>): Promise<void>
+  /**
+   * Synchronous lookup of an already-generated ephemeral thumbnail for a non-SQLite
+   * (`NativeFileArena`-backed, `id <= 0`) file row.
+   */
+  getCachedPathThumbnail?(file: IndexedFileRow): Record<string, string> | null
+  /**
+   * Generate (or join an in-flight generation for) an ephemeral thumbnail for a non-SQLite
+   * (`NativeFileArena`-backed, `id <= 0`) file row without requiring a SQLite `files` row.
+   */
+  ensurePathThumbnail?(file: IndexedFileRow): Promise<Record<string, string> | null>
 }
 
 let activeBridge: FileAssetBridge | null = null

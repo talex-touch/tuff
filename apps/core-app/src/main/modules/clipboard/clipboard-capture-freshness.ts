@@ -396,7 +396,7 @@ export class ClipboardHelper {
         }
 
         let imageQuickSignature = ''
-        if (includesAnyClipboardFormat(this.lastFormats, CLIPBOARD_IMAGE_FORMATS)) {
+        if (hasClipboardImageFormat(this.lastFormats)) {
           try {
             const read = reader.readImageWithEncoded
               ? await reader.readImageWithEncoded()
