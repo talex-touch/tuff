@@ -1,0 +1,16 @@
+name: monthly-catalog-refresh-reminder
+on:
+  schedule:
+    - cron: '0 9 1 * *'
+  workflow_dispatch:
+jobs:
+  reminder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const title = 'Monthly app prior catalog review'
+            const issues = await github.paginate(github.rest.issues.listForRepo, { owner: context.repo.owner, repo: context.repo.repo, state: 'open', labels: 'catalog-review' })
+            if (!issues.some((issue) => issue.title === title)) await github.rest.issues.create({ owner: context.repo.owner, repo: context.repo.repo, title, labels: ['catalog-review'], body: 'Review catalog shards and update lastReviewedAt, revision, and nextReviewDueAt.' })

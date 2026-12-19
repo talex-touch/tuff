@@ -34,6 +34,7 @@ import { withSqliteRetry } from '../../db/sqlite-retry'
 import type { VerifiedDomainLexiconPack, VerifiedVoiceProviderPack } from './catalog-verifier'
 
 const ENTRY_INSERT_BATCH_SIZE = 200
+type PersistedCatalogPackType = Exclude<CatalogPackType, 'app-prior-catalog'>
 
 export type CatalogDatabase = LibSQLDatabase<typeof schema>
 type CatalogPackRow = typeof catalogPacks.$inferSelect
@@ -170,7 +171,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           const [existingState] = await tx
             .select()
             .from(catalogState)
-            .where(eq(catalogState.type, prepared.metadata.type))
+            .where(eq(catalogState.type, requirePersistedType(prepared.metadata.type)))
             .limit(1)
 
           if (!existingPack) {
@@ -193,7 +194,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
               .set({ status: 'active', activatedAt: now })
               .where(packIdentity(prepared.metadata))
             await tx.insert(catalogState).values({
-              type: prepared.metadata.type,
+              type: requirePersistedType(prepared.metadata.type),
               activePackId: prepared.metadata.packId,
               activePackVersion: prepared.metadata.version,
               previousPackId: null,
@@ -252,8 +253,9 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
   async activatePack(ref: CatalogPackRef): Promise<CatalogRepositorySnapshot> {
     try {
       return await scheduleDbWrite('catalog.activate', async () => {
-        const candidate = await this.loadCandidate(ref)
-        const current = await this.getStatusInternal(ref.type)
+        const persistedRef = toPersistedRef(ref)
+        const candidate = await this.loadCandidate(persistedRef)
+        const current = await this.getStatusInternal(persistedRef.type)
         if (samePack(current.active, ref)) {
           return { ...current, active: candidate.stored, registry: candidate.registry }
         }
@@ -275,26 +277,26 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           await tx
             .update(catalogPacks)
             .set({ status: 'active', activatedAt: now })
-            .where(packIdentity(ref))
+            .where(packIdentity(persistedRef))
 
           if (current.active) {
             await tx
               .update(catalogState)
               .set({
-                activePackId: ref.packId,
-                activePackVersion: ref.version,
+                activePackId: persistedRef.packId,
+                activePackVersion: persistedRef.version,
                 previousPackId: current.active.packId,
                 previousPackVersion: current.active.version,
                 lastUpdatedAt: now,
                 rollbackReason: null,
                 updatedAt: now
               })
-              .where(eq(catalogState.type, ref.type))
+              .where(eq(catalogState.type, requirePersistedType(ref.type)))
           } else {
             await tx.insert(catalogState).values({
-              type: ref.type,
-              activePackId: ref.packId,
-              activePackVersion: ref.version,
+              type: persistedRef.type,
+              activePackId: persistedRef.packId,
+              activePackVersion: persistedRef.version,
               previousPackId: null,
               previousPackVersion: null,
               lastCheckedAt: null,
@@ -333,7 +335,8 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
 
     try {
       return await scheduleDbWrite('catalog.rollback', async () => {
-        const current = await this.getStatusInternal(type)
+        const persistedType = requirePersistedType(type)
+        const current = await this.getStatusInternal(persistedType)
         if (!current.active || !current.previous) {
           throw catalogError(CATALOG_ERROR_CODES.noPrevious, 'Catalog has no previous pack')
         }
@@ -360,7 +363,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
               rollbackReason: reason,
               updatedAt: now
             })
-            .where(eq(catalogState.type, type))
+            .where(eq(catalogState.type, persistedType))
         })
 
         return {
@@ -420,7 +423,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
     try {
       return await scheduleDbWrite('catalog.activate.voice-provider', async () => {
         const candidate = await this.loadVoiceProviderCandidate(ref)
-        const current = await this.getStatusInternal(ref.type)
+        const current = await this.getStatusInternal(requirePersistedType(ref.type))
         if (samePack(current.active, ref)) {
           return {
             ...current,
@@ -457,7 +460,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           await tx
             .update(catalogPacks)
             .set({ status: 'active', activatedAt: now })
-            .where(packIdentity(ref))
+            .where(packIdentity(toPersistedRef(ref)))
 
           if (current.active) {
             await tx
@@ -471,10 +474,10 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
                 rollbackReason: null,
                 updatedAt: now
               })
-              .where(eq(catalogState.type, ref.type))
+              .where(eq(catalogState.type, requirePersistedType(ref.type)))
           } else {
             await tx.insert(catalogState).values({
-              type: ref.type,
+              type: requirePersistedType(ref.type),
               activePackId: ref.packId,
               activePackVersion: ref.version,
               previousPackId: null,
@@ -602,7 +605,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
 
   async getStatus(type: CatalogPackType): Promise<CatalogRepositoryStatus> {
     try {
-      return await withSqliteRetry(() => this.getStatusInternal(type), {
+      return await withSqliteRetry(() => this.getStatusInternal(requirePersistedType(type)), {
         label: 'catalog.status'
       })
     } catch (error) {
@@ -615,7 +618,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
   }
 
   private async loadSnapshot(type: CatalogPackType): Promise<CatalogRepositorySnapshot> {
-    const status = await this.getStatusInternal(type)
+    const status = await this.getStatusInternal(requirePersistedType(type))
     if (!status.active) {
       throw catalogError(
         CATALOG_ERROR_CODES.activePackInvalid,
@@ -626,7 +629,9 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
     return { ...status, active: candidate.stored, registry: candidate.registry }
   }
 
-  private async getStatusInternal(type: CatalogPackType): Promise<CatalogRepositoryStatus> {
+  private async getStatusInternal(
+    type: PersistedCatalogPackType
+  ): Promise<CatalogRepositoryStatus> {
     const [state] = await this.db
       .select()
       .from(catalogState)
@@ -684,12 +689,18 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
   }
 
   private async loadStoredPack(ref: CatalogPackRef): Promise<CatalogStoredPack | null> {
-    const [row] = await this.db.select().from(catalogPacks).where(packIdentity(ref)).limit(1)
+    const persistedRef = toPersistedRef(ref)
+    const [row] = await this.db
+      .select()
+      .from(catalogPacks)
+      .where(packIdentity(persistedRef))
+      .limit(1)
     return row ? toStoredPack(row) : null
   }
 
   private async loadCandidate(ref: CatalogPackRef): Promise<StoredCandidate> {
-    const stored = await this.loadStoredPack(ref)
+    const persistedRef = toPersistedRef(ref)
+    const stored = await this.loadStoredPack(persistedRef)
     if (!stored) {
       throw catalogError(CATALOG_ERROR_CODES.packNotFound, 'Catalog pack is unavailable')
     }
@@ -700,7 +711,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
         .from(catalogDomainLexiconEntries)
         .where(
           and(
-            eq(catalogDomainLexiconEntries.packType, ref.type),
+            eq(catalogDomainLexiconEntries.packType, persistedRef.type),
             eq(catalogDomainLexiconEntries.packId, ref.packId),
             eq(catalogDomainLexiconEntries.packVersion, ref.version)
           )
@@ -829,7 +840,7 @@ function preparePack(pack: BuiltinCatalogPack | VerifiedDomainLexiconPack): Prep
       signatureStatus: pack.signatureStatus,
       entries,
       entryRows: entries.map((entry) => ({
-        packType: metadata.type,
+        packType: requirePersistedType(metadata.type),
         packId: metadata.packId,
         packVersion: metadata.version,
         entryId: entry.id,
@@ -859,8 +870,9 @@ function normalizePackMetadata(
     keyId: 'release-v1',
     signature: 'AA=='
   })
+  const type = requirePersistedType(manifest.type)
   return Object.freeze({
-    type: manifest.type,
+    type,
     packId: manifest.packId,
     version: manifest.version,
     schemaVersion: manifest.schemaVersion,
@@ -951,7 +963,7 @@ function packInsertValues(
   activatedAt: number | null
 ): typeof catalogPacks.$inferInsert {
   return {
-    type: prepared.metadata.type,
+    type: requirePersistedType(prepared.metadata.type),
     packId: prepared.metadata.packId,
     version: prepared.metadata.version,
     schemaVersion: prepared.metadata.schemaVersion,
@@ -1085,10 +1097,24 @@ function compareVoiceProviderVersion(left: string, right: string): number {
 
 function packIdentity(ref: CatalogPackRef) {
   return and(
-    eq(catalogPacks.type, ref.type),
+    eq(catalogPacks.type, requirePersistedType(ref.type)),
     eq(catalogPacks.packId, ref.packId),
     eq(catalogPacks.version, ref.version)
   )
+}
+
+function requirePersistedType(type: CatalogPackType): PersistedCatalogPackType {
+  if (type === 'app-prior-catalog') {
+    throw catalogError(
+      CATALOG_ERROR_CODES.typeUnsupported,
+      'App prior catalog uses its dedicated repository path'
+    )
+  }
+  return type
+}
+
+function toPersistedRef(ref: CatalogPackRef): CatalogPackRef & { type: PersistedCatalogPackType } {
+  return { ...ref, type: requirePersistedType(ref.type) }
 }
 
 function samePack(stored: CatalogStoredPack | null, ref: CatalogPackRef): boolean {

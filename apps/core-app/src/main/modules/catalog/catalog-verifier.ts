@@ -8,6 +8,7 @@ import {
   DomainLexiconRegistry,
   normalizeCatalogManifest,
   parseCatalogManifestBytes,
+  parseAppPriorCatalogPackBytes,
   parseDomainLexiconCatalogPackBytes,
   parseCatalogEncryptedPayloadEnvelopeBytes,
   parseVoiceProviderCatalogPackBytes,
@@ -19,6 +20,7 @@ import {
   type VoiceProviderDescriptorV1,
   type VoiceProviderPackV1
 } from '@talex-touch/utils/i18n'
+import type { AppPriorCatalogPackV1 } from '@talex-touch/utils/i18n'
 import { Buffer } from 'node:buffer'
 import {
   createDecipheriv,
@@ -31,6 +33,7 @@ import {
 
 const verifiedPackBrand: unique symbol = Symbol('VerifiedDomainLexiconPack')
 const verifiedVoiceProviderBrand: unique symbol = Symbol('VerifiedVoiceProviderPack')
+const verifiedAppPriorBrand: unique symbol = Symbol('VerifiedAppPriorCatalogPack')
 
 export type VerifiedCatalogManifest = Omit<CatalogManifestV1, 'signature'>
 
@@ -54,6 +57,15 @@ export interface VerifiedVoiceProviderPack {
   readonly registry: VoiceProviderRegistry
 }
 
+export interface VerifiedAppPriorCatalogPack {
+  readonly [verifiedAppPriorBrand]: true
+  readonly type: 'app-prior-catalog'
+  readonly manifest: VerifiedCatalogManifest
+  readonly source: 'remote'
+  readonly signatureStatus: 'verified'
+  readonly pack: AppPriorCatalogPackV1
+}
+
 export type VerifiedCatalogPack = VerifiedDomainLexiconPack | VerifiedVoiceProviderPack
 
 export interface CatalogVerifierDependencies {
@@ -73,7 +85,16 @@ export interface VoiceProviderCatalogVerifier {
   ): VerifiedVoiceProviderPack
 }
 
-export class PinnedCatalogVerifier implements CatalogVerifier, VoiceProviderCatalogVerifier {
+export interface AppPriorCatalogVerifier {
+  verifyAppPriorCatalogPack(
+    manifest: CatalogManifestV1,
+    payloadBytes: Uint8Array
+  ): VerifiedAppPriorCatalogPack
+}
+
+export class PinnedCatalogVerifier
+  implements CatalogVerifier, VoiceProviderCatalogVerifier, AppPriorCatalogVerifier
+{
   private readonly publicKey: KeyObject
 
   constructor(dependencies: CatalogVerifierDependencies) {
@@ -249,6 +270,48 @@ export class PinnedCatalogVerifier implements CatalogVerifier, VoiceProviderCata
       ciphertext.fill(0)
       plaintext?.fill(0)
     }
+  }
+
+  verifyAppPriorCatalogPack(
+    manifest: CatalogManifestV1,
+    payloadBytes: Uint8Array
+  ): VerifiedAppPriorCatalogPack {
+    const normalizedManifest = this.verifySignedPayload(manifest, payloadBytes)
+    if (normalizedManifest.type !== 'app-prior-catalog') {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.typeUnsupported,
+        'Catalog manifest is not an app prior catalog pack'
+      )
+    }
+    if (normalizedManifest.payloadEncryption !== undefined) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.payloadEncryptionRequired,
+        'App prior catalog payload must be public'
+      )
+    }
+    const pack = parseAppPriorCatalogPackBytes(payloadBytes)
+    if (
+      pack.contractVersion !== normalizedManifest.contractVersion ||
+      pack.type !== normalizedManifest.type ||
+      pack.packId !== normalizedManifest.packId ||
+      pack.version !== normalizedManifest.version ||
+      pack.schemaVersion !== normalizedManifest.schemaVersion ||
+      pack.createdAt !== normalizedManifest.createdAt ||
+      pack.entries.length !== normalizedManifest.entryCount
+    ) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.packInvalid,
+        'App prior catalog pack does not match its signed manifest'
+      )
+    }
+    return Object.freeze({
+      [verifiedAppPriorBrand]: true as const,
+      type: 'app-prior-catalog' as const,
+      manifest: toVerifiedManifest(normalizedManifest),
+      source: 'remote' as const,
+      signatureStatus: 'verified' as const,
+      pack
+    })
   }
 
   private verifySignedPayload(

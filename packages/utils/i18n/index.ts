@@ -172,6 +172,22 @@ export {
   type PluginLexiconResolveOptions,
   ScopedDomainLexiconRegistry,
 } from "./scoped-lexicon";
+export {
+  APP_PRIOR_CATALOG_MAX_ENTRIES,
+  APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES,
+  APP_PRIOR_CATALOG_MAX_PACK_BYTES,
+  APP_PRIOR_CATALOG_PUBLIC_MIRRORS,
+  buildAppPriorCatalogManifestUrl,
+  buildAppPriorCatalogPackUrl,
+  normalizeAppPriorCatalogPack,
+  parseAppPriorCatalogPackBytes,
+  selectEffectiveAppPriorPack,
+  serializeAppPriorCatalogPack,
+  type AppPriorCatalogIdentifiersV1,
+  type AppPriorCatalogPackEntryV1,
+  type AppPriorCatalogPackV1,
+  type AppPriorCatalogWeightsV1,
+} from "./app-prior-catalog-pack";
 
 // Message keys and utilities for backend
 export {

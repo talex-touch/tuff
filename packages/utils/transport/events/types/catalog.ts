@@ -60,3 +60,39 @@ export interface CatalogVoiceProviderRollbackResponse {
   status: CatalogStatus
   errorCode: CatalogErrorCode | null
 }
+
+export interface CatalogAppPriorStatusResponse {
+  status: CatalogStatus
+  activeCatalogVersion: number | null
+  activeEntryCount: number
+  syncing: boolean
+  autoUpdateEnabled: boolean
+}
+
+export type CatalogAppPriorCheckOutcome = 'no-update' | 'update-available' | 'not-modified' | 'failed'
+
+export interface CatalogAppPriorCheckResponse {
+  outcome: CatalogAppPriorCheckOutcome
+  status: CatalogStatus
+  candidate: CatalogPackDiagnostic | null
+  errorCode: CatalogErrorCode | null
+}
+
+export type CatalogAppPriorSyncOutcome = 'no-update' | 'activated' | 'not-modified' | 'failed'
+
+export interface CatalogAppPriorSyncResponse {
+  outcome: CatalogAppPriorSyncOutcome
+  status: CatalogStatus
+  activated: CatalogPackDiagnostic | null
+  errorCode: CatalogErrorCode | null
+}
+
+export interface CatalogAppPriorRollbackRequest {
+  reason?: CatalogRollbackReason
+}
+
+export interface CatalogAppPriorRollbackResponse {
+  outcome: 'rolled-back' | 'failed'
+  status: CatalogStatus
+  errorCode: CatalogErrorCode | null
+}
