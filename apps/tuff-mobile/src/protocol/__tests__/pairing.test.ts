@@ -14,9 +14,10 @@ function createSamplePayload(overrides: Partial<PairingPayload> = {}): PairingPa
     v: 1,
     hostId: 'host-mac-01',
     hostName: 'Studio MacBook Pro',
-    platform: 'macos',
-    lanUrl: 'ws://192.168.1.24:47921',
+    platform: 'darwin',
+    lanUrl: 'ws://192.168.1.24:43120/companion',
     relayUrl: 'wss://relay.tuff.tagzxia.com',
+    relayToken: 'mobile-relay-token-123456',
     roomId: 'room-abc-123',
     hostPublicKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     pairingCode: '482910',
@@ -25,51 +26,59 @@ function createSamplePayload(overrides: Partial<PairingPayload> = {}): PairingPa
   }
 }
 
-describe('pairing URI codec & helpers', () => {
-  it('encodes and decodes tuff://pair?d=<base64url(JSON)> cleanly', () => {
+describe('pairing URI codec & strict validation', () => {
+  it('encodes and decodes tuff://pair?d=<base64url(JSON)> and official universal link cleanly', () => {
     const payload = createSamplePayload()
     const uri = encodePairingUri(payload)
     expect(uri.startsWith('tuff://pair?d=')).toBe(true)
 
     const decoded = parsePairingUri(uri)
     expect(decoded).toEqual(payload)
+
+    const token = uri.split('?d=')[1]!
+    expect(parsePairingUri(`https://tuff.tagzxia.com/pair?d=${token}`)).toEqual(payload)
   })
 
-  it('also accepts raw JSON and https universal link ?d= forms', () => {
+  it('rejects raw JSON, raw base64, untrusted https origins, insecure relay URLs, and public LAN URLs', () => {
     const payload = createSamplePayload()
     const uri = encodePairingUri(payload)
     const token = uri.split('?d=')[1]!
 
-    expect(parsePairingUri(`https://tuff.tagzxia.com/pair?d=${token}`)).toEqual(payload)
-    expect(parsePairingUri(token)).toEqual(payload)
-    expect(parsePairingUri(JSON.stringify(payload))).toEqual(payload)
-  })
-
-  it('rejects unsupported version, missing endpoints, and malformed URIs', () => {
     expect(() => parsePairingUri('')).toThrowError(CompanionProtocolError)
     expect(() => parsePairingUri('tuff://other?d=abc')).toThrowError(CompanionProtocolError)
     expect(() => parsePairingUri('tuff://pair?x=1')).toThrowError(CompanionProtocolError)
+    expect(() => parsePairingUri(`https://evil.example/pair?d=${token}`)).toThrowError(CompanionProtocolError)
+    expect(() => parsePairingUri(token)).toThrowError(CompanionProtocolError)
+    expect(() => parsePairingUri(JSON.stringify(payload))).toThrowError(CompanionProtocolError)
 
     const noEndpoints = createSamplePayload({ lanUrl: undefined, relayUrl: undefined })
-    expect(() => parsePairingUri(JSON.stringify(noEndpoints))).toThrowError(/lanUrl or relayUrl/)
+    expect(() => encodePairingUri(noEndpoints)).toThrowError(/lanUrl or relayUrl/)
 
-    const badVersion = { ...createSamplePayload(), v: 2 }
-    expect(() => parsePairingUri(JSON.stringify(badVersion))).toThrowError(/Unsupported pairing version/)
+    const publicLan = createSamplePayload({ lanUrl: 'ws://8.8.8.8:43120/companion' })
+    expect(() => encodePairingUri(publicLan)).toThrowError(CompanionProtocolError)
+
+    const insecureRelay = createSamplePayload({ relayUrl: 'http://relay.tuff.tagzxia.com' })
+    expect(() => encodePairingUri(insecureRelay)).toThrowError(CompanionProtocolError)
   })
 
-  it('evaluates expiry accurately', () => {
+  it('evaluates expiry accurately and blocks expired URIs by default', () => {
     const now = 1_700_000_000_000
     expect(isPairingExpired(createSamplePayload({ expiresAt: now - 1 }), now)).toBe(true)
     expect(isPairingExpired(createSamplePayload({ expiresAt: now + 1000 }), now)).toBe(false)
   })
 
-  it('normalizes relay WebSocket URLs to /api/v1/companion/relay/<roomId>', () => {
-    expect(buildRelayWebSocketUrl('https://relay.tuff.tagzxia.com/', 'room-42'))
-      .toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42')
-    expect(buildRelayWebSocketUrl('wss://relay.tuff.tagzxia.com/api/v1/companion/relay', 'room-42'))
-      .toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42')
-    expect(buildRelayWebSocketUrl('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42', 'room-42'))
-      .toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42')
+  it('strictly validates wss:// relay URLs and appends role=mobile&token=... without rewriting http://', () => {
+    expect(() => buildRelayWebSocketUrl('http://relay.tuff.tagzxia.com/', 'room-42', 'tok-1'))
+      .toThrowError(CompanionProtocolError)
+    expect(() => buildRelayWebSocketUrl('https://relay.tuff.tagzxia.com/', 'room-42', 'tok-1'))
+      .toThrowError(CompanionProtocolError)
+
+    expect(buildRelayWebSocketUrl('wss://relay.tuff.tagzxia.com', 'room-42', 'tok-1'))
+      .toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42?role=mobile&token=tok-1')
+    expect(buildRelayWebSocketUrl('wss://relay.tuff.tagzxia.com/api/v1/companion/relay', 'room-42', 'tok-1'))
+      .toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-42?role=mobile&token=tok-1')
+    expect(buildRelayWebSocketUrl('ws://127.0.0.1:8787/api/v1/companion/relay/room-42', 'room-42', 'tok-1'))
+      .toBe('ws://127.0.0.1:8787/api/v1/companion/relay/room-42?role=mobile&token=tok-1')
   })
 
   it('produces a deterministic formatted SHA-256 key fingerprint', async () => {

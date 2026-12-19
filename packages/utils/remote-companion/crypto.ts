@@ -144,36 +144,39 @@ export async function decryptCompanionFrame(
   if (frame.v !== 1 || !Number.isSafeInteger(frame.seq) || frame.seq <= 0) {
     throw new Error('COMPANION_INVALID_FRAME')
   }
-  replayGuard?.accept(frame.sender, frame.seq)
+  replayGuard?.check(frame.sender, frame.seq)
   const subtle = getCrypto().subtle
   const iv = fromBase64Url(frame.iv)
   const aad = textBytes(JSON.stringify({ v: 1, seq: frame.seq, sender: frame.sender }))
+  let parsed: unknown
   try {
     const plaintext = await subtle.decrypt(
       { name: 'AES-GCM', iv, additionalData: aad },
       key,
       fromBase64Url(frame.ct)
     )
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as unknown
+    parsed = JSON.parse(new TextDecoder().decode(plaintext)) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid payload')
-    return parsed as Record<string, unknown>
   } catch {
-    replayGuard?.rollback(frame.sender, frame.seq)
     throw new Error('COMPANION_FRAME_AUTH_FAILED')
   }
+  // Transactional replay commit: only advance high-water mark AFTER AEAD authentication succeeds.
+  replayGuard?.check(frame.sender, frame.seq)
+  replayGuard?.commit(frame.sender, frame.seq)
+  return parsed as Record<string, unknown>
 }
 
 export class CompanionReplayGuard {
   private readonly lastSeen = new Map<CompanionSender, number>()
 
-  accept(sender: CompanionSender, seq: number): void {
+  check(sender: CompanionSender, seq: number): void {
     const previous = this.lastSeen.get(sender) ?? 0
-    if (seq <= previous) throw new Error('COMPANION_REPLAY_REJECTED')
-    this.lastSeen.set(sender, seq)
+    if (!Number.isSafeInteger(seq) || seq <= previous) throw new Error('COMPANION_REPLAY_REJECTED')
   }
 
-  rollback(sender: CompanionSender, seq: number): void {
-    if (this.lastSeen.get(sender) === seq) this.lastSeen.set(sender, seq - 1)
+  commit(sender: CompanionSender, seq: number): void {
+    const previous = this.lastSeen.get(sender) ?? 0
+    if (seq > previous) this.lastSeen.set(sender, seq)
   }
 
   getLastSeen(sender: CompanionSender): number {

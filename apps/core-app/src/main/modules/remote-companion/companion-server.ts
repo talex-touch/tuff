@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage } from 'node:http'
+import { createServer } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
@@ -6,25 +6,25 @@ import {
   decryptCompanionFrame,
   deriveCompanionSessionKey,
   encryptCompanionFrame,
-  type CompanionKeyPair
+  formatKeyFingerprint,
+  isCompanionEncryptedFrame,
+  type CompanionEncryptedFrame,
+  type CompanionEventEnvelope,
+  type CompanionHello,
+  type CompanionHelloAck,
+  type CompanionKeyPair,
+  type CompanionRpcRequest,
+  type CompanionRpcResponse,
+  type CompanionStreamEvent,
+  type PairingPayload
 } from '@talex-touch/utils/remote-companion'
-import { formatKeyFingerprint } from '@talex-touch/utils/remote-companion'
-import type {
-  CompanionEncryptedFrame,
-  CompanionEventEnvelope,
-  CompanionHello,
-  CompanionHelloAck,
-  CompanionRpcRequest,
-  CompanionRpcResponse,
-  CompanionStreamEvent,
-  PairingPayload
-} from '@talex-touch/utils/remote-companion'
-import { isCompanionEncryptedFrame } from '@talex-touch/utils/remote-companion'
 import type { RemoteCompanionSessionAdapter } from './session-adapter'
 import { type CompanionWebSocket, upgradeCompanionWebSocket } from './companion-websocket'
 
 export const COMPANION_MAX_FRAME_BYTES = 256 * 1024
 export const COMPANION_EVENT_RING_SIZE = 512
+
+export type CompanionSocketTransport = 'lan' | 'relay'
 
 export interface CompanionServerPairing {
   roomId: string
@@ -32,38 +32,51 @@ export interface CompanionServerPairing {
   expiresAt: number
 }
 
-export interface CompanionServerOptions {
+export interface CompanionEngineOptions {
   hostId: string
   hostName: string
   platform: PairingPayload['platform']
   hostKeyPair: CompanionKeyPair
-  port: number
-  bindAddress?: string
-  advertisedHost?: string
   adapter: RemoteCompanionSessionAdapter
   pairing?: CompanionServerPairing | null
   isDeviceRevoked?: (fingerprint: string) => boolean
-  onDevicePaired?: (device: { publicKeyB64: string; fingerprint: string }) => void
+  onDevicePaired?: (device: {
+    publicKeyB64: string
+    fingerprint: string
+    transport: CompanionSocketTransport
+  }) => void
   onDeviceDisconnected?: (device: { fingerprint: string }) => void
   onLog?: (message: string, meta?: Record<string, unknown>) => void
 }
 
-export interface CompanionServerHandle {
-  readonly port: number
-  readonly url: string
-  readonly healthUrl: string
+export interface CompanionServerOptions extends CompanionEngineOptions {
+  port: number
+  bindAddress?: string
+  advertisedHost?: string
+}
+
+export interface CompanionSessionEngine {
   setPairing(pairing: CompanionServerPairing | null): void
+  attachSocket(socket: CompanionWebSocket, transport?: CompanionSocketTransport): void
   disconnectDevice(fingerprint: string): number
   publish(
     sessionId: string,
     type: CompanionStreamEvent['type'],
     payload: Record<string, unknown>
   ): CompanionStreamEvent
+  closeAllClients(): void
+}
+
+export interface CompanionServerHandle extends CompanionSessionEngine {
+  readonly port: number
+  readonly url: string
+  readonly healthUrl: string
   close(): Promise<void>
 }
 
 interface ConnectedMobile {
   socket: CompanionWebSocket
+  transport: CompanionSocketTransport
   sessionKey: CryptoKey
   fingerprint: string
   sendSeq: number
@@ -73,14 +86,9 @@ interface ConnectedMobile {
   recvChain: Promise<void>
 }
 
-function toBytes(data: Uint8Array): Uint8Array {
-  return data
-}
-
 function parseJson(data: Uint8Array): unknown {
-  const bytes = toBytes(data)
-  if (bytes.byteLength > COMPANION_MAX_FRAME_BYTES) throw new Error('COMPANION_FRAME_TOO_LARGE')
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown
+  if (data.byteLength > COMPANION_MAX_FRAME_BYTES) throw new Error('COMPANION_FRAME_TOO_LARGE')
+  return JSON.parse(new TextDecoder().decode(data)) as unknown
 }
 
 function isHello(value: unknown): value is CompanionHello {
@@ -136,27 +144,17 @@ export class BoundedCompanionEventRing {
   }
 }
 
-export async function startCompanionServer(
-  options: CompanionServerOptions
-): Promise<CompanionServerHandle> {
+/**
+ * Transport-agnostic E2EE companion session engine shared by both direct LAN WebSockets
+ * and the outbound Nexus blind relay WebSocket client.
+ */
+export function createCompanionSessionEngine(
+  options: CompanionEngineOptions
+): CompanionSessionEngine {
   let pairing = options.pairing ?? null
   let eventSeq = 0
   const eventRing = new BoundedCompanionEventRing()
   const clients = new Set<ConnectedMobile>()
-  const server = createServer((request, response) => {
-    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
-    if (path === '/health') {
-      response.writeHead(200, {
-        'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store',
-        'access-control-allow-origin': '*'
-      })
-      response.end(JSON.stringify({ ok: true, hostId: options.hostId, version: 1, running: true }))
-      return
-    }
-    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify({ ok: false, error: 'NOT_FOUND' }))
-  })
 
   const sendEncrypted = (
     client: ConnectedMobile,
@@ -304,78 +302,106 @@ export async function startCompanionServer(
     }
   }
 
-  const handleConnection = (socket: CompanionWebSocket, _request: IncomingMessage): void => {
+  const attachSocket = (
+    socket: CompanionWebSocket,
+    transport: CompanionSocketTransport = 'lan'
+  ): void => {
     let client: ConnectedMobile | null = null
     const reject = (code: number, reason: string): void => {
+      if (client) {
+        clients.delete(client)
+        options.onDeviceDisconnected?.({ fingerprint: client.fingerprint })
+        client = null
+      }
       try {
         socket.close(code, reason)
       } catch {
         /* already closed */
       }
     }
-    const onMessage = (data: Uint8Array): void => {
+
+    const startHandshake = (hello: CompanionHello): void => {
+      if (!pairing || pairing.expiresAt <= Date.now()) {
+        reject(1008, 'pairing required')
+        return
+      }
+      if (
+        hello.roomId !== pairing.roomId ||
+        !constantTimeEquals(hello.pairingCode, pairing.pairingCode) ||
+        hello.curve !== options.hostKeyPair.curve
+      ) {
+        reject(1008, 'pairing rejected')
+        return
+      }
+      let fingerprint: string
       try {
-        const parsed = parseJson(data)
-        if (!client) {
-          if (!isHello(parsed) || !pairing || pairing.expiresAt <= Date.now()) {
-            reject(1008, 'pairing required')
-            return
-          }
-          if (
-            parsed.roomId !== pairing.roomId ||
-            !constantTimeEquals(parsed.pairingCode, pairing.pairingCode) ||
-            parsed.curve !== options.hostKeyPair.curve
-          ) {
-            reject(1008, 'pairing rejected')
-            return
-          }
-          let fingerprint: string
-          try {
-            fingerprint = formatKeyFingerprint(parsed.publicKeyB64)
-          } catch {
-            reject(1008, 'invalid public key')
-            return
-          }
+        fingerprint = formatKeyFingerprint(hello.publicKeyB64)
+      } catch {
+        reject(1008, 'invalid public key')
+        return
+      }
+      if (options.isDeviceRevoked?.(fingerprint)) {
+        reject(1008, 'device revoked')
+        return
+      }
+      // On persistent relay sockets, detach any prior mobile peer before re-handshaking.
+      if (client) {
+        clients.delete(client)
+        options.onDeviceDisconnected?.({ fingerprint: client.fingerprint })
+        client = null
+      }
+      const activePairing = pairing
+      void deriveCompanionSessionKey(
+        options.hostKeyPair.privateKey,
+        hello.publicKeyB64,
+        hello.curve,
+        activePairing.roomId,
+        activePairing.pairingCode
+      )
+        .then((sessionKey) => {
+          if (socket.readyState !== 1) return
           if (options.isDeviceRevoked?.(fingerprint)) {
             reject(1008, 'device revoked')
             return
           }
-          void deriveCompanionSessionKey(
-            options.hostKeyPair.privateKey,
-            parsed.publicKeyB64,
-            parsed.curve,
-            pairing.roomId,
-            pairing.pairingCode
-          )
-            .then((sessionKey) => {
-              if (options.isDeviceRevoked?.(fingerprint)) {
-                reject(1008, 'device revoked')
-                return
-              }
-              client = {
-                socket,
-                sessionKey,
-                fingerprint,
-                sendSeq: 0,
-                subscribed: false,
-                replayGuard: new CompanionReplayGuard(),
-                sendChain: Promise.resolve(),
-                recvChain: Promise.resolve()
-              }
-              clients.add(client)
-              const ack: CompanionHelloAck = {
-                kind: 'hello_ack',
-                v: 1,
-                curve: options.hostKeyPair.curve,
-                publicKeyB64: options.hostKeyPair.publicKeyB64
-              }
-              socket.sendText(JSON.stringify(ack))
-              options.onDevicePaired?.({
-                publicKeyB64: parsed.publicKeyB64,
-                fingerprint
-              })
-            })
-            .catch(() => reject(1008, 'handshake rejected'))
+          const connected: ConnectedMobile = {
+            socket,
+            transport,
+            sessionKey,
+            fingerprint,
+            sendSeq: 0,
+            subscribed: false,
+            replayGuard: new CompanionReplayGuard(),
+            sendChain: Promise.resolve(),
+            recvChain: Promise.resolve()
+          }
+          client = connected
+          clients.add(connected)
+          const ack: CompanionHelloAck = {
+            kind: 'hello_ack',
+            v: 1,
+            curve: options.hostKeyPair.curve,
+            publicKeyB64: options.hostKeyPair.publicKeyB64
+          }
+          socket.sendText(JSON.stringify(ack))
+          options.onDevicePaired?.({
+            publicKeyB64: hello.publicKeyB64,
+            fingerprint,
+            transport
+          })
+        })
+        .catch(() => reject(1008, 'handshake rejected'))
+    }
+
+    const onMessage = (data: Uint8Array): void => {
+      try {
+        const parsed = parseJson(data)
+        if (!client || (transport === 'relay' && isHello(parsed))) {
+          if (!isHello(parsed)) {
+            reject(1008, 'pairing required')
+            return
+          }
+          startHandshake(parsed)
           return
         }
         if (!isCompanionEncryptedFrame(parsed)) {
@@ -389,6 +415,7 @@ export async function startCompanionServer(
         const activeClient = client
         activeClient.recvChain = activeClient.recvChain
           .then(async () => {
+            if (!clients.has(activeClient)) return
             const payload = await decryptCompanionFrame(
               activeClient.sessionKey,
               parsed as CompanionEncryptedFrame,
@@ -401,14 +428,71 @@ export async function startCompanionServer(
         reject(1009, 'invalid frame')
       }
     }
+
     socket.onMessage(onMessage)
     socket.onClose(() => {
       if (client) {
         clients.delete(client)
         options.onDeviceDisconnected?.({ fingerprint: client.fingerprint })
+        client = null
       }
     })
   }
+
+  return {
+    setPairing(next) {
+      pairing = next
+    },
+    attachSocket,
+    disconnectDevice(fingerprint: string) {
+      let disconnected = 0
+      for (const connected of [...clients]) {
+        if (connected.fingerprint !== fingerprint) continue
+        clients.delete(connected)
+        connected.socket.close(1008, 'device revoked')
+        disconnected += 1
+      }
+      return disconnected
+    },
+    publish(sessionId, type, payload) {
+      const event: CompanionStreamEvent = {
+        seq: ++eventSeq,
+        sessionId,
+        timestamp: Date.now(),
+        type,
+        payload
+      }
+      eventRing.push(event)
+      broadcast(event)
+      return event
+    },
+    closeAllClients() {
+      for (const connected of [...clients]) {
+        clients.delete(connected)
+        connected.socket.close(1001, 'server closed')
+      }
+    }
+  }
+}
+
+export async function startCompanionServer(
+  options: CompanionServerOptions
+): Promise<CompanionServerHandle> {
+  const engine = createCompanionSessionEngine(options)
+  const server = createServer((request, response) => {
+    const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
+    if (path === '/health') {
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'access-control-allow-origin': '*'
+      })
+      response.end(JSON.stringify({ ok: true, hostId: options.hostId, version: 1, running: true }))
+      return
+    }
+    response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' })
+    response.end(JSON.stringify({ ok: false, error: 'NOT_FOUND' }))
+  })
 
   server.on('upgrade', (request, socket, head) => {
     const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
@@ -417,9 +501,9 @@ export async function startCompanionServer(
       return
     }
     try {
-      handleConnection(
+      engine.attachSocket(
         upgradeCompanionWebSocket(request, socket as import('node:net').Socket, head),
-        request
+        'lan'
       )
     } catch {
       socket.destroy()
@@ -449,34 +533,13 @@ export async function startCompanionServer(
     port,
     url: `ws://${host}:${port}/companion`,
     healthUrl: `http://${host}:${port}/health`,
-    setPairing(next) {
-      pairing = next
-    },
-    disconnectDevice(fingerprint: string) {
-      let disconnected = 0
-      for (const connected of [...clients]) {
-        if (connected.fingerprint !== fingerprint) continue
-        clients.delete(connected)
-        connected.socket.close(1008, 'device revoked')
-        disconnected += 1
-      }
-      return disconnected
-    },
-    publish(sessionId, type, payload) {
-      const event: CompanionStreamEvent = {
-        seq: ++eventSeq,
-        sessionId,
-        timestamp: Date.now(),
-        type,
-        payload
-      }
-      eventRing.push(event)
-      broadcast(event)
-      return event
-    },
+    setPairing: (next) => engine.setPairing(next),
+    attachSocket: (socket, transport) => engine.attachSocket(socket, transport),
+    disconnectDevice: (fingerprint) => engine.disconnectDevice(fingerprint),
+    publish: (sessionId, type, payload) => engine.publish(sessionId, type, payload),
+    closeAllClients: () => engine.closeAllClients(),
     async close() {
-      for (const client of clients) client.socket.close(1001, 'server closed')
-      clients.clear()
+      engine.closeAllClients()
       server.closeAllConnections?.()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }

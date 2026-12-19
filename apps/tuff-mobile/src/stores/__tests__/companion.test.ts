@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { encodePairingUri } from '@/protocol/pairing'
-import { buildLoopbackPairingPayload, LiveCompanionClient } from '@/services/companion-client'
+import { buildManualLanPairingPayload, LiveCompanionClient } from '@/services/companion-client'
 import { useCompanionStore } from '@/stores/companion'
 
 describe('useCompanionStore lifecycle & session orchestration', () => {
@@ -58,10 +58,13 @@ describe('useCompanionStore lifecycle & session orchestration', () => {
     expect(store.isConnected).toBe(true)
     window.history.replaceState({}, '', '/')
 
-    const loopback = buildLoopbackPairingPayload('ws://127.0.0.1:47921', '987654')
-    expect(loopback.lanUrl).toBe('ws://127.0.0.1:47921')
-    expect(loopback.pairingCode).toBe('987654')
-    expect(loopback.hostPublicKeyB64).toBe('loopback-plain')
+    const validX25519Pub = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const manual = buildManualLanPairingPayload('ws://127.0.0.1:43120/companion', '987654', validX25519Pub)
+    expect(manual.lanUrl).toBe('ws://127.0.0.1:43120/companion')
+    expect(manual.pairingCode).toBe('987654')
+    expect(manual.hostPublicKeyB64).toBe(validX25519Pub)
+    expect(() => buildManualLanPairingPayload('ws://127.0.0.1:43120/companion', '987654', '')).toThrow()
+    expect(() => buildManualLanPairingPayload('ws://8.8.8.8:43120/companion', '987654', validX25519Pub)).toThrow()
   })
 
   it('auto-pairs via ?pairUri=...&autoConnect=1 query parameter', async () => {

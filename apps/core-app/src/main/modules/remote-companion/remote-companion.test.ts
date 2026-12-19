@@ -10,6 +10,11 @@ vi.mock('electron', () => ({
 vi.mock('../../core/runtime-accessor', () => ({
   resolveMainRuntime: () => ({ transport: { on: vi.fn(() => () => {}) } })
 }))
+vi.mock('../auth', () => ({ getAuthToken: () => 'test-app-jwt' }))
+vi.mock('../network', () => ({ getNetworkService: () => ({ requestNoRedirect: vi.fn() }) }))
+vi.mock('../nexus/runtime-base', () => ({
+  getRuntimeNexusBaseUrl: () => 'https://tuff.tagzxia.com'
+}))
 vi.mock('../session-orchestration', () => ({ sessionOrchestrationModule: {} }))
 vi.mock('../floating-notes', () => ({ floatingNotesModule: {} }))
 vi.mock('../storage', () => ({
@@ -30,6 +35,7 @@ import {
   encryptCompanionFrame,
   formatKeyFingerprint,
   generateCompanionKeyPair,
+  parsePairingUri,
   RemoteCompanionClient,
   type CompanionHello,
   type CompanionHelloAck
@@ -130,13 +136,15 @@ describe('remote companion loopback host', () => {
     const vaultPermission: OrchestrationInboxItem = {
       id: 'inbox-vault-tool',
       sessionId: 'sess-1',
-      taskId: null,
+      taskId: 'task-sensitive-1',
       kind: 'permission_approval',
       status: 'pending',
       payload: {
         toolName: 'vault.run',
+        workspaceRoot: '/Users/alice/private-secrets',
         risk: 'execute',
-        summary: 'Execute command with secret vault binding'
+        options: ['approve', 'deny'],
+        summary: 'Execute command with PROD_STRIPE_SECRET_KEY'
       },
       answer: null,
       createdAt: Date.now(),
@@ -168,8 +176,24 @@ describe('remote companion loopback host', () => {
     expect(mappedRegular.desktopOnly).toBe(false)
 
     const mappedVault = mapInboxItem(vaultPermission, 'Worker session')
-    expect(mappedVault.kind).toBe('secret_vault_handoff')
-    expect(mappedVault.desktopOnly).toBe(true)
+    expect(mappedVault).toEqual({
+      id: vaultPermission.id,
+      sessionId: vaultPermission.sessionId,
+      sessionTitle: 'Worker session',
+      kind: 'secret_vault_handoff',
+      status: 'pending',
+      title: 'Secret Vault Approval (Desktop Only)',
+      summary: 'Approve this credential request directly in Tuff Desktop.',
+      desktopOnly: true,
+      createdAt: vaultPermission.createdAt
+    })
+    expect(mappedVault.command).toBeUndefined()
+    expect(mappedVault.cwd).toBeUndefined()
+    expect(mappedVault.options).toBeUndefined()
+    expect(mappedVault.riskLevel).toBeUndefined()
+    expect(mappedVault.taskId).toBeUndefined()
+    expect(JSON.stringify(mappedVault)).not.toContain('PROD_STRIPE_SECRET_KEY')
+    expect(JSON.stringify(mappedVault)).not.toContain('/Users/alice/private-secrets')
 
     const itemsById = new Map<string, OrchestrationInboxItem>([
       [regularPermission.id, regularPermission],
@@ -186,18 +210,42 @@ describe('remote companion loopback host', () => {
 
     const adapter = createOrchestrationSessionAdapter({
       orchestration: {
-        sessionBus: {} as never,
+        sessionBus: {
+          listSessions: vi.fn().mockResolvedValue({
+            sessions: [{ sessionId: 'sess-1', title: 'Worker session' }]
+          })
+        } as never,
         taskDag: {} as never,
         humanInbox: {
           getInboxItem: vi.fn(async (id: string) => itemsById.get(id) ?? null),
           resolvePermissionApprovalFromHost,
           answerInboxQuestion,
           resolveBudgetEscalation: vi.fn(),
-          listInbox: vi.fn()
+          listInbox: vi.fn().mockResolvedValue({
+            items: [regularPermission, vaultPermission]
+          })
         } as never
       },
       floatingNotes: { createNote: vi.fn() }
     })
+
+    // inbox.list returns minimal redacted Secret Vault metadata while keeping regular permission details
+    const listed = await adapter.listInbox()
+    const listedVault = listed.find((entry) => entry.id === vaultPermission.id)
+    expect(listedVault).toEqual({
+      id: vaultPermission.id,
+      sessionId: 'sess-1',
+      sessionTitle: 'Worker session',
+      kind: 'secret_vault_handoff',
+      status: 'pending',
+      title: 'Secret Vault Approval (Desktop Only)',
+      summary: 'Approve this credential request directly in Tuff Desktop.',
+      desktopOnly: true,
+      createdAt: vaultPermission.createdAt
+    })
+    expect(listedVault?.command).toBeUndefined()
+    expect(listedVault?.cwd).toBeUndefined()
+    expect(listedVault?.options).toBeUndefined()
 
     // Authoritative server-side guard rejects Secret Vault items even when client omits or spoofs kind.
     await expect(
@@ -435,5 +483,90 @@ describe('remote companion loopback host', () => {
     expect(closeFrame[0]).toBe(0x88) // FIN + Close control frame
     const closeCode = closeFrame.readUInt16BE(2)
     expect(closeCode).toBe(1009)
+  })
+
+  it('provisions blind relay room, connects relay-client, and embeds relayUrl + relayToken in pairing URI', async () => {
+    const configStore = new Map<string, unknown>()
+    const secretStore = new Map<string, string>()
+    const relayConnectSpy = vi.fn()
+    const relayCloseSpy = vi.fn()
+    let capturedRelayOptions: {
+      endpoint: string
+      roomId: string
+      token: string
+      role: string
+    } | null = null
+
+    extraModule = new RemoteCompanionModule({
+      resolveRootPath: () => '/tmp/remote-companion-relay-test',
+      listenPortOverride: 0,
+      storage: {
+        waitForReady: async () => {},
+        getConfig: (key) => configStore.get(key),
+        saveConfigDurable: async (key, value) => {
+          configStore.set(key, value)
+          return { success: true }
+        }
+      },
+      secureStore: {
+        isAvailable: () => true,
+        getValue: async (_root, key) => secretStore.get(key) ?? null,
+        setValue: async (_root, key, value) => {
+          if (value === null) secretStore.delete(key)
+          else secretStore.set(key, value)
+          return true
+        }
+      },
+      provisionRelayRoom: async () => ({
+        roomId: 'room_server-minted-123',
+        hostToken: 'host-tok-abc',
+        mobileToken: 'mobile-tok-xyz',
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        relayUrl: 'wss://nexus.tuff.tagzxia.com/api/v1/companion/relay/room_server-minted-123'
+      }),
+      createRelayClient: (opts) => {
+        capturedRelayOptions = {
+          endpoint: opts.endpoint,
+          roomId: opts.roomId,
+          token: opts.token,
+          role: opts.role
+        }
+        return { connect: relayConnectSpy, close: relayCloseSpy, send: () => true } as never
+      },
+      startServer: (opts) =>
+        startCompanionServer({
+          ...opts,
+          bindAddress: '127.0.0.1',
+          advertisedHost: '127.0.0.1',
+          adapter: createDemoHostAdapter(() => {})
+        })
+    })
+
+    await extraModule.setEnabled(true)
+    await extraModule.setRelayEnabled(true)
+    const active = await extraModule.createPairing()
+
+    expect(active.roomId).toBe('room_server-minted-123')
+    expect(active.relayUrl).toBe(
+      'wss://nexus.tuff.tagzxia.com/api/v1/companion/relay/room_server-minted-123'
+    )
+    expect(active.relayToken).toBe('mobile-tok-xyz')
+    expect(extraModule.getState().relayEndpoint).toBe(active.relayUrl)
+    expect(relayConnectSpy).toHaveBeenCalledTimes(1)
+    expect(capturedRelayOptions).toEqual({
+      endpoint: active.relayUrl,
+      roomId: 'room_server-minted-123',
+      token: 'host-tok-abc',
+      role: 'host'
+    })
+
+    const decoded = parsePairingUri(active.uri)
+    expect(decoded.roomId).toBe('room_server-minted-123')
+    expect(decoded.relayUrl).toBe(active.relayUrl)
+    expect(decoded.relayToken).toBe('mobile-tok-xyz')
+
+    await extraModule.setRelayEnabled(false)
+    expect(relayCloseSpy).toHaveBeenCalledTimes(1)
+    expect(extraModule.getState().relayEndpoint).toBeNull()
   })
 })

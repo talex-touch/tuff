@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MessageAttachment, MessageVoiceClip, SendMessageMode } from '@/protocol/types'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useVoiceInput } from '@/composables/useVoiceInput'
 import VoiceOverlay from './VoiceOverlay.vue'
@@ -39,11 +39,21 @@ function autoResize(): void {
   el.style.height = `${Math.min(132, Math.max(40, el.scrollHeight))}px`
 }
 
+function revokePreviewUrl(url?: string): void {
+  if (url && typeof URL.revokeObjectURL === 'function')
+    URL.revokeObjectURL(url)
+}
+
 function submit(mode: SendMessageMode): void {
   if (!hasPayload.value || props.disabled)
     return
   const text = draft.value.trim()
-  const files = attachments.value.length > 0 ? [...attachments.value] : undefined
+  const files = attachments.value.length > 0
+    ? attachments.value.map(({ previewUrl, ...rest }) => {
+        revokePreviewUrl(previewUrl)
+        return rest
+      })
+    : undefined
   draft.value = ''
   attachments.value = []
   void nextTick(autoResize)
@@ -91,8 +101,15 @@ function onFileChange(event: Event): void {
 }
 
 function removeAttachment(id: string): void {
+  const target = attachments.value.find(a => a.id === id)
+  revokePreviewUrl(target?.previewUrl)
   attachments.value = attachments.value.filter(a => a.id !== id)
 }
+
+onBeforeUnmount(() => {
+  for (const item of attachments.value)
+    revokePreviewUrl(item.previewUrl)
+})
 
 function startVoice(): void {
   voice.start(locale.value, t('composer.voiceSampleTranscript'))

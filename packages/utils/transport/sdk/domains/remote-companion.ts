@@ -39,6 +39,7 @@ export interface ActivePairingSession {
   expiresAt: number
   lanUrl?: string
   relayUrl?: string
+  relayToken?: string
 }
 
 export interface RemoteCompanionState {

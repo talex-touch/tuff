@@ -1,4 +1,13 @@
 import type { CompanionStreamEvent, HumanInboxItem, PairingPayload } from '@/protocol/types'
+import {
+  decryptCompanionFrame,
+  deriveCompanionSessionKey,
+  encryptCompanionFrame,
+  formatKeyFingerprint,
+  generateCompanionKeyPair,
+  type CompanionEncryptedFrame,
+  type CompanionHello,
+} from '@talex-touch/utils/remote-companion'
 import { describe, expect, it, vi } from 'vitest'
 import { CompanionProtocolError } from '@/protocol/types'
 import { LiveCompanionClient } from '@/services/companion-client'
@@ -95,18 +104,25 @@ describe('MockHostEngine orchestration & safety invariants', () => {
   })
 })
 
-describe('LiveCompanionClient transport failover & foreground resume', () => {
-  it('fails over from LAN to E2EE Relay and resumes with afterSeq cursor', async () => {
+describe('LiveCompanionClient real E2EE transport failover & foreground resume', () => {
+  it('fails over from LAN to authenticated E2EE Relay (?role=mobile&token=...) and resumes with afterSeq cursor', async () => {
+    const hostKeyPair = await generateCompanionKeyPair()
+    const roomId = 'room-failover'
+    const pairingCode = '123456'
+    const relayToken = 'relay-mobile-token-xyz'
     const openedUrls: string[] = []
-    const sentPayloads: string[] = []
+    const decryptedMethods: string[] = []
 
-    class FakeSocket {
+    class FakeEncryptedRelaySocket {
       static readonly OPEN = 1
       readyState = 0
       onopen: (() => void) | null = null
       onerror: (() => void) | null = null
       onmessage: ((e: { data: string }) => void) | null = null
       onclose: (() => void) | null = null
+      private sessionKey: CryptoKey | null = null
+      private hostSeq = 0
+      private chain: Promise<void> = Promise.resolve()
 
       constructor(public url: string) {
         openedUrls.push(url)
@@ -115,47 +131,64 @@ describe('LiveCompanionClient transport failover & foreground resume', () => {
             this.onerror?.()
           }
           else {
-            this.readyState = FakeSocket.OPEN
+            this.readyState = FakeEncryptedRelaySocket.OPEN
             this.onopen?.()
           }
         }, 5)
       }
 
       send(data: string): void {
-        sentPayloads.push(data)
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        if (parsed.kind === 'hello') {
-          this.onmessage?.({
-            data: JSON.stringify({
-              kind: 'hello_ack',
-              v: 1,
-              curve: parsed.curve,
-              publicKeyB64: 'loopback-plain',
-            }),
-          })
-          return
-        }
-        if (parsed.method === 'host.info') {
-          this.onmessage?.({
-            data: JSON.stringify({
+        this.chain = this.chain.then(async () => {
+          const parsed = JSON.parse(data) as Record<string, unknown>
+          if (parsed.kind === 'hello') {
+            const hello = parsed as unknown as CompanionHello
+            this.sessionKey = await deriveCompanionSessionKey(
+              hostKeyPair.privateKey,
+              hello.publicKeyB64,
+              hello.curve,
+              roomId,
+              pairingCode,
+            )
+            this.onmessage?.({
+              data: JSON.stringify({
+                kind: 'hello_ack',
+                v: 1,
+                curve: hostKeyPair.curve,
+                publicKeyB64: hostKeyPair.publicKeyB64,
+              }),
+            })
+            return
+          }
+
+          if (!this.sessionKey)
+            return
+          const req = await decryptCompanionFrame(this.sessionKey, parsed as unknown as CompanionEncryptedFrame)
+          decryptedMethods.push(String(req.method))
+
+          const sendHostEncrypted = async (payload: Record<string, unknown>) => {
+            this.hostSeq += 1
+            const frame = await encryptCompanionFrame(this.sessionKey!, payload, this.hostSeq, 'host')
+            this.onmessage?.({ data: JSON.stringify(frame) })
+          }
+
+          if (req.method === 'host.info') {
+            await sendHostEncrypted({
               kind: 'rpc_response',
-              id: parsed.id,
+              id: req.id,
               ok: true,
               result: {
                 hostId: 'h1',
                 hostName: 'Desktop Host',
                 platform: 'darwin',
                 protocolVersion: 1,
-                publicKeyFingerprint: 'AA11-BB22-CC33-DD44',
+                publicKeyFingerprint: formatKeyFingerprint(hostKeyPair.publicKeyB64),
               },
-            }),
-          })
-        }
-        else if (parsed.method === 'sessions.subscribe') {
-          const afterSeq = Number((parsed.params as Record<string, unknown> | undefined)?.afterSeq ?? 0)
-          if (afterSeq > 0) {
-            this.onmessage?.({
-              data: JSON.stringify({
+            })
+          }
+          else if (req.method === 'sessions.subscribe') {
+            const afterSeq = Number((req.params as Record<string, unknown> | undefined)?.afterSeq ?? 0)
+            if (afterSeq > 0) {
+              await sendHostEncrypted({
                 kind: 'stream_event',
                 event: {
                   seq: 55,
@@ -164,22 +197,20 @@ describe('LiveCompanionClient transport failover & foreground resume', () => {
                   type: 'message_delta',
                   payload: { messageId: 'm1', delta: 'resumed' },
                 },
-              }),
-            })
-          }
-          this.onmessage?.({
-            data: JSON.stringify({
+              })
+            }
+            await sendHostEncrypted({
               kind: 'rpc_response',
-              id: parsed.id,
+              id: req.id,
               ok: true,
               result: {
                 subscribed: true,
                 afterSeq,
                 latestSeq: afterSeq > 0 ? 55 : 0,
               },
-            }),
-          })
-        }
+            })
+          }
+        })
       }
 
       close(): void {
@@ -187,44 +218,70 @@ describe('LiveCompanionClient transport failover & foreground resume', () => {
       }
     }
 
-    vi.stubGlobal('WebSocket', FakeSocket)
+    vi.stubGlobal('WebSocket', FakeEncryptedRelaySocket)
 
     const payload: PairingPayload = {
       v: 1,
       hostId: 'h1',
       hostName: 'Desktop Host',
-      platform: 'macos',
-      lanUrl: 'ws://192.168.1.99:47921',
+      platform: 'darwin',
+      lanUrl: 'ws://192.168.1.99:43120/companion',
       relayUrl: 'wss://relay.tuff.tagzxia.com',
-      roomId: 'room-failover',
-      hostPublicKeyB64: 'loopback-plain',
-      pairingCode: '123456',
+      relayToken,
+      roomId,
+      hostPublicKeyB64: hostKeyPair.publicKeyB64,
+      pairingCode,
       expiresAt: Date.now() + 60_000,
     }
 
     const client = new LiveCompanionClient({
       payload,
-      allowPlainLoopback: true,
-      webSocketFactory: url => new FakeSocket(url) as unknown as WebSocket,
+      webSocketFactory: url => new FakeEncryptedRelaySocket(url) as unknown as WebSocket,
     })
 
     const info = await client.connect()
     expect(info.transportMode).toBe('relay')
-    expect(openedUrls[0]).toBe('ws://192.168.1.99:47921')
-    expect(openedUrls[1]).toBe('wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-failover')
+    expect(info.keyFingerprint).toBe(formatKeyFingerprint(hostKeyPair.publicKeyB64))
+    expect(openedUrls[0]).toBe('ws://192.168.1.99:43120/companion')
+    expect(openedUrls[1]).toBe(
+      `wss://relay.tuff.tagzxia.com/api/v1/companion/relay/${roomId}?role=mobile&token=${relayToken}`,
+    )
 
     // Secret vault resolve must be rejected client-side before sending any wire frame
     await expect(client.request('inbox.resolve', {
       itemId: 'vault-1',
       kind: 'secret_vault_handoff',
       decision: 'approve',
-    })).rejects.toThrowError(/desktop-only/i)
+    })).rejects.toThrowError(/DESKTOP_ONLY_SECRET_VAULT/)
 
     const resumed = await client.resumeForeground(42)
     expect(resumed.replayed).toBe(1)
-    expect(sentPayloads.some(p => p.includes('"sessions.subscribe"') && p.includes('"afterSeq":42'))).toBe(true)
+    expect(resumed.events[0]?.seq).toBe(55)
+    expect(decryptedMethods).toEqual(['host.info', 'sessions.subscribe', 'sessions.subscribe'])
 
     client.disconnect()
     vi.unstubAllGlobals()
+  })
+
+  it('fails clearly with COMPANION_RELAY_TOKEN_MISSING when relay endpoint has no relayToken', async () => {
+    const hostKeyPair = await generateCompanionKeyPair()
+    const client = new LiveCompanionClient({
+      payload: {
+        v: 1,
+        hostId: 'h1',
+        hostName: 'Desktop Host',
+        platform: 'darwin',
+        relayUrl: 'wss://relay.tuff.tagzxia.com/api/v1/companion/relay/room-no-tok',
+        roomId: 'room-no-tok',
+        hostPublicKeyB64: hostKeyPair.publicKeyB64,
+        pairingCode: '123456',
+        expiresAt: Date.now() + 60_000,
+      },
+      transportPreference: 'relay',
+    })
+
+    await expect(client.connect()).rejects.toMatchObject({
+      code: 'COMPANION_RELAY_TOKEN_MISSING',
+    })
   })
 })

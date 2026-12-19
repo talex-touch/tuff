@@ -40,4 +40,58 @@ describe('useMobileViewport keyboard & foreground resume', () => {
     expect(onForegroundResume).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
+
+  it('registers singleton viewport and visibility listeners once across multiple consumers and cleans up on last unmount', () => {
+    const addWinSpy = vi.spyOn(window, 'addEventListener')
+    const removeWinSpy = vi.spyOn(window, 'removeEventListener')
+    const addDocSpy = vi.spyOn(document, 'addEventListener')
+    const removeDocSpy = vi.spyOn(document, 'removeEventListener')
+
+    const onResumeA = vi.fn()
+    const onResumeB = vi.fn()
+
+    const HostA = defineComponent({
+      setup() {
+        useMobileViewport({ onForegroundResume: onResumeA })
+        return () => h('div')
+      },
+    })
+    const HostB = defineComponent({
+      setup() {
+        useMobileViewport({ onForegroundResume: onResumeB })
+        return () => h('div')
+      },
+    })
+
+    const wrapperA = mount(HostA)
+    const wrapperB = mount(HostB)
+
+    const resizeAdds = addWinSpy.mock.calls.filter(([evt]) => evt === 'resize')
+    const visAdds = addDocSpy.mock.calls.filter(([evt]) => evt === 'visibilitychange')
+    expect(resizeAdds).toHaveLength(1)
+    expect(visAdds).toHaveLength(1)
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(onResumeA).toHaveBeenCalledTimes(1)
+    expect(onResumeB).toHaveBeenCalledTimes(1)
+
+    // Unmounting first consumer keeps singleton listeners alive for second consumer
+    wrapperA.unmount()
+    expect(removeWinSpy.mock.calls.filter(([evt]) => evt === 'resize')).toHaveLength(0)
+
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(onResumeA).toHaveBeenCalledTimes(1)
+    expect(onResumeB).toHaveBeenCalledTimes(2)
+
+    // Unmounting last consumer tears down all singleton listeners
+    wrapperB.unmount()
+    expect(removeWinSpy.mock.calls.filter(([evt]) => evt === 'resize')).toHaveLength(1)
+    expect(removeDocSpy.mock.calls.filter(([evt]) => evt === 'visibilitychange')).toHaveLength(1)
+
+    addWinSpy.mockRestore()
+    removeWinSpy.mockRestore()
+    addDocSpy.mockRestore()
+    removeDocSpy.mockRestore()
+  })
 })

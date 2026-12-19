@@ -86,7 +86,6 @@ export function validateOpaqueRelayFrame(data: string | ArrayBuffer | ArrayBuffe
 export class CompanionRelayRoom {
   private readonly peers = new Map<CompanionRelayRole, RoomPeer>()
   private readonly tokens = new Map<string, RelayMembership>()
-  private readonly ring = new OpaqueCompanionFrameRing()
   private readonly limiter = new CompanionRelayRateLimiter()
 
   constructor(private readonly state: DurableObjectState, private readonly env: CompanionRelayEnvironment) {
@@ -110,15 +109,14 @@ export class CompanionRelayRoom {
     server.accept()
     const peer: RoomPeer = { role, socket: server, token }
     this.peers.set(role, peer)
-    for (const frame of this.ring.recent(Date.now(), role)) {
-      try { server.send(frame.data) } catch { break }
-    }
+    // Do NOT replay stale buffered frames on accept(): reconnecting peers must complete a fresh
+    // E2EE hello/hello_ack handshake first, after which sessions.subscribe(afterSeq) performs
+    // authoritative post-handshake event replay on the Desktop host.
     server.addEventListener('message', (event) => {
       const data = event.data as string | ArrayBuffer | ArrayBufferView
       try { validateOpaqueRelayFrame(data) } catch { server.close(1009, 'frame too large'); return }
       if (!this.limiter.allow(token)) { server.close(1013, 'rate limit'); return }
       const forwardable = toForwardableData(data)
-      this.ring.push(forwardable, role)
       const other = role === 'host' ? this.peers.get('mobile') : this.peers.get('host')
       if (other?.socket.readyState === WebSocket.OPEN) {
         try { other.socket.send(forwardable) } catch { /* peer disconnected */ }

@@ -1,7 +1,7 @@
 import type { DiffSummaryPayload } from '@/protocol/types'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import MobileComposer from '@/components/MobileComposer.vue'
 import MobileDiffCard from '@/components/MobileDiffCard.vue'
@@ -110,6 +110,44 @@ describe('Mobile Companion UI Components & Views', () => {
       content: 'Prioritize LRU eviction first',
       mode: 'steer',
     })
+  })
+
+  it('MobileComposer revokes attachment preview object URLs on remove, send, and unmount', async () => {
+    let counter = 0
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mock-${++counter}`)
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    const wrapper = mount(MobileComposer, {
+      props: { streaming: false },
+      global: { plugins: [i18n] },
+    })
+
+    const attachFile = async (name: string) => {
+      const fileInput = wrapper.find('input[type="file"]')
+      const file = new File(['img'], name, { type: 'image/png' })
+      Object.defineProperty(fileInput.element, 'files', { value: [file], configurable: true })
+      await fileInput.trigger('change')
+    }
+
+    // 1. Remove revokes object URL
+    await attachFile('first.png')
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    const removeBtn = wrapper.find('button[aria-label*="Remove"], button[aria-label*="移除"]')
+    await removeBtn.trigger('click')
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-1')
+
+    // 2. Send revokes object URL and strips stale blob URL
+    await attachFile('second.png')
+    await wrapper.find('[data-testid="composer-send-btn"]').trigger('click')
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-2')
+
+    // 3. Unmount revokes any remaining draft attachment URL
+    await attachFile('third.png')
+    wrapper.unmount()
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-3')
+
+    createSpy.mockRestore()
+    revokeSpy.mockRestore()
   })
 
   it('InboxView enforces Secret Vault desktop-only guard and resolves worker_ask choices', async () => {

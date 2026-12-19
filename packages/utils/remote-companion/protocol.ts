@@ -8,6 +8,7 @@ export interface PairingPayload {
   platform: CompanionPlatform
   lanUrl?: string
   relayUrl?: string
+  relayToken?: string
   roomId: string
   hostPublicKeyB64: string
   pairingCode: string
@@ -123,8 +124,90 @@ export interface CompanionHelloAck {
 }
 
 const PAIRING_URI_PREFIX = 'tuff://pair'
+const OFFICIAL_UNIVERSAL_LINK_HOST = 'tuff.tagzxia.com'
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/
+
+export interface ParsePairingUriOptions {
+  /** Allow returning expired payloads for UI preview only; callers must still block connecting. */
+  allowExpired?: boolean
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  return normalized === '127.0.0.1' || normalized === 'localhost' || normalized === '::1'
+}
+
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (isLoopbackHost(normalized) || normalized.endsWith('.local')) return true
+  if (normalized.startsWith('fc') || normalized.startsWith('fd') || normalized.startsWith('fe80:')) return true
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(normalized)
+  if (!ipv4) return false
+  const octets = ipv4.slice(1).map(Number)
+  if (octets.some((octet) => octet < 0 || octet > 255)) return false
+  const [a, b] = octets
+  if (a === 10 || a === 127) return true
+  if (a === 192 && b === 168) return true
+  if (a === 172 && b! >= 16 && b! <= 31) return true
+  if (a === 169 && b === 254) return true
+  return false
+}
+
+export function validateCompanionLanUrl(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error('PAIRING_PAYLOAD_INVALID_LANURL')
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    throw new Error('PAIRING_PAYLOAD_INVALID_LANURL')
+  }
+  if (!isPrivateOrLoopbackHost(parsed.hostname)) {
+    throw new Error('PAIRING_PAYLOAD_INVALID_LANURL')
+  }
+  return url
+}
+
+export function validateCompanionRelayUrl(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error('PAIRING_PAYLOAD_INVALID_RELAYURL')
+  }
+  const isSecure = parsed.protocol === 'wss:'
+  const isLoopbackWs = parsed.protocol === 'ws:' && isLoopbackHost(parsed.hostname)
+  if (!isSecure && !isLoopbackWs) {
+    throw new Error('PAIRING_PAYLOAD_INVALID_RELAYURL')
+  }
+  return url
+}
+
+export function buildCompanionRelayUrl(
+  relayUrl: string,
+  roomId: string,
+  role: CompanionSender,
+  token: string
+): string {
+  const validated = validateCompanionRelayUrl(relayUrl.trim())
+  const normalizedToken = token.trim()
+  if (!normalizedToken) throw new Error('COMPANION_RELAY_TOKEN_MISSING')
+  const parsed = new URL(validated)
+  const cleanPath = parsed.pathname.replace(/\/+$/g, '')
+  const encodedRoom = encodeURIComponent(roomId)
+  if (!cleanPath.includes(`/api/v1/companion/relay/${encodedRoom}`) && !cleanPath.includes(`/api/v1/companion/relay/${roomId}`)) {
+    if (cleanPath.endsWith('/api/v1/companion/relay')) {
+      parsed.pathname = `${cleanPath}/${encodedRoom}`
+    } else if (!cleanPath || cleanPath === '/') {
+      parsed.pathname = `/api/v1/companion/relay/${encodedRoom}`
+    }
+  }
+  parsed.searchParams.set('role', role)
+  parsed.searchParams.set('token', normalizedToken)
+  return parsed.toString()
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -152,7 +235,7 @@ function assertString(value: unknown, field: string, maxLength = 256): string {
   return value
 }
 
-function assertPairingPayload(value: unknown): PairingPayload {
+function assertPairingPayload(value: unknown, options: ParsePairingUriOptions = {}): PairingPayload {
   if (!isRecord(value) || value.v !== 1) throw new Error('PAIRING_PAYLOAD_INVALID_VERSION')
   const platform = value.platform
   if (platform !== 'darwin' && platform !== 'win32' && platform !== 'linux') {
@@ -174,10 +257,16 @@ function assertPairingPayload(value: unknown): PairingPayload {
   if (!Number.isSafeInteger(payload.expiresAt) || payload.expiresAt <= 0) {
     throw new Error('PAIRING_PAYLOAD_INVALID_EXPIRY')
   }
-  for (const field of ['lanUrl', 'relayUrl'] as const) {
-    if (value[field] !== undefined) payload[field] = assertString(value[field], field, 2048)
+  if (value.lanUrl !== undefined) {
+    payload.lanUrl = validateCompanionLanUrl(assertString(value.lanUrl, 'lanUrl', 2048))
   }
-  if (payload.expiresAt <= Date.now()) throw new Error('PAIRING_PAYLOAD_EXPIRED')
+  if (value.relayUrl !== undefined) {
+    payload.relayUrl = validateCompanionRelayUrl(assertString(value.relayUrl, 'relayUrl', 2048))
+  }
+  if (value.relayToken !== undefined) {
+    payload.relayToken = assertString(value.relayToken, 'relayToken', 512)
+  }
+  if (!options.allowExpired && payload.expiresAt <= Date.now()) throw new Error('PAIRING_PAYLOAD_EXPIRED')
   return payload
 }
 
@@ -187,15 +276,23 @@ export function encodePairingUri(payload: PairingPayload): string {
   return `${PAIRING_URI_PREFIX}?d=${encodeBase64Url(encoded)}`
 }
 
-export function parsePairingUri(uri: string): PairingPayload {
+export function parsePairingUri(uri: string, options: ParsePairingUriOptions = {}): PairingPayload {
   if (typeof uri !== 'string' || uri.length > 8192) throw new Error('PAIRING_URI_INVALID')
   let parsed: URL
   try {
-    parsed = new URL(uri)
+    parsed = new URL(uri.trim())
   } catch {
     throw new Error('PAIRING_URI_INVALID')
   }
-  if (parsed.protocol !== 'tuff:' || parsed.hostname !== 'pair' || (parsed.pathname !== '' && parsed.pathname !== '/')) {
+  const isCustomScheme =
+    parsed.protocol === 'tuff:' &&
+    parsed.hostname === 'pair' &&
+    (parsed.pathname === '' || parsed.pathname === '/')
+  const isOfficialUniversalLink =
+    parsed.protocol === 'https:' &&
+    parsed.hostname === OFFICIAL_UNIVERSAL_LINK_HOST &&
+    (parsed.pathname === '/pair' || parsed.pathname === '/pair/')
+  if (!isCustomScheme && !isOfficialUniversalLink) {
     throw new Error('PAIRING_URI_INVALID_SCHEME')
   }
   const keys = [...parsed.searchParams.keys()]
@@ -203,7 +300,7 @@ export function parsePairingUri(uri: string): PairingPayload {
   const encoded = parsed.searchParams.get('d')
   if (!encoded) throw new Error('PAIRING_URI_INVALID_DATA')
   try {
-    return assertPairingPayload(JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded))))
+    return assertPairingPayload(JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded))), options)
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('PAIRING_')) throw error
     throw new Error('PAIRING_URI_INVALID_DATA')

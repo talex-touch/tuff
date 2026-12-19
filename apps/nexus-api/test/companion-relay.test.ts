@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import pairingPost from '../server/api/v1/companion/pairing.post'
 import { createAppToken } from '../server/utils/auth'
 import {
   COMPANION_RELAY_MAX_FRAME_BYTES,
   CompanionRelayRateLimiter,
+  CompanionRelayRoom,
   OpaqueCompanionFrameRing,
   validateOpaqueRelayFrame
 } from '../server/utils/companionRelay'
@@ -111,5 +112,117 @@ describe('POST /api/v1/companion/pairing room hijack & auth hardening', () => {
       'host',
       'mobile'
     ])
+  })
+})
+
+describe('CompanionRelayRoom blind forwarding without pre-handshake replay collision', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('forwards live opaque frames between host and mobile without dumping stale frames on reconnect', async () => {
+    class MockRelaySocket {
+      readyState = 1
+      readonly sent: Array<string | ArrayBuffer> = []
+      private readonly listeners = new Map<string, Set<(event: { data?: unknown }) => void>>()
+
+      accept(): void {}
+
+      send(data: string | ArrayBuffer): void {
+        this.sent.push(data)
+      }
+
+      close(): void {
+        this.readyState = 3
+        for (const fn of this.listeners.get('close') ?? []) fn({})
+      }
+
+      addEventListener(type: string, listener: (event: { data?: unknown }) => void): void {
+        const set = this.listeners.get(type) ?? new Set()
+        set.add(listener)
+        this.listeners.set(type, set)
+      }
+
+      emitMessage(data: string | ArrayBuffer): void {
+        for (const fn of this.listeners.get('message') ?? []) fn({ data })
+      }
+    }
+
+    const createdServers: MockRelaySocket[] = []
+    class MockWebSocketPair {
+      0: MockRelaySocket
+      1: MockRelaySocket
+      constructor() {
+        const client = new MockRelaySocket()
+        const server = new MockRelaySocket()
+        createdServers.push(server)
+        this[0] = client
+        this[1] = server
+      }
+    }
+
+    vi.stubGlobal('WebSocketPair', MockWebSocketPair)
+    vi.stubGlobal('WebSocket', { OPEN: 1 })
+    const OrigResponse = globalThis.Response
+    vi.stubGlobal(
+      'Response',
+      class extends OrigResponse {
+        constructor(body?: BodyInit | null, init?: ResponseInit & { webSocket?: unknown }) {
+          super(body, init?.status === 101 ? { ...init, status: 200 } : init)
+        }
+      }
+    )
+
+    const room = new CompanionRelayRoom({} as never, {})
+    const hostToken = 'host-token-1234567890'
+    const mobileToken = 'mobile-token-1234567890'
+    const expiresAt = Date.now() + 60_000
+
+    await room.fetch(
+      new Request('https://companion-relay/membership', {
+        method: 'POST',
+        body: JSON.stringify({ token: hostToken, role: 'host', expiresAt })
+      })
+    )
+    await room.fetch(
+      new Request('https://companion-relay/membership', {
+        method: 'POST',
+        body: JSON.stringify({ token: mobileToken, role: 'mobile', expiresAt })
+      })
+    )
+
+    // Host connects and emits an opaque frame while mobile is offline (stale frame)
+    await room.fetch(
+      new Request(`https://companion-relay/ws?role=host&token=${hostToken}`, {
+        headers: { Upgrade: 'websocket' }
+      })
+    )
+    const hostServerSocket = createdServers[0]!
+    hostServerSocket.emitMessage('{"v":1,"iv":"stale","ct":"stale","seq":1,"sender":"host"}')
+
+    // Mobile connects -> must receive ZERO stale pre-handshake frames on accept()
+    await room.fetch(
+      new Request(`https://companion-relay/ws?role=mobile&token=${mobileToken}`, {
+        headers: { Upgrade: 'websocket' }
+      })
+    )
+    const mobileServerSocket1 = createdServers[1]!
+    expect(mobileServerSocket1.sent).toEqual([])
+
+    // Live handshake & frames forward cleanly between peers
+    mobileServerSocket1.emitMessage('{"kind":"hello","v":1}')
+    expect(hostServerSocket.sent).toEqual(['{"kind":"hello","v":1}'])
+    hostServerSocket.emitMessage('{"kind":"hello_ack","v":1}')
+    expect(mobileServerSocket1.sent).toEqual(['{"kind":"hello_ack","v":1}'])
+
+    // Mobile disconnects and reconnects -> still receives ZERO stale pre-handshake frames
+    mobileServerSocket1.close()
+    await room.fetch(
+      new Request(`https://companion-relay/ws?role=mobile&token=${mobileToken}`, {
+        headers: { Upgrade: 'websocket' }
+      })
+    )
+    const mobileServerSocket2 = createdServers[2]!
+    expect(mobileServerSocket2.sent).toEqual([])
   })
 })

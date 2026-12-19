@@ -14,7 +14,7 @@ import { useTheme } from '@/composables/useMobileTheme'
 import { setAppLocale } from '@/i18n'
 import { triggerHapticImpact } from '@/platform/native-bridge'
 import { isPairingExpired, parsePairingUri } from '@/protocol/pairing'
-import { buildLoopbackPairingPayload } from '@/services/companion-client'
+import { buildManualLanPairingPayload } from '@/services/companion-client'
 import { useCompanionStore } from '@/stores/companion'
 import '@talex-touch/tuffex-ai/miko/style.css'
 import '@talex-touch/tuffex-fx/touch-surface/style.css'
@@ -29,6 +29,8 @@ const pairingInput = ref('')
 const showManualLan = ref(false)
 const manualLanUrl = ref('')
 const manualCode = ref('')
+const manualPublicKey = ref('')
+const manualRoomId = ref('')
 const connecting = ref(false)
 const errorMessage = ref('')
 const pasteInputWrapperRef = ref<HTMLElement | null>(null)
@@ -57,7 +59,7 @@ const parsedPreview = computed<{ payload: PairingPayload | null, expired: boolea
   if (!raw)
     return { payload: null, expired: false }
   try {
-    const payload = parsePairingUri(raw)
+    const payload = parsePairingUri(raw, { allowExpired: true })
     return { payload, expired: isPairingExpired(payload) }
   }
   catch {
@@ -130,7 +132,9 @@ async function connectManualLan(): Promise<void> {
   errorMessage.value = ''
   const url = manualLanUrl.value.trim()
   const code = manualCode.value.trim()
-  if (!url || !code) {
+  const hostPubKey = manualPublicKey.value.trim()
+  const roomId = manualRoomId.value.trim() || undefined
+  if (!url || !code || !hostPubKey) {
     errorMessage.value = t('pairing.errorManualMissing')
     return
   }
@@ -138,8 +142,8 @@ async function connectManualLan(): Promise<void> {
   connecting.value = true
   try {
     await triggerHapticImpact('medium', store.hapticsEnabled)
-    const payload = buildLoopbackPairingPayload(url, code)
-    const sessionId = await store.connectLive(payload, { allowPlainLoopback: true })
+    const payload = buildManualLanPairingPayload(url, code, hostPubKey, roomId)
+    const sessionId = await store.connectLive(payload)
     await router.push({ name: 'session', params: { id: sessionId } })
   }
   catch (error) {
@@ -298,6 +302,10 @@ async function enterLiveDemo(): Promise<void> {
           <div>
             <label class="block text-xs text-tx-subtle mb-1">{{ t('pairing.pairingCodeLabel') }}</label>
             <TxInput v-model="manualCode" :placeholder="t('pairing.pairingCodePlaceholder')" />
+          </div>
+          <div>
+            <label class="block text-xs text-tx-subtle mb-1">{{ t('pairing.hostPubKeyLabel') }}</label>
+            <TxInput v-model="manualPublicKey" :placeholder="t('pairing.hostPubKeyPlaceholder')" />
           </div>
           <TxButton
             variant="secondary"

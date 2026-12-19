@@ -17,7 +17,7 @@ import type {
   CompanionStreamEvent,
   PairingPayload
 } from './protocol'
-import { isCompanionEncryptedFrame } from './protocol'
+import { buildCompanionRelayUrl, isCompanionEncryptedFrame } from './protocol'
 
 type WebSocketLike = {
   readyState: number
@@ -142,8 +142,25 @@ export class RemoteCompanionClient {
   }
 
   private async connectInternal(): Promise<void> {
-    const urls = [this.pairing.lanUrl, this.pairing.relayUrl].filter((url): url is string => Boolean(url))
+    const urls: string[] = []
     let lastError: unknown
+    if (this.pairing.lanUrl) {
+      urls.push(this.pairing.lanUrl)
+    }
+    if (this.pairing.relayUrl) {
+      if (this.pairing.relayToken) {
+        urls.push(
+          buildCompanionRelayUrl(
+            this.pairing.relayUrl,
+            this.pairing.roomId,
+            'mobile',
+            this.pairing.relayToken
+          )
+        )
+      } else {
+        lastError = new Error('COMPANION_RELAY_TOKEN_MISSING')
+      }
+    }
     for (const url of urls) {
       try {
         await this.connectTo(url)

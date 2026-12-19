@@ -25,6 +25,7 @@ import type {
   SessionStatus,
 } from '@/protocol/types'
 import {
+  assertValidLanUrl,
   buildRelayWebSocketUrl,
   formatHostKeyFingerprint,
 } from '@/protocol/pairing'
@@ -61,8 +62,6 @@ export interface LiveCompanionOptions {
   transportPreference?: CompanionTransportPreference
   connectTimeoutMs?: number
   rpcTimeoutMs?: number
-  /** Allow loopback plaintext JSON-RPC when `hostPublicKeyB64` is `'loopback-plain'` for unit tests. */
-  allowPlainLoopback?: boolean
   webSocketFactory?: (url: string) => WebSocket
 }
 
@@ -360,7 +359,6 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private readonly preference: CompanionTransportPreference
   private readonly connectTimeoutMs: number
   private readonly rpcTimeoutMs: number
-  private readonly allowPlainLoopback: boolean
   private readonly wsFactory: (url: string) => WebSocket
 
   private ws: WebSocket | null = null
@@ -387,7 +385,6 @@ export class LiveCompanionClient implements CompanionTransportClient {
     this.preference = options.transportPreference ?? 'auto'
     this.connectTimeoutMs = options.connectTimeoutMs ?? 4500
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 12_000
-    this.allowPlainLoopback = options.allowPlainLoopback ?? false
     this.wsFactory = options.webSocketFactory ?? (url => new WebSocket(url))
   }
 
@@ -404,14 +401,14 @@ export class LiveCompanionClient implements CompanionTransportClient {
     this.clearReconnectTimer()
     this.emitStatus('connecting', null, null)
 
-    const endpoints = this.resolveCandidateEndpoints()
+    const { endpoints, configError } = this.resolveCandidateEndpoints()
     if (!endpoints.length) {
-      const err = new CompanionProtocolError('NO_ENDPOINT', 'No LAN or Relay endpoint available for this host.')
+      const err = configError ?? new CompanionProtocolError('NO_ENDPOINT', 'No LAN or Relay endpoint available for this host.')
       this.emitStatus('error', null, null, err.message)
       throw err
     }
 
-    let lastError: Error | null = null
+    let lastError: Error | null = configError
     for (const candidate of endpoints) {
       try {
         await this.openTransportSocket(candidate.url, candidate.mode)
@@ -557,11 +554,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
 
     const sendTask = this.sendChain.then(async () => {
       const activeSocket = this.ws
-      if (!activeSocket || activeSocket.readyState !== WS_OPEN)
-        throw new CompanionProtocolError('NOT_CONNECTED', 'Companion transport is not connected.')
-      const wirePayload = this.e2eeSession
-        ? JSON.stringify(await this.e2eeSession.encryptJson(req))
-        : JSON.stringify(req)
+      if (!activeSocket || activeSocket.readyState !== WS_OPEN || !this.e2eeSession)
+        throw new CompanionProtocolError('NOT_CONNECTED', 'Companion E2EE transport is not connected.')
+      const wirePayload = JSON.stringify(await this.e2eeSession.encryptJson(req))
       activeSocket.send(wirePayload)
     })
     this.sendChain = sendTask.catch(() => {})
@@ -806,38 +801,68 @@ export class LiveCompanionClient implements CompanionTransportClient {
     }
   }
 
-  private resolveCandidateEndpoints(): Array<{ mode: 'lan' | 'relay', url: string }> {
+  private resolveCandidateEndpoints(): {
+    endpoints: Array<{ mode: 'lan' | 'relay', url: string }>
+    configError: CompanionProtocolError | null
+  } {
     const out: Array<{ mode: 'lan' | 'relay', url: string }> = []
-    const lan = this.payload.lanUrl?.trim()
-    const relay = this.payload.relayUrl?.trim()
-      ? buildRelayWebSocketUrl(this.payload.relayUrl.trim(), this.payload.roomId)
-      : undefined
+    let configError: CompanionProtocolError | null = null
+
+    const rawLan = this.payload.lanUrl?.trim()
+    let lan: string | undefined
+    if (rawLan) {
+      try {
+        lan = assertValidLanUrl(rawLan)
+      }
+      catch (error) {
+        configError = error instanceof CompanionProtocolError
+          ? error
+          : new CompanionProtocolError('PAIRING_PAYLOAD_INVALID_LANURL', String(error))
+      }
+    }
+
+    const rawRelay = this.payload.relayUrl?.trim()
+    let relay: string | undefined
+    if (rawRelay) {
+      const relayToken = this.payload.relayToken?.trim()
+      if (!relayToken) {
+        configError = new CompanionProtocolError(
+          'COMPANION_RELAY_TOKEN_MISSING',
+          'Relay endpoint requires a pairing relayToken for authentication.',
+        )
+      }
+      else {
+        try {
+          relay = buildRelayWebSocketUrl(rawRelay, this.payload.roomId, relayToken)
+        }
+        catch (error) {
+          configError = error instanceof CompanionProtocolError
+            ? error
+            : new CompanionProtocolError('PAIRING_PAYLOAD_INVALID_RELAYURL', String(error))
+        }
+      }
+    }
 
     if (this.preference === 'lan') {
       if (lan)
         out.push({ mode: 'lan', url: lan })
-      return out
+      return { endpoints: out, configError }
     }
     if (this.preference === 'relay') {
       if (relay)
         out.push({ mode: 'relay', url: relay })
-      return out
+      return { endpoints: out, configError }
     }
     if (lan)
       out.push({ mode: 'lan', url: lan })
     if (relay)
       out.push({ mode: 'relay', url: relay })
-    return out
+    return { endpoints: out, configError }
   }
 
   private async openTransportSocket(url: string, mode: 'lan' | 'relay'): Promise<void> {
-    const usePlain = this.allowPlainLoopback && this.payload.hostPublicKeyB64 === 'loopback-plain'
-    let localKeyPair: Awaited<ReturnType<typeof generateE2EEKeyPair>> | null = null
-
-    if (!usePlain) {
-      const curve = detectCurveFromPublicKey(this.payload.hostPublicKeyB64)
-      localKeyPair = await generateE2EEKeyPair(curve)
-    }
+    const curve = detectCurveFromPublicKey(this.payload.hostPublicKeyB64)
+    const localKeyPair = await generateE2EEKeyPair(curve)
 
     this.e2eeSession = null
     this.sendChain = Promise.resolve()
@@ -876,8 +901,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
           v: 1,
           roomId: this.payload.roomId,
           pairingCode: this.payload.pairingCode,
-          curve: localKeyPair?.curve ?? 'X25519',
-          publicKeyB64: localKeyPair?.publicKeyB64 ?? 'loopback-plain',
+          curve: localKeyPair.curve,
+          publicKeyB64: localKeyPair.publicKeyB64,
           sender: 'mobile',
         }
         try {
@@ -894,7 +919,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
 
       ws.onmessage = (event) => {
         if (!handshakeComplete) {
-          void this.handleHandshakeAck(event.data, localKeyPair, usePlain)
+          void this.handleHandshakeAck(event.data, localKeyPair)
             .then(() => {
               handshakeComplete = true
               finish()
@@ -922,8 +947,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
 
   private async handleHandshakeAck(
     rawData: unknown,
-    localKeyPair: Awaited<ReturnType<typeof generateE2EEKeyPair>> | null,
-    usePlain: boolean,
+    localKeyPair: Awaited<ReturnType<typeof generateE2EEKeyPair>>,
   ): Promise<void> {
     const text = decodeSocketData(rawData)
     let parsed: unknown
@@ -939,12 +963,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
       throw new CompanionProtocolError('HANDSHAKE_REJECTED', 'Host rejected companion hello handshake.')
     }
 
-    if (usePlain) {
-      this.e2eeSession = null
-      return
-    }
-
-    if (!localKeyPair || ack.curve !== localKeyPair.curve || ack.publicKeyB64 !== this.payload.hostPublicKeyB64) {
+    if (ack.curve !== localKeyPair.curve || ack.publicKeyB64 !== this.payload.hostPublicKeyB64) {
       throw new CompanionProtocolError(
         'HOST_KEY_MISMATCH',
         'Host public key or curve does not match the paired QR identity.',
@@ -962,20 +981,13 @@ export class LiveCompanionClient implements CompanionTransportClient {
 
   private async handleIncomingMessage(rawData: unknown): Promise<void> {
     try {
+      if (!this.e2eeSession)
+        return
       const text = decodeSocketData(rawData)
       const parsed = JSON.parse(text) as unknown
-      let decoded: Record<string, unknown>
-
-      if (this.e2eeSession) {
-        if (!isE2EEFrame(parsed))
-          return
-        decoded = await this.e2eeSession.decryptJson<Record<string, unknown>>(parsed)
-      }
-      else {
-        if (!isRecord(parsed))
-          return
-        decoded = parsed
-      }
+      if (!isE2EEFrame(parsed))
+        return
+      const decoded = await this.e2eeSession.decryptJson<Record<string, unknown>>(parsed)
 
       // RPC response envelope (`kind === 'rpc_response'` or `{ id, ok }`)
       if (
@@ -1157,16 +1169,31 @@ function decodeSocketData(rawData: unknown): string {
   return String(rawData)
 }
 
-export function buildLoopbackPairingPayload(hostUrl: string, pairingCode: string, hostPublicKeyB64?: string): PairingPayload {
+export function buildManualLanPairingPayload(
+  hostUrl: string,
+  pairingCode: string,
+  hostPublicKeyB64: string,
+  roomId?: string,
+): PairingPayload {
+  const validatedLanUrl = assertValidLanUrl(hostUrl)
+  const cleanKey = hostPublicKeyB64.trim()
+  if (!cleanKey) {
+    throw new CompanionProtocolError(
+      'MISSING_HOST_PUBLIC_KEY',
+      'A valid Host Public Key is required for E2EE manual LAN pairing.',
+    )
+  }
+  // Validates curve length (32B X25519 or 65B P-256) eagerly before attempting connection.
+  detectCurveFromPublicKey(cleanKey)
   return {
     v: 1,
-    hostId: `loopback-${hostUrl.replace(/[^a-z0-9]/gi, '').slice(-12) || 'local'}`,
+    hostId: `lan-${validatedLanUrl.replace(/[^a-z0-9]/gi, '').slice(-12) || 'local'}`,
     hostName: 'Local Tuff Host',
     platform: 'darwin',
-    lanUrl: hostUrl,
-    roomId: `local-${pairingCode || 'dev'}`,
-    hostPublicKeyB64: hostPublicKeyB64 || 'loopback-plain',
-    pairingCode: pairingCode || '000000',
+    lanUrl: validatedLanUrl,
+    roomId: roomId?.trim() || `local-${pairingCode.trim() || 'dev'}`,
+    hostPublicKeyB64: cleanKey,
+    pairingCode: pairingCode.trim(),
     expiresAt: Date.now() + 3_600_000,
   }
 }

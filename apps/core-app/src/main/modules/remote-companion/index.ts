@@ -31,10 +31,20 @@ import {
   setSecureStoreValue
 } from '../../utils/secure-store'
 import { BaseModule } from '../abstract-base-module'
+import { getAuthToken } from '../auth'
+import { getNetworkService } from '../network'
+import { getRuntimeNexusBaseUrl } from '../nexus/runtime-base'
 import { useMainStorage, waitForMainStorageReady } from '../storage'
-import { startCompanionServer, type CompanionServerHandle } from './companion-server'
-import { createOrchestrationSessionAdapter } from './session-adapter'
+import {
+  createCompanionSessionEngine,
+  startCompanionServer,
+  type CompanionEngineOptions,
+  type CompanionServerHandle,
+  type CompanionSessionEngine
+} from './companion-server'
+import { CompanionRelayClient, type CompanionRelayClientOptions } from './relay-client'
 import { assertHostOwned } from './security'
+import { createOrchestrationSessionAdapter } from './session-adapter'
 import {
   DEFAULT_REMOTE_COMPANION_SETTINGS,
   normalizeRemoteCompanionSettings,
@@ -49,6 +59,14 @@ import {
 const remoteCompanionLog = createLogger('remote-companion')
 const PAIRED_DEVICES_REF = 'remote-companion.paired-devices'
 const DEFAULT_PAIRING_TTL_MS = 5 * 60 * 1000
+
+export interface ProvisionedRelayRoom {
+  roomId: string
+  hostToken: string
+  mobileToken: string
+  expiresAt: number
+  relayUrl: string
+}
 
 export interface RemoteCompanionTransport {
   on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
@@ -73,6 +91,9 @@ export interface RemoteCompanionModuleDeps {
     ) => Promise<boolean>
   }
   startServer?: typeof startCompanionServer
+  createEngine?: typeof createCompanionSessionEngine
+  provisionRelayRoom?: () => Promise<ProvisionedRelayRoom>
+  createRelayClient?: (options: CompanionRelayClientOptions) => CompanionRelayClient
   listenPortOverride?: number
 }
 
@@ -125,6 +146,54 @@ function normalizePairedDevice(raw: Partial<PairedMobileDevice>): PairedMobileDe
   }
 }
 
+function resolveAbsoluteRelayWsUrl(baseUrl: string, relayUrlOrPath: string): string {
+  const resolved = new URL(relayUrlOrPath, baseUrl)
+  if (resolved.protocol === 'https:') resolved.protocol = 'wss:'
+  else if (
+    resolved.protocol === 'http:' &&
+    (resolved.hostname === '127.0.0.1' || resolved.hostname === 'localhost')
+  ) {
+    resolved.protocol = 'ws:'
+  }
+  return resolved.toString()
+}
+
+async function defaultProvisionRelayRoom(): Promise<ProvisionedRelayRoom> {
+  const token = getAuthToken()
+  if (!token) throw new Error('REMOTE_COMPANION_RELAY_AUTH_REQUIRED')
+  const baseUrl = getRuntimeNexusBaseUrl()
+  const response = await getNetworkService().requestNoRedirect<Partial<ProvisionedRelayRoom>>({
+    method: 'POST',
+    url: new URL('/api/v1/companion/pairing', baseUrl).toString(),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'content-type': 'application/json'
+    },
+    body: {},
+    timeoutMs: 10_000
+  })
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`REMOTE_COMPANION_RELAY_PROVISION_FAILED:${response.status}`)
+  }
+  const data = response.data ?? {}
+  if (
+    typeof data.roomId !== 'string' ||
+    typeof data.hostToken !== 'string' ||
+    typeof data.mobileToken !== 'string' ||
+    typeof data.relayUrl !== 'string' ||
+    typeof data.expiresAt !== 'number'
+  ) {
+    throw new Error('REMOTE_COMPANION_RELAY_PROVISION_INVALID')
+  }
+  return {
+    roomId: data.roomId,
+    hostToken: data.hostToken,
+    mobileToken: data.mobileToken,
+    expiresAt: data.expiresAt,
+    relayUrl: resolveAbsoluteRelayWsUrl(baseUrl, data.relayUrl)
+  }
+}
+
 export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('RemoteCompanion')
 
@@ -137,6 +206,9 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   private disposers: Array<() => void> = []
   private settings: RemoteCompanionSettings = { ...DEFAULT_REMOTE_COMPANION_SETTINGS }
   private server: CompanionServerHandle | null = null
+  private relayOnlyEngine: CompanionSessionEngine | null = null
+  private relayClient: CompanionRelayClient | null = null
+  private relayEndpoint: string | null = null
   private loading: Promise<void> | null = null
   private loaded = false
   private hostId = ''
@@ -163,8 +235,15 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
           setSecureStoreValue(rootPath, key, value, purpose)
       },
       startServer: deps.startServer ?? startCompanionServer,
+      createEngine: deps.createEngine ?? createCompanionSessionEngine,
+      provisionRelayRoom: deps.provisionRelayRoom ?? defaultProvisionRelayRoom,
+      createRelayClient: deps.createRelayClient ?? ((opts) => new CompanionRelayClient(opts)),
       listenPortOverride: deps.listenPortOverride
     }
+  }
+
+  private get activeEngine(): CompanionSessionEngine | null {
+    return this.server ?? this.relayOnlyEngine
   }
 
   getState(): RemoteCompanionState {
@@ -172,10 +251,13 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
       enabled: this.settings.enabled,
       lanEnabled: this.settings.lanEnabled,
       relayEnabled: this.settings.relayEnabled,
-      running: this.server !== null,
+      running:
+        this.server !== null ||
+        this.relayClient !== null ||
+        (this.settings.enabled && this.settings.relayEnabled && this.relayOnlyEngine !== null),
       port: this.server?.port ?? this.settings.port,
       endpoint: this.server?.url ?? null,
-      relayEndpoint: null,
+      relayEndpoint: this.relayEndpoint,
       hostId: this.hostId,
       hostName: os.hostname() || 'Tuff Desktop',
       keyFingerprint: this.hostKeyPair ? formatKeyFingerprint(this.hostKeyPair.publicKeyB64) : '',
@@ -191,8 +273,8 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     await this.ensureLoaded()
     this.settings.enabled = enabled === true
     await this.persistSettings()
-    if (this.settings.enabled) await this.startListener()
-    else await this.stopListener()
+    if (this.settings.enabled) await this.syncTransports()
+    else await this.stopAllTransports()
     return this.getState()
   }
 
@@ -200,8 +282,7 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     await this.ensureLoaded()
     this.settings.lanEnabled = enabled === true
     await this.persistSettings()
-    if (this.settings.enabled && this.settings.lanEnabled) await this.startListener()
-    else await this.stopListener()
+    if (this.settings.enabled) await this.syncTransports()
     return this.getState()
   }
 
@@ -209,6 +290,11 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     await this.ensureLoaded()
     this.settings.relayEnabled = enabled === true
     await this.persistSettings()
+    if (!this.settings.relayEnabled) {
+      this.stopRelayClient()
+      if (this.activePairing?.relayUrl && !this.activePairing.lanUrl) this.activePairing = null
+    }
+    if (this.settings.enabled) await this.syncTransports()
     return this.getState()
   }
 
@@ -216,39 +302,79 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     await this.ensureLoaded()
     this.settings.port = resolveRemoteCompanionPort(port)
     await this.persistSettings()
-    await this.stopListener()
-    if (this.settings.enabled && this.settings.lanEnabled) await this.startListener()
+    await this.stopLanListener()
+    if (this.settings.enabled) await this.syncTransports()
     return this.getState()
   }
 
   async createPairing(expiresInMs = DEFAULT_PAIRING_TTL_MS): Promise<ActivePairingSession> {
     await this.ensureLoaded()
-    if (!this.settings.enabled || !this.server || !this.hostKeyPair)
+    if (this.settings.enabled) await this.syncTransports()
+    const engine = this.activeEngine
+    if (!this.settings.enabled || !engine || !this.hostKeyPair) {
       throw new Error('REMOTE_COMPANION_NOT_RUNNING')
-    const roomId = randomUUID()
+    }
+
     const pairingCode = mintPairingCode()
-    const expiresAt = Date.now() + Math.max(30_000, Math.min(expiresInMs, 15 * 60 * 1000))
+    const clampedTtl = Math.max(30_000, Math.min(expiresInMs, 15 * 60 * 1000))
+    let roomId: string = randomUUID()
+    let expiresAt = Date.now() + clampedTtl
+    let relayUrl: string | undefined
+    let relayToken: string | undefined
+
+    if (this.settings.relayEnabled) {
+      const provisioned = await this.deps.provisionRelayRoom()
+      roomId = provisioned.roomId
+      expiresAt = Math.min(expiresAt, provisioned.expiresAt)
+      relayUrl = provisioned.relayUrl
+      relayToken = provisioned.mobileToken
+
+      this.stopRelayClient()
+      this.relayEndpoint = provisioned.relayUrl
+      const relayClient = this.deps.createRelayClient({
+        endpoint: provisioned.relayUrl,
+        roomId: provisioned.roomId,
+        token: provisioned.hostToken,
+        role: 'host',
+        onSocketOpen: (socket) => {
+          this.activeEngine?.attachSocket(socket, 'relay')
+        },
+        onStateChange: (state) => {
+          if (state === 'failed') {
+            remoteCompanionLog.warn('Remote companion relay socket error', { meta: { roomId } })
+          }
+        }
+      })
+      this.relayClient = relayClient
+      relayClient.connect()
+    }
+
     const payload: PairingPayload = {
       v: 1,
       hostId: this.hostId,
       hostName: os.hostname() || 'Tuff Desktop',
       platform: getPlatform(),
-      lanUrl: this.server.url,
+      ...(this.server?.url ? { lanUrl: this.server.url } : {}),
+      ...(relayUrl ? { relayUrl } : {}),
+      ...(relayToken ? { relayToken } : {}),
       roomId,
       hostPublicKeyB64: this.hostKeyPair.publicKeyB64,
       pairingCode,
       expiresAt
     }
+
     const active: ActivePairingSession = {
       roomId,
       pairingCode,
       uri: encodePairingUri(payload),
       keyFingerprint: formatKeyFingerprint(this.hostKeyPair.publicKeyB64),
       expiresAt,
-      lanUrl: this.server.url
+      ...(this.server?.url ? { lanUrl: this.server.url } : {}),
+      ...(relayUrl ? { relayUrl } : {}),
+      ...(relayToken ? { relayToken } : {})
     }
     this.activePairing = active
-    this.server.setPairing({ roomId, pairingCode, expiresAt })
+    engine.setPairing({ roomId, pairingCode, expiresAt })
     return active
   }
 
@@ -260,6 +386,7 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
       device.connected = false
       device.transport = 'offline'
       this.server?.disconnectDevice(device.publicKeyFingerprint)
+      this.relayOnlyEngine?.disconnectDevice(device.publicKeyFingerprint)
     }
     await this.persistPairedDevices()
     return this.getState()
@@ -268,14 +395,85 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
     this.registerTransportHandlers(ctx)
     void this.ensureLoaded().then(async () => {
-      if (this.settings.enabled && this.settings.lanEnabled) await this.startListener()
+      if (this.settings.enabled) await this.syncTransports()
     })
   }
 
   async onDestroy(): Promise<void> {
     for (const dispose of this.disposers) dispose()
     this.disposers = []
-    await this.stopListener()
+    await this.stopAllTransports()
+  }
+
+  private buildEngineOptions(): CompanionEngineOptions {
+    return {
+      hostId: this.hostId,
+      hostName: os.hostname() || 'Tuff Desktop',
+      platform: getPlatform(),
+      hostKeyPair: this.hostKeyPair!,
+      adapter: createOrchestrationSessionAdapter(),
+      isDeviceRevoked: (fingerprint) =>
+        this.pairedDevices.some(
+          (device) =>
+            device.publicKeyFingerprint === fingerprint && typeof device.revokedAt === 'number'
+        ),
+      onDevicePaired: ({ publicKeyB64, fingerprint, transport }) => {
+        const normalizedFp = fingerprint || formatKeyFingerprint(publicKeyB64)
+        const existing = this.pairedDevices.find(
+          (device) => device.publicKeyFingerprint === normalizedFp
+        )
+        if (existing) {
+          if (typeof existing.revokedAt === 'number') {
+            this.activeEngine?.disconnectDevice(normalizedFp)
+            return
+          }
+          existing.lastSeenAt = Date.now()
+          existing.transport = transport
+          existing.connected = true
+        } else {
+          this.pairedDevices.push({
+            id: randomUUID(),
+            name: 'Mobile device',
+            publicKeyFingerprint: normalizedFp,
+            platform: 'unknown',
+            transport,
+            connected: true,
+            pairedAt: Date.now(),
+            lastSeenAt: Date.now()
+          })
+        }
+        void this.persistPairedDevices()
+      },
+      onDeviceDisconnected: ({ fingerprint }) => {
+        const existing = this.pairedDevices.find(
+          (device) => device.publicKeyFingerprint === fingerprint
+        )
+        if (existing) {
+          existing.connected = false
+          existing.transport = 'offline'
+        }
+      },
+      onLog: (message) => remoteCompanionLog.info(message)
+    }
+  }
+
+  private async syncTransports(): Promise<void> {
+    if (!this.settings.enabled || !this.hostKeyPair) return
+    if (this.settings.lanEnabled) {
+      if (this.relayOnlyEngine) {
+        this.relayOnlyEngine.closeAllClients()
+        this.relayOnlyEngine = null
+      }
+      await this.startLanListener()
+    } else {
+      await this.stopLanListener()
+      if (this.settings.relayEnabled && !this.relayOnlyEngine) {
+        this.relayOnlyEngine = this.deps.createEngine(this.buildEngineOptions())
+      } else if (!this.settings.relayEnabled && this.relayOnlyEngine) {
+        this.relayOnlyEngine.closeAllClients()
+        this.relayOnlyEngine = null
+      }
+    }
   }
 
   private async ensureLoaded(): Promise<void> {
@@ -357,61 +555,15 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     )
   }
 
-  private async startListener(): Promise<void> {
+  private async startLanListener(): Promise<void> {
     if (this.server || !this.settings.enabled || !this.settings.lanEnabled || !this.hostKeyPair)
       return
     try {
       this.server = await this.deps.startServer({
-        hostId: this.hostId,
-        hostName: os.hostname() || 'Tuff Desktop',
-        platform: getPlatform(),
-        hostKeyPair: this.hostKeyPair,
+        ...this.buildEngineOptions(),
         port: this.deps.listenPortOverride ?? this.settings.port,
         bindAddress: '0.0.0.0',
-        advertisedHost: resolveLanAddress(),
-        adapter: createOrchestrationSessionAdapter(),
-        isDeviceRevoked: (fingerprint) =>
-          this.pairedDevices.some(
-            (device) =>
-              device.publicKeyFingerprint === fingerprint && typeof device.revokedAt === 'number'
-          ),
-        onDevicePaired: ({ publicKeyB64, fingerprint }) => {
-          const normalizedFp = fingerprint || formatKeyFingerprint(publicKeyB64)
-          const existing = this.pairedDevices.find(
-            (device) => device.publicKeyFingerprint === normalizedFp
-          )
-          if (existing) {
-            if (typeof existing.revokedAt === 'number') {
-              this.server?.disconnectDevice(normalizedFp)
-              return
-            }
-            existing.lastSeenAt = Date.now()
-            existing.transport = 'lan'
-            existing.connected = true
-          } else {
-            this.pairedDevices.push({
-              id: randomUUID(),
-              name: 'Mobile device',
-              publicKeyFingerprint: normalizedFp,
-              platform: 'unknown',
-              transport: 'lan',
-              connected: true,
-              pairedAt: Date.now(),
-              lastSeenAt: Date.now()
-            })
-          }
-          void this.persistPairedDevices()
-        },
-        onDeviceDisconnected: ({ fingerprint }) => {
-          const existing = this.pairedDevices.find(
-            (device) => device.publicKeyFingerprint === fingerprint
-          )
-          if (existing) {
-            existing.connected = false
-            existing.transport = 'offline'
-          }
-        },
-        onLog: (message) => remoteCompanionLog.info(message)
+        advertisedHost: resolveLanAddress()
       })
       this.lastError = undefined
     } catch (error) {
@@ -422,15 +574,31 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     }
   }
 
-  private async stopListener(): Promise<void> {
+  private stopRelayClient(): void {
+    const relay = this.relayClient
+    this.relayClient = null
+    this.relayEndpoint = null
+    if (relay) relay.close()
+  }
+
+  private async stopLanListener(): Promise<void> {
     const server = this.server
     this.server = null
+    if (server) await server.close()
+  }
+
+  private async stopAllTransports(): Promise<void> {
+    this.stopRelayClient()
     this.activePairing = null
+    if (this.relayOnlyEngine) {
+      this.relayOnlyEngine.closeAllClients()
+      this.relayOnlyEngine = null
+    }
+    await this.stopLanListener()
     for (const device of this.pairedDevices) {
       device.connected = false
       device.transport = 'offline'
     }
-    if (server) await server.close()
   }
 
   private registerTransportHandlers(ctx: ModuleInitContext<TalexEvents>): void {

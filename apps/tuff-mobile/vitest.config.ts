@@ -11,6 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    execArgv: ['--no-experimental-webstorage'],
     include: ['src/**/*.test.ts'],
     clearMocks: true,
     restoreMocks: true,

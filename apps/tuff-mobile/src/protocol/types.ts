@@ -18,6 +18,7 @@ export interface PairingPayload {
   platform: CompanionPlatform
   lanUrl?: string
   relayUrl?: string
+  relayToken?: string
   roomId: string
   hostPublicKeyB64: string
   pairingCode: string
@@ -272,6 +273,7 @@ export interface PairedHostRecord {
   platform: CompanionPlatform
   lanUrl?: string
   relayUrl?: string
+  relayToken?: string
   roomId: string
   hostPublicKeyB64: string
   pairingCode: string

@@ -96,6 +96,21 @@ export function mapInboxItem(
   item: OrchestrationInboxItem,
   sessionTitle: string
 ): CompanionInboxItem {
+  // Security invariant (P1 #6): Secret Vault handoffs MUST return strictly minimal redacted
+  // metadata — strip command, cwd, options, riskLevel, and all raw payload fields.
+  if (isSecretVaultInboxItem(item)) {
+    return {
+      id: item.id,
+      sessionId: item.sessionId,
+      sessionTitle,
+      kind: 'secret_vault_handoff',
+      status: item.status,
+      title: 'Secret Vault Approval (Desktop Only)',
+      summary: 'Approve this credential request directly in Tuff Desktop.',
+      desktopOnly: true,
+      createdAt: item.createdAt
+    }
+  }
   const payload =
     item.payload && typeof item.payload === 'object'
       ? (item.payload as Record<string, unknown>)
@@ -107,17 +122,15 @@ export function mapInboxItem(
         .filter((value): value is string => typeof value === 'string')
         .map((value) => ({ id: value, label: value }))
     : undefined
-  const secretVault = isSecretVaultInboxItem(item)
   return {
     id: item.id,
     sessionId: item.sessionId,
     sessionTitle,
     ...(item.taskId ? { taskId: item.taskId } : {}),
-    kind: secretVault ? 'secret_vault_handoff' : item.kind,
+    kind: item.kind,
     status: item.status,
-    title: secretVault
-      ? 'Secret Vault handoff'
-      : item.kind === 'permission_approval'
+    title:
+      item.kind === 'permission_approval'
         ? 'Permission approval'
         : item.kind === 'human_question'
           ? 'Human question'
@@ -136,7 +149,7 @@ export function mapInboxItem(
       : {}),
     ...(options && options.length > 0 ? { options } : {}),
     ...(typeof payload.multiple === 'boolean' ? { multiple: payload.multiple } : {}),
-    desktopOnly: secretVault,
+    desktopOnly: false,
     createdAt: item.createdAt
   }
 }

@@ -3,6 +3,17 @@ import { hasNavigator, hasWindow } from '@talex-touch/utils/env'
 export type HapticImpactStyle = 'light' | 'medium' | 'heavy'
 export type HapticNotificationType = 'success' | 'warning' | 'error'
 
+export const NATIVE_SECURE_STORAGE_UNAVAILABLE = 'NATIVE_SECURE_STORAGE_UNAVAILABLE'
+
+export class NativeSecureStorageError extends Error {
+  readonly code = NATIVE_SECURE_STORAGE_UNAVAILABLE
+
+  constructor(message = 'Native secure storage plugin is unavailable; refusing insecure fallback.') {
+    super(message)
+    this.name = 'NativeSecureStorageError'
+  }
+}
+
 interface CapacitorPluginHandle {
   impact?: (options: { style: string }) => Promise<void>
   notification?: (options: { type: string }) => Promise<void>
@@ -127,12 +138,17 @@ export function subscribeNativeKeyboard(onHeightChange: (heightPx: number) => vo
   if (!keyboard?.addListener)
     return () => {}
 
+  let disposed = false
   const removers: Array<() => void> = []
   const register = (event: string, handler: (payload: Record<string, unknown>) => void) => {
     try {
       const maybePromise = keyboard.addListener?.(event, handler)
       if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
         void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+          if (disposed) {
+            void handle.remove()
+            return
+          }
           removers.push(() => { void handle.remove() })
         }).catch(() => {})
       }
@@ -146,21 +162,33 @@ export function subscribeNativeKeyboard(onHeightChange: (heightPx: number) => vo
   }
 
   register('keyboardWillShow', (payload) => {
+    if (disposed)
+      return
     const h = Number(payload.keyboardHeight ?? 0)
     if (Number.isFinite(h))
       onHeightChange(Math.max(0, h))
   })
   register('keyboardDidShow', (payload) => {
+    if (disposed)
+      return
     const h = Number(payload.keyboardHeight ?? 0)
     if (Number.isFinite(h))
       onHeightChange(Math.max(0, h))
   })
-  register('keyboardWillHide', () => onHeightChange(0))
-  register('keyboardDidHide', () => onHeightChange(0))
+  register('keyboardWillHide', () => {
+    if (!disposed)
+      onHeightChange(0)
+  })
+  register('keyboardDidHide', () => {
+    if (!disposed)
+      onHeightChange(0)
+  })
 
   return () => {
+    disposed = true
     for (const remove of removers)
       remove()
+    removers.length = 0
   }
 }
 
@@ -169,14 +197,19 @@ export function subscribeNativeAppResume(onResume: () => void): () => void {
   if (!app?.addListener)
     return () => {}
 
+  let disposed = false
   let cleanup: (() => void) | null = null
   try {
     const maybePromise = app.addListener('appStateChange', (payload) => {
-      if (payload.isActive === true)
+      if (!disposed && payload.isActive === true)
         onResume()
     })
     if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
       void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+        if (disposed) {
+          void handle.remove()
+          return
+        }
         cleanup = () => { void handle.remove() }
       }).catch(() => {})
     }
@@ -188,7 +221,11 @@ export function subscribeNativeAppResume(onResume: () => void): () => void {
     // Ignore native App plugin failures.
   }
 
-  return () => cleanup?.()
+  return () => {
+    disposed = true
+    cleanup?.()
+    cleanup = null
+  }
 }
 
 export async function scanNativeQrCode(): Promise<string | null> {
@@ -235,15 +272,29 @@ export async function verifyBiometricIdentity(reason: string): Promise<boolean> 
   }
 }
 
+function requireNativeSecureStorage(): CapacitorPluginHandle {
+  const secure = getPlugin('SecureStoragePlugin')
+  if (!secure?.get || !secure?.set || !secure?.remove)
+    throw new NativeSecureStorageError()
+  return secure
+}
+
+/**
+ * Reads persisted companion state.
+ * - Native Capacitor container: strictly uses `SecureStoragePlugin` and FAILS CLOSED
+ *   with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if unavailable or failing (never falls back
+ *   to plaintext `Preferences` or `localStorage`).
+ * - Web/PWA browser mode: explicitly scoped to browser `localStorage`.
+ */
 export async function secureStorageGet(key: string): Promise<string | null> {
-  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
-  if (secure?.get) {
+  if (isNativeApp()) {
+    const secure = requireNativeSecureStorage()
     try {
-      const res = await secure.get({ key })
+      const res = await secure.get!({ key })
       return res?.value ?? null
     }
     catch {
-      // Fallback to localStorage below.
+      throw new NativeSecureStorageError()
     }
   }
   if (!hasWindow())
@@ -257,14 +308,14 @@ export async function secureStorageGet(key: string): Promise<string | null> {
 }
 
 export async function secureStorageSet(key: string, value: string): Promise<void> {
-  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
-  if (secure?.set) {
+  if (isNativeApp()) {
+    const secure = requireNativeSecureStorage()
     try {
-      await secure.set({ key, value })
+      await secure.set!({ key, value })
       return
     }
     catch {
-      // Fallback to localStorage below.
+      throw new NativeSecureStorageError()
     }
   }
   if (!hasWindow())
@@ -273,19 +324,19 @@ export async function secureStorageSet(key: string, value: string): Promise<void
     window.localStorage.setItem(key, value)
   }
   catch {
-    // Ignore quota or storage restrictions.
+    // Ignore browser quota or storage restrictions.
   }
 }
 
 export async function secureStorageRemove(key: string): Promise<void> {
-  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
-  if (secure?.remove) {
+  if (isNativeApp()) {
+    const secure = requireNativeSecureStorage()
     try {
-      await secure.remove({ key })
+      await secure.remove!({ key })
       return
     }
     catch {
-      // Fallback to localStorage below.
+      throw new NativeSecureStorageError()
     }
   }
   if (!hasWindow())
@@ -294,6 +345,6 @@ export async function secureStorageRemove(key: string): Promise<void> {
     window.localStorage.removeItem(key)
   }
   catch {
-    // Ignore storage errors.
+    // Ignore browser storage errors.
   }
 }

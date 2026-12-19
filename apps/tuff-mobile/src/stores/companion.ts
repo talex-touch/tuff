@@ -24,6 +24,8 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { i18n } from '@/i18n'
 import {
+  NATIVE_SECURE_STORAGE_UNAVAILABLE,
+  NativeSecureStorageError,
   secureStorageGet,
   secureStorageSet,
   triggerHapticImpact,
@@ -36,7 +38,7 @@ import {
 } from '@/protocol/pairing'
 import { CompanionProtocolError } from '@/protocol/types'
 import {
-  buildLoopbackPairingPayload,
+  buildManualLanPairingPayload,
   DemoCompanionClient,
   LiveCompanionClient,
   type CompanionTransportClient,
@@ -137,8 +139,12 @@ export const useCompanionStore = defineStore('companion', () => {
           pairedHosts.value = list
       }
     }
-    catch {
-      // Ignore corrupt persisted storage.
+    catch (error) {
+      if (error instanceof NativeSecureStorageError) {
+        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
+        throw error
+      }
+      // Ignore corrupt persisted storage in web/PWA mode.
     }
   }
 
@@ -148,11 +154,29 @@ export const useCompanionStore = defineStore('companion', () => {
       hapticsEnabled: hapticsEnabled.value,
       activeHostId: activeHost.value?.hostId ?? null,
     }
-    await secureStorageSet(PREFS_STORAGE_KEY, JSON.stringify(payload))
+    try {
+      await secureStorageSet(PREFS_STORAGE_KEY, JSON.stringify(payload))
+    }
+    catch (error) {
+      if (error instanceof NativeSecureStorageError) {
+        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
+        return
+      }
+      throw error
+    }
   }
 
   async function persistHosts(): Promise<void> {
-    await secureStorageSet(HOSTS_STORAGE_KEY, JSON.stringify(pairedHosts.value))
+    try {
+      await secureStorageSet(HOSTS_STORAGE_KEY, JSON.stringify(pairedHosts.value))
+    }
+    catch (error) {
+      if (error instanceof NativeSecureStorageError) {
+        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
+        return
+      }
+      throw error
+    }
   }
 
   function setTransportPreference(next: CompanionTransportPreference): void {
@@ -201,6 +225,7 @@ export const useCompanionStore = defineStore('companion', () => {
       platform: hostInfo.platform,
       lanUrl: payload?.lanUrl ?? hostInfo.lanUrl,
       relayUrl: payload?.relayUrl ?? hostInfo.relayUrl,
+      relayToken: payload?.relayToken,
       roomId: payload?.roomId ?? hostInfo.roomId,
       hostPublicKeyB64: payload?.hostPublicKeyB64 ?? 'demo-key',
       pairingCode: payload?.pairingCode ?? '000000',
@@ -247,12 +272,11 @@ export const useCompanionStore = defineStore('companion', () => {
 
   async function connectLive(
     payload: PairingPayload,
-    opts: { allowPlainLoopback?: boolean, silentToast?: boolean } = {},
+    opts: { silentToast?: boolean } = {},
   ): Promise<string> {
     const liveClient = new LiveCompanionClient({
       payload,
       transportPreference: transportPreference.value,
-      allowPlainLoopback: opts.allowPlainLoopback ?? false,
     })
     attachClient(liveClient)
     try {
@@ -299,11 +323,12 @@ export const useCompanionStore = defineStore('companion', () => {
 
     const hostUrl = params.get('host')?.trim()
     const code = params.get('code')?.trim() ?? ''
-    const hostPub = params.get('pub')?.trim() || undefined
+    const hostPub = params.get('pub')?.trim() || ''
+    const roomId = params.get('room')?.trim() || undefined
 
-    if (hostUrl && autoConnect) {
-      const payload = buildLoopbackPairingPayload(hostUrl, code, hostPub)
-      return connectLive(payload, { allowPlainLoopback: !hostPub, silentToast: true })
+    if (hostUrl && hostPub && autoConnect) {
+      const payload = buildManualLanPairingPayload(hostUrl, code, hostPub, roomId)
+      return connectLive(payload, { silentToast: true })
     }
     return null
   }
