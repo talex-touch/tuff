@@ -141,8 +141,15 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * apps/core-app/src/main/db/session-orchestration-schema.test.ts pin full-chain migration,
  * idempotency, composite uniqueness, task request idempotency, and active board claim conflicts.
  * This records only the known gap; it does not regenerate or repair historical snapshots.
+ *
+ * Raised 47 → 48 on 2026-12-19 for `0061_app_prior_catalog_packs`, the hand-written primary-DB
+ * leaf table storing verified normalized `app-prior-catalog` pack snapshots keyed by
+ * `(pack_type, pack_id, pack_version)` with cascading FK from `catalog_packs`. Real migrated
+ * libSQL tests in apps/core-app/src/main/modules/catalog/app-prior-catalog.test.ts pin
+ * full-chain migration, schema parity, FK cascade, anti-downgrade, and rollback reconstruction.
+ * This records only the known gap; it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 47
+export const KNOWN_MISSING_SNAPSHOTS = 48
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

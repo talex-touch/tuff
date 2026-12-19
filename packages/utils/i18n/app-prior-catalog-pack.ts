@@ -10,7 +10,7 @@ export const APP_PRIOR_CATALOG_PUBLIC_MIRRORS = [
   "https://raw.githubusercontent.com/talex-touch/tuff-app-catalog/dist/v1",
 ] as const;
 
-const ID_PATTERN = /^app\.[a-z0-9-]+\.[a-z0-9-]+$/;
+const ID_PATTERN = /^app\.[a-z0-9_-]+\.[a-z0-9_-]+$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const UTC_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const REVISION_PATTERN = /^\d{4}-\d{2}$/;
@@ -25,9 +25,9 @@ export interface AppPriorCatalogIdentifiersV1 {
 
 export interface AppPriorCatalogWeightsV1 {
   globalBase: number;
-  platforms: Readonly<Record<string, number>>;
-  regions?: Readonly<Record<string, number>>;
-  personas?: Readonly<Record<string, number>>;
+  platforms: Readonly<Partial<Record<string, number>>>;
+  regions?: Readonly<Partial<Record<string, number>>>;
+  personas?: Readonly<Partial<Record<string, number>>>;
 }
 
 export interface AppPriorCatalogPackEntryV1 {
@@ -56,6 +56,8 @@ export interface AppPriorCatalogPackV1 {
   createdAt: string;
   entries: readonly AppPriorCatalogPackEntryV1[];
 }
+
+export type AppPriorCatalogWirePackV1 = AppPriorCatalogPackV1;
 
 export function normalizeAppPriorCatalogPack(value: unknown): AppPriorCatalogPackV1 {
   const record = requireRecord(value, "Catalog pack must be an object");
@@ -94,6 +96,8 @@ export function normalizeAppPriorCatalogPack(value: unknown): AppPriorCatalogPac
     entries: Object.freeze(entries),
   });
 }
+
+export const normalizeAppPriorCatalogWirePack = normalizeAppPriorCatalogPack;
 
 export function parseAppPriorCatalogPackBytes(bytes: Uint8Array): AppPriorCatalogPackV1 {
   if (bytes.byteLength > APP_PRIOR_CATALOG_MAX_PACK_BYTES) {
@@ -181,9 +185,14 @@ function normalizeWeights(value: unknown): AppPriorCatalogWeightsV1 {
   return Object.freeze(result);
 }
 
-function normalizeWeightMap(value: unknown, name: string): Readonly<Record<string, number>> {
+function normalizeWeightMap(value: unknown, name: string): Readonly<Partial<Record<string, number>>> {
   const record = requireRecord(value, name);
-  return Object.freeze(Object.fromEntries(Object.entries(record).map(([key, numberValue]) => [requireString(key, `${name} key`), requireWeight(numberValue, `${name}.${key}`)])));
+  const entries: Array<[string, number]> = [];
+  for (const [key, numberValue] of Object.entries(record)) {
+    if (numberValue === undefined) continue;
+    entries.push([requireString(key, `${name} key`), requireWeight(numberValue, `${name}.${key}`)]);
+  }
+  return Object.freeze(Object.fromEntries(entries));
 }
 
 function requireRecord(value: unknown, name: string): Record<string, any> {

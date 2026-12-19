@@ -20,7 +20,32 @@
     "weights": { "type": "object", "required": ["globalBase", "platforms"], "properties": { "globalBase": { "type": "number", "minimum": 0, "maximum": 100 }, "platforms": { "$ref": "#/$defs/weightMap" }, "regions": { "$ref": "#/$defs/weightMap" }, "personas": { "$ref": "#/$defs/weightMap" } }, "additionalProperties": false },
     "weightMap": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0, "maximum": 100 } },
     "stringArray": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "entry": { "type": "object", "required": ["id", "canonicalName", "categories", "identifiers", "aliases", "weights"], "properties": { "id": { "type": "string", "pattern": "^app\\.[a-z0-9-]+\\.[a-z0-9-]+$" }, "canonicalName": { "type": "string", "minLength": 1 }, "categories": { "$ref": "#/$defs/stringArray", "minItems": 1 }, "identifiers": { "type": "object" }, "aliases": { "type": "object", "required": ["common"], "properties": { "common": { "$ref": "#/$defs/stringArray", "minItems": 1 }, "zh": { "$ref": "#/$defs/stringArray" }, "ja": { "$ref": "#/$defs/stringArray" }, "ko": { "$ref": "#/$defs/stringArray" }, "additionalProperties": false }, "weights": { "$ref": "#/$defs/weights" }, "contextTags": { "$ref": "#/$defs/stringArray" }, "status": { "enum": ["active", "deprecated"] }, "replacedBy": { "type": "string" } }, "additionalProperties": false }
+    "entry": {
+      "type": "object",
+      "required": ["id", "canonicalName", "categories", "identifiers", "aliases", "weights"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^app\\.[a-z0-9_-]+\\.[a-z0-9_-]+$" },
+        "canonicalName": { "type": "string", "minLength": 1 },
+        "categories": { "$ref": "#/$defs/stringArray", "minItems": 1 },
+        "identifiers": { "type": "object" },
+        "aliases": {
+          "type": "object",
+          "required": ["common"],
+          "properties": {
+            "common": { "$ref": "#/$defs/stringArray", "minItems": 1 },
+            "zh": { "$ref": "#/$defs/stringArray" },
+            "ja": { "$ref": "#/$defs/stringArray" },
+            "ko": { "$ref": "#/$defs/stringArray" }
+          },
+          "additionalProperties": false
+        },
+        "weights": { "$ref": "#/$defs/weights" },
+        "contextTags": { "$ref": "#/$defs/stringArray" },
+        "status": { "enum": ["active", "deprecated"] },
+        "replacedBy": { "type": "string", "pattern": "^app\\.[a-z0-9_-]+\\.[a-z0-9_-]+$" }
+      },
+      "additionalProperties": false
+    }
   },
   "additionalProperties": false
 }

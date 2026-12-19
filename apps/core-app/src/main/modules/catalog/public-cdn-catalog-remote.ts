@@ -37,7 +37,12 @@ export type PublicCdnManifestResult =
   | { status: 'updated'; bytes: Uint8Array; etag: string | null; mirror: string }
   | { status: 'not-modified'; etag: string | null; mirror: string }
 
-export class PublicCdnCatalogRemote {
+export interface AppPriorCatalogRemote {
+  fetchLatestManifest(etag?: string): Promise<PublicCdnManifestResult>
+  fetchPack(manifest: CatalogManifestV1): Promise<Uint8Array>
+}
+
+export class PublicCdnCatalogRemote implements AppPriorCatalogRemote {
   private readonly network: PublicCdnCatalogNetwork
   private readonly mirrors: readonly string[]
 
@@ -47,6 +52,7 @@ export class PublicCdnCatalogRemote {
   }
 
   async fetchLatestManifest(etag?: string): Promise<PublicCdnManifestResult> {
+    let lastSizeError: CatalogContractError | null = null
     for (const mirror of this.mirrors) {
       try {
         const response = await this.network.requestStream({
@@ -60,14 +66,20 @@ export class PublicCdnCatalogRemote {
           responseType: 'stream',
           validateStatus: [200, 304]
         })
+        const responseEtag = readHeader(response.headers, 'etag')
         if (response.status === 304) {
           response.stream.destroy()
-          return { status: 'not-modified', etag: response.headers.etag ?? etag ?? null, mirror }
+          return { status: 'not-modified', etag: responseEtag ?? etag ?? null, mirror }
         }
         if (response.status < 200 || response.status >= 300) {
           response.stream.destroy()
           throw new Error(`HTTP_${response.status}`)
         }
+        assertBoundedContentLength(
+          response,
+          APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES,
+          CATALOG_ERROR_CODES.manifestTooLarge
+        )
         return {
           status: 'updated',
           bytes: await readBounded(
@@ -75,13 +87,19 @@ export class PublicCdnCatalogRemote {
             APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES,
             CATALOG_ERROR_CODES.manifestTooLarge
           ),
-          etag: response.headers.etag ?? null,
+          etag: responseEtag,
           mirror
         }
       } catch (error) {
-        void error
+        if (
+          error instanceof CatalogContractError &&
+          error.code === CATALOG_ERROR_CODES.manifestTooLarge
+        ) {
+          lastSizeError = error
+        }
       }
     }
+    if (lastSizeError) throw lastSizeError
     throw new CatalogContractError(
       CATALOG_ERROR_CODES.remoteUnavailable,
       'App prior catalog mirrors are unavailable'
@@ -96,6 +114,13 @@ export class PublicCdnCatalogRemote {
         'Manifest is not a public app prior catalog'
       )
     }
+    if (normalized.payloadBytes > APP_PRIOR_CATALOG_MAX_PACK_BYTES) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.payloadTooLarge,
+        'App prior catalog pack exceeds the supported byte limit'
+      )
+    }
+    let lastSizeError: CatalogContractError | null = null
     for (const mirror of this.mirrors) {
       try {
         const response = await this.network.requestStream({
@@ -109,18 +134,66 @@ export class PublicCdnCatalogRemote {
           response.stream.destroy()
           throw new Error(`HTTP_${response.status}`)
         }
+        assertBoundedContentLength(
+          response,
+          APP_PRIOR_CATALOG_MAX_PACK_BYTES,
+          CATALOG_ERROR_CODES.payloadTooLarge
+        )
         return await readBounded(
           response.stream,
           APP_PRIOR_CATALOG_MAX_PACK_BYTES,
           CATALOG_ERROR_CODES.payloadTooLarge
         )
       } catch (error) {
-        void error
+        if (
+          error instanceof CatalogContractError &&
+          error.code === CATALOG_ERROR_CODES.payloadTooLarge
+        ) {
+          lastSizeError = error
+        }
       }
     }
+    if (lastSizeError) throw lastSizeError
     throw new CatalogContractError(
       CATALOG_ERROR_CODES.remoteUnavailable,
       'App prior catalog pack mirrors are unavailable'
+    )
+  }
+}
+
+function readHeader(headers: Record<string, string> | undefined, name: string): string | null {
+  if (!headers) return null
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower && typeof value === 'string' && value.length > 0) {
+      return value
+    }
+  }
+  return null
+}
+
+function assertBoundedContentLength(
+  response: PublicCdnCatalogStreamResponse,
+  maxBytes: number,
+  overflowCode:
+    | typeof CATALOG_ERROR_CODES.manifestTooLarge
+    | typeof CATALOG_ERROR_CODES.payloadTooLarge
+): void {
+  const raw = readHeader(response.headers, 'content-length')
+  if (raw === null) return
+  if (!/^\d+$/.test(raw)) {
+    response.stream.destroy()
+    throw new CatalogContractError(
+      CATALOG_ERROR_CODES.remoteUnavailable,
+      'Catalog response length is invalid'
+    )
+  }
+  const value = Number(raw)
+  if (Number.isSafeInteger(value) && value > maxBytes) {
+    response.stream.destroy()
+    throw new CatalogContractError(
+      overflowCode,
+      'Catalog response exceeds the supported byte limit'
     )
   }
 }

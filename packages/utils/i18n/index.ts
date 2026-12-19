@@ -179,13 +179,13 @@ export {
   APP_PRIOR_CATALOG_PUBLIC_MIRRORS,
   buildAppPriorCatalogManifestUrl,
   buildAppPriorCatalogPackUrl,
-  normalizeAppPriorCatalogPack,
+  normalizeAppPriorCatalogWirePack,
   parseAppPriorCatalogPackBytes,
   selectEffectiveAppPriorPack,
   serializeAppPriorCatalogPack,
   type AppPriorCatalogIdentifiersV1,
   type AppPriorCatalogPackEntryV1,
-  type AppPriorCatalogPackV1,
+  type AppPriorCatalogWirePackV1,
   type AppPriorCatalogWeightsV1,
 } from "./app-prior-catalog-pack";
 
