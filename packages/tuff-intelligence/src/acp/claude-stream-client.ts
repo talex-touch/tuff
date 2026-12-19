@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import type { ProcessLifecycleController, StderrTailCollector } from './process-utils'
 import type {
   AcpAgentInfo,
+  AcpHttpMcpSupportStatus,
   AcpMcpServerConfig,
   AcpPromptContent,
   AcpPromptStreamOptions,
@@ -539,6 +540,8 @@ export class ClaudeStreamSession implements CliRuntimeSession {
 
 export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient {
   readonly protocol = 'claude-stream-json' as const
+  readonly supportsHttpMcp = true
+  readonly httpMcpStatus: AcpHttpMcpSupportStatus = 'supported'
   private nextControlRequestId = 1
   private readonly streamListeners = new Set<(msg: Record<string, unknown>) => void>()
   private readonly disconnectListeners = new Set<(error: Error) => void>()

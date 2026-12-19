@@ -9,6 +9,7 @@ import {
   JSON_RPC_SERVER_ERROR
 } from './mcp-host-protocol'
 import { startMcpHostServer } from './mcp-host-server'
+import { SessionTokenRegistry } from './session-token-registry'
 
 const TOKEN = '7f3a'.repeat(16)
 const OTHER_TOKEN = '0b1c'.repeat(16)
@@ -434,5 +435,73 @@ describe('mcp host server', () => {
     await expect(
       request(handle, { body: { jsonrpc: '2.0', id: 2, method: 'tools/list' } })
     ).rejects.toThrow()
+  })
+
+  it('rejects suspended session tokens with 401 over loopback HTTP and restores 200 on resume', async () => {
+    const registry = new SessionTokenRegistry()
+    const issued = registry.issueToken({
+      callerSessionId: 'sess-http-pool',
+      callerRunId: 'run-1',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 0,
+      runGroupId: 'rg-http-pool',
+      environmentId: 'local'
+    })
+
+    const seenRunIds: string[] = []
+    handle = await startHost({
+      isExternalAuthEnabled: () => false,
+      verifySessionToken: (presented) => registry.verifyDetailed(presented),
+      listTools: (auth) => {
+        if (auth?.kind === 'orchestration-session') {
+          seenRunIds.push(auth.scope.callerRunId)
+          return [READ_TOOL]
+        }
+        return []
+      }
+    })
+
+    // Turn 1 active -> 200
+    const turn1 = await request(handle, {
+      token: issued.token,
+      body: { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+    })
+    expect(turn1.status).toBe(200)
+    expect(seenRunIds).toEqual(['run-1'])
+
+    // Suspended between turns -> 401 Unauthorized (fail-closed)
+    expect(registry.suspendToken(issued.tokenId)).toBe(true)
+    const whileSuspended = await request(handle, {
+      token: issued.token,
+      body: { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+    })
+    expect(whileSuspended.status).toBe(401)
+    expect(seenRunIds).toEqual(['run-1'])
+
+    // Turn 2 resumed with updated callerRunId -> same Bearer returns 200 with updated runId!
+    expect(
+      registry.resumeTokenForRun(issued.tokenId, {
+        callerSessionId: 'sess-http-pool',
+        callerRunId: 'run-2',
+        permissionCeiling: 'workspace-write',
+        hopDepth: 0,
+        runGroupId: 'rg-http-pool',
+        environmentId: 'local'
+      })
+    ).not.toBeNull()
+    const turn2 = await request(handle, {
+      token: issued.token,
+      body: { jsonrpc: '2.0', id: 3, method: 'tools/list' }
+    })
+    expect(turn2.status).toBe(200)
+    expect(seenRunIds).toEqual(['run-1', 'run-2'])
+
+    // Hard revoke -> 401 permanently
+    issued.revoke()
+    const afterRevoke = await request(handle, {
+      token: issued.token,
+      body: { jsonrpc: '2.0', id: 4, method: 'tools/list' }
+    })
+    expect(afterRevoke.status).toBe(401)
   })
 })

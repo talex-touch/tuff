@@ -114,6 +114,12 @@ export interface McpHostModuleOptions {
   isSessionOrchestrationEnabled?: () => boolean
 }
 
+export interface ResumedOrchestrationSessionEndpoint {
+  url: string
+  port: number
+  scope: Readonly<SessionTokenScope>
+}
+
 export interface IssuedOrchestrationSessionEndpoint {
   url: string
   port: number
@@ -204,6 +210,10 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   }
 
   getActiveOrchestrationTokenCount(): number {
+    return this.sessionTokens.getActiveCount()
+  }
+
+  getRegisteredOrchestrationTokenCount(): number {
     return this.sessionTokens.size
   }
 
@@ -255,6 +265,38 @@ export class McpHostModule extends BaseModule<TalexEvents> {
       tokenId: issued.tokenId,
       scope: issued.scope,
       revoke
+    }
+  }
+
+  /**
+   * Suspends an orchestration session token between turns of a warm pooled CLI
+   * session so idle CLI processes cannot invoke Orchestrator MCP (HTTP 401),
+   * while preserving the bound loopback listener and stable MCP fingerprint.
+   */
+  suspendOrchestrationSessionToken(tokenId: string, expectedRunId?: string): boolean {
+    return this.sessionTokens.suspendToken(tokenId, expectedRunId)
+  }
+
+  /**
+   * Resumes a suspended orchestration session token for a new run on the exact
+   * same session authority. Fails closed (returns `null`) if orchestration is
+   * disabled, the listener cannot be reached, or any authority field changed.
+   */
+  async resumeOrchestrationSessionToken(
+    tokenId: string,
+    scope: SessionTokenScope
+  ): Promise<ResumedOrchestrationSessionEndpoint | null> {
+    if (!this.isSessionOrchestrationEnabled() || !this.orchestrationDispatcher) {
+      return null
+    }
+    const handle = this.handle ?? (await this.startListener('internal').catch(() => null))
+    if (!handle) return null
+    const resumedScope = this.sessionTokens.resumeTokenForRun(tokenId, scope)
+    if (!resumedScope) return null
+    return {
+      url: handle.url,
+      port: handle.port,
+      scope: resumedScope
     }
   }
 
@@ -524,7 +566,7 @@ export class McpHostModule extends BaseModule<TalexEvents> {
   }
 
   private async maybeStopIdleInternalListener(): Promise<void> {
-    if (this.isEnabled() || this.sessionTokens.hasActiveTokens()) return
+    if (this.isEnabled() || this.sessionTokens.hasRegisteredTokens()) return
     if (this.starting) {
       try {
         await this.starting
@@ -532,7 +574,7 @@ export class McpHostModule extends BaseModule<TalexEvents> {
         return
       }
     }
-    if (this.isEnabled() || this.sessionTokens.hasActiveTokens()) return
+    if (this.isEnabled() || this.sessionTokens.hasRegisteredTokens()) return
     if (!this.handle) return
     await this.stopListener()
   }
@@ -793,7 +835,7 @@ export class McpHostModule extends BaseModule<TalexEvents> {
             )
           }
           this.remembered.clear()
-          if (!this.sessionTokens.hasActiveTokens()) {
+          if (!this.sessionTokens.hasRegisteredTokens()) {
             await this.stopListener()
           }
         }
@@ -843,14 +885,14 @@ export class McpHostModule extends BaseModule<TalexEvents> {
         if (!(await this.persist())) {
           this.settings = previous
           if (this.isEnabled()) await this.startListener('external')
-          else if (this.sessionTokens.hasActiveTokens()) await this.startListener('internal')
+          else if (this.sessionTokens.hasRegisteredTokens()) await this.startListener('internal')
           throw new Error(
             `${McpHostFailureCode.SettingsNotSaved}: the port was not saved, so the previous one was kept`
           )
         }
         this.remembered.clear()
         if (this.isEnabled()) await this.startListener('external')
-        else if (this.sessionTokens.hasActiveTokens()) await this.startListener('internal')
+        else if (this.sessionTokens.hasRegisteredTokens()) await this.startListener('internal')
         return this.getState()
       }) as never),
 
@@ -896,9 +938,9 @@ export class McpHostModule extends BaseModule<TalexEvents> {
 
   private async restartForToken(): Promise<void> {
     if (!this.isEnabled()) return
-    if (this.sessionTokens.hasActiveTokens()) {
+    if (this.sessionTokens.hasRegisteredTokens()) {
       // External token is evaluated dynamically via `getExternalToken()`, so
-      // active internal orchestration sessions stay uninterrupted.
+      // registered internal orchestration sessions (active or suspended-pooled) stay uninterrupted.
       return
     }
     await this.stopListener()

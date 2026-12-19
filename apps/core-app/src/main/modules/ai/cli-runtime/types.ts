@@ -1,6 +1,7 @@
 import type {
   AcpClientCapabilities,
   AcpConfigOption,
+  AcpHttpMcpSupportStatus,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
@@ -13,6 +14,7 @@ import type {
   CliPermissionRiskKind,
   CliRuntimeClient,
   CliRuntimeKind,
+  CliRuntimePermissionMode,
   CliRuntimeProtocol,
   CliRuntimeSession,
   CliRuntimeSteerOptions,
@@ -40,6 +42,7 @@ import type {
 export type {
   AcpClientCapabilities,
   AcpConfigOption,
+  AcpHttpMcpSupportStatus,
   AcpMcpServerConfig,
   AcpPermissionOption,
   AcpPermissionRequestParams,
@@ -52,6 +55,7 @@ export type {
   CliPermissionRiskKind,
   CliRuntimeClient,
   CliRuntimeKind,
+  CliRuntimePermissionMode,
   CliRuntimeProtocol,
   CliRuntimeSession,
   CliRuntimeSteerOptions,
@@ -60,6 +64,28 @@ export type {
   ReleaseWorktreeResult,
   WorktreeDiffResult,
   WorktreeLease
+}
+
+export type CliCapabilityReadinessStage = 'binary_found' | 'handshake_ok' | 'http_mcp_ready'
+
+export interface LiveCliProtocolCapabilitySnapshot {
+  kind: CliRuntimeKind
+  protocol: CliRuntimeProtocol
+  readinessStage: CliCapabilityReadinessStage
+  supportsSteering?: boolean
+  supportsHttpMcp?: boolean
+  httpMcpStatus: AcpHttpMcpSupportStatus
+  models: string[]
+}
+
+export interface LiveCliKindCapabilitySnapshot {
+  protocol?: CliRuntimeProtocol
+  readinessStage?: CliCapabilityReadinessStage
+  supportsSteering?: boolean
+  supportsHttpMcp?: boolean
+  httpMcpStatus?: AcpHttpMcpSupportStatus
+  models: string[]
+  byProtocol?: Partial<Record<CliRuntimeProtocol, LiveCliProtocolCapabilitySnapshot>>
 }
 
 /** Valid Claude CLI `--permission-mode` values aligned with `@protocol`'s `ClaudeStreamClient`. */
@@ -251,6 +277,17 @@ export interface CliAgentRuntimeHostOptions {
     payload: PiRuntimeStartPayload,
     workspace?: PiWorkspaceAuthority
   ) => ValidClaudePermissionMode | undefined | Promise<ValidClaudePermissionMode | undefined>
+  resolveCodexPermissionMode?: (
+    payload: PiRuntimeStartPayload,
+    workspace?: PiWorkspaceAuthority
+  ) => CliRuntimePermissionMode | undefined | Promise<CliRuntimePermissionMode | undefined>
+  onSessionEvicted?: (
+    conversationId: string,
+    kind: CliRuntimeKind,
+    reason: string,
+    info?: { mcpFingerprint?: string }
+  ) => void
+  maxPersistentCodexClients?: number
   sessionStore?: CliNativeSessionStore | null
   sessionIdleTtlMs?: number
   leaseRegistry?: NativeSessionLeaseRegistry

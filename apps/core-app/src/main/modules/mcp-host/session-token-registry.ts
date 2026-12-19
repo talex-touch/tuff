@@ -49,6 +49,7 @@ interface StoredTokenEntry {
   tokenDigest: Buffer
   scope: Readonly<SessionTokenScope>
   issuedAt: number
+  active: boolean
   abortController: AbortController
 }
 
@@ -121,7 +122,22 @@ export class SessionTokenRegistry {
     return this.entries.size
   }
 
+  getActiveCount(): number {
+    let active = 0
+    for (const entry of this.entries.values()) {
+      if (entry.active) active += 1
+    }
+    return active
+  }
+
   hasActiveTokens(): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.active) return true
+    }
+    return false
+  }
+
+  hasRegisteredTokens(): boolean {
     return this.entries.size > 0
   }
 
@@ -139,6 +155,7 @@ export class SessionTokenRegistry {
       tokenDigest,
       scope: validatedScope,
       issuedAt: Date.now(),
+      active: true,
       abortController: new AbortController()
     }
     this.entries.set(tokenId, entry)
@@ -151,6 +168,50 @@ export class SessionTokenRegistry {
         this.revokeByTokenId(tokenId)
       }
     }
+  }
+
+  /**
+   * Temporarily deactivates a pooled session's token between turns without erasing
+   * its SHA-256 digest. Any MCP request presented while suspended fails closed
+   * (`verifyDetailed` returns `null` -> HTTP 401), and any in-flight call's
+   * `AbortSignal` fires immediately.
+   * When `expectedRunId` is provided, fails closed (`false`) if a different run owns the token.
+   */
+  suspendToken(tokenId: string, expectedRunId?: string): boolean {
+    const entry = this.entries.get(tokenId)
+    if (!entry || !entry.active) return false
+    if (expectedRunId && entry.scope.callerRunId !== expectedRunId) return false
+    entry.active = false
+    entry.abortController.abort()
+    return true
+  }
+
+  /**
+   * Re-activates a previously suspended session token for a subsequent turn on
+   * the exact same `(callerSessionId, permissionCeiling, hopDepth, runGroupId, environmentId)`,
+   * updating `callerRunId` and binding a fresh `AbortController`.
+   * Fails closed (returns `null`) if the token is unknown, currently active (owned by another run),
+   * or any authority field differs.
+   */
+  resumeTokenForRun(tokenId: string, scope: SessionTokenScope): Readonly<SessionTokenScope> | null {
+    const nextScope = validateSessionTokenScope(scope)
+    const entry = this.entries.get(tokenId)
+    if (!entry || entry.active) return null
+
+    if (
+      entry.scope.callerSessionId !== nextScope.callerSessionId ||
+      entry.scope.permissionCeiling !== nextScope.permissionCeiling ||
+      entry.scope.hopDepth !== nextScope.hopDepth ||
+      entry.scope.runGroupId !== nextScope.runGroupId ||
+      entry.scope.environmentId !== nextScope.environmentId
+    ) {
+      return null
+    }
+
+    entry.scope = nextScope
+    entry.active = true
+    entry.abortController = new AbortController()
+    return cloneFrozenScope(nextScope)
   }
 
   /**
@@ -192,7 +253,7 @@ export class SessionTokenRegistry {
       }
     }
 
-    if (!matched) {
+    if (!matched || !matched.active) {
       return null
     }
 
@@ -257,10 +318,14 @@ export class SessionTokenRegistry {
 
   /** Prevent accidental serialization of internal digests or scopes. */
   toJSON(): { activeTokenCount: number } {
-    return { activeTokenCount: this.entries.size }
+    return { activeTokenCount: this.getActiveCount() }
   }
 
   [Symbol.for('nodejs.util.inspect.custom')](): string {
-    return `SessionTokenRegistry(active=${this.entries.size})`
+    const active = this.getActiveCount()
+    const suspended = this.entries.size - active
+    return suspended > 0
+      ? `SessionTokenRegistry(active=${active}, suspended=${suspended})`
+      : `SessionTokenRegistry(active=${active})`
   }
 }

@@ -14,6 +14,30 @@ export type WorkspaceSubmitDisposition = 'started' | 'queued' | 'duplicate'
  */
 export type WorkspaceQueueDeliveryMode = 'steer' | 'queue'
 
+export type WorkspaceExternalCliPermissionMode = 'read-only' | 'review' | 'workspace-write' | 'full'
+export type WorkspaceExternalCliClaudePermissionMode =
+  | 'plan'
+  | 'manual'
+  | 'acceptEdits'
+  | 'dontAsk'
+  | 'auto'
+
+export interface ConversationWorkspaceExternalCliWorktreeSettings {
+  enabled?: boolean
+  baseRef?: string
+  branchPrefix?: string
+  detached?: boolean
+  cleanupOnComplete?: boolean
+  forceCleanup?: boolean
+}
+
+export interface ConversationWorkspaceExternalCliSettings {
+  bridgeTuffMcp?: boolean
+  permissionMode?: WorkspaceExternalCliPermissionMode
+  claudePermissionMode?: WorkspaceExternalCliClaudePermissionMode
+  worktree?: boolean | ConversationWorkspaceExternalCliWorktreeSettings
+}
+
 export interface ConversationWorkspaceSettings {
   mode: ConversationWorkspaceMode
   profileId?: string
@@ -21,6 +45,11 @@ export interface ConversationWorkspaceSettings {
   model?: string
   reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max'
   autoContext?: boolean
+  bridgeTuffMcp?: boolean
+  permissionMode?: WorkspaceExternalCliPermissionMode
+  claudePermissionMode?: WorkspaceExternalCliClaudePermissionMode
+  worktree?: boolean | ConversationWorkspaceExternalCliWorktreeSettings
+  externalCli?: ConversationWorkspaceExternalCliSettings
 }
 
 /** IDs identify Main-owned copies; no caller-selected filesystem path is a reference. */

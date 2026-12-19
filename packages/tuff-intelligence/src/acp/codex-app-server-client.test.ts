@@ -10,6 +10,7 @@ import {
   buildCodexAppServerSpawnConfig,
   CodexAppServerClient,
   CodexAppServerSession,
+  resolveCodexSandboxConfig,
 } from './codex-app-server-client'
 
 const FAKE_CODEX_SERVER = `
@@ -823,6 +824,89 @@ describe('codexAppServerClient unit & fake-subprocess tests', () => {
       }
       expect(steerError?.message).toMatch(/Method not found/)
       expect(session.supportsSteering).toBe(false)
+    }
+    finally {
+      await client.close()
+    }
+  })
+
+  it('maps dynamic permissionMode (read-only / review / workspace-write / full) to Codex sandbox policy while keeping approvalPolicy=untrusted', async () => {
+    expect(resolveCodexSandboxConfig('read-only', '/repo')).toEqual({
+      sandbox: 'read-only',
+      sandboxPolicy: { type: 'readOnly' },
+    })
+    expect(resolveCodexSandboxConfig('review', '/repo')).toEqual({
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'], networkAccess: false },
+    })
+    expect(resolveCodexSandboxConfig('workspace-write', '/repo')).toEqual({
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'], networkAccess: false },
+    })
+    expect(resolveCodexSandboxConfig('full', '/repo')).toEqual({
+      sandbox: 'workspace-write',
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/repo'], networkAccess: true },
+    })
+
+    const observed: Array<{ method: string, params: Record<string, unknown> }> = []
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const proc = Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+      pid: 4242,
+      killed: false,
+      exitCode: null,
+      signalCode: null,
+      kill: vi.fn(() => true),
+    }) as unknown as import('node:child_process').ChildProcess
+
+    stdin.on('data', (chunk) => {
+      for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
+        const msg = JSON.parse(line) as { id?: number, method?: string, params?: Record<string, unknown> }
+        if (msg.method) {
+          observed.push({ method: msg.method, params: msg.params ?? {} })
+        }
+        if (msg.method === 'initialize') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { serverInfo: { name: 'codex', version: '1.0.0' } } })}\n`)
+        }
+        else if (msg.method === 'thread/start') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { thread: { id: 'thr-perm' } } })}\n`)
+        }
+        else if (msg.method === 'turn/start') {
+          stdout.write(`${JSON.stringify({ id: msg.id, result: { turn: { id: 'turn-perm' } } })}\n`)
+          stdout.write(`${JSON.stringify({ method: 'turn/completed', params: { threadId: 'thr-perm', turn: { id: 'turn-perm', status: 'completed' } } })}\n`)
+        }
+      }
+    })
+
+    const client = new CodexAppServerClient(proc)
+    try {
+      expect(client.supportsHttpMcp).toBe(true)
+      expect(client.httpMcpStatus).toBe('supported')
+      await client.initialize()
+
+      const roSession = await client.createSession({ cwd: '/tmp/ro', permissionMode: 'read-only' })
+      for await (const _ of roSession.promptStream('inspect')) {
+        // drain
+      }
+
+      const fullSession = await client.createSession({ cwd: '/tmp/full', permissionMode: 'full' })
+      for await (const _ of fullSession.promptStream('run')) {
+        // drain
+      }
+
+      const threadStarts = observed.filter(e => e.method === 'thread/start')
+      const turnStarts = observed.filter(e => e.method === 'turn/start')
+      expect(threadStarts[0]?.params).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'read-only' })
+      expect(turnStarts[0]?.params).toMatchObject({ approvalPolicy: 'untrusted', sandboxPolicy: { type: 'readOnly' } })
+      expect(threadStarts[1]?.params).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'workspace-write' })
+      expect(turnStarts[1]?.params).toMatchObject({
+        approvalPolicy: 'untrusted',
+        sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/tmp/full'], networkAccess: true },
+      })
     }
     finally {
       await client.close()

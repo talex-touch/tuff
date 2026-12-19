@@ -340,13 +340,17 @@ export interface AcpPromptStreamOptions {
   signal?: AbortSignal
 }
 
+export type AcpHttpMcpSupportStatus = 'supported' | 'unsupported' | 'unknown'
+
+export type CliRuntimePermissionMode = 'read-only' | 'review' | 'workspace-write' | 'full'
+
 export interface AcpSessionCreateOptions {
   cwd?: string
   model?: string
   systemPrompt?: string
   reasoningEffort?: string
   mcpServers?: AcpMcpServerConfig[]
-  permissionMode?: 'review' | 'full'
+  permissionMode?: CliRuntimePermissionMode
   resumeSessionId?: string
   _meta?: Record<string, unknown>
 }
@@ -418,7 +422,7 @@ export interface CliRuntimeSessionOptions {
   systemPrompt?: string
   reasoningEffort?: string
   mcpServers?: AcpMcpServerConfig[]
-  permissionMode?: 'review' | 'full'
+  permissionMode?: CliRuntimePermissionMode
   resumeSessionId?: string
   _meta?: Record<string, unknown>
 }
@@ -455,6 +459,9 @@ export interface CliRuntimeSession {
 export interface CliRuntimeClient {
   readonly protocol: CliRuntimeProtocol
   readonly agentInfo?: AcpAgentInfo
+  readonly agentCapabilities?: AcpInitializeResult['agentCapabilities']
+  readonly supportsHttpMcp?: boolean
+  readonly httpMcpStatus?: AcpHttpMcpSupportStatus
   isClosed(): boolean
   stderrTail(): string
   on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): this

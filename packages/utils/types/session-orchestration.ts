@@ -305,6 +305,12 @@ export interface OrchestrationArtifactMeta {
   expiresAt: number | null;
 }
 
+export type OrchestrationExecutorReadinessStage =
+  | 'unavailable'
+  | 'binary_found'
+  | 'handshake_ok'
+  | 'http_mcp_ready';
+
 export interface OrchestrationExecutorCapability {
   profileId: string;
   label: string;
@@ -312,6 +318,9 @@ export interface OrchestrationExecutorCapability {
   runtimeProvider: AiRuntimeProviderId;
   available: boolean;
   unavailableReason?: string;
+  readinessStage?: OrchestrationExecutorReadinessStage;
+  protocol?: string;
+  supportsHttpMcp?: boolean;
   models: string[];
   supportsWorktree: boolean;
   supportsSteer: boolean;

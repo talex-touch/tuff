@@ -2750,4 +2750,86 @@ describe('piAgentRuntimeHost protocol boundary', () => {
       await completeRun(secondRun, secondExecution)
     })
   })
+
+  it('appendSteer accumulates pending steers and prunes consumed ids on steer_consumed', async () => {
+    const payload = startPayload()
+    payload.run.id = 'run-pi-append-steer'
+    const host = new PiAgentRuntimeHost()
+    const execution = host.execute(payload)
+    await settleAsyncWork()
+
+    expect(host.appendSteer(payload.run.id, { id: 'pi-s1', text: 'first', createdAt: 10 })).toBe(
+      true
+    )
+    expect(host.appendSteer(payload.run.id, { id: 'pi-s2', text: 'second', createdAt: 20 })).toBe(
+      true
+    )
+
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'pi-s1', text: 'first', createdAt: 10 },
+          { id: 'pi-s2', text: 'second', createdAt: 20 }
+        ]
+      })
+    )
+
+    // Worker consumes pi-s1 -> subsequent appendSteer sends [pi-s2, pi-s3] only.
+    hostMocks.emit('message', {
+      protocolVersion: PI_RUNTIME_PROTOCOL_VERSION,
+      type: 'run.event',
+      payload: {
+        runId: payload.run.id,
+        type: 'steer_consumed',
+        payload: { steerId: 'pi-s1', text: 'first', createdAt: 10 }
+      }
+    })
+    await settleAsyncWork()
+
+    expect(host.appendSteer(payload.run.id, { id: 'pi-s3', text: 'third', createdAt: 30 })).toBe(
+      true
+    )
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'pi-s2', text: 'second', createdAt: 20 },
+          { id: 'pi-s3', text: 'third', createdAt: 30 }
+        ]
+      })
+    )
+
+    // Workspace syncSteers replaces workspace-owned steers (ws-1 -> dropped) while preserving
+    // appended orchestration steers (pi-s2, pi-s3).
+    expect(
+      host.syncSteers(payload.run.id, [{ id: 'ws-1', text: 'workspace', createdAt: 40 }])
+    ).toBe(true)
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'ws-1', text: 'workspace', createdAt: 40 },
+          { id: 'pi-s2', text: 'second', createdAt: 20 },
+          { id: 'pi-s3', text: 'third', createdAt: 30 }
+        ]
+      })
+    )
+    expect(host.syncSteers(payload.run.id, [])).toBe(true)
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'pi-s2', text: 'second', createdAt: 20 },
+          { id: 'pi-s3', text: 'third', createdAt: 30 }
+        ]
+      })
+    )
+
+    await completeRun(payload, execution)
+  })
 })

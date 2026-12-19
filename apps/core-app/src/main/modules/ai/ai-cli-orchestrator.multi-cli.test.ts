@@ -19,6 +19,7 @@ import {
   CodexAppServerClient,
   OmpAcpClient
 } from '@talex-touch/tuff-intelligence'
+import { SessionTokenRegistry } from '../mcp-host/session-token-registry'
 
 const mocks = vi.hoisted(() => {
   const profiles = new Map<string, AiAgentProfile>()
@@ -1666,6 +1667,432 @@ describe('AiCliOrchestrator multi-CLI runtime wiring & invariants', () => {
 
       orchestrator.setOrchestrationBridge(null)
       await orchestrator.shutdown()
+    })
+
+    it('suspends & resumes stable session MCP tokens across warm Codex turns, isolates concurrent Codex sessions, and enforces read-only ceiling', async () => {
+      const registry = new SessionTokenRegistry()
+      const spawnedCodexClients: Array<{
+        mcpServers: AcpMcpServerConfig[]
+        createSession: ReturnType<typeof vi.fn>
+        close: ReturnType<typeof vi.fn>
+        onPermission?: (
+          req: CliPermissionRequest
+        ) => CliPermissionDecision | Promise<CliPermissionDecision>
+      }> = []
+
+      vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async (opts) => {
+        const idx = spawnedCodexClients.length + 1
+        const close = vi.fn(async () => undefined)
+        const createSession = vi.fn(async (sessionOpts: Record<string, unknown>) => ({
+          sessionId: `codex-thr-${idx}`,
+          nativeSessionId: `codex-thr-${idx}`,
+          protocol: 'codex-app-server' as const,
+          supportsSteering: true,
+          promptStream: async function* (prompt: unknown) {
+            if (typeof prompt === 'string' && prompt.includes('trigger-write-check')) {
+              const decision = await opts?.onPermission?.({
+                sessionId: `codex-thr-${idx}`,
+                protocol: 'codex-app-server',
+                toolName: 'fileChange',
+                kind: 'write',
+                riskHint: 'write',
+                summary: 'Edit README'
+              })
+              yield {
+                type: 'delta' as const,
+                text: `perm=${decision?.approved ? 'allow' : 'deny'}:${decision?.reason ?? ''}`
+              }
+              return
+            }
+            yield {
+              type: 'delta' as const,
+              text: `codex-client-${idx}:mode=${String(sessionOpts.permissionMode)}`
+            }
+          },
+          cancel: vi.fn(async () => undefined),
+          close: vi.fn(async () => undefined)
+        }))
+        const record = {
+          mcpServers: opts?.mcpServers ?? [],
+          createSession,
+          close,
+          onPermission: opts?.onPermission
+        }
+        spawnedCodexClients.push(record)
+        return {
+          protocol: 'codex-app-server' as const,
+          agentInfo: { name: 'codex', version: '1.0.0' },
+          supportsHttpMcp: true,
+          httpMcpStatus: 'supported' as const,
+          isClosed: () => false,
+          stderrTail: () => '',
+          on: vi.fn(),
+          createSession,
+          close
+        } as unknown as CodexAppServerClient
+      })
+
+      mocks.profiles.set(CODEX_CLI_PROFILE_ID, makeProfile(CODEX_CLI_PROFILE_ID))
+      mocks.gatewayMode = 'full'
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      const issuedByTokenId = new Map<string, string>()
+
+      orchestrator.setOrchestrationBridge({
+        isEnabled: () => true,
+        resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+          callerSessionId: sessionId,
+          callerRunId: runId,
+          permissionCeiling: fallbackPermissionCeiling,
+          hopDepth: 0,
+          runGroupId: `rg_${sessionId}`,
+          environmentId: 'local'
+        }),
+        issueSessionEndpoint: async (scope) => {
+          const issued = registry.issueToken(scope)
+          issuedByTokenId.set(issued.tokenId, issued.token)
+          return {
+            url: 'http://127.0.0.1:44999/mcp',
+            port: 44999,
+            token: issued.token,
+            tokenId: issued.tokenId,
+            scope: issued.scope,
+            revoke: () => {
+              issued.revoke()
+            }
+          }
+        },
+        suspendSessionEndpoint: (tokenId) => registry.suspendToken(tokenId),
+        resumeSessionEndpoint: async (tokenId, scope) => {
+          const resumed = registry.resumeTokenForRun(tokenId, scope)
+          if (!resumed) return null
+          return { url: 'http://127.0.0.1:44999/mcp', port: 44999, scope: resumed }
+        },
+        getDispatcher: () => null
+      })
+
+      // 1) Session A Turn 1 -> spawns client #1 with workspace-write, then suspends token while pooled
+      const a1 = await orchestrator.executeOrchestrated(
+        { objective: 'Turn 1 on A', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-A',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-A1' }
+      )
+      expect(a1.status).toBe('completed')
+      expect(a1.output).toBe('codex-client-1:mode=workspace-write')
+      expect(spawnedCodexClients).toHaveLength(1)
+      expect(registry.getActiveCount()).toBe(0) // suspended between turns!
+      expect(registry.hasRegisteredTokens()).toBe(true)
+
+      // 2) Session B Turn 1 (read-only ceiling) -> spawns isolated client #2 WITHOUT closing client #1!
+      const b1 = await orchestrator.executeOrchestrated(
+        { objective: 'trigger-write-check', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-B',
+          permissionCeiling: 'read-only',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-B1' }
+      )
+      expect(b1.status).toBe('completed')
+      expect(b1.output).toContain('perm=deny:Blocked by read-only permission ceiling')
+      expect(spawnedCodexClients).toHaveLength(2)
+      expect(spawnedCodexClients[0]?.close).not.toHaveBeenCalled()
+      expect(spawnedCodexClients[1]?.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ permissionMode: 'read-only' })
+      )
+
+      // 3) Session A Turn 2 -> resumes SAME token & reuses warm pooled session on client #1 (0 respawns!)
+      const a2 = await orchestrator.executeOrchestrated(
+        { objective: 'Turn 2 on A', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-codex-A',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-codex',
+          environmentId: 'local'
+        },
+        { runId: 'run-codex-A2' }
+      )
+      expect(a2.status).toBe('completed')
+      expect(a2.output).toBe('codex-client-1:mode=workspace-write')
+      expect(spawnedCodexClients).toHaveLength(2)
+      expect(spawnedCodexClients[0]?.createSession).toHaveBeenCalledTimes(1)
+      expect(registry.getActiveCount()).toBe(0)
+
+      // 4) Shutdown revokes all session endpoints cleanly
+      await orchestrator.shutdown()
+      expect(registry.hasRegisteredTokens()).toBe(false)
+      expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
+      orchestrator.setOrchestrationBridge(null)
+    })
+
+    it('enforces profile ceiling on unmanaged Codex turns, forwards metadata.permissionMode, and passes requireExplicitConfirmation at the shared gate', async () => {
+      const capturedModes: Array<string | undefined> = []
+      let capturedOnPermission: ((req: Record<string, unknown>) => Promise<unknown>) | undefined
+      vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async (spawnOpts) => {
+        capturedOnPermission = spawnOpts?.onPermission as
+          | ((req: Record<string, unknown>) => Promise<unknown>)
+          | undefined
+        return {
+          protocol: 'codex-app-server' as const,
+          agentInfo: { name: 'codex', version: '1.0.0' },
+          supportsHttpMcp: true,
+          isClosed: vi.fn(() => false),
+          stderrTail: vi.fn(() => ''),
+          on: vi.fn(),
+          off: vi.fn(),
+          close: vi.fn(async () => undefined),
+          createSession: vi.fn(async (sessionOpts: { permissionMode?: string }) => {
+            capturedModes.push(sessionOpts.permissionMode)
+            return {
+              sessionId: `codex-sec-${capturedModes.length}`,
+              nativeSessionId: `codex-sec-${capturedModes.length}`,
+              protocol: 'codex-app-server' as const,
+              promptStream: async function* (prompt: string) {
+                if (prompt === 'ask-write' && capturedOnPermission) {
+                  const decision = await capturedOnPermission({
+                    sessionId: `codex-sec-${capturedModes.length}`,
+                    protocol: 'codex-app-server',
+                    toolName: 'fileChange',
+                    riskHint: 'write',
+                    input: { path: 'a.ts' }
+                  })
+                  yield { type: 'delta' as const, text: JSON.stringify(decision) }
+                  return
+                }
+                yield { type: 'delta' as const, text: `mode=${String(sessionOpts.permissionMode)}` }
+              },
+              cancel: vi.fn(async () => undefined),
+              close: vi.fn(async () => undefined)
+            }
+          })
+        } as unknown as CodexAppServerClient
+      })
+
+      mocks.profiles.set(CODEX_CLI_PROFILE_ID, makeProfile(CODEX_CLI_PROFILE_ID))
+      mocks.gatewayMode = 'full'
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+      orchestrator.setOrchestrationBridge(null)
+
+      // 1) Unmanaged Codex turn with manual profile, full gateway, and omitted mode -> MUST stay 'review' (no networkAccess).
+      const manualRun = await orchestrator.execute({
+        objective: 'unmanaged manual',
+        profileId: CODEX_CLI_PROFILE_ID,
+        sessionId: 'sess-unmanaged-manual',
+        cwd: '/tmp'
+      })
+      expect(manualRun.status).toBe('completed')
+      expect(manualRun.output).toBe('mode=review')
+
+      // 2) Workspace/prepared turn with explicit metadata.permissionMode='read-only' (orchestration disabled, gateway='full')
+      //    MUST carry 'read-only' into Codex sandbox AND block writes!
+      const roRun = await orchestrator.execute({
+        objective: 'ask-write',
+        profileId: CODEX_CLI_PROFILE_ID,
+        sessionId: 'sess-unmanaged-ro',
+        cwd: '/tmp',
+        metadata: { permissionMode: 'read-only' }
+      })
+      expect(roRun.status).toBe('completed')
+      expect(capturedModes.at(-1)).toBe('read-only')
+      expect(roRun.output).toContain('Blocked by read-only permission ceiling')
+
+      // 3) Review-scoped write under global gatewayMode='full' MUST pass requireExplicitConfirmation: true!
+      mocks.requestConfirmation.mockResolvedValueOnce({ approved: false, remember: false })
+      const reviewRun = await orchestrator.execute({
+        objective: 'ask-write',
+        profileId: CODEX_CLI_PROFILE_ID,
+        sessionId: 'sess-unmanaged-review',
+        cwd: '/tmp',
+        metadata: { permissionMode: 'review' }
+      })
+      expect(reviewRun.status).toBe('completed')
+      expect(mocks.requestConfirmation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ tool: 'fileChange', risk: 'write' }),
+        expect.anything(),
+        { requireExplicitConfirmation: true }
+      )
+      expect(reviewRun.output).toContain('"approved":false')
+
+      // 4) Preauthorized profile + full gateway + omitted mode -> preserves 'full'.
+      mocks.profiles.set(CODEX_CLI_PROFILE_ID, {
+        ...makeProfile(CODEX_CLI_PROFILE_ID),
+        permissionPolicy: { mode: 'preauthorized', allowedPermissions: [] }
+      })
+      const preauthRun = await orchestrator.execute({
+        objective: 'preauthorized full',
+        profileId: CODEX_CLI_PROFILE_ID,
+        sessionId: 'sess-unmanaged-preauth',
+        cwd: '/tmp'
+      })
+      expect(preauthRun.status).toBe('completed')
+      expect(preauthRun.output).toBe('mode=full')
+
+      await orchestrator.shutdown()
+    })
+
+    it('protects active credentials during overlapping same-session turns and scope-changing eviction', async () => {
+      const registry = new SessionTokenRegistry()
+      const turnGate: { releaseFirst?: () => void } = {}
+      const seenAuthTokens: string[] = []
+      const verifiedDuringRun: Array<{ run: string; valid: boolean; callerRunId: string | null }> =
+        []
+
+      vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(async (spawnOpts) => {
+        const rawHeaders = spawnOpts?.mcpServers?.find(
+          (s) => s.name === 'tuff-orchestrator'
+        )?.headers
+        const authHeader = Array.isArray(rawHeaders)
+          ? (rawHeaders[0]?.value ?? '')
+          : (rawHeaders?.Authorization ?? '')
+        const rawToken = authHeader.replace(/^Bearer\s+/, '')
+        seenAuthTokens.push(rawToken)
+        return {
+          protocol: 'codex-app-server' as const,
+          agentInfo: { name: 'codex', version: '1.0.0' },
+          supportsHttpMcp: true,
+          isClosed: vi.fn(() => false),
+          stderrTail: vi.fn(() => ''),
+          on: vi.fn(),
+          off: vi.fn(),
+          close: vi.fn(async () => undefined),
+          createSession: vi.fn(async () => ({
+            sessionId: `codex-cred-${seenAuthTokens.length}`,
+            nativeSessionId: `codex-cred-${seenAuthTokens.length}`,
+            protocol: 'codex-app-server' as const,
+            promptStream: async function* (prompt: string) {
+              if (prompt === 'hold-turn-1') {
+                await new Promise<void>((resolve) => {
+                  turnGate.releaseFirst = resolve
+                })
+              }
+              const verified = registry.verifyDetailed(rawToken)
+              verifiedDuringRun.push({
+                run: prompt,
+                valid: Boolean(verified),
+                callerRunId: verified?.scope.callerRunId ?? null
+              })
+              yield { type: 'delta' as const, text: `ok:${prompt}:${Boolean(verified)}` }
+            },
+            cancel: vi.fn(async () => undefined),
+            close: vi.fn(async () => undefined)
+          }))
+        } as unknown as CodexAppServerClient
+      })
+
+      mocks.profiles.set(CODEX_CLI_PROFILE_ID, makeProfile(CODEX_CLI_PROFILE_ID))
+      mocks.gatewayMode = 'full'
+
+      const orchestrator = new AiCliOrchestrator()
+      await orchestrator.initialize()
+
+      orchestrator.setOrchestrationBridge({
+        isEnabled: () => true,
+        resolveSessionScope: ({ sessionId, runId, fallbackPermissionCeiling }) => ({
+          callerSessionId: sessionId,
+          callerRunId: runId,
+          permissionCeiling: fallbackPermissionCeiling,
+          hopDepth: 0,
+          runGroupId: `rg_${sessionId}`,
+          environmentId: 'local'
+        }),
+        issueSessionEndpoint: async (scope) => {
+          const issued = registry.issueToken(scope)
+          return {
+            url: 'http://127.0.0.1:44999/mcp',
+            port: 44999,
+            token: issued.token,
+            tokenId: issued.tokenId,
+            scope: issued.scope,
+            revoke: () => {
+              issued.revoke()
+            }
+          }
+        },
+        suspendSessionEndpoint: (tokenId, expectedRunId) =>
+          registry.suspendToken(tokenId, expectedRunId),
+        resumeSessionEndpoint: async (tokenId, scope) => {
+          const resumed = registry.resumeTokenForRun(tokenId, scope)
+          if (!resumed) return null
+          return { url: 'http://127.0.0.1:44999/mcp', port: 44999, scope: resumed }
+        },
+        getDispatcher: () => null
+      })
+
+      // 1) Overlapping same-session turns: Turn 2 MUST NOT abort/rebind/revoke Turn 1's active token!
+      const t1Promise = orchestrator.executeOrchestrated(
+        { objective: 'hold-turn-1', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-overlap',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-overlap',
+          environmentId: 'local'
+        },
+        { runId: 'run-overlap-1' }
+      )
+      for (let i = 0; i < 40 && !turnGate.releaseFirst; i += 1) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      const token1BeforeOverlap = registry.verifyDetailed(seenAuthTokens[0]!)
+      expect(token1BeforeOverlap?.scope.callerRunId).toBe('run-overlap-1')
+      expect(token1BeforeOverlap?.signal.aborted).toBe(false)
+
+      const t2 = await orchestrator.executeOrchestrated(
+        { objective: 'overlap-turn-2', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-overlap',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'rg-overlap',
+          environmentId: 'local'
+        },
+        { runId: 'run-overlap-2' }
+      )
+      expect(t2.status).toBe('completed')
+      expect(t2.output).toBe('ok:overlap-turn-2:true')
+      // Turn 1's signal is STILL un-aborted and still bound to run-overlap-1!
+      expect(token1BeforeOverlap?.signal.aborted).toBe(false)
+      expect(registry.verifyDetailed(seenAuthTokens[0]!)?.scope.callerRunId).toBe('run-overlap-1')
+
+      turnGate.releaseFirst?.()
+      const t1 = await t1Promise
+      expect(t1.status).toBe('completed')
+      expect(t1.output).toBe('ok:hold-turn-1:true')
+
+      // 2) Scope-changing follow-up turn evicts the old pooled session WITHOUT revoking its replacement credential!
+      const t3 = await orchestrator.executeOrchestrated(
+        { objective: 'scope-changed-turn-3', profileId: CODEX_CLI_PROFILE_ID, cwd: '/tmp' },
+        {
+          callerSessionId: 'sess-overlap',
+          permissionCeiling: 'read-only',
+          hopDepth: 1,
+          runGroupId: 'rg-overlap',
+          environmentId: 'local'
+        },
+        { runId: 'run-overlap-3' }
+      )
+      expect(t3.status).toBe('completed')
+      expect(t3.output).toBe('ok:scope-changed-turn-3:true')
+      expect(verifiedDuringRun.find((entry) => entry.run === 'scope-changed-turn-3')).toEqual({
+        run: 'scope-changed-turn-3',
+        valid: true,
+        callerRunId: 'run-overlap-3'
+      })
+
+      await orchestrator.shutdown()
+      orchestrator.setOrchestrationBridge(null)
     })
   })
 })

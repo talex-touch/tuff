@@ -2030,4 +2030,417 @@ describe('CliAgentRuntimeHost', () => {
 
     await host.stop()
   })
+
+  it('appendSteer accumulates consecutive steers without overwriting unconsumed steers', async () => {
+    let releaseTurn: (() => void) | undefined
+    let releaseFirstSteer: (() => void) | undefined
+    const receivedSteers: string[] = []
+
+    const fakeOmp = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'omp', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'omp-append-steer-sess',
+        nativeSessionId: 'omp-append-steer-sess',
+        protocol: 'acp' as const,
+        supportsSteering: true,
+        steer: vi.fn(async (content: unknown) => {
+          const text = typeof content === 'string' ? content : JSON.stringify(content)
+          receivedSteers.push(text)
+          if (receivedSteers.length === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirstSteer = resolve
+            })
+          }
+        }),
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'start' }
+          await new Promise<void>((resolve) => {
+            releaseTurn = resolve
+          })
+          yield { type: 'delta' as const, text: ' end' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+
+    vi.spyOn(OmpAcpClient, 'spawn').mockResolvedValue(fakeOmp as unknown as OmpAcpClient)
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () => ({
+        kind: 'omp',
+        protocol: 'acp',
+        executablePath: '/mock/bin/omp',
+        args: ['--acp'],
+        adapterName: 'omp'
+      })
+    })
+
+    const runPromise = host.execute(
+      createPayload(OMP_CLI_PROFILE_ID, {
+        run: {
+          id: 'append-steer-run',
+          sessionId: 'conv-append-steer',
+          objective: 'Long task',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    for (let i = 0; i < 40 && !releaseTurn; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-1', text: 'First steer', createdAt: 1 })
+    ).toBe(true)
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-2', text: 'Second steer', createdAt: 2 })
+    ).toBe(true)
+    expect(
+      host.appendSteer('append-steer-run', { id: 's-3', text: 'Third steer', createdAt: 3 })
+    ).toBe(true)
+
+    for (let i = 0; i < 40 && !releaseFirstSteer; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    releaseFirstSteer?.()
+    for (let i = 0; i < 40 && receivedSteers.length < 3; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    expect(receivedSteers).toEqual(['First steer', 'Second steer', 'Third steer'])
+    releaseTurn?.()
+    await expect(runPromise).resolves.toMatchObject({ output: 'start end' })
+    await host.stop()
+  })
+
+  it('reports tiered per-(kind, protocol) live capabilities without cross-protocol overwrite', async () => {
+    const fakeAcpNoHttp = {
+      protocol: 'acp' as const,
+      agentInfo: { name: 'codex-acp', version: '1.0.0' },
+      agentCapabilities: { loadSession: true, mcpCapabilities: { http: false } },
+      httpMcpStatus: 'unsupported' as const,
+      supportsHttpMcp: false,
+      supportsSteering: false,
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'acp-codex-1',
+        nativeSessionId: 'acp-codex-1',
+        protocol: 'acp' as const,
+        supportsSteering: false,
+        getConfigOptions: () => [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model',
+            type: 'select' as const,
+            currentValue: 'gpt-5-acp',
+            options: [{ value: 'gpt-5-acp', name: 'GPT-5 ACP' }]
+          }
+        ],
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'ok' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+    const fakeCodexApp = {
+      protocol: 'codex-app-server' as const,
+      agentInfo: { name: 'codex', version: '1.0.0' },
+      supportsHttpMcp: true,
+      httpMcpStatus: 'supported' as const,
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'app-codex-1',
+        nativeSessionId: 'app-codex-1',
+        protocol: 'codex-app-server' as const,
+        supportsSteering: true,
+        promptStream: async function* () {
+          yield { type: 'delta' as const, text: 'ok' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    }
+
+    vi.spyOn(AcpClient, 'spawn').mockResolvedValue(fakeAcpNoHttp as unknown as AcpClient)
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue(
+      fakeCodexApp as unknown as CodexAppServerClient
+    )
+
+    let nextProtocol: 'acp' | 'codex-app-server' = 'acp'
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () =>
+        nextProtocol === 'acp'
+          ? {
+              kind: 'codex',
+              protocol: 'acp',
+              executablePath: '/mock/bin/codex-acp',
+              args: [],
+              adapterName: 'codex-acp'
+            }
+          : {
+              kind: 'codex',
+              protocol: 'codex-app-server',
+              executablePath: '/mock/bin/codex',
+              adapterName: 'codex'
+            }
+    })
+
+    // Run 1 via ACP (http: false)
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'cap-acp-1',
+          sessionId: 'conv-cap-acp',
+          objective: 'hi',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    const afterAcp = host.getLiveCliCapabilitiesByKind().codex
+    expect(afterAcp?.readinessStage).toBe('handshake_ok')
+    expect(afterAcp?.supportsHttpMcp).toBe(false)
+    expect(afterAcp?.httpMcpStatus).toBe('unsupported')
+    expect(afterAcp?.models).toContain('gpt-5-acp')
+
+    // Run 2 via codex-app-server on a second conversation -> per-protocol map keeps BOTH cleanly!
+    nextProtocol = 'codex-app-server'
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'cap-app-1',
+          sessionId: 'conv-cap-app',
+          objective: 'hi',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    const afterBoth = host.getLiveCliCapabilitiesByKind().codex
+    expect(afterBoth?.readinessStage).toBe('http_mcp_ready')
+    expect(afterBoth?.supportsHttpMcp).toBe(true)
+    expect(afterBoth?.byProtocol?.acp?.readinessStage).toBe('handshake_ok')
+    expect(afterBoth?.byProtocol?.acp?.supportsHttpMcp).toBe(false)
+    expect(afterBoth?.byProtocol?.['codex-app-server']?.readinessStage).toBe('http_mcp_ready')
+    expect(afterBoth?.byProtocol?.['codex-app-server']?.supportsSteering).toBe(true)
+
+    // Closing the Codex app-server conversation evicts its session & retires the client;
+    // cached inactive conversation state MUST NOT promote live readiness back to http_mcp_ready.
+    fakeCodexApp.isClosed.mockReturnValue(true)
+    await host.closeConversationSession('conv-cap-app', 'codex')
+    const afterAppClosed = host.getLiveCliCapabilitiesByKind().codex
+    expect(afterAppClosed?.byProtocol?.['codex-app-server']).toBeUndefined()
+    expect(afterAppClosed?.readinessStage).toBe('handshake_ok')
+
+    fakeAcpNoHttp.isClosed.mockReturnValue(true)
+    await host.closeConversationSession('conv-cap-acp', 'codex')
+    expect(host.getLiveCliCapabilitiesByKind().codex).toBeUndefined()
+
+    await host.stop()
+  })
+
+  it('prunes unused scoped Codex clients after non-pooled ephemeral worktree runs and failed startups', async () => {
+    const closeSpy = vi.fn(async () => undefined)
+    let failSessionCreate = false
+    const spawnSpy = vi.spyOn(CodexAppServerClient, 'spawn').mockImplementation(
+      async () =>
+        ({
+          protocol: 'codex-app-server' as const,
+          agentInfo: { name: 'codex', version: '1.0.0' },
+          isClosed: vi.fn(() => false),
+          stderrTail: vi.fn(() => ''),
+          on: vi.fn(),
+          off: vi.fn(),
+          close: closeSpy,
+          createSession: vi.fn(async () => {
+            if (failSessionCreate) {
+              throw new Error('session startup failed')
+            }
+            return {
+              sessionId: 'codex-ephemeral-1',
+              nativeSessionId: 'codex-ephemeral-1',
+              protocol: 'codex-app-server' as const,
+              promptStream: async function* () {
+                yield { type: 'delta' as const, text: 'ephemeral-ok' }
+              },
+              cancel: vi.fn(async () => undefined),
+              close: vi.fn(async () => undefined)
+            }
+          })
+        }) as unknown as CodexAppServerClient
+    )
+
+    const worktreeManager = {
+      acquireWorktree: vi.fn(async () => ({
+        worktreeId: 'wt-ephemeral-prune',
+        repoRoot: '/tmp',
+        worktreePath: '/tmp',
+        branchName: 'tuff/wt-ephemeral',
+        baseRef: 'HEAD',
+        createdAt: Date.now()
+      })),
+      releaseWorktree: vi.fn(async () => ({ removed: true, dirty: false })),
+      getWorktree: vi.fn(() => null)
+    } as unknown as GitWorktreeManager
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      worktreeManager,
+      resolveMcpServers: () => [
+        {
+          name: 'tuff-orchestrator',
+          type: 'http',
+          url: 'http://127.0.0.1:44999/mcp',
+          headers: [{ name: 'Authorization', value: 'Bearer tok-scoped-ephemeral' }]
+        }
+      ],
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    // 1. Ephemeral worktree turn never pools -> scoped Codex client must be pruned on exit.
+    const res = await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'ephemeral-prune-1',
+          sessionId: 'conv-ephemeral-prune',
+          objective: 'worktree run',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: {
+          objective: 'worktree run',
+          metadata: { worktree: { enabled: true } }
+        }
+      })
+    )
+    expect(res.output).toBe('ephemeral-ok')
+    expect(spawnSpy).toHaveBeenCalledTimes(1)
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+
+    // 2. Startup failure before pool entry creation -> scoped Codex client must also be pruned.
+    failSessionCreate = true
+    await expect(
+      host.execute(
+        createPayload(CODEX_CLI_PROFILE_ID, {
+          run: {
+            id: 'failed-startup-prune-1',
+            sessionId: 'conv-failed-startup-prune',
+            objective: 'fail startup',
+            cwd: '/tmp'
+          } as PiRuntimeStartPayload['run']
+        })
+      )
+    ).rejects.toThrow()
+    expect(spawnSpy).toHaveBeenCalledTimes(2)
+    expect(closeSpy).toHaveBeenCalledTimes(2)
+
+    await host.stop()
+  })
+
+  it('preserves appended orchestration steers when workspace syncSteers removes workspace-owned items', async () => {
+    const delivered: string[] = []
+    const gates: { releaseFirstSteer?: () => void; releaseTurn?: () => void } = {}
+    const steerMock = vi.fn(async (content: string) => {
+      delivered.push(content)
+      if (delivered.length === 1) {
+        await new Promise<void>((resolve) => {
+          gates.releaseFirstSteer = resolve
+        })
+      }
+    })
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue({
+      protocol: 'codex-app-server' as const,
+      agentInfo: { name: 'codex', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      off: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession: vi.fn(async () => ({
+        sessionId: 'codex-steer-own-1',
+        nativeSessionId: 'codex-steer-own-1',
+        protocol: 'codex-app-server' as const,
+        supportsSteering: true,
+        steer: steerMock,
+        promptStream: async function* () {
+          await new Promise<void>((resolve) => {
+            gates.releaseTurn = resolve
+          })
+          yield { type: 'delta' as const, text: 'done' }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => undefined)
+      }))
+    } as unknown as CodexAppServerClient)
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore: null,
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    const runPromise = host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'run-steer-ownership',
+          sessionId: 'conv-steer-ownership',
+          objective: 'long turn',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run']
+      })
+    )
+    for (let i = 0; i < 40 && !gates.releaseTurn; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+
+    // Workspace syncs ws-1 (in-flight) and ws-2 (queued); orchestration appends orch-1 behind ws-1.
+    expect(
+      host.syncSteers('run-steer-ownership', [
+        { id: 'ws-1', text: 'workspace-1', createdAt: 10 },
+        { id: 'ws-2', text: 'workspace-2', createdAt: 20 }
+      ])
+    ).toBe(true)
+    expect(
+      host.appendSteer('run-steer-ownership', {
+        id: 'orch-1',
+        text: 'orchestration-1',
+        createdAt: 30
+      })
+    ).toBe(true)
+
+    // User removes ws-2 from the workspace queue -> workspace syncs empty pending snapshot [].
+    // ws-2 must be dropped, while orchestration-owned orch-1 MUST survive and be delivered.
+    expect(host.syncSteers('run-steer-ownership', [])).toBe(true)
+
+    gates.releaseFirstSteer?.()
+    for (let i = 0; i < 40 && delivered.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    gates.releaseTurn?.()
+    await runPromise
+
+    expect(delivered).toEqual(['workspace-1', 'orchestration-1'])
+    await host.stop()
+  })
 })

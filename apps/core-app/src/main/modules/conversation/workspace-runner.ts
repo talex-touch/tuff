@@ -46,6 +46,7 @@ import { aiCliOrchestrator } from '../ai/ai-cli-orchestrator'
 import { aiOrchestratorStore } from '../ai/ai-orchestrator-store'
 import type {
   CliRuntimeKind,
+  CliRuntimePermissionMode,
   CliWorktreeRequestOptions,
   ValidClaudePermissionMode
 } from '../ai/cli-runtime'
@@ -222,13 +223,34 @@ const providerResponseSchema = z
 export interface WorkspaceExternalCliExecutionMetadata {
   bridgeTuffMcp?: boolean
   worktree?: CliWorktreeRequestOptions
+  permissionMode?: CliRuntimePermissionMode
   claudePermissionMode?: ValidClaudePermissionMode
 }
 
 export interface WorkspaceExternalCliMetadataInput {
   bridgeTuffMcp?: unknown
   worktree?: unknown
+  permissionMode?: unknown
   claudePermissionMode?: unknown
+}
+
+const CLI_PERMISSION_MODE_RANK: Readonly<Record<CliRuntimePermissionMode, number>> = Object.freeze({
+  'read-only': 0,
+  review: 1,
+  'workspace-write': 2,
+  full: 3
+})
+
+function normalizeWorkspaceCliPermissionMode(value: unknown): CliRuntimePermissionMode | undefined {
+  if (
+    value === 'read-only' ||
+    value === 'review' ||
+    value === 'workspace-write' ||
+    value === 'full'
+  ) {
+    return value
+  }
+  return undefined
 }
 
 const CLAUDE_PERMISSION_MODE_RANK: Readonly<Record<ValidClaudePermissionMode, number>> =
@@ -285,6 +307,28 @@ export function buildExternalCliExecutionMetadata(params: {
         : nestedSettings?.worktree
   const worktree = parseWorktreeRequestOptions(rawWorktree) ?? undefined
 
+  const canWidenBeyondManual =
+    params.gatewayMode === 'full' &&
+    (params.profilePermissionMode === 'auto' || params.profilePermissionMode === 'preauthorized')
+
+  let permissionMode: CliRuntimePermissionMode | undefined
+  const rawPermissionMode =
+    overrideRecord?.permissionMode !== undefined
+      ? overrideRecord.permissionMode
+      : settingsRecord?.permissionMode !== undefined
+        ? settingsRecord.permissionMode
+        : nestedSettings?.permissionMode
+  const normalizedPermissionMode = normalizeWorkspaceCliPermissionMode(rawPermissionMode)
+  if (normalizedPermissionMode) {
+    const ceilingRank = canWidenBeyondManual
+      ? CLI_PERMISSION_MODE_RANK.full
+      : CLI_PERMISSION_MODE_RANK.review
+    permissionMode =
+      CLI_PERMISSION_MODE_RANK[normalizedPermissionMode] <= ceilingRank
+        ? normalizedPermissionMode
+        : 'review'
+  }
+
   let claudePermissionMode: ValidClaudePermissionMode | undefined
   if (params.kind === 'claude') {
     const rawClaudePermissionMode =
@@ -295,8 +339,6 @@ export function buildExternalCliExecutionMetadata(params: {
           : nestedSettings?.claudePermissionMode
     const normalized = normalizeClaudePermissionMode(rawClaudePermissionMode)
     if (normalized) {
-      const canWidenBeyondManual =
-        params.gatewayMode === 'full' && params.profilePermissionMode === 'auto'
       const ceilingRank = canWidenBeyondManual
         ? CLAUDE_PERMISSION_MODE_RANK.auto
         : CLAUDE_PERMISSION_MODE_RANK.manual
@@ -305,12 +347,13 @@ export function buildExternalCliExecutionMetadata(params: {
     }
   }
 
-  if (!bridgeTuffMcp && !worktree && !claudePermissionMode) {
+  if (!bridgeTuffMcp && !worktree && !permissionMode && !claudePermissionMode) {
     return undefined
   }
   return {
     ...(bridgeTuffMcp ? { bridgeTuffMcp: true } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     ...(claudePermissionMode ? { claudePermissionMode } : {})
   }
 }

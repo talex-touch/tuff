@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAgentProfiles, conversations } from '../../db/schema'
 import * as schema from '../../db/schema'
 import { upsertConversationExternalCliSession } from '../local-ai-cli/session-store'
+import { resolveProductionExternalCliMetadata } from './index'
 import { buildExternalCliExecutionMetadata, ConversationWorkspaceRunner } from './workspace-runner'
 
 const testDir = dirname(fileURLToPath(import.meta.url))
@@ -300,6 +301,199 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
         claudePermissionMode: 'manual'
       }
     })
+    await runner.close()
+  })
+
+  it('resolveProductionExternalCliMetadata respects host defaults, conversation opt-outs, and orchestration ceilings', async () => {
+    // 1. Default fail-closed returns null when neither host defaults nor ceiling restrict/opt in
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-1',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({}),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toBeNull()
+
+    // 2. Host defaults apply when conversation has no explicit setting, but explicit opt-out wins
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-2',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true, permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toEqual({ bridgeTuffMcp: true, permissionMode: 'full' })
+
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-3',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: { bridgeTuffMcp: false }
+        },
+        {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true } }),
+          getSessionPermissionCeiling: async () => null
+        }
+      )
+    ).toBeNull()
+
+    // 3. Managed orchestration session with read-only ceiling forces read-only (and Claude plan)
+    const roOverride = await resolveProductionExternalCliMetadata(
+      {
+        conversationId: 'conv-prod-ro',
+        projectId: null,
+        profileId: 'profile:cli:claude',
+        kind: 'claude',
+        settings: { claudePermissionMode: 'auto' }
+      },
+      {
+        getAppSetting: () => ({}),
+        getSessionPermissionCeiling: async () => 'read-only' as const
+      }
+    )
+    expect(roOverride).toEqual({ permissionMode: 'read-only', claudePermissionMode: 'plan' })
+
+    // 4. buildExternalCliExecutionMetadata monotonically clamps permissionMode too
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { permissionMode: 'full' },
+        gatewayMode: 'review',
+        profilePermissionMode: 'manual'
+      })
+    ).toEqual({ permissionMode: 'review' })
+    expect(
+      buildExternalCliExecutionMetadata({
+        kind: 'codex',
+        settings: { permissionMode: 'full' },
+        override: { permissionMode: 'read-only' },
+        gatewayMode: 'full',
+        profilePermissionMode: 'auto'
+      })
+    ).toEqual({ permissionMode: 'read-only' })
+
+    // 5. sessionCeiling='review' acts as a monotonic ceiling: clamps host 'full' down to 'review'
+    //    AND preserves explicit narrower 'read-only' without widening it.
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-review-clamp',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({ externalCli: { permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => 'review' as const
+        }
+      )
+    ).toEqual({ permissionMode: 'review' })
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-review-keep-ro',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: { permissionMode: 'read-only' }
+        },
+        {
+          getAppSetting: () => ({ externalCli: { permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => 'review' as const
+        }
+      )
+    ).toEqual({ permissionMode: 'read-only' })
+  })
+
+  it('accepts top-level and nested externalCli opt-outs through strict workspace configure and submit validation', async () => {
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined,
+      resolveExternalCliMetadata: (context) =>
+        resolveProductionExternalCliMetadata(context, {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true } }),
+          getSessionPermissionCeiling: async () => null
+        })
+    })
+
+    // Top-level bridgeTuffMcp: false passes strict schema validation and overrides host default true.
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      bridgeTuffMcp: false
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-optout-top',
+      text: 'Top-level opt-out',
+      settings: {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        bridgeTuffMcp: false
+      }
+    })
+    for (let i = 0; i < 40 && mocks.executeWorkspace.mock.calls.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(mocks.executeWorkspace).toHaveBeenCalledTimes(1)
+    expect(
+      (mocks.executeWorkspace.mock.calls[0]?.[0] as { metadata?: unknown } | undefined)?.metadata
+    ).toBeUndefined()
+
+    // Nested externalCli.bridgeTuffMcp: false also passes strict validation and disables bridging.
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      externalCli: { bridgeTuffMcp: false, permissionMode: 'read-only' }
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-optout-nested',
+      text: 'Nested opt-out',
+      settings: {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        externalCli: { bridgeTuffMcp: false, permissionMode: 'read-only' }
+      }
+    })
+    for (let i = 0; i < 40 && mocks.executeWorkspace.mock.calls.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(mocks.executeWorkspace).toHaveBeenCalledTimes(2)
+    expect(
+      (mocks.executeWorkspace.mock.calls[1]?.[0] as { metadata?: unknown } | undefined)?.metadata
+    ).toEqual({
+      permissionMode: 'read-only'
+    })
+
+    // Unknown or unsafe fields remain rejected by strict schema validation.
+    await expect(
+      runner.service.configure('conv-ext-meta-1', {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        claudePermissionMode: 'bypassPermissions' as never
+      })
+    ).rejects.toThrow()
+
     await runner.close()
   })
 })

@@ -158,6 +158,12 @@ interface ActiveRunContext {
   textStreamedByHost: boolean
   /** Main-side attachments keyed by steer id; image bytes stay in Main and never cross worker IPC. */
   steerAttachments: Map<string, IntelligenceMessageAttachment[]>
+  /** Host-tracked pending steers for incremental `appendSteer` without overwriting earlier unconsumed steers. */
+  pendingSteers: PiRuntimeSteerItem[]
+  /** Steer ids added via `appendSteer` (e.g. orchestration) that must survive workspace queue syncs. */
+  appendedSteerIds: Set<string>
+  /** Steer ids already consumed by the worker (`steer_consumed` event). */
+  consumedSteerIds: Set<string>
 }
 
 export interface PiAgentRuntimeHostOptions {
@@ -1021,7 +1027,10 @@ export class PiAgentRuntimeHost {
         usageLimitRefused: false,
         modelFailureDetail: undefined,
         textStreamedByHost: false,
-        steerAttachments: new Map()
+        steerAttachments: new Map(),
+        pendingSteers: [],
+        appendedSteerIds: new Set(),
+        consumedSteerIds: new Set()
       })
       try {
         this.post({ type: 'run.start', payload })
@@ -1063,6 +1072,15 @@ export class PiAgentRuntimeHost {
   ): boolean {
     const context = this.activeRuns.get(runId)
     if (!context || context.controller.signal.aborted || !this.child) return false
+    const syncedIds = new Set(items.map((item) => item.id))
+    const preservedAppended = context.pendingSteers.filter(
+      (existing) =>
+        context.appendedSteerIds.has(existing.id) &&
+        !syncedIds.has(existing.id) &&
+        !context.consumedSteerIds.has(existing.id)
+    )
+    const syncedPending = items.filter((item) => !context.consumedSteerIds.has(item.id))
+    context.pendingSteers = [...syncedPending, ...preservedAppended]
     if (attachmentsById) {
       for (const [steerId, attachments] of attachmentsById) {
         if (attachments.length > 0) {
@@ -1073,7 +1091,42 @@ export class PiAgentRuntimeHost {
       }
     }
     try {
-      this.post({ type: 'run.steer.sync', runId, items })
+      this.post({ type: 'run.steer.sync', runId, items: [...context.pendingSteers] })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Append a single mid-turn steer item to an active Pi run without wiping
+   * previously queued unconsumed steers.
+   */
+  appendSteer(
+    runId: string,
+    item: PiRuntimeSteerItem,
+    attachments?: IntelligenceMessageAttachment[]
+  ): boolean {
+    const context = this.activeRuns.get(runId)
+    if (!context || context.controller.signal.aborted || !this.child) return false
+    if (context.consumedSteerIds.has(item.id)) return true
+    context.appendedSteerIds.add(item.id)
+
+    const existingIndex = context.pendingSteers.findIndex((existing) => existing.id === item.id)
+    if (existingIndex >= 0) {
+      context.pendingSteers[existingIndex] = item
+    } else {
+      context.pendingSteers.push(item)
+    }
+
+    if (attachments && attachments.length > 0) {
+      context.steerAttachments.set(item.id, attachments)
+    } else if (attachments) {
+      context.steerAttachments.delete(item.id)
+    }
+
+    try {
+      this.post({ type: 'run.steer.sync', runId, items: [...context.pendingSteers] })
       return true
     } catch {
       return false
@@ -1141,6 +1194,19 @@ export class PiAgentRuntimeHost {
       case 'run.event': {
         const context = this.activeRuns.get(message.payload.runId)
         if (!context) return
+        if (message.payload.type === 'steer_consumed') {
+          const consumedId =
+            message.payload.payload &&
+            typeof message.payload.payload === 'object' &&
+            typeof (message.payload.payload as { steerId?: unknown }).steerId === 'string'
+              ? (message.payload.payload as { steerId: string }).steerId
+              : ''
+          if (consumedId) {
+            context.consumedSteerIds.add(consumedId)
+            context.appendedSteerIds.delete(consumedId)
+            context.pendingSteers = context.pendingSteers.filter((item) => item.id !== consumedId)
+          }
+        }
         // The host streamed this response's text itself; the worker's whole-response replay of it
         // is the same text again. Consume the flag on the first replay so a later, host-unstreamed
         // response (text the stream buffer swallowed) still reaches the workspace.

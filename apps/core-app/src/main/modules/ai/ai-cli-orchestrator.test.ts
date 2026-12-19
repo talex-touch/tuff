@@ -1837,7 +1837,9 @@ describe('AiCliOrchestrator delegation boundary', () => {
 
   it('auto-issues scoped orchestration token for Pi runs, attaches all 18 tools with server-derived scope, and revokes in finally on success and failure', async () => {
     orchestratorMocks.profiles.set('profile-default', enabledProfile('profile-default'))
-    const revokedTokens: string[] = []
+    const issueSessionEndpoint = vi.fn(async () => {
+      throw new Error('Built-in Pi must NOT start an HTTP MCP listener')
+    })
     const dispatcher = {} as Parameters<
       NonNullable<Parameters<AiCliOrchestrator['setOrchestrationBridge']>[0]>['getDispatcher']
     > extends never
@@ -1856,20 +1858,12 @@ describe('AiCliOrchestrator delegation boundary', () => {
         runGroupId: `rg_${sessionId}`,
         environmentId: 'local'
       }),
-      issueSessionEndpoint: async (scope) => ({
-        url: 'http://127.0.0.1:41234/mcp',
-        port: 41234,
-        token: `tuff_orch_${scope.callerRunId}`,
-        tokenId: `tid_${scope.callerRunId}`,
-        scope,
-        revoke: () => {
-          revokedTokens.push(scope.callerRunId)
-        }
-      }),
+      issueSessionEndpoint,
       getDispatcher: () => dispatcher ?? ({} as NonNullable<typeof dispatcher>)
     })
 
-    // 1) Success path: 18 orchestration tools + server-derived scope passed to Pi host, revoked on exit.
+    // 1) Success path: 18 orchestration tools + server-derived scope passed in-process to Pi host
+    //    WITHOUT ever touching HTTP `issueSessionEndpoint`.
     orchestratorMocks.runtimeExecute.mockResolvedValueOnce({
       runId: 'orch-ok',
       output: 'Done',
@@ -1888,6 +1882,7 @@ describe('AiCliOrchestrator delegation boundary', () => {
       { runId: 'run-orch-ok' }
     )
     expect(okRun.status).toBe('completed')
+    expect(issueSessionEndpoint).not.toHaveBeenCalled()
     const okCall = orchestratorMocks.runtimeExecute.mock.calls.at(-1)
     const okPayload = okCall?.[0] as { tools: Array<{ id: string }> }
     const okRuntimeOpts = okCall?.[2] as { orchestration?: { scope: Record<string, unknown> } }
@@ -1902,9 +1897,8 @@ describe('AiCliOrchestrator delegation boundary', () => {
       runGroupId: 'rg-1',
       environmentId: 'local'
     })
-    expect(revokedTokens).toContain('run-orch-ok')
 
-    // 2) Error path: token is STILL revoked in finally!
+    // 2) Error path: in-process Pi run fails cleanly with zero HTTP endpoint / secret leaks.
     orchestratorMocks.runtimeExecute.mockRejectedValueOnce(new Error('Boom'))
     const failRun = await orchestrator.executeOrchestrated(
       { objective: 'Fail mid-run', profileId: 'profile-default' },
@@ -1918,7 +1912,7 @@ describe('AiCliOrchestrator delegation boundary', () => {
       { runId: 'run-orch-fail' }
     )
     expect(failRun.status).toBe('failed')
-    expect(revokedTokens).toContain('run-orch-fail')
+    expect(issueSessionEndpoint).not.toHaveBeenCalled()
     expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
 
     orchestrator.setOrchestrationBridge(null)
