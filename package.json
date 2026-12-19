@@ -2,7 +2,7 @@
   "name": "@talex-touch/tuff",
   "homepage": "https://tuff.tagzxia.com",
   "type": "module",
-  "version": "2.4.17-beta.3",
+  "version": "2.4.17-beta.4",
   "packageManager": "pnpm@11.24.0",
   "description": "A strong adaptation more platform all-tool program.",
   "author": "TalexDreamSoul <TalexDreamSoul@Gmail.com>",
@@ -77,7 +77,7 @@
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "unified": "11.0.5",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12",
     "yaml": "^2.9.0"
   },

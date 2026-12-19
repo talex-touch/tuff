@@ -91,6 +91,19 @@ function isQuestionPayload(payload: unknown): payload is OrchestrationInboxQuest
 }
 
 /**
+ * Determines whether an inbox item actually blocks its task in `waiting_human`.
+ * Non-blocking questions (`human_question` with `blocking === false`) neither park nor release
+ * a task; blocking questions, permission approvals, and budget escalations do.
+ */
+export function isBlockingInboxItem(item: OrchestrationInboxItem): boolean {
+  if (item.kind !== 'human_question') return true
+  if (isQuestionPayload(item.payload)) {
+    return item.payload.blocking !== false
+  }
+  return true
+}
+
+/**
  * Human Inbox service strictly separating:
  * - `permission_approval` (host human ONLY — zero agent/MCP approval capability),
  * - `human_question` (`target: 'human'` human-only; `target: 'parent'` authorized parent or human),
@@ -143,9 +156,9 @@ export class HumanInboxService {
     return await this.store.listInboxItems(filter)
   }
 
-  async isTaskWaitingHuman(taskId: string): Promise<boolean> {
-    const result = await this.store.listInboxItems({ taskId, status: 'pending', limit: 1 })
-    return result.items.length > 0
+  async isTaskWaitingHuman(taskId: string, excludeInboxItemId?: string): Promise<boolean> {
+    const result = await this.store.listInboxItems({ taskId, status: 'pending', unbounded: true })
+    return result.items.some((item) => item.id !== excludeInboxItemId && isBlockingInboxItem(item))
   }
 
   /**
@@ -375,8 +388,16 @@ export class HumanInboxService {
     }
 
     const expired = await this.syncMirroredPermissionSettlement(inboxItemId, 'expired')
+    const latest = expired ?? (await this.store.getInboxItem(inboxItemId)) ?? existing
+    if (latest.status === 'answered') {
+      return {
+        item: latest,
+        liveConfirmationSettled: true,
+        status: 'settled_live'
+      }
+    }
     return {
-      item: expired ?? (await this.store.getInboxItem(inboxItemId)) ?? existing,
+      item: latest,
       liveConfirmationSettled: false,
       status: 'expired_no_live_request'
     }
@@ -700,14 +721,26 @@ export class HumanInboxService {
       )
     }
 
-    if (caller.kind === 'human') {
-      await this.hooks.onHumanAnswered?.(resolved.item)
-    }
-
     let resumedTaskId: string | null = null
     if (this.hooks.onQuestionAnswered) {
-      const resumed = await this.hooks.onQuestionAnswered(resolved.item)
-      resumedTaskId = typeof resumed === 'string' ? resumed : null
+      try {
+        const resumed = await this.hooks.onQuestionAnswered(resolved.item)
+        resumedTaskId = typeof resumed === 'string' ? resumed : null
+      } catch (error) {
+        // Keep the inbox question recoverable ONLY if the task is still waiting_human (or
+        // taskless). If an intervening cancellation already terminated the task, do not reopen.
+        const currentTask = resolved.item.taskId
+          ? await this.store.getTask(resolved.item.taskId).catch(() => null)
+          : null
+        if (!resolved.item.taskId || currentTask?.status === 'waiting_human') {
+          await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        }
+        throw error
+      }
+    }
+
+    if (caller.kind === 'human') {
+      await this.hooks.onHumanAnswered?.(resolved.item)
     }
 
     await this.emitUpdated(resolved.item, 'answered')
@@ -803,7 +836,20 @@ export class HumanInboxService {
       )
     }
 
-    await this.hooks.onQuestionWithdrawn?.(resolved.item)
+    if (this.hooks.onQuestionWithdrawn) {
+      try {
+        await this.hooks.onQuestionWithdrawn(resolved.item)
+      } catch (error) {
+        // Keep the question recoverable ONLY if the task is still waiting_human (or taskless).
+        const currentTask = resolved.item.taskId
+          ? await this.store.getTask(resolved.item.taskId).catch(() => null)
+          : null
+        if (!resolved.item.taskId || currentTask?.status === 'waiting_human') {
+          await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        }
+        throw error
+      }
+    }
     await this.emitUpdated(resolved.item, 'withdrawn')
     return { item: resolved.item }
   }

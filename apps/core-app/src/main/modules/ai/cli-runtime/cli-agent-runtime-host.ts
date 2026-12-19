@@ -237,6 +237,7 @@ interface ActiveCliRun {
   conversationId: string
   kind: CliRuntimeKind
   protocol: CliRuntimeProtocol
+  client: CliRuntimeClient
   sessionId: string
   session: ExtendedCliRuntimeSession
   controller: AbortController
@@ -250,6 +251,7 @@ interface ActiveCliRun {
   donePromise: Promise<void>
   resolveDone: () => void
   pendingSteers: PiRuntimeSteerItem[]
+  appendedSteerIds: Set<string>
   steerAttachments: Map<string, IntelligenceMessageAttachment[]>
   dispatchedSteerIds: Set<string>
   steerDrainInFlight: boolean
@@ -787,10 +789,15 @@ export class CliAgentRuntimeHost {
     return protocol === 'codex-app-server' ? `${kind}:${mcpFingerprint}` : kind
   }
 
-  private notifySessionEvicted(conversationId: string, kind: CliRuntimeKind, reason: string): void {
+  private notifySessionEvicted(
+    conversationId: string,
+    kind: CliRuntimeKind,
+    reason: string,
+    info?: { mcpFingerprint?: string }
+  ): void {
     if (!conversationId || !this.onSessionEvicted) return
     try {
-      this.onSessionEvicted(conversationId, kind, reason)
+      this.onSessionEvicted(conversationId, kind, reason, info)
     } catch {
       // Eviction listener failure must never disturb CLI session cleanup.
     }
@@ -1026,6 +1033,16 @@ export class CliAgentRuntimeHost {
       mergeModelsFromConfigOptions(bucket, entry.configOptions)
     }
 
+    for (const run of this.activeRuns.values()) {
+      if (typeof run.client.isClosed === 'function' && run.client.isClosed()) continue
+      const bucket = ensureProtocolBucket(run.kind, run.protocol)
+      mergeHttpStatus(bucket, resolveClientHttpMcpStatus(run.protocol, run.client))
+      mergeSteering(bucket, Boolean(run.session.supportsSteering))
+      mergeModelsFromConfigOptions(bucket, readSessionConfigOptions(run.session))
+    }
+
+    // Cached conversation state may enrich discovered model lists on an already-live
+    // client/session bucket, but never promotes a closed/inactive executor to live readiness.
     for (const state of this.conversationStates.values()) {
       if (!(state.kind in CLI_DRIVER_REGISTRY)) continue
       const kind = state.kind as CliRuntimeKind
@@ -1037,15 +1054,9 @@ export class CliAgentRuntimeHost {
       ) {
         continue
       }
-      const bucket = ensureProtocolBucket(kind, protocol)
-      upgradeReadiness(
-        bucket,
-        protocol === 'codex-app-server' || protocol === 'claude-stream-json'
-          ? 'http_mcp_ready'
-          : 'handshake_ok'
-      )
-      mergeSteering(bucket, state.supportsSteering)
-      mergeModelsFromConfigOptions(bucket, state.configOptions)
+      const existingBucket = byKindProtocol.get(kind)?.get(protocol)
+      if (!existingBucket) continue
+      mergeModelsFromConfigOptions(existingBucket, state.configOptions)
     }
 
     const result: Partial<Record<CliRuntimeKind, LiveCliKindCapabilitySnapshot>> = {}
@@ -1314,7 +1325,9 @@ export class CliAgentRuntimeHost {
         updatedAt: Date.now()
       })
     }
-    this.notifySessionEvicted(entry.conversationId, entry.kind, reason)
+    this.notifySessionEvicted(entry.conversationId, entry.kind, reason, {
+      mcpFingerprint: entry.mcpFingerprint
+    })
   }
 
   private purgePooledSessionsForClient(client: CliRuntimeClient): void {
@@ -1331,7 +1344,9 @@ export class CliAgentRuntimeHost {
           updatedAt: Date.now()
         })
       }
-      this.notifySessionEvicted(entry.conversationId, entry.kind, 'client_closed')
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'client_closed', {
+        mcpFingerprint: entry.mcpFingerprint
+      })
     }
   }
 
@@ -1382,7 +1397,9 @@ export class CliAgentRuntimeHost {
       } else if (entry.protocol === 'codex-app-server') {
         this.pruneIdleCodexClients(undefined, { onlyScoped: true })
       }
-      this.notifySessionEvicted(entry.conversationId, entry.kind, 'conversation_closed')
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'conversation_closed', {
+        mcpFingerprint: entry.mcpFingerprint
+      })
     }
 
     if (!closedInfo) {
@@ -1661,7 +1678,9 @@ export class CliAgentRuntimeHost {
       if (entry.ownsClient) {
         clientsToClose.add(entry.client)
       }
-      this.notifySessionEvicted(entry.conversationId, entry.kind, 'host_stop')
+      this.notifySessionEvicted(entry.conversationId, entry.kind, 'host_stop', {
+        mcpFingerprint: entry.mcpFingerprint
+      })
     }
 
     for (const entry of this.persistentClients.values()) {
@@ -1990,6 +2009,7 @@ export class CliAgentRuntimeHost {
     let session: ExtendedCliRuntimeSession | null = null
     let runOwnedClient: CliRuntimeClient | null = null
     let retainedPersistentClient: CliRuntimeClient | null = null
+    let hasOrchestrationMcp = false
     let pooledEntry: PooledCliSession | null = null
     let shouldPoolSession = false
     let keepSessionAlive = false
@@ -2118,6 +2138,7 @@ export class CliAgentRuntimeHost {
       const driverArgs = driver.args ? [...driver.args] : []
       const driverKey = `${driver.protocol}:${driver.executablePath}:${JSON.stringify(driverArgs)}:${clientCapabilities ? 'herdr' : 'plain'}`
       const mcpFingerprint = computeMcpFingerprint(mcpServers, hasAutomationPolicy)
+      hasOrchestrationMcp = mcpServers.some((server) => server.name === 'tuff-orchestrator')
       const resolvedClaudePermissionMode =
         driver.protocol === 'claude-stream-json'
           ? normalizeClaudePermissionMode(
@@ -2140,6 +2161,7 @@ export class CliAgentRuntimeHost {
 
       const controller = new AbortController()
       let hasNativeSession = false
+      let activeSessionClient: CliRuntimeClient | null = null
 
       // 1. Try reusing an already-live pooled session for (conversationId, kind).
       const existingPooled = poolKey ? this.pooledSessions.get(poolKey) : undefined
@@ -2165,6 +2187,7 @@ export class CliAgentRuntimeHost {
           existingPooled.lastUsedAt = Date.now()
           pooledEntry = existingPooled
           session = existingPooled.session
+          activeSessionClient = existingPooled.client
           attachClientHealthWatch(existingPooled.client)
           hasNativeSession = true
           if (!existingPooled.ownsClient) {
@@ -2274,6 +2297,7 @@ export class CliAgentRuntimeHost {
 
           runOwnedClient = claudeResult.client
           sessionClient = claudeResult.client
+          activeSessionClient = claudeResult.client
           attachClientHealthWatch(sessionClient)
           this.ephemeralClients.add(claudeResult.client)
           if (typeof claudeResult.client.on === 'function') {
@@ -2292,6 +2316,7 @@ export class CliAgentRuntimeHost {
           if (this.generation !== runGen) throw createRunInterruptedError()
           retainedPersistentClient = entry.client
           sessionClient = entry.client
+          activeSessionClient = entry.client
           attachClientHealthWatch(sessionClient)
           this.retainClientForRun(entry.client, runId)
 
@@ -2379,6 +2404,7 @@ export class CliAgentRuntimeHost {
         conversationId,
         kind,
         protocol: driver.protocol,
+        client: activeSessionClient!,
         sessionId: session.sessionId,
         session,
         controller,
@@ -2392,6 +2418,7 @@ export class CliAgentRuntimeHost {
         donePromise: doneDeferred.promise,
         resolveDone: doneDeferred.resolve,
         pendingSteers: [],
+        appendedSteerIds: new Set(),
         steerAttachments: new Map(),
         dispatchedSteerIds: new Set(),
         steerDrainInFlight: false
@@ -2810,7 +2837,8 @@ export class CliAgentRuntimeHost {
           this.notifySessionEvicted(
             pooledEntry.conversationId,
             pooledEntry.kind,
-            'run_not_preserved'
+            'run_not_preserved',
+            { mcpFingerprint: pooledEntry.mcpFingerprint }
           )
         }
       }
@@ -2819,7 +2847,10 @@ export class CliAgentRuntimeHost {
 
       if (retainedPersistentClient) {
         await this.releaseClientForRun(retainedPersistentClient, runId)
-        if (removedPooledEntry && driver?.protocol === 'codex-app-server') {
+        if (
+          driver?.protocol === 'codex-app-server' &&
+          (removedPooledEntry || !session || Boolean(worktreeLease) || hasOrchestrationMcp)
+        ) {
           this.pruneIdleCodexClients(undefined, { onlyScoped: true })
         }
       }
@@ -2877,7 +2908,15 @@ export class CliAgentRuntimeHost {
     if (!run.session.supportsSteering || typeof run.session.steer !== 'function') {
       return false
     }
-    run.pendingSteers = items.filter((item) => !run.dispatchedSteerIds.has(item.id))
+    const syncedIds = new Set(items.map((item) => item.id))
+    const preservedAppended = run.pendingSteers.filter(
+      (existing) =>
+        run.appendedSteerIds.has(existing.id) &&
+        !syncedIds.has(existing.id) &&
+        !run.dispatchedSteerIds.has(existing.id)
+    )
+    const syncedPending = items.filter((item) => !run.dispatchedSteerIds.has(item.id))
+    run.pendingSteers = [...syncedPending, ...preservedAppended]
     if (attachmentsById) {
       for (const [steerId, attachments] of attachmentsById) {
         if (attachments.length > 0) {
@@ -2912,6 +2951,7 @@ export class CliAgentRuntimeHost {
     if (run.dispatchedSteerIds.has(item.id)) {
       return true
     }
+    run.appendedSteerIds.add(item.id)
     const existingIndex = run.pendingSteers.findIndex((existing) => existing.id === item.id)
     if (existingIndex >= 0) {
       run.pendingSteers[existingIndex] = item
@@ -2955,6 +2995,7 @@ export class CliAgentRuntimeHost {
               break
             }
             run.steerAttachments.delete(next.id)
+            run.appendedSteerIds.delete(next.id)
             await this.onEvent?.({
               runId: run.runId,
               type: 'steer_consumed',

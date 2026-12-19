@@ -175,25 +175,28 @@ export class SessionTokenRegistry {
    * its SHA-256 digest. Any MCP request presented while suspended fails closed
    * (`verifyDetailed` returns `null` -> HTTP 401), and any in-flight call's
    * `AbortSignal` fires immediately.
+   * When `expectedRunId` is provided, fails closed (`false`) if a different run owns the token.
    */
-  suspendToken(tokenId: string): boolean {
+  suspendToken(tokenId: string, expectedRunId?: string): boolean {
     const entry = this.entries.get(tokenId)
     if (!entry || !entry.active) return false
+    if (expectedRunId && entry.scope.callerRunId !== expectedRunId) return false
     entry.active = false
     entry.abortController.abort()
     return true
   }
 
   /**
-   * Re-activates a previously registered session token for a subsequent turn on
+   * Re-activates a previously suspended session token for a subsequent turn on
    * the exact same `(callerSessionId, permissionCeiling, hopDepth, runGroupId, environmentId)`,
    * updating `callerRunId` and binding a fresh `AbortController`.
-   * Fails closed (returns `null`) if the token is unknown or any authority field differs.
+   * Fails closed (returns `null`) if the token is unknown, currently active (owned by another run),
+   * or any authority field differs.
    */
   resumeTokenForRun(tokenId: string, scope: SessionTokenScope): Readonly<SessionTokenScope> | null {
     const nextScope = validateSessionTokenScope(scope)
     const entry = this.entries.get(tokenId)
-    if (!entry) return null
+    if (!entry || entry.active) return null
 
     if (
       entry.scope.callerSessionId !== nextScope.callerSessionId ||
@@ -205,9 +208,6 @@ export class SessionTokenRegistry {
       return null
     }
 
-    if (entry.active) {
-      entry.abortController.abort()
-    }
     entry.scope = nextScope
     entry.active = true
     entry.abortController = new AbortController()

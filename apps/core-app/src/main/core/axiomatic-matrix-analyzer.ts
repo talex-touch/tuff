@@ -123,6 +123,7 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
 export const COMMON_INFRA_MODULES: readonly string[] = [
   'abstract-base-module',
   'base-module-doc',
+  'icon-atlas',
   'observability',
   'network',
   'analytics',

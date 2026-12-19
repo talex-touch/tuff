@@ -24,7 +24,20 @@ import {
   type OrchestrationUpdateBoardResult,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
-import { and, asc, desc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
   conversationMessages,
@@ -88,6 +101,7 @@ export interface ListOrchestrationTasksFilter {
   awaitsParentSessionId?: string
   statuses?: readonly OrchestrationTaskStatus[]
   limit?: number
+  unbounded?: boolean
 }
 
 export interface CreateOrchestrationInboxInput {
@@ -575,8 +589,18 @@ export class SessionOrchestrationStore {
       conditions.push(inArray(orchestrationTasks.status, [...filter.statuses]))
     }
 
-    const limit = normalizeLimit(filter.limit, 200, 1000)
     const query = db.select().from(orchestrationTasks)
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await query
+              .where(and(...conditions))
+              .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+          : await query.orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+      return rows.map(mapTaskRow)
+    }
+
+    const limit = normalizeLimit(filter.limit, 200, 1000)
     const rows =
       conditions.length > 0
         ? await query
@@ -836,6 +860,45 @@ export class SessionOrchestrationStore {
     })
   }
 
+  /**
+   * Restores `awaitsParentSessionId` on claimed wave tasks if parent continuation admission
+   * fails (e.g. `WORKSPACE_QUEUE_FULL`), keeping the wakeup durably retryable.
+   */
+  async restoreAwaitedTasksForWakeup(
+    taskIds: readonly string[],
+    parentSessionId: string
+  ): Promise<void> {
+    if (taskIds.length === 0) return
+    const now = this.clock.now()
+    await this.scheduleWrite('session-orchestration:restore-wakeup-wave', async () => {
+      const db = this.requireDb()
+      await db
+        .update(orchestrationTasks)
+        .set({ awaitsParentSessionId: parentSessionId, updatedAt: now })
+        .where(
+          and(
+            inArray(orchestrationTasks.id, [...taskIds]),
+            isNull(orchestrationTasks.awaitsParentSessionId)
+          )
+        )
+    })
+  }
+
+  async listPendingAwaitedTerminalTasks(): Promise<OrchestrationTaskRecord[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationTasks)
+      .where(
+        and(
+          inArray(orchestrationTasks.status, ['completed', 'failed', 'cancelled']),
+          isNotNull(orchestrationTasks.awaitsParentSessionId)
+        )
+      )
+      .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+    return rows.map(mapTaskRow)
+  }
+
   async countTasksByParentAndStatus(
     parentSessionId: string,
     statuses: readonly OrchestrationTaskStatus[]
@@ -907,7 +970,7 @@ export class SessionOrchestrationStore {
   }
 
   async listInboxItems(
-    filter: OrchestrationListInboxRequest = {}
+    filter: OrchestrationListInboxRequest & { unbounded?: boolean } = {}
   ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -936,19 +999,20 @@ export class SessionOrchestrationStore {
       pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
     }
 
-    const [rows, pendingRows] = await Promise.all([
+    const itemQuery =
       conditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
             .where(and(...conditions))
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit)
         : db
             .select()
             .from(orchestrationInboxItems)
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit),
+
+    const [rows, pendingRows] = await Promise.all([
+      filter.unbounded ? itemQuery : itemQuery.limit(limit),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)
@@ -1018,6 +1082,35 @@ export class SessionOrchestrationStore {
         .where(eq(orchestrationInboxItems.id, id))
         .limit(1)
       return { updated: false, item: latest[0] ? mapInboxRow(latest[0]) : null }
+    })
+  }
+
+  async reopenInboxItem(id: string): Promise<OrchestrationInboxItem | null> {
+    return await this.scheduleWrite('session-orchestration:reopen-inbox', async () => {
+      const db = this.requireDb()
+      const updatedRows = await db
+        .update(orchestrationInboxItems)
+        .set({
+          status: 'pending',
+          answerJson: null,
+          resolvedAt: null
+        })
+        .where(
+          and(
+            eq(orchestrationInboxItems.id, id),
+            inArray(orchestrationInboxItems.status, ['answered', 'withdrawn'])
+          )
+        )
+        .returning()
+      if (updatedRows[0]) {
+        return mapInboxRow(updatedRows[0])
+      }
+      const rows = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      return rows[0] ? mapInboxRow(rows[0]) : null
     })
   }
 
@@ -1479,7 +1572,7 @@ export class SessionOrchestrationStore {
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest = {}
+    filter: OrchestrationListSessionsRequest & { offset?: number; unbounded?: boolean } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -1525,7 +1618,6 @@ export class SessionOrchestrationStore {
       }
     }
 
-    const limit = normalizeLimit(filter.limit, 100, 500)
     const baseQuery = db
       .select({
         conv: conversations,
@@ -1534,15 +1626,33 @@ export class SessionOrchestrationStore {
       .from(conversationWorkspaces)
       .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
 
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await baseQuery
+              .where(and(...conditions))
+              .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+          : await baseQuery.orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+      return rows.map((row) => mapSessionRow(row.conv, row.ws))
+    }
+
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
+
     const rows =
       conditions.length > 0
         ? await baseQuery
             .where(and(...conditions))
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
         : await baseQuery
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
 
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
   }

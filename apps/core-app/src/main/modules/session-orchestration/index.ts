@@ -1,3 +1,5 @@
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { MaybePromise, ModuleInitContext } from '@talex-touch/utils'
 import type { HandlerContext } from '@talex-touch/utils/transport/main'
 import type {
@@ -36,7 +38,7 @@ import {
   OrchestrationArtifactStore,
   type OrchestrationArtifactStoreOptions
 } from './artifact-store'
-import { OrchestrationBudgetGuard } from './budget-guard'
+import { OrchestrationBudgetGuard, type PersistedRunGroupBudgetState } from './budget-guard'
 import {
   createHostHumanCaller,
   SessionOrchestrationError,
@@ -174,6 +176,8 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   private readonly wireRuntimeFn?: (
     module: SessionOrchestrationModule
   ) => Promise<{ dispose: () => void }>
+  private persistedBudgetMap: Record<string, PersistedRunGroupBudgetState> = {}
+  private budgetPersistQueue: Promise<void> = Promise.resolve()
 
   constructor(deps: SessionOrchestrationModuleDeps = {}) {
     super(SessionOrchestrationModule.key, { create: false })
@@ -222,7 +226,10 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
               maxConcurrentChildren: settings.maxConcurrentChildren,
               maxAutoTurnsWithoutHuman: settings.maxAutoTurnsWithoutHuman
             }
-          }
+          },
+      onStateChanged: (runGroupId, snapshot) => {
+        this.schedulePersistBudgetState(runGroupId, snapshot)
+      }
     })
 
     this.humanInbox = new HumanInboxService({
@@ -250,10 +257,53 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       budgetGuard: this.budgetGuard,
       humanInbox: this.humanInbox,
       sessionBus: this.sessionBus,
+      isEnabled: () => this.isEnabled(),
       clock
     })
 
     this.wireInternalHooks()
+  }
+
+  private resolveBudgetStatePath(): string | null {
+    try {
+      const baseDir = this.artifactStore.getBaseDir()
+      return baseDir ? join(baseDir, '.budget-epochs.json') : null
+    } catch {
+      return null
+    }
+  }
+
+  private schedulePersistBudgetState(
+    runGroupId: string,
+    snapshot: PersistedRunGroupBudgetState
+  ): void {
+    this.persistedBudgetMap[runGroupId] = snapshot
+    const targetPath = this.resolveBudgetStatePath()
+    if (!targetPath || this.destroyed) return
+    const serialized = JSON.stringify(this.persistedBudgetMap)
+    this.budgetPersistQueue = this.budgetPersistQueue
+      .then(async () => {
+        if (this.destroyed) return
+        const dir = join(targetPath, '..')
+        await mkdir(dir, { recursive: true })
+        const tmpPath = `${targetPath}.tmp`
+        await writeFile(tmpPath, serialized, 'utf8')
+        await rename(tmpPath, targetPath)
+      })
+      .catch(() => undefined)
+  }
+
+  private async loadPersistedBudgetState(): Promise<Record<string, PersistedRunGroupBudgetState>> {
+    const targetPath = this.resolveBudgetStatePath()
+    if (!targetPath) return {}
+    try {
+      const raw = await readFile(targetPath, 'utf8')
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return parsed as Record<string, PersistedRunGroupBudgetState>
+    } catch {
+      return {}
+    }
   }
 
   private wireInternalHooks(): void {
@@ -476,28 +526,60 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     if (this.destroyed) return result
 
     const adapter = this.sessionBus.getAdapter()
+    const persistedBudgets = await this.loadPersistedBudgetState()
 
+    // 1. Snapshot ALL non-terminal tasks unbounded so large backlogs are never truncated at 500.
     const activeTasks = await this.store.listTasks({
       statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
-      limit: 500
+      unbounded: true
     })
-    const activeRunGroups = new Set(activeTasks.map((task) => task.runGroupId))
+    const activeRunGroups = new Set<string>([
+      ...activeTasks.map((task) => task.runGroupId),
+      ...Object.keys(persistedBudgets)
+    ])
     for (const runGroupId of activeRunGroups) {
-      const groupTasks = await this.store.listTasks({ runGroupId, limit: 500 })
-      const totalAttempts = groupTasks.reduce(
-        (sum, task) => sum + Math.max(0, task.attemptCount),
-        0
-      )
+      const persisted = persistedBudgets[runGroupId]
+      if (persisted) {
+        this.persistedBudgetMap[runGroupId] = persisted
+        this.budgetGuard.rehydratePersistedRunGroupState(runGroupId, persisted)
+        result.rehydratedRunGroups += 1
+        continue
+      }
+      const groupTasks = await this.store.listTasks({ runGroupId, unbounded: true })
+      if (groupTasks.length === 0) continue
+      // Legacy/unpersisted fallback: count attempts since the latest human inbox reset epoch.
+      const taskIdsInGroup = new Set(groupTasks.map((t) => t.id))
+      const sessionIdsInGroup = new Set<string>()
+      for (const t of groupTasks) {
+        sessionIdsInGroup.add(t.parentSessionId)
+        if (t.childSessionId) sessionIdsInGroup.add(t.childSessionId)
+      }
+      const answeredInbox = await this.store.listInboxItems({
+        status: 'answered',
+        unbounded: true
+      })
+      let lastHumanResetAt = 0
+      for (const item of answeredInbox.items) {
+        const belongsToGroup =
+          (item.taskId && taskIdsInGroup.has(item.taskId)) || sessionIdsInGroup.has(item.sessionId)
+        if (!belongsToGroup) continue
+        if (item.answer?.answeredBy === 'human' && typeof item.resolvedAt === 'number') {
+          lastHumanResetAt = Math.max(lastHumanResetAt, item.resolvedAt)
+        }
+      }
+      const totalAttempts = groupTasks
+        .filter((task) => task.updatedAt >= lastHumanResetAt)
+        .reduce((sum, task) => sum + Math.max(0, task.attemptCount), 0)
       if (totalAttempts > 0) {
         this.budgetGuard.rehydrateRunGroupUsage(runGroupId, totalAttempts)
         result.rehydratedRunGroups += 1
       }
     }
 
-    const pendingPermissions = await this.humanInbox.listInbox({
+    const pendingPermissions = await this.store.listInboxItems({
       kind: 'permission_approval',
       status: 'pending',
-      limit: 500
+      unbounded: true
     })
     for (const item of pendingPermissions.items) {
       const payload = item.payload as { confirmationId?: unknown }
@@ -517,10 +599,16 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
 
     const dispatchedTasks = await this.store.listTasks({
       statuses: ['dispatched'],
-      limit: 500
+      unbounded: true
     })
     for (const task of dispatchedTasks) {
-      if (task.latestRunId && adapter.isRunActive?.(task.latestRunId)) {
+      // Exclude current-process claims (including tasks mid-worktree setup or awaiting admission)
+      // as well as live adapter runs.
+      if (
+        this.taskDag.isDispatchingTask(task.id) ||
+        this.taskDag.isInProcessRun(task.latestRunId) ||
+        (task.latestRunId && adapter.isRunActive?.(task.latestRunId))
+      ) {
         continue
       }
       const persistedRun =
@@ -541,15 +629,20 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
           }
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
-          await this.taskDag
+          const fallbackFailed = await this.taskDag
             .failTask(
               task.id,
               `ORCHESTRATION_INTERRUPTED_ON_RESTART: Recovery completion failed (${reason})`,
               undefined,
               { expectedAttemptCount: task.attemptCount }
             )
-            .catch(() => undefined)
-          result.interruptedTaskIds.push(task.id)
+            .catch(() => null)
+          const postCheck = fallbackFailed ?? (await this.store.getTask(task.id))
+          if (postCheck?.status === 'completed') {
+            result.recoveredCompletedTaskIds.push(task.id)
+          } else if (postCheck?.status === 'failed') {
+            result.interruptedTaskIds.push(task.id)
+          }
           continue
         }
       }
@@ -567,7 +660,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
 
     const waitingTasks = await this.store.listTasks({
       statuses: ['waiting_human'],
-      limit: 500
+      unbounded: true
     })
     for (const task of waitingTasks) {
       const hasPendingInbox = await this.humanInbox.isTaskWaitingHuman(task.id)
@@ -584,6 +677,12 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
           result.reconciledWaitingTaskIds.push(task.id)
         }
       }
+    }
+
+    // Replay any terminal awaited waves that were deferred while disabled or after a prior
+    // transient workspace admission rejection.
+    if (this.isEnabled()) {
+      await this.taskDag.replayPendingWakeups().catch(() => undefined)
     }
 
     return result
@@ -663,7 +762,6 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        await this.ensureRuntimeReady()
         return await this.sessionBus.transferSession(createHostHumanCaller(), payload)
       }) as never),
 
@@ -722,7 +820,6 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        await this.ensureRuntimeReady()
         return await this.humanInbox.withdrawInboxQuestion(createHostHumanCaller(), payload)
       }) as never),
 
@@ -793,6 +890,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     for (const dispose of this.disposers) dispose()
     this.disposers = []
     this.transport = null
+    return this.budgetPersistQueue
   }
 }
 
