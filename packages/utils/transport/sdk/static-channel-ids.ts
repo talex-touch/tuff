@@ -173,6 +173,7 @@ export const STATIC_CHANNEL_TABLE: readonly StaticChannelEntry[] = [
   [131, 'storage:plugin:get'],
   [132, 'storage:plugin:set'],
   [133, 'storage:plugin:delete'],
+  [134, 'app:icon:resolve-glyph'],
 
   // =========================================================================
   // Intelligence & AI Streaming (135..159)

@@ -39,6 +39,8 @@ import type {
   RendererPerfReport,
   ResolveApplicationRequest,
   ResolvedApplication,
+  ResolveIconGlyphRequest,
+  ResolveIconGlyphResponse,
   SelectionCaptureRequest,
   SelectionCaptureResult,
   SecureValueGetRequest,
@@ -885,5 +887,15 @@ export const AppEvents = {
      * Report renderer performance incidents.
      */
     perfReport: defineEvent('app').module('analytics').event('perf-report').define<RendererPerfReport, void>(),
+  },
+
+  /**
+   * Local runtime Iconify glyph atlas resolution for dynamic/plugin class icons.
+   */
+  icon: {
+    resolveGlyph: defineEvent('app')
+      .module('icon')
+      .event('resolve-glyph')
+      .define<ResolveIconGlyphRequest, ResolveIconGlyphResponse>(),
   },
 } as const

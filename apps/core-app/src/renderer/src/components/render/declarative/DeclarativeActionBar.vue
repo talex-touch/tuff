@@ -4,6 +4,7 @@ import type {
   TuffDeclarativeBarAction
 } from '@talex-touch/utils/core-box'
 import { TxButton } from '@talex-touch/tuffex/button'
+import { TxIcon } from '@talex-touch/tuffex/icon'
 import {
   sanitizeActionBar,
   sanitizeDeclarativeIcon,
@@ -75,7 +76,12 @@ function handleActionClick(action: TuffDeclarativeBarAction): void {
         class="DeclarativeActionBar-Icon"
         aria-hidden="true"
       >
-        <i :class="copiedKey === `action:${action.id}` ? 'i-ri-check-line' : action.icon.value" />
+        <TxIcon
+          :icon="{
+            type: 'class',
+            value: copiedKey === `action:${action.id}` ? 'i-ri-check-line' : action.icon.value
+          }"
+        />
       </span>
       <span class="DeclarativeActionBar-Label">{{ action.label }}</span>
       <kbd v-if="action.shortcut" class="DeclarativeActionBar-Shortcut">{{ action.shortcut }}</kbd>

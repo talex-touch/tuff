@@ -389,5 +389,111 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
         profilePermissionMode: 'auto'
       })
     ).toEqual({ permissionMode: 'read-only' })
+
+    // 5. sessionCeiling='review' acts as a monotonic ceiling: clamps host 'full' down to 'review'
+    //    AND preserves explicit narrower 'read-only' without widening it.
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-review-clamp',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: {}
+        },
+        {
+          getAppSetting: () => ({ externalCli: { permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => 'review' as const
+        }
+      )
+    ).toEqual({ permissionMode: 'review' })
+    expect(
+      await resolveProductionExternalCliMetadata(
+        {
+          conversationId: 'conv-prod-review-keep-ro',
+          projectId: null,
+          profileId: 'profile:cli:codex',
+          kind: 'codex',
+          settings: { permissionMode: 'read-only' }
+        },
+        {
+          getAppSetting: () => ({ externalCli: { permissionMode: 'full' } }),
+          getSessionPermissionCeiling: async () => 'review' as const
+        }
+      )
+    ).toEqual({ permissionMode: 'read-only' })
+  })
+
+  it('accepts top-level and nested externalCli opt-outs through strict workspace configure and submit validation', async () => {
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined,
+      resolveExternalCliMetadata: (context) =>
+        resolveProductionExternalCliMetadata(context, {
+          getAppSetting: () => ({ externalCli: { bridgeTuffMcp: true } }),
+          getSessionPermissionCeiling: async () => null
+        })
+    })
+
+    // Top-level bridgeTuffMcp: false passes strict schema validation and overrides host default true.
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      bridgeTuffMcp: false
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-optout-top',
+      text: 'Top-level opt-out',
+      settings: {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        bridgeTuffMcp: false
+      }
+    })
+    for (let i = 0; i < 40 && mocks.executeWorkspace.mock.calls.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(mocks.executeWorkspace).toHaveBeenCalledTimes(1)
+    expect(
+      (mocks.executeWorkspace.mock.calls[0]?.[0] as { metadata?: unknown } | undefined)?.metadata
+    ).toBeUndefined()
+
+    // Nested externalCli.bridgeTuffMcp: false also passes strict validation and disables bridging.
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      externalCli: { bridgeTuffMcp: false, permissionMode: 'read-only' }
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-optout-nested',
+      text: 'Nested opt-out',
+      settings: {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        externalCli: { bridgeTuffMcp: false, permissionMode: 'read-only' }
+      }
+    })
+    for (let i = 0; i < 40 && mocks.executeWorkspace.mock.calls.length < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(mocks.executeWorkspace).toHaveBeenCalledTimes(2)
+    expect(
+      (mocks.executeWorkspace.mock.calls[1]?.[0] as { metadata?: unknown } | undefined)?.metadata
+    ).toEqual({
+      permissionMode: 'read-only'
+    })
+
+    // Unknown or unsafe fields remain rejected by strict schema validation.
+    await expect(
+      runner.service.configure('conv-ext-meta-1', {
+        mode: 'agent',
+        profileId: 'profile:cli:claude',
+        claudePermissionMode: 'bypassPermissions' as never
+      })
+    ).rejects.toThrow()
+
+    await runner.close()
   })
 })

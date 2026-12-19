@@ -1121,8 +1121,8 @@ export function wireSessionOrchestrationRuntime(
 
     ...(typeof mcpHost.suspendOrchestrationSessionToken === 'function'
       ? {
-          suspendSessionEndpoint: (tokenId: string) =>
-            mcpHost.suspendOrchestrationSessionToken!(tokenId)
+          suspendSessionEndpoint: (tokenId: string, expectedRunId?: string) =>
+            mcpHost.suspendOrchestrationSessionToken!(tokenId, expectedRunId)
         }
       : {}),
 

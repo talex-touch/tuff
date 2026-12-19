@@ -281,7 +281,12 @@ export interface CliAgentRuntimeHostOptions {
     payload: PiRuntimeStartPayload,
     workspace?: PiWorkspaceAuthority
   ) => CliRuntimePermissionMode | undefined | Promise<CliRuntimePermissionMode | undefined>
-  onSessionEvicted?: (conversationId: string, kind: CliRuntimeKind, reason: string) => void
+  onSessionEvicted?: (
+    conversationId: string,
+    kind: CliRuntimeKind,
+    reason: string,
+    info?: { mcpFingerprint?: string }
+  ) => void
   maxPersistentCodexClients?: number
   sessionStore?: CliNativeSessionStore | null
   sessionIdleTtlMs?: number

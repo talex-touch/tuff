@@ -58,6 +58,35 @@ const idSchema = z
   .min(1)
   .max(128)
   .refine((value) => !value.includes('\0'))
+const externalCliPermissionModeSchema = z.enum(['read-only', 'review', 'workspace-write', 'full'])
+const externalCliClaudePermissionModeSchema = z.enum([
+  'plan',
+  'manual',
+  'acceptEdits',
+  'dontAsk',
+  'auto'
+])
+const externalCliWorktreeSchema = z.union([
+  z.boolean(),
+  z
+    .object({
+      enabled: z.boolean().optional(),
+      baseRef: z.string().min(1).max(256).optional(),
+      branchPrefix: z.string().min(1).max(128).optional(),
+      detached: z.boolean().optional(),
+      cleanupOnComplete: z.boolean().optional(),
+      forceCleanup: z.boolean().optional()
+    })
+    .strict()
+])
+const externalCliSettingsSchema = z
+  .object({
+    bridgeTuffMcp: z.boolean().optional(),
+    permissionMode: externalCliPermissionModeSchema.optional(),
+    claudePermissionMode: externalCliClaudePermissionModeSchema.optional(),
+    worktree: externalCliWorktreeSchema.optional()
+  })
+  .strict()
 const settingsSchema = z
   .object({
     mode: z.enum(['chat', 'agent']),
@@ -65,7 +94,12 @@ const settingsSchema = z
     providerId: z.string().min(1).max(256).optional(),
     model: z.string().min(1).max(512).optional(),
     reasoningEffort: z.enum(['auto', 'low', 'medium', 'high', 'max']).optional(),
-    autoContext: z.boolean().optional()
+    autoContext: z.boolean().optional(),
+    bridgeTuffMcp: z.boolean().optional(),
+    permissionMode: externalCliPermissionModeSchema.optional(),
+    claudePermissionMode: externalCliClaudePermissionModeSchema.optional(),
+    worktree: externalCliWorktreeSchema.optional(),
+    externalCli: externalCliSettingsSchema.optional()
   })
   .strict()
 const refSchema = z

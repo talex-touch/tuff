@@ -1,5 +1,3 @@
-@use './corebox-tokens.scss';
-
 * {
   box-sizing: border-box;
 }
@@ -7,11 +5,6 @@
 html,
 body,
 #app {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
   user-select: none;
   background: transparent;
   font-family:
@@ -31,14 +24,4 @@ body,
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-
-/* Global hidden/occluded compositor freeze: zero GPU/CPU repaint cost when CoreBox is hidden. */
-html.tuff-compositor-frozen,
-html.tuff-compositor-frozen *,
-html.tuff-compositor-frozen *::before,
-html.tuff-compositor-frozen *::after {
-  animation-play-state: paused !important;
-  transition-duration: 0ms !important;
-  transition-delay: 0ms !important;
 }

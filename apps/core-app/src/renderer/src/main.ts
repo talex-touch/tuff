@@ -37,6 +37,11 @@ import App from './App.vue'
 
 import './assets/main.css'
 import '@talex-touch/tuffex/base.css'
+// Math rendering. Imported by the main app entry rather than by TxStreamMarkdown so this
+// bundler emits KaTeX's font files; a library build inlines the URLs and drops the fonts,
+// leaving every formula in a fallback face (kept out of `styles/index.scss` so `corebox.html`
+// shares the same base stylesheet without shipping KaTeX fonts/CSS).
+import 'katex/dist/katex.min.css'
 import '~/styles/index.scss'
 // Must load after tuffex base.css so the `html.contrast` overrides win on source order.
 import '~/styles/shell-tokens.scss'
