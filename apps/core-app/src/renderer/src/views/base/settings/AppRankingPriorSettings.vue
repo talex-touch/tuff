@@ -24,7 +24,6 @@ import type {
   AppSearchRankingSettings
 } from '@talex-touch/utils/common/storage/entity/app-settings'
 import type { AppRegionBucket, UserPersonaId } from '@talex-touch/utils/search'
-import type { TuffEvent } from '@talex-touch/utils/transport'
 import type { SearchRankingProfileSnapshot } from '@talex-touch/utils/transport/events/types/search-ranking'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxSelectItem } from '@talex-touch/tuffex/select'
@@ -36,7 +35,7 @@ import {
   normalizeAppSearchRankingSettings
 } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { APP_REGION_BUCKETS, USER_PERSONA_IDS } from '@talex-touch/utils/search'
-import { isTuffEvent, useTuffTransport } from '@talex-touch/utils/transport'
+import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CatalogEvents, SearchRankingEvents } from '@talex-touch/utils/transport/events'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -65,11 +64,6 @@ type PendingAction =
   | 'check'
   | 'rollback'
   | null
-
-interface DynamicCatalogAppPriorEvents {
-  sync?: TuffEvent<void, { outcome?: string; errorCode?: string | null }>
-  rollback?: TuffEvent<{ reason?: 'manual' }, { outcome?: string; errorCode?: string | null }>
-}
 
 const REGION_OPTIONS: readonly AppRegionBucket[] = [
   'CN',
@@ -292,26 +286,6 @@ function applyProfileSnapshot(snapshot: SearchRankingProfileSnapshot): void {
   loadFailed.value = false
 }
 
-function resolveCatalogAppPriorEvents(): DynamicCatalogAppPriorEvents | null {
-  const catalogRecord = CatalogEvents as unknown as Record<string, unknown>
-  const appPrior = catalogRecord.appPrior
-  if (!appPrior || typeof appPrior !== 'object') return null
-  const record = appPrior as Record<string, unknown>
-  const syncEvent = isTuffEvent(record.sync)
-    ? (record.sync as unknown as TuffEvent<void, { outcome?: string; errorCode?: string | null }>)
-    : undefined
-  const rollbackEvent = isTuffEvent(record.rollback)
-    ? (record.rollback as unknown as TuffEvent<
-        { reason?: 'manual' },
-        { outcome?: string; errorCode?: string | null }
-      >)
-    : undefined
-  return {
-    sync: syncEvent,
-    rollback: rollbackEvent
-  }
-}
-
 async function loadProfile(options: { initial?: boolean } = {}): Promise<void> {
   if (options.initial) {
     initialLoading.value = true
@@ -400,16 +374,12 @@ async function refreshProfileSilently(): Promise<void> {
 async function checkCatalogUpdates(): Promise<void> {
   if (controlsDisabled.value) return
   const customAction = props.catalogActions?.checkAndSync
-  const transportEvent = resolveCatalogAppPriorEvents()?.sync
-
-  if (!customAction && !transportEvent) {
-    toast.error(t('settingAppRanking.catalog.messages.unavailable'))
-    return
-  }
 
   pendingAction.value = 'check'
   try {
-    const response = customAction ? await customAction() : await transport.send(transportEvent!)
+    const response = customAction
+      ? await customAction()
+      : await transport.send(CatalogEvents.appPrior.sync)
     if (disposed) return
 
     if (response?.outcome === 'activated') {
@@ -435,18 +405,12 @@ async function checkCatalogUpdates(): Promise<void> {
 async function restoreBuiltinCatalog(): Promise<void> {
   if (controlsDisabled.value || !isRemoteCatalog.value) return
   const customAction = props.catalogActions?.rollbackToBuiltin
-  const transportEvent = resolveCatalogAppPriorEvents()?.rollback
-
-  if (!customAction && !transportEvent) {
-    toast.error(t('settingAppRanking.catalog.messages.unavailable'))
-    return
-  }
 
   pendingAction.value = 'rollback'
   try {
     const response = customAction
       ? await customAction()
-      : await transport.send(transportEvent!, { reason: 'manual' })
+      : await transport.send(CatalogEvents.appPrior.rollback, { reason: 'manual' })
     if (disposed) return
 
     if (response?.outcome === 'rolled-back') {

@@ -4,11 +4,24 @@ This directory is a turnkey data repository for `talex-touch/tuff-app-catalog`.
 
 ## Layout
 
+- `catalog-meta.json` records `catalogVersion`, `revision`, `lastReviewedAt`, `reviewCycleDays`, and `nextReviewDueAt`.
+- `vocabulary/categories.json` mirrors the compiled multi-language category semantic vocabulary.
 - `shards/*.json` contains reviewed catalog entries grouped by domain.
 - `schema/app-prior-catalog.v1.schema.json` is the authoring contract.
+- `scripts/export-from-core.mjs` exports the curated baseline shards, `catalog-meta.json`, and `vocabulary/categories.json` from `packages/utils/search/app-catalog/`, then runs validation (and optionally signing when `TUFF_CATALOG_SIGNING_PRIVATE_KEY` is provided).
 - `scripts/validate-catalog.mjs` validates every shard and collision rules.
 - `scripts/build-and-sign.mjs` creates deterministic packs and signed manifests.
 - `dist/v1/` is the publishable CDN tree.
+
+## Exporting from the core monorepo
+
+From the root of `talex-touch/tuff`, export all curated entries into a target checkout of `talex-touch/tuff-app-catalog` and validate immediately:
+
+```bash
+pnpm export:app-catalog-repo -- --out /path/to/tuff-app-catalog
+```
+
+Pass `--sign` with `TUFF_CATALOG_SIGNING_PRIVATE_KEY` set in the environment to also build and sign `dist/v1/latest.json` and `dist/v1/packs/<version>/<sha256>.json`.
 
 ## Pull requests
 

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import type { SearchRankingProfileSnapshot } from '@talex-touch/utils/transport/events/types/search-ranking'
 import { APP_REGION_BUCKETS, USER_PERSONA_IDS } from '@talex-touch/utils/search'
-import { defineEvent } from '@talex-touch/utils/transport'
 import { CatalogEvents, SearchRankingEvents } from '@talex-touch/utils/transport/events'
 import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -214,7 +213,6 @@ describe('AppRankingPriorSettings', () => {
 
   afterEach(() => {
     vi.useRealTimers()
-    delete (CatalogEvents as unknown as Record<string, unknown>).appPrior
   })
 
   it('loads and renders region mix, detected personas, all buckets/roles, and built-in catalog status', async () => {
@@ -559,14 +557,7 @@ describe('AppRankingPriorSettings', () => {
     ).toBeDefined()
   })
 
-  it('connects automatically to CatalogEvents.appPrior when registered in Wave 3', async () => {
-    const syncEvent = defineEvent('catalog').module('app-prior').event('sync').define()
-    const rollbackEvent = defineEvent('catalog').module('app-prior').event('rollback').define()
-    ;(CatalogEvents as unknown as Record<string, unknown>).appPrior = {
-      sync: syncEvent,
-      rollback: rollbackEvent
-    }
-
+  it('invokes CatalogEvents.appPrior.sync and rollback directly and refreshes profile snapshot', async () => {
     const remoteSnapshot = buildSnapshot({
       catalog: {
         version: 5,
@@ -579,11 +570,15 @@ describe('AppRankingPriorSettings', () => {
       }
     })
     const builtinSnapshot = buildSnapshot()
+    let profileGetCount = 0
 
     mocks.transportSend.mockImplementation(async (event: unknown) => {
-      if (event === SearchRankingEvents.rankingProfile.get) return remoteSnapshot
-      if (event === syncEvent) return { outcome: 'not-modified' }
-      if (event === rollbackEvent) return { outcome: 'rolled-back' }
+      if (event === SearchRankingEvents.rankingProfile.get) {
+        profileGetCount += 1
+        return profileGetCount <= 2 ? remoteSnapshot : builtinSnapshot
+      }
+      if (event === CatalogEvents.appPrior.sync) return { outcome: 'not-modified' }
+      if (event === CatalogEvents.appPrior.rollback) return { outcome: 'rolled-back' }
       return builtinSnapshot
     })
 
@@ -591,20 +586,26 @@ describe('AppRankingPriorSettings', () => {
 
     await wrapper.get('[data-testid="app-ranking-catalog-check"]').trigger('click')
     await flushPromises()
-    expect(mocks.transportSend).toHaveBeenCalledWith(syncEvent)
+    expect(mocks.transportSend).toHaveBeenCalledWith(CatalogEvents.appPrior.sync)
     expect(mocks.toast.success).toHaveBeenCalledWith(
       enUS.settingAppRanking.catalog.messages.upToDate
     )
 
     await wrapper.get('[data-testid="app-ranking-catalog-rollback"]').trigger('click')
     await flushPromises()
-    expect(mocks.transportSend).toHaveBeenCalledWith(rollbackEvent, { reason: 'manual' })
+    expect(mocks.transportSend).toHaveBeenCalledWith(CatalogEvents.appPrior.rollback, {
+      reason: 'manual'
+    })
     expect(mocks.toast.success).toHaveBeenCalledWith(
       enUS.settingAppRanking.catalog.messages.rolledBack
     )
+    expect(profileGetCount).toBe(3)
+    expect(wrapper.get('[data-testid="app-ranking-catalog-source-badge"]').text()).toBe(
+      enUS.settingAppRanking.catalog.badge.builtin
+    )
   })
 
-  it('fails gracefully when ranking profile load or catalog hot-update handler is unavailable', async () => {
+  it('fails gracefully when ranking profile load or catalog hot-update handler rejects', async () => {
     mocks.transportSend.mockRejectedValue(new Error('handler-not-registered'))
 
     const wrapper = await mountPanel()
@@ -617,8 +618,9 @@ describe('AppRankingPriorSettings', () => {
     await wrapper.get('[data-testid="app-ranking-catalog-check"]').trigger('click')
     await flushPromises()
 
+    expect(mocks.transportSend).toHaveBeenCalledWith(CatalogEvents.appPrior.sync)
     expect(mocks.toast.error).toHaveBeenCalledWith(
-      enUS.settingAppRanking.catalog.messages.unavailable
+      enUS.settingAppRanking.catalog.messages.checkFailed
     )
   })
 })

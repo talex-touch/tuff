@@ -4,6 +4,8 @@ import type {
   ModuleInitContext,
   ModuleKey
 } from '@talex-touch/utils'
+import { StorageList } from '@talex-touch/utils'
+import { normalizeAppSearchRankingSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
 import type {
   CatalogAppPriorCheckResponse,
   CatalogAppPriorRollbackRequest,
@@ -303,6 +305,10 @@ export class CatalogModule extends BaseModule {
   private appPriorSyncInFlight: Promise<CatalogAppPriorSyncResponse> | null = null
   private appPriorMutationQueue: Promise<void> = Promise.resolve()
   private appPriorBackgroundTimer: ReturnType<typeof setTimeout> | null = null
+  private appSettingStorageReader: {
+    isMainStorageReady: () => boolean
+    getMainConfig: (key: StorageList.APP_SETTING) => { search?: { ranking?: unknown } } | undefined
+  } | null = null
 
   constructor(dependencies: CatalogModuleDependencies = {}) {
     super(CatalogModule.key)
@@ -376,6 +382,7 @@ export class CatalogModule extends BaseModule {
 
     this.registerTransportHandlers()
     this.registerLoginSync()
+    await this.hydrateAppSettingStorageReader()
     this.scheduleAppPriorBackgroundCheck()
   }
 
@@ -400,6 +407,7 @@ export class CatalogModule extends BaseModule {
     this.syncedAccountId = null
     this.pendingLoginSyncAccountId = null
     this.appPriorRepository = null
+    this.appSettingStorageReader = null
     this.publishRegistry(this.baseline.registry)
     this.publishAppPriorRegistry(this.appPriorBaseline, 'builtin')
     this.service = null
@@ -746,9 +754,42 @@ export class CatalogModule extends BaseModule {
     return task
   }
 
-  private isAppPriorAutoUpdateEnabled(): boolean {
+  private async hydrateAppSettingStorageReader(): Promise<void> {
+    if (this.dependencies.isAppPriorAutoUpdateEnabled || this.appSettingStorageReader) return
     try {
-      return this.dependencies.isAppPriorAutoUpdateEnabled?.() ?? true
+      // Loaded lazily to keep CatalogModule's static import graph narrow and decoupled
+      // from storage -> app-task-gate -> perf-context during isolated module tests.
+      const storageMod = await import('../storage')
+      if (
+        typeof storageMod.isMainStorageReady === 'function' &&
+        typeof storageMod.getMainConfig === 'function'
+      ) {
+        this.appSettingStorageReader = {
+          isMainStorageReady: storageMod.isMainStorageReady,
+          getMainConfig: (key) =>
+            storageMod.getMainConfig(key) as { search?: { ranking?: unknown } } | undefined
+        }
+      }
+    } catch {
+      // Fall back to default-enabled auto-update if storage module is unavailable.
+    }
+  }
+
+  private isAppPriorAutoUpdateEnabled(): boolean {
+    if (this.dependencies.isAppPriorAutoUpdateEnabled) {
+      try {
+        return this.dependencies.isAppPriorAutoUpdateEnabled()
+      } catch {
+        return true
+      }
+    }
+    try {
+      const storageReader = this.appSettingStorageReader
+      if (!storageReader || !storageReader.isMainStorageReady()) {
+        return true
+      }
+      const appSetting = storageReader.getMainConfig(StorageList.APP_SETTING)
+      return normalizeAppSearchRankingSettings(appSetting?.search?.ranking).catalogAutoUpdate
     } catch {
       return true
     }
@@ -772,6 +813,7 @@ export class CatalogModule extends BaseModule {
 
   private async runSilentAppPriorBackgroundUpdate(): Promise<void> {
     if (!this.service) return
+    await this.hydrateAppSettingStorageReader()
     if (!this.isAppPriorAutoUpdateEnabled()) return
     const cooldownMs =
       this.dependencies.appPriorBackgroundCooldownMs ?? DEFAULT_APP_PRIOR_BACKGROUND_COOLDOWN_MS

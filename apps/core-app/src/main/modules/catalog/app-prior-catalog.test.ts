@@ -94,12 +94,26 @@ vi.mock('../../utils/logger', () => ({
   })
 }))
 
+const mockStorageState = vi.hoisted(() => ({
+  ready: false,
+  appSetting: {} as Record<string, unknown>
+}))
+
+vi.mock('../storage', () => ({
+  isMainStorageReady: () => mockStorageState.ready,
+  getMainConfig: () => mockStorageState.appSetting
+}))
+
 import { CatalogModule, createBuiltinCatalogPack } from './index'
 
 const execFileAsync = promisify(execFile)
 const testDir = dirname(fileURLToPath(import.meta.url))
 const migrationsFolder = resolve(testDir, '../../../../resources/db/migrations')
 const repoRoot = resolve(testDir, '../../../../../..')
+const exportFromCoreScript = resolve(
+  repoRoot,
+  'tooling/tuff-app-catalog-repo/scripts/export-from-core.mjs'
+)
 const buildAndSignScript = resolve(
   repoRoot,
   'tooling/tuff-app-catalog-repo/scripts/build-and-sign.mjs'
@@ -327,6 +341,8 @@ describe('App Prior Catalog Runtime (SQLite, CDN, Verifier, Scheduler, IPC, E2E)
 
   afterEach(async () => {
     vi.useRealTimers()
+    mockStorageState.ready = false
+    mockStorageState.appSetting = {}
     for (const mod of modulesToDestroy.splice(0)) {
       mod.onDestroy(destroyContext)
     }
@@ -1314,6 +1330,175 @@ describe('App Prior Catalog Runtime (SQLite, CDN, Verifier, Scheduler, IPC, E2E)
       expect(entryProps.replacedBy).toBeDefined()
       expect(entryProps.aliases.properties?.weights).toBeUndefined()
       expect(new RegExp(entryProps.id.pattern!).test('app.dev.jetbrains_idea')).toBe(true)
+    })
+
+    it('exports all 507 real curated entries via export-from-core.mjs -> validate -> build-and-sign -> PinnedCatalogVerifier E2E', async () => {
+      const exportRepo = join(directory, 'export-507-e2e')
+      await mkdir(exportRepo, { recursive: true })
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [exportFromCoreScript, '--out', exportRepo, '--sign'],
+        {
+          env: {
+            ...process.env,
+            CATALOG_VERSION_NUMBER: '2',
+            CATALOG_VERSION: '2026-12.2',
+            TUFF_CATALOG_SIGNING_PRIVATE_KEY: primaryPrivatePem
+          }
+        }
+      )
+
+      expect(stdout).toContain('exported 8 shards (507 entries)')
+      expect(stdout).toContain('validated 8 shards and 507 entries')
+      expect(stdout).toContain('built 2026-12.2 ')
+
+      // Verify exported metadata and category vocabulary artifacts.
+      const metaJson = JSON.parse(
+        await readFile(join(exportRepo, 'catalog-meta.json'), 'utf8')
+      ) as {
+        schemaVersion: number
+        catalogVersion: number
+        revision: string
+        lastReviewedAt: string
+        reviewCycleDays: number
+        nextReviewDueAt: string
+      }
+      expect(metaJson.schemaVersion).toBe(1)
+      expect(metaJson.catalogVersion).toBe(1)
+      expect(metaJson.reviewCycleDays).toBe(30)
+
+      const vocabJson = JSON.parse(
+        await readFile(join(exportRepo, 'vocabulary', 'categories.json'), 'utf8')
+      ) as {
+        schemaVersion: number
+        locales: string[]
+        categories: Record<string, string[]>
+      }
+      expect(vocabJson.schemaVersion).toBe(1)
+      expect(vocabJson.locales).toEqual(['en', 'zh', 'ja', 'ko'])
+      expect(Object.keys(vocabJson.categories).length).toBeGreaterThanOrEqual(30)
+
+      // Verify signed manifest & 507-entry pack through PinnedCatalogVerifier + SQLite activation.
+      const distV1 = join(exportRepo, 'dist', 'v1')
+      const manifestBytes = await readFile(join(distV1, 'latest.json'))
+      expect(manifestBytes.byteLength).toBeLessThanOrEqual(APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES)
+
+      const verifier = new PinnedCatalogVerifier({ publicKeyPem: primaryPublicPem })
+      const manifest = verifier.verifyManifest(manifestBytes)
+      expect(manifest.type).toBe('app-prior-catalog')
+      expect(manifest.version).toBe('2026-12.2')
+      expect(manifest.entryCount).toBe(507)
+      expect(manifest.payloadBytes).toBeLessThanOrEqual(APP_PRIOR_CATALOG_MAX_PACK_BYTES)
+
+      const packBytes = await readFile(
+        join(distV1, 'packs', manifest.version, `${manifest.payloadSha256}.json`)
+      )
+      const verified = verifier.verifyAppPriorCatalogPack(manifest, packBytes)
+      expect(verified.pack.catalogVersion).toBe(2)
+      expect(verified.pack.entries).toHaveLength(507)
+
+      await repository.initializeAppPriorBaseline(createBuiltinAppPriorCatalogPack())
+      const stored = await repository.importVerifiedAppPriorPack(verified, '"e2e-507-v2"')
+      const activated = await repository.activateAppPriorPack(stored)
+      expect(activated.pack.catalogVersion).toBe(2)
+      expect(activated.pack.entries).toHaveLength(507)
+      expect(activated.registry.getEntryById('app.im.wechat')).toBeDefined()
+      expect(activated.registry.getEntryById('app.dev.vscode')).toBeDefined()
+    })
+
+    it('reads appSetting.search.ranking.catalogAutoUpdate to gate silent background checks', async () => {
+      const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+      const baseline = makePack(1, { packId: 'builtin-app-prior-catalog-v1' })
+      const v2 = makePack(2, { version: '2026-12.2' })
+      const signedV2 = signAppPriorFixture(v2)
+      const fetchManifest = vi.fn(async () => ({
+        status: 'updated' as const,
+        bytes: signedV2.manifestBytes,
+        etag: '"v2-auto"',
+        mirror: MIRRORS[0]!
+      }))
+      const fetchPack = vi.fn(async () => signedV2.payloadBytes)
+
+      mockStorageState.ready = true
+      mockStorageState.appSetting = {
+        search: {
+          ranking: {
+            priorEnabled: true,
+            region: 'auto',
+            personas: [],
+            catalogAutoUpdate: false
+          }
+        }
+      }
+
+      const harnessDisabled = createMockTransport()
+      const verifier = new PinnedCatalogVerifier({ publicKeyPem: primaryPublicPem })
+      const modDisabled = trackModule(
+        new CatalogModule({
+          repository,
+          verifier,
+          appPriorBaseline: baseline,
+          appPriorRepository: repository,
+          appPriorVerifier: verifier,
+          appPriorRemote: { fetchLatestManifest: fetchManifest, fetchPack },
+          appPriorBackgroundDelayMs: 25,
+          appPriorBackgroundCooldownMs: 24 * 60 * 60 * 1000,
+          clock: () => 5_000_000,
+          getTransport: () => harnessDisabled.transport,
+          subscribeAuth: () => () => {},
+          getAuthState: () => signedOutState
+        })
+      )
+      await modDisabled.onInit(initContext)
+
+      const statusDisabled = (await harnessDisabled.invoke(
+        CatalogEvents.appPrior.status
+      )) as CatalogAppPriorStatusResponse
+      expect(statusDisabled.autoUpdateEnabled).toBe(false)
+
+      // Wait past the 25ms background check window: disabled setting suppresses network check.
+      await waitMs(70)
+      expect(fetchManifest).not.toHaveBeenCalled()
+
+      // Flipping appSetting.search.ranking.catalogAutoUpdate to true reflects immediately in status
+      // and allows the silent background updater on next cycle to fetch and activate v2.
+      mockStorageState.appSetting = {
+        search: {
+          ranking: {
+            priorEnabled: true,
+            region: 'auto',
+            personas: [],
+            catalogAutoUpdate: true
+          }
+        }
+      }
+      const statusEnabled = (await harnessDisabled.invoke(
+        CatalogEvents.appPrior.status
+      )) as CatalogAppPriorStatusResponse
+      expect(statusEnabled.autoUpdateEnabled).toBe(true)
+
+      const harnessEnabled = createMockTransport()
+      const modEnabled = trackModule(
+        new CatalogModule({
+          repository,
+          verifier,
+          appPriorBaseline: baseline,
+          appPriorRepository: repository,
+          appPriorVerifier: verifier,
+          appPriorRemote: { fetchLatestManifest: fetchManifest, fetchPack },
+          appPriorBackgroundDelayMs: 25,
+          appPriorBackgroundCooldownMs: 24 * 60 * 60 * 1000,
+          clock: () => 5_000_000,
+          getTransport: () => harnessEnabled.transport,
+          subscribeAuth: () => () => {},
+          getAuthState: () => signedOutState
+        })
+      )
+      await modEnabled.onInit(initContext)
+      await waitMs(120)
+      expect(fetchManifest).toHaveBeenCalledTimes(1)
+      expect(modEnabled.getService().getActiveAppPriorPack().catalogVersion).toBe(2)
     })
   })
 })
