@@ -653,9 +653,30 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
   }
 ]
 
-export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP_TOOL_SPECS.map(
-  (spec) => spec.name
-)
+export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = [
+  'tuff_orch_capabilities',
+  'tuff_task_delegate',
+  'tuff_task_status',
+  'tuff_task_cancel',
+  'tuff_project_list',
+  'tuff_session_spawn',
+  'tuff_session_list',
+  'tuff_session_search',
+  'tuff_session_read',
+  'tuff_session_send',
+  'tuff_session_wait',
+  'tuff_session_configure',
+  'tuff_session_submit_output',
+  'tuff_session_transfer',
+  'tuff_worker_ask',
+  'tuff_question_withdraw',
+  'tuff_question_answer',
+  'tuff_board_read',
+  'tuff_board_update',
+  'tuff_artifact_put',
+  'tuff_artifact_get',
+  'tuff_worktree_handoff'
+]
 
 /**
  * T3-aligned minimal default orchestration surface exposed to models on `tools/list`.
@@ -757,6 +778,7 @@ Resource URI: \`${ORCHESTRATION_GUIDE_RESOURCE_URI}\`
 4. **Human Inbox Separation**: Use \`tuff_worker_ask\` only for clarifying decisions (\`target: "human" | "parent"\`) and \`tuff_question_withdraw\` if no longer needed. High-risk \`permission_approval\` and \`budget_escalation\` items are strictly human-only via host UI.
 5. **Artifacts & Whiteboard Discipline**: Store large diffs, logs, or reports with \`tuff_artifact_put\` (<= 2 MiB, automatically redacted) and share \`artifactId\` references. Coordinate parallel branches with \`tuff_board_update\` (\`claimRepoBranch\` enforces exclusive write leases).
 6. **Structured Outputs**: When a task or turn specifies \`outputSchema\`, deliver the result via \`tuff_session_submit_output({ json })\` and resolve any field validation errors before finishing.
+7. **Cross-Space Coordination**: Lead and peer sessions may use \`tuff_project_list\`, \`tuff_session_list\`, \`tuff_session_search\`, \`tuff_session_read\`, \`tuff_session_wait\`, and \`tuff_session_configure\`. Set \`allProjects: true\` to search every project. Search omits workers by default, and \`freshContext: true\` starts the next send with a fresh provider context.
 `
 
 /**

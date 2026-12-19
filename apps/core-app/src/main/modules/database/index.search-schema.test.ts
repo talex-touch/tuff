@@ -559,7 +559,9 @@ describe('initSearchDatabase size cap', () => {
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN root_run_group_id')
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN parent_session_id')
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN session_role')
-      await client.execute('ALTER TABLE local_ai_cli_sessions DROP COLUMN synced_through_message_seq')
+      await client.execute(
+        'ALTER TABLE local_ai_cli_sessions DROP COLUMN synced_through_message_seq'
+      )
       await client.execute('DROP INDEX uniq_local_ai_cli_sessions_conv_provider')
       await client.execute(
         'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conversation ON local_ai_cli_sessions (conversation_id)'

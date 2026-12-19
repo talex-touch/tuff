@@ -1061,10 +1061,11 @@ export function wireSessionOrchestrationRuntime(
       )
     },
 
-    waitSession: async (caller, input) => {
+    waitSession: async (caller, input, signal) => {
       return await sessionOrchestration.sessionBus.waitSession(
         toSessionCallerContext(caller),
-        input
+        input,
+        signal
       )
     },
 
@@ -1197,14 +1198,13 @@ export function wireSessionOrchestrationRuntime(
           activeTask && (activeTask.artifactIds.length > 0 || activeTask.dependsOn.length > 0)
         )
         const session = await sessionOrchestration.store.getSessionRecord(caller.callerSessionId)
-        const includeCrossSessionTools =
-          session?.role === 'lead' || session?.role === 'peer' || activeTasks.length > 0
+        const includeCrossSessionTools = session?.role === 'lead' || session?.role === 'peer'
         return {
           hasOutputSchema: Boolean(activeTask?.outputSchema),
           hasPendingChildQuestions,
           hasPendingOutgoingQuestions: pendingOwnQuestions.items.length > 0,
           includeArtifacts,
-          includeAdvancedSessionTools: includeCrossSessionTools,
+          includeAdvancedSessionTools: session?.role === 'lead' || session?.role === 'peer',
           includeCrossSessionTools,
           includeBoardTools: false
         }

@@ -65,6 +65,7 @@ import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
 import type { OrchestrationBudgetGuard } from './budget-guard'
 import {
   redactOrchestrationText,
+  redactOrchestrationValue,
   SessionOrchestrationError,
   sliceBoundedUtf16,
   systemOrchestrationClock,
@@ -545,6 +546,10 @@ interface PendingOutputExpectation {
   accepted: boolean
 }
 
+function reverseSessionContent(content: string): string {
+  return content.split('\n').reverse().join('\n')
+}
+
 /**
  * L2 Session Control Plane peer & lifecycle bus.
  *
@@ -580,6 +585,7 @@ export class SessionBusService {
     string,
     { address?: string; mode?: string; handedOffAt: number }
   >()
+  private readonly waiters = new Set<() => void>()
   private handoffRevision = 0
 
   private getSummaryRevision(): number {
@@ -657,6 +663,7 @@ export class SessionBusService {
     session: OrchestrationSessionSummary,
     reason: OrchestrationSessionUpdatedPayload['reason']
   ): void {
+    for (const wake of this.waiters) wake()
     try {
       this.hooks.onSessionUpdated?.({ session, reason })
     } catch {
@@ -1427,6 +1434,9 @@ export class SessionBusService {
         limit: scopedRequest.limit
       })
 
+    const canSee = (session: StoredOrchestrationSession): boolean =>
+      comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) <= 0
+
     const requestedStatus = scopedRequest.status
     const needsProjectedStatusFilter =
       requestedStatus === 'working' ||
@@ -1439,7 +1449,8 @@ export class SessionBusService {
         this.store.listSessionRecords({ ...scopedRequest, offset }),
         fetchTasks()
       ])
-      const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
+      const visibleRecords = sessionRecords.filter(canSee)
+      const allSessions = await this.buildSessionSummariesBatch(visibleRecords)
       const sessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
         : allSessions
@@ -1471,10 +1482,15 @@ export class SessionBusService {
         status: undefined,
         unbounded: true
       })
+      const visibleSnapshot = snapshot.filter(canSee)
       const matched: OrchestrationSessionSummary[] = []
       const chunkSize = 50
-      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
-        const chunk = snapshot.slice(i, i + chunkSize)
+      for (
+        let i = 0;
+        i < visibleSnapshot.length && matched.length < requestedLimit;
+        i += chunkSize
+      ) {
+        const chunk = visibleSnapshot.slice(i, i + chunkSize)
         const summaries = await this.buildSessionSummariesBatch(chunk)
         for (const summary of summaries) {
           if (summary.state === requestedStatus) {
@@ -1509,17 +1525,28 @@ export class SessionBusService {
           : caller.kind === 'session'
             ? (callerSession?.projectId ?? null)
             : undefined
-    const records = await this.store.searchSessionRecords(request.query, {
-      projectId,
-      includeSubagents: request.includeSubagents,
-      limit: Math.min(50, request.limit ?? 50)
-    })
+    const includeSubagents = request.includeSubagents === true
+    const records = (
+      await this.store.searchSessionRecords(request.query, {
+        projectId,
+        includeSubagents,
+        limit: Math.min(50, request.limit ?? 50)
+      })
+    ).filter(
+      (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
+    )
     const searchedIds = new Set(records.map((record) => record.sessionId))
-    const branchCandidates = await this.store.listSessionRecords({
-      projectId,
-      includeSubagents: request.includeSubagents,
-      limit: 500
-    })
+    const branchCandidates = (
+      await this.store.listSessionRecords({
+        projectId,
+        includeSubagents,
+        limit: 500,
+        status: undefined,
+        unbounded: true
+      })
+    ).filter(
+      (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
+    )
     const summaries = await this.buildSessionSummariesBatch(
       Array.from(
         new Map(
@@ -1528,10 +1555,25 @@ export class SessionBusService {
       )
     )
     const normalizedQuery = request.query.trim().toLocaleLowerCase()
+    const messageMatches = await Promise.all(
+      summaries.map(async (session) => {
+        const messages = await this.store.listConversationMessages(session.sessionId)
+        return messages.some((message) =>
+          redactOrchestrationText(message.content, this.getSecrets())
+            .text.toLocaleLowerCase()
+            .includes(normalizedQuery)
+        )
+      })
+    )
     const sessions = summaries
       .filter(
-        (session) =>
-          searchedIds.has(session.sessionId) ||
+        (session, index) =>
+          (searchedIds.has(session.sessionId) &&
+            !messageMatches[index] &&
+            (session.title.toLocaleLowerCase().includes(normalizedQuery) ||
+              session.worktreeBranch?.toLocaleLowerCase().includes(normalizedQuery) ||
+              messageMatches[index])) ||
+          messageMatches[index] ||
           session.title.toLocaleLowerCase().includes(normalizedQuery) ||
           session.worktreeBranch?.toLocaleLowerCase().includes(normalizedQuery)
       )
@@ -1577,6 +1619,7 @@ export class SessionBusService {
 
     if (this.adapter.readSessionContent) {
       rawContent = await this.adapter.readSessionContent(sessionId, view)
+      if (request.newestFirst) rawContent = reverseSessionContent(rawContent)
     } else if (view === 'messages') {
       let messages = await this.store.listConversationMessages(sessionId)
       if (request.newestFirst) messages = messages.reverse()
@@ -1611,7 +1654,7 @@ export class SessionBusService {
     const parsedCursor =
       typeof request.cursor === 'string' && request.cursor.trim()
         ? Number.parseInt(request.cursor.trim(), 10)
-        : (request.afterPosition ?? request.beforePosition ?? 0)
+        : (request.afterPosition ?? 0)
     const requestedMaxChars =
       typeof request.maxChars === 'number' &&
       Number.isFinite(request.maxChars) &&
@@ -1623,12 +1666,42 @@ export class SessionBusService {
       ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
     )
 
-    const slice = sliceBoundedUtf16(
-      redacted,
-      Number.isFinite(parsedCursor) ? parsedCursor : 0,
-      boundedMaxChars,
-      ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
-    )
+    const beforePosition =
+      request.beforePosition !== undefined &&
+      request.cursor === undefined &&
+      request.afterPosition === undefined
+        ? Math.max(0, Math.min(redacted.length, Math.floor(request.beforePosition)))
+        : null
+    const slice =
+      beforePosition === null
+        ? sliceBoundedUtf16(
+            redacted,
+            Number.isFinite(parsedCursor) ? parsedCursor : 0,
+            boundedMaxChars,
+            ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+          )
+        : (() => {
+            let start = Math.max(0, beforePosition - boundedMaxChars)
+            while (start > 0 && start < redacted.length) {
+              const code = redacted.charCodeAt(start)
+              const prev = redacted.charCodeAt(start - 1)
+              if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) start -= 1
+              const candidate = redacted.slice(start, beforePosition)
+              if (
+                Buffer.byteLength(candidate, 'utf8') <=
+                ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+              )
+                break
+              start += 1
+            }
+            return {
+              content: redacted.slice(start, beforePosition),
+              offset: start,
+              nextOffset: start > 0 ? start : null,
+              totalChars: redacted.length,
+              truncated: start > 0 || beforePosition < redacted.length
+            }
+          })()
 
     return {
       sessionId,
@@ -1642,7 +1715,8 @@ export class SessionBusService {
 
   async waitSession(
     caller: OrchestrationCallerContext,
-    request: OrchestrationWaitSessionRequest
+    request: OrchestrationWaitSessionRequest,
+    signal?: AbortSignal
   ): Promise<OrchestrationWaitSessionResult> {
     const sessionId = request.sessionId.trim()
     const session = await this.store.getSessionRecord(sessionId)
@@ -1660,28 +1734,62 @@ export class SessionBusService {
     const runId = request.runId?.trim() || session.activeRunId
     const timeoutMs = Math.min(30000, Math.max(0, Math.floor(request.timeoutMs ?? 30000)))
     const startedAt = this.clock.now()
-    let active = Boolean(
-      runId && (this.adapter.isRunActive?.(runId) ?? session.state === 'working')
-    )
+    const isQueued = async (): Promise<boolean> => {
+      const tasks = await this.store.listTasks({
+        childSessionId: sessionId,
+        statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
+        limit: 1
+      })
+      return tasks.length > 0
+    }
+    const hasWork = async (): Promise<boolean> => {
+      if (request.untilOutput && this.getSubmittedOutputForSession(sessionId)?.accepted)
+        return false
+      if (runId && this.adapter.isRunActive?.(runId)) return true
+      if (await isQueued()) return true
+      const latest = await this.store.getSessionRecord(sessionId)
+      return Boolean(latest?.state === 'working' && latest.activeRunId === runId)
+    }
+    let active = await hasWork()
     while (active && this.clock.now() - startedAt < timeoutMs) {
-      await new Promise((resolve) => setTimeout(resolve, 50))
-      if (runId && this.adapter.isRunActive) {
-        active = this.adapter.isRunActive(runId)
-      } else {
-        const latest = await this.store.getSessionRecord(sessionId)
-        active = latest?.state === 'working' && latest.activeRunId === runId
-      }
-      if (request.untilOutput && this.getSubmittedOutputForSession(sessionId)?.accepted) break
+      if (signal?.aborted) throw new DOMException('The wait was aborted', 'AbortError')
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          this.waiters.delete(wake)
+          signal?.removeEventListener('abort', abort)
+          resolve()
+        }
+        const abort = () => {
+          this.waiters.delete(wake)
+          reject(new DOMException('The wait was aborted', 'AbortError'))
+        }
+        this.waiters.add(wake)
+        signal?.addEventListener('abort', abort, { once: true })
+        setTimeout(wake, Math.min(250, Math.max(1, timeoutMs - (this.clock.now() - startedAt))))
+      })
+      active = await hasWork()
     }
     const latest = (await this.store.getSessionRecord(sessionId)) ?? session
     const output = this.getSubmittedOutputForSession(sessionId)
-    const settled = !active
+    const settled = !active || Boolean(request.untilOutput && output?.accepted)
+    const summaryRaw =
+      (await this.adapter.getLatestAssistantSummary?.(sessionId)) ??
+      (await this.store.listConversationMessages(sessionId))
+        .filter((message) => message.role === 'assistant')
+        .at(-1)?.content ??
+      null
+    const latestAssistantSummary = summaryRaw
+      ? redactOrchestrationText(summaryRaw, this.getSecrets()).text
+      : null
+    const structuredOutput = output?.accepted
+      ? redactOrchestrationValue(output.output, this.getSecrets()).value
+      : null
     return {
       settled,
       state: latest.state,
       runId,
-      latestAssistantSummary: (await this.adapter.getLatestAssistantSummary?.(sessionId)) ?? null,
-      structuredOutput: output?.accepted ? output.output : null,
+      latestAssistantSummary,
+      structuredOutput,
       next: settled
         ? null
         : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
@@ -1726,6 +1834,7 @@ export class SessionBusService {
       )
     }
     const summary = await this.buildSessionSummary(updated)
+    this.emitSessionUpdated(summary, 'updated')
     return {
       session: summary,
       executorProfileId: updated.executorProfileId,
@@ -1991,6 +2100,8 @@ export class SessionBusService {
         accepted: true
       })
     }
+
+    for (const wake of this.waiters) wake()
 
     if (taskId) {
       await this.store.updateTask(taskId, {

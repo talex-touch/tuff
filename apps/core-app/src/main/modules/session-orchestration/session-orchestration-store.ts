@@ -36,7 +36,6 @@ import {
   isNull,
   lt,
   lte,
-  like,
   ne,
   or,
   sql,
@@ -185,6 +184,10 @@ export interface SessionSearchFilter {
   projectId?: string | null
   includeSubagents?: boolean
   limit?: number
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`)
 }
 
 interface WorkspaceSettingsShape {
@@ -395,13 +398,15 @@ function buildStrictWorkspaceSettingsJson(
   if (profileId) {
     next.profileId = profileId
   }
-  if (typeof parsed.providerId === 'string' && parsed.providerId) {
+  const profileChanged =
+    overrides.profileId !== undefined && overrides.profileId !== parsed.profileId
+  if (!profileChanged && typeof parsed.providerId === 'string' && parsed.providerId) {
     next.providerId = parsed.providerId
   }
   const model =
     overrides.model !== undefined
       ? (overrides.model ?? undefined)
-      : typeof parsed.model === 'string'
+      : !profileChanged && typeof parsed.model === 'string'
         ? parsed.model
         : undefined
   if (model) {
@@ -1813,7 +1818,8 @@ export class SessionOrchestrationStore {
       conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
     }
     if (filter.titleContains?.trim()) {
-      conditions.push(like(conversations.title, `%${filter.titleContains.trim()}%`))
+      const pattern = `%${escapeLikePattern(filter.titleContains.trim())}%`
+      conditions.push(sql`${conversations.title} LIKE ${pattern} ESCAPE '\\'`)
     }
     if (filter.includeSubagents === false) {
       conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
@@ -1914,12 +1920,12 @@ export class SessionOrchestrationStore {
     const db = this.requireDb()
     const needle = query.trim()
     if (!needle) return []
+    const escapedNeedle = escapeLikePattern(needle)
     const conditions: SQL[] = [
       inArray(conversationWorkspaces.status, ['idle', 'running', 'pending_approval']),
       or(
-        like(conversations.title, `%${needle}%`),
-        like(projects.name, `%${needle}%`),
-        like(conversationMessages.content, `%${needle}%`)
+        sql`${conversations.title} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`,
+        sql`${projects.name} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`
       )!
     ]
     if (filter.projectId !== undefined) {
@@ -1937,7 +1943,6 @@ export class SessionOrchestrationStore {
       .from(conversationWorkspaces)
       .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
       .leftJoin(projects, eq(projects.id, conversations.projectId))
-      .leftJoin(conversationMessages, eq(conversationMessages.conversationId, conversations.id))
       .where(and(...conditions))
       .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
       .limit(normalizeLimit(filter.limit, 50, 50))
