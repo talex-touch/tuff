@@ -6,7 +6,7 @@ import type {
 import type {
   FloatingNotesShowRequest,
   FloatingNoteSummary
-} from '../../../../../shared/events/floating-notes'
+} from '../../../../shared/events/floating-notes'
 import {
   createStatusWidgetSnapshot,
   defineLauncherWidget
@@ -30,11 +30,11 @@ export interface FloatingNotesAdapterDeps {
 function createDefaultFloatingNotesBackend(): FloatingNotesBackend {
   return {
     async listNotes() {
-      const { floatingNotesModule } = await import('../../../floating-notes')
+      const { floatingNotesModule } = await import('../../floating-notes')
       return await floatingNotesModule.listNotes()
     },
     async showWindow(request) {
-      const { floatingNotesModule } = await import('../../../floating-notes')
+      const { floatingNotesModule } = await import('../../floating-notes')
       return await floatingNotesModule.showWindow(request)
     }
   }

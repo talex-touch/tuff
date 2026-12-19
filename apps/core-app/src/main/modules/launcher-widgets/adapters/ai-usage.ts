@@ -3,7 +3,7 @@ import type {
   LauncherWidgetTone
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import type { UsageLimitsStatus } from '@talex-touch/utils/transport/sdk/domains/intelligence'
-import type { UsageDelta } from '../../../ai/usage-ledger/global-deltas'
+import type { UsageDelta } from '../../ai/usage-ledger/global-deltas'
 import type { LauncherWidgetNavigator } from '../host-navigation'
 import {
   createStatusWidgetSnapshot,
@@ -14,7 +14,7 @@ import {
   localDayKey,
   localMonthKey,
   monthPeriod
-} from '../../../ai/usage-ledger/local-period'
+} from '../../ai/usage-ledger/local-period'
 
 export interface AiUsageBackend {
   buildUsageLimitsStatus: (now: number) => Promise<UsageLimitsStatus>
@@ -30,11 +30,11 @@ export interface AiUsageAdapterDeps {
 function createDefaultAiUsageBackend(): AiUsageBackend {
   return {
     async buildUsageLimitsStatus(now) {
-      const { buildUsageLimitsStatus } = await import('../../../ai/usage-ledger/usage-limits')
+      const { buildUsageLimitsStatus } = await import('../../ai/usage-ledger/usage-limits')
       return await buildUsageLimitsStatus(now)
     },
     async readGlobalUsage(periods) {
-      const { intelligenceAuditLogger } = await import('../../../ai/intelligence-audit-logger')
+      const { intelligenceAuditLogger } = await import('../../ai/intelligence-audit-logger')
       return await intelligenceAuditLogger.readGlobalUsage(periods)
     }
   }

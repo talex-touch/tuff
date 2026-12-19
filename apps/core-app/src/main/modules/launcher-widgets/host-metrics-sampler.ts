@@ -4,8 +4,8 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import process from 'node:process'
-import { createLogger } from '../../../utils/logger'
-import { getLocalIpAddresses } from '../../quick-ops/quick-ops-network-service'
+import { createLogger } from '../../utils/logger'
+import { getLocalIpAddresses } from '../quick-ops/quick-ops-network-service'
 
 const metricsLog = createLogger('LauncherWidgets').child('HostMetrics')
 

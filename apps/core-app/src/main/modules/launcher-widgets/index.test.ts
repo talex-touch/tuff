@@ -1,5 +1,5 @@
 import type { ModuleDestroyContext, ModuleInitContext } from '@talex-touch/utils'
-import type { TalexEvents } from '../../../core/eventbus/touch-event'
+import type { TalexEvents } from '../../core/eventbus/touch-event'
 import { LauncherWidgetEvents } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -49,7 +49,7 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-vi.mock('../../../core/runtime-accessor', () => ({
+vi.mock('../../core/runtime-accessor', () => ({
   resolveMainRuntime: vi.fn(() => ({
     transport: {
       on: mocks.transportOn,
@@ -60,7 +60,7 @@ vi.mock('../../../core/runtime-accessor', () => ({
   }))
 }))
 
-vi.mock('../../../core/eventbus/touch-event', () => ({
+vi.mock('../../core/eventbus/touch-event', () => ({
   TalexEvents: {
     COREBOX_WINDOW_SHOWN: 'corebox/window-shown',
     COREBOX_WINDOW_HIDDEN: 'corebox/window-hidden'
@@ -80,7 +80,7 @@ vi.mock('../../../core/eventbus/touch-event', () => ({
   }
 }))
 
-vi.mock('../../storage', () => ({
+vi.mock('../storage', () => ({
   isMainStorageReady: vi.fn(() => true),
   getMainConfig: vi.fn(() => mocks.appSetting),
   saveMainConfig: mocks.saveMainConfig,
@@ -91,20 +91,20 @@ vi.mock('../../storage', () => ({
   }))
 }))
 
-vi.mock('../core-box/manager', () => ({
+vi.mock('../box-tool/core-box/manager', () => ({
   coreBoxManager: {
     onVisibilityChange: mocks.onVisibilityChange
   }
 }))
 
-vi.mock('../core-box/window', () => ({
+vi.mock('../box-tool/core-box/window', () => ({
   windowManager: {
     windows: [],
     current: null
   }
 }))
 
-vi.mock('../search-engine/search-core', () => ({
+vi.mock('../box-tool/search-engine/search-core', () => ({
   default: {
     registerProvider: mocks.registerProvider,
     unregisterProvider: mocks.unregisterProvider

@@ -2,8 +2,8 @@ import type {
   LauncherWidgetPlatform,
   LauncherWidgetRuntimeContext
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import type { UsageDelta } from '../../../ai/usage-ledger/global-deltas'
-import type { QuickOpsSession } from '../../../quick-ops/quick-ops-session-manager'
+import type { UsageDelta } from '../../ai/usage-ledger/global-deltas'
+import type { QuickOpsSession } from '../../quick-ops/quick-ops-session-manager'
 import { validateLauncherWidgetSnapshot } from '@talex-touch/utils/core-box/launcher-widgets'
 import { describe, expect, it, vi } from 'vitest'
 import { HostMetricsSampler } from '../host-metrics-sampler'

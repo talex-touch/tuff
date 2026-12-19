@@ -1,7 +1,7 @@
 import type { LauncherWidgetPlatform } from '@talex-touch/utils/core-box/launcher-widgets'
 import { execFile } from 'node:child_process'
 import process from 'node:process'
-import { createLogger } from '../../../../utils/logger'
+import { createLogger } from '../../../utils/logger'
 import { sanitizeInlineText } from '../text-utils'
 
 const mediaLog = createLogger('LauncherWidgets').child('MediaControl')

@@ -42,8 +42,8 @@ import {
   resizeWidgetCard,
   validateLauncherWidgetSnapshot
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import { createLogger } from '../../../utils/logger'
-import { getLocale } from '../../../utils/i18n-helper'
+import { getLocale } from '../../utils/i18n-helper'
+import { createLogger } from '../../utils/logger'
 import { HostMetricsSampler } from './host-metrics-sampler'
 
 const coordLog = createLogger('LauncherWidgets').child('Coordinator')
@@ -486,7 +486,7 @@ export class LauncherWidgetCoordinator {
       }
     }
 
-    let nextLayout: CoreBoxWidgetsSetting = current
+    let nextLayout: CoreBoxWidgetsSetting
     const cardsToInvalidate = new Set<string>()
     let invalidatePrivacyCards = false
 

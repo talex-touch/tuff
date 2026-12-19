@@ -10,8 +10,8 @@ import { StorageList } from '@talex-touch/utils'
 import { StorageEvents } from '@talex-touch/utils/transport/events'
 import * as mainTransport from '@talex-touch/utils/transport/main'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { databaseModule } from '../../database'
-import { StorageModule } from '../../storage'
+import { databaseModule } from '../database'
+import { StorageModule } from '../storage'
 import {
   LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY,
   LocalWidgetConfigStore

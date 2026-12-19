@@ -3,13 +3,13 @@ import type {
   LauncherWidgetAdapter,
   LauncherWidgetAgendaItem
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import type { MacCalendarCopyLinkResult, MacCalendarJoinResult } from '../../../mac-calendar/events'
+import type { MacCalendarCopyLinkResult, MacCalendarJoinResult } from '../../mac-calendar/events'
 import type {
   CalendarEventItem,
   MacCalendarResult,
   MacCalendarSettings,
   MeetingPlatform
-} from '../../../mac-calendar/types'
+} from '../../mac-calendar/types'
 import {
   createStatusWidgetSnapshot,
   defineLauncherWidget
@@ -18,7 +18,7 @@ import {
   formatEventTimeRange,
   formatMeetingCountdown,
   selectNextMeeting
-} from '../../../mac-calendar/meeting-link-extractor'
+} from '../../mac-calendar/meeting-link-extractor'
 import { sanitizeInlineText } from '../text-utils'
 
 const AGENDA_MAX_VISIBLE_PER_PAGE = 2
@@ -42,23 +42,23 @@ export interface AgendaAdapterDeps {
 function createDefaultAgendaBackend(): AgendaCalendarBackend {
   return {
     async getSchedule(options) {
-      const { macCalendarModule } = await import('../../../mac-calendar')
+      const { macCalendarModule } = await import('../../mac-calendar')
       return await macCalendarModule.getSchedule(options)
     },
     async joinNextMeeting() {
-      const { macCalendarModule } = await import('../../../mac-calendar')
+      const { macCalendarModule } = await import('../../mac-calendar')
       return await macCalendarModule.joinNextMeeting()
     },
     async copyMeetingLink(eventId) {
-      const { macCalendarModule } = await import('../../../mac-calendar')
+      const { macCalendarModule } = await import('../../mac-calendar')
       return await macCalendarModule.copyMeetingLink(eventId)
     },
     async openPrivacySettings() {
-      const { macCalendarModule } = await import('../../../mac-calendar')
+      const { macCalendarModule } = await import('../../mac-calendar')
       return await macCalendarModule.openPrivacySettings()
     },
     async enableCalendar() {
-      const { macCalendarModule } = await import('../../../mac-calendar')
+      const { macCalendarModule } = await import('../../mac-calendar')
       const patch: Partial<MacCalendarSettings> = { enabled: true }
       macCalendarModule.updateSettings(patch)
     }

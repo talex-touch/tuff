@@ -9,15 +9,15 @@ import type {
   QuickOpsPomodoroMode,
   QuickOpsSession,
   QuickOpsSessionKind
-} from '../../../quick-ops/quick-ops-session-manager'
+} from '../../quick-ops/quick-ops-session-manager'
 import { defineLauncherWidget } from '@talex-touch/utils/core-box/launcher-widgets'
+import { quickOpsRuntime } from '../../quick-ops/quick-ops-runtime-host'
 import {
   DEFAULT_KEEP_AWAKE_DURATION_MS,
   DEFAULT_POMODORO_DURATION_MS,
   DEFAULT_TIMER_EXTEND_DURATION_MS,
   getSessionDisplayDurationMs
-} from '../../../quick-ops/quick-ops-session-manager'
-import { quickOpsRuntime } from '../../../quick-ops/quick-ops-runtime-host'
+} from '../../quick-ops/quick-ops-session-manager'
 
 const EXTEND_FIVE_MINUTES_MS = DEFAULT_TIMER_EXTEND_DURATION_MS
 

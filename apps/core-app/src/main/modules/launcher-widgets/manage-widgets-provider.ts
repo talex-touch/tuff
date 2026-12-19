@@ -7,10 +7,10 @@ import type {
   TuffQuery,
   TuffSearchResult
 } from '@talex-touch/utils'
-import type { ProviderContext } from '../search-engine/types'
+import type { ProviderContext } from '../box-tool/search-engine/types'
 import { performance } from 'node:perf_hooks'
 import { TuffInputType, TuffItemBuilder, TuffSearchResultBuilder } from '@talex-touch/utils'
-import { t } from '../../../utils/i18n-helper'
+import { t } from '../../utils/i18n-helper'
 
 export const MANAGE_WIDGETS_PROVIDER_ID = 'launcher-widgets-manage-provider'
 export const MANAGE_WIDGETS_ITEM_ID = 'launcher-widgets:manage'

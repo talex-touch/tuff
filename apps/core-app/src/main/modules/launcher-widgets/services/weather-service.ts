@@ -4,7 +4,7 @@ import type {
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import type { NetworkRequestOptions, NetworkResponse } from '@talex-touch/utils/network'
 import { normalizeWeatherLocation } from '@talex-touch/utils/core-box/launcher-widgets'
-import { getNetworkService } from '../../../network/network-service'
+import { getNetworkService } from '../../network/network-service'
 import { sanitizeInlineText } from '../text-utils'
 
 export const OPEN_METEO_FORECAST_URL = 'https://api.open-meteo.com/v1/forecast'

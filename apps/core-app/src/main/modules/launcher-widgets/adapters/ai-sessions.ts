@@ -3,7 +3,7 @@ import type {
   LauncherWidgetAdapter,
   LauncherWidgetListItem
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import type { StoredConversation } from '../../../conversation/conversation-store'
+import type { StoredConversation } from '../../conversation/conversation-store'
 import type { LauncherWidgetNavigator } from '../host-navigation'
 import {
   createStatusWidgetSnapshot,
@@ -34,12 +34,12 @@ export interface AiSessionsAdapterDeps {
 function createDefaultAiSessionsBackend(): AiSessionsBackend {
   return {
     async listConversations(limit) {
-      const { listConversations } = await import('../../../conversation/conversation-store')
+      const { listConversations } = await import('../../conversation/conversation-store')
       return await listConversations(limit)
     },
     async getOrchestrationSummary() {
       try {
-        const { sessionOrchestrationModule } = await import('../../../session-orchestration')
+        const { sessionOrchestrationModule } = await import('../../session-orchestration')
         if (!sessionOrchestrationModule.isEnabled()) {
           return { activeRuns: 0, pendingApprovals: 0 }
         }
@@ -87,7 +87,7 @@ export function createAiSessionsAdapter(
     async readSnapshot(ctx) {
       const timestamp = now()
       let conversations: StoredConversation[]
-      let orchestration: OrchestrationSummaryCounts = { activeRuns: 0, pendingApprovals: 0 }
+      let orchestration: OrchestrationSummaryCounts
 
       try {
         const [convResult, orchResult] = await Promise.all([

@@ -9,7 +9,7 @@ import {
   normalizeFlightFeedUrl,
   normalizeFlightNumber
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import { getNetworkService } from '../../../network/network-service'
+import { getNetworkService } from '../../network/network-service'
 import { sanitizeInlineText } from '../text-utils'
 
 export const FLIGHT_CACHE_MAX_ENTRIES = 128

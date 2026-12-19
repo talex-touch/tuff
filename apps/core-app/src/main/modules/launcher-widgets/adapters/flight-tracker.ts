@@ -11,7 +11,7 @@ import {
   defineLauncherWidget
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import { clipboard, shell } from 'electron'
-import { openValidatedExternalUrl } from '../../../../utils/external-url-policy'
+import { openValidatedExternalUrl } from '../../../utils/external-url-policy'
 import { buildFlightTrackerWebUrl } from '../services/flight-service'
 
 export interface FlightTrackerAdapterDeps {

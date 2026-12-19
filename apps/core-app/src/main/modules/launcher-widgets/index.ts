@@ -11,27 +11,22 @@ import type {
   LauncherWidgetLayoutChangedPayload,
   LauncherWidgetSnapshotPushPayload
 } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
-import type { TalexEvents } from '../../../core/eventbus/touch-event'
+import type { TalexEvents } from '../../core/eventbus/touch-event'
 import { StorageList } from '@talex-touch/utils'
 import {
   DEFAULT_CORE_BOX_WIDGETS_SETTING,
   normalizeCoreBoxWidgetsSetting
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import { LauncherWidgetEvents } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
-import { isCoreBoxWidgetsEnabled } from '../../../../shared/beta-features'
-import { TalexEvents as MainEvents, touchEventBus } from '../../../core/eventbus/touch-event'
-import { resolveMainRuntime } from '../../../core/runtime-accessor'
-import { createLogger } from '../../../utils/logger'
-import { BaseModule } from '../../abstract-base-module'
-import {
-  getMainConfig,
-  isMainStorageReady,
-  saveMainConfig,
-  subscribeMainConfig
-} from '../../storage'
-import { coreBoxManager } from '../core-box/manager'
-import { windowManager } from '../core-box/window'
-import searchEngineCore from '../search-engine/search-core'
+import { isCoreBoxWidgetsEnabled } from '../../../shared/beta-features'
+import { TalexEvents as MainEvents, touchEventBus } from '../../core/eventbus/touch-event'
+import { resolveMainRuntime } from '../../core/runtime-accessor'
+import { createLogger } from '../../utils/logger'
+import { BaseModule } from '../abstract-base-module'
+import { coreBoxManager } from '../box-tool/core-box/manager'
+import { windowManager } from '../box-tool/core-box/window'
+import searchEngineCore from '../box-tool/search-engine/search-core'
+import { getMainConfig, isMainStorageReady, saveMainConfig, subscribeMainConfig } from '../storage'
 import { createBuiltinLauncherWidgetAdapters } from './adapters'
 import {
   assertHostOwnedLauncherWidgets,

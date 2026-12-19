@@ -13,9 +13,9 @@ import {
   normalizeLauncherWidgetLocalConfig,
   normalizeWeatherLocation
 } from '@talex-touch/utils/core-box/launcher-widgets'
-import { createLogger } from '../../../utils/logger'
-import { isMainStorageReady, useMainStorage } from '../../storage'
-import { LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY } from '../../storage/main-storage-registry'
+import { createLogger } from '../../utils/logger'
+import { isMainStorageReady, useMainStorage } from '../storage'
+import { LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY } from '../storage/main-storage-registry'
 
 export { LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY }
 

@@ -588,10 +588,10 @@
       "portable": false,
       "migrationStatus": "additive SQLite host-only config key; excluded from StorageList and cloud sync allowlist; no localStorage or legacy JSON fallback",
       "evidence": [
-        "apps/core-app/src/main/modules/box-tool/launcher-widgets/local-widget-config-store.ts#symbol=LocalWidgetConfigStore",
-        "apps/core-app/src/main/modules/box-tool/launcher-widgets/coordinator.ts#symbol=assertHostOwnedLauncherWidgets",
+        "apps/core-app/src/main/modules/launcher-widgets/local-widget-config-store.ts#symbol=LocalWidgetConfigStore",
+        "apps/core-app/src/main/modules/launcher-widgets/coordinator.ts#symbol=assertHostOwnedLauncherWidgets",
         "apps/core-app/src/main/modules/storage/main-storage-registry.ts#symbol=LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY",
-        "apps/core-app/src/main/modules/box-tool/launcher-widgets/local-widget-config-store.test.ts#test=redacts launcher-widgets-local on generic storage reads and rejects generic mutations"
+        "apps/core-app/src/main/modules/launcher-widgets/local-widget-config-store.test.ts#test=redacts launcher-widgets-local on generic storage reads and rejects generic mutations"
       ]
     }
   ]

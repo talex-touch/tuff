@@ -1,11 +1,11 @@
-import type { AppDestinationId } from '../../../../shared/app-destinations'
+import type { AppDestinationId } from '../../../shared/app-destinations'
 import { AppEvents } from '@talex-touch/utils/transport/events'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
-import { getCurrentTouchApp } from '../../../core/main-runtime-state'
+import { getCurrentTouchApp } from '../../core/main-runtime-state'
 import {
   getAppDestinationNavigationService,
   type AppDestinationRuntime
-} from '../../app-destination/app-destination-navigation'
+} from '../app-destination/app-destination-navigation'
 
 export const MANAGE_WIDGETS_ROUTE = '/setting/general?panel=widgets'
 
