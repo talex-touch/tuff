@@ -17,6 +17,8 @@ import type {
   OrchestrationListSessionsResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
+  OrchestrationResolvePermissionApprovalRequest,
+  OrchestrationResolvePermissionApprovalResult,
   OrchestrationSendSessionRequest,
   OrchestrationSendSessionResult,
   OrchestrationSessionUpdatedPayload,
@@ -74,6 +76,8 @@ export type {
   OrchestrationReadArtifactResult,
   OrchestrationReadSessionRequest,
   OrchestrationReadSessionResult,
+  OrchestrationResolvePermissionApprovalRequest,
+  OrchestrationResolvePermissionApprovalResult,
   OrchestrationScheduleCreateRequest,
   OrchestrationScheduleCreateResult,
   OrchestrationSendMode,
@@ -189,6 +193,13 @@ export const SessionOrchestrationEvents = {
     .module('api')
     .event('withdraw-inbox-question')
     .define<OrchestrationWithdrawInboxQuestionRequest, OrchestrationWithdrawInboxQuestionResult>(),
+  resolvePermissionApproval: defineEvent('session-orchestration')
+    .module('api')
+    .event('resolve-permission-approval')
+    .define<
+      OrchestrationResolvePermissionApprovalRequest,
+      OrchestrationResolvePermissionApprovalResult
+    >(),
   extendBudget: defineEvent('session-orchestration')
     .module('api')
     .event('extend-budget')
@@ -250,6 +261,9 @@ export interface SessionOrchestrationSdk {
   withdrawInboxQuestion: (
     request: OrchestrationWithdrawInboxQuestionRequest,
   ) => Promise<OrchestrationWithdrawInboxQuestionResult>
+  resolvePermissionApproval?: (
+    request: OrchestrationResolvePermissionApprovalRequest,
+  ) => Promise<OrchestrationResolvePermissionApprovalResult>
   extendBudget: (
     request: OrchestrationExtendBudgetRequest,
   ) => Promise<OrchestrationExtendBudgetResult>
@@ -285,6 +299,8 @@ export function createSessionOrchestrationSdk(
       transport.send(SessionOrchestrationEvents.answerInboxQuestion, request),
     withdrawInboxQuestion: request =>
       transport.send(SessionOrchestrationEvents.withdrawInboxQuestion, request),
+    resolvePermissionApproval: request =>
+      transport.send(SessionOrchestrationEvents.resolvePermissionApproval, request),
     extendBudget: request => transport.send(SessionOrchestrationEvents.extendBudget, request),
     onSessionUpdated: listener =>
       transport.on(SessionOrchestrationEvents.push.sessionUpdated, listener),

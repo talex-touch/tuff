@@ -2692,6 +2692,9 @@
           "title": "高危权限审批",
           "notice": "必须由真实用户在宿主确认卡中亲自批准，任何 Agent 均无权代批。",
           "openHostCard": "前往宿主确认卡",
+          "approve": "批准",
+          "reject": "拒绝",
+          "expiredNotice": "该审批请求已过期或已中断，请打开来源会话重新触发。",
           "workspaceLabel": "工作目录",
           "risk": {
             "read": "读取",

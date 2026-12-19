@@ -11,6 +11,8 @@ import type {
   OrchestrationInboxQuestionPayload,
   OrchestrationInboxUpdatedPayload,
   OrchestrationListInboxRequest,
+  OrchestrationResolvePermissionApprovalRequest,
+  OrchestrationResolvePermissionApprovalResult,
   OrchestrationWithdrawInboxQuestionRequest,
   OrchestrationWithdrawInboxQuestionResult,
   SessionOrchestrationSdk
@@ -70,6 +72,9 @@ export interface UseHumanInboxReturn {
   withdrawQuestion: (
     request: OrchestrationWithdrawInboxQuestionRequest
   ) => Promise<OrchestrationWithdrawInboxQuestionResult>
+  resolvePermissionApproval: (
+    request: OrchestrationResolvePermissionApprovalRequest
+  ) => Promise<OrchestrationResolvePermissionApprovalResult>
   extendBudget: (
     request: OrchestrationExtendBudgetRequest
   ) => Promise<OrchestrationExtendBudgetResult>
@@ -155,6 +160,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   })
 
   let refreshGeneration = 0
+  let authoritativeCountSeq = 0
   let disposed = false
   let disposePush: (() => void) | null = null
 
@@ -190,6 +196,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       Number.isFinite(payload.pendingCount)
     ) {
       serverPendingCount.value = Math.max(0, Math.floor(payload.pendingCount))
+      authoritativeCountSeq += 1
     }
   }
 
@@ -228,6 +235,9 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         : typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
           ? Math.max(0, Math.floor(result.pendingCount))
           : items.value.filter((item) => item.status === 'pending').length
+      if (!sessionId) {
+        authoritativeCountSeq += 1
+      }
       hasLoadedOnce.value = true
     } catch (err) {
       if (disposed || generation !== refreshGeneration) return
@@ -259,12 +269,17 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       throw new Error('HUMAN_APPROVAL_REQUIRED')
     }
     const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().answerInboxQuestion(request)
       if (!disposed && result.item) {
         upsertItem(result.item)
-        if (wasPending && result.item.status !== 'pending') {
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
           decrementPendingCount(1)
         }
       }
@@ -282,12 +297,46 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       throw new Error('HUMAN_APPROVAL_REQUIRED')
     }
     const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().withdrawInboxQuestion(request)
       if (!disposed && result.item) {
         upsertItem(result.item)
-        if (wasPending && result.item.status !== 'pending') {
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
+          decrementPendingCount(1)
+        }
+      }
+      return result
+    } finally {
+      setSubmitting(request.inboxItemId, false)
+    }
+  }
+
+  async function resolvePermissionApproval(
+    request: OrchestrationResolvePermissionApprovalRequest
+  ): Promise<OrchestrationResolvePermissionApprovalResult> {
+    const existing = items.value.find((entry) => entry.id === request.inboxItemId)
+    const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
+    const sdk = getSdk()
+    if (typeof sdk.resolvePermissionApproval !== 'function') {
+      throw new Error('PERMISSION_APPROVAL_CHANNEL_UNAVAILABLE')
+    }
+    setSubmitting(request.inboxItemId, true)
+    try {
+      const result = await sdk.resolvePermissionApproval(request)
+      if (!disposed && result.item) {
+        upsertItem(result.item)
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
           decrementPendingCount(1)
         }
       }
@@ -304,6 +353,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     const wasPending = request.inboxItemId
       ? items.value.some((item) => item.id === request.inboxItemId && item.status === 'pending')
       : false
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(trackingId, true)
     try {
       const result = await getSdk().extendBudget(request)
@@ -316,7 +366,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
               : item
           )
         )
-        if (wasPending) {
+        if (wasPending && authoritativeCountSeq === countSeqBefore) {
           decrementPendingCount(1)
         }
       }
@@ -416,6 +466,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     refresh,
     answerQuestion,
     withdrawQuestion,
+    resolvePermissionApproval,
     extendBudget,
     cancelTask,
     dispose

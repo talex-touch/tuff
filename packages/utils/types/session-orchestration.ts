@@ -630,6 +630,18 @@ export interface OrchestrationWithdrawInboxQuestionResult {
   item: OrchestrationInboxItem;
 }
 
+export interface OrchestrationResolvePermissionApprovalRequest {
+  inboxItemId: string;
+  approved: boolean;
+  remember?: boolean;
+}
+
+export interface OrchestrationResolvePermissionApprovalResult {
+  item: OrchestrationInboxItem;
+  liveConfirmationSettled: boolean;
+  status: "settled_live" | "expired_no_live_request";
+}
+
 export interface OrchestrationExtendBudgetRequest {
   runGroupId: string;
   inboxItemId?: string;

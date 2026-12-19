@@ -1047,6 +1047,38 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
     )
     expect(mirroredAfter?.status).toBe('answered')
     expect(mirroredAfter?.answer).toMatchObject({ approved: true, answeredBy: 'human' })
+
+    // Real Human Inbox -> ToolGateway passthrough: resolving directly from Human Inbox settles the live ToolGateway promise!
+    const confirmController2 = new AbortController()
+    const confirmPromise2 = harness.toolGateway.requestConfirmation(
+      {
+        tool: 'file.write',
+        risk: 'write',
+        summary: 'Apply refactor patch',
+        input: JSON.stringify({ path: 'src/app.ts' }),
+        origin: { conversationId: waitingTask!.childSessionId!, turnId: 'turn-gate-2' }
+      },
+      confirmController2.signal
+    )
+    await harness.waitForIdle()
+    const pendingApprovals2 = await harness.sessionOrchestration.humanInbox.listInbox({
+      kind: 'permission_approval',
+      status: 'pending'
+    })
+    expect(pendingApprovals2.items).toHaveLength(1)
+    const inboxPassthroughItem = pendingApprovals2.items[0]!
+    const passthroughRes =
+      await harness.sessionOrchestration.humanInbox.resolvePermissionApprovalFromHost(
+        createHostHumanCaller(),
+        {
+          inboxItemId: inboxPassthroughItem.id,
+          approved: true,
+          remember: false
+        }
+      )
+    expect(passthroughRes.liveConfirmationSettled).toBe(true)
+    expect(passthroughRes.status).toBe('settled_live')
+    expect(await confirmPromise2).toEqual({ approved: true, remember: false })
   })
 
   it('Scenario 3: Peer Bus (spawn, send steer/auto, read pagination, transfer fork/merge_back), atomic Board claim conflict, worktree handoff, and cascade cancel', async () => {

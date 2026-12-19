@@ -24,7 +24,20 @@ import {
   type OrchestrationUpdateBoardResult,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
-import { and, asc, desc, eq, inArray, lte, ne, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  or,
+  sql,
+  type SQL
+} from 'drizzle-orm'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
   conversationMessages,
@@ -88,6 +101,7 @@ export interface ListOrchestrationTasksFilter {
   awaitsParentSessionId?: string
   statuses?: readonly OrchestrationTaskStatus[]
   limit?: number
+  unbounded?: boolean
 }
 
 export interface CreateOrchestrationInboxInput {
@@ -572,8 +586,18 @@ export class SessionOrchestrationStore {
       conditions.push(inArray(orchestrationTasks.status, [...filter.statuses]))
     }
 
-    const limit = normalizeLimit(filter.limit, 200, 1000)
     const query = db.select().from(orchestrationTasks)
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await query
+              .where(and(...conditions))
+              .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+          : await query.orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+      return rows.map(mapTaskRow)
+    }
+
+    const limit = normalizeLimit(filter.limit, 200, 1000)
     const rows =
       conditions.length > 0
         ? await query
@@ -639,6 +663,237 @@ export class SessionOrchestrationStore {
         .limit(1)
       return refreshed[0] ? mapTaskRow(refreshed[0]) : null
     })
+  }
+
+  /**
+   * Atomic Compare-And-Swap task transition serialized through SQLite's single write lane.
+   * Guarantees zero duplicate concurrent dispatches and rejects stale settlements from
+   * superseded attempts/runs.
+   */
+  async transitionTaskAtomic(
+    taskId: string,
+    expectedStatuses: readonly OrchestrationTaskStatus[],
+    patch: UpdateOrchestrationTaskPatch & { status: OrchestrationTaskStatus },
+    guards?: {
+      expectedLatestRunId?: string | null
+      expectedAttemptCount?: number
+    }
+  ): Promise<{
+    updated: boolean
+    task: OrchestrationTaskRecord | null
+    reason?: 'not_found' | 'status_mismatch' | 'stale_run' | 'stale_attempt'
+  }> {
+    const now = this.clock.now()
+    return await this.scheduleWrite('session-orchestration:transition-task-cas', async () => {
+      const db = this.requireDb()
+      return await db.transaction(async (tx) => {
+        const existingRows = await tx
+          .select()
+          .from(orchestrationTasks)
+          .where(eq(orchestrationTasks.id, taskId))
+          .limit(1)
+        const existing = existingRows[0]
+        if (!existing) {
+          return { updated: false, task: null, reason: 'not_found' as const }
+        }
+        if (!expectedStatuses.includes(existing.status as OrchestrationTaskStatus)) {
+          return {
+            updated: false,
+            task: mapTaskRow(existing),
+            reason: 'status_mismatch' as const
+          }
+        }
+        if (
+          guards?.expectedAttemptCount !== undefined &&
+          existing.attemptCount !== guards.expectedAttemptCount
+        ) {
+          return {
+            updated: false,
+            task: mapTaskRow(existing),
+            reason: 'stale_attempt' as const
+          }
+        }
+        if (
+          guards?.expectedLatestRunId !== undefined &&
+          existing.latestRunId !== guards.expectedLatestRunId
+        ) {
+          return {
+            updated: false,
+            task: mapTaskRow(existing),
+            reason: 'stale_run' as const
+          }
+        }
+
+        const updates: Partial<typeof orchestrationTasks.$inferInsert> = {
+          status: patch.status,
+          updatedAt: now
+        }
+        if (patch.childSessionId !== undefined) updates.childSessionId = patch.childSessionId
+        if (patch.awaitsParentSessionId !== undefined) {
+          updates.awaitsParentSessionId = patch.awaitsParentSessionId
+        }
+        if (patch.structuredOutput !== undefined) {
+          updates.structuredOutputJson =
+            patch.structuredOutput === null
+              ? null
+              : JSON.stringify(
+                  redactOrchestrationValue(patch.structuredOutput, this.getSecrets()).value
+                )
+        }
+        if (patch.summary !== undefined) {
+          updates.summary =
+            patch.summary === null
+              ? null
+              : redactOrchestrationText(patch.summary, this.getSecrets()).text
+        }
+        if (patch.artifactIds !== undefined) {
+          updates.artifactIdsJson = JSON.stringify(patch.artifactIds)
+        }
+        if (patch.latestRunId !== undefined) updates.latestRunId = patch.latestRunId
+        if (patch.attemptCount !== undefined) updates.attemptCount = patch.attemptCount
+        if (patch.completedAt !== undefined) updates.completedAt = patch.completedAt
+
+        await tx
+          .update(orchestrationTasks)
+          .set(updates)
+          .where(
+            and(
+              eq(orchestrationTasks.id, taskId),
+              eq(orchestrationTasks.status, existing.status),
+              eq(orchestrationTasks.attemptCount, existing.attemptCount)
+            )
+          )
+
+        const refreshed = await tx
+          .select()
+          .from(orchestrationTasks)
+          .where(eq(orchestrationTasks.id, taskId))
+          .limit(1)
+        return {
+          updated: true,
+          task: refreshed[0] ? mapTaskRow(refreshed[0]) : null
+        }
+      })
+    })
+  }
+
+  /**
+   * Atomically claims a settled invocation wave of awaited tasks for Reactive Wakeup delivery
+   * by clearing `awaitsParentSessionId` inside one SQLite transaction.
+   * Prevents duplicate concurrent parent wakeups and isolates each delegation wave across turns.
+   */
+  async claimAwaitedTasksForWakeup(params: {
+    runGroupId: string
+    parentSessionId: string
+    policy: 'all_settled' | 'each_terminal'
+    settledTaskId?: string
+  }): Promise<OrchestrationTaskRecord[]> {
+    const now = this.clock.now()
+    return await this.scheduleWrite('session-orchestration:claim-wakeup-wave', async () => {
+      const db = this.requireDb()
+      return await db.transaction(async (tx) => {
+        if (params.policy === 'each_terminal' && params.settledTaskId) {
+          const rows = await tx
+            .select()
+            .from(orchestrationTasks)
+            .where(
+              and(
+                eq(orchestrationTasks.id, params.settledTaskId),
+                eq(orchestrationTasks.awaitsParentSessionId, params.parentSessionId)
+              )
+            )
+            .limit(1)
+          const row = rows[0]
+          if (
+            !row ||
+            (row.status !== 'completed' && row.status !== 'failed' && row.status !== 'cancelled')
+          ) {
+            return []
+          }
+          await tx
+            .update(orchestrationTasks)
+            .set({ awaitsParentSessionId: null, updatedAt: now })
+            .where(
+              and(
+                eq(orchestrationTasks.id, row.id),
+                eq(orchestrationTasks.awaitsParentSessionId, params.parentSessionId)
+              )
+            )
+          return [mapTaskRow({ ...row, awaitsParentSessionId: null, updatedAt: now })]
+        }
+
+        const awaitedRows = await tx
+          .select()
+          .from(orchestrationTasks)
+          .where(
+            and(
+              eq(orchestrationTasks.runGroupId, params.runGroupId),
+              eq(orchestrationTasks.awaitsParentSessionId, params.parentSessionId)
+            )
+          )
+          .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+
+        if (awaitedRows.length === 0) return []
+        const hasNonTerminal = awaitedRows.some(
+          (row) =>
+            row.status !== 'completed' && row.status !== 'failed' && row.status !== 'cancelled'
+        )
+        if (hasNonTerminal) return []
+
+        const ids = awaitedRows.map((row) => row.id)
+        await tx
+          .update(orchestrationTasks)
+          .set({ awaitsParentSessionId: null, updatedAt: now })
+          .where(
+            and(
+              inArray(orchestrationTasks.id, ids),
+              eq(orchestrationTasks.awaitsParentSessionId, params.parentSessionId)
+            )
+          )
+        return awaitedRows.map((row) =>
+          mapTaskRow({ ...row, awaitsParentSessionId: null, updatedAt: now })
+        )
+      })
+    })
+  }
+
+  /**
+   * Restores `awaitsParentSessionId` on claimed wave tasks if parent continuation admission
+   * fails (e.g. `WORKSPACE_QUEUE_FULL`), keeping the wakeup durably retryable.
+   */
+  async restoreAwaitedTasksForWakeup(
+    taskIds: readonly string[],
+    parentSessionId: string
+  ): Promise<void> {
+    if (taskIds.length === 0) return
+    const now = this.clock.now()
+    await this.scheduleWrite('session-orchestration:restore-wakeup-wave', async () => {
+      const db = this.requireDb()
+      await db
+        .update(orchestrationTasks)
+        .set({ awaitsParentSessionId: parentSessionId, updatedAt: now })
+        .where(
+          and(
+            inArray(orchestrationTasks.id, [...taskIds]),
+            isNull(orchestrationTasks.awaitsParentSessionId)
+          )
+        )
+    })
+  }
+
+  async listPendingAwaitedTerminalTasks(): Promise<OrchestrationTaskRecord[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationTasks)
+      .where(
+        and(
+          inArray(orchestrationTasks.status, ['completed', 'failed', 'cancelled']),
+          isNotNull(orchestrationTasks.awaitsParentSessionId)
+        )
+      )
+      .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+    return rows.map(mapTaskRow)
   }
 
   async countTasksByParentAndStatus(
@@ -712,7 +967,7 @@ export class SessionOrchestrationStore {
   }
 
   async listInboxItems(
-    filter: OrchestrationListInboxRequest = {}
+    filter: OrchestrationListInboxRequest & { unbounded?: boolean } = {}
   ): Promise<{ items: OrchestrationInboxItem[]; pendingCount: number }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -741,19 +996,20 @@ export class SessionOrchestrationStore {
       pendingConditions.push(eq(orchestrationInboxItems.kind, filter.kind))
     }
 
-    const [rows, pendingRows] = await Promise.all([
+    const itemQuery =
       conditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
             .where(and(...conditions))
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit)
         : db
             .select()
             .from(orchestrationInboxItems)
             .orderBy(desc(orchestrationInboxItems.createdAt), asc(orchestrationInboxItems.id))
-            .limit(limit),
+
+    const [rows, pendingRows] = await Promise.all([
+      filter.unbounded ? itemQuery : itemQuery.limit(limit),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)
@@ -837,7 +1093,10 @@ export class SessionOrchestrationStore {
           resolvedAt: null
         })
         .where(
-          and(eq(orchestrationInboxItems.id, id), eq(orchestrationInboxItems.status, 'answered'))
+          and(
+            eq(orchestrationInboxItems.id, id),
+            inArray(orchestrationInboxItems.status, ['answered', 'withdrawn'])
+          )
         )
         .returning()
       if (updatedRows[0]) {

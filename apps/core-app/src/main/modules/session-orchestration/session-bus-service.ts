@@ -74,6 +74,8 @@ export interface SessionExecutorDescriptor extends OrchestrationExecutorCapabili
 export interface SessionDispatchRequest {
   sessionId: string
   taskId?: string | null
+  /** Optional pre-allocated authoritative run ID shared across task, run, and worktree lease. */
+  runId?: string | null
   runGroupId: string
   /** Explicit scheduler profile ID — NEVER inferred from model name. */
   executorProfileId: string
@@ -127,6 +129,8 @@ export interface SessionExecutionAdapter {
   listExecutors: (environmentId?: string) => Promise<SessionExecutorDescriptor[]>
   dispatchSession: (request: SessionDispatchRequest) => Promise<SessionDispatchResult>
   cancelRun?: (runId: string, reason?: string) => Promise<boolean>
+  /** Optional liveness check used by startup crash reconciliation. */
+  isRunActive?: (runId: string) => boolean
   readSessionContent?: (sessionId: string, view: 'messages' | 'activity') => Promise<string>
   acquireWorktree?: (options: {
     sessionId: string
@@ -833,6 +837,8 @@ export class SessionBusService {
     }
 
     const sessionId = `sess_${randomUUID()}`
+    const initialPrompt = request.initialPrompt?.trim()
+    const preallocatedRunId = initialPrompt ? `orch_run_${randomUUID()}` : null
     let worktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
@@ -854,6 +860,7 @@ export class SessionBusService {
       }
       const acquired = await this.adapter.acquireWorktree({
         sessionId,
+        ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
         repoRoot,
         baseRef: worktreeSpec.baseRef,
         slug: worktreeSpec.slug
@@ -889,7 +896,6 @@ export class SessionBusService {
     }
 
     let activeRunId: string | null = null
-    const initialPrompt = request.initialPrompt?.trim()
     if (initialPrompt) {
       const invokeOptions = markSchedulerProfileAuthority(
         {
@@ -903,6 +909,7 @@ export class SessionBusService {
       )
       const dispatch = await this.adapter.dispatchSession({
         sessionId,
+        ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
         runGroupId,
         executorProfileId: resolved.profileId,
         invokeOptions,
@@ -952,6 +959,8 @@ export class SessionBusService {
     runGroupId: string
     parentSessionId: string
     existingChildSessionId?: string | null
+    /** Optional pre-allocated authoritative run ID shared between worktree lease, task, and run. */
+    runId?: string | null
     title: string
     objective: string
     prompt: string
@@ -965,6 +974,8 @@ export class SessionBusService {
     upstreamTasks?: OrchestrationUpstreamTaskResult[]
     outputSchema?: Record<string, unknown> | null
     hopDepth: number
+    /** Re-checks that the caller's atomic task claim is still active before persisting/admitting. */
+    assertClaimValid?: () => Promise<boolean>
   }): Promise<{
     childSessionId: string
     runId: string | null
@@ -975,13 +986,29 @@ export class SessionBusService {
     const environmentId = params.environmentId?.trim() || 'local'
     const resolved = await this.resolveExplicitExecutor(params.executorProfileId, environmentId)
 
+    const effectiveRunId = params.runId?.trim() || `orch_run_${randomUUID()}`
     let childSessionId = params.existingChildSessionId?.trim() || ''
     let worktreeId: string | null = null
+    let newlyAcquiredWorktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
 
-    if (!childSessionId) {
-      childSessionId = `sess_${randomUUID()}`
+    const releaseAcquiredWorktree = async (): Promise<void> => {
+      if (!newlyAcquiredWorktreeId) return
+      const targetId = newlyAcquiredWorktreeId
+      newlyAcquiredWorktreeId = null
+      this.worktreeMetaCache.delete(targetId)
+      await this.adapter.releaseWorktreeIfClean?.(targetId).catch(() => undefined)
+    }
+
+    const existingSession = childSessionId
+      ? await this.store.getSessionRecord(childSessionId)
+      : null
+
+    if (!existingSession) {
+      if (!childSessionId) {
+        childSessionId = `sess_${randomUUID()}`
+      }
       const worktreeSpec = parseWorktreeSpec(params.worktree)
       if (worktreeSpec.enabled && this.adapter.acquireWorktree) {
         const repoRoot = params.cwd?.trim()
@@ -993,14 +1020,26 @@ export class SessionBusService {
         }
         const acquired = await this.adapter.acquireWorktree({
           sessionId: childSessionId,
+          runId: effectiveRunId,
           repoRoot,
           baseRef: worktreeSpec.baseRef,
           slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
         })
         worktreeId = acquired.worktreeId
+        newlyAcquiredWorktreeId = acquired.worktreeId
         worktreePath = acquired.worktreePath
         worktreeBranch = acquired.branch
         this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      }
+
+      // If the task claim was cancelled/superseded while worktree setup ran, clean up the
+      // newly acquired worktree and abort BEFORE creating the worker record or admitting a turn.
+      if (params.assertClaimValid && !(await params.assertClaimValid())) {
+        await releaseAcquiredWorktree()
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Task '${params.taskId}' dispatch claim lost ownership before session creation`
+        )
       }
 
       const created = await this.store.ensureSessionRecord({
@@ -1020,11 +1059,24 @@ export class SessionBusService {
       })
       this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
     } else {
-      const existing = await this.store.getSessionRecord(childSessionId)
-      worktreeId = existing?.worktreeId ?? null
+      worktreeId = existingSession.worktreeId ?? null
       const meta = await this.resolveWorktreeMeta(worktreeId)
       worktreePath = meta?.path ?? null
       worktreeBranch = meta?.branch ?? null
+    }
+
+    if (params.assertClaimValid && !(await params.assertClaimValid())) {
+      await releaseAcquiredWorktree()
+      if (!existingSession && childSessionId) {
+        await this.updateSessionState(childSessionId, {
+          state: 'cancelled',
+          activeRunId: null
+        }).catch(() => undefined)
+      }
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Task '${params.taskId}' dispatch claim lost ownership before workspace admission`
+      )
     }
 
     if (params.outputSchema) {
@@ -1051,6 +1103,7 @@ export class SessionBusService {
     const dispatch = await this.adapter.dispatchSession({
       sessionId: childSessionId,
       taskId: params.taskId,
+      runId: effectiveRunId,
       runGroupId: params.runGroupId,
       executorProfileId: resolved.profileId,
       invokeOptions,
@@ -1093,6 +1146,7 @@ export class SessionBusService {
     runGroupId: string
     prompt: string
     taskId?: string | null
+    runId?: string | null
     upstreamTasks?: OrchestrationUpstreamTaskResult[]
     dispatchKind: 'continuation_wakeup' | 'human_answer'
   }): Promise<SessionDispatchResult> {
@@ -1127,6 +1181,7 @@ export class SessionBusService {
     const dispatch = await this.adapter.dispatchSession({
       sessionId: target.sessionId,
       taskId: params.taskId ?? null,
+      ...(params.runId ? { runId: params.runId } : {}),
       runGroupId: params.runGroupId,
       executorProfileId: resolved.profileId,
       invokeOptions,

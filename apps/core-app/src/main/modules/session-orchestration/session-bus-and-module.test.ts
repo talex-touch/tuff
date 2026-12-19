@@ -415,11 +415,11 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     expect(moduleInstance.getGuideDoc()).toBe(doc)
   })
 
-  it('initializes synchronously with ZERO startup await, enforces assertHostOwned on ALL 13 transport events, and broadcasts push events', async () => {
+  it('initializes synchronously with ZERO startup await, enforces assertHostOwned on ALL 14 transport events, and broadcasts push events', async () => {
     // onInit must return synchronously (undefined, not a blocking Promise).
     const initReturn = moduleInstance.onInit({} as ModuleInitContext<TalexEvents>)
     expect(initReturn).toBeUndefined()
-    expect(mockTransport.handlers.size).toBe(13)
+    expect(mockTransport.handlers.size).toBe(14)
 
     const pluginCtx = { plugin: { name: 'rogue-plugin' } } as unknown as HandlerContext
     const hostCtx = {} as HandlerContext
@@ -428,7 +428,7 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     expect(() => assertHostOwned(pluginCtx)).toThrowError(/HOST_ONLY_CAPABILITY/)
     expect(() => assertHostOwned(hostCtx)).not.toThrow()
 
-    // Every single one of the 13 SessionOrchestrationEvents MUST reject plugin callers!
+    // Every single one of the 14 SessionOrchestrationEvents MUST reject plugin callers!
     const allEvents = [
       SessionOrchestrationEvents.getCapabilities,
       SessionOrchestrationEvents.listSessions,
@@ -442,6 +442,7 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
       SessionOrchestrationEvents.listInbox,
       SessionOrchestrationEvents.answerInboxQuestion,
       SessionOrchestrationEvents.withdrawInboxQuestion,
+      SessionOrchestrationEvents.resolvePermissionApproval,
       SessionOrchestrationEvents.extendBudget
     ]
 
@@ -671,6 +672,124 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
 
     await autoWireModule.onDestroy()
     expect(autoWireModule.getRuntimeReadiness().state).toBe('unwired')
+  })
+
+  it('reconciles interrupted runs, recovered completions, expired permissions, orphaned waiting tasks, and budgets on startup, and wires onQuestionWithdrawn', async () => {
+    const human = createHostHumanCaller()
+    const lead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Startup Reconcile Lead',
+      role: 'lead',
+      executorProfileId: 'default-pi'
+    })
+    const leadCaller: OrchestrationCallerContext = {
+      kind: 'session',
+      sessionId: lead.sessionId,
+      runGroupId: lead.session.rootRunGroupId ?? 'rg-reconcile',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 0
+    }
+
+    // 1. Verify onQuestionWithdrawn automatically resumes a waiting_human task.
+    const tWithdraw = await moduleInstance.taskDag.delegateTask(leadCaller, {
+      objective: 'Task with withdrawn blocking question',
+      executorProfileId: 'default-pi'
+    })
+    const { inboxItem: blockingQ } = await moduleInstance.humanInbox.askQuestion(
+      {
+        kind: 'session',
+        sessionId: tWithdraw.childSessionId!,
+        runGroupId: leadCaller.runGroupId,
+        permissionCeiling: 'workspace-write',
+        hopDepth: 1
+      },
+      { question: 'Need clarification?', target: 'human', blocking: true, taskId: tWithdraw.taskId }
+    )
+    expect((await moduleInstance.store.getTask(tWithdraw.taskId))?.status).toBe('waiting_human')
+    await moduleInstance.humanInbox.withdrawInboxQuestion(human, {
+      inboxItemId: blockingQ.id,
+      reason: 'No longer blocked'
+    })
+    expect((await moduleInstance.store.getTask(tWithdraw.taskId))?.status).toBe('dispatched')
+    await moduleInstance.taskDag.completeTask(tWithdraw.taskId, {
+      summary: 'Finished after withdraw'
+    })
+
+    // 2. Seed crash-interrupted state:
+    //    - tRecovered: dispatched, persisted run actually completed before crash
+    //    - tInterrupted: dispatched, persisted run died/interrupted
+    //    - tWaitingOrphan: waiting_human whose only pending permission_approval has no live ToolGateway gate
+    const rgCrash = 'rg-crash-reconcile'
+    const tRecovered = await moduleInstance.store.createTask({
+      id: 'task-crash-recovered',
+      runGroupId: rgCrash,
+      parentSessionId: lead.sessionId,
+      awaitsParentSessionId: lead.sessionId,
+      objective: 'Completed before crash',
+      executorProfileId: 'default-pi',
+      status: 'dispatched',
+      latestRunId: 'run-finished-before-crash',
+      attemptCount: 2,
+      hopDepth: 1
+    })
+    const tInterrupted = await moduleInstance.store.createTask({
+      id: 'task-crash-interrupted',
+      runGroupId: rgCrash,
+      parentSessionId: lead.sessionId,
+      awaitsParentSessionId: lead.sessionId,
+      objective: 'Interrupted mid-run',
+      executorProfileId: 'default-pi',
+      status: 'dispatched',
+      latestRunId: 'run-died-mid-flight',
+      attemptCount: 1,
+      hopDepth: 1
+    })
+    const tWaitingOrphan = await moduleInstance.store.createTask({
+      id: 'task-crash-waiting',
+      runGroupId: rgCrash,
+      parentSessionId: lead.sessionId,
+      awaitsParentSessionId: lead.sessionId,
+      objective: 'Waiting on dead confirmation',
+      executorProfileId: 'default-pi',
+      status: 'waiting_human',
+      latestRunId: 'run-waiting-dead',
+      attemptCount: 1,
+      hopDepth: 1
+    })
+    const stalePerm = await moduleInstance.humanInbox.createPermissionApproval({
+      sessionId: lead.sessionId,
+      taskId: tWaitingOrphan.task.id,
+      payload: {
+        toolName: 'system.exec',
+        risk: 'execute',
+        summary: 'Orphaned approval',
+        confirmationId: 'confirm-dead-after-restart'
+      }
+    })
+
+    const summary = await moduleInstance.reconcileOnStartup({
+      getRunRecord: async (runId) => {
+        if (runId === 'run-finished-before-crash') {
+          return { status: 'completed', output: 'Persisted final output' }
+        }
+        return { status: 'interrupted', error: 'App restarted' }
+      },
+      isLiveConfirmation: () => false
+    })
+
+    expect(summary.recoveredCompletedTaskIds).toEqual([tRecovered.task.id])
+    expect(summary.interruptedTaskIds).toEqual([tInterrupted.task.id])
+    expect(summary.expiredPermissionInboxIds).toEqual([stalePerm.id])
+    expect(summary.reconciledWaitingTaskIds).toEqual([tWaitingOrphan.task.id])
+    expect(summary.rehydratedRunGroups).toBeGreaterThanOrEqual(1)
+
+    expect((await moduleInstance.store.getTask(tRecovered.task.id))?.status).toBe('completed')
+    expect((await moduleInstance.store.getTask(tInterrupted.task.id))?.status).toBe('failed')
+    expect((await moduleInstance.store.getTask(tWaitingOrphan.task.id))?.status).toBe('failed')
+    expect((await moduleInstance.humanInbox.getInboxItem(stalePerm.id))?.status).toBe('expired')
+    // Budget counter was rehydrated from persisted attempts (2 + 1 + 1 = 4) plus the parent wakeup turn.
+    expect(
+      moduleInstance.budgetGuard.getUsage(rgCrash).autoTurnsWithoutHuman
+    ).toBeGreaterThanOrEqual(4)
   })
 
   it('paginates projected session states accurately and keeps transfer/withdraw available when runtime wiring fails', async () => {

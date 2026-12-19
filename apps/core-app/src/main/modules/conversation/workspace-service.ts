@@ -953,7 +953,24 @@ export class ConversationWorkspaceService {
               .update(conversationWorkspaces)
               .set({ revision: sql`${conversationWorkspaces.revision} + 1`, updatedAt: Date.now() })
               .where(eq(conversationWorkspaces.conversationId, conversationId))
-            if ((conversation ? conversation.projectId : input.projectId) === null) {
+            const [wsSyncRow] = await tx
+              .select({
+                sessionRole: conversationWorkspaces.sessionRole,
+                parentSessionId: conversationWorkspaces.parentSessionId
+              })
+              .from(conversationWorkspaces)
+              .where(eq(conversationWorkspaces.conversationId, conversationId))
+              .limit(1)
+            const isInternalQueuedUser =
+              (input as { internalUserMeta?: Record<string, unknown> }).internalUserMeta
+                ?.orchestrationInternal === true ||
+              this.internalUserMeta.get(key(conversationId, input.id))?.orchestrationInternal ===
+                true
+            if (
+              (conversation ? conversation.projectId : input.projectId) === null &&
+              !isLocalOnlyOrchestrationWorkspace(wsSyncRow) &&
+              !isInternalQueuedUser
+            ) {
               await tx
                 .insert(conversationSyncState)
                 .values({ conversationId, dirtyAt: Date.now(), deletedAt: null })
@@ -980,6 +997,7 @@ export class ConversationWorkspaceService {
                 )
               )
             if (!row) return false
+            let claimedWorkspaceLocalOnly = false
             if (claim) {
               const [workspace] = await tx
                 .select()
@@ -987,6 +1005,7 @@ export class ConversationWorkspaceService {
                 .where(eq(conversationWorkspaces.conversationId, conversationId))
               if (!workspace || workspace.queueHeld || workspace.activeTurnId)
                 throw new Error('WORKSPACE_BUSY')
+              claimedWorkspaceLocalOnly = isLocalOnlyOrchestrationWorkspace(workspace)
               const messages = await tx
                 .select()
                 .from(conversationMessages)
@@ -1086,7 +1105,12 @@ export class ConversationWorkspaceService {
                 })
                 .where(eq(conversationWorkspaces.conversationId, conversationId))
             }
-            if (claim && claim.input.projectId === null)
+            if (
+              claim &&
+              claim.input.projectId === null &&
+              !claimedWorkspaceLocalOnly &&
+              claim.user.meta?.orchestrationInternal !== true
+            )
               await tx
                 .insert(conversationSyncState)
                 .values({ conversationId, dirtyAt: Date.now(), deletedAt: null })
@@ -1825,7 +1849,11 @@ export class ConversationWorkspaceService {
               .set({ updatedAt: now })
               .where(eq(conversations.id, request.conversationId))
 
-            if ((held ? held.projectId : input.projectId) === null) {
+            if (
+              (held ? held.projectId : input.projectId) === null &&
+              !isLocalOnlyOrchestrationWorkspace(workspace) &&
+              user.meta?.orchestrationInternal !== true
+            ) {
               await tx
                 .insert(conversationSyncState)
                 .values({ conversationId: request.conversationId, dirtyAt: now, deletedAt: null })
@@ -2005,7 +2033,7 @@ export class ConversationWorkspaceService {
             .update(conversationWorkspaces)
             .set({ revision: sql`${conversationWorkspaces.revision} + 1`, updatedAt: Date.now() })
             .where(eq(conversationWorkspaces.conversationId, conversationId))
-          if (conversation.projectId === null) {
+          if (conversation.projectId === null && !isLocalOnlyOrchestrationWorkspace(current)) {
             await tx
               .insert(conversationSyncState)
               .values({ conversationId, dirtyAt: Date.now(), deletedAt: null })
@@ -2307,7 +2335,7 @@ export class ConversationWorkspaceService {
               .update(conversations)
               .set({ updatedAt: now })
               .where(eq(conversations.id, conversationId))
-            if (conversation?.projectId === null) {
+            if (conversation?.projectId === null && !isLocalOnlyOrchestrationWorkspace(row)) {
               await tx
                 .insert(conversationSyncState)
                 .values({ conversationId, dirtyAt: now, deletedAt: null })
@@ -2585,6 +2613,11 @@ type MainDbTransaction = Parameters<Parameters<MainDatabase['transaction']>[0]>[
 
 function key(conversationId: string, id: string): string {
   return `${conversationId}\0${id}`
+}
+function isLocalOnlyOrchestrationWorkspace(
+  row: { sessionRole?: string | null; parentSessionId?: string | null } | null | undefined
+): boolean {
+  return Boolean(row && (row.sessionRole === 'worker' || row.parentSessionId))
 }
 function safeJsonParse(value: string | null): unknown {
   if (!value) return undefined

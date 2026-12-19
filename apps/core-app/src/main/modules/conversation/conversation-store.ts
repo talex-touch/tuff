@@ -1,10 +1,11 @@
 import { portableMessageMeta } from '@talex-touch/pi-desktop-reuse/session-fork'
-import { and, asc, desc, eq, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
   conversationMessages,
   conversations,
   conversationSyncState,
+  conversationWorkspaces,
   localAiCliSessions,
   projects,
   tdsCanvasSessions
@@ -139,13 +140,43 @@ async function writeConversationSnapshot(
             }
           })
 
+        let preservedInternalMessages: StoredConversationMessage[] = []
+        if (notifySource === 'sync') {
+          const existingRows = await tx
+            .select()
+            .from(conversationMessages)
+            .where(eq(conversationMessages.conversationId, snapshot.id))
+            .orderBy(asc(conversationMessages.seq), asc(conversationMessages.createdAt))
+          const incomingIds = new Set(snapshot.messages.map((message) => message.id))
+          for (const row of existingRows) {
+            if (incomingIds.has(row.id)) continue
+            const mapped: StoredConversationMessage = {
+              id: row.id,
+              role: row.role as StoredConversationMessage['role'],
+              content: row.content,
+              status: row.status as StoredConversationMessage['status'],
+              seq: row.seq,
+              createdAt: row.createdAt,
+              ...(row.meta ? { meta: parseMeta(row.meta) } : {})
+            }
+            if (isOrchestrationInternalMessage(mapped)) {
+              preservedInternalMessages.push(mapped)
+            }
+          }
+        }
+
         await tx
           .delete(conversationMessages)
           .where(eq(conversationMessages.conversationId, snapshot.id))
 
-        if (snapshot.messages.length > 0) {
+        const finalMessages =
+          preservedInternalMessages.length > 0
+            ? [...snapshot.messages, ...preservedInternalMessages]
+            : snapshot.messages
+
+        if (finalMessages.length > 0) {
           await tx.insert(conversationMessages).values(
-            snapshot.messages.map((message, index) => ({
+            finalMessages.map((message, index) => ({
               id: message.id,
               conversationId: snapshot.id,
               role: message.role,
@@ -158,7 +189,23 @@ async function writeConversationSnapshot(
           )
         }
 
-        if (notifySource === 'local' && snapshot.projectId === null) {
+        const [workspaceMeta] = await tx
+          .select({
+            sessionRole: conversationWorkspaces.sessionRole,
+            parentSessionId: conversationWorkspaces.parentSessionId
+          })
+          .from(conversationWorkspaces)
+          .where(eq(conversationWorkspaces.conversationId, snapshot.id))
+          .limit(1)
+        const isLocalOnlyOrchestrationSession = Boolean(
+          workspaceMeta && (workspaceMeta.sessionRole === 'worker' || workspaceMeta.parentSessionId)
+        )
+
+        if (
+          notifySource === 'local' &&
+          snapshot.projectId === null &&
+          !isLocalOnlyOrchestrationSession
+        ) {
           await tx
             .insert(conversationSyncState)
             .values({
@@ -677,12 +724,64 @@ export async function renameConversation(id: string, title: string): Promise<{ r
   return { renamed: true }
 }
 
+const LOCAL_ONLY_ORCHESTRATION_META_KEYS = [
+  'orchestrationInternal',
+  'orchestrationDispatchKind',
+  'executorProfileId',
+  'runGroupId',
+  'taskId'
+] as const
+
+/**
+ * Returns true for internal orchestration control-plane turns (`continuation_wakeup`,
+ * `human_answer`, or explicitly flagged `orchestrationInternal: true`) that MUST stay local-only
+ * and never be packaged into cloud sync snapshots.
+ */
+export function isOrchestrationInternalMessage(message: {
+  meta?: Record<string, unknown> | null
+}): boolean {
+  const meta = message.meta
+  if (!meta || typeof meta !== 'object') return false
+  return (
+    meta.orchestrationInternal === true ||
+    meta.orchestrationDispatchKind === 'continuation_wakeup' ||
+    meta.orchestrationDispatchKind === 'human_answer'
+  )
+}
+
+function sanitizeSyncMessageMeta(
+  meta: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  const portable = portableMessageMeta(meta)
+  if (!portable) return undefined
+  let stripped = false
+  const next: Record<string, unknown> = { ...portable }
+  for (const key of LOCAL_ONLY_ORCHESTRATION_META_KEYS) {
+    if (key in next) {
+      delete next[key]
+      stripped = true
+    }
+  }
+  if (!stripped) return portable
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
 export async function listConversationIdsForSync(): Promise<string[]> {
   const rows = await databaseModule
     .getDb()
     .select({ id: conversations.id })
     .from(conversations)
-    .where(isNull(conversations.projectId))
+    .leftJoin(conversationWorkspaces, eq(conversationWorkspaces.conversationId, conversations.id))
+    .where(
+      and(
+        isNull(conversations.projectId),
+        isNull(conversationWorkspaces.parentSessionId),
+        or(
+          isNull(conversationWorkspaces.sessionRole),
+          ne(conversationWorkspaces.sessionRole, 'worker')
+        )
+      )
+    )
   return rows.map((row) => row.id)
 }
 
@@ -696,12 +795,42 @@ export async function listConversationSyncStates(): Promise<ConversationSyncStat
     })
     .from(conversationSyncState)
     .leftJoin(conversations, eq(conversations.id, conversationSyncState.conversationId))
+    .leftJoin(
+      conversationWorkspaces,
+      eq(conversationWorkspaces.conversationId, conversationSyncState.conversationId)
+    )
     .where(
       and(
         isNull(conversations.projectId),
+        isNull(conversationWorkspaces.parentSessionId),
+        or(
+          isNull(conversationWorkspaces.sessionRole),
+          ne(conversationWorkspaces.sessionRole, 'worker')
+        ),
         or(isNotNull(conversations.id), isNotNull(conversationSyncState.deletedAt))
       )
     )
+}
+
+export async function isConversationSyncEligible(id: string): Promise<boolean> {
+  const [row] = await databaseModule
+    .getDb()
+    .select({ id: conversations.id })
+    .from(conversations)
+    .leftJoin(conversationWorkspaces, eq(conversationWorkspaces.conversationId, conversations.id))
+    .where(
+      and(
+        eq(conversations.id, id),
+        isNull(conversations.projectId),
+        isNull(conversationWorkspaces.parentSessionId),
+        or(
+          isNull(conversationWorkspaces.sessionRole),
+          ne(conversationWorkspaces.sessionRole, 'worker')
+        )
+      )
+    )
+    .limit(1)
+  return Boolean(row)
 }
 
 export async function getConversationSyncState(id: string): Promise<ConversationSyncState | null> {
@@ -714,10 +843,19 @@ export async function getConversationSyncState(id: string): Promise<Conversation
     })
     .from(conversationSyncState)
     .leftJoin(conversations, eq(conversations.id, conversationSyncState.conversationId))
+    .leftJoin(
+      conversationWorkspaces,
+      eq(conversationWorkspaces.conversationId, conversationSyncState.conversationId)
+    )
     .where(
       and(
         eq(conversationSyncState.conversationId, id),
         isNull(conversations.projectId),
+        isNull(conversationWorkspaces.parentSessionId),
+        or(
+          isNull(conversationWorkspaces.sessionRole),
+          ne(conversationWorkspaces.sessionRole, 'worker')
+        ),
         or(isNotNull(conversations.id), isNotNull(conversationSyncState.deletedAt))
       )
     )
@@ -752,10 +890,13 @@ export function toConversationSyncSnapshot(
   const { projectId: _localProjectId, ...snapshot } = conversation
   return {
     ...snapshot,
-    messages: snapshot.messages.map((message) => ({
-      ...message,
-      meta: portableMessageMeta(message.meta)
-    }))
+    messages: snapshot.messages
+      .filter((message) => !isOrchestrationInternalMessage(message))
+      .map((message, index) => ({
+        ...message,
+        seq: index,
+        meta: sanitizeSyncMessageMeta(message.meta)
+      }))
   }
 }
 

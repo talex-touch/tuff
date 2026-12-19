@@ -134,7 +134,11 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
   private mode: AgentToolPermissionMode = 'review'
   private pending = new Map<
     string,
-    (decision: ConfirmationDecision, reason?: AgentToolConfirmSettlementReason) => void
+    (
+      decision: ConfirmationDecision,
+      reason?: AgentToolConfirmSettlementReason,
+      broadcastReason?: AgentToolConfirmSettlementReason
+    ) => void
   >()
   private readonly confirmationObservers = new Set<ToolConfirmationObserver>()
   /**
@@ -191,6 +195,31 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     return () => {
       this.confirmationObservers.delete(observer)
     }
+  }
+
+  hasPendingConfirmation(requestId: string): boolean {
+    return this.pending.has(requestId)
+  }
+
+  /**
+   * Host-only settlement helper shared by the inline confirmation card (`confirmDecision` IPC)
+   * and the Human Inbox drawer passthrough. Returns `false` if the request already timed out,
+   * cancelled, or was answered elsewhere.
+   */
+  resolveConfirmation(
+    requestId: string,
+    decision: ConfirmationDecision,
+    options?: { notifyRenderer?: boolean }
+  ): boolean {
+    const settle = this.pending.get(requestId)
+    if (!settle) return false
+    this.pending.delete(requestId)
+    settle(
+      { approved: decision.approved === true, remember: decision.remember === true },
+      undefined,
+      options?.notifyRenderer ? 'answered' : undefined
+    )
+    return true
   }
 
   private notifyConfirmationObservers(
@@ -312,7 +341,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
       }
       const settle = (
         decision: ConfirmationDecision,
-        reason?: AgentToolConfirmSettlementReason
+        reason?: AgentToolConfirmSettlementReason,
+        broadcastReason?: AgentToolConfirmSettlementReason
       ): void => {
         if (settled) return
         settled = true
@@ -322,7 +352,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         this.notifyConfirmationObservers((observer) =>
           observer.onConfirmationSettled?.({ requestId, decision, reason })
         )
-        if (reason) notifySettlement(reason)
+        const terminalBroadcast = broadcastReason ?? reason
+        if (terminalBroadcast) notifySettlement(terminalBroadcast)
         resolveDecision(decision)
       }
       const onAbort = (): void => {
@@ -473,11 +504,11 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        const settle = this.pending.get(payload.requestId)
-        if (!settle) return { accepted: false }
-        this.pending.delete(payload.requestId)
-        settle({ approved: payload.approved === true, remember: payload.remember === true })
-        return { accepted: true }
+        const accepted = this.resolveConfirmation(payload.requestId, {
+          approved: payload.approved === true,
+          remember: payload.remember === true
+        })
+        return { accepted }
       }) as never),
 
       transport.on(AgentToolEvents.resetApprovals, ((

@@ -5,6 +5,7 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationExtendBudgetRequest,
   OrchestrationReadArtifactResult,
+  OrchestrationResolvePermissionApprovalRequest,
   OrchestrationSessionSummary,
   OrchestrationWithdrawInboxQuestionRequest
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
@@ -172,6 +173,21 @@ async function handleWithdrawQuestion(
   }
 }
 
+async function handleResolvePermission(
+  request: OrchestrationResolvePermissionApprovalRequest
+): Promise<void> {
+  try {
+    const result = await inbox.resolvePermissionApproval(request)
+    if (!result.liveConfirmationSettled) {
+      toast.warning(t('home.orchestration.inbox.permissions.expiredNotice'))
+    }
+  } catch (error) {
+    toast.error(t('home.orchestration.rail.actionFailed'), {
+      description: error instanceof Error ? error.message : String(error ?? '')
+    })
+  }
+}
+
 async function handleExtendBudget(request: OrchestrationExtendBudgetRequest): Promise<void> {
   try {
     await inbox.extendBudget(request)
@@ -248,6 +264,7 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
       @open-session="openSession"
       @answer-question="handleAnswerQuestion"
       @withdraw-question="handleWithdrawQuestion"
+      @resolve-permission="handleResolvePermission"
       @extend-budget="handleExtendBudget"
       @cancel-task="handleInboxCancelTask"
     />

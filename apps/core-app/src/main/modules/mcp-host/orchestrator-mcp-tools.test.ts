@@ -296,6 +296,24 @@ function createFakeDispatcher(
         resolvedAt: now
       }
     })),
+    answerQuestion: vi.fn(async (_caller, input) => ({
+      item: {
+        id: input.inboxItemId,
+        sessionId: 'sess-worker',
+        taskId: 'task-1',
+        kind: 'human_question' as const,
+        status: 'answered' as const,
+        payload: { question: 'q', target: 'parent' as const, blocking: true },
+        answer: {
+          ...(input.selectedOptions ? { selectedOptions: input.selectedOptions } : {}),
+          ...(input.text ? { text: input.text } : {}),
+          answeredBy: 'parent' as const
+        },
+        createdAt: now,
+        resolvedAt: now
+      },
+      resumedTaskId: 'task-1'
+    })),
     readBoard: vi.fn(async () => ({ items: [] })),
     updateBoard: vi.fn(async (_caller, input) => ({
       ok: true,
@@ -393,7 +411,7 @@ function createModule(options: {
 }
 
 describe('orchestrator MCP tool schemas & truncation', () => {
-  it('defines all 17 active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
+  it('defines all 18 active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
     const expectedTools = [
       'tuff_orch_capabilities',
       'tuff_task_delegate',
@@ -407,6 +425,7 @@ describe('orchestrator MCP tool schemas & truncation', () => {
       'tuff_session_transfer',
       'tuff_worker_ask',
       'tuff_question_withdraw',
+      'tuff_question_answer',
       'tuff_board_read',
       'tuff_board_update',
       'tuff_artifact_put',
@@ -993,6 +1012,15 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
         arguments: { question: 'Pick strategy?', options: ['A', 'B'], target: 'human' }
       },
       { name: 'tuff_question_withdraw', arguments: { inboxItemId: 'inbox-q-1' } },
+      {
+        name: 'tuff_question_answer',
+        arguments: { inboxItemId: 'inbox-q-parent', text: 'Proceed with option A' }
+      },
+      {
+        name: 'tuff_question_answer',
+        arguments: { inboxItemId: 'inbox-q-empty' },
+        expectError: true
+      },
       { name: 'tuff_board_read', arguments: { scopeId: 'grp-1' } },
       {
         name: 'tuff_board_update',

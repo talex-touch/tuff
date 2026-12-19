@@ -10,6 +10,8 @@ import {
   type OrchestrationInboxUpdatedPayload,
   type OrchestrationListInboxRequest,
   type OrchestrationListInboxResult,
+  type OrchestrationResolvePermissionApprovalRequest,
+  type OrchestrationResolvePermissionApprovalResult,
   type OrchestrationWithdrawInboxQuestionRequest,
   type OrchestrationWithdrawInboxQuestionResult,
   type OrchestrationWorkerAskRequest,
@@ -47,6 +49,14 @@ export interface HumanInboxHooks {
   resolveParentSessionId?: (item: OrchestrationInboxItem) => Promise<string | null>
   /** Notifies budget guard when a real human interacts with the inbox. */
   onHumanAnswered?: (item: OrchestrationInboxItem) => Promise<void> | void
+  /**
+   * Passthrough to the live `ToolGatewayModule` confirmation promise when a local human
+   * approves or rejects a mirrored `permission_approval` directly inside Human Inbox.
+   */
+  resolveLivePermissionConfirmation?: (
+    confirmationId: string,
+    decision: ConfirmationDecision
+  ) => boolean | Promise<boolean>
 }
 
 export interface HumanInboxServiceOptions {
@@ -78,6 +88,19 @@ function isQuestionPayload(payload: unknown): payload is OrchestrationInboxQuest
     payload !== null &&
     typeof (payload as OrchestrationInboxQuestionPayload).question === 'string'
   )
+}
+
+/**
+ * Determines whether an inbox item actually blocks its task in `waiting_human`.
+ * Non-blocking questions (`human_question` with `blocking === false`) neither park nor release
+ * a task; blocking questions, permission approvals, and budget escalations do.
+ */
+export function isBlockingInboxItem(item: OrchestrationInboxItem): boolean {
+  if (item.kind !== 'human_question') return true
+  if (isQuestionPayload(item.payload)) {
+    return item.payload.blocking !== false
+  }
+  return true
 }
 
 /**
@@ -133,9 +156,9 @@ export class HumanInboxService {
     return await this.store.listInboxItems(filter)
   }
 
-  async isTaskWaitingHuman(taskId: string): Promise<boolean> {
-    const result = await this.store.listInboxItems({ taskId, status: 'pending', limit: 1 })
-    return result.items.length > 0
+  async isTaskWaitingHuman(taskId: string, excludeInboxItemId?: string): Promise<boolean> {
+    const result = await this.store.listInboxItems({ taskId, status: 'pending', unbounded: true })
+    return result.items.some((item) => item.id !== excludeInboxItemId && isBlockingInboxItem(item))
   }
 
   /**
@@ -280,6 +303,104 @@ export class HumanInboxService {
     await this.hooks.onHumanAnswered?.(resolved.item)
     await this.emitUpdated(resolved.item, 'answered')
     return resolved.item
+  }
+
+  /**
+   * Host-only Human Inbox passthrough that drives the live `ToolGatewayModule` confirmation gate
+   * directly. Fails closed (`expired_no_live_request`, marks item `expired`) if the live gateway
+   * confirmation already timed out, was interrupted across restart, or had no live confirmationId.
+   */
+  async resolvePermissionApprovalFromHost(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationResolvePermissionApprovalRequest
+  ): Promise<OrchestrationResolvePermissionApprovalResult> {
+    if (caller.kind !== 'human') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.HumanApprovalRequired,
+        'Permission approvals require direct human confirmation via CoreApp Host UI'
+      )
+    }
+
+    const inboxItemId = request.inboxItemId?.trim()
+    if (!inboxItemId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'inboxItemId is required'
+      )
+    }
+
+    const existing = await this.store.getInboxItem(inboxItemId)
+    if (!existing) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InboxItemNotFound,
+        `Inbox item '${inboxItemId}' not found`
+      )
+    }
+    if (existing.kind !== 'permission_approval') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Inbox item '${inboxItemId}' is of kind '${existing.kind}', not 'permission_approval'`
+      )
+    }
+    if (existing.status !== 'pending') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InboxItemResolved,
+        `Permission approval '${inboxItemId}' is already '${existing.status}'`,
+        { status: existing.status }
+      )
+    }
+
+    const payload = existing.payload as OrchestrationInboxPermissionPayload
+    const confirmationId =
+      typeof payload.confirmationId === 'string' && payload.confirmationId.trim()
+        ? payload.confirmationId.trim()
+        : null
+
+    if (confirmationId && this.hooks.resolveLivePermissionConfirmation) {
+      const settledLive = await this.hooks.resolveLivePermissionConfirmation(confirmationId, {
+        approved: request.approved === true,
+        remember: request.remember === true
+      })
+      if (settledLive) {
+        const current = await this.store.getInboxItem(inboxItemId)
+        if (current && current.status === 'pending') {
+          const fallbackResolved = await this.store.resolveInboxItem(inboxItemId, 'answered', {
+            approved: request.approved === true,
+            answeredBy: 'human'
+          })
+          if (fallbackResolved.updated && fallbackResolved.item) {
+            await this.hooks.onHumanAnswered?.(fallbackResolved.item)
+            await this.emitUpdated(fallbackResolved.item, 'answered')
+            return {
+              item: fallbackResolved.item,
+              liveConfirmationSettled: true,
+              status: 'settled_live'
+            }
+          }
+        }
+        const finalItem = (await this.store.getInboxItem(inboxItemId)) ?? existing
+        return {
+          item: finalItem,
+          liveConfirmationSettled: true,
+          status: 'settled_live'
+        }
+      }
+    }
+
+    const expired = await this.syncMirroredPermissionSettlement(inboxItemId, 'expired')
+    const latest = expired ?? (await this.store.getInboxItem(inboxItemId)) ?? existing
+    if (latest.status === 'answered') {
+      return {
+        item: latest,
+        liveConfirmationSettled: true,
+        status: 'settled_live'
+      }
+    }
+    return {
+      item: latest,
+      liveConfirmationSettled: false,
+      status: 'expired_no_live_request'
+    }
   }
 
   /**
@@ -606,9 +727,14 @@ export class HumanInboxService {
         const resumed = await this.hooks.onQuestionAnswered(resolved.item)
         resumedTaskId = typeof resumed === 'string' ? resumed : null
       } catch (error) {
-        // Keep the inbox question recoverable if resuming/admitting the continuation fails
-        // (e.g. WORKSPACE_QUEUE_FULL), instead of stranding an answered item with no resumed run.
-        await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        // Keep the inbox question recoverable ONLY if the task is still waiting_human (or
+        // taskless). If an intervening cancellation already terminated the task, do not reopen.
+        const currentTask = resolved.item.taskId
+          ? await this.store.getTask(resolved.item.taskId).catch(() => null)
+          : null
+        if (!resolved.item.taskId || currentTask?.status === 'waiting_human') {
+          await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        }
         throw error
       }
     }
@@ -710,7 +836,20 @@ export class HumanInboxService {
       )
     }
 
-    await this.hooks.onQuestionWithdrawn?.(resolved.item)
+    if (this.hooks.onQuestionWithdrawn) {
+      try {
+        await this.hooks.onQuestionWithdrawn(resolved.item)
+      } catch (error) {
+        // Keep the question recoverable ONLY if the task is still waiting_human (or taskless).
+        const currentTask = resolved.item.taskId
+          ? await this.store.getTask(resolved.item.taskId).catch(() => null)
+          : null
+        if (!resolved.item.taskId || currentTask?.status === 'waiting_human') {
+          await this.store.reopenInboxItem(inboxItemId).catch(() => undefined)
+        }
+        throw error
+      }
+    }
     await this.emitUpdated(resolved.item, 'withdrawn')
     return { item: resolved.item }
   }

@@ -27,6 +27,7 @@ import {
   clearConversationSyncState,
   getConversation,
   getConversationSyncState,
+  isConversationSyncEligible,
   listConversationIdsForSync,
   listConversationSyncStates,
   normalizeConversationSyncSnapshot,
@@ -820,6 +821,7 @@ async function collectStorageSnapshots(
   }
 
   for (const conversationId of new Set(requestedConversationIds)) {
+    if (!(await isConversationSyncEligible(conversationId))) continue
     const snapshot = await getConversation(conversationId)
     if (!snapshot || snapshot.projectId !== null) continue
     const qualifiedName = buildConversationQualifiedName(conversationId)

@@ -407,6 +407,7 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
 
     let delegatedTaskIds: string[] = []
     let workerBWorktreePath: string | null = null
+    let workerBLeaseRunId: string | null = null
     const leadDelegated = Promise.withResolvers<void>()
     const parentWakeupCompleted = Promise.withResolvers<void>()
 
@@ -469,6 +470,7 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
           : null
         const leaseB = sessionB?.worktreeId ? worktreeManager!.getLease(sessionB.worktreeId) : null
         workerBWorktreePath = leaseB?.worktreePath ? await realpath(leaseB.worktreePath) : null
+        workerBLeaseRunId = leaseB?.runId ?? null
         leadDelegated.resolve()
         output = 'Delegated two worker tasks; waiting for completion.'
       } else if (
@@ -544,6 +546,11 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
     expect(workerBCall?.workspace.model).toBe('gpt-5.4')
     expect((workerBCall?.request.metadata as Record<string, unknown>)?.model).toBe('gpt-5.4')
     expect(workerBCall?.options?.orchestrationScope?.hopDepth).toBe(1)
+    // Worktree lease runId matches the authoritative task.latestRunId and executed runId identically!
+    const taskBRecord = await sessionOrchestration.store.getTask(delegatedTaskIds[1]!)
+    expect(workerBLeaseRunId).toBeTruthy()
+    expect(workerBLeaseRunId).toBe(taskBRecord?.latestRunId)
+    expect(workerBLeaseRunId).toBe(workerBCall?.options?.runId)
 
     const wakeupCall = capturedCalls.find(
       (c) =>

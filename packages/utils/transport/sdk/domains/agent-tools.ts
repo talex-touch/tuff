@@ -118,7 +118,7 @@ export interface AgentToolConfirmDecision {
   remember: boolean
 }
 
-export type AgentToolConfirmSettlementReason = 'timeout' | 'cancelled'
+export type AgentToolConfirmSettlementReason = 'timeout' | 'cancelled' | 'answered'
 
 /** Main-owned terminal state for a confirmation that no longer accepts a decision. */
 export interface AgentToolConfirmSettlement {
