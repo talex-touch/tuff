@@ -134,6 +134,7 @@ export interface StoredOrchestrationSession {
   activeRunId: string | null
   createdAt: number
   updatedAt: number
+  projectName?: string | null
 }
 
 export interface EnsureOrchestrationSessionInput {
@@ -399,7 +400,7 @@ function buildStrictWorkspaceSettingsJson(
     next.profileId = profileId
   }
   const profileChanged =
-    overrides.profileId !== undefined && overrides.profileId !== parsed.profileId
+    overrides.profileId !== undefined && overrides.profileId !== (parsed.profileId ?? 'default-pi')
   if (!profileChanged && typeof parsed.providerId === 'string' && parsed.providerId) {
     next.providerId = parsed.providerId
   }
@@ -431,7 +432,8 @@ function buildStrictWorkspaceSettingsJson(
 
 function mapSessionRow(
   conv: typeof conversations.$inferSelect,
-  ws: typeof conversationWorkspaces.$inferSelect
+  ws: typeof conversationWorkspaces.$inferSelect,
+  projectName?: string | null
 ): StoredOrchestrationSession {
   const settings = parseJsonSafe<Record<string, unknown>>(ws.settingsJson, {})
   const executorProfileId =
@@ -467,7 +469,8 @@ function mapSessionRow(
     state: normalizeWorkspaceStatus(ws.status),
     activeRunId: ws.runId ?? null,
     createdAt: conv.createdAt,
-    updatedAt: Math.max(conv.updatedAt, ws.updatedAt)
+    updatedAt: Math.max(conv.updatedAt, ws.updatedAt),
+    projectName
   }
 }
 
@@ -1794,7 +1797,11 @@ export class SessionOrchestrationStore {
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest & { offset?: number; unbounded?: boolean } = {}
+    filter: OrchestrationListSessionsRequest & {
+      offset?: number
+      unbounded?: boolean
+      statuses?: readonly string[]
+    } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -1849,6 +1856,9 @@ export class SessionOrchestrationStore {
       } else {
         conditions.push(eq(conversationWorkspaces.status, filter.status))
       }
+    }
+    if (filter.statuses && filter.statuses.length > 0) {
+      conditions.push(inArray(conversationWorkspaces.status, [...filter.statuses]))
     }
 
     const baseQuery = db
@@ -1922,7 +1932,13 @@ export class SessionOrchestrationStore {
     if (!needle) return []
     const escapedNeedle = escapeLikePattern(needle)
     const conditions: SQL[] = [
-      inArray(conversationWorkspaces.status, ['idle', 'running', 'pending_approval']),
+      inArray(conversationWorkspaces.status, [
+        'idle',
+        'running',
+        'pending_approval',
+        'working',
+        'waiting_human'
+      ]),
       or(
         sql`${conversations.title} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`,
         sql`${projects.name} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`
@@ -1939,7 +1955,7 @@ export class SessionOrchestrationStore {
       conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
     }
     const rows = await db
-      .select({ conv: conversations, ws: conversationWorkspaces })
+      .select({ conv: conversations, ws: conversationWorkspaces, projectName: projects.name })
       .from(conversationWorkspaces)
       .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
       .leftJoin(projects, eq(projects.id, conversations.projectId))
@@ -1948,7 +1964,7 @@ export class SessionOrchestrationStore {
       .limit(normalizeLimit(filter.limit, 50, 50))
     const seen = new Set<string>()
     return rows
-      .map((row) => mapSessionRow(row.conv, row.ws))
+      .map((row) => mapSessionRow(row.conv, row.ws, row.projectName))
       .filter((session) => !seen.has(session.sessionId) && seen.add(session.sessionId))
   }
 

@@ -5,6 +5,7 @@ import type { MainDatabase } from '../../db/db-write'
 import type { PiRuntimeStartPayload } from '../ai/pi-agent-runtime-protocol'
 import type { CliNativeSessionRecord, CliNativeSessionStore } from '../ai/cli-runtime/types'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { Buffer } from 'node:buffer'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -159,6 +160,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
   let activeRuns: Set<string>
   let mockTransport: ReturnType<typeof createMockTransport>
   let moduleInstance: SessionOrchestrationModule
+  let executionAdapter: SessionExecutionAdapter
 
   beforeEach(async () => {
     vi.restoreAllMocks()
@@ -218,6 +220,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
         return activeRuns.has(runId)
       }
     }
+    executionAdapter = adapter
 
     moduleInstance = new SessionOrchestrationModule({
       storeOptions: {
@@ -238,6 +241,93 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
     await moduleInstance.onDestroy()
     client.close()
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('hardens Round 3A search, wait, configure, and newest-first boundaries', async () => {
+    const human = createHostHumanCaller()
+    const session = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Round 3A multiline',
+      projectId: 'proj-alpha',
+      executorProfileId: 'default-pi',
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await appendMessages(session.session.sessionId, [
+      { role: 'user', content: 'first line\nsecond line' },
+      { role: 'assistant', content: 'assistant line\nnext line' }
+    ])
+    const messages = await moduleInstance.sessionBus.readSession(human, {
+      sessionId: session.session.sessionId,
+      newestFirst: true,
+      maxChars: 4000
+    })
+    expect(messages.content.indexOf('[#1 assistant]')).toBeLessThan(
+      messages.content.indexOf('[#0 user]')
+    )
+    expect(messages.content).toContain('assistant line\nnext line')
+    const activity = await moduleInstance.sessionBus.readSession(human, {
+      sessionId: session.session.sessionId,
+      view: 'activity',
+      newestFirst: true
+    })
+    expect(() => JSON.parse(activity.content)).not.toThrow()
+
+    await moduleInstance.sessionBus.updateSessionState(session.session.sessionId, {
+      state: 'waiting_human',
+      activeRunId: null
+    })
+    await expect(
+      moduleInstance.sessionBus.waitSession(human, {
+        sessionId: session.session.sessionId,
+        timeoutMs: 30_000
+      })
+    ).resolves.toMatchObject({ settled: true, state: 'waiting_human' })
+
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({
+        settingsJson: JSON.stringify({
+          mode: 'agent',
+          providerId: 'legacy-provider',
+          model: 'legacy-model'
+        })
+      })
+      .where(eq(schema.conversationWorkspaces.conversationId, session.session.sessionId))
+    await moduleInstance.sessionBus.configureSession(human, {
+      sessionId: session.session.sessionId,
+      reasoningEffort: 'high'
+    })
+    const [configured] = await db
+      .select({ settingsJson: schema.conversationWorkspaces.settingsJson })
+      .from(schema.conversationWorkspaces)
+      .where(eq(schema.conversationWorkspaces.conversationId, session.session.sessionId))
+    const settings = JSON.parse(configured!.settingsJson!) as Record<string, unknown>
+    expect(settings.providerId).toBe('legacy-provider')
+    expect(settings.model).toBe('legacy-model')
+
+    const messageSpy = vi.spyOn(moduleInstance.store, 'listConversationMessages')
+    const search = await moduleInstance.sessionBus.searchSessions(human, {
+      query: 'Round 3A multiline',
+      projectId: 'proj-alpha',
+      limit: 10
+    })
+    expect(search.sessions.map((item) => item.sessionId)).toContain(session.session.sessionId)
+    expect(messageSpy).not.toHaveBeenCalled()
+    messageSpy.mockRestore()
+
+    let queued = true
+    executionAdapter.hasQueuedSessionInput = () => queued
+    await moduleInstance.sessionBus.updateSessionState(session.session.sessionId, {
+      state: 'working',
+      activeRunId: 'queued-run'
+    })
+    await expect(
+      moduleInstance.sessionBus.waitSession(human, {
+        sessionId: session.session.sessionId,
+        runId: 'queued-run',
+        timeoutMs: 0
+      })
+    ).resolves.toMatchObject({ settled: false, runId: 'queued-run' })
   })
 
   async function appendMessages(

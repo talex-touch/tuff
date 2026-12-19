@@ -653,30 +653,9 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
   }
 ]
 
-export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = [
-  'tuff_orch_capabilities',
-  'tuff_task_delegate',
-  'tuff_task_status',
-  'tuff_task_cancel',
-  'tuff_project_list',
-  'tuff_session_spawn',
-  'tuff_session_list',
-  'tuff_session_search',
-  'tuff_session_read',
-  'tuff_session_send',
-  'tuff_session_wait',
-  'tuff_session_configure',
-  'tuff_session_submit_output',
-  'tuff_session_transfer',
-  'tuff_worker_ask',
-  'tuff_question_withdraw',
-  'tuff_question_answer',
-  'tuff_board_read',
-  'tuff_board_update',
-  'tuff_artifact_put',
-  'tuff_artifact_get',
-  'tuff_worktree_handoff'
-]
+export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP_TOOL_SPECS.map(
+  (spec) => spec.name
+)
 
 /**
  * T3-aligned minimal default orchestration surface exposed to models on `tools/list`.

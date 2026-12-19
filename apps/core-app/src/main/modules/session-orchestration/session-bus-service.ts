@@ -145,6 +145,7 @@ export interface SessionExecutionAdapter {
   cancelRun?: (runId: string, reason?: string) => Promise<boolean>
   /** Optional liveness check used by startup crash reconciliation. */
   isRunActive?: (runId: string) => boolean
+  hasQueuedSessionInput?: (sessionId: string) => boolean | Promise<boolean>
   getLatestAssistantSummary?: (sessionId: string) => Promise<string | null>
   readSessionContent?: (sessionId: string, view: 'messages' | 'activity') => Promise<string>
   acquireWorktree?: (options: {
@@ -546,8 +547,23 @@ interface PendingOutputExpectation {
   accepted: boolean
 }
 
-function reverseSessionContent(content: string): string {
-  return content.split('\n').reverse().join('\n')
+function reverseSessionContent(content: string, view: 'messages' | 'activity'): string {
+  if (view === 'activity') {
+    try {
+      const parsed = JSON.parse(content) as { tasks?: unknown[]; inbox?: unknown[] }
+      if (Array.isArray(parsed.tasks)) parsed.tasks.reverse()
+      if (Array.isArray(parsed.inbox)) parsed.inbox.reverse()
+      return JSON.stringify(parsed, null, 2)
+    } catch {
+      return content
+    }
+  }
+  const entries = content.match(/(?:^|\n\n)(\[#\d+ [^\]]+\] [\s\S]*?)(?=\n\n\[#\d+ [^\]]+\] |$)/g)
+  if (!entries) return content
+  return entries
+    .map((entry) => entry.replace(/^\n\n/, ''))
+    .reverse()
+    .join('\n\n')
 }
 
 /**
@@ -1425,14 +1441,27 @@ export class SessionBusService {
           ? redactOrchestrationText(session.worktreeBranch, this.getSecrets()).text
           : null
       }))
-    const fetchTasks = () =>
-      this.store.listTasks({
-        ...(scopedRequest.rootRunGroupId ? { runGroupId: scopedRequest.rootRunGroupId } : {}),
-        ...(scopedRequest.parentSessionId
-          ? { parentSessionId: scopedRequest.parentSessionId }
-          : {}),
-        limit: scopedRequest.limit
-      })
+    const filterVisibleTasks = (
+      tasks: Awaited<ReturnType<SessionOrchestrationStore['listTasks']>>,
+      visibleRecords: readonly StoredOrchestrationSession[]
+    ) => {
+      const visibleIds = new Set(visibleRecords.map((record) => record.sessionId))
+      return tasks.filter(
+        (task) =>
+          visibleIds.has(task.parentSessionId) &&
+          (task.childSessionId === null || visibleIds.has(task.childSessionId))
+      )
+    }
+    const fetchTasks = (visibleRecords: readonly StoredOrchestrationSession[]) =>
+      this.store
+        .listTasks({
+          ...(scopedRequest.rootRunGroupId ? { runGroupId: scopedRequest.rootRunGroupId } : {}),
+          ...(scopedRequest.parentSessionId
+            ? { parentSessionId: scopedRequest.parentSessionId }
+            : {}),
+          limit: scopedRequest.limit
+        })
+        .then((tasks) => filterVisibleTasks(tasks, visibleRecords))
 
     const canSee = (session: StoredOrchestrationSession): boolean =>
       comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) <= 0
@@ -1451,16 +1480,14 @@ export class SessionBusService {
         scopedRequest.limit > 0
           ? Math.min(500, Math.floor(scopedRequest.limit))
           : 100
-      const [sessionRecords, tasks] = await Promise.all([
-        this.store.listSessionRecords({
-          ...scopedRequest,
-          limit: undefined,
-          offset: undefined,
-          unbounded: true
-        }),
-        fetchTasks()
-      ])
+      const sessionRecords = await this.store.listSessionRecords({
+        ...scopedRequest,
+        limit: undefined,
+        offset: undefined,
+        unbounded: true
+      })
       const visibleRecords = sessionRecords.filter(canSee)
+      const tasks = await fetchTasks(visibleRecords)
       const allSessions = await this.buildSessionSummariesBatch(visibleRecords)
       const filteredSessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
@@ -1512,7 +1539,13 @@ export class SessionBusService {
       return matched
     }
 
-    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
+    const sessions = await scanProjectedSessions()
+    const visibleRecords = await this.store.listSessionRecords({
+      ...scopedRequest,
+      status: undefined,
+      unbounded: true
+    })
+    const tasks = await fetchTasks(visibleRecords.filter(canSee))
     return { sessions: redactSessions(sessions), tasks, nextCursor: null }
   }
 
@@ -1545,14 +1578,12 @@ export class SessionBusService {
     ).filter(
       (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
     )
-    const searchedIds = new Set(records.map((record) => record.sessionId))
     const branchCandidates = (
       await this.store.listSessionRecords({
         projectId,
         includeSubagents,
         limit: 500,
-        status: undefined,
-        unbounded: true
+        statuses: ['idle', 'running', 'pending_approval', 'working', 'waiting_human']
       })
     ).filter(
       (record) => comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
@@ -1566,48 +1597,62 @@ export class SessionBusService {
     )
     const secrets = this.getSecrets()
     const normalizedQuery = request.query.trim().toLocaleLowerCase()
-    const messageMatches = await Promise.all(
-      summaries.map(async (session) => {
-        const messages = await this.store.listConversationMessages(session.sessionId)
-        return messages.some((message) =>
-          redactOrchestrationText(message.content, secrets)
-            .text.toLocaleLowerCase()
-            .includes(normalizedQuery)
-        )
-      })
-    )
-    const sessions = summaries
-      .map((session, index) => {
-        const titleResult = redactOrchestrationText(session.title, secrets)
-        const branchResult = session.worktreeBranch
-          ? redactOrchestrationText(session.worktreeBranch, secrets)
-          : null
-        const redactedTitle = titleResult.text
-        const redactedBranch = branchResult ? branchResult.text : null
-        const titleMatches = redactedTitle.toLocaleLowerCase().includes(normalizedQuery)
-        const branchMatches = redactedBranch?.toLocaleLowerCase().includes(normalizedQuery) ?? false
-        const rawTitleOracleOnly =
-          titleResult.redacted &&
-          !titleMatches &&
-          session.title.toLocaleLowerCase().includes(normalizedQuery)
-        const matched =
-          messageMatches[index] ||
-          titleMatches ||
-          branchMatches ||
-          (searchedIds.has(session.sessionId) && !rawTitleOracleOnly)
-        return {
-          matched,
-          session: {
-            ...session,
-            title: redactedTitle,
-            worktreeBranch: redactedBranch
-          }
+    const metadataMatches = new Set<string>()
+    const sessions = summaries.map((session) => {
+      const titleResult = redactOrchestrationText(session.title, secrets)
+      const branchResult = session.worktreeBranch
+        ? redactOrchestrationText(session.worktreeBranch, secrets)
+        : null
+      const record = [...records, ...branchCandidates].find(
+        (candidate) => candidate.sessionId === session.sessionId
+      )
+      const projectResult = record?.projectName
+        ? redactOrchestrationText(record.projectName, secrets)
+        : null
+      const redactedTitle = titleResult.text
+      const redactedBranch = branchResult ? branchResult.text : null
+      const titleMatches = redactedTitle.toLocaleLowerCase().includes(normalizedQuery)
+      const branchMatches = redactedBranch?.toLocaleLowerCase().includes(normalizedQuery) ?? false
+      const projectMatches =
+        projectResult?.text.toLocaleLowerCase().includes(normalizedQuery) ?? false
+      const matched = titleMatches || branchMatches || projectMatches
+      if (matched) metadataMatches.add(session.sessionId)
+      return {
+        matched,
+        session: {
+          ...session,
+          title: redactedTitle,
+          worktreeBranch: redactedBranch
         }
-      })
+      }
+    })
+    const messageMatches = await Promise.all(
+      summaries
+        .filter((session) => !metadataMatches.has(session.sessionId))
+        .map(async (session) => {
+          const messages = await this.store.listConversationMessages(session.sessionId)
+          return {
+            sessionId: session.sessionId,
+            matched: messages.some((message) =>
+              redactOrchestrationText(message.content, secrets)
+                .text.toLocaleLowerCase()
+                .includes(normalizedQuery)
+            )
+          }
+        })
+    )
+    const messageMatchIds = new Set(
+      messageMatches.filter((entry) => entry.matched).map((entry) => entry.sessionId)
+    )
+    const sessionsWithMessages = sessions
+      .map((entry) => ({
+        ...entry,
+        matched: entry.matched || messageMatchIds.has(entry.session.sessionId)
+      }))
       .filter((entry) => entry.matched)
       .slice(0, Math.min(50, request.limit ?? 50))
       .map((entry) => entry.session)
-    return { sessions }
+    return { sessions: sessionsWithMessages }
   }
 
   async readSession(
@@ -1640,7 +1685,7 @@ export class SessionBusService {
 
     if (this.adapter.readSessionContent) {
       rawContent = await this.adapter.readSessionContent(sessionId, view)
-      if (request.newestFirst) rawContent = reverseSessionContent(rawContent)
+      if (request.newestFirst) rawContent = reverseSessionContent(rawContent, view)
     } else if (view === 'messages') {
       let messages = await this.store.listConversationMessages(sessionId)
       if (request.newestFirst) messages = messages.reverse()
@@ -1650,6 +1695,10 @@ export class SessionBusService {
         this.store.listTasks({ childSessionId: sessionId, limit: 100 }),
         this.store.listInboxItems({ sessionId, limit: 100 })
       ])
+      if (request.newestFirst) {
+        tasks.reverse()
+        inbox.items.reverse()
+      }
       rawContent = JSON.stringify(
         {
           sessionId,
@@ -1762,6 +1811,7 @@ export class SessionBusService {
     const timeoutMs = Math.min(30000, Math.max(0, Math.floor(request.timeoutMs ?? 30000)))
     const startedAt = this.clock.now()
     const isQueued = async (): Promise<boolean> => {
+      if (await this.adapter.hasQueuedSessionInput?.(sessionId)) return true
       const tasks = await this.store.listTasks({
         childSessionId: sessionId,
         statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
@@ -1772,9 +1822,10 @@ export class SessionBusService {
     const hasWork = async (): Promise<boolean> => {
       if (request.untilOutput && this.getSubmittedOutputForSession(sessionId)?.accepted)
         return false
+      const latest = await this.store.getSessionRecord(sessionId)
+      if (latest?.state === 'waiting_human') return false
       if (runId && this.adapter.isRunActive?.(runId)) return true
       if (await isQueued()) return true
-      const latest = await this.store.getSessionRecord(sessionId)
       return Boolean(latest?.state === 'working' && latest.activeRunId === runId)
     }
     if (signal?.aborted) {
@@ -1785,13 +1836,14 @@ export class SessionBusService {
       if (signal?.aborted) throw new DOMException('The wait was aborted', 'AbortError')
       await new Promise<void>((resolve, reject) => {
         let timer: ReturnType<typeof setTimeout> | undefined
+        let abort: () => void
         const wake = () => {
           if (timer !== undefined) clearTimeout(timer)
           this.waiters.delete(wake)
           signal?.removeEventListener('abort', abort)
           resolve()
         }
-        const abort = () => {
+        abort = () => {
           if (timer !== undefined) clearTimeout(timer)
           this.waiters.delete(wake)
           reject(new DOMException('The wait was aborted', 'AbortError'))
@@ -1815,7 +1867,12 @@ export class SessionBusService {
         .at(-1)?.content ??
       null
     const latestAssistantSummary = summaryRaw
-      ? redactOrchestrationText(summaryRaw, this.getSecrets()).text
+      ? sliceBoundedUtf16(
+          redactOrchestrationText(summaryRaw, this.getSecrets()).text,
+          0,
+          4000,
+          4000
+        ).content
       : null
     const structuredOutput = output?.accepted
       ? redactOrchestrationValue(output.output, this.getSecrets()).value
@@ -1826,9 +1883,12 @@ export class SessionBusService {
       runId,
       latestAssistantSummary,
       structuredOutput,
-      next: settled
-        ? null
-        : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
+      next:
+        latest.state === 'waiting_human'
+          ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
+          : settled
+            ? null
+            : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
     }
   }
 

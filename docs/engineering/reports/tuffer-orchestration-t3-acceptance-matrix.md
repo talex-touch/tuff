@@ -1,4 +1,4 @@
-# Tuffer Session Orchestration & External CLI Consolidation — Acceptance Matrix (E01–E20)
+# Tuffer Session Orchestration & External CLI Consolidation — Acceptance Matrix (E01–E25)
 
 > **Scope**: 5-batch T3-aligned refactor of Tuffer Session Orchestration v1 and external CLI runtime scheduling  
 > **Default Beta Gate**: `betaFeatures.sessionOrchestration` remains **`false`** by default until signed/packaged builds for all three supported release targets — **macOS `arm64`** (`Tuff.app`), **Windows** (`Tuff` installer / `Tuff.exe`), and **Linux** (`.AppImage` / `.deb`) — record passing live runtime smoke results below.
@@ -37,6 +37,16 @@
 | **E18** | Loop budgets (`maxConcurrentChildren`, `maxAutoTurnsWithoutHuman`, `pingPongGuard`), human-only `extendBudget`, and Settings default Lead/budget persistence | PASS (`orchestration-acceptance-e01-e20.test.ts`, `budget-guard.test.ts`, `SettingBetaFeatures.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
 | **E19** | Cloud sync strips internal continuation/human-answer messages from projectless Lead snapshots and excludes worker/child sessions from `conversationSyncState` | PASS (`orchestration-acceptance-e01-e20.test.ts`, `conversation-store.transaction.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
 | **E20** | Left-sidebar parent→child thread tree, O(1) batch `listSessions` (no N+1), pending-first Inbox keyset pagination, and `summaryRevision`-ordered snapshot/push merge | PASS (`orchestration-acceptance-e01-e20.test.ts`, `ShellProjectRows.test.ts`, `useHumanInbox.test.ts`, `useSessionOrchestration.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
+
+## Round 3A Acceptance Matrix (E21–E25)
+
+| ID | Acceptance Criterion | Automated Verification | Packaged Release Gate (`darwin/arm64`, Windows, Linux) |
+|---|---|---|---|
+| **E21** | `tuff_session_search` uses bounded active candidates, filters permission ceilings before message reads, redacts title/project/branch/message matches, and skips message reads after metadata matches | PASS (`cross-space-and-handoff.integration.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
+| **E22** | `tuff_session_wait` redacts before UTF-16 truncation, returns immediately for `waiting_human`, and observes queued peer turns through the adapter | PASS (`cross-space-and-handoff.integration.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
+| **E23** | `tuff_session_list` scopes returned tasks to visible project and permission-ceiling sessions | PASS (`cross-space-and-handoff.integration.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
+| **E24** | Legacy default-Pi settings preserve `providerId` and `model` when only reasoning effort changes, while newest-first reads preserve multiline messages and valid activity JSON | PASS (`cross-space-and-handoff.integration.test.ts`, `session-orchestration-store.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
+| **E25** | `ORCHESTRATION_MCP_TOOL_NAMES` derives from canonical `ORCHESTRATION_MCP_TOOL_SPECS` order and the `betaFeatures.sessionOrchestration: false` gate remains unchanged | PASS (`orchestrator-mcp-tools.test.ts`, `session-bus-and-module.test.ts`) | Pending (`darwin/arm64`, Win, Linux) |
 
 ## Packaged App Live Smoke Runbook (Pre-GA Gate)
 

@@ -105,6 +105,7 @@ export interface OrchestrationWorkspaceRunnerTarget {
   ) => Promise<WorkspaceOrchestratedTurnSubmission>
   getActiveRunId?: (conversationId: string) => string | null
   pauseByRunId?: (runId: string) => Promise<boolean>
+  hasQueuedSessionInput?: (conversationId: string) => boolean | Promise<boolean>
 }
 
 export interface OrchestrationMcpHostTarget extends Pick<
@@ -861,10 +862,15 @@ export function wireSessionOrchestrationRuntime(
       return false
     },
 
+    async hasQueuedSessionInput(sessionId: string): Promise<boolean> {
+      if ((queuedDispatchesBySession.get(sessionId)?.length ?? 0) > 0) return true
+      return (await resolveWorkspaceRunner()?.hasQueuedSessionInput?.(sessionId)) ?? false
+    },
+
     async getLatestAssistantSummary(sessionId: string): Promise<string | null> {
       const messages = await sessionOrchestration.store.listConversationMessages(sessionId)
       const latest = [...messages].reverse().find((message) => message.role === 'assistant')
-      return latest ? latest.content.slice(0, 4000) : null
+      return latest ? latest.content : null
     },
 
     async cancelRun(runId: string): Promise<boolean> {
