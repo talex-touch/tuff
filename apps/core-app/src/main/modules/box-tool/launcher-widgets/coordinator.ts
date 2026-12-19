@@ -97,6 +97,12 @@ function createUniqueCardId(widgetType: string, existingIds: ReadonlySet<string>
   return `${slug}-${Date.now()}`
 }
 
+interface CardTimerEntry {
+  readonly timer: ReturnType<typeof setInterval>
+  readonly widgetType: string
+  readonly intervalMs: number
+}
+
 /**
  * Main-process Launcher Widgets lifecycle & polling coordinator.
  *
@@ -125,7 +131,7 @@ export class LauncherWidgetCoordinator {
   private pageIndices = new Map<string, number>()
 
   private readonly lastSnapshots = new Map<string, LauncherWidgetSnapshot>()
-  private readonly cardTimers = new Map<string, ReturnType<typeof setInterval>>()
+  private readonly cardTimers = new Map<string, CardTimerEntry>()
   private readonly cardReadEpochs = new Map<string, number>()
   private metricsLeaseRelease: (() => void) | null = null
 
@@ -451,6 +457,10 @@ export class LauncherWidgetCoordinator {
             messageKey: mutation.messageKey
           }
         }
+        this.clearCardTimer(request.targetCardId)
+        if (id !== request.targetCardId) {
+          this.clearCardTimer(id)
+        }
         this.lastSnapshots.delete(request.targetCardId)
         this.pageIndices.delete(request.targetCardId)
         nextLayout = { ...current, cards: mutation.cards }
@@ -468,6 +478,7 @@ export class LauncherWidgetCoordinator {
             messageKey: mutation.messageKey
           }
         }
+        this.clearCardTimer(request.cardId)
         this.lastSnapshots.delete(request.cardId)
         this.pageIndices.delete(request.cardId)
         nextLayout = { ...current, cards: mutation.cards }
@@ -670,9 +681,16 @@ export class LauncherWidgetCoordinator {
     }
   }
 
+  private clearCardTimer(cardId: string): void {
+    const existing = this.cardTimers.get(cardId)
+    if (!existing) return
+    clearInterval(existing.timer)
+    this.cardTimers.delete(cardId)
+  }
+
   private suspendAllPolling(): void {
-    for (const timer of this.cardTimers.values()) {
-      clearInterval(timer)
+    for (const entry of this.cardTimers.values()) {
+      clearInterval(entry.timer)
     }
     this.cardTimers.clear()
 
@@ -707,10 +725,9 @@ export class LauncherWidgetCoordinator {
     const activeCardIdSet = new Set(activeCards.map((c) => c.id))
 
     // Tear down timers for cards no longer active
-    for (const [cardId, timer] of Array.from(this.cardTimers.entries())) {
+    for (const cardId of Array.from(this.cardTimers.keys())) {
       if (!activeCardIdSet.has(cardId)) {
-        clearInterval(timer)
-        this.cardTimers.delete(cardId)
+        this.clearCardTimer(cardId)
       }
     }
 
@@ -738,8 +755,21 @@ export class LauncherWidgetCoordinator {
       const adapter = this.adapters.get(card.widgetType)
       const isHardware = HARDWARE_METRICS_WIDGET_TYPES.has(card.widgetType)
       const intervalMs = adapter?.refreshIntervalMs ?? 0
+      const existingTimer = this.cardTimers.get(card.id)
 
-      if (!isHardware && intervalMs > 0 && !this.cardTimers.has(card.id)) {
+      if (isHardware || intervalMs <= 0) {
+        if (existingTimer) {
+          this.clearCardTimer(card.id)
+        }
+      } else if (
+        !existingTimer ||
+        existingTimer.widgetType !== card.widgetType ||
+        existingTimer.intervalMs !== intervalMs
+      ) {
+        if (existingTimer) {
+          this.clearCardTimer(card.id)
+        }
+        const scheduledWidgetType = card.widgetType
         const timer = setInterval(() => {
           if (!this.isEffectiveActive()) {
             this.suspendAllPolling()
@@ -747,18 +777,22 @@ export class LauncherWidgetCoordinator {
           }
           const latestLayout = this.readNormalizedLayout()
           const latestCard = latestLayout.cards.find((item) => item.id === card.id)
-          if (!latestCard || !this.subscribedCardIds.has(latestCard.id)) {
-            const stale = this.cardTimers.get(card.id)
-            if (stale) {
-              clearInterval(stale)
-              this.cardTimers.delete(card.id)
-            }
+          if (
+            !latestCard ||
+            latestCard.widgetType !== scheduledWidgetType ||
+            !this.subscribedCardIds.has(latestCard.id)
+          ) {
+            this.clearCardTimer(card.id)
             return
           }
           void this.refreshCard(latestCard, latestLayout)
         }, intervalMs)
         timer.unref?.()
-        this.cardTimers.set(card.id, timer)
+        this.cardTimers.set(card.id, {
+          timer,
+          widgetType: scheduledWidgetType,
+          intervalMs
+        })
       }
 
       const shouldRefreshNow =

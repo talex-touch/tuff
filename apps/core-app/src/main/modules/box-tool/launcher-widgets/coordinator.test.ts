@@ -441,4 +441,127 @@ describe('LauncherWidgetCoordinator', () => {
 
     await coordinator.dispose()
   })
+
+  it('clears stale per-card timer on in-place replace reusing targetCardId (both different interval and hardware widget)', async () => {
+    const store = createMemorySettingsStore({
+      enabled: true,
+      layout: {
+        hidden: false,
+        maskTitles: false,
+        cards: [{ id: 'slot-1', source: 'builtin', widgetType: 'quick-ops-sessions', span: 4 }]
+      }
+    })
+    const sampler = createDeterministicSampler()
+    let quickOpsReads = 0
+    let worldClocksReads = 0
+    let cpuReads = 0
+
+    const quickOpsAdapter = defineLauncherWidget({
+      widgetType: 'quick-ops-sessions',
+      refreshIntervalMs: 1_000,
+      readSnapshot(ctx) {
+        quickOpsReads += 1
+        return {
+          cardId: ctx.cardId,
+          widgetType: 'quick-ops-sessions',
+          status: 'ready',
+          updatedAt: Date.now(),
+          body: { kind: 'metric', value: `qo-${quickOpsReads}` },
+          actions: []
+        }
+      }
+    })
+
+    const worldClocksAdapter = defineLauncherWidget({
+      widgetType: 'world-clocks',
+      refreshIntervalMs: 15_000,
+      readSnapshot(ctx) {
+        worldClocksReads += 1
+        return {
+          cardId: ctx.cardId,
+          widgetType: 'world-clocks',
+          status: 'ready',
+          updatedAt: Date.now(),
+          body: { kind: 'metric', value: `wc-${worldClocksReads}` },
+          actions: []
+        }
+      }
+    })
+
+    const cpuAdapter = defineLauncherWidget({
+      widgetType: 'cpu-usage',
+      refreshIntervalMs: 1_000,
+      readSnapshot(ctx) {
+        cpuReads += 1
+        return {
+          cardId: ctx.cardId,
+          widgetType: 'cpu-usage',
+          status: 'ready',
+          updatedAt: Date.now(),
+          body: { kind: 'metric', value: `cpu-${cpuReads}` },
+          actions: []
+        }
+      }
+    })
+
+    const coordinator = new LauncherWidgetCoordinator({
+      settingsStore: store,
+      adapters: [quickOpsAdapter, worldClocksAdapter, cpuAdapter],
+      metricsSampler: sampler,
+      platform: 'darwin',
+      getLocale: () => 'en-US'
+    })
+
+    // Activate slot-1 as 1s quick-ops-sessions
+    coordinator.setNativeVisibility(true)
+    coordinator.handleSubscribe({ visible: true, activeCardIds: ['slot-1'] })
+    await Promise.resolve()
+    expect(coordinator.getActiveTimerCount()).toBe(1)
+    expect(sampler.getActiveTimerCount()).toBe(0)
+    expect(quickOpsReads).toBe(1)
+
+    // Replace slot-1 IN PLACE with the SAME id='slot-1' -> 15s world-clocks
+    const replace1 = coordinator.handleUpdateLayout({
+      op: 'replace',
+      targetCardId: 'slot-1',
+      id: 'slot-1',
+      widgetType: 'world-clocks'
+    })
+    expect(replace1.ok).toBe(true)
+    await Promise.resolve()
+    expect(coordinator.getActiveTimerCount()).toBe(1)
+    expect(sampler.getActiveTimerCount()).toBe(0)
+    expect(worldClocksReads).toBe(1)
+
+    // Advance 5 seconds: old 1s timer must NOT fire!
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(quickOpsReads).toBe(1)
+    expect(worldClocksReads).toBe(1)
+
+    // Advance remaining 10 seconds: new 15s timer fires once
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(worldClocksReads).toBe(2)
+
+    // Replace slot-1 IN PLACE with the SAME id='slot-1' -> hardware cpu-usage
+    const replace2 = coordinator.handleUpdateLayout({
+      op: 'replace',
+      targetCardId: 'slot-1',
+      id: 'slot-1',
+      widgetType: 'cpu-usage'
+    })
+    expect(replace2.ok).toBe(true)
+    await Promise.resolve()
+    // Only the 1 shared hardware sampler timer is active (0 leaked per-card timers)
+    expect(sampler.getActiveTimerCount()).toBe(1)
+    expect(coordinator.getActiveTimerCount()).toBe(1)
+    expect(cpuReads).toBe(1)
+
+    // Advance 15 seconds: world-clocks per-card timer must NOT leak or fire
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(worldClocksReads).toBe(2)
+    expect(coordinator.getActiveTimerCount()).toBe(1)
+
+    await coordinator.dispose()
+    expect(coordinator.getActiveTimerCount()).toBe(0)
+  })
 })

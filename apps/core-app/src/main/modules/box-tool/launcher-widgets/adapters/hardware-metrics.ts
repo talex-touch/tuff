@@ -9,6 +9,7 @@ import {
   defineLauncherWidget
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import { clipboard } from 'electron'
+import { sanitizeInlineText } from '../text-utils'
 
 export interface HardwareMetricsAdaptersDeps {
   sampler: HostMetricsSampler
@@ -238,10 +239,13 @@ export function createNetworkSpeedAdapter(
         })
       }
 
-      const interfaceSummary =
+      const rawInterfaceSummary =
         net.primaryInterface && net.localIp
           ? `${net.primaryInterface} · ${net.localIp}`
           : (net.primaryInterface ?? net.localIp ?? undefined)
+      const interfaceSummary = rawInterfaceSummary
+        ? sanitizeInlineText(rawInterfaceSummary, 120) || undefined
+        : undefined
 
       const actions: LauncherWidgetActionDescriptor[] = [
         {

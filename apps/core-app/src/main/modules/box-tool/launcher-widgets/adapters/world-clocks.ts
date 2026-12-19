@@ -4,6 +4,7 @@ import type {
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import { defineLauncherWidget } from '@talex-touch/utils/core-box/launcher-widgets'
 import { clipboard } from 'electron'
+import { buildScopedActionId, extractScopedActionSuffix, sanitizeInlineText } from '../text-utils'
 import {
   formatWorldClockEntry,
   resolveWorldClockCities,
@@ -42,10 +43,10 @@ export function createWorldClocksAdapter(
       )
 
       const first = formattedPage[0] ?? formattedAll[0]
-      const actions: LauncherWidgetActionDescriptor[] = formattedAll.map((entry) => ({
-        id: 'copy-city',
+      const actions: LauncherWidgetActionDescriptor[] = formattedAll.map((entry, idx) => ({
+        id: buildScopedActionId('copy-city', entry.id, idx),
         labelKey: 'corebox.widgets.actions.copyTime',
-        label: `${entry.city} · ${entry.timeText}`,
+        label: sanitizeInlineText(`${entry.city} · ${entry.timeText}`, 120),
         icon: 'i-ri-file-copy-line',
         payload: { cityId: entry.id }
       }))
@@ -73,7 +74,7 @@ export function createWorldClocksAdapter(
         ...(first
           ? {
               primaryAction: {
-                id: 'copy-city',
+                id: buildScopedActionId('copy-city', first.id, start),
                 labelKey: 'corebox.widgets.actions.copyTime',
                 payload: { cityId: first.id }
               }
@@ -83,7 +84,8 @@ export function createWorldClocksAdapter(
       }
     },
     invokeAction(ctx, actionId, payload) {
-      if (actionId !== 'copy-city' && actionId !== 'copy-first-city') {
+      const copyCitySuffix = extractScopedActionSuffix(actionId, 'copy-city')
+      if (copyCitySuffix === null && actionId !== 'copy-first-city') {
         return {
           ok: false,
           code: 'ACTION_UNAVAILABLE',
@@ -93,7 +95,10 @@ export function createWorldClocksAdapter(
 
       const timestamp = now()
       const cities = resolveWorldClockCities(ctx.settings)
-      const requestedId = typeof payload?.cityId === 'string' ? payload.cityId : ''
+      const requestedId =
+        typeof payload?.cityId === 'string' && payload.cityId.trim()
+          ? payload.cityId.trim()
+          : (copyCitySuffix ?? '')
       const pageCount = Math.max(1, Math.ceil(cities.length / WORLD_CLOCKS_PAGE_SIZE))
       const safePage = ((Math.floor(ctx.pageIndex) % pageCount) + pageCount) % pageCount
       const targetCity =

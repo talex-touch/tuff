@@ -542,4 +542,267 @@ describe('Built-in Launcher Widget Adapters', () => {
       expect(act.ok).toBe(false)
     }
   })
+
+  it('emits unique per-item action IDs for world-clocks, floating-notes, and ai-sessions and invokes both prefixed and base IDs', async () => {
+    const copied: string[] = []
+    const worldClocks = createWorldClocksAdapter({
+      now: () => Date.UTC(2026, 6, 15, 12, 0, 0),
+      localTimeZone: () => 'UTC',
+      writeClipboardText: (text) => copied.push(text)
+    })
+    const clocksCtx = makeCtx('world-clocks', {
+      settings: {
+        cities: [
+          { id: 'tokyo', city: 'Tokyo', timeZone: 'Asia/Tokyo' },
+          { id: 'london', city: 'London', timeZone: 'Europe/London' },
+          { id: 'nyc', city: 'New York', timeZone: 'America/New_York' }
+        ]
+      }
+    })
+    const clocksSnap = await worldClocks.readSnapshot(clocksCtx)
+    expect(validateLauncherWidgetSnapshot(clocksSnap).ok).toBe(true)
+    const clockActionIds = (clocksSnap.actions ?? []).map((a) => a.id)
+    expect(new Set(clockActionIds).size).toBe(3)
+    expect(clocksSnap.primaryAction?.id).toBe(clockActionIds[0])
+    expect(clockActionIds[1]).toBe('copy-city:london')
+    expect(clockActionIds[2]).toBe('copy-city:nyc')
+
+    // Prefixed ID works even without payload, and bare ID still works with payload
+    const prefixedClockRes = await worldClocks.invokeAction(clocksCtx, clockActionIds[2]!)
+    expect(prefixedClockRes.ok).toBe(true)
+    expect(copied[0]).toContain('New York')
+    const bareClockRes = await worldClocks.invokeAction(clocksCtx, 'copy-city', {
+      cityId: 'london'
+    })
+    expect(bareClockRes.ok).toBe(true)
+    expect(copied[1]).toContain('London')
+
+    // floating-notes unique action IDs
+    const showWindow = vi.fn(async () => ({ ok: true }))
+    const notesAdapter = createFloatingNotesAdapter({
+      now: () => 200_000,
+      backend: {
+        listNotes: async () => [
+          {
+            id: 'note-1',
+            fileName: 'note-1.md',
+            title: 'Alpha',
+            excerpt: 'First',
+            updatedAt: 190_000,
+            mtimeMs: 190_000,
+            byteLength: 10
+          },
+          {
+            id: 'note-2',
+            fileName: 'note-2.md',
+            title: 'Beta',
+            excerpt: 'Second',
+            updatedAt: 180_000,
+            mtimeMs: 180_000,
+            byteLength: 12
+          }
+        ],
+        showWindow
+      }
+    })
+    const notesSnap = await notesAdapter.readSnapshot(makeCtx('floating-notes'))
+    expect(validateLauncherWidgetSnapshot(notesSnap).ok).toBe(true)
+    const openNoteActions = (notesSnap.actions ?? []).filter((a) => a.id.startsWith('open-note:'))
+    expect(openNoteActions.map((a) => a.id)).toEqual(['open-note:note-1', 'open-note:note-2'])
+    expect(notesSnap.primaryAction?.id).toBe('open-note:note-1')
+
+    await notesAdapter.invokeAction(makeCtx('floating-notes'), 'open-note:note-2')
+    expect(showWindow).toHaveBeenCalledWith({ noteId: 'note-2' })
+    await notesAdapter.invokeAction(makeCtx('floating-notes'), 'open-note', { noteId: 'note-1' })
+    expect(showWindow).toHaveBeenCalledWith({ noteId: 'note-1' })
+
+    // ai-sessions unique action IDs
+    const openConversation = vi.fn(() => true)
+    const aiSessionsAdapter = createAiSessionsAdapter({
+      now: () => 300_000,
+      navigator: {
+        openDestination: vi.fn(() => true),
+        openConversation,
+        openManageWidgets: vi.fn(() => true)
+      },
+      backend: {
+        listConversations: async () => [
+          {
+            id: 'conv-1',
+            title: 'Design Review',
+            projectId: null,
+            createdAt: 100,
+            updatedAt: 290_000
+          },
+          {
+            id: 'conv-2',
+            title: 'Perf Audit',
+            projectId: null,
+            createdAt: 100,
+            updatedAt: 280_000
+          }
+        ],
+        getOrchestrationSummary: async () => ({ activeRuns: 0, pendingApprovals: 0 })
+      }
+    })
+    const aiSnap = await aiSessionsAdapter.readSnapshot(makeCtx('ai-sessions'))
+    expect(validateLauncherWidgetSnapshot(aiSnap).ok).toBe(true)
+    const openConvActions = (aiSnap.actions ?? []).filter((a) =>
+      a.id.startsWith('open-conversation:')
+    )
+    expect(openConvActions.map((a) => a.id)).toEqual([
+      'open-conversation:conv-1',
+      'open-conversation:conv-2'
+    ])
+    expect(aiSnap.primaryAction?.id).toBe('open-conversation:conv-1')
+
+    await aiSessionsAdapter.invokeAction(makeCtx('ai-sessions'), 'open-conversation:conv-2')
+    expect(openConversation).toHaveBeenCalledWith('conv-2')
+    await aiSessionsAdapter.invokeAction(makeCtx('ai-sessions'), 'open-conversation', {
+      conversationId: 'conv-1'
+    })
+    expect(openConversation).toHaveBeenCalledWith('conv-1')
+  })
+
+  it('sanitizes empty titles and control characters (\\t, \\r, \\n) so snapshots always pass schema validation', async () => {
+    const nowMs = Date.UTC(2026, 6, 15, 10, 0, 0)
+
+    // 1. world-clocks with control chars in custom city label
+    const clocks = createWorldClocksAdapter({
+      now: () => nowMs,
+      localTimeZone: () => 'UTC',
+      writeClipboardText: vi.fn()
+    })
+    const clocksSnap = await clocks.readSnapshot(
+      makeCtx('world-clocks', {
+        settings: {
+          cities: [
+            { id: 'custom-1', city: 'New\tYork\r\nHQ', timeZone: 'America/New_York' },
+            { id: 'custom-2', city: '\n\t  ', timeZone: 'Asia/Tokyo' }
+          ]
+        }
+      })
+    )
+    expect(validateLauncherWidgetSnapshot(clocksSnap).ok).toBe(true)
+    if (clocksSnap.body.kind === 'clocks') {
+      expect(clocksSnap.body.items[0]?.city).toBe('New York HQ')
+      expect(clocksSnap.body.items[1]?.city).toBe('Tokyo')
+    }
+
+    // 2. floating-notes with empty title (untitled note), newline title, and whitespace-only/newline excerpts
+    const notes = createFloatingNotesAdapter({
+      now: () => nowMs,
+      backend: {
+        listNotes: async () => [
+          {
+            id: 'untitled-1',
+            fileName: 'untitled-1.md',
+            title: '',
+            excerpt: '\n\t  ',
+            updatedAt: nowMs - 1_000,
+            mtimeMs: nowMs - 1_000,
+            byteLength: 4
+          },
+          {
+            id: 'multiline-2',
+            fileName: 'multiline-2.md',
+            title: 'Sprint\tNotes\nDay 2',
+            excerpt: 'Line 1\r\nLine 2\tEnd',
+            updatedAt: nowMs - 2_000,
+            mtimeMs: nowMs - 2_000,
+            byteLength: 32
+          }
+        ],
+        showWindow: vi.fn(async () => ({ ok: true }))
+      }
+    })
+    const notesSnap = await notes.readSnapshot(makeCtx('floating-notes'))
+    expect(validateLauncherWidgetSnapshot(notesSnap).ok).toBe(true)
+    if (notesSnap.body.kind === 'list') {
+      expect(notesSnap.body.items[0]?.title).toBe('untitled-1')
+      expect(notesSnap.body.items[0]?.subtitle).toBeUndefined()
+      expect(notesSnap.body.items[1]?.title).toBe('Sprint Notes Day 2')
+      expect(notesSnap.body.items[1]?.subtitle).toBe('Line 1 Line 2 End')
+    }
+
+    // 3. ai-sessions with empty & multiline titles
+    const aiSessions = createAiSessionsAdapter({
+      now: () => nowMs,
+      navigator: {
+        openDestination: vi.fn(() => true),
+        openConversation: vi.fn(() => true),
+        openManageWidgets: vi.fn(() => true)
+      },
+      backend: {
+        listConversations: async () => [
+          {
+            id: 'conv-empty',
+            title: '\r\n\t',
+            projectId: null,
+            createdAt: 1,
+            updatedAt: nowMs - 1_000
+          },
+          {
+            id: 'conv-nl',
+            title: 'Refactor\nCoreBox\tWidgets',
+            projectId: null,
+            createdAt: 1,
+            updatedAt: nowMs - 2_000
+          }
+        ],
+        getOrchestrationSummary: async () => ({ activeRuns: 0, pendingApprovals: 0 })
+      }
+    })
+    const aiSnap = await aiSessions.readSnapshot(makeCtx('ai-sessions'))
+    expect(validateLauncherWidgetSnapshot(aiSnap).ok).toBe(true)
+    if (aiSnap.body.kind === 'list') {
+      expect(aiSnap.body.items[0]?.title).toBe('conv-empty')
+      expect(aiSnap.body.items[1]?.title).toBe('Refactor CoreBox Widgets')
+    }
+
+    // 4. agenda with control chars in title & calendarName
+    const agenda = createAgendaAdapter({
+      now: () => nowMs,
+      backend: {
+        getSchedule: async () => ({
+          ok: true,
+          status: 'supported',
+          cached: false,
+          fetchedAt: nowMs,
+          data: [
+            {
+              id: 'evt-ctrl',
+              title: 'Quarterly\nSync\tQ3',
+              calendarName: 'Work\r\nTeam',
+              startMs: nowMs + 15 * 60_000,
+              endMs: nowMs + 45 * 60_000,
+              isAllDay: false,
+              meetingLink: null
+            },
+            {
+              id: 'evt-empty-cal',
+              title: '\t\n',
+              calendarName: '\r\n ',
+              startMs: nowMs + 60 * 60_000,
+              endMs: nowMs + 90 * 60_000,
+              isAllDay: false,
+              meetingLink: null
+            }
+          ]
+        }),
+        joinNextMeeting: vi.fn(async () => ({ ok: true })),
+        copyMeetingLink: vi.fn(async () => ({ ok: true })),
+        openPrivacySettings: vi.fn(async () => ({ ok: true })),
+        enableCalendar: vi.fn()
+      }
+    })
+    const agendaSnap = await agenda.readSnapshot(makeCtx('agenda', { platform: 'darwin' }))
+    expect(validateLauncherWidgetSnapshot(agendaSnap).ok).toBe(true)
+    if (agendaSnap.body.kind === 'agenda') {
+      expect(agendaSnap.body.items[0]?.title).toBe('Quarterly Sync Q3')
+      expect(agendaSnap.body.items[0]?.calendarName).toBe('Work Team')
+      expect(agendaSnap.body.items[1]?.title).toBe('evt-empty-cal')
+      expect(agendaSnap.body.items[1]?.calendarName).toBeUndefined()
+    }
+  })
 })

@@ -11,6 +11,7 @@ import {
   createStatusWidgetSnapshot,
   defineLauncherWidget
 } from '@talex-touch/utils/core-box/launcher-widgets'
+import { buildScopedActionId, extractScopedActionSuffix, sanitizeInlineText } from '../text-utils'
 
 const NOTES_PAGE_SIZE = 2
 const NOTES_MAX_TRACKED = 8
@@ -116,31 +117,45 @@ export function createFloatingNotesAdapter(
         safePage * NOTES_PAGE_SIZE + NOTES_PAGE_SIZE
       )
 
-      const items: LauncherWidgetListItem[] = pageNotes.map((note) => ({
-        id: note.id,
-        title: ctx.maskTitles ? MASKED_PLACEHOLDER : note.title || note.id,
-        ...(ctx.maskTitles
-          ? { maskedTitleKey: 'corebox.widgets.labels.maskedNote' }
-          : note.excerpt
-            ? { subtitle: note.excerpt.slice(0, 120) }
-            : {}),
-        metaText: formatRelativeAge(note.updatedAt, timestamp),
-        icon: 'i-ri-sticky-note-line',
-        actionId: 'open-note',
-        actionPayload: { noteId: note.id }
-      }))
+      const items: LauncherWidgetListItem[] = pageNotes.map((note, idx) => {
+        const safeId =
+          sanitizeInlineText(note.id, 120) || `note-${safePage * NOTES_PAGE_SIZE + idx + 1}`
+        const safeTitle = sanitizeInlineText(note.title, 120) || safeId
+        const safeExcerpt = sanitizeInlineText(note.excerpt, 120)
+        const actionId = buildScopedActionId('open-note', note.id, safePage * NOTES_PAGE_SIZE + idx)
+        return {
+          id: safeId,
+          title: ctx.maskTitles ? MASKED_PLACEHOLDER : safeTitle,
+          ...(ctx.maskTitles
+            ? { maskedTitleKey: 'corebox.widgets.labels.maskedNote' }
+            : safeExcerpt
+              ? { subtitle: safeExcerpt }
+              : {}),
+          metaText: formatRelativeAge(note.updatedAt, timestamp),
+          icon: 'i-ri-sticky-note-line',
+          actionId,
+          actionPayload: { noteId: note.id }
+        }
+      })
 
       const first = pageNotes[0]!
+      const firstActionId = buildScopedActionId('open-note', first.id, safePage * NOTES_PAGE_SIZE)
       const actions: LauncherWidgetActionDescriptor[] = [
-        ...pageNotes.map((note, idx) => ({
-          id: 'open-note',
-          labelKey: 'corebox.widgets.actions.openNote',
-          ...(ctx.maskTitles
-            ? { label: `#${safePage * NOTES_PAGE_SIZE + idx + 1}` }
-            : { label: note.title.slice(0, 80) }),
-          icon: 'i-ri-sticky-note-line',
-          payload: { noteId: note.id }
-        })),
+        ...pageNotes.map((note, idx) => {
+          const fallbackNumber = `#${safePage * NOTES_PAGE_SIZE + idx + 1}`
+          const actionLabel = ctx.maskTitles
+            ? fallbackNumber
+            : sanitizeInlineText(note.title, 80) ||
+              sanitizeInlineText(note.id, 80) ||
+              fallbackNumber
+          return {
+            id: buildScopedActionId('open-note', note.id, safePage * NOTES_PAGE_SIZE + idx),
+            labelKey: 'corebox.widgets.actions.openNote',
+            label: actionLabel,
+            icon: 'i-ri-sticky-note-line',
+            payload: { noteId: note.id }
+          }
+        }),
         {
           id: 'new-note',
           labelKey: 'corebox.widgets.actions.newNote',
@@ -165,7 +180,7 @@ export function createFloatingNotesAdapter(
           items
         },
         primaryAction: {
-          id: 'open-note',
+          id: firstActionId,
           labelKey: 'corebox.widgets.actions.openNote',
           payload: { noteId: first.id }
         },
@@ -174,8 +189,12 @@ export function createFloatingNotesAdapter(
     },
     async invokeAction(_ctx, actionId, payload) {
       try {
-        if (actionId === 'open-note') {
-          const noteId = typeof payload?.noteId === 'string' ? payload.noteId.trim() : ''
+        const openNoteSuffix = extractScopedActionSuffix(actionId, 'open-note')
+        if (openNoteSuffix !== null) {
+          const noteId =
+            typeof payload?.noteId === 'string' && payload.noteId.trim()
+              ? payload.noteId.trim()
+              : openNoteSuffix.trim()
           await backend.showWindow(noteId ? { noteId } : undefined)
           return { ok: true, closeCoreBox: true }
         }

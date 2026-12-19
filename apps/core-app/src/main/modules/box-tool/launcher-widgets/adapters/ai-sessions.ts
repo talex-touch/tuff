@@ -9,6 +9,7 @@ import {
   createStatusWidgetSnapshot,
   defineLauncherWidget
 } from '@talex-touch/utils/core-box/launcher-widgets'
+import { buildScopedActionId, extractScopedActionSuffix, sanitizeInlineText } from '../text-utils'
 
 const AI_SESSIONS_PAGE_SIZE = 2
 const AI_SESSIONS_MAX_TRACKED = 8
@@ -168,22 +169,38 @@ export function createAiSessionsAdapter(
         safePage * AI_SESSIONS_PAGE_SIZE + AI_SESSIONS_PAGE_SIZE
       )
 
-      const items: LauncherWidgetListItem[] = pageConversations.map((conv) => ({
-        id: conv.id,
-        title: ctx.maskTitles ? MASKED_PLACEHOLDER : conv.title?.trim() || conv.id,
-        ...(ctx.maskTitles ? { maskedTitleKey: 'corebox.widgets.labels.maskedSession' } : {}),
-        metaText: formatRelativeAge(conv.updatedAt, timestamp),
-        icon: 'i-ri-chat-3-line',
-        actionId: 'open-conversation',
-        actionPayload: { conversationId: conv.id }
-      }))
+      const items: LauncherWidgetListItem[] = pageConversations.map((conv, idx) => {
+        const safeId =
+          sanitizeInlineText(conv.id, 120) ||
+          `session-${safePage * AI_SESSIONS_PAGE_SIZE + idx + 1}`
+        const safeTitle = sanitizeInlineText(conv.title, 120) || safeId
+        const actionId = buildScopedActionId(
+          'open-conversation',
+          conv.id,
+          safePage * AI_SESSIONS_PAGE_SIZE + idx
+        )
+        return {
+          id: safeId,
+          title: ctx.maskTitles ? MASKED_PLACEHOLDER : safeTitle,
+          ...(ctx.maskTitles ? { maskedTitleKey: 'corebox.widgets.labels.maskedSession' } : {}),
+          metaText: formatRelativeAge(conv.updatedAt, timestamp),
+          icon: 'i-ri-chat-3-line',
+          actionId,
+          actionPayload: { conversationId: conv.id }
+        }
+      })
 
       const first = pageConversations[0]!
+      const firstActionId = buildScopedActionId(
+        'open-conversation',
+        first.id,
+        safePage * AI_SESSIONS_PAGE_SIZE
+      )
       const primaryAction =
         orchestration.pendingApprovals > 0
           ? { id: 'open-inbox', labelKey: 'corebox.widgets.actions.openInbox' }
           : {
-              id: 'open-conversation',
+              id: firstActionId,
               labelKey: 'corebox.widgets.actions.openConversation',
               payload: { conversationId: first.id }
             }
@@ -198,15 +215,25 @@ export function createAiSessionsAdapter(
               }
             ]
           : []),
-        ...pageConversations.map((conv, idx) => ({
-          id: 'open-conversation',
-          labelKey: 'corebox.widgets.actions.openConversation',
-          ...(ctx.maskTitles
-            ? { label: `#${safePage * AI_SESSIONS_PAGE_SIZE + idx + 1}` }
-            : { label: (conv.title?.trim() || conv.id).slice(0, 80) }),
-          icon: 'i-ri-chat-3-line',
-          payload: { conversationId: conv.id }
-        })),
+        ...pageConversations.map((conv, idx) => {
+          const fallbackNumber = `#${safePage * AI_SESSIONS_PAGE_SIZE + idx + 1}`
+          const actionLabel = ctx.maskTitles
+            ? fallbackNumber
+            : sanitizeInlineText(conv.title, 80) ||
+              sanitizeInlineText(conv.id, 80) ||
+              fallbackNumber
+          return {
+            id: buildScopedActionId(
+              'open-conversation',
+              conv.id,
+              safePage * AI_SESSIONS_PAGE_SIZE + idx
+            ),
+            labelKey: 'corebox.widgets.actions.openConversation',
+            label: actionLabel,
+            icon: 'i-ri-chat-3-line',
+            payload: { conversationId: conv.id }
+          }
+        }),
         {
           id: 'new-conversation',
           labelKey: 'corebox.widgets.actions.newConversation',
@@ -231,9 +258,12 @@ export function createAiSessionsAdapter(
       }
     },
     invokeAction(_ctx, actionId, payload) {
-      if (actionId === 'open-conversation') {
+      const openConvSuffix = extractScopedActionSuffix(actionId, 'open-conversation')
+      if (openConvSuffix !== null) {
         const conversationId =
-          typeof payload?.conversationId === 'string' ? payload.conversationId.trim() : ''
+          typeof payload?.conversationId === 'string' && payload.conversationId.trim()
+            ? payload.conversationId.trim()
+            : openConvSuffix.trim()
         const opened = conversationId
           ? deps.navigator.openConversation(conversationId)
           : deps.navigator.openDestination('home')

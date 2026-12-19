@@ -19,6 +19,7 @@ import {
   formatMeetingCountdown,
   selectNextMeeting
 } from '../../../mac-calendar/meeting-link-extractor'
+import { sanitizeInlineText } from '../text-utils'
 
 const AGENDA_MAX_VISIBLE_PER_PAGE = 2
 const MASKED_PLACEHOLDER = '••••••'
@@ -232,16 +233,22 @@ export function createAgendaAdapter(deps: AgendaAdapterDeps = {}): LauncherWidge
       const focused =
         windowEvents[0] ?? selectNextMeeting(upcoming, { nowMs: timestamp })?.event ?? upcoming[0]!
 
-      const items: LauncherWidgetAgendaItem[] = windowEvents.map((event) => {
+      const items: LauncherWidgetAgendaItem[] = windowEvents.map((event, idx) => {
         const timing = formatMeetingCountdown(event, timestamp)
         const provider = mapMeetingProvider(event.meetingLink?.platform)
+        const safeId = sanitizeInlineText(event.id, 120) || `event-${safePage + idx + 1}`
+        const safeTitle = sanitizeInlineText(event.title, 120) || safeId
+        const safeCalendarName = sanitizeInlineText(event.calendarName, 120)
+        const safeTimeText =
+          sanitizeInlineText(formatEventTimeRange(event, ctx.locale), 120) || '--:--'
+        const safeCountdown = sanitizeInlineText(timing.countdownLabel, 64)
         return {
-          id: event.id,
-          title: ctx.maskTitles ? MASKED_PLACEHOLDER : event.title || event.id,
+          id: safeId,
+          title: ctx.maskTitles ? MASKED_PLACEHOLDER : safeTitle,
           ...(ctx.maskTitles ? { maskedTitleKey: 'corebox.widgets.labels.maskedMeeting' } : {}),
-          timeText: formatEventTimeRange(event, ctx.locale),
-          countdownText: timing.countdownLabel,
-          ...(!ctx.maskTitles && event.calendarName ? { calendarName: event.calendarName } : {}),
+          timeText: safeTimeText,
+          ...(safeCountdown ? { countdownText: safeCountdown } : {}),
+          ...(!ctx.maskTitles && safeCalendarName ? { calendarName: safeCalendarName } : {}),
           ...(provider ? { meetingProvider: provider } : {}),
           hasMeetingLink: Boolean(event.meetingLink),
           inProgress: timing.status === 'in-progress'

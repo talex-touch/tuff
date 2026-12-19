@@ -1,3 +1,5 @@
+import { sanitizeInlineText } from './text-utils'
+
 export interface WorldClockCityConfig {
   readonly id: string
   readonly city: string
@@ -58,7 +60,7 @@ export function isValidIanaTimeZone(timeZone: string): boolean {
 
 function deriveCityFromTimeZone(timeZone: string): string {
   const segment = timeZone.split('/').pop() ?? timeZone
-  return segment.replace(/_/g, ' ').trim() || timeZone
+  return sanitizeInlineText(segment.replace(/_/g, ' '), 48) || sanitizeInlineText(timeZone, 48)
 }
 
 function normalizeCityId(value: string): string {
@@ -88,13 +90,14 @@ export function resolveWorldClockCities(
 
   const resolved: WorldClockCityConfig[] = []
   const seen = new Set<string>()
+  const usedIds = new Set<string>()
 
   for (const entry of raw) {
     if (resolved.length >= WORLD_CLOCKS_MAX_CITIES) break
 
     let candidate: WorldClockCityConfig | null = null
     if (typeof entry === 'string') {
-      const trimmed = entry.trim()
+      const trimmed = sanitizeInlineText(entry, 64)
       if (!trimmed) continue
       const byId = PRESET_BY_ID.get(trimmed.toLowerCase())
       if (byId) {
@@ -109,22 +112,15 @@ export function resolveWorldClockCities(
       }
     } else if (entry && typeof entry === 'object') {
       const record = entry as Record<string, unknown>
-      const rawTz = typeof record.timeZone === 'string' ? record.timeZone.trim() : ''
-      const rawId = typeof record.id === 'string' ? record.id.trim() : ''
-      const rawName =
-        typeof record.city === 'string' && record.city.trim()
-          ? record.city.trim()
-          : typeof record.label === 'string' && record.label.trim()
-            ? record.label.trim()
-            : ''
+      const rawTz = sanitizeInlineText(record.timeZone, 64)
+      const rawId = sanitizeInlineText(record.id, 64)
+      const rawName = sanitizeInlineText(record.city, 48) || sanitizeInlineText(record.label, 48)
       const preset =
         (rawId ? PRESET_BY_ID.get(rawId.toLowerCase()) : undefined) ??
         (rawTz ? PRESET_BY_TZ.get(rawTz.toLowerCase()) : undefined)
 
       if (rawTz && isValidIanaTimeZone(rawTz)) {
-        const city = rawName
-          ? rawName.slice(0, 48)
-          : (preset?.city ?? deriveCityFromTimeZone(rawTz))
+        const city = rawName || preset?.city || deriveCityFromTimeZone(rawTz)
         candidate = {
           id: normalizeCityId(rawId || preset?.id || rawTz) || `city-${resolved.length}`,
           city,
@@ -133,7 +129,7 @@ export function resolveWorldClockCities(
       } else if (preset) {
         candidate = {
           id: preset.id,
-          city: rawName ? rawName.slice(0, 48) : preset.city,
+          city: rawName || preset.city,
           timeZone: preset.timeZone
         }
       }
@@ -143,7 +139,13 @@ export function resolveWorldClockCities(
     const dedupeKey = `${candidate.id}:${candidate.timeZone.toLowerCase()}`
     if (seen.has(dedupeKey)) continue
     seen.add(dedupeKey)
-    resolved.push(candidate)
+    let uniqueId = candidate.id
+    if (usedIds.has(uniqueId)) {
+      const suffix = `-${resolved.length}`
+      uniqueId = `${uniqueId.slice(0, Math.max(1, 48 - suffix.length))}${suffix}`
+    }
+    usedIds.add(uniqueId)
+    resolved.push(uniqueId === candidate.id ? candidate : { ...candidate, id: uniqueId })
   }
 
   return resolved.length > 0 ? resolved : [...DEFAULT_WORLD_CLOCK_CITIES]
@@ -212,12 +214,17 @@ export function formatWorldClockEntry(
   const targetParts = readTimeZoneParts(date, city.timeZone)
   const localParts = readTimeZoneParts(date, referenceTz)
 
+  const safeCity = sanitizeInlineText(city.city, 48) || deriveCityFromTimeZone(city.timeZone)
   const timeText = `${String(targetParts.hour).padStart(2, '0')}:${String(targetParts.minute).padStart(2, '0')}`
-  const dateText = new Intl.DateTimeFormat(safeLocale, {
-    timeZone: city.timeZone,
-    month: 'short',
-    day: 'numeric'
-  }).format(date)
+  const dateText =
+    sanitizeInlineText(
+      new Intl.DateTimeFormat(safeLocale, {
+        timeZone: city.timeZone,
+        month: 'short',
+        day: 'numeric'
+      }).format(date),
+      48
+    ) || `${targetParts.month}/${targetParts.day}`
 
   const targetOffsetMin = getTimeZoneOffsetMinutes(date, city.timeZone)
   const localOffsetMin = getTimeZoneOffsetMinutes(date, referenceTz)
@@ -230,13 +237,13 @@ export function formatWorldClockEntry(
 
   return {
     id: city.id,
-    city: city.city,
+    city: safeCity,
     timeZone: city.timeZone,
     timeText,
     dateText,
     offsetText: formatOffsetDelta(deltaMin),
     dayRelationKey,
     isNight: targetParts.hour < 6 || targetParts.hour >= 18,
-    copyText: `${city.city} ${timeText} (${dateText})`
+    copyText: `${safeCity} ${timeText} (${dateText})`
   }
 }
