@@ -227,52 +227,121 @@ describe('LauncherWidgetBody declarative renderer', () => {
     noLimit.unmount()
   })
 
-  it('renders media, weather, flight, metric, and status body kinds', () => {
-    const media = mountBody(
-      {
-        kind: 'media',
-        playing: true,
-        title: 'Nocturne Op. 9',
-        artist: 'Chopin',
-        progress: 0.5
-      },
-      { density: 'wide' }
-    )
-    expect(media.text()).toContain('Nocturne Op. 9')
-    expect(media.find('.WidgetProgress-Fill').attributes('style')).toContain('width: 50%')
-    media.unmount()
+  it('renders media body cleanly across compact and wide/hero densities', () => {
+    const mediaBody: LauncherWidgetDeclarativeBody = {
+      kind: 'media',
+      playing: true,
+      title: 'Nocturne Op. 9',
+      artist: 'Chopin',
+      artworkUrl: 'data:image/png;base64,AAAA',
+      progress: 0.5,
+      positionSec: 125,
+      durationSec: 250,
+      canPrevious: true,
+      canNext: false
+    }
 
-    const weather = mountBody(
-      {
-        kind: 'weather',
-        city: 'San Francisco',
-        tempText: '18°',
-        conditionIcon: 'i-ri-sun-cloudy-line',
-        unit: 'C',
-        hourly: [{ timeText: '15:00', tempText: '19°', conditionIcon: 'i-ri-sun-line' }]
-      },
-      { density: 'wide' }
-    )
-    expect(weather.text()).toContain('18°')
-    expect(weather.text()).toContain('15:00')
-    weather.unmount()
+    const compact = mountBody(mediaBody, { density: 'compact' })
+    expect(compact.find('img.WidgetMedia-Artwork').exists()).toBe(true)
+    expect(compact.text()).toContain('Nocturne Op. 9')
+    expect(compact.text()).toContain('Chopin')
+    expect(compact.find('[data-testid="widget-media-state"]').exists()).toBe(true)
+    expect(compact.find('[data-testid="widget-media-transport"]').exists()).toBe(false)
+    expect(compact.find('[data-testid="widget-media-progress"]').exists()).toBe(false)
+    compact.unmount()
 
-    const flight = mountBody(
-      {
-        kind: 'flight',
-        flightNumber: 'UA 934',
-        originCode: 'LAX',
-        destinationCode: 'LHR',
-        gate: 'B14',
-        remainingText: '5h 12m',
-        progress: 0.52
-      },
-      { density: 'wide' }
-    )
-    expect(flight.text()).toContain('LAX → LHR')
-    expect(flight.text()).toContain('B14')
-    flight.unmount()
+    const wide = mountBody(mediaBody, { density: 'wide' })
+    expect(wide.find('[data-testid="widget-media-transport"]').exists()).toBe(true)
+    expect(wide.find('.i-ri-skip-back-fill').exists()).toBe(true)
+    expect(wide.find('.i-ri-pause-fill').exists()).toBe(true)
+    expect(wide.find('.i-ri-skip-forward-fill.is-disabled').exists()).toBe(true)
+    expect(wide.find('[data-testid="widget-media-time"]').text()).toBe('2:05 / 4:10')
+    expect(wide.find('.WidgetProgress-Fill').attributes('style')).toContain('width: 50%')
+    expect(wide.findAll('button')).toHaveLength(0)
+    wide.unmount()
 
+    const emptyMedia = mountBody({ kind: 'media', playing: false, title: '' }, { density: 'wide' })
+    expect(emptyMedia.text()).toContain('corebox.widgets.body.nothingPlaying')
+    emptyMedia.unmount()
+  })
+
+  it('renders weather body across compact and wide/hero densities with feels-like and hourly dots', () => {
+    const weatherBody: LauncherWidgetDeclarativeBody = {
+      kind: 'weather',
+      city: 'San Francisco',
+      tempText: '18°',
+      conditionIcon: 'i-ri-sun-cloudy-line',
+      highLowText: '21° / 13°',
+      feelsLikeText: 'Feels 17°',
+      unit: 'C',
+      activeHourIndex: 1,
+      hourly: [
+        { timeText: '15:00', tempText: '19°', conditionIcon: 'i-ri-sun-line' },
+        { timeText: '16:00', tempText: '20°', conditionIcon: 'i-ri-sun-cloudy-line' },
+        { timeText: '17:00', tempText: '18°', conditionIcon: 'i-ri-cloudy-line' },
+        { timeText: '18:00', tempText: '16°', conditionIcon: 'i-ri-rainy-line' }
+      ]
+    }
+
+    const compact = mountBody(weatherBody, { density: 'compact' })
+    expect(compact.find('[data-testid="widget-weather-icon"]').classes()).toContain(
+      'i-ri-sun-cloudy-line'
+    )
+    expect(compact.text()).toContain('18°')
+    expect(compact.text()).toContain('San Francisco')
+    expect(compact.find('[data-testid="widget-weather-feels-like"]').exists()).toBe(false)
+    expect(compact.find('[data-testid="widget-weather-dots"]').exists()).toBe(false)
+    compact.unmount()
+
+    const wide = mountBody(weatherBody, { density: 'wide' })
+    expect(wide.find('[data-testid="widget-weather-feels-like"]').text()).toContain('Feels 17°')
+    expect(wide.text()).toContain('21° / 13°')
+    expect(wide.text()).toContain('16:00')
+    const dots = wide.findAll('[data-testid="widget-weather-dots"] .WidgetWeather-Dot')
+    expect(dots).toHaveLength(4)
+    expect(dots[1]!.classes()).toContain('is-active')
+    wide.unmount()
+  })
+
+  it('renders flight body cleanly across compact and wide/hero densities with plane progress track', () => {
+    const flightBody: LauncherWidgetDeclarativeBody = {
+      kind: 'flight',
+      flightNumber: 'UA 934',
+      originCode: 'LAX',
+      destinationCode: 'LHR',
+      originTimeText: '15:20',
+      destinationTimeText: '09:45',
+      statusKey: 'corebox.widgets.flight.status.inFlight',
+      terminal: 'T7',
+      gate: 'B14',
+      remainingText: '5h 12m',
+      etaText: '09:45',
+      progress: 0.52,
+      tone: 'info'
+    }
+
+    const compact = mountBody(flightBody, { density: 'compact' })
+    expect(compact.text()).toContain('LAX → LHR')
+    expect(compact.find('[data-testid="widget-flight-gate"]').text()).toContain('B14')
+    expect(compact.text()).toContain('corebox.widgets.flight.status.inFlight')
+    expect(compact.find('[data-testid="widget-flight-plane"]').exists()).toBe(false)
+    compact.unmount()
+
+    const hero = mountBody(flightBody, { density: 'hero' })
+    expect(hero.find('[data-testid="widget-flight-origin-time"]').text()).toBe('15:20')
+    expect(hero.find('[data-testid="widget-flight-destination-time"]').text()).toBe('09:45')
+    expect(hero.find('[data-testid="widget-flight-plane"]').attributes('style')).toContain(
+      'left: 52%'
+    )
+    expect(hero.find('.WidgetFlight-TrackFill').attributes('style')).toContain('width: 52%')
+    expect(hero.text()).toContain('UA 934')
+    expect(hero.find('[data-testid="widget-flight-gate"]').text()).toBe('T7 · B14')
+    expect(hero.find('[data-testid="widget-flight-timing"]').text()).toBe('5h 12m · 09:45')
+    expect(hero.findAll('button')).toHaveLength(0)
+    hero.unmount()
+  })
+
+  it('renders metric and status body kinds', () => {
     const metric = mountBody({
       kind: 'metric',
       value: '99.9',

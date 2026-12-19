@@ -10823,15 +10823,15 @@
         },
         "nowPlaying": {
           "title": "正在播放",
-          "description": "控制当前桌面播放器进度与切歌（Phase 2 规划中）。"
+          "description": "控制当前桌面播放器播放状态与切歌，并在宽幅视图展示曲目进度。"
         },
         "weather": {
           "title": "天气预报",
-          "description": "查看手动配置城市的实时天气与逐小时预报，零静默定位（Phase 2 规划中）。"
+          "description": "查看手动配置城市的实时天气与逐小时预报，严格零自动定位。"
         },
         "flightTracker": {
           "title": "航班追踪",
-          "description": "追踪航班航程进度、登机口与预计到达时间，航班号严格仅存本机（Phase 2 规划中）。"
+          "description": "追踪航班航程进度、登机口与预计到达时间，航班号严格仅存本机。"
         }
       },
       "footer": {
@@ -10876,7 +10876,24 @@
         "joinMeeting": "加入会议",
         "copyMeetingLink": "复制会议链接",
         "openCalendarSettings": "打开日历权限设置",
-        "enableCalendar": "启用日历集成"
+        "enableCalendar": "启用日历集成",
+        "playMedia": "播放",
+        "pauseMedia": "暂停",
+        "previousTrack": "上一曲",
+        "nextTrack": "下一曲",
+        "openPlayer": "打开播放器",
+        "openMediaPermission": "打开自动化权限设置",
+        "nextHour": "下一小时",
+        "toggleTempUnit": "切换温度单位（{unit}）",
+        "configureWeather": "配置天气城市",
+        "openFlightTracker": "在线追踪 {flight}",
+        "copyFlightNumber": "复制航班号 {flight}",
+        "configureFlight": "配置航班号"
+      },
+      "empty": {
+        "weatherUnconfigured": "请先在小组件画廊中选择城市以查看天气",
+        "flightUnconfigured": "请先在小组件画廊中输入航班号以开始追踪",
+        "flightNotFound": "未找到航班 {flight} 的实时动态"
       },
       "degraded": {
         "cpuUnavailable": "当前宿主无法读取 CPU 指标",
@@ -10886,15 +10903,24 @@
         "aiSessionsReadFailed": "读取 AI 对话失败",
         "aiUsageReadFailed": "读取 AI 用量账本失败",
         "calendarReadFailed": "读取日程信息失败",
+        "mediaReadFailed": "无法读取当前媒体播放状态",
+        "weatherUnavailable": "当前无法刷新天气数据",
+        "weatherSearchFailed": "城市搜索服务暂时不可用",
         "adapterError": "小组件暂时不可用"
       },
       "unavailable": {
         "agendaUnsupportedPlatform": "日程小组件目前仅支持 macOS 系统日历",
         "calendarDisabled": "系统日历集成未开启",
-        "comingSoon": "将于 Phase 2 推出"
+        "comingSoon": "将于 Phase 2 推出",
+        "mediaLinuxMissingPlayerctl": "请安装 playerctl（MPRIS）以在 Linux 上控制媒体播放",
+        "mediaWindowsUnavailable": "当前无法访问 Windows 媒体会话控制",
+        "mediaUnsupportedPlatform": "当前平台暂不支持正在播放控制",
+        "flightFeedUnconfigured": "尚未配置实时航班数据源（{flight}），按回车可在线追踪",
+        "flightFeedUnavailable": "暂无法获取 {flight} 实时航班数据，按回车可在线追踪"
       },
       "permission": {
-        "calendarRequired": "请授予 macOS 日历权限以预览即将开始的日程"
+        "calendarRequired": "请授予 macOS 日历权限以预览即将开始的日程",
+        "mediaAutomationRequired": "请授予 macOS 自动化权限以控制正在运行的媒体播放器"
       },
       "feedback": {
         "rowFull": "顶栏已满 12 列，请先缩窄其他卡片",
@@ -10919,7 +10945,43 @@
         "calendarEnabled": "已启用日历集成",
         "calendarPermissionOpened": "已打开 macOS 日历隐私设置",
         "windowUnavailable": "主窗口当前不可用",
-        "actionUnavailable": "当前动作不可用"
+        "actionUnavailable": "当前动作不可用",
+        "mediaPlaying": "已开始播放",
+        "mediaPaused": "已暂停播放",
+        "mediaPreviousTrack": "已切换至上一曲",
+        "mediaNextTrack": "已切换至下一曲",
+        "mediaPlayerOpened": "已打开媒体播放器",
+        "mediaPermissionOpened": "已打开 macOS 自动化隐私设置",
+        "mediaNoActivePlayer": "未检测到正在运行的媒体播放器",
+        "weatherUnitToggled": "已将温度单位切换为 {unit}",
+        "invalidWeatherLocation": "无效的城市位置或坐标",
+        "invalidFlightNumber": "请输入有效的 IATA 航班号（如 BA282）",
+        "invalidFlightFeedUrl": "无效的航班数据源地址",
+        "rateLimited": "刷新过于频繁，请稍后再试"
+      },
+      "weather": {
+        "condition": {
+          "clear": "晴",
+          "partlyCloudy": "多云",
+          "cloudy": "阴",
+          "fog": "雾",
+          "drizzle": "毛毛雨",
+          "rain": "雨",
+          "snow": "雪",
+          "thunderstorm": "雷暴"
+        }
+      },
+      "flight": {
+        "status": {
+          "scheduled": "计划中",
+          "boarding": "登机中",
+          "departed": "已起飞",
+          "inFlight": "飞行中",
+          "landed": "已降落",
+          "delayed": "延误",
+          "cancelled": "已取消",
+          "diverted": "备降"
+        }
       },
       "body": {
         "noItems": "暂无记录",
@@ -11005,6 +11067,32 @@
         "replacedToast": "已替换为 {name}",
         "savedToast": "小组件配置已保存",
         "saveFailedToast": "更新小组件布局失败",
+        "dragHint": "拖动卡片可调整顺序，也可使用左右箭头按钮进行键盘操作。",
+        "dragCardAria": "拖动 {name} 以调整顺序",
+        "presets": {
+          "title": "场景预设模板",
+          "desc": "一键应用精选 12 列顶栏组合，已有卡片配置会尽可能保留。",
+          "applyAction": "应用",
+          "activeBadge": "当前方案",
+          "appliedToast": "已应用「{name}」预设模板",
+          "unavailableHint": "该预设中的小组件在当前平台暂不可用",
+          "dailyFocus": {
+            "title": "日常专注",
+            "desc": "专注番茄钟、即将开始的日程与最近笔记。"
+          },
+          "developerMonitor": {
+            "title": "开发者监控",
+            "desc": "CPU、内存、实时网速与多城市世界时钟。"
+          },
+          "aiWorkspace": {
+            "title": "AI 工作台",
+            "desc": "最近 AI 对话、额度用量与快捷笔记。"
+          },
+          "travelMedia": {
+            "title": "出行与媒体",
+            "desc": "宽幅航班追踪搭配正在播放与城市天气。"
+          }
+        },
         "worldClocks": {
           "title": "配置世界时钟城市",
           "desc": "可配置 1 至 12 座城市。CoreBox 每页展示 3 座城市，按 ⇧⌘↓ 翻页。",
@@ -11023,6 +11111,42 @@
           "saveAction": "保存城市",
           "cancelAction": "取消",
           "citiesCount": "{count} / 12 座城市"
+        },
+        "weather": {
+          "title": "配置天气预报",
+          "desc": "手动搜索并选择城市，同时可切换偏好温度单位。",
+          "localOnlyNote": "城市仅保存在当前设备本地，不参与云同步，且绝不自动定位。",
+          "searchPlaceholder": "搜索城市名称（如 Shanghai、Tokyo）…",
+          "searchAction": "搜索",
+          "searching": "正在搜索城市…",
+          "noResults": "未找到匹配城市，请尝试其他拼写。",
+          "searchFailed": "暂时无法搜索城市，请检查网络后重试。",
+          "selectedLabel": "当前已选城市",
+          "notConfigured": "尚未配置城市",
+          "unitLabel": "温度单位",
+          "celsius": "°C（摄氏度）",
+          "fahrenheit": "°F（华氏度）",
+          "clearAction": "清除城市",
+          "clearedToast": "已清除天气城市",
+          "selectedToast": "已保存天气城市：{city}",
+          "unitSavedToast": "温度单位已更新",
+          "closeAction": "完成"
+        },
+        "flight": {
+          "title": "配置航班追踪",
+          "desc": "输入 IATA 航班号（航司代码 + 数字，例如 BA282 或 CA985）。",
+          "localOnlyNote": "航班号仅保存在当前设备本地，严格排除出云同步与日志。",
+          "inputLabel": "航班号",
+          "inputPlaceholder": "例如 BA282",
+          "currentLabel": "当前追踪",
+          "notConfigured": "尚未设置航班号",
+          "validFormatHint": "有效的 IATA 航班号格式（{flight}）",
+          "invalidFormatError": "请输入 2–3 位航司代码加 1–4 位数字（如 BA282、CA985）",
+          "saveAction": "保存航班号",
+          "clearAction": "清除",
+          "savedToast": "已在本机保存航班号 {flight}",
+          "clearedToast": "已清除追踪航班",
+          "closeAction": "关闭"
         }
       }
     }
