@@ -1,5 +1,10 @@
 import type { ContextSignal } from './context-provider'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  createBuiltinAppPriorCatalogPack,
+  replaceActiveAppPriorCatalogRegistry,
+  resetActiveAppPriorCatalogRegistry
+} from '@talex-touch/utils/search'
 import {
   buildCandidateSemanticProfile,
   buildRecommendationSemanticProfile,
@@ -46,6 +51,9 @@ const devFocusContext: ContextSignal = {
 }
 
 describe('recommendation semantic profile', () => {
+  afterEach(() => {
+    resetActiveAppPriorCatalogRegistry()
+  })
   it('scores developer tools above social apps in a focused code context', () => {
     const contextProfile = buildRecommendationSemanticProfile(devFocusContext)
     const vscodeProfile = buildCandidateSemanticProfile({
@@ -243,5 +251,84 @@ describe('recommendation semantic profile', () => {
       }
     })
     expect(rioForeground.tokens).toContain('app:terminal')
+  })
+
+  it('derives semantic category tokens from the active catalog SoT and refreshes on hot-swap', () => {
+    clearCandidateSemanticProfileCache()
+
+    const figma = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: '/Applications/Figma.app',
+      sourceType: 'application',
+      title: 'Figma'
+    })
+    expect(figma.tokens).toEqual(expect.arrayContaining(['app:design', 'image', 'creative']))
+
+    const apifox = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: '/Applications/Apifox.app',
+      sourceType: 'application',
+      title: 'Apifox'
+    })
+    expect(apifox.tokens).toEqual(expect.arrayContaining(['developer-tool', 'task:dev', 'api']))
+
+    const finder = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: 'com.apple.finder',
+      sourceType: 'application',
+      title: 'Finder'
+    })
+    expect(finder.tokens).toEqual(expect.arrayContaining(['app:file-manager', 'local-first']))
+
+    const typora = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: '/Applications/Typora.app',
+      sourceType: 'application',
+      title: 'Typora'
+    })
+    expect(typora.tokens).toEqual(expect.arrayContaining(['editor', 'docs', 'work']))
+
+    const customBundle = 'com.example.hot-swapped-ide'
+    const beforeSwap = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: customBundle,
+      sourceType: 'application',
+      title: 'HotSwapIDE'
+    })
+    expect(beforeSwap.tokens).not.toContain('app:ide')
+
+    const builtin = createBuiltinAppPriorCatalogPack()
+    replaceActiveAppPriorCatalogRegistry(
+      {
+        ...builtin,
+        catalogVersion: builtin.catalogVersion + 1,
+        entries: [
+          ...builtin.entries,
+          {
+            id: 'app.dev.hotswap_ide',
+            canonicalName: 'HotSwapIDE',
+            categories: ['dev.ide'],
+            identifiers: {
+              darwin: { bundleIds: [customBundle], appNames: ['HotSwapIDE.app'] },
+              commonNeedles: ['hotswapide']
+            },
+            aliases: { common: ['hotswapide'] },
+            weights: { globalBase: 70, platforms: { darwin: 70 } },
+            contextTags: ['ide', 'editor']
+          }
+        ]
+      },
+      'custom'
+    )
+
+    // Catalog hot-swap clears memoized candidate profiles so the new tag surfaces immediately.
+    const afterSwap = buildCandidateSemanticProfile({
+      sourceId: 'app-provider',
+      itemId: customBundle,
+      sourceType: 'application',
+      title: 'HotSwapIDE'
+    })
+    expect(afterSwap).not.toBe(beforeSwap)
+    expect(afterSwap.tokens).toEqual(expect.arrayContaining(['app:ide', 'task:dev', 'code']))
   })
 })
