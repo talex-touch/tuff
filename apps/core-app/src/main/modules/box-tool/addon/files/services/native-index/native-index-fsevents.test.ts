@@ -3031,6 +3031,7 @@ describe('native-index-fsevents', () => {
       const applyDeltaAsync = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
         async () => createStats()
       )
+      const onDeltaApplied = vi.fn()
 
       const controller = new NativeIndexFsEventsController({
         getArena: () =>
@@ -3065,7 +3066,7 @@ describe('native-index-fsevents', () => {
           durationMs: 1,
           backend: 'test'
         }),
-        onDeltaApplied: vi.fn(),
+        onDeltaApplied,
         onReplayUnavailable: vi.fn(),
         logDebug: vi.fn(),
         logWarn: vi.fn(),
@@ -3097,6 +3098,20 @@ describe('native-index-fsevents', () => {
       expect(removedPrefixes).toContain(deletedDir.toLowerCase())
       expect(removedPrefixes).toContain(fallbackDir)
       expect(removedPrefixes).toContain(fallbackDir.toLowerCase())
+      // Fallback delta WAL payload also includes expanded legacy prefixes, while summary counts logical roots.
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          removedPrefixes: 2,
+          deltaPayload: expect.objectContaining({
+            removedPrefixes: expect.arrayContaining([
+              deletedDir,
+              deletedDir.toLowerCase(),
+              fallbackDir,
+              fallbackDir.toLowerCase()
+            ])
+          })
+        })
+      )
     })
   })
 })

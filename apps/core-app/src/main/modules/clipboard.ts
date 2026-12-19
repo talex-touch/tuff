@@ -703,11 +703,21 @@ export class ClipboardModule extends BaseModule {
         normalizeFsPath(await fs.promises.realpath(candidate))
       )
       if (!canonical) return null
-      const sameTarget =
-        process.platform === 'darwin' || process.platform === 'win32'
-          ? canonical.toLowerCase() === candidate.toLowerCase()
-          : canonical === candidate
-      if (!sameTarget) return null
+      if (canonical !== candidate) {
+        const caseInsensitivePlatform =
+          process.platform === 'darwin' || process.platform === 'win32'
+        if (!caseInsensitivePlatform || canonical.toLowerCase() !== candidate.toLowerCase()) {
+          return null
+        }
+        // Reject any symlinked ancestor directory so a case-only symlink (e.g. `Shots -> shots`
+        // on a case-sensitive macOS APFS volume) cannot redirect a captured preview grant.
+        let ancestor = path.dirname(candidate)
+        while (ancestor && ancestor !== path.dirname(ancestor)) {
+          const ancestorStat = await fs.promises.lstat(ancestor)
+          if (ancestorStat.isSymbolicLink()) return null
+          ancestor = path.dirname(ancestor)
+        }
+      }
       // Bypass the history cache: a deleted or changed DB record must not mint a grant.
       const [item] = await this.db
         .select({ type: clipboardHistory.type, content: clipboardHistory.content })

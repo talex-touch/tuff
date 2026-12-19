@@ -2000,7 +2000,7 @@ export class NativeIndexFsEventsController {
               deltaPayload: {
                 upserts,
                 removedPaths,
-                removedPrefixes: collapsedRemovedPrefixes
+                removedPrefixes: effectiveRemovedPrefixes
               }
             })
       }

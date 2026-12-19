@@ -1797,6 +1797,41 @@ describe('ClipboardModule exact captured file preview authorization', () => {
     }
   })
 
+  it('denies a captured path when a case-only mismatch traverses a symlinked ancestor directory', async () => {
+    const state = await fixture('native-watch')
+    const parentDir = path.dirname(state.captured)
+    const parentBase = path.basename(parentDir)
+    const toggledBase =
+      parentBase === parentBase.toUpperCase() ? parentBase.toLowerCase() : parentBase.toUpperCase()
+    const caseVariantCanonical = path.join(
+      path.dirname(parentDir),
+      toggledBase,
+      path.basename(state.captured)
+    )
+    const actualLstat = fs.promises.lstat.bind(fs.promises)
+    const realpathSpy = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockResolvedValue(caseVariantCanonical as never)
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target) => {
+      if (String(target) === parentDir) {
+        return {
+          isSymbolicLink: () => true,
+          isFile: () => false
+        } as unknown as fs.Stats
+      }
+      return await actualLstat(target)
+    })
+    try {
+      await expect(
+        state.module.resolveCapturedFilePreviewPath(41, state.captured)
+      ).resolves.toBeNull()
+    } finally {
+      realpathSpy.mockRestore()
+      lstatSpy.mockRestore()
+      await state.cleanup()
+    }
+  })
+
   it.each(['delete', 'change-content'] as const)(
     'rechecks live DB %s while canonical filesystem validation is awaiting',
     async (change) => {
