@@ -1,0 +1,362 @@
+/**
+ * @fileoverview Canonical metadata and layout constraints for the 12 built-in CoreBox Launcher Widgets.
+ */
+
+import type { LauncherWidgetDeclarativeBody } from './body-schema'
+import type {
+  BuiltinLauncherWidgetType,
+  LauncherWidgetCategory,
+  LauncherWidgetLayoutConstraints,
+  LauncherWidgetPhase,
+  LauncherWidgetPlatform,
+  LauncherWidgetSpan,
+} from './types'
+
+export interface BuiltinLauncherWidgetSpec extends LauncherWidgetLayoutConstraints {
+  readonly widgetType: BuiltinLauncherWidgetType
+  readonly category: LauncherWidgetCategory
+  readonly titleKey: string
+  readonly descriptionKey: string
+  readonly icon: string
+  readonly supportsPaging: boolean
+  readonly supportsPrivacyMask: boolean
+  readonly configurable: boolean
+  readonly platforms: readonly LauncherWidgetPlatform[]
+  readonly refreshIntervalMs: number
+  readonly phase: Exclude<LauncherWidgetPhase, 'plugin'>
+  readonly previewBody: LauncherWidgetDeclarativeBody
+}
+
+const ALL_PLATFORMS: readonly LauncherWidgetPlatform[] = Object.freeze(['darwin', 'win32', 'linux'])
+const MACOS_ONLY: readonly LauncherWidgetPlatform[] = Object.freeze(['darwin'])
+
+const SPANS_3_4_6: readonly LauncherWidgetSpan[] = Object.freeze([3, 4, 6])
+const SPANS_3_4_6_9: readonly LauncherWidgetSpan[] = Object.freeze([3, 4, 6, 9])
+
+export const DEFAULT_FALLBACK_WIDGET_CONSTRAINTS: Readonly<LauncherWidgetLayoutConstraints> = Object.freeze({
+  minSpan: 3,
+  defaultSpan: 4,
+  maxSpan: 12,
+  allowedSpans: Object.freeze([3, 4, 6, 9, 12] as const),
+})
+
+export const BUILTIN_LAUNCHER_WIDGET_CATALOG_SPECS: Readonly<
+  Record<BuiltinLauncherWidgetType, BuiltinLauncherWidgetSpec>
+> = Object.freeze({
+  'world-clocks': Object.freeze({
+    widgetType: 'world-clocks',
+    category: 'time',
+    titleKey: 'corebox.widgets.catalog.worldClocks.title',
+    descriptionKey: 'corebox.widgets.catalog.worldClocks.description',
+    icon: 'i-ri-global-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: false,
+    configurable: true,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 15_000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'clocks',
+      items: [
+        { id: 'Asia/Shanghai', city: 'Shanghai', timeZone: 'Asia/Shanghai', timeText: '17:30', offsetText: '+8h', dayRelationKey: 'today' },
+        { id: 'Europe/London', city: 'London', timeZone: 'Europe/London', timeText: '09:30', offsetText: '0h', dayRelationKey: 'today' },
+        { id: 'America/New_York', city: 'New York', timeZone: 'America/New_York', timeText: '04:30', offsetText: '-5h', dayRelationKey: 'today' },
+      ],
+    }),
+  }),
+  'cpu-usage': Object.freeze({
+    widgetType: 'cpu-usage',
+    category: 'system',
+    titleKey: 'corebox.widgets.catalog.cpuUsage.title',
+    descriptionKey: 'corebox.widgets.catalog.cpuUsage.description',
+    icon: 'i-ri-cpu-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: false,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 1000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'sparkline',
+      primaryValue: '24%',
+      secondaryText: '10c',
+      samples: [18, 22, 26, 20, 29, 25, 24],
+      min: 0,
+      max: 100,
+      tone: 'primary',
+    }),
+  }),
+  'memory-usage': Object.freeze({
+    widgetType: 'memory-usage',
+    category: 'system',
+    titleKey: 'corebox.widgets.catalog.memoryUsage.title',
+    descriptionKey: 'corebox.widgets.catalog.memoryUsage.description',
+    icon: 'i-ri-ram-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: false,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 1000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'sparkline',
+      primaryValue: '12.4 GB',
+      secondaryText: '/ 32 GB',
+      samples: [36, 37, 38, 38, 39, 39, 39],
+      min: 0,
+      max: 100,
+      tone: 'info',
+    }),
+  }),
+  'network-speed': Object.freeze({
+    widgetType: 'network-speed',
+    category: 'network',
+    titleKey: 'corebox.widgets.catalog.networkSpeed.title',
+    descriptionKey: 'corebox.widgets.catalog.networkSpeed.description',
+    icon: 'i-ri-speed-up-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: false,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 1000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'dual-sparkline',
+      primary: {
+        labelKey: 'corebox.widgets.body.download',
+        valueText: '4.2 MB/s',
+        samples: [12, 24, 18, 35, 42, 31, 40],
+        tone: 'success',
+      },
+      secondary: {
+        labelKey: 'corebox.widgets.body.upload',
+        valueText: '640 KB/s',
+        samples: [4, 8, 6, 10, 9, 7, 8],
+        tone: 'primary',
+      },
+    }),
+  }),
+  'quick-ops-sessions': Object.freeze({
+    widgetType: 'quick-ops-sessions',
+    category: 'productivity',
+    titleKey: 'corebox.widgets.catalog.quickOpsSessions.title',
+    descriptionKey: 'corebox.widgets.catalog.quickOpsSessions.description',
+    icon: 'i-ri-timer-flash-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 1000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'session',
+      sessionKind: 'pomodoro',
+      state: 'running',
+      timeText: '18:45',
+      progress: 0.25,
+      activeCount: 1,
+      tone: 'primary',
+    }),
+  }),
+  'floating-notes': Object.freeze({
+    widgetType: 'floating-notes',
+    category: 'productivity',
+    titleKey: 'corebox.widgets.catalog.floatingNotes.title',
+    descriptionKey: 'corebox.widgets.catalog.floatingNotes.description',
+    icon: 'i-ri-sticky-note-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: true,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 10_000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'list',
+      items: [
+        { id: 'note-1', title: 'Release Checklist', metaText: '2m' },
+        { id: 'note-2', title: 'Architecture Notes', metaText: '1h' },
+      ],
+    }),
+  }),
+  'ai-sessions': Object.freeze({
+    widgetType: 'ai-sessions',
+    category: 'ai',
+    titleKey: 'corebox.widgets.catalog.aiSessions.title',
+    descriptionKey: 'corebox.widgets.catalog.aiSessions.description',
+    icon: 'i-ri-sparkling-2-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: true,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 5000,
+    phase: 'phase1',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'list',
+      items: [
+        { id: 'conv-1', title: 'CoreBox Widgets SDK', metaText: '1m', badgeTone: 'primary' },
+        { id: 'conv-2', title: 'Performance Trace', metaText: '24m' },
+      ],
+    }),
+  }),
+  'ai-usage': Object.freeze({
+    widgetType: 'ai-usage',
+    category: 'ai',
+    titleKey: 'corebox.widgets.catalog.aiUsage.title',
+    descriptionKey: 'corebox.widgets.catalog.aiUsage.description',
+    icon: 'i-ri-pie-chart-2-line',
+    minSpan: 3,
+    defaultSpan: 3,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 15_000,
+    phase: 'phase2',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'gauge',
+      percent: 42,
+      valueText: '42%',
+      detailText: '128K tok',
+      tone: 'primary',
+    }),
+  }),
+  'agenda': Object.freeze({
+    widgetType: 'agenda',
+    category: 'productivity',
+    titleKey: 'corebox.widgets.catalog.agenda.title',
+    descriptionKey: 'corebox.widgets.catalog.agenda.description',
+    icon: 'i-ri-calendar-event-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: true,
+    configurable: false,
+    platforms: MACOS_ONLY,
+    refreshIntervalMs: 30_000,
+    phase: 'phase2',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'agenda',
+      items: [
+        { id: 'evt-1', title: 'Design Review', timeText: '15:00', countdownText: '12m', meetingProvider: 'meet', hasMeetingLink: true },
+      ],
+    }),
+  }),
+  'now-playing': Object.freeze({
+    widgetType: 'now-playing',
+    category: 'media',
+    titleKey: 'corebox.widgets.catalog.nowPlaying.title',
+    descriptionKey: 'corebox.widgets.catalog.nowPlaying.description',
+    icon: 'i-ri-music-2-line',
+    minSpan: 3,
+    defaultSpan: 4,
+    maxSpan: 9,
+    allowedSpans: SPANS_3_4_6_9,
+    supportsPaging: false,
+    supportsPrivacyMask: false,
+    configurable: false,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 2000,
+    phase: 'phase2',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'media',
+      playing: true,
+      title: 'Nocturne Op. 9',
+      artist: 'Chopin',
+      progress: 0.45,
+      canPrevious: true,
+      canNext: true,
+    }),
+  }),
+  'weather': Object.freeze({
+    widgetType: 'weather',
+    category: 'network',
+    titleKey: 'corebox.widgets.catalog.weather.title',
+    descriptionKey: 'corebox.widgets.catalog.weather.description',
+    icon: 'i-ri-sun-cloudy-line',
+    minSpan: 3,
+    defaultSpan: 3,
+    maxSpan: 6,
+    allowedSpans: SPANS_3_4_6,
+    supportsPaging: true,
+    supportsPrivacyMask: false,
+    configurable: true,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 300_000,
+    phase: 'phase2',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'weather',
+      city: 'San Francisco',
+      tempText: '18°',
+      conditionIcon: 'i-ri-sun-cloudy-line',
+      highLowText: '21° / 13°',
+      unit: 'C',
+    }),
+  }),
+  'flight-tracker': Object.freeze({
+    widgetType: 'flight-tracker',
+    category: 'network',
+    titleKey: 'corebox.widgets.catalog.flightTracker.title',
+    descriptionKey: 'corebox.widgets.catalog.flightTracker.description',
+    icon: 'i-ri-flight-takeoff-line',
+    minSpan: 3,
+    defaultSpan: 6,
+    maxSpan: 9,
+    allowedSpans: SPANS_3_4_6_9,
+    supportsPaging: false,
+    supportsPrivacyMask: false,
+    configurable: true,
+    platforms: ALL_PLATFORMS,
+    refreshIntervalMs: 300_000,
+    phase: 'phase2',
+    previewBody: Object.freeze<LauncherWidgetDeclarativeBody>({
+      kind: 'flight',
+      flightNumber: 'UA 934',
+      originCode: 'LAX',
+      destinationCode: 'LHR',
+      originTimeText: '15:20',
+      destinationTimeText: '09:45',
+      gate: 'B14',
+      remainingText: '5h 12m',
+      progress: 0.52,
+      tone: 'info',
+    }),
+  }),
+})
+
+export function getBuiltinLauncherWidgetSpec(
+  widgetType: string,
+): BuiltinLauncherWidgetSpec | undefined {
+  return BUILTIN_LAUNCHER_WIDGET_CATALOG_SPECS[widgetType as BuiltinLauncherWidgetType]
+}

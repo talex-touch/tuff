@@ -1,7 +1,26 @@
+import type {
+  BuiltinLauncherWidgetType,
+  CoreBoxWidgetsSetting,
+  LauncherWidgetCardConfig,
+} from '../../../core-box/launcher-widgets'
 import type { ReasoningEffortSetting } from '../../../intelligence/reasoning-effort'
 import type { LocalAiCliProviderId } from '../../../transport/events/local-ai-cli'
 import type { LayoutAtomConfig, LayoutCanvasConfig } from './layout-atom-types'
+import {
+  DEFAULT_CORE_BOX_WIDGETS_SETTING,
+  normalizeCoreBoxWidgetsSetting,
+} from '../../../core-box/launcher-widgets'
 import { DEFAULT_REASONING_EFFORT_SETTING } from '../../../intelligence/reasoning-effort'
+
+export type {
+  BuiltinLauncherWidgetType,
+  CoreBoxWidgetsSetting,
+  LauncherWidgetCardConfig,
+}
+export {
+  DEFAULT_CORE_BOX_WIDGETS_SETTING,
+  normalizeCoreBoxWidgetsSetting,
+}
 
 export const VOICE_POLISH_STRENGTHS = ['natural', 'structured', 'deep'] as const
 export type VoicePolishStrength = typeof VOICE_POLISH_STRENGTHS[number]
@@ -582,6 +601,7 @@ const _appSettingOriginData = {
     herdrRuntime: true,
     secretVault: false,
     sessionOrchestration: false,
+    coreBoxWidgets: false,
   },
   browserWorkspace: {
     adblock: {
@@ -956,6 +976,15 @@ const _appSettingOriginData = {
      * {@link normalizeCoreBoxQuickSelectAction}：旧配置没有这个键，手改的配置也可能是别的值。
      */
     quickSelectAction: DEFAULT_CORE_BOX_QUICK_SELECT_ACTION as CoreBoxQuickSelectAction,
+    /**
+     * CoreBox 空查询态顶栏小组件行配置。读的地方统一走 {@link normalizeCoreBoxWidgetsSetting}，
+     * 保证缺失字段、非法 span、超限卡片与跨版本未知 widgetType 均安全归一化。
+     */
+    widgets: {
+      hidden: false,
+      maskTitles: false,
+      cards: [] as LauncherWidgetCardConfig[],
+    } as CoreBoxWidgetsSetting,
   },
   window: {
     closeToTray: true,

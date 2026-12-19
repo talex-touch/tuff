@@ -101,6 +101,11 @@ export interface CoreBoxLayoutUpdateRequest {
   forceMax?: boolean
 
   /**
+   * Height (px) reserved by the empty-state CoreBox Launcher Widgets top strip (0 when hidden).
+   */
+  widgetRowHeight?: number
+
+  /**
    * Optional debug source tag.
    */
   source?: string
