@@ -19,9 +19,9 @@ vi.mock('~/modules/openers', () => ({
 vi.mock('@talex-touch/tuffex/icon', () => ({
   TxIcon: {
     name: 'TxIcon',
-    props: ['icon', 'colorful', 'size', 'alt', 'empty'],
+    props: ['icon', 'name', 'colorful', 'size', 'alt', 'empty'],
     template:
-      '<span class="tx-icon-stub" :data-icon-value="icon?.value || \'\'" :data-icon-color="icon?.color || \'\'" :data-colorful="String(colorful)" :data-size="String(size)" />'
+      '<span class="tx-icon-stub" :data-icon-value="icon?.value || name || \'\'" :data-icon-color="icon?.color || \'\'" :data-colorful="String(colorful)" :data-size="String(size)" />'
   }
 }))
 
@@ -147,11 +147,11 @@ describe('CoreBox result icon color rendering', () => {
       }
     })
 
-    expect(wrapper.find('i.i-ri-fire-line').exists()).toBe(true)
+    expect(wrapper.find('.tx-icon-stub[data-icon-value="i-ri-fire-line"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('常用')
   })
 
-  it('renders recommendation badge icons as classes in grid results', () => {
+  it('renders recommendation badge icons through TxIcon in grid results', () => {
     const wrapper = mount(BoxGridItem, {
       props: {
         item: createItem({
@@ -168,7 +168,7 @@ describe('CoreBox result icon color rendering', () => {
       }
     })
 
-    expect(wrapper.find('i.i-ri-time-line').exists()).toBe(true)
+    expect(wrapper.find('.tx-icon-stub[data-icon-value="i-ri-time-line"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('推荐')
   })
 })
