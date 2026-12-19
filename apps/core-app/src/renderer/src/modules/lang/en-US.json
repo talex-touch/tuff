@@ -923,6 +923,82 @@
     "recommendationContextLocation": "Location bucket",
     "recommendationContextLocationDesc": "Use a hashed local timezone and network bucket instead of raw location data."
   },
+  "settingAppRanking": {
+    "title": "App ranking & prior catalog",
+    "description": "Local region and role priors for cold-start app ranking, automatically superseded by your actual launches.",
+    "priorEnabled": {
+      "title": "Built-in prior ranking",
+      "description": "Use local region and role priors to break ties and warm up cold-start recommendations. Turning this off ranks apps strictly by match quality and usage history."
+    },
+    "region": {
+      "title": "Regional ranking preference",
+      "description": "Automatically detects your market locally from OS region, timezone, and installed apps, or lock to a specific region.",
+      "descriptionWithMix": "Active region weighting: {mix}.",
+      "auto": "Auto-detect",
+      "autoWithDetected": "Auto-detect (Current: {region})",
+      "options": {
+        "CN": "China Mainland",
+        "HK_TW": "Hong Kong, Macau & Taiwan",
+        "US_GLOBAL": "North America & English Markets",
+        "JP": "Japan",
+        "KR": "South Korea",
+        "EU": "Europe",
+        "GLOBAL": "Global Neutral"
+      }
+    },
+    "persona": {
+      "title": "Role & workflow profile",
+      "descriptionAuto": "Automatically inferred locally from your installed apps. Select up to {max} roles to override.",
+      "descriptionDetected": "Locally inferred from installed apps: {personas}. Select up to {max} roles to override.",
+      "descriptionExplicit": "Using {count} / {max} selected roles (General baseline stays at 15%).",
+      "groupAriaLabel": "Select up to 2 role profiles",
+      "auto": "Auto",
+      "options": {
+        "general": "General",
+        "developer": "Developer",
+        "designer": "Designer",
+        "product_ops": "Product & Ops",
+        "creator": "Creator",
+        "student_researcher": "Student & Research",
+        "gamer_entertainment": "Gaming & Media"
+      }
+    },
+    "catalog": {
+      "title": "App prior catalog",
+      "loading": "Loading catalog status...",
+      "unavailable": "Catalog status is currently unavailable. Local built-in defaults remain active.",
+      "version": "v{version} ({revision})",
+      "matchedApps": "Matched {matched} / {total} installed apps",
+      "lastReviewed": "Reviewed {date}",
+      "lastChecked": "Last checked {time}",
+      "neverChecked": "Not checked yet",
+      "badge": {
+        "builtin": "Built-in",
+        "remote": "Cloud Hot-Update",
+        "checking": "Checking..."
+      },
+      "autoUpdate": {
+        "title": "Automatic catalog hot-updates",
+        "description": "Silently verify and apply signed public app-catalog updates in the background without restarting."
+      },
+      "actions": {
+        "check": "Check for updates",
+        "rollback": "Restore built-in default"
+      },
+      "messages": {
+        "updated": "App prior catalog updated and activated.",
+        "upToDate": "App prior catalog is already up to date.",
+        "updateAvailable": "A signed app prior catalog update is available.",
+        "checkFailed": "Failed to check for catalog updates.",
+        "rolledBack": "Restored the built-in app prior catalog.",
+        "rollbackFailed": "Failed to restore the built-in catalog.",
+        "unavailable": "Catalog update service is not available yet."
+      }
+    },
+    "messages": {
+      "saveFailed": "Failed to save ranking preferences."
+    }
+  },
   "settingSpeechRecognition": {
     "title": "Voice input settings",
     "description": "Voice input and cloud routing.",

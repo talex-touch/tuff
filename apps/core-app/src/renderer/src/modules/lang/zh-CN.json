@@ -923,6 +923,82 @@
     "recommendationContextLocation": "推荐分析：位置桶",
     "recommendationContextLocationDesc": "使用时区和网络脱敏桶生成粗粒度位置桶，不记录具体位置。"
   },
+  "settingAppRanking": {
+    "title": "应用排序与内置先验目录",
+    "description": "基于本地地区与角色画像优化冷启动排序；一旦产生真实启动记录，个人习惯将立即接管排序。",
+    "priorEnabled": {
+      "title": "启用内置先验排序权重",
+      "description": "在冷启动和同档匹配平局时使用本地地区与角色先验。关闭后仅按字面匹配度与真实使用记录排序。"
+    },
+    "region": {
+      "title": "区域排序偏好",
+      "description": "默认根据系统地区、时区与本机已装应用在本地自动识别，也可手动指定目标区域。",
+      "descriptionWithMix": "当前生效区域权重：{mix}。",
+      "auto": "自动识别",
+      "autoWithDetected": "自动识别（当前：{region}）",
+      "options": {
+        "CN": "中国大陆",
+        "HK_TW": "港澳台",
+        "US_GLOBAL": "北美与主流英语市场",
+        "JP": "日本",
+        "KR": "韩国",
+        "EU": "欧洲",
+        "GLOBAL": "全球通用"
+      }
+    },
+    "persona": {
+      "title": "职业 / 角色画像",
+      "descriptionAuto": "默认根据本机已装软件在本地自动推断，最多可手动选择 {max} 个角色覆盖。",
+      "descriptionDetected": "根据已装应用本地识别：{personas}。最多可手动选择 {max} 个角色覆盖。",
+      "descriptionExplicit": "已手动选择 {count} / {max} 个角色（通用基线保留 15%）。",
+      "groupAriaLabel": "选择最多 2 个角色画像",
+      "auto": "自动识别",
+      "options": {
+        "general": "日常通用",
+        "developer": "开发者",
+        "designer": "设计师",
+        "product_ops": "产品与办公",
+        "creator": "内容创作",
+        "student_researcher": "学生与科研",
+        "gamer_entertainment": "游戏与影音"
+      }
+    },
+    "catalog": {
+      "title": "热更新软件目录",
+      "loading": "正在加载目录状态…",
+      "unavailable": "暂无法读取目录状态，当前继续使用内置离线基线。",
+      "version": "v{version}（{revision}）",
+      "matchedApps": "已匹配 {matched} / {total} 款已安装应用",
+      "lastReviewed": "审核日期 {date}",
+      "lastChecked": "上次检查 {time}",
+      "neverChecked": "尚未检查更新",
+      "badge": {
+        "builtin": "内置离线基线",
+        "remote": "云端热更新",
+        "checking": "检查中…"
+      },
+      "autoUpdate": {
+        "title": "自动热更新软件目录",
+        "description": "后台静默拉取并验签公开软件目录更新，免重启即时生效；离线或内网用户可关闭。"
+      },
+      "actions": {
+        "check": "立即检查更新",
+        "rollback": "恢复内置默认"
+      },
+      "messages": {
+        "updated": "软件目录已热更新并即时生效。",
+        "upToDate": "软件目录已是最新版本。",
+        "updateAvailable": "检测到已签名的软件目录新版本。",
+        "checkFailed": "检查软件目录更新失败。",
+        "rolledBack": "已恢复内置默认软件目录。",
+        "rollbackFailed": "恢复内置软件目录失败。",
+        "unavailable": "软件目录更新服务暂不可用。"
+      }
+    },
+    "messages": {
+      "saveFailed": "保存排序偏好失败。"
+    }
+  },
   "settingSpeechRecognition": {
     "title": "语音输入设置",
     "description": "语音输入与云端路由配置。",
