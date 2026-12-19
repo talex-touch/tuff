@@ -119,6 +119,59 @@ describe('MarkdownNotesRepository', () => {
     expect(await repo.read('escape')).toBeNull()
     expect((await repo.list()).some((item) => item.id === 'escape')).toBe(false)
   })
+
+  it('bounds disk reads in listRecentSummaries, caches unchanged files, and rejects symlink escapes', async () => {
+    const notesDir = path.join(tempDir, 'bounded-notes')
+    await fs.mkdir(notesDir, { recursive: true })
+    const baseMs = Date.UTC(2026, 11, 19, 10, 0, 0)
+
+    // Create 20 notes with distinct mtimes so top-4 is deterministic
+    for (let i = 1; i <= 20; i += 1) {
+      const id = `note-${String(i).padStart(2, '0')}`
+      const filePath = path.join(notesDir, `${id}.md`)
+      await fs.writeFile(filePath, `# Note ${i}\n\nSummary body for note ${i}.\n`, 'utf8')
+      const ts = new Date(baseMs + i * 5_000)
+      await fs.utimes(filePath, ts, ts)
+    }
+
+    // Add a symlink escape with an even newer mtime -> MUST be ignored
+    const outside = path.join(tempDir, 'outside-newer.md')
+    await fs.writeFile(outside, '# Escaped Secret\n', 'utf8')
+    const escapeLink = path.join(notesDir, 'escape-newer.md')
+    await fs.symlink(outside, escapeLink)
+
+    const repo = new MarkdownNotesRepository(notesDir)
+    const openSpy = vi.spyOn(fs, 'open')
+
+    try {
+      // First bounded read opens ONLY the top 4 candidates (never all 20 files)
+      const first = await repo.listRecentSummaries(4)
+      expect(first.map((item) => item.id)).toEqual(['note-20', 'note-19', 'note-18', 'note-17'])
+      expect(first.some((item) => item.id === 'escape-newer')).toBe(false)
+      expect(openSpy).toHaveBeenCalledTimes(4)
+
+      // Repeated poll with unchanged files does 0 disk file opens
+      openSpy.mockClear()
+      const second = await repo.listRecentSummaries(4)
+      expect(second.map((item) => item.id)).toEqual(['note-20', 'note-19', 'note-18', 'note-17'])
+      expect(openSpy).toHaveBeenCalledTimes(0)
+
+      // Modifying 1 note re-reads ONLY that single modified file
+      const modifiedPath = path.join(notesDir, 'note-19.md')
+      await fs.writeFile(modifiedPath, '# Updated Note 19\n\nFresh excerpt.', 'utf8')
+      const newerTs = new Date(baseMs + 99 * 5_000)
+      await fs.utimes(modifiedPath, newerTs, newerTs)
+
+      openSpy.mockClear()
+      const third = await repo.listRecentSummaries(4)
+      expect(third.map((item) => item.id)).toEqual(['note-19', 'note-20', 'note-18', 'note-17'])
+      expect(third[0]?.title).toBe('Updated Note 19')
+      expect(third[0]?.excerpt).toBe('Fresh excerpt.')
+      expect(openSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
 })
 
 describe('FloatingNotesQuitGuard', () => {

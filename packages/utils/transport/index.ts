@@ -127,6 +127,35 @@ export { markTransferable } from './sdk/mux-protocol'
 export { createHerdrSdk } from './sdk/domains/herdr'
 export type { HerdrSdk, HerdrStreamHandle, HerdrStreamHandlers } from './sdk/domains/herdr'
 export {
+  createLauncherWidgetsSdk,
+  LauncherWidgetEvents,
+  PluginLauncherWidgetEvents,
+} from './sdk/domains/launcher-widgets'
+export type {
+  LauncherWidgetFlightLocalConfig,
+  LauncherWidgetInvokeActionRequest,
+  LauncherWidgetLayoutChangedPayload,
+  LauncherWidgetLocalConfig,
+  LauncherWidgetSearchWeatherCitiesRequest,
+  LauncherWidgetSearchWeatherCitiesResponse,
+  LauncherWidgetSetLocalConfigRequest,
+  LauncherWidgetSetLocalConfigResponse,
+  LauncherWidgetSnapshotPushPayload,
+  LauncherWidgetsSdk,
+  LauncherWidgetSubscribeRequest,
+  LauncherWidgetSubscribeResponse,
+  LauncherWidgetUpdateLayoutRequest,
+  LauncherWidgetUpdateLayoutResponse,
+  LauncherWidgetWeatherCityOption,
+  LauncherWidgetWeatherLocation,
+  PluginLauncherWidgetActionPayload,
+  PluginLauncherWidgetOperationResult,
+  PluginLauncherWidgetPushSnapshotRequest,
+  PluginLauncherWidgetRegisterRequest,
+  PluginLauncherWidgetUnregisterRequest,
+  PluginLauncherWidgetVisibilityPayload,
+} from './sdk/domains/launcher-widgets'
+export {
   createSessionOrchestrationSdk,
   SessionOrchestrationEvents,
 } from './sdk/domains/session-orchestration'

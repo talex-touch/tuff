@@ -151,6 +151,11 @@
         "import": "./dist/core-box/index.mjs",
         "default": "./dist/core-box/index.mjs"
       },
+      "./core-box/launcher-widgets": {
+        "types": "./dist/core-box/launcher-widgets/index.d.mts",
+        "import": "./dist/core-box/launcher-widgets/index.mjs",
+        "default": "./dist/core-box/launcher-widgets/index.mjs"
+      },
       "./electron": {
         "types": "./dist/electron/index.d.mts",
         "import": "./dist/electron/index.mjs",
@@ -226,6 +231,11 @@
         "import": "./dist/plugin/sdk/clipboard.mjs",
         "default": "./dist/plugin/sdk/clipboard.mjs"
       },
+      "./plugin/sdk/launcher-widgets": {
+        "types": "./dist/plugin/sdk/launcher-widgets.d.mts",
+        "import": "./dist/plugin/sdk/launcher-widgets.mjs",
+        "default": "./dist/plugin/sdk/launcher-widgets.mjs"
+      },
       "./plugin/sdk/service": {
         "types": "./dist/plugin/sdk/service/index.d.mts",
         "import": "./dist/plugin/sdk/service/index.mjs",
@@ -295,6 +305,11 @@
         "types": "./dist/transport/sdk/domains/herdr.d.mts",
         "import": "./dist/transport/sdk/domains/herdr.mjs",
         "default": "./dist/transport/sdk/domains/herdr.mjs"
+      },
+      "./transport/sdk/domains/launcher-widgets": {
+        "types": "./dist/transport/sdk/domains/launcher-widgets.d.mts",
+        "import": "./dist/transport/sdk/domains/launcher-widgets.mjs",
+        "default": "./dist/transport/sdk/domains/launcher-widgets.mjs"
       },
       "./transport/sdk/domains/session-orchestration": {
         "types": "./dist/transport/sdk/domains/session-orchestration.d.mts",

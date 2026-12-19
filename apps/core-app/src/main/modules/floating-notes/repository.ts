@@ -9,9 +9,29 @@ import type {
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 
 export const MAX_NOTE_FILE_BYTES = 512 * 1024
 export const MAX_NOTES_COUNT = 1_000
+const MAX_SUMMARY_READ_BYTES = 16 * 1024
+
+interface NoteFileCandidate {
+  readonly id: string
+  readonly fileName: string
+  readonly canonicalFile: string
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly size: number
+  readonly ino: number
+}
+
+interface CachedNoteSummary {
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly size: number
+  readonly ino: number
+  readonly summary: FloatingNoteSummary
+}
 
 const SAFE_NOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/
 const MTIME_TOLERANCE_MS = 1
@@ -78,6 +98,7 @@ function buildSearchSnippet(content: string, queryLower: string): string {
 
 export class MarkdownNotesRepository {
   private notesDir: string
+  private readonly summaryCache = new Map<string, CachedNoteSummary>()
 
   constructor(notesDir: string) {
     this.notesDir = path.resolve(notesDir)
@@ -93,6 +114,7 @@ export class MarkdownNotesRepository {
       throw new Error('INVALID_NOTES_DIRECTORY')
     }
     this.notesDir = path.resolve(trimmed)
+    this.summaryCache.clear()
     return this.notesDir
   }
 
@@ -164,6 +186,116 @@ export class MarkdownNotesRepository {
     }
   }
 
+  private async statContainedCandidate(
+    canonicalRoot: string,
+    fileName: string
+  ): Promise<NoteFileCandidate | null> {
+    if (
+      !fileName.endsWith('.md') ||
+      fileName.startsWith('.') ||
+      fileName.includes('/') ||
+      fileName.includes('\\') ||
+      fileName.includes('\0')
+    ) {
+      return null
+    }
+    const id = fileName.slice(0, -3)
+    if (!SAFE_NOTE_ID_RE.test(id)) return null
+
+    const candidate = path.resolve(canonicalRoot, fileName)
+    if (!isWithinRoot(canonicalRoot, candidate)) {
+      return null
+    }
+    try {
+      const stat = await fs.lstat(candidate)
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_NOTE_FILE_BYTES) {
+        return null
+      }
+      const canonicalFile = await fs.realpath(candidate)
+      if (!isWithinRoot(canonicalRoot, canonicalFile)) {
+        return null
+      }
+      return {
+        id,
+        fileName,
+        canonicalFile,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        size: stat.size,
+        ino: stat.ino
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private async readNoteSummary(candidate: NoteFileCandidate): Promise<FloatingNoteSummary | null> {
+    const cached = this.summaryCache.get(candidate.canonicalFile)
+    if (
+      cached &&
+      cached.mtimeMs === candidate.mtimeMs &&
+      cached.ctimeMs === candidate.ctimeMs &&
+      cached.size === candidate.size &&
+      cached.ino === candidate.ino
+    ) {
+      return cached.summary
+    }
+
+    let handle: Awaited<ReturnType<typeof fs.open>> | null = null
+    try {
+      handle = await fs.open(
+        candidate.canonicalFile,
+        fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+      )
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.size > MAX_NOTE_FILE_BYTES) {
+        this.summaryCache.delete(candidate.canonicalFile)
+        return null
+      }
+
+      let raw = ''
+      if (stat.size > 0) {
+        const readLength = Math.min(stat.size, MAX_SUMMARY_READ_BYTES)
+        const buffer = Buffer.allocUnsafe(readLength)
+        let offset = 0
+        while (offset < readLength) {
+          const { bytesRead } = await handle.read(buffer, offset, readLength - offset, offset)
+          if (bytesRead <= 0) break
+          offset += bytesRead
+        }
+        const slice = buffer.subarray(0, offset)
+        raw = offset < stat.size ? new StringDecoder('utf8').write(slice) : slice.toString('utf8')
+        if (offset < stat.size && !raw.trim()) {
+          raw = await handle.readFile({ encoding: 'utf8' })
+        }
+      }
+
+      const { title, excerpt } = extractTitleAndExcerpt(raw, candidate.id)
+      const summary: FloatingNoteSummary = {
+        id: candidate.id,
+        fileName: candidate.fileName,
+        title,
+        excerpt,
+        updatedAt: Math.round(stat.mtimeMs),
+        mtimeMs: stat.mtimeMs,
+        byteLength: stat.size
+      }
+      this.summaryCache.set(candidate.canonicalFile, {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        size: stat.size,
+        ino: stat.ino,
+        summary
+      })
+      return summary
+    } catch {
+      this.summaryCache.delete(candidate.canonicalFile)
+      return null
+    } finally {
+      await handle?.close().catch(() => undefined)
+    }
+  }
+
   private async readNoteFile(
     canonicalRoot: string,
     fileName: string
@@ -186,15 +318,25 @@ export class MarkdownNotesRepository {
         return null
       }
       const { title, excerpt } = extractTitleAndExcerpt(raw, id)
-      return {
+      const summary: FloatingNoteSummary = {
         id,
         fileName,
         title,
         excerpt,
-        content: raw,
         updatedAt: Math.round(stat.mtimeMs),
         mtimeMs: stat.mtimeMs,
         byteLength
+      }
+      this.summaryCache.set(safeFile, {
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        size: stat.size,
+        ino: stat.ino,
+        summary
+      })
+      return {
+        ...summary,
+        content: raw
       }
     } catch {
       return null
@@ -212,6 +354,72 @@ export class MarkdownNotesRepository {
       await fs.unlink(tempPath).catch(() => undefined)
       throw error
     }
+  }
+
+  /**
+   * Stat-first bounded summary listing for high-frequency polling surfaces (e.g. CoreBox widgets).
+   * Preserves strict symlink/path-escape containment checks while opening only the newest top-K
+   * candidates and caching parsed summaries by `(canonicalPath, mtimeMs, ctimeMs, size, ino)` so
+   * repeated polls perform O(1) disk reads for unchanged files.
+   */
+  async listRecentSummaries(limit: number): Promise<FloatingNoteSummary[]> {
+    const safeLimit = Math.max(0, Math.min(MAX_NOTES_COUNT, Math.floor(limit)))
+    if (safeLimit === 0) return []
+
+    const canonicalRoot = await this.ensureRoot(false)
+    if (!canonicalRoot) return []
+
+    const entries = await fs.readdir(canonicalRoot, { withFileTypes: true })
+    const candidates: NoteFileCandidate[] = []
+    const livePaths = new Set<string>()
+
+    for (const entry of entries) {
+      if (candidates.length >= MAX_NOTES_COUNT) break
+      if (!entry.isFile() || entry.isSymbolicLink()) continue
+      if (!entry.name.endsWith('.md') || entry.name.startsWith('.')) continue
+      const candidate = await this.statContainedCandidate(canonicalRoot, entry.name)
+      if (!candidate) continue
+      candidates.push(candidate)
+      livePaths.add(candidate.canonicalFile)
+    }
+
+    for (const cachedPath of Array.from(this.summaryCache.keys())) {
+      if (!livePaths.has(cachedPath)) {
+        this.summaryCache.delete(cachedPath)
+      }
+    }
+
+    candidates.sort(
+      (left, right) =>
+        Math.round(right.mtimeMs) - Math.round(left.mtimeMs) ||
+        left.fileName.localeCompare(right.fileName)
+    )
+
+    const tieWindowCap = Math.max(safeLimit * 2, 16)
+    const summaries: FloatingNoteSummary[] = []
+    let cutoffUpdatedAt: number | null = null
+
+    for (const candidate of candidates) {
+      const candidateUpdatedAt = Math.round(candidate.mtimeMs)
+      if (
+        cutoffUpdatedAt !== null &&
+        (summaries.length >= tieWindowCap || candidateUpdatedAt < cutoffUpdatedAt)
+      ) {
+        break
+      }
+      const summary = await this.readNoteSummary(candidate)
+      if (!summary) continue
+      summaries.push(summary)
+      if (summaries.length === safeLimit) {
+        cutoffUpdatedAt = summary.updatedAt
+      }
+    }
+
+    return summaries
+      .sort(
+        (left, right) => right.updatedAt - left.updatedAt || left.title.localeCompare(right.title)
+      )
+      .slice(0, safeLimit)
   }
 
   async list(): Promise<FloatingNoteSummary[]> {
@@ -349,6 +557,7 @@ export class MarkdownNotesRepository {
     const safeFile = await this.resolveContainedFile(canonicalRoot, `${safeId}.md`, true)
     if (!safeFile) return false
     await fs.unlink(safeFile)
+    this.summaryCache.delete(safeFile)
     return true
   }
 

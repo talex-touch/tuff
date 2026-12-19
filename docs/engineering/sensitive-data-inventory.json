@@ -1,6 +1,6 @@
 {
   "schema": "talex.touch.sensitive-data-inventory/v1",
-  "updatedAt": "2026-12-15",
+  "updatedAt": "2026-12-19",
   "verificationCommand": "corepack pnpm privacy:inventory:verify",
   "entries": [
     {
@@ -564,6 +564,34 @@
         "packages/utils/transport/sdk/domains/session-orchestration.ts#symbol=SessionOrchestrationEvents",
         "apps/core-app/src/shared/beta-features.ts#symbol=isSessionOrchestrationEnabled",
         "apps/core-app/src/main/db/session-orchestration-schema.test.ts#test=applies full migration chain through 0060 idempotently with expected tables, columns, and indexes"
+      ]
+    },
+    {
+      "id": "launcher-widgets-local",
+      "classification": "behavioral-metadata",
+      "owner": "LauncherWidgetsModule/LocalWidgetConfigStore",
+      "storageLocations": [
+        "main SQLite app_config_entries: launcher-widgets-local (user-selected weather city coordinates and timezone, device-local flight number and optional HTTPS flight feed URL)",
+        "Main memory only: bounded weather forecast cache (max 16 locations, >= 15m TTL) and flight lookup LRU cache (max 128 entries, 5m match / 24h miss TTL)"
+      ],
+      "writers": [
+        "host-only LauncherWidgetEvents.setLocalConfig guarded by assertHostOwnedLauncherWidgets"
+      ],
+      "readers": [
+        "host-only LauncherWidgetEvents.getLocalConfig guarded by assertHostOwnedLauncherWidgets",
+        "main-owned WeatherService and FlightService adapters while CoreBox launcher widgets are visible"
+      ],
+      "exportPolicy": "local-only; excluded from cloud sync allowlist (SYNC_STORAGE_KEYS), StorageList, generic renderer storage projection, ordinary exports, portable secrets, and application logs",
+      "deletionPolicy": "clearing weather or flight via setLocalConfig({ weather: null }) or setLocalConfig({ flight: null }) durably clears the saved fields and invalidates in-memory weather/flight caches; app-data reset removes Main SQLite state",
+      "retentionPolicy": "persists only explicitly saved single weather location and single flight entry until cleared or overwritten; zero silent IP/GPS geolocation; in-memory forecast and flight caches clear on config mutation, LRU eviction, or module disposal",
+      "rendererExposure": "host-only Settings Gallery reads and updates local weather/flight config via LauncherWidgetEvents.{getLocalConfig,setLocalConfig}; CoreBox receives only declarative weather/flight widget snapshots while visible; generic StorageEvents.app.{get,getVersioned} return empty and StorageEvents.app.{set,save,delete} reject with LAUNCHER_WIDGETS_HOST_ONLY; plugins denied at the transport boundary",
+      "portable": false,
+      "migrationStatus": "additive SQLite host-only config key; excluded from StorageList and cloud sync allowlist; no localStorage or legacy JSON fallback",
+      "evidence": [
+        "apps/core-app/src/main/modules/launcher-widgets/local-widget-config-store.ts#symbol=LocalWidgetConfigStore",
+        "apps/core-app/src/main/modules/launcher-widgets/coordinator.ts#symbol=assertHostOwnedLauncherWidgets",
+        "apps/core-app/src/main/modules/storage/main-storage-registry.ts#symbol=LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY",
+        "apps/core-app/src/main/modules/launcher-widgets/local-widget-config-store.test.ts#test=redacts launcher-widgets-local on generic storage reads and rejects generic mutations"
       ]
     }
   ]

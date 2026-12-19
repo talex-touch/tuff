@@ -48,6 +48,7 @@ import { extensionLoaderModule } from './modules/extension-loader'
 import { fileProtocolModule } from './modules/file-protocol'
 import { flowBusModule } from './modules/flow-bus'
 import { shortcutModule } from './modules/global-shortcon'
+import { launcherWidgetsModule } from './modules/launcher-widgets'
 import { nativeCapabilitiesModule } from './modules/native-capabilities'
 import { networkModule } from './modules/network'
 import { notificationModule } from './modules/notification'
@@ -305,8 +306,9 @@ const tier1CoreModules = [
   pluginLogModule,
   flowBusModule, // Flow Transfer system - after plugin module
   divisionBoxModule,
-  // CoreBox renderers subscribe during window creation; Clipboard stream handlers must exist first.
+  // CoreBox renderers subscribe during window creation; Clipboard & LauncherWidgets handlers must exist first.
   clipboardModule,
+  launcherWidgetsModule,
   coreBoxModule,
   addonOpenerModule,
   privacyLifecycleModule,

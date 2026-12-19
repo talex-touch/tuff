@@ -46,6 +46,7 @@ Usage 单写者、Nexus 同步原子批处理和 Trellis 任务/文档收敛三�
 - [`design/README.md`](./design/README.md)：CoreBox / Nexus 设计文档、资产索引与 [33 章节设计概念工程哲学手册](./design/concepts/README.md)。
 - [`marketing/promo-video/README.md`](./marketing/promo-video/README.md)：宣传片工具包（HTML/GSAP 复刻 CoreBox、逐帧渲染、合成配乐），含 v2.4.14 X 宣传片源稿。
 - [`plan-prd/03-features/voice-provider-cloud-pack-prd.md`](./plan-prd/03-features/voice-provider-cloud-pack-prd.md)：签名 + A256GCM 语音 Provider Catalog、登录态每包密钥分发、当前实施状态与 P3 运行时阻塞。
+- [`plan-prd/03-features/corebox-launcher-widgets-prd.md`](./plan-prd/03-features/corebox-launcher-widgets-prd.md)：CoreBox 启动器顶栏小组件行、Unified Launcher Widgets SDK 与设置画廊 PRD。
 
 ### 3. 工程交接与审计层
 

@@ -27,6 +27,7 @@ export * from "./flow";
 export * from "./hooks/index";
 export * from "./intelligence";
 export * from "./language";
+export * from "./launcher-widgets";
 export * from "./localization";
 export * from "./language";
 export * from "./network";

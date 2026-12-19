@@ -37,7 +37,8 @@ const appSettingMock = vi.hoisted(() => ({
     browserWorkspace: false,
     herdrRuntime: true,
     secretVault: false,
-    sessionOrchestration: false
+    sessionOrchestration: false,
+    coreBoxWidgets: false
   },
   herdrCore: {
     autoStart: true,
@@ -116,6 +117,7 @@ describe('SettingBetaFeatures', () => {
     appSettingMock.betaFeatures.herdrRuntime = true
     appSettingMock.betaFeatures.secretVault = false
     appSettingMock.betaFeatures.sessionOrchestration = false
+    appSettingMock.betaFeatures.coreBoxWidgets = false
     appSettingMock.herdrCore.autoStart = true
     appSettingMock.herdrCore.socketPath = ''
     appSettingMock.herdrCore.session = 'default'
@@ -136,10 +138,12 @@ describe('SettingBetaFeatures', () => {
     expect(wrapper.find('[data-testid="beta-feature-herdr-runtime"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="beta-feature-secret-vault"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="beta-feature-session-orchestration"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="beta-feature-corebox-widgets"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('settings.betaFeatures.browserWorkspace.title')
     expect(wrapper.text()).toContain('settings.betaFeatures.herdrRuntime.title')
     expect(wrapper.text()).toContain('settings.betaFeatures.secretVault.title')
     expect(wrapper.text()).toContain('settings.betaFeatures.sessionOrchestration.title')
+    expect(wrapper.text()).toContain('settings.betaFeatures.coreBoxWidgets.title')
   })
 
   it('updates appSetting.betaFeatures.browserWorkspace, herdrRuntime, secretVault, and sessionOrchestration when toggled', async () => {
@@ -157,14 +161,19 @@ describe('SettingBetaFeatures', () => {
     const orchSwitch = switches.find(
       (comp) => comp.attributes('data-testid') === 'beta-feature-session-orchestration'
     )
+    const widgetsSwitch = switches.find(
+      (comp) => comp.attributes('data-testid') === 'beta-feature-corebox-widgets'
+    )
 
     expect(browserSwitch).toBeDefined()
     expect(herdrSwitch).toBeDefined()
     expect(vaultSwitch).toBeDefined()
     expect(orchSwitch).toBeDefined()
+    expect(widgetsSwitch).toBeDefined()
     expect(herdrSwitch!.props('modelValue')).toBe(true)
     expect(vaultSwitch!.props('modelValue')).toBe(false)
     expect(orchSwitch!.props('modelValue')).toBe(false)
+    expect(widgetsSwitch!.props('modelValue')).toBe(false)
 
     browserSwitch!.vm.$emit('update:modelValue', true)
     await flushPromises()
@@ -181,6 +190,10 @@ describe('SettingBetaFeatures', () => {
     orchSwitch!.vm.$emit('update:modelValue', true)
     await flushPromises()
     expect(appSettingMock.betaFeatures.sessionOrchestration).toBe(true)
+
+    widgetsSwitch!.vm.$emit('update:modelValue', true)
+    await flushPromises()
+    expect(appSettingMock.betaFeatures.coreBoxWidgets).toBe(true)
   })
 
   it('renders live herdr connection status pills across all connection and ownership states', async () => {

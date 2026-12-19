@@ -32,6 +32,7 @@ P0 稳定化三项均已关闭：
 - [`../engineering/security-hardening-handoff-2026-07-15.md`](../engineering/security-hardening-handoff-2026-07-15.md)：安全加固交接。
 - [Search & Cross-Platform Audit](../engineering/reports/search-crossplatform-audit.md)：搜索/跨平台 backlog（活审计）。
 - [`03-features/window-switcher-plugin-todo.md`](./03-features/window-switcher-plugin-todo.md)：窗口切换插件的宿主契约、跨平台边界与实施 TODO。
+- [`03-features/corebox-launcher-widgets-prd.md`](./03-features/corebox-launcher-widgets-prd.md)：CoreBox 启动器顶栏小组件行、Unified Launcher Widgets SDK 与跨平台契约 PRD。
 
 ## Evidence 入口
 

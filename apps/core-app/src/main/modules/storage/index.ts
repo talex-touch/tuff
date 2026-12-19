@@ -22,6 +22,7 @@ import { databaseModule } from '../database'
 import {
   BROWSER_WORKSPACE_STORAGE_KEY,
   BROWSER_CONNECTIONS_STORAGE_KEY,
+  LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY,
   mainStorageRegistry,
   omitMainOwnedAuthSettings,
   preserveMainOwnedAuthSettings,
@@ -465,7 +466,11 @@ export class StorageModule extends BaseModule {
   }
 
   private projectConfigForRenderer(name: string, value: object): object {
-    if (name === BROWSER_WORKSPACE_STORAGE_KEY || name === BROWSER_CONNECTIONS_STORAGE_KEY)
+    if (
+      name === BROWSER_WORKSPACE_STORAGE_KEY ||
+      name === BROWSER_CONNECTIONS_STORAGE_KEY ||
+      name === LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY
+    )
       return {}
     if (name === StorageList.APP_SETTING) {
       return omitMainOwnedAuthSettings(value)
@@ -546,6 +551,8 @@ export class StorageModule extends BaseModule {
           request.key === BROWSER_CONNECTIONS_STORAGE_KEY
         )
           throw new Error('BROWSER_HOST_ONLY')
+        if (request.key === LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY)
+          throw new Error('LAUNCHER_WIDGETS_HOST_ONLY')
         if (this.containsProviderCredential(request.key, request.value)) {
           storageLog.warn('Rejected plaintext credential in Intelligence config storage set')
           return
@@ -571,6 +578,8 @@ export class StorageModule extends BaseModule {
           request.key === BROWSER_CONNECTIONS_STORAGE_KEY
         )
           throw new Error('BROWSER_HOST_ONLY')
+        if (request.key === LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY)
+          throw new Error('LAUNCHER_WIDGETS_HOST_ONLY')
         const payload = this.preserveMainOwnedAppSettingsFromRenderer(
           request.key,
           typeof request.content === 'string' ? request.content : request.value
@@ -658,6 +667,8 @@ export class StorageModule extends BaseModule {
           request.key === BROWSER_CONNECTIONS_STORAGE_KEY
         )
           throw new Error('BROWSER_HOST_ONLY')
+        if (request.key === LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY)
+          throw new Error('LAUNCHER_WIDGETS_HOST_ONLY')
         if (request.key === StorageList.APP_SETTING) {
           return
         }

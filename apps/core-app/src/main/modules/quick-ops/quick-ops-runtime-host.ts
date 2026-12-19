@@ -72,12 +72,24 @@ export class QuickOpsRuntimeHost {
     return this.sessions.startKeepAwake(durationMs)
   }
 
+  extendKeepAwake(durationMs: number) {
+    return this.sessions.extendKeepAwake(durationMs)
+  }
+
   startSystemAwake(durationMs?: number) {
     return this.sessions.startSystemAwake(durationMs)
   }
 
+  extendSystemAwake(durationMs: number) {
+    return this.sessions.extendSystemAwake(durationMs)
+  }
+
   startTimer(durationMs?: number) {
     return this.sessions.startTimer(durationMs)
+  }
+
+  extendTimer(durationMs: number) {
+    return this.sessions.extendTimer(durationMs)
   }
 
   pauseTimer() {
@@ -112,6 +124,10 @@ export class QuickOpsRuntimeHost {
 
   resumePomodoro() {
     return this.sessions.resumePomodoro()
+  }
+
+  extendPomodoro(durationMs: number) {
+    return this.sessions.extendPomodoro(durationMs)
   }
 
   startScreenClean(durationMs?: number, screenMode?: QuickOpsScreenCleanMode) {

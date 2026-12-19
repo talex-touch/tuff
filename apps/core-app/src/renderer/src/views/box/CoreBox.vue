@@ -9,6 +9,14 @@ import type {
 import type { ComponentPublicInstance } from 'vue'
 import type { IBoxOptions } from '../../modules/box/adapter'
 import type { IClipboardOptions } from '../../modules/box/adapter/hooks/types'
+import type {
+  CoreBoxFocusZone,
+  CoreBoxFooterWidgetContext,
+  CoreBoxWidgetKeyboardController,
+  CoreBoxWidgetMetaExecutePayload,
+  CoreBoxWidgetMetaRequest,
+  CoreBoxWidgetRowExposed
+} from './widgets/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents, FlowEvents } from '@talex-touch/utils/transport/events'
 import { MetaOverlayEvents } from '@talex-touch/utils/transport/events/meta-overlay'
@@ -39,7 +47,7 @@ import { isDivisionBoxMode, windowState } from '~/modules/hooks/core-box'
 import { BoxMode } from '../../modules/box/adapter'
 import { useChannel } from '../../modules/box/adapter/hooks/useChannel'
 import { useFocus } from '../../modules/box/adapter/hooks/useFocus'
-import { useKeyboard } from '../../modules/box/adapter/hooks/useKeyboard'
+import { hasCoreBoxAttachment, useKeyboard } from '../../modules/box/adapter/hooks/useKeyboard'
 import { useMotionGate } from '../../modules/box/adapter/hooks/useMotionGate'
 import {
   captureFlipSnapshot,
@@ -55,6 +63,8 @@ import { CoreBoxResultList, TuffItemAddon } from './corebox-result-list-loader'
 import { resolveCoreBoxCompletionDisplay } from './completion-display'
 import { devLog } from '~/utils/dev-log'
 import { useI18n } from 'vue-i18n'
+import { isCoreBoxWidgetsEnabled } from '../../../../shared/beta-features'
+import { resolveMetaOverlayWindowHeight } from '../../../../shared/meta-overlay-geometry'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
 
 const PLUGIN_ENTITY_STATES = new Set([
@@ -131,6 +141,9 @@ const CoreBoxRender = defineAsyncComponent(() =>
 )
 const CoreBoxMetaDrawer = defineAsyncComponent(() =>
   import('./CoreBoxMetaDrawer.vue').then((m) => m.default)
+)
+const CoreBoxWidgetRow = defineAsyncComponent(() =>
+  import('./widgets/CoreBoxWidgetRow.vue').then((m) => m.default)
 )
 const PluginEmptyState = defineAsyncComponent(() =>
   import('~/components/render/PluginEmptyState.vue').then((m) => m.default)
@@ -223,6 +236,17 @@ const addonType = ref<'preview' | 'plugin' | 'detail' | undefined>(undefined)
 const pluginUiState = shallowRef<CoreBoxPluginUiStatePayload | null>(null)
 const hasPreview = computed(() => Boolean(addonType.value))
 const hasDeclarativeOverlay = ref(false)
+const COREBOX_WIDGET_ROW_HEIGHT = 92
+const WIDGET_META_FALLBACK_PANEL_HEIGHT = 360
+const focusZone = ref<CoreBoxFocusZone>('results')
+const widgetRowRef = ref<CoreBoxWidgetRowExposed | null>(null)
+const focusedFooterWidget = shallowRef<CoreBoxFooterWidgetContext | null>(null)
+const widgetMetaVisible = ref(false)
+const widgetMetaRequest = shallowRef<CoreBoxWidgetMetaRequest | null>(null)
+const widgetMetaPanelHeight = ref(0)
+const widgetRowHeight = ref(0)
+const hasWidgetFooter = ref(false)
+const widgetMetaMinWindowHeight = ref(0)
 
 const {
   searchVal,
@@ -242,7 +266,13 @@ const {
   deactivateProvider,
   deactivateAllProviders
   // cancelSearch
-} = useSearch(boxOptions, clipboardOptions, { hasPreview, hasDeclarativeOverlay })
+} = useSearch(boxOptions, clipboardOptions, {
+  hasPreview,
+  hasDeclarativeOverlay,
+  widgetRowHeight,
+  hasWidgetFooter,
+  minWindowHeight: widgetMetaMinWindowHeight
+})
 
 // The searching cue waits for the current query's first rows. Once they are up, the deferred layer
 // (the files) still gathering gets the quieter settling status instead (useSearch).
@@ -713,6 +743,32 @@ function setItemRef(el: Element | ComponentPublicInstance | null, index: number)
   }
 }
 
+const widgetKeyboardController: CoreBoxWidgetKeyboardController = {
+  isWidgetRowVisible: () => widgetRowHeight.value > 0,
+  focusZone,
+  getFocusedCardId: () => widgetRowRef.value?.getFocusedCardId() ?? null,
+  enterFromResults: (preferredColumnFraction?: number) => {
+    if (widgetRowHeight.value <= 0) return false
+    if (widgetRowRef.value) {
+      return widgetRowRef.value.enterFromResults(preferredColumnFraction)
+    }
+    focusZone.value = 'widgets'
+    return true
+  },
+  exitToResults: () => {
+    if (widgetRowRef.value) {
+      widgetRowRef.value.exitToResults()
+    } else {
+      focusZone.value = 'results'
+    }
+  },
+  stepCard: (delta) => widgetRowRef.value?.stepCard(delta) ?? false,
+  runPrimaryAction: () => widgetRowRef.value?.runPrimaryAction(),
+  resizeFocusedCard: (delta) => widgetRowRef.value?.resizeFocusedCard(delta),
+  cycleFocusedCardPage: (delta) => widgetRowRef.value?.cycleFocusedCardPage(delta),
+  openFocusedCardMeta: () => widgetRowRef.value?.openFocusedCardMeta()
+}
+
 const { scrollActiveItemIntoView, openMetaOverlay } = useKeyboard(
   boxOptions,
   res,
@@ -727,7 +783,8 @@ const { scrollActiveItemIntoView, openMetaOverlay } = useKeyboard(
   activeActivations,
   handlePaste,
   itemRefs,
-  handleDeactivateProvider
+  handleDeactivateProvider,
+  widgetKeyboardController
 )
 useChannel(boxOptions, searchVal)
 
@@ -737,10 +794,10 @@ const { focusWindowAndInput, focusInput, getSummonId } = useFocus({
 })
 
 function focusCoreBoxInput(): void {
-  if (!shouldShowInput.value || inlineMetaVisible.value) return
+  if (!shouldShowInput.value || inlineMetaVisible.value || widgetMetaVisible.value) return
 
   void nextTick(() => {
-    if (!shouldShowInput.value || inlineMetaVisible.value) return
+    if (!shouldShowInput.value || inlineMetaVisible.value || widgetMetaVisible.value) return
     const owner = getSummonId()
     focusInput(owner)
   })
@@ -913,10 +970,58 @@ const unregInlineMetaHide = transport.on(MetaOverlayEvents.ui.hide, () => {
 })
 
 function handleInlineMetaPageChange(report: MetaPageChangeRequest): void {
+  if (widgetMetaVisible.value) {
+    if (
+      typeof report?.desiredPanelHeight === 'number' &&
+      Number.isFinite(report.desiredPanelHeight)
+    ) {
+      widgetMetaPanelHeight.value = report.desiredPanelHeight
+    }
+    return
+  }
   void transport.send(MetaOverlayEvents.ui.page, report).catch(() => {})
 }
 
+function closeWidgetMetaDrawer(): void {
+  widgetMetaVisible.value = false
+  widgetMetaRequest.value = null
+  widgetMetaPanelHeight.value = 0
+  focusCoreBoxInput()
+}
+
+function handleOpenWidgetMetaDrawer(request: CoreBoxWidgetMetaRequest): void {
+  if (isDivisionBox.value || isUIMode.value) return
+  inlineMetaVisible.value = false
+  inlineMetaRequest.value = null
+  widgetMetaRequest.value = request
+  widgetMetaPanelHeight.value = WIDGET_META_FALLBACK_PANEL_HEIGHT
+  widgetMetaVisible.value = true
+}
+
+function handleWidgetMetaExecute(payload: CoreBoxWidgetMetaExecutePayload): void {
+  closeWidgetMetaDrawer()
+  void widgetRowRef.value?.executeMetaAction(payload)
+}
+
+function handleManageWidgets(): void {
+  closeWidgetMetaDrawer()
+  void loadSecondaryActions().then((mod) =>
+    mod.navigateFromCoreBox(transport, '/setting/general?panel=widgets')
+  )
+}
+
+function handleWidgetFocusZoneChange(zone: CoreBoxFocusZone): void {
+  focusZone.value = zone
+  if (zone === 'results') {
+    focusedFooterWidget.value = null
+  }
+}
+
 function handleInlineMetaClose(): void {
+  if (widgetMetaVisible.value) {
+    closeWidgetMetaDrawer()
+    return
+  }
   inlineMetaVisible.value = false
   inlineMetaRequest.value = null
   void transport.send(MetaOverlayEvents.ui.hide).catch(() => {})
@@ -1046,11 +1151,19 @@ async function handleTogglePin(): Promise<void> {
 }
 
 function handleItemTrigger(index: number, item: TuffItem): void {
+  const wasWidgetFocus = focusZone.value === 'widgets'
+  if (wasWidgetFocus) {
+    widgetKeyboardController.exitToResults()
+    handleWidgetFocusZoneChange('results')
+  }
+
   if (item.kind === 'file') {
-    if (boxOptions.focus !== index) {
+    if (wasWidgetFocus || boxOptions.focus !== index) {
       boxOptions.focus = index
       return
     }
+  } else if (wasWidgetFocus) {
+    boxOptions.focus = index
   }
 
   handleExecute(item)
@@ -1287,6 +1400,10 @@ async function handlePluginEntityAction(
 
 /** Clicking the unified footer's primary ↵ button runs the exact same path as pressing Enter. */
 function handleFooterPrimaryAction(): void {
+  if (focusZone.value === 'widgets') {
+    widgetRowRef.value?.runPrimaryAction()
+    return
+  }
   const target = widgetItemToRender.value ?? activeItem.value
   if (!target) return
   if (addonType.value === 'plugin') {
@@ -1301,9 +1418,19 @@ function handleFooterPrimaryAction(): void {
 
 /** Clicking the unified footer's ⌘K button opens MetaOverlay via the same path as the shortcut. */
 function handleFooterOpenActions(): void {
+  if (focusZone.value === 'widgets') {
+    widgetRowRef.value?.openFocusedCardMeta()
+    return
+  }
   const target = widgetItemToRender.value ?? activeItem.value ?? null
   if (!target) return
   openMetaOverlay?.(target)
+}
+
+function handleFooterCycleWidgetPage(): void {
+  if (focusZone.value === 'widgets') {
+    widgetRowRef.value?.cycleFocusedCardPage(1)
+  }
 }
 
 /**
@@ -1409,6 +1536,13 @@ watch(
 
 function expectFreshResults(): void {
   resultsQuery = null
+  focusZone.value = 'results'
+  focusedFooterWidget.value = null
+  if (widgetMetaVisible.value) {
+    widgetMetaVisible.value = false
+    widgetMetaRequest.value = null
+    widgetMetaPanelHeight.value = 0
+  }
 }
 onMounted(() => window.addEventListener('corebox:shown', expectFreshResults))
 onBeforeUnmount(() => window.removeEventListener('corebox:shown', expectFreshResults))
@@ -1418,8 +1552,88 @@ async function handleDeactivateProvider(id?: string): Promise<void> {
   await focusWindowAndInput()
 }
 
+const shouldShowWidgetRow = computed(() => {
+  if (!isCoreBoxWidgetsEnabled(appSetting)) return false
+  if (isDivisionBox.value) return false
+  const widgetSettings = appSetting.coreBox?.widgets
+  if (!widgetSettings || widgetSettings.hidden === true) return false
+  if (!Array.isArray(widgetSettings.cards) || widgetSettings.cards.length === 0) return false
+  if (searchVal.value.trim() !== '') return false
+  if (
+    activeActivations.value?.length ||
+    isUIMode.value ||
+    isWidgetMode.value ||
+    showDeclarativeOverlayView.value
+  ) {
+    return false
+  }
+  if (hasCoreBoxAttachment(boxOptions, clipboardOptions)) return false
+  return true
+})
+
+watch(
+  shouldShowWidgetRow,
+  (visible) => {
+    widgetRowHeight.value = visible ? COREBOX_WIDGET_ROW_HEIGHT : 0
+    if (!visible) {
+      if (focusZone.value !== 'results') {
+        focusZone.value = 'results'
+        if (res.value.length > 0) {
+          boxOptions.focus = 0
+        }
+      }
+      focusedFooterWidget.value = null
+      if (widgetMetaVisible.value) {
+        widgetMetaVisible.value = false
+        widgetMetaRequest.value = null
+        widgetMetaPanelHeight.value = 0
+      }
+    }
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+watch(
+  [() => focusZone.value, () => focusedFooterWidget.value],
+  ([zone, widget]) => {
+    hasWidgetFooter.value = zone === 'widgets' && Boolean(widget)
+  },
+  { immediate: true, flush: 'sync' }
+)
+
+watch(
+  [widgetMetaVisible, widgetMetaRequest, widgetMetaPanelHeight],
+  ([visible, req, panelHeight]) => {
+    if (!visible || !req) {
+      widgetMetaMinWindowHeight.value = 0
+      return
+    }
+    const desired = panelHeight > 0 ? panelHeight : WIDGET_META_FALLBACK_PANEL_HEIGHT
+    widgetMetaMinWindowHeight.value =
+      resolveMetaOverlayWindowHeight({
+        anchor: req.anchor,
+        desiredPanelHeight: desired
+      }) ?? 0
+  },
+  { immediate: true, flush: 'sync' }
+)
+
 const shouldShowResultArea = computed(
-  () => !isUIMode.value && (res.value.length > 0 || showDeclarativeOverlayView.value)
+  () =>
+    !isUIMode.value &&
+    (shouldShowWidgetRow.value || res.value.length > 0 || showDeclarativeOverlayView.value)
+)
+
+const shouldShowResultBody = computed(
+  () => res.value.length > 0 || showDeclarativeOverlayView.value || isWidgetMode.value
+)
+
+const footerDisplay = computed(
+  () =>
+    !showDeclarativeOverlayView.value &&
+    (isWidgetMode.value ||
+      res.value.length > 0 ||
+      (focusZone.value === 'widgets' && Boolean(focusedFooterWidget.value)))
 )
 
 /**
@@ -1544,7 +1758,10 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
     class="CoreBox-Wrapper"
     :class="[
       { 'CoreBox-Wrapper--division-no-header': isDivisionBox && !showDivisionBoxHeader },
-      { 'CoreBox-Wrapper--meta-fill': metaPanelFill },
+      {
+        'CoreBox-Wrapper--meta-fill':
+          metaPanelFill || (widgetMetaVisible && widgetMetaMinWindowHeight > 0)
+      },
       { 'CoreBox-Wrapper--meta-blur': metaPanelBlur }
     ]"
   >
@@ -1604,102 +1821,117 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
     >
       <!-- Hide result area when plugin UI view is attached -->
       <template v-if="shouldShowResultArea">
-        <div
-          class="CoreBoxRes-Main"
-          :class="{
-            compressed: !!addonType && !isWidgetMode,
-            'CoreBoxRes-Main--widget': isWidgetMode
-          }"
-        >
-          <div v-if="isWidgetMode" class="CoreBoxRes-Widget">
-            <CoreBoxRender
-              v-if="widgetItemToRender"
-              :key="`widget-${widgetItemToRender.id}`"
-              :active="boxOptions.focus === 0"
-              :item="widgetItemToRender"
-              :index="0"
-              class="CoreBoxRender-Widget"
-              @trigger="handleItemTrigger(0, widgetItemToRender)"
-              @host-action="handleWidgetHostAction($event, widgetItemToRender)"
-            />
-          </div>
-          <PluginFormView
-            v-else-if="activePluginForm"
-            :form="activePluginForm"
-            :plugin-name="activePluginMeta.pluginName || ''"
-            :feature-id="activePluginMeta.featureId"
-            @submitted="handleDeclarativeFormSubmitted"
-            @cancel="handleDeclarativeFormCancel"
-          />
-          <PluginEmptyState
-            v-else-if="activePluginEmptyState"
-            :empty-state="activePluginEmptyState"
-            :plugin-name="activePluginMeta.pluginName"
-            :feature-id="activePluginMeta.featureId"
-            @action="handleDeclarativeEmptyAction"
-            @permission-granted="handleDeclarativeEmptyResolved"
-            @setup-complete="handleDeclarativeEmptyResolved"
-          />
-          <TxScroll
-            v-else
-            ref="scrollbar"
-            no-padding
-            class="scroll-area"
-            :native="isMac"
-            :native-auto-fallback="!isMac"
+        <CoreBoxWidgetRow
+          v-if="shouldShowWidgetRow"
+          ref="widgetRowRef"
+          :active="shouldShowWidgetRow"
+          :focus-zone="focusZone"
+          :should-animate="shouldAnimate"
+          @update:focus-zone="handleWidgetFocusZoneChange"
+          @update:footer-widget="focusedFooterWidget = $event"
+          @open-meta="handleOpenWidgetMetaDrawer"
+          @close-corebox="handleExit"
+          @manage-widgets="handleManageWidgets"
+        />
+        <div v-if="shouldShowResultBody" class="CoreBoxRes-Body">
+          <div
+            class="CoreBoxRes-Main"
+            :class="{
+              compressed: !!addonType && !isWidgetMode,
+              'CoreBoxRes-Main--widget': isWidgetMode
+            }"
           >
-            <div
-              ref="scrollContentRef"
-              class="CoreBoxRes-ScrollContent"
-              :class="{ 'has-footer': !!res.length }"
-            >
-              <BoxGrid
-                v-if="isGridMode"
-                key="grid"
-                :class="{ 'result-layout-motion': resultTransitionEnabled }"
-                :items="res"
-                :layout="effectiveLayout"
-                :focus="boxOptions.focus"
-                :compact="!!addonType"
-                :available-width="gridAvailableWidth"
-                :register-item="setItemRef"
-                @select="handleGridSelect"
-                @update:visible-columns="handleGridColumnsChange"
-              />
-              <CoreBoxResultList
-                v-else
-                ref="resultListRef"
-                key="list"
-                :items="res"
-                :focus="boxOptions.focus"
-                :compact="!!addonType"
-                :result-transition-enabled="resultTransitionEnabled"
-                :list-flip-enabled="listFlipEnabled"
-                :stagger-enabled="listItemStaggerEnabled"
-                :new-item-ids="newItemIds"
-                :active-plugin-name="activePluginMeta.pluginName"
-                :should-animate="shouldAnimate"
-                :get-viewport-el="getScrollViewportEl"
-                :get-pointer-idle-host="getWrapperEl"
-                :register-item="setItemRef"
-                @trigger="handleItemTrigger"
+            <div v-if="isWidgetMode" class="CoreBoxRes-Widget">
+              <CoreBoxRender
+                v-if="widgetItemToRender"
+                :key="`widget-${widgetItemToRender.id}`"
+                :active="boxOptions.focus === 0"
+                :item="widgetItemToRender"
+                :index="0"
+                class="CoreBoxRender-Widget"
+                @trigger="handleItemTrigger(0, widgetItemToRender)"
+                @host-action="handleWidgetHostAction($event, widgetItemToRender)"
               />
             </div>
-          </TxScroll>
+            <PluginFormView
+              v-else-if="activePluginForm"
+              :form="activePluginForm"
+              :plugin-name="activePluginMeta.pluginName || ''"
+              :feature-id="activePluginMeta.featureId"
+              @submitted="handleDeclarativeFormSubmitted"
+              @cancel="handleDeclarativeFormCancel"
+            />
+            <PluginEmptyState
+              v-else-if="activePluginEmptyState"
+              :empty-state="activePluginEmptyState"
+              :plugin-name="activePluginMeta.pluginName"
+              :feature-id="activePluginMeta.featureId"
+              @action="handleDeclarativeEmptyAction"
+              @permission-granted="handleDeclarativeEmptyResolved"
+              @setup-complete="handleDeclarativeEmptyResolved"
+            />
+            <TxScroll
+              v-else
+              ref="scrollbar"
+              no-padding
+              class="scroll-area"
+              :native="isMac"
+              :native-auto-fallback="!isMac"
+            >
+              <div
+                ref="scrollContentRef"
+                class="CoreBoxRes-ScrollContent"
+                :class="{ 'has-footer': !!res.length }"
+              >
+                <BoxGrid
+                  v-if="isGridMode"
+                  key="grid"
+                  :class="{ 'result-layout-motion': resultTransitionEnabled }"
+                  :items="res"
+                  :layout="effectiveLayout"
+                  :focus="focusZone === 'widgets' ? -1 : boxOptions.focus"
+                  :compact="!!addonType"
+                  :available-width="gridAvailableWidth"
+                  :register-item="setItemRef"
+                  @select="handleGridSelect"
+                  @update:visible-columns="handleGridColumnsChange"
+                />
+                <CoreBoxResultList
+                  v-else
+                  ref="resultListRef"
+                  key="list"
+                  :items="res"
+                  :focus="focusZone === 'widgets' ? -1 : boxOptions.focus"
+                  :compact="!!addonType"
+                  :result-transition-enabled="resultTransitionEnabled"
+                  :list-flip-enabled="listFlipEnabled"
+                  :stagger-enabled="listItemStaggerEnabled"
+                  :new-item-ids="newItemIds"
+                  :active-plugin-name="activePluginMeta.pluginName"
+                  :should-animate="shouldAnimate"
+                  :get-viewport-el="getScrollViewportEl"
+                  :get-pointer-idle-host="getWrapperEl"
+                  :register-item="setItemRef"
+                  @trigger="handleItemTrigger"
+                />
+              </div>
+            </TxScroll>
+          </div>
+          <TuffItemAddon
+            :type="addonType"
+            :item="addonItem"
+            :search-query="searchVal"
+            :has-footer="footerOnScreen"
+            @open-item="handlePreviewOpen"
+            @open-with="handlePreviewOpenWith"
+            @run-feature="handleRunPluginEntityFeature"
+          />
         </div>
-        <TuffItemAddon
-          :type="addonType"
-          :item="addonItem"
-          :search-query="searchVal"
-          :has-footer="footerOnScreen"
-          @open-item="handlePreviewOpen"
-          @open-with="handlePreviewOpenWith"
-          @run-feature="handleRunPluginEntityFeature"
-        />
         <CoreBoxFooter
           ref="footerRef"
-          :display="!showDeclarativeOverlayView && (isWidgetMode || !!res.length)"
+          :display="footerDisplay"
           :item="widgetItemToRender ?? activeItem ?? null"
+          :focused-widget="focusZone === 'widgets' ? focusedFooterWidget : null"
           :active-activations="activeActivations"
           :result-count="res.length"
           :is-recommendation="!searchVal && !activeActivations?.length"
@@ -1711,19 +1943,22 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
           :class="['CoreBoxFooter-Sticky', { 'CoreBoxFooter-Widget': isWidgetMode }]"
           @primary-action="handleFooterPrimaryAction"
           @open-actions="handleFooterOpenActions"
+          @cycle-widget-page="handleFooterCycleWidgetPage"
           @plugin-action="handlePluginEntityAction($event, widgetItemToRender ?? activeItem)"
         />
       </template>
     </div>
 
     <CoreBoxMetaDrawer
-      v-if="inlineMetaVisible"
-      :visible="inlineMetaVisible"
-      :request="inlineMetaRequest"
+      v-if="inlineMetaVisible || widgetMetaVisible"
+      :visible="inlineMetaVisible || widgetMetaVisible"
+      :request="inlineMetaVisible ? inlineMetaRequest : null"
+      :widget-request="widgetMetaVisible ? widgetMetaRequest : null"
       :should-animate="shouldAnimate"
       @close="handleInlineMetaClose"
       @page-change="handleInlineMetaPageChange"
       @execute="handleInlineMetaExecute"
+      @widget-execute="handleWidgetMetaExecute"
     />
   </div>
 </template>
@@ -1892,7 +2127,7 @@ div.CoreBoxRes {
   position: absolute;
   display: none;
 
-  flex-direction: row;
+  flex-direction: column;
 
   top: 56px;
 
@@ -1903,6 +2138,15 @@ div.CoreBoxRes {
   border-top: 1px solid var(--tx-border-color);
   @include corebox-corners(bottom);
 
+  .CoreBoxRes-Body {
+    display: flex;
+    flex-direction: row;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
   // No width transition: the column switches in one layout pass and the FLIP above moves what is
   // in it. Animating the width re-laid out every row and the preview image per frame.
   .CoreBoxRes-Main {
@@ -1910,6 +2154,7 @@ div.CoreBoxRes {
     display: flex;
     flex-direction: column;
     width: 100%;
+    min-height: 0;
   }
 
   .CoreBoxRes-Main.compressed {

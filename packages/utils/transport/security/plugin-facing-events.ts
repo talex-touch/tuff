@@ -17,6 +17,7 @@ import {
   intelligenceContextEvents,
   intelligenceKnowledgeEvents,
 } from '../sdk/domains/intelligence'
+import { PluginLauncherWidgetEvents } from '../sdk/domains/launcher-widgets'
 
 /**
  * The complete Intelligence event surface reachable through the plugin facade.
@@ -192,6 +193,14 @@ export const PLUGIN_FACING_EVENTS = [
   PluginEvents.window.command,
   PluginEvents.window.new,
   PluginEvents.window.visible,
+
+  // PluginLauncherWidgetEvents — 5
+  // Host control plane (`LauncherWidgetEvents.*`) stays host-only.
+  PluginLauncherWidgetEvents.actionRequested,
+  PluginLauncherWidgetEvents.pushSnapshot,
+  PluginLauncherWidgetEvents.register,
+  PluginLauncherWidgetEvents.unregister,
+  PluginLauncherWidgetEvents.visibilityChanged,
 
   // QuickOpsEvents — 21
   QuickOpsEvents.audit.get,

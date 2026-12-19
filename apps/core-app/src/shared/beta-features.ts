@@ -48,6 +48,10 @@ export function isSessionOrchestrationEnabled(
   return isBetaFeatureEnabled(settings, 'sessionOrchestration')
 }
 
+export function isCoreBoxWidgetsEnabled(settings: BetaFeatureSettings | null | undefined): boolean {
+  return isBetaFeatureEnabled(settings, 'coreBoxWidgets')
+}
+
 export function normalizeBetaFeatures(
   betaFeatures: Partial<Record<BetaFeature, unknown>> | null | undefined
 ): AppSetting['betaFeatures'] {

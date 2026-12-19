@@ -104,6 +104,7 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
       'browser-connection',
       'tray',
       'floating-notes',
+      'launcher-widgets',
       'mac-calendar',
       'mac-shortcuts',
       'quick-camera',

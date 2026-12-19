@@ -54,6 +54,7 @@ export class CoreBoxManager {
   private currentFeature: IPluginFeature | null = null
   private currentPluginName: string | null = null
   private readonly pollingService = PollingService.getInstance()
+  private readonly visibilityListeners = new Set<(visible: boolean) => void>()
 
   private constructor() {
     // Lazy initialization to avoid circular dependency
@@ -101,7 +102,25 @@ export class CoreBoxManager {
   }
 
   public destroy(): void {
+    this.notifyVisibilityChange(false)
     windowManager.destroy()
+  }
+
+  public onVisibilityChange(listener: (visible: boolean) => void): () => void {
+    this.visibilityListeners.add(listener)
+    return () => {
+      this.visibilityListeners.delete(listener)
+    }
+  }
+
+  private notifyVisibilityChange(visible: boolean): void {
+    for (const listener of [...this.visibilityListeners]) {
+      try {
+        listener(visible)
+      } catch (error) {
+        coreBoxManagerLog.warn('CoreBox visibility listener failed', { error })
+      }
+    }
   }
 
   public get showCoreBox(): boolean {
@@ -128,6 +147,7 @@ export class CoreBoxManager {
     } else {
       this.pollingService.clearGlobalPressure(COREBOX_PRESSURE_REASON)
     }
+    this.notifyVisibilityChange(visible)
   }
 
   /**
@@ -189,6 +209,7 @@ export class CoreBoxManager {
     }
     this.lastTrigger = now
 
+    const previousVisible = this._show
     this._show = show
 
     if (show) {
@@ -202,6 +223,10 @@ export class CoreBoxManager {
       }
       windowManager.hide({ immediate: options?.immediate === true })
       this.pollingService.clearGlobalPressure(COREBOX_PRESSURE_REASON)
+    }
+
+    if (previousVisible !== show) {
+      this.notifyVisibilityChange(show)
     }
 
     return true

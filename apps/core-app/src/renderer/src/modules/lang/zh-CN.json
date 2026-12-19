@@ -8472,6 +8472,10 @@
       "sessionOrchestration": {
         "title": "主 Tuffer 与子任务编排",
         "desc": "启用多会话子任务委派，提供左侧父子会话树、内嵌委派进度卡、隔离分支变更预览与统一确认中心；所有编排数据严格仅存本机。"
+      },
+      "coreBoxWidgets": {
+        "title": "CoreBox 顶栏小组件行",
+        "desc": "在 CoreBox 空输入态搜索框下方展示最多 4 张自定义快捷小组件卡片（世界时钟、系统监控、专注会话、最近笔记、AI 对话与额度、日程等）。输入时立即收起，隐藏后零后台轮询。"
       }
     },
     "sessionOrchestration": {
@@ -10759,6 +10763,392 @@
       "saveAndContinue": "保存并继续",
       "openPreferences": "打开完整偏好设置",
       "setupGuide": "查看配置帮助"
+    },
+    "widgets": {
+      "rowLabel": "顶栏小组件",
+      "unknownWidget": "未知小组件",
+      "maskedTitle": "已开启隐私遮罩",
+      "status": {
+        "available": "可用",
+        "ready": "就绪",
+        "loading": "加载中…",
+        "empty": "暂无内容",
+        "degraded": "降级",
+        "unavailable": "不可用",
+        "unsupported": "当前平台不支持",
+        "permissionRequired": "需要授权",
+        "comingSoon": "敬请期待"
+      },
+      "manageCommand": {
+        "title": "管理小组件",
+        "subtitle": "配置 CoreBox 顶栏小组件卡片、列宽与隐私遮罩",
+        "action": "打开小组件画廊"
+      },
+      "catalog": {
+        "worldClocks": {
+          "title": "世界时钟",
+          "description": "离线查看最多 12 座城市的实时时间，支持一键复制城市时间。"
+        },
+        "cpuUsage": {
+          "title": "CPU 监控",
+          "description": "实时展示处理器负载与走势折线，仅在 CoreBox 展开时采样。"
+        },
+        "memoryUsage": {
+          "title": "内存监控",
+          "description": "实时展示活跃内存占用与走势折线，在 macOS 上感知真实内存压力。"
+        },
+        "networkSpeed": {
+          "title": "网络速率",
+          "description": "实时监控活跃网卡的上下行速率与双线走势。"
+        },
+        "quickOpsSessions": {
+          "title": "专注与快捷会话",
+          "description": "一览进行中的番茄钟、倒计时与防休眠会话，支持一键启停与延长。"
+        },
+        "floatingNotes": {
+          "title": "最近笔记",
+          "description": "快速直达最近编辑的悬浮笔记，支持隐私模式遮罩标题。"
+        },
+        "aiSessions": {
+          "title": "AI 对话与编排",
+          "description": "快速回到最近 AI 对话，实时显示运行中的后台 Agent 与待审批提醒。"
+        },
+        "aiUsage": {
+          "title": "AI 额度与用量",
+          "description": "查看本地 AI 用量与已配置的日/月度限额进度。"
+        },
+        "agenda": {
+          "title": "日程与下场会议",
+          "description": "预览即将开始的 macOS 日历日程，支持一键加入会议。"
+        },
+        "nowPlaying": {
+          "title": "正在播放",
+          "description": "控制当前桌面播放器播放状态与切歌，并在宽幅视图展示曲目进度。"
+        },
+        "weather": {
+          "title": "天气预报",
+          "description": "查看手动配置城市的实时天气与逐小时预报，严格零自动定位。"
+        },
+        "flightTracker": {
+          "title": "航班追踪",
+          "description": "追踪航班航程进度、登机口与预计到达时间，航班号严格仅存本机。"
+        }
+      },
+      "footer": {
+        "primaryDefault": "执行主动作",
+        "nextPage": "下一页",
+        "pageHint": "{current}/{total}"
+      },
+      "meta": {
+        "sections": {
+          "actions": "卡片动作",
+          "layout": "布局调整",
+          "row": "顶栏小组件行"
+        },
+        "widen": "加宽卡片",
+        "shrink": "缩窄卡片",
+        "moveLeft": "向左移动",
+        "moveRight": "向右移动",
+        "remove": "移除卡片",
+        "manage": "管理小组件…",
+        "hideRow": "隐藏顶栏小组件行"
+      },
+      "actions": {
+        "copyTime": "复制时间",
+        "openPerformance": "打开性能设置",
+        "copySnapshot": "复制快照",
+        "openNetwork": "打开网络设置",
+        "copyLocalIp": "复制本机 IP",
+        "pauseSession": "暂停会话",
+        "resumeSession": "继续会话",
+        "startPomodoro": "开始番茄钟",
+        "startKeepAwake": "开启防休眠",
+        "extendSession5m": "延长 5 分钟",
+        "stopSession": "结束会话",
+        "openNote": "打开笔记",
+        "newNote": "新建笔记",
+        "openNotesWindow": "打开悬浮笔记窗口",
+        "openConversation": "打开对话",
+        "openInbox": "查看待审批",
+        "newConversation": "新建对话",
+        "openAiUsage": "打开 AI 审计与限额",
+        "refresh": "立即刷新",
+        "joinMeeting": "加入会议",
+        "copyMeetingLink": "复制会议链接",
+        "openCalendarSettings": "打开日历权限设置",
+        "enableCalendar": "启用日历集成",
+        "playMedia": "播放",
+        "pauseMedia": "暂停",
+        "previousTrack": "上一曲",
+        "nextTrack": "下一曲",
+        "openPlayer": "打开播放器",
+        "openMediaPermission": "打开自动化权限设置",
+        "nextHour": "下一小时",
+        "toggleTempUnit": "切换温度单位（{unit}）",
+        "configureWeather": "配置天气城市",
+        "openFlightTracker": "在线追踪 {flight}",
+        "copyFlightNumber": "复制航班号 {flight}",
+        "configureFlight": "配置航班号"
+      },
+      "empty": {
+        "weatherUnconfigured": "请先在小组件画廊中选择城市以查看天气",
+        "flightUnconfigured": "请先在小组件画廊中输入航班号以开始追踪",
+        "flightNotFound": "未找到航班 {flight} 的实时动态"
+      },
+      "degraded": {
+        "cpuUnavailable": "当前宿主无法读取 CPU 指标",
+        "memoryUnavailable": "当前宿主无法读取内存指标",
+        "networkCountersUnavailable": "当前无法读取网卡字节计数",
+        "notesReadFailed": "读取最近笔记失败",
+        "aiSessionsReadFailed": "读取 AI 对话失败",
+        "aiUsageReadFailed": "读取 AI 用量账本失败",
+        "calendarReadFailed": "读取日程信息失败",
+        "mediaReadFailed": "无法读取当前媒体播放状态",
+        "weatherUnavailable": "当前无法刷新天气数据",
+        "weatherSearchFailed": "城市搜索服务暂时不可用",
+        "adapterError": "小组件暂时不可用"
+      },
+      "unavailable": {
+        "agendaUnsupportedPlatform": "日程小组件目前仅支持 macOS 系统日历",
+        "calendarDisabled": "系统日历集成未开启",
+        "comingSoon": "将于 Phase 2 推出",
+        "mediaLinuxMissingPlayerctl": "请安装 playerctl（MPRIS）以在 Linux 上控制媒体播放",
+        "mediaWindowsUnavailable": "当前无法访问 Windows 媒体会话控制",
+        "mediaUnsupportedPlatform": "当前平台暂不支持正在播放控制",
+        "flightFeedUnconfigured": "尚未配置实时航班数据源（{flight}），按回车可在线追踪",
+        "flightFeedUnavailable": "暂无法获取 {flight} 实时航班数据，按回车可在线追踪"
+      },
+      "permission": {
+        "calendarRequired": "请授予 macOS 日历权限以预览即将开始的日程",
+        "mediaAutomationRequired": "请授予 macOS 自动化权限以控制正在运行的媒体播放器"
+      },
+      "feedback": {
+        "rowFull": "顶栏已满 12 列，请先缩窄其他卡片",
+        "maxWidth": "卡片已达最大宽度",
+        "minWidth": "卡片已达最小宽度",
+        "widened": "已加宽卡片",
+        "shrunk": "已缩窄卡片",
+        "moved": "已调整卡片顺序",
+        "removed": "已移除卡片",
+        "rowHidden": "已隐藏顶栏小组件行（布局已保留）",
+        "actionDone": "已完成",
+        "actionFailed": "操作失败",
+        "copied": "已复制到剪贴板",
+        "noLocalIp": "未检测到可用的本机 IP 地址",
+        "sessionStarted": "会话已开始",
+        "sessionPaused": "会话已暂停",
+        "sessionResumed": "会话已继续",
+        "sessionExtended": "已延长 5 分钟",
+        "sessionStopped": "会话已结束",
+        "refreshed": "已刷新小组件",
+        "noMeetingLink": "该日程未包含会议链接",
+        "calendarEnabled": "已启用日历集成",
+        "calendarPermissionOpened": "已打开 macOS 日历隐私设置",
+        "windowUnavailable": "主窗口当前不可用",
+        "actionUnavailable": "当前动作不可用",
+        "mediaPlaying": "已开始播放",
+        "mediaPaused": "已暂停播放",
+        "mediaPreviousTrack": "已切换至上一曲",
+        "mediaNextTrack": "已切换至下一曲",
+        "mediaPlayerOpened": "已打开媒体播放器",
+        "mediaPermissionOpened": "已打开 macOS 自动化隐私设置",
+        "mediaNoActivePlayer": "未检测到正在运行的媒体播放器",
+        "weatherUnitToggled": "已将温度单位切换为 {unit}",
+        "invalidWeatherLocation": "无效的城市位置或坐标",
+        "invalidFlightNumber": "请输入有效的 IATA 航班号（如 BA282）",
+        "invalidFlightFeedUrl": "无效的航班数据源地址",
+        "rateLimited": "刷新过于频繁，请稍后再试"
+      },
+      "weather": {
+        "condition": {
+          "clear": "晴",
+          "partlyCloudy": "多云",
+          "cloudy": "阴",
+          "fog": "雾",
+          "drizzle": "毛毛雨",
+          "rain": "雨",
+          "snow": "雪",
+          "thunderstorm": "雷暴"
+        }
+      },
+      "flight": {
+        "status": {
+          "scheduled": "计划中",
+          "boarding": "登机中",
+          "departed": "已起飞",
+          "inFlight": "飞行中",
+          "landed": "已降落",
+          "delayed": "延误",
+          "cancelled": "已取消",
+          "diverted": "备降"
+        }
+      },
+      "body": {
+        "noItems": "暂无记录",
+        "noActiveSession": "当前无进行中会话",
+        "noUpcomingEvents": "今天暂无后续日程",
+        "nothingPlaying": "当前未在播放",
+        "download": "下行",
+        "upload": "上行",
+        "live": "实时"
+      },
+      "labels": {
+        "cpu": "CPU",
+        "memory": "内存",
+        "network": "网络",
+        "today": "今天",
+        "month": "本月",
+        "noLimitSet": "未设限额",
+        "focusPhase": "专注",
+        "breakPhase": "休息",
+        "paused": "已暂停",
+        "running": "进行中",
+        "allDay": "全天",
+        "maskedNote": "隐私笔记",
+        "maskedSession": "隐私对话",
+        "maskedMeeting": "隐私日程",
+        "activeAgents": "{count} 个运行中",
+        "pendingApprovals": "{count} 项待审批"
+      },
+      "gallery": {
+        "title": "CoreBox 顶栏小组件",
+        "desc": "在 12 列弹性顶栏中自由组合最多 4 张小组件卡片，在 CoreBox 空输入态下即时呈现。",
+        "optInTitle": "启用 CoreBox 顶栏小组件",
+        "optInDesc": "顶栏小组件行目前在实验功能中处于关闭状态。开启后即可在 CoreBox 搜索框下方自由配置最多 4 张快捷卡片。",
+        "enableAction": "开启顶栏小组件",
+        "loadFailedTitle": "无法加载实时小组件目录",
+        "loadFailedDesc": "当前展示内置组件清册，请重试以刷新宿主平台可用状态。",
+        "retry": "重试",
+        "hideRowTitle": "隐藏顶栏但保留布局",
+        "hideRowDesc": "暂时隐藏 CoreBox 顶栏小组件行，同时完整保留已配置的卡片与列宽。",
+        "maskTitlesTitle": "隐私遮罩敏感标题",
+        "maskTitlesDesc": "在 CoreBox 中隐藏最近笔记、AI 对话与日程的敏感标题内容。",
+        "previewTitle": "12 列实时槽位预览",
+        "previewSummary": "{count} / {max} 张卡片 · {cols} / 12 列",
+        "previewHiddenNotice": "顶栏当前已在 CoreBox 中隐藏，关闭隐藏开关即可立即恢复。",
+        "previewEmptyTitle": "尚未添加小组件",
+        "previewEmptyDesc": "从下方组件画廊选择最多 4 张卡片，卡片将自动铺满 12 列弹性顶栏。",
+        "spanLabel": "{span} 列",
+        "tier": {
+          "compact": "紧凑",
+          "medium": "标准",
+          "wide": "宽幅",
+          "hero": "超宽",
+          "full": "全宽"
+        },
+        "catalogTitle": "组件画廊",
+        "catalogDesc": "内置小组件零插件依赖，在 CoreBox 隐藏或搜索时严格保持 0 Hz 零后台轮询。",
+        "categories": {
+          "all": "全部",
+          "time": "时间",
+          "system": "系统",
+          "productivity": "效率",
+          "ai": "AI",
+          "media": "媒体",
+          "network": "网络",
+          "plugin": "插件"
+        },
+        "spanRange": "{min}–{max} 列",
+        "supportsPaging": "支持翻页",
+        "supportsPrivacy": "支持隐私遮罩",
+        "addedBadge": "已添加",
+        "addAction": "添加",
+        "replaceAction": "替换",
+        "replaceSlotOption": "替换槽位 {slot}：{name}",
+        "configureAction": "配置",
+        "removeAction": "移除",
+        "moveLeftAria": "将 {name} 向左移动",
+        "moveRightAria": "将 {name} 向右移动",
+        "shrinkAria": "缩窄 {name}",
+        "widenAria": "加宽 {name}",
+        "removeAria": "移除 {name}",
+        "configureAria": "配置 {name}",
+        "addedToast": "已添加 {name}",
+        "replacedToast": "已替换为 {name}",
+        "savedToast": "小组件配置已保存",
+        "saveFailedToast": "更新小组件布局失败",
+        "dragHint": "拖动卡片可调整顺序，也可使用左右箭头按钮进行键盘操作。",
+        "dragCardAria": "拖动 {name} 以调整顺序",
+        "presets": {
+          "title": "场景预设模板",
+          "desc": "一键应用精选 12 列顶栏组合，已有卡片配置会尽可能保留。",
+          "applyAction": "应用",
+          "activeBadge": "当前方案",
+          "appliedToast": "已应用「{name}」预设模板",
+          "unavailableHint": "该预设中的小组件在当前平台暂不可用",
+          "dailyFocus": {
+            "title": "日常专注",
+            "desc": "专注番茄钟、即将开始的日程与最近笔记。"
+          },
+          "developerMonitor": {
+            "title": "开发者监控",
+            "desc": "CPU、内存、实时网速与多城市世界时钟。"
+          },
+          "aiWorkspace": {
+            "title": "AI 工作台",
+            "desc": "最近 AI 对话、额度用量与快捷笔记。"
+          },
+          "travelMedia": {
+            "title": "出行与媒体",
+            "desc": "宽幅航班追踪搭配正在播放与城市天气。"
+          }
+        },
+        "worldClocks": {
+          "title": "配置世界时钟城市",
+          "desc": "可配置 1 至 12 座城市。CoreBox 每页展示 3 座城市，按 ⇧⌘↓ 翻页。",
+          "presetLabel": "添加预设城市",
+          "presetPlaceholder": "选择城市…",
+          "addPresetAction": "添加城市",
+          "customCityPlaceholder": "城市名称（如 Zurich）",
+          "customZonePlaceholder": "IANA 时区（如 Europe/Zurich）",
+          "addCustomAction": "添加自定义",
+          "invalidTimezone": "请输入有效的 IANA 时区（如 Asia/Tokyo）",
+          "duplicateTimezone": "该时区已在城市列表中",
+          "maxCitiesReached": "最多支持添加 12 座城市",
+          "moveUpAria": "上移 {city}",
+          "moveDownAria": "下移 {city}",
+          "removeCityAria": "移除 {city}",
+          "saveAction": "保存城市",
+          "cancelAction": "取消",
+          "citiesCount": "{count} / 12 座城市"
+        },
+        "weather": {
+          "title": "配置天气预报",
+          "desc": "手动搜索并选择城市，同时可切换偏好温度单位。",
+          "localOnlyNote": "城市仅保存在当前设备本地，不参与云同步，且绝不自动定位。",
+          "searchPlaceholder": "搜索城市名称（如 Shanghai、Tokyo）…",
+          "searchAction": "搜索",
+          "searching": "正在搜索城市…",
+          "noResults": "未找到匹配城市，请尝试其他拼写。",
+          "searchFailed": "暂时无法搜索城市，请检查网络后重试。",
+          "selectedLabel": "当前已选城市",
+          "notConfigured": "尚未配置城市",
+          "unitLabel": "温度单位",
+          "celsius": "°C（摄氏度）",
+          "fahrenheit": "°F（华氏度）",
+          "clearAction": "清除城市",
+          "clearedToast": "已清除天气城市",
+          "selectedToast": "已保存天气城市：{city}",
+          "unitSavedToast": "温度单位已更新",
+          "closeAction": "完成"
+        },
+        "flight": {
+          "title": "配置航班追踪",
+          "desc": "输入 IATA 航班号（航司代码 + 数字，例如 BA282 或 CA985）。",
+          "localOnlyNote": "航班号仅保存在当前设备本地，严格排除出云同步与日志。",
+          "inputLabel": "航班号",
+          "inputPlaceholder": "例如 BA282",
+          "currentLabel": "当前追踪",
+          "notConfigured": "尚未设置航班号",
+          "validFormatHint": "有效的 IATA 航班号格式（{flight}）",
+          "invalidFormatError": "请输入 2–3 位航司代码加 1–4 位数字（如 BA282、CA985）",
+          "saveAction": "保存航班号",
+          "clearAction": "清除",
+          "savedToast": "已在本机保存航班号 {flight}",
+          "clearedToast": "已清除追踪航班",
+          "closeAction": "关闭"
+        }
+      }
     }
   },
   "shortcuts": {

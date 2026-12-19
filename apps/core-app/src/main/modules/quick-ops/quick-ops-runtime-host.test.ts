@@ -795,4 +795,59 @@ describe('QuickOpsRuntimeHost', () => {
     expect(formatDiagnosticsInfo(diagnostics)).toContain('pomodoroLoop=supported')
     expect(formatDiagnosticsInfo(diagnostics)).not.toContain('/Users/tester')
   })
+
+  it('extends Pomodoro break and system-awake sessions in place preserving session id, blocker, phase, cycle, and pause state', async () => {
+    const { QuickOpsRuntimeHost } = await import('./quick-ops-runtime-host')
+    const host = new QuickOpsRuntimeHost()
+
+    // Start cycle Pomodoro: 10s focus, 5s break, 3 total cycles
+    const started = host.startPomodoro(10_000, 'cycle', 5_000, 3)
+    const originalId = started.id
+    const originalBlockerId = started.blockerId
+
+    // Advance past focus phase -> transitions into cycle 1 break phase
+    await vi.advanceTimersByTimeAsync(10_000)
+    const inBreak = host.listSessions().find((s) => s.kind === 'pomodoro')
+    expect(inBreak?.id).toBe(originalId)
+    expect(inBreak?.pomodoro?.phase).toBe('break')
+    expect(inBreak?.pomodoro?.cycle).toBe(1)
+
+    // Pause during break, then extend by 5 minutes in place
+    await vi.advanceTimersByTimeAsync(2_000)
+    const paused = host.pausePomodoro()
+    expect(paused?.id).toBe(originalId)
+    expect(paused?.pausedAt).toBeDefined()
+    const remainingBefore = paused?.remainingMs ?? 0
+
+    const extendedPaused = host.extendPomodoro(5 * 60_000)
+    expect(extendedPaused?.id).toBe(originalId)
+    expect(extendedPaused?.blockerId).toBe(originalBlockerId)
+    expect(extendedPaused?.pausedAt).toBe(paused?.pausedAt)
+    expect(extendedPaused?.pomodoro?.phase).toBe('break')
+    expect(extendedPaused?.pomodoro?.cycle).toBe(1)
+    expect(extendedPaused?.pomodoro?.totalCycles).toBe(3)
+    expect(extendedPaused?.remainingMs).toBe(remainingBefore + 5 * 60_000)
+
+    // Resuming runs the extended break and then transitions to focus cycle 2
+    const resumed = host.resumePomodoro()
+    expect(resumed?.id).toBe(originalId)
+    expect(resumed?.pausedAt).toBeUndefined()
+    expect(resumed?.pomodoro?.phase).toBe('break')
+
+    // Extending a running system-awake session preserves id & blockerId without replacing blocker
+    const sysAwake = host.startSystemAwake(30_000)
+    const sysId = sysAwake.id
+    const sysBlocker = sysAwake.blockerId
+    const sysExpiresBefore = sysAwake.expiresAt!
+
+    const extendedSys = host.extendSystemAwake(5 * 60_000)
+    expect(extendedSys?.id).toBe(sysId)
+    expect(extendedSys?.blockerId).toBe(sysBlocker)
+    expect(extendedSys?.expiresAt).toBe(sysExpiresBefore + 5 * 60_000)
+
+    // Extending when no session of that kind exists returns null
+    host.stopAllSessions('test-cleanup')
+    expect(host.extendPomodoro(5 * 60_000)).toBeNull()
+    expect(host.extendSystemAwake(5 * 60_000)).toBeNull()
+  })
 })
