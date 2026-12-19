@@ -47,6 +47,7 @@ Usage 单写者、Nexus 同步原子批处理和 Trellis 任务/文档收敛三�
 - [`marketing/promo-video/README.md`](./marketing/promo-video/README.md)：宣传片工具包（HTML/GSAP 复刻 CoreBox、逐帧渲染、合成配乐），含 v2.4.14 X 宣传片源稿。
 - [`plan-prd/03-features/voice-provider-cloud-pack-prd.md`](./plan-prd/03-features/voice-provider-cloud-pack-prd.md)：签名 + A256GCM 语音 Provider Catalog、登录态每包密钥分发、当前实施状态与 P3 运行时阻塞。
 - [`plan-prd/03-features/corebox-launcher-widgets-prd.md`](./plan-prd/03-features/corebox-launcher-widgets-prd.md)：CoreBox 启动器顶栏小组件行、Unified Launcher Widgets SDK 与设置画廊 PRD。
+- [`plan-prd/03-features/search/app-prior-catalog-ranking-prd.md`](./plan-prd/03-features/search/app-prior-catalog-ranking-prd.md)：跨平台内置软件索引目录、区域/画像先验权重、两阶段排序与多镜像签名 CDN 热更新 PRD。
 
 ### 3. 工程交接与审计层
 
@@ -58,6 +59,7 @@ Usage 单写者、Nexus 同步原子批处理和 Trellis 任务/文档收敛三�
 - [`engineering/security-hardening-handoff-2026-07-15.md`](./engineering/security-hardening-handoff-2026-07-15.md)：安全加固交接摘要。
 - [`engineering/security-hardening-remaining-backlog-2026-07-15.md`](./engineering/security-hardening-remaining-backlog-2026-07-15.md)：剩余安全/数据一致性实施细节。
 - [Search & Cross-Platform Audit](./engineering/reports/search-crossplatform-audit.md)：搜索与跨平台风险清单（活审计）。
+- [`engineering/specs/main-process/app-prior-catalog-maintenance.md`](./engineering/specs/main-process/app-prior-catalog-maintenance.md)：App Prior & Semantic Catalog 月度（30 天）AI 刷新维护手册、防冲突检查与 CDN/基线同步 SOP。
 
 ### 4. 验收与历史层
 

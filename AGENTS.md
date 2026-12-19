@@ -60,3 +60,9 @@ Before touching **search / file-indexing / cross-platform** code, read the livin
   - B1 note: do not reopen dev write/recall acceptance or reimplement the writer based on the pre-fix 2026-09-18 zero-row baseline; only packaged helper release acceptance remains open.
 
 Keep this list current: when a finding is fixed or invalidated, check it off in the living audit with a reason.
+
+## Standing Maintenance Cadences
+
+- **App Prior & Semantic Catalog (monthly / 30-day cycle)** → [`docs/engineering/specs/main-process/app-prior-catalog-maintenance.md`](docs/engineering/specs/main-process/app-prior-catalog-maintenance.md)
+  - Sources of truth: `docs/engineering/specs/main-process/app-prior-catalog-maintenance.md` and `packages/utils/search/app-catalog/catalog-meta.ts` (verify with `pnpm check:app-catalog-freshness`).
+  - **AI reminder rule**: Every 30 days (monthly), when the current date is `>= nextReviewDueAt`, proactively remind the user concisely to run the monthly App Prior & Semantic Catalog refresh SOP, publish a signed hot-update to `talex-touch/tuff-app-catalog`, and sync the built-in offline baseline on a `task/chore/app-catalog-refresh-YYYY-MM` branch after user confirmation.

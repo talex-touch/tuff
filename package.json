@@ -16,6 +16,7 @@
     "postinstall": "node scripts/sync-core-package.mjs",
     "sync:core-pkg": "node scripts/sync-core-package.mjs",
     "check": "node scripts/check.mjs",
+    "check:app-catalog-freshness": "node scripts/check-app-catalog-freshness.mjs",
     "plugins:validate": "tsx scripts/validate-plugin-package-policy.ts && node scripts/validate-plugins.mjs",
     "plugins:pack:npm": "node scripts/pack-npm-plugins.mjs",
     "privacy:inventory:verify": "node scripts/verify-sensitive-data-inventory.mjs",
