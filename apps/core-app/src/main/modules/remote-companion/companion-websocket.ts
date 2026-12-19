@@ -126,6 +126,9 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
         if (this.state === OPEN) this.socket.write(frameControl(0xa, payload))
         continue
       }
+      if (opcode === 0xa) {
+        continue
+      }
       if (opcode !== 0x1 && opcode !== 0x2) {
         this.close(1002, 'unsupported opcode')
         return

@@ -112,8 +112,8 @@ const STOPPED: RemoteCompanionState = {
   lanEnabled: true,
   relayEnabled: false,
   port: 43130,
-  lanUrl: null,
-  relayUrl: null,
+  endpoint: null,
+  relayEndpoint: null,
   hostId: 'host-mac-01',
   hostName: 'MacBook Pro',
   keyFingerprint: FINGERPRINT,
@@ -127,33 +127,35 @@ const RUNNING: RemoteCompanionState = {
   running: true,
   lanEnabled: true,
   relayEnabled: true,
-  lanUrl: LAN_URL,
-  relayUrl: RELAY_URL,
+  endpoint: LAN_URL,
+  relayEndpoint: RELAY_URL,
   pairedDevices: [
     {
-      deviceId: 'dev-iphone',
-      deviceName: 'iPhone 17 Pro',
+      id: 'dev-iphone',
+      name: 'iPhone 17 Pro',
+      publicKeyFingerprint: '1111-2222-3333-4444',
       platform: 'ios',
       pairedAt: 1797600000000,
-      lastConnectedAt: 1797689000000,
+      lastSeenAt: 1797689000000,
       connected: true,
       transport: 'lan'
     },
     {
-      deviceId: 'dev-pixel',
-      deviceName: 'Pixel 10',
+      id: 'dev-pixel',
+      name: 'Pixel 10',
+      publicKeyFingerprint: '5555-6666-7777-8888',
       platform: 'android',
       pairedAt: 1797600100000,
-      lastConnectedAt: 1797688000000,
+      lastSeenAt: 1797688000000,
       connected: true,
       transport: 'relay'
     },
     {
-      deviceId: 'dev-pwa',
-      deviceName: 'iPad Safari',
+      id: 'dev-pwa',
+      name: 'iPad Safari',
+      publicKeyFingerprint: '9999-AAAA-BBBB-CCCC',
       platform: 'web',
       pairedAt: 1797600200000,
-      lastConnectedAt: null,
       connected: false,
       transport: 'offline'
     }
@@ -284,7 +286,7 @@ describe('settingRemoteCompanion desktop pairing settings section', () => {
     await flushPromises()
     expect(clipboard.writeText).toHaveBeenLastCalledWith(LAN_URL)
 
-    companionSdk.setLanEnabled.mockResolvedValue({ ...RUNNING, lanEnabled: false, lanUrl: null })
+    companionSdk.setLanEnabled.mockResolvedValue({ ...RUNNING, lanEnabled: false, endpoint: null })
     await switchOf(lanRow).trigger('click')
     await flushPromises()
     expect(companionSdk.setLanEnabled).toHaveBeenCalledWith(false)
@@ -293,9 +295,9 @@ describe('settingRemoteCompanion desktop pairing settings section', () => {
     companionSdk.setRelayEnabled.mockResolvedValue({
       ...RUNNING,
       lanEnabled: false,
-      lanUrl: null,
+      endpoint: null,
       relayEnabled: false,
-      relayUrl: null
+      relayEndpoint: null
     })
     await switchOf(relayRow).trigger('click')
     await flushPromises()
@@ -320,7 +322,7 @@ describe('settingRemoteCompanion desktop pairing settings section', () => {
     companionSdk.setPort.mockResolvedValue({
       ...RUNNING,
       port: 43188,
-      lanUrl: 'ws://192.168.1.42:43188/companion'
+      endpoint: 'ws://192.168.1.42:43188/companion'
     })
     await input.setValue('43188')
     await buttonLabelled(portRow, 'settingRemoteCompanion.savePort').trigger('click')
@@ -337,7 +339,7 @@ describe('settingRemoteCompanion desktop pairing settings section', () => {
     vi.setSystemTime(baseTime)
 
     const pairingSession: ActivePairingSession = {
-      pairingUri: PAIRING_URI,
+      uri: PAIRING_URI,
       pairingCode: '482917',
       roomId: 'rm_abc123',
       keyFingerprint: FINGERPRINT,
@@ -412,7 +414,7 @@ describe('settingRemoteCompanion desktop pairing settings section', () => {
 
     companionSdk.revokeDevice.mockResolvedValue({
       ...RUNNING,
-      pairedDevices: RUNNING.pairedDevices.filter((d) => d.deviceId !== 'dev-iphone')
+      pairedDevices: RUNNING.pairedDevices.filter((d) => d.id !== 'dev-iphone')
     })
 
     await buttonLabelled(iphoneRow, 'settingRemoteCompanion.revoke').trigger('click')

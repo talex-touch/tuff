@@ -43,6 +43,7 @@ export interface CompanionServerOptions {
   adapter: RemoteCompanionSessionAdapter
   pairing?: CompanionServerPairing | null
   onDevicePaired?: (device: { publicKeyB64: string; fingerprint: string }) => void
+  onDeviceDisconnected?: (device: { fingerprint: string }) => void
   onLog?: (message: string, meta?: Record<string, unknown>) => void
 }
 
@@ -62,9 +63,12 @@ export interface CompanionServerHandle {
 interface ConnectedMobile {
   socket: CompanionWebSocket
   sessionKey: CryptoKey
+  fingerprint: string
   sendSeq: number
   subscribed: boolean
   replayGuard: CompanionReplayGuard
+  sendChain: Promise<void>
+  recvChain: Promise<void>
 }
 
 function toBytes(data: Uint8Array): Uint8Array {
@@ -142,7 +146,8 @@ export async function startCompanionServer(
     if (path === '/health') {
       response.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
-        'cache-control': 'no-store'
+        'cache-control': 'no-store',
+        'access-control-allow-origin': '*'
       })
       response.end(JSON.stringify({ ok: true, hostId: options.hostId, version: 1, running: true }))
       return
@@ -151,14 +156,19 @@ export async function startCompanionServer(
     response.end(JSON.stringify({ ok: false, error: 'NOT_FOUND' }))
   })
 
-  const sendEncrypted = async (
+  const sendEncrypted = (
     client: ConnectedMobile,
     payload: Record<string, unknown>
   ): Promise<void> => {
-    if (client.socket.readyState !== 1) return
-    client.sendSeq += 1
-    const frame = await encryptCompanionFrame(client.sessionKey, payload, client.sendSeq, 'host')
-    client.socket.sendText(JSON.stringify(frame))
+    const task = client.sendChain.then(async () => {
+      if (client.socket.readyState !== 1) return
+      client.sendSeq += 1
+      const frame = await encryptCompanionFrame(client.sessionKey, payload, client.sendSeq, 'host')
+      if (client.socket.readyState !== 1) return
+      client.socket.sendText(JSON.stringify(frame))
+    })
+    client.sendChain = task.catch(() => {})
+    return task
   }
 
   const sendResponse = async (
@@ -219,20 +229,22 @@ export async function startCompanionServer(
         case 'sessions.send':
           result = await options.adapter.sendSession(
             getString(params, 'sessionId'),
-            getString(params, 'message'),
+            getString(params, 'message') || getString(params, 'content'),
             params.mode === 'steer' ? 'steer' : params.mode === 'queue' ? 'queue' : 'send'
           )
           break
         case 'sessions.create':
           result = await options.adapter.createSession({
             title: getString(params, 'title') || 'Mobile session',
-            ...(getString(params, 'initialPrompt')
-              ? { initialPrompt: getString(params, 'initialPrompt') }
+            ...(getString(params, 'initialPrompt') || getString(params, 'prompt')
+              ? { initialPrompt: getString(params, 'initialPrompt') || getString(params, 'prompt') }
               : {}),
             executorProfileId: getString(params, 'executorProfileId') || 'default-pi',
             ...(getString(params, 'parentSessionId')
               ? { parentSessionId: getString(params, 'parentSessionId') }
-              : {})
+              : {}),
+            ...(getString(params, 'branch') ? { branch: getString(params, 'branch') } : {}),
+            ...(getString(params, 'executor') ? { executor: getString(params, 'executor') } : {})
           })
           break
         case 'sessions.cancel':
@@ -257,7 +269,7 @@ export async function startCompanionServer(
         case 'inbox.resolve': {
           if (params.kind === 'secret_vault_handoff') throw new Error('DESKTOP_ONLY_SECRET_VAULT')
           result = await options.adapter.resolveInbox({
-            inboxItemId: getString(params, 'inboxItemId'),
+            inboxItemId: getString(params, 'inboxItemId') || getString(params, 'itemId'),
             approved: params.approved === true,
             ...(getString(params, 'text') ? { text: getString(params, 'text') } : {}),
             ...(Array.isArray(params.selectedOptions)
@@ -276,7 +288,7 @@ export async function startCompanionServer(
         }
         case 'notes.quickCapture':
           result = await options.adapter.quickCapture(
-            getString(params, 'content'),
+            getString(params, 'content') || getString(params, 'text'),
             getString(params, 'title') || undefined
           )
           break
@@ -323,12 +335,16 @@ export async function startCompanionServer(
             pairing.pairingCode
           )
             .then((sessionKey) => {
+              const fingerprint = formatKeyFingerprint(parsed.publicKeyB64)
               client = {
                 socket,
                 sessionKey,
+                fingerprint,
                 sendSeq: 0,
                 subscribed: false,
-                replayGuard: new CompanionReplayGuard()
+                replayGuard: new CompanionReplayGuard(),
+                sendChain: Promise.resolve(),
+                recvChain: Promise.resolve()
               }
               clients.add(client)
               const ack: CompanionHelloAck = {
@@ -340,7 +356,7 @@ export async function startCompanionServer(
               socket.sendText(JSON.stringify(ack))
               options.onDevicePaired?.({
                 publicKeyB64: parsed.publicKeyB64,
-                fingerprint: formatKeyFingerprint(parsed.publicKeyB64)
+                fingerprint
               })
             })
             .catch(() => reject(1008, 'handshake rejected'))
@@ -350,12 +366,16 @@ export async function startCompanionServer(
           reject(1008, 'encrypted frame required')
           return
         }
-        void decryptCompanionFrame(
-          client.sessionKey,
-          parsed as CompanionEncryptedFrame,
-          client.replayGuard
-        )
-          .then((payload) => resolveRpc(client!, payload as unknown as CompanionRpcRequest))
+        const activeClient = client
+        activeClient.recvChain = activeClient.recvChain
+          .then(async () => {
+            const payload = await decryptCompanionFrame(
+              activeClient.sessionKey,
+              parsed as CompanionEncryptedFrame,
+              activeClient.replayGuard
+            )
+            void resolveRpc(activeClient, payload as unknown as CompanionRpcRequest)
+          })
           .catch(() => reject(1008, 'invalid encrypted frame'))
       } catch {
         reject(1009, 'invalid frame')
@@ -363,7 +383,10 @@ export async function startCompanionServer(
     }
     socket.onMessage(onMessage)
     socket.onClose(() => {
-      if (client) clients.delete(client)
+      if (client) {
+        clients.delete(client)
+        options.onDeviceDisconnected?.({ fingerprint: client.fingerprint })
+      }
     })
   }
 
@@ -424,6 +447,7 @@ export async function startCompanionServer(
     async close() {
       for (const client of clients) client.socket.close(1001, 'server closed')
       clients.clear()
+      server.closeAllConnections?.()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   }

@@ -59,12 +59,14 @@ export class RemoteCompanionClient {
   private readonly webSocketFactory: WebSocketFactory
   private readonly listeners = new Map<string, Set<(event: CompanionStreamEvent) => void>>()
   private readonly pending = new Map<string, PendingRequest>()
-  private readonly replayGuard = new CompanionReplayGuard()
+  private replayGuard = new CompanionReplayGuard()
   private socket: WebSocketLike | null = null
   private keyPair: Awaited<ReturnType<typeof generateCompanionKeyPair>> | null = null
   private sessionKey: CryptoKey | null = null
   private sendSeq = 0
   private lastEventSeq = 0
+  private sendChain: Promise<void> = Promise.resolve()
+  private recvChain: Promise<void> = Promise.resolve()
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
   private closedByUser = false
@@ -156,6 +158,10 @@ export class RemoteCompanionClient {
   private async connectTo(url: string): Promise<void> {
     const socket = this.webSocketFactory(url)
     this.socket = socket
+    this.sendSeq = 0
+    this.replayGuard = new CompanionReplayGuard()
+    this.sendChain = Promise.resolve()
+    this.recvChain = Promise.resolve()
     this.keyPair = await generateCompanionKeyPair()
     await new Promise<void>((resolve, reject) => {
       let settled = false
@@ -177,8 +183,11 @@ export class RemoteCompanionClient {
         socket.send(JSON.stringify(hello))
       }
       const onMessage = (event: CompanionSocketEvent): void => {
-        if (this.sessionKey) void this.handleEncryptedMessage(event)
-        else void this.handleHandshakeMessage(event, finish)
+        if (this.sessionKey) {
+          this.recvChain = this.recvChain.then(() => this.handleEncryptedMessage(event))
+        } else {
+          void this.handleHandshakeMessage(event, finish)
+        }
       }
       const onError = (): void => finish(new Error('COMPANION_SOCKET_ERROR'))
       const onClose = (): void => {
@@ -215,10 +224,14 @@ export class RemoteCompanionClient {
   }
 
   private async sendEncrypted(payload: Record<string, unknown>): Promise<void> {
-    if (!this.sessionKey || !this.socket || this.socket.readyState !== 1) throw new Error('COMPANION_NOT_CONNECTED')
-    this.sendSeq += 1
-    const frame = await encryptCompanionFrame(this.sessionKey, payload, this.sendSeq, 'mobile')
-    this.socket.send(JSON.stringify(frame))
+    const task = this.sendChain.then(async () => {
+      if (!this.sessionKey || !this.socket || this.socket.readyState !== 1) throw new Error('COMPANION_NOT_CONNECTED')
+      this.sendSeq += 1
+      const frame = await encryptCompanionFrame(this.sessionKey, payload, this.sendSeq, 'mobile')
+      this.socket.send(JSON.stringify(frame))
+    })
+    this.sendChain = task.catch(() => {})
+    return await task
   }
 
   private async handleEncryptedMessage(event: CompanionSocketEvent): Promise<void> {

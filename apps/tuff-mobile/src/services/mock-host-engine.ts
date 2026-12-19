@@ -731,7 +731,7 @@ export class MockHostEngine {
 
       case 'sessions.send': {
         const sessionId = String(params.sessionId || LEAD_SESSION_ID)
-        const content = String(params.content || '').trim()
+        const content = String(params.message ?? params.content ?? '').trim()
         const mode = (params.mode as SendMessageMode) || 'send'
         const attachments = Array.isArray(params.attachments) ? (params.attachments as MessageAttachment[]) : undefined
         const voiceClip = params.voiceClip as MessageVoiceClip | undefined
@@ -828,9 +828,9 @@ export class MockHostEngine {
           },
         ]
 
-        const prompt = String(params.prompt || '').trim()
+        const prompt = String(params.initialPrompt ?? params.prompt ?? '').trim()
         if (prompt)
-          await this.call('sessions.send', { sessionId: id, content: prompt, mode: 'send' })
+          await this.call('sessions.send', { sessionId: id, message: prompt, content: prompt, mode: 'send' })
 
         return { session: structuredClone(session) } as TResult
       }
@@ -854,10 +854,11 @@ export class MockHostEngine {
       }
 
       case 'inbox.resolve': {
-        const p = params as unknown as InboxResolveParams
-        const item = this.inboxItems.find(i => i.id === p.itemId)
+        const p = params as unknown as InboxResolveParams & { inboxItemId?: string, approved?: boolean }
+        const targetId = p.itemId || p.inboxItemId || ''
+        const item = this.inboxItems.find(i => i.id === targetId)
         if (!item)
-          throw new CompanionProtocolError('INBOX_ITEM_NOT_FOUND', `Inbox item not found: ${p.itemId}`)
+          throw new CompanionProtocolError('INBOX_ITEM_NOT_FOUND', `Inbox item not found: ${targetId}`)
 
         // Security invariant: Secret Vault handoffs MUST NEVER be resolved on mobile.
         if (item.kind === 'secret_vault_handoff') {
@@ -972,7 +973,7 @@ export class MockHostEngine {
       }
 
       case 'notes.quickCapture': {
-        const text = String(params.text || '').trim()
+        const text = String(params.content ?? params.text ?? '').trim()
         if (!text)
           throw new CompanionProtocolError('EMPTY_NOTE', 'Quick capture note text cannot be empty.')
         const tags = Array.isArray(params.tags)

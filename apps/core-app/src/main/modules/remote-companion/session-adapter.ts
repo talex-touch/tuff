@@ -26,6 +26,8 @@ export interface RemoteCompanionSessionAdapter {
     initialPrompt?: string
     executorProfileId?: string
     parentSessionId?: string
+    branch?: string
+    executor?: string
   }): Promise<unknown>
   cancelSession(sessionId: string, reason?: string): Promise<unknown>
   listInbox(filter?: {

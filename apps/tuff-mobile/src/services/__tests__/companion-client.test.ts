@@ -124,28 +124,58 @@ describe('LiveCompanionClient transport failover & foreground resume', () => {
       send(data: string): void {
         sentPayloads.push(data)
         const parsed = JSON.parse(data) as Record<string, unknown>
-        if (parsed.type === 'hello')
+        if (parsed.kind === 'hello') {
+          this.onmessage?.({
+            data: JSON.stringify({
+              kind: 'hello_ack',
+              v: 1,
+              curve: parsed.curve,
+              publicKeyB64: 'loopback-plain',
+            }),
+          })
           return
+        }
         if (parsed.method === 'host.info') {
           this.onmessage?.({
             data: JSON.stringify({
+              kind: 'rpc_response',
               id: parsed.id,
               ok: true,
-              result: { hostId: 'h1', hostName: 'Desktop Host', platform: 'macos', appVersion: '2.4.17' },
+              result: {
+                hostId: 'h1',
+                hostName: 'Desktop Host',
+                platform: 'darwin',
+                protocolVersion: 1,
+                publicKeyFingerprint: 'AA11-BB22-CC33-DD44',
+              },
             }),
           })
         }
         else if (parsed.method === 'sessions.subscribe') {
+          const afterSeq = Number((parsed.params as Record<string, unknown> | undefined)?.afterSeq ?? 0)
+          if (afterSeq > 0) {
+            this.onmessage?.({
+              data: JSON.stringify({
+                kind: 'stream_event',
+                event: {
+                  seq: 55,
+                  sessionId: 's1',
+                  timestamp: Date.now(),
+                  type: 'message_delta',
+                  payload: { messageId: 'm1', delta: 'resumed' },
+                },
+              }),
+            })
+          }
           this.onmessage?.({
             data: JSON.stringify({
+              kind: 'rpc_response',
               id: parsed.id,
               ok: true,
               result: {
-                replayed: 1,
-                lastSeq: 55,
-                events: [
-                  { seq: 55, sessionId: 's1', timestamp: Date.now(), type: 'message_delta', payload: { messageId: 'm1', delta: 'resumed' } },
-                ],
+                subscribed: true,
+                afterSeq,
+                latestSeq: afterSeq > 0 ? 55 : 0,
               },
             }),
           })

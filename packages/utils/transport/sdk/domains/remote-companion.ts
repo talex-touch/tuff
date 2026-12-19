@@ -1,10 +1,31 @@
 import type { ITuffTransport } from '../../types'
 import { defineEvent } from '../../event/builder'
 
+export const RemoteCompanionFailureCode = {
+  SecureStoreUnavailable: 'REMOTE_COMPANION_SECURE_STORE_UNAVAILABLE',
+  SettingsNotSaved: 'REMOTE_COMPANION_SETTINGS_NOT_SAVED',
+  NotRunning: 'REMOTE_COMPANION_NOT_RUNNING',
+  PortInUse: 'REMOTE_COMPANION_PORT_IN_USE',
+  PortNotPermitted: 'REMOTE_COMPANION_PORT_NOT_PERMITTED',
+  ListenFailed: 'REMOTE_COMPANION_LISTEN_FAILED',
+  DeviceNotFound: 'REMOTE_COMPANION_DEVICE_NOT_FOUND',
+  PairingUnavailable: 'REMOTE_COMPANION_PAIRING_UNAVAILABLE'
+} as const
+
+export type RemoteCompanionFailureCodeValue =
+  (typeof RemoteCompanionFailureCode)[keyof typeof RemoteCompanionFailureCode]
+
+export type CompanionDevicePlatform = 'ios' | 'android' | 'web' | 'unknown'
+
+export type CompanionDeviceTransport = 'lan' | 'relay' | 'offline'
+
 export interface PairedMobileDevice {
   id: string
   name: string
   publicKeyFingerprint: string
+  platform: CompanionDevicePlatform | (string & {})
+  transport: CompanionDeviceTransport | null
+  connected?: boolean
   pairedAt: number
   lastSeenAt?: number
   revokedAt?: number
@@ -14,6 +35,7 @@ export interface ActivePairingSession {
   roomId: string
   pairingCode: string
   uri: string
+  keyFingerprint: string
   expiresAt: number
   lanUrl?: string
   relayUrl?: string
@@ -29,6 +51,7 @@ export interface RemoteCompanionState {
   relayEndpoint: string | null
   hostId: string
   hostName: string
+  keyFingerprint: string
   pairedDevices: PairedMobileDevice[]
   activePairing: ActivePairingSession | null
   lastError?: string
@@ -58,7 +81,7 @@ export const RemoteCompanionEvents = {
   createPairing: defineEvent('remote-companion')
     .module('api')
     .event('create-pairing')
-    .define<{ expiresInMs?: number }, ActivePairingSession>(),
+    .define<{ expiresInMs?: number } | void, ActivePairingSession>(),
   revokeDevice: defineEvent('remote-companion')
     .module('api')
     .event('revoke-device')
@@ -82,7 +105,11 @@ export function createRemoteCompanionSdk(transport: Pick<ITuffTransport, 'send'>
     setLanEnabled: (enabled) => transport.send(RemoteCompanionEvents.setLanEnabled, { enabled }),
     setRelayEnabled: (enabled) => transport.send(RemoteCompanionEvents.setRelayEnabled, { enabled }),
     setPort: (port) => transport.send(RemoteCompanionEvents.setPort, { port }),
-    createPairing: (expiresInMs) => transport.send(RemoteCompanionEvents.createPairing, { expiresInMs }),
+    createPairing: (expiresInMs) =>
+      transport.send(
+        RemoteCompanionEvents.createPairing,
+        expiresInMs === undefined ? undefined : { expiresInMs }
+      ),
     revokeDevice: (deviceId) => transport.send(RemoteCompanionEvents.revokeDevice, { deviceId })
   }
 }

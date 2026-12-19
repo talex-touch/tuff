@@ -29,7 +29,11 @@ import {
   triggerHapticImpact,
   triggerHapticNotification,
 } from '@/platform/native-bridge'
-import { computeKeyFingerprint } from '@/protocol/pairing'
+import {
+  formatHostKeyFingerprint,
+  isPairingExpired,
+  parsePairingUri,
+} from '@/protocol/pairing'
 import { CompanionProtocolError } from '@/protocol/types'
 import {
   buildLoopbackPairingPayload,
@@ -76,6 +80,7 @@ export const useCompanionStore = defineStore('companion', () => {
   let client: CompanionTransportClient | null = null
   let unsubEvents: (() => void) | null = null
   let unsubStatus: (() => void) | null = null
+  const activeStreamMsgIdBySession = new Map<string, string>()
 
   const isConnected = computed(() => connectionState.value === 'connected' && activeHost.value !== null)
   const isPaired = computed(() => activeHost.value !== null)
@@ -253,7 +258,7 @@ export const useCompanionStore = defineStore('companion', () => {
     try {
       const info = await liveClient.connect()
       if (!info.keyFingerprint)
-        info.keyFingerprint = await computeKeyFingerprint(payload.hostPublicKeyB64)
+        info.keyFingerprint = formatHostKeyFingerprint(payload.hostPublicKeyB64)
       const sessionId = await bootstrapConnectedHost(info, payload)
       if (!opts.silentToast) {
         const modeLabel = i18n.global.t(`transport.${info.transportMode}`)
@@ -279,9 +284,21 @@ export const useCompanionStore = defineStore('companion', () => {
     if (params.get('demo') === '1' || params.get('demo') === 'true')
       return connectDemo(true)
 
+    const autoConnect = params.get('autoConnect') === '1' || params.get('autoConnect') === 'true'
+    const pairUri = params.get('pairUri')?.trim()
+    if (pairUri && autoConnect) {
+      const payload = parsePairingUri(pairUri)
+      if (isPairingExpired(payload)) {
+        throw new CompanionProtocolError(
+          'PAIRING_PAYLOAD_EXPIRED',
+          'Pairing URI has expired. Generate a fresh QR code on desktop.',
+        )
+      }
+      return connectLive(payload, { silentToast: true })
+    }
+
     const hostUrl = params.get('host')?.trim()
     const code = params.get('code')?.trim() ?? ''
-    const autoConnect = params.get('autoConnect') === '1' || params.get('autoConnect') === 'true'
     const hostPub = params.get('pub')?.trim() || undefined
 
     if (hostUrl && autoConnect) {
@@ -367,19 +384,28 @@ export const useCompanionStore = defineStore('companion', () => {
 
     const res = await client.request<{ userMessage?: CompanionMessage }>('sessions.send', {
       sessionId: session.id,
+      message: content || extras.voiceClip?.transcript || '[Attachment]',
       content,
       mode,
       attachments: extras.attachments,
       voiceClip: extras.voiceClip,
     })
 
-    if (res.userMessage) {
-      const existing = messagesBySession.value[session.id] ?? []
-      if (!existing.some(m => m.id === res.userMessage!.id)) {
-        messagesBySession.value = {
-          ...messagesBySession.value,
-          [session.id]: [...existing, res.userMessage],
-        }
+    const userMsg: CompanionMessage = res.userMessage ?? {
+      id: `msg-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      sessionId: session.id,
+      role: 'user',
+      content: content || extras.voiceClip?.transcript || '[Voice Note]',
+      steered: mode === 'steer',
+      attachments: extras.attachments,
+      voiceClip: extras.voiceClip,
+      createdAt: Date.now(),
+    }
+    const existing = messagesBySession.value[session.id] ?? []
+    if (!existing.some(m => m.id === userMsg.id)) {
+      messagesBySession.value = {
+        ...messagesBySession.value,
+        [session.id]: [...existing, userMsg],
       }
     }
 
@@ -436,8 +462,8 @@ export const useCompanionStore = defineStore('companion', () => {
         variant: 'danger',
       })
       throw new CompanionProtocolError(
-        'SECRET_VAULT_DESKTOP_ONLY',
-        'Secret Vault handoffs are desktop-only and cannot be resolved on mobile.',
+        'DESKTOP_ONLY_SECRET_VAULT',
+        'DESKTOP_ONLY_SECRET_VAULT: Secret Vault handoffs are desktop-only and cannot be resolved on mobile.',
       )
     }
 
@@ -497,6 +523,7 @@ export const useCompanionStore = defineStore('companion', () => {
       return null
 
     const res = await client.request<{ note: QuickCaptureNote, notes?: QuickCaptureNote[] }>('notes.quickCapture', {
+      content: clean,
       text: clean,
       tags,
       sessionId: linkActiveSession ? activeSession.value?.id : undefined,
@@ -588,7 +615,32 @@ export const useCompanionStore = defineStore('companion', () => {
     }
   }
 
+  function resolveStreamMessageId(sessionId: string, payload: Record<string, unknown>, finalize = false): string {
+    const explicit = typeof payload.messageId === 'string' && payload.messageId.trim()
+      ? payload.messageId.trim()
+      : ''
+    if (explicit) {
+      if (finalize)
+        activeStreamMsgIdBySession.delete(sessionId)
+      else
+        activeStreamMsgIdBySession.set(sessionId, explicit)
+      return explicit
+    }
+    const existing = activeStreamMsgIdBySession.get(sessionId)
+    if (existing) {
+      if (finalize)
+        activeStreamMsgIdBySession.delete(sessionId)
+      return existing
+    }
+    const generated = `msg-stream-${sessionId}-${Date.now()}`
+    if (!finalize)
+      activeStreamMsgIdBySession.set(sessionId, generated)
+    return generated
+  }
+
   function applyStreamEvent(event: CompanionStreamEvent): void {
+    if (event.seq > 0 && event.seq <= lastSeq.value)
+      return
     if (event.seq > lastSeq.value)
       lastSeq.value = event.seq
 
@@ -596,10 +648,8 @@ export const useCompanionStore = defineStore('companion', () => {
 
     switch (type) {
       case 'thinking_delta': {
-        const messageId = String(payload.messageId || '')
-        const delta = String(payload.delta || '')
-        if (!messageId)
-          return
+        const messageId = resolveStreamMessageId(sessionId, payload)
+        const delta = String(payload.delta ?? payload.text ?? '')
         mutateMessage(sessionId, messageId, m => ({
           ...m,
           reasoning: `${m.reasoning ?? ''}${delta}`,
@@ -609,10 +659,8 @@ export const useCompanionStore = defineStore('companion', () => {
       }
 
       case 'message_delta': {
-        const messageId = String(payload.messageId || '')
-        const delta = String(payload.delta || '')
-        if (!messageId)
-          return
+        const messageId = resolveStreamMessageId(sessionId, payload)
+        const delta = String(payload.delta ?? payload.text ?? '')
         mutateMessage(sessionId, messageId, m => ({
           ...m,
           content: `${m.content}${delta}`,
@@ -622,12 +670,15 @@ export const useCompanionStore = defineStore('companion', () => {
       }
 
       case 'message_complete': {
-        const messageId = String(payload.messageId || '')
-        if (!messageId)
-          return
+        const messageId = resolveStreamMessageId(sessionId, payload, true)
+        const finalContent = typeof payload.content === 'string'
+          ? payload.content
+          : typeof payload.text === 'string'
+            ? payload.text
+            : undefined
         mutateMessage(sessionId, messageId, m => ({
           ...m,
-          content: typeof payload.content === 'string' ? payload.content : m.content,
+          content: finalContent !== undefined ? finalContent : m.content,
           streaming: false,
           steered: typeof payload.steered === 'boolean' ? payload.steered : m.steered,
           steerDirective: typeof payload.steerDirective === 'string' ? payload.steerDirective : m.steerDirective,
@@ -701,8 +752,19 @@ export const useCompanionStore = defineStore('companion', () => {
       case 'inbox_created':
       case 'inbox_resolved': {
         const item = payload.item as HumanInboxItem | undefined
-        if (item)
+        if (item) {
           upsertInboxItem(item)
+        }
+        else if (type === 'inbox_resolved' && typeof payload.inboxItemId === 'string') {
+          const target = inboxItems.value.find(i => i.id === payload.inboxItemId)
+          if (target) {
+            upsertInboxItem({
+              ...target,
+              status: 'resolved',
+              resolvedAt: event.timestamp,
+            })
+          }
+        }
         break
       }
 

@@ -5,7 +5,8 @@ import { TxInput } from '@talex-touch/tuffex/input'
 import { TxTag } from '@talex-touch/tuffex/tag'
 import { TxMiko } from '@talex-touch/tuffex-ai/miko'
 import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
-import { computed, ref } from 'vue'
+import { hasWindow } from '@talex-touch/utils/env'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import QrScannerModal from '@/components/QrScannerModal.vue'
@@ -31,6 +32,25 @@ const manualCode = ref('')
 const connecting = ref(false)
 const errorMessage = ref('')
 const pasteInputWrapperRef = ref<HTMLElement | null>(null)
+
+onMounted(() => {
+  if (!hasWindow())
+    return
+  const pairUri = new URLSearchParams(window.location.search).get('pairUri')?.trim()
+  if (pairUri && !pairingInput.value)
+    pairingInput.value = pairUri
+})
+
+function formatPlatformLabel(platform: string): string {
+  const normalized = platform.trim().toLowerCase()
+  if (normalized === 'darwin' || normalized === 'macos')
+    return 'macOS'
+  if (normalized === 'win32' || normalized === 'windows')
+    return 'Windows'
+  if (normalized === 'linux')
+    return 'Linux'
+  return platform
+}
 
 const parsedPreview = computed<{ payload: PairingPayload | null, expired: boolean }>(() => {
   const raw = pairingInput.value.trim()
@@ -239,7 +259,7 @@ async function enterLiveDemo(): Promise<void> {
             {{ t('pairing.previewHost', { host: parsedPreview.payload.hostName }) }}
           </span>
           <TxTag
-            :label="parsedPreview.expired ? t('transport.error') : parsedPreview.payload.platform"
+            :label="parsedPreview.expired ? t('transport.error') : formatPlatformLabel(parsedPreview.payload.platform)"
             :color="parsedPreview.expired ? 'var(--tx-color-danger)' : 'var(--tx-color-success)'"
             variant="soft"
             size="sm"

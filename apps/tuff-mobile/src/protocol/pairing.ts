@@ -1,4 +1,5 @@
 import type { PairingPayload } from './types'
+import { formatKeyFingerprint } from '@talex-touch/utils/remote-companion'
 import { CompanionProtocolError } from './types'
 
 export function bytesToBase64Url(bytes: Uint8Array): string {
@@ -147,4 +148,17 @@ export async function computeKeyFingerprint(publicKeyB64: string): Promise<strin
   }
   const hex = (hash >>> 0).toString(16).padStart(8, '0').toUpperCase()
   return `${hex.slice(0, 4)} · ${hex.slice(4, 8)} · 0000 · 0001`
+}
+
+/**
+ * Formats a base64url public key using the canonical `@talex-touch/utils/remote-companion`
+ * fingerprint format (`XXXX-XXXX-XXXX-XXXX`) so desktop Settings and mobile Settings match exactly.
+ */
+export function formatHostKeyFingerprint(publicKeyB64: string): string {
+  try {
+    return formatKeyFingerprint(publicKeyB64.trim())
+  }
+  catch {
+    return publicKeyB64.trim().slice(0, 19).toUpperCase()
+  }
 }

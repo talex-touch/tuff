@@ -7,7 +7,10 @@ import type {
   PairedMobileDevice,
   RemoteCompanionState
 } from '@talex-touch/utils/transport/sdk/domains/remote-companion'
-import { RemoteCompanionEvents } from '@talex-touch/utils/transport/sdk/domains/remote-companion'
+import {
+  RemoteCompanionEvents,
+  RemoteCompanionFailureCode
+} from '@talex-touch/utils/transport/sdk/domains/remote-companion'
 import {
   encodePairingUri,
   exportCompanionPrivateKey,
@@ -91,6 +94,37 @@ function resolveLanAddress(): string {
   return '127.0.0.1'
 }
 
+function formatListenError(error: unknown): string {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : ''
+  const detail = error instanceof Error ? error.message : String(error)
+  if (code === 'EADDRINUSE') return `${RemoteCompanionFailureCode.PortInUse}: ${detail}`
+  if (code === 'EACCES' || code === 'EPERM') {
+    return `${RemoteCompanionFailureCode.PortNotPermitted}: ${detail}`
+  }
+  return `${RemoteCompanionFailureCode.ListenFailed}: ${detail}`
+}
+
+function normalizePairedDevice(raw: Partial<PairedMobileDevice>): PairedMobileDevice {
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : randomUUID(),
+    name: typeof raw.name === 'string' && raw.name ? raw.name : 'Mobile device',
+    publicKeyFingerprint:
+      typeof raw.publicKeyFingerprint === 'string' ? raw.publicKeyFingerprint : '',
+    platform: typeof raw.platform === 'string' && raw.platform ? raw.platform : 'unknown',
+    transport:
+      raw.transport === 'lan' || raw.transport === 'relay' || raw.transport === 'offline'
+        ? raw.transport
+        : 'offline',
+    connected: false,
+    pairedAt: typeof raw.pairedAt === 'number' ? raw.pairedAt : Date.now(),
+    ...(typeof raw.lastSeenAt === 'number' ? { lastSeenAt: raw.lastSeenAt } : {}),
+    ...(typeof raw.revokedAt === 'number' ? { revokedAt: raw.revokedAt } : {})
+  }
+}
+
 export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('RemoteCompanion')
 
@@ -144,7 +178,10 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
       relayEndpoint: null,
       hostId: this.hostId,
       hostName: os.hostname() || 'Tuff Desktop',
-      pairedDevices: [...this.pairedDevices],
+      keyFingerprint: this.hostKeyPair ? formatKeyFingerprint(this.hostKeyPair.publicKeyB64) : '',
+      pairedDevices: this.pairedDevices
+        .filter((device) => !device.revokedAt)
+        .map((device) => ({ ...device })),
       activePairing: this.activePairing,
       ...(this.lastError ? { lastError: this.lastError } : {})
     }
@@ -206,6 +243,7 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
       roomId,
       pairingCode,
       uri: encodePairingUri(payload),
+      keyFingerprint: formatKeyFingerprint(this.hostKeyPair.publicKeyB64),
       expiresAt,
       lanUrl: this.server.url
     }
@@ -284,7 +322,12 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         PAIRED_DEVICES_REF,
         REMOTE_COMPANION_SECURE_STORE_PURPOSE
       )
-      this.pairedDevices = devices ? (JSON.parse(devices) as PairedMobileDevice[]) : []
+      const parsedDevices = devices
+        ? (JSON.parse(devices) as Array<Partial<PairedMobileDevice>>)
+        : []
+      this.pairedDevices = Array.isArray(parsedDevices)
+        ? parsedDevices.map((item) => normalizePairedDevice(item))
+        : []
       this.loaded = true
     })().finally(() => {
       this.loading = null
@@ -323,25 +366,43 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         advertisedHost: resolveLanAddress(),
         adapter: createOrchestrationSessionAdapter(),
         onDevicePaired: ({ publicKeyB64, fingerprint }) => {
+          const normalizedFp = fingerprint || formatKeyFingerprint(publicKeyB64)
           const existing = this.pairedDevices.find(
-            (device) => device.publicKeyFingerprint === fingerprint
+            (device) => device.publicKeyFingerprint === normalizedFp
           )
-          if (existing) existing.lastSeenAt = Date.now()
-          else
+          if (existing) {
+            existing.lastSeenAt = Date.now()
+            existing.transport = 'lan'
+            existing.connected = true
+            existing.revokedAt = undefined
+          } else {
             this.pairedDevices.push({
               id: randomUUID(),
               name: 'Mobile device',
-              publicKeyFingerprint: formatKeyFingerprint(publicKeyB64),
+              publicKeyFingerprint: normalizedFp,
+              platform: 'unknown',
+              transport: 'lan',
+              connected: true,
               pairedAt: Date.now(),
               lastSeenAt: Date.now()
             })
+          }
           void this.persistPairedDevices()
+        },
+        onDeviceDisconnected: ({ fingerprint }) => {
+          const existing = this.pairedDevices.find(
+            (device) => device.publicKeyFingerprint === fingerprint
+          )
+          if (existing) {
+            existing.connected = false
+            existing.transport = 'offline'
+          }
         },
         onLog: (message) => remoteCompanionLog.info(message)
       })
       this.lastError = undefined
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error)
+      this.lastError = formatListenError(error)
       remoteCompanionLog.warn('Remote companion listener failed to start', {
         error: this.lastError
       })
@@ -352,6 +413,10 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     const server = this.server
     this.server = null
     this.activePairing = null
+    for (const device of this.pairedDevices) {
+      device.connected = false
+      device.transport = 'offline'
+    }
     if (server) await server.close()
   }
 

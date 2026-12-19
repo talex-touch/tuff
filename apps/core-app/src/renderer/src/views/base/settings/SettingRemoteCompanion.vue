@@ -36,6 +36,7 @@ import { createRendererLogger } from '~/utils/renderer-log'
 const FAILURE_KEYS: Record<string, string> = {
   [RemoteCompanionFailureCode.SecureStoreUnavailable]: 'secureStoreUnavailable',
   [RemoteCompanionFailureCode.SettingsNotSaved]: 'settingsNotSaved',
+  [RemoteCompanionFailureCode.NotRunning]: 'pairingUnavailable',
   [RemoteCompanionFailureCode.PortInUse]: 'portInUse',
   [RemoteCompanionFailureCode.PortNotPermitted]: 'portNotPermitted',
   [RemoteCompanionFailureCode.ListenFailed]: 'listenFailed',
@@ -73,7 +74,9 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null
 
 const isRunning = computed(() => companionState.value?.running === true)
 const companionReady = computed(() => !loadFailed.value && companionState.value?.enabled === true)
-const pairedDevices = computed(() => companionState.value?.pairedDevices ?? [])
+const pairedDevices = computed(() =>
+  (companionState.value?.pairedDevices ?? []).filter((device) => !device.revokedAt)
+)
 const activePairing = computed<ActivePairingSession | null>(
   () => companionState.value?.activePairing ?? null
 )
@@ -102,7 +105,7 @@ const formattedPairingCode = computed(() => {
 })
 
 const pairingQrModel = computed(() => {
-  const uri = activePairing.value?.pairingUri?.trim()
+  const uri = activePairing.value?.uri?.trim()
   if (!uri || pairingExpired.value) return null
   try {
     return buildQrSvgModel(uri, { ecc: 'M', quietZone: 4 })
@@ -146,8 +149,8 @@ const statusDescription = computed(() => {
   if (!state.running) return t('settingRemoteCompanion.startingDesc')
   return t(
     'settingRemoteCompanion.runningDesc',
-    { host: state.hostName || state.hostId, count: state.pairedDevices.length },
-    state.pairedDevices.length
+    { host: state.hostName || state.hostId, count: pairedDevices.value.length },
+    pairedDevices.value.length
   )
 })
 
@@ -190,7 +193,7 @@ function transportBadge(device: PairedMobileDevice): {
   }
 }
 
-function formatLastConnected(timestamp: number | null): string {
+function formatLastConnected(timestamp?: number | null): string {
   if (typeof timestamp !== 'number' || !Number.isFinite(timestamp) || timestamp <= 0) {
     return t('settingRemoteCompanion.neverConnected')
   }
@@ -448,14 +451,14 @@ onBeforeUnmount(() => {
         :description="t('settingRemoteCompanion.lanDesc')"
       >
         <template #trailing>
-          <code v-if="companionState?.lanUrl" class="SettingRemoteCompanion-Code">
-            {{ companionState.lanUrl }}
+          <code v-if="companionState?.endpoint" class="SettingRemoteCompanion-Code">
+            {{ companionState.endpoint }}
           </code>
           <TxButton
-            v-if="companionState?.lanUrl"
+            v-if="companionState?.endpoint"
             variant="secondary"
             size="sm"
-            @click="copyValue(companionState.lanUrl, 'settingRemoteCompanion.lanUrlCopied')"
+            @click="copyValue(companionState.endpoint, 'settingRemoteCompanion.lanUrlCopied')"
           >
             {{ t('settingRemoteCompanion.copy') }}
           </TxButton>
@@ -473,14 +476,16 @@ onBeforeUnmount(() => {
         :description="t('settingRemoteCompanion.relayDesc')"
       >
         <template #trailing>
-          <code v-if="companionState?.relayUrl" class="SettingRemoteCompanion-Code">
-            {{ companionState.relayUrl }}
+          <code v-if="companionState?.relayEndpoint" class="SettingRemoteCompanion-Code">
+            {{ companionState.relayEndpoint }}
           </code>
           <TxButton
-            v-if="companionState?.relayUrl"
+            v-if="companionState?.relayEndpoint"
             variant="secondary"
             size="sm"
-            @click="copyValue(companionState.relayUrl, 'settingRemoteCompanion.relayUrlCopied')"
+            @click="
+              copyValue(companionState.relayEndpoint, 'settingRemoteCompanion.relayUrlCopied')
+            "
           >
             {{ t('settingRemoteCompanion.copy') }}
           </TxButton>
@@ -669,14 +674,12 @@ onBeforeUnmount(() => {
                     class="SettingRemoteCompanion-Code SettingRemoteCompanion-Uri"
                     data-testid="pairing-uri"
                   >
-                    {{ activePairing.pairingUri }}
+                    {{ activePairing.uri }}
                   </code>
                   <TxButton
                     variant="secondary"
                     size="sm"
-                    @click="
-                      copyValue(activePairing.pairingUri, 'settingRemoteCompanion.pairingUriCopied')
-                    "
+                    @click="copyValue(activePairing.uri, 'settingRemoteCompanion.pairingUriCopied')"
                   >
                     {{ t('settingRemoteCompanion.copy') }}
                   </TxButton>
@@ -715,17 +718,17 @@ onBeforeUnmount(() => {
         <ul v-else class="SettingRemoteCompanion-DeviceList">
           <li
             v-for="device in pairedDevices"
-            :key="device.deviceId"
+            :key="device.id"
             class="SettingRemoteCompanion-DeviceItem"
-            :data-device-id="device.deviceId"
+            :data-device-id="device.id"
           >
             <div class="SettingRemoteCompanion-DeviceInfo">
               <div class="SettingRemoteCompanion-DeviceTitle">
-                <span class="SettingRemoteCompanion-DeviceName">{{ device.deviceName }}</span>
+                <span class="SettingRemoteCompanion-DeviceName">{{ device.name }}</span>
                 <TxTag variant="plain" size="sm" :label="platformLabel(device.platform)" />
               </div>
               <span class="SettingRemoteCompanion-DeviceMeta">
-                {{ formatLastConnected(device.lastConnectedAt) }}
+                {{ formatLastConnected(device.lastSeenAt ?? null) }}
               </span>
             </div>
 
@@ -741,9 +744,9 @@ onBeforeUnmount(() => {
                 variant="danger"
                 size="sm"
                 plain
-                :loading="revokingDeviceId === device.deviceId"
+                :loading="revokingDeviceId === device.id"
                 :disabled="busy || revokingDeviceId !== null"
-                @click="revokeDevice(device.deviceId)"
+                @click="revokeDevice(device.id)"
               >
                 {{ t('settingRemoteCompanion.revoke') }}
               </TxButton>

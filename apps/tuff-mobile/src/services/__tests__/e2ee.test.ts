@@ -1,3 +1,9 @@
+import {
+  decryptCompanionFrame,
+  deriveCompanionSessionKey,
+  encryptCompanionFrame,
+  generateCompanionKeyPair,
+} from '@talex-touch/utils/remote-companion'
 import { describe, expect, it } from 'vitest'
 import {
   CompanionE2EESession,
@@ -8,6 +14,44 @@ import {
 } from '@/services/e2ee'
 
 describe('companion E2EE transport crypto', () => {
+  it('interoperates byte-for-byte with @talex-touch/utils/remote-companion HKDF + JSON AAD', async () => {
+    const hostKeys = await generateCompanionKeyPair()
+    const mobileKeys = await generateE2EEKeyPair(hostKeys.curve)
+    expect(detectCurveFromPublicKey(hostKeys.publicKeyB64)).toBe(hostKeys.curve)
+
+    const roomId = 'room-interop-01'
+    const pairingCode = '424242'
+    const hostAes = await deriveCompanionSessionKey(
+      hostKeys.privateKey,
+      mobileKeys.publicKeyB64,
+      hostKeys.curve,
+      roomId,
+      pairingCode,
+    )
+    const mobileAes = await deriveSharedAesKey(mobileKeys, hostKeys.publicKeyB64, roomId, pairingCode)
+
+    const mobileSession = new CompanionE2EESession(mobileAes, 'mobile')
+    const outbound = await mobileSession.encryptJson({ kind: 'rpc_request', id: '1', method: 'host.info', params: {} })
+    expect(await decryptCompanionFrame(hostAes, outbound)).toEqual({
+      kind: 'rpc_request',
+      id: '1',
+      method: 'host.info',
+      params: {},
+    })
+
+    const hostFrame = await encryptCompanionFrame(
+      hostAes,
+      { kind: 'rpc_response', id: '1', ok: true, result: { hostName: 'Tuff Desktop' } },
+      1,
+      'host',
+    )
+    expect(await mobileSession.decryptJson(hostFrame)).toEqual({
+      kind: 'rpc_response',
+      id: '1',
+      ok: true,
+      result: { hostName: 'Tuff Desktop' },
+    })
+  })
   it('completes bidirectional X25519/P-256 + HKDF-SHA256 + AES-256-GCM encryption', async () => {
     const hostKeys = await generateE2EEKeyPair()
     const mobileKeys = await generateE2EEKeyPair(hostKeys.curve)

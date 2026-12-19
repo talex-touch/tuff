@@ -45,6 +45,7 @@ export type CompanionRpcMethod =
   | 'notes.quickCapture'
 
 export interface CompanionRpcRequest<TParams = Record<string, unknown>> {
+  kind?: 'rpc_request'
   id: string
   method: CompanionRpcMethod
   params?: TParams
@@ -56,6 +57,7 @@ export interface CompanionRpcError {
 }
 
 export interface CompanionRpcResponse<TResult = unknown> {
+  kind?: 'rpc_response'
   id: string
   ok: boolean
   result?: TResult

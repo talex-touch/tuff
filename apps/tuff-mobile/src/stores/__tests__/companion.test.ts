@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
-import { buildLoopbackPairingPayload } from '@/services/companion-client'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodePairingUri } from '@/protocol/pairing'
+import { buildLoopbackPairingPayload, LiveCompanionClient } from '@/services/companion-client'
 import { useCompanionStore } from '@/stores/companion'
 
 describe('useCompanionStore lifecycle & session orchestration', () => {
@@ -61,5 +62,68 @@ describe('useCompanionStore lifecycle & session orchestration', () => {
     expect(loopback.lanUrl).toBe('ws://127.0.0.1:47921')
     expect(loopback.pairingCode).toBe('987654')
     expect(loopback.hostPublicKeyB64).toBe('loopback-plain')
+  })
+
+  it('auto-pairs via ?pairUri=...&autoConnect=1 query parameter', async () => {
+    const store = useCompanionStore()
+    const uri = encodePairingUri({
+      v: 1,
+      hostId: 'demo-host',
+      hostName: 'Studio MacBook Pro',
+      platform: 'darwin',
+      lanUrl: 'ws://127.0.0.1:43129/companion',
+      roomId: 'room-query-pair',
+      hostPublicKeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      pairingCode: '424242',
+      expiresAt: Date.now() + 300_000,
+    })
+
+    const connectSpy = vi.spyOn(LiveCompanionClient.prototype, 'connect').mockResolvedValue({
+      hostId: 'demo-host',
+      hostName: 'Studio MacBook Pro',
+      platform: 'darwin',
+      appVersion: '2.4.17',
+      protocolVersion: 1,
+      transportMode: 'lan',
+      keyFingerprint: '0000-0000-0000-0000',
+      lanUrl: 'ws://127.0.0.1:43129/companion',
+      roomId: 'room-query-pair',
+      latencyMs: 5,
+      connectedAt: Date.now(),
+    })
+    const reqSpy = vi.spyOn(LiveCompanionClient.prototype, 'request').mockImplementation(async (method) => {
+      if (method === 'sessions.list') {
+        return {
+          sessions: [{
+            id: 'demo-session',
+            title: 'Tuff Mobile Companion Rollout',
+            role: 'lead',
+            executor: 'Pi · Lead',
+            status: 'running',
+            updatedAt: Date.now(),
+            pendingInboxCount: 0,
+          }],
+          lastSeq: 0,
+        }
+      }
+      if (method === 'inbox.list')
+        return { items: [], pendingCount: 0 }
+      if (method === 'sessions.read')
+        return { messages: [], lastSeq: 0 }
+      return {}
+    })
+
+    window.history.replaceState({}, '', `/?pairUri=${encodeURIComponent(uri)}&autoConnect=1`)
+    const sessionId = await store.connectFromUrlQuery()
+    expect(sessionId).toBe('demo-session')
+    expect(store.isConnected).toBe(true)
+    expect(store.transportMode).toBe('lan')
+    expect(store.activeHost?.hostName).toBe('Studio MacBook Pro')
+    expect(connectSpy).toHaveBeenCalledTimes(1)
+
+    window.history.replaceState({}, '', '/')
+    reqSpy.mockRestore()
+    connectSpy.mockRestore()
+    store.disconnectAndUnpair()
   })
 })
