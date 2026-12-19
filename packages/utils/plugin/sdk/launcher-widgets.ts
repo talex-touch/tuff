@@ -210,8 +210,15 @@ function validateDefinition(
   const effectiveAllowed = allowedSpans ?? LAUNCHER_WIDGET_SPANS.filter(s => s >= minSpan && s <= maxSpan)
   const defaultSpan = (raw.defaultSpan as LauncherWidgetSpan | undefined) ?? effectiveAllowed[0] ?? 4
 
-  if (minSpan > maxSpan || defaultSpan < minSpan || defaultSpan > maxSpan || !effectiveAllowed.includes(defaultSpan))
+  if (
+    minSpan > maxSpan
+    || defaultSpan < minSpan
+    || defaultSpan > maxSpan
+    || !effectiveAllowed.includes(defaultSpan)
+    || effectiveAllowed.some(s => s < minSpan || s > maxSpan)
+  ) {
     return { ok: false, code: 'INVALID_SPANS', reason: 'span-bounds-inconsistent' }
+  }
 
   let refreshIntervalMs: number | undefined
   if (raw.refreshIntervalMs !== undefined) {
@@ -263,6 +270,40 @@ function withSdkApi<T extends object>(
   return typeof sdkapi === 'number' ? { ...payload, _sdkapi: sdkapi } : payload
 }
 
+const FORBIDDEN_PARAM_KEYS = new Set<string>(['__proto__', 'prototype', 'constructor'])
+
+function sanitizeActionMessageParams(
+  raw: unknown,
+): Record<string, string | number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return undefined
+  const proto = Object.getPrototypeOf(raw)
+  if (proto !== Object.prototype && proto !== null)
+    return undefined
+  const record = raw as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length === 0 || keys.length > 16)
+    return undefined
+  const out: Record<string, string | number> = {}
+  for (const key of keys) {
+    if (FORBIDDEN_PARAM_KEYS.has(key) || hasControlChar(key) || key.length > 64)
+      return undefined
+    const entry = record[key]
+    if (typeof entry === 'string') {
+      if (hasControlChar(entry) || entry.length > 120)
+        return undefined
+      out[key] = entry
+    }
+    else if (typeof entry === 'number' && Number.isFinite(entry)) {
+      out[key] = entry
+    }
+    else {
+      return undefined
+    }
+  }
+  return out
+}
+
 function sanitizeActionResult(result: unknown): LauncherWidgetActionResult {
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
     return {
@@ -287,12 +328,18 @@ function sanitizeActionResult(result: unknown): LauncherWidgetActionResult {
       messageKey: 'corebox.widgets.feedback.actionFailed',
     }
   }
+  const safeCode = typeof raw.code === 'string' && !hasControlChar(raw.code) && raw.code.trim()
+    ? raw.code.trim().slice(0, 64)
+    : undefined
+  const safeMessageKey = typeof raw.messageKey === 'string' && !hasControlChar(raw.messageKey) && raw.messageKey.trim()
+    ? raw.messageKey.trim().slice(0, 120)
+    : undefined
+  const safeMessageParams = sanitizeActionMessageParams(raw.messageParams)
   const sanitized: LauncherWidgetActionResult = {
     ok: raw.ok,
-    ...(typeof raw.code === 'string' && raw.code.trim() ? { code: raw.code.trim().slice(0, 64) } : {}),
-    ...(typeof raw.messageKey === 'string' && raw.messageKey.trim()
-      ? { messageKey: raw.messageKey.trim().slice(0, 120) }
-      : {}),
+    ...(safeCode !== undefined ? { code: safeCode } : {}),
+    ...(safeMessageKey !== undefined ? { messageKey: safeMessageKey } : {}),
+    ...(safeMessageParams !== undefined ? { messageParams: safeMessageParams } : {}),
     ...(typeof raw.closeCoreBox === 'boolean' ? { closeCoreBox: raw.closeCoreBox } : {}),
   }
   if (raw.snapshot !== undefined) {

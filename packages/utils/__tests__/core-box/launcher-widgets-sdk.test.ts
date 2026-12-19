@@ -21,6 +21,7 @@ import {
   LauncherWidgetEvents,
   PluginLauncherWidgetEvents,
 } from '../../transport/sdk/domains/launcher-widgets'
+import { isPluginFacingEvent } from '../../transport/security/plugin-facing-events'
 
 describe('core-box launcher widgets unified SDK & contracts', () => {
   describe('declarative card body validation & structured-clone safety', () => {
@@ -360,6 +361,14 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
       expect(PluginLauncherWidgetEvents.actionRequested.toEventName()).toBe('plugin:launcher-widgets:action-requested')
       expect(PluginLauncherWidgetEvents.visibilityChanged.toEventName()).toBe('plugin:launcher-widgets:visibility-changed')
 
+      // Security boundary: PluginLauncherWidgetEvents are plugin-facing, host LauncherWidgetEvents are strictly host-only
+      for (const event of Object.values(PluginLauncherWidgetEvents)) {
+        expect(isPluginFacingEvent(event.toEventName())).toBe(true)
+      }
+      for (const event of Object.values(LauncherWidgetEvents)) {
+        expect(isPluginFacingEvent(event.toEventName())).toBe(false)
+      }
+
       const send = vi.fn(async () => ({}))
       const on = vi.fn(() => vi.fn())
       const transport: Pick<ITuffTransport, 'send' | 'on'> = {
@@ -440,6 +449,20 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
       expect(badId.code).toBe('INVALID_WIDGET_ID')
       expect(send).not.toHaveBeenCalled()
 
+      // Rejects allowedSpans containing spans outside [minSpan, maxSpan]
+      const badSpans = await sdk.registerWidget({
+        widgetId: 'bad-spans',
+        title: 'Bad Spans',
+        icon: 'i-ri-layout-line',
+        minSpan: 4,
+        defaultSpan: 4,
+        maxSpan: 6,
+        allowedSpans: [3, 4, 6],
+      })
+      expect(badSpans.ok).toBe(false)
+      expect(badSpans.code).toBe('INVALID_SPANS')
+      expect(send).not.toHaveBeenCalled()
+
       // Valid registration sends with _sdkapi
       const okReg = await sdk.registerWidget({
         widgetId: 'ci-status',
@@ -510,7 +533,18 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
       }
 
       const sdk = createPluginLauncherWidgetsSdk(transport)
-      const offA = sdk.onAction('widget-a', async () => ({ ok: true, code: 'A_DONE' }))
+      const offA = sdk.onAction('widget-a', async () => ({
+        ok: true,
+        code: 'A_DONE',
+        messageKey: 'corebox.widgets.feedback.copied',
+        messageParams: { city: 'Tokyo', count: 1 },
+      }))
+      const offCtrl = sdk.onAction('widget-ctrl', async () => ({
+        ok: true,
+        code: 'BAD\nCODE',
+        messageKey: 'bad\u0000key',
+        messageParams: { bad: 'x\n' },
+      }))
       const offB = sdk.onAction('widget-b', async () => {
         throw new Error('boom')
       })
@@ -521,7 +555,20 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
         cardId: 'c-a',
         actionId: 'run',
       })
-      expect(resA).toEqual({ ok: true, code: 'A_DONE' })
+      expect(resA).toEqual({
+        ok: true,
+        code: 'A_DONE',
+        messageKey: 'corebox.widgets.feedback.copied',
+        messageParams: { city: 'Tokyo', count: 1 },
+      })
+
+      // Strips control-char code/messageKey and invalid messageParams
+      const resCtrl = await registeredActionListener!({
+        widgetId: 'widget-ctrl',
+        cardId: 'c-ctrl',
+        actionId: 'run',
+      })
+      expect(resCtrl).toEqual({ ok: true })
 
       // Error in plugin handler is isolated into fail-closed result
       const resB = await registeredActionListener!({
@@ -545,6 +592,7 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
       expect(resOther.code).toBe('ACTION_UNAVAILABLE')
 
       offA()
+      offCtrl()
       expect(disposeSpy).not.toHaveBeenCalled()
       offB()
       expect(disposeSpy).toHaveBeenCalledTimes(1)
