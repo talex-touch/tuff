@@ -37,6 +37,7 @@ const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secr
 const sessionOrchestrationEnabled = computed(() =>
   isBetaFeatureEnabled(appSetting, 'sessionOrchestration')
 )
+const coreBoxWidgetsEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'coreBoxWidgets'))
 
 const orchestrationSettings = computed(() =>
   normalizeSessionOrchestrationSettings(appSetting.sessionOrchestration)
@@ -291,6 +292,11 @@ function updateSessionOrchestration(enabled: boolean): void {
   appSetting.betaFeatures.sessionOrchestration = enabled
 }
 
+function updateCoreBoxWidgets(enabled: boolean): void {
+  ensureBetaFeaturesObject()
+  appSetting.betaFeatures.coreBoxWidgets = enabled
+}
+
 function updateHerdrAutoStart(enabled: boolean): void {
   ensureHerdrCoreObject()
   appSetting.herdrCore.autoStart = enabled
@@ -407,6 +413,18 @@ async function handleEnsureStarted(): Promise<void> {
         :title="t('settings.betaFeatures.sessionOrchestration.title')"
         :description="t('settings.betaFeatures.sessionOrchestration.desc')"
         @update:model-value="updateSessionOrchestration"
+      >
+        <template #tags>
+          <TuffBetaTag />
+        </template>
+      </TuffBlockSwitch>
+
+      <TuffBlockSwitch
+        data-testid="beta-feature-corebox-widgets"
+        :model-value="coreBoxWidgetsEnabled"
+        :title="t('settings.betaFeatures.coreBoxWidgets.title')"
+        :description="t('settings.betaFeatures.coreBoxWidgets.desc')"
+        @update:model-value="updateCoreBoxWidgets"
       >
         <template #tags>
           <TuffBetaTag />

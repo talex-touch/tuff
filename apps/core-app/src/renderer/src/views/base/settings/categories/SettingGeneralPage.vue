@@ -1,17 +1,47 @@
 <script lang="ts" name="SettingGeneralPage" setup>
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute, useRouter } from 'vue-router'
 import SettingsPage from '~/components/settings/SettingsPage.vue'
 import { appSetting } from '~/modules/storage/app-storage'
-import { isBetaFeatureEnabled } from '../../../../../../shared/beta-features'
+import { SETTINGS_PANEL_QUERY } from '../../../../../../shared/app-destinations'
+import {
+  isBetaFeatureEnabled,
+  isCoreBoxWidgetsEnabled
+} from '../../../../../../shared/beta-features'
 import SettingBetaFeatures from '../SettingBetaFeatures.vue'
+import SettingCoreBoxWidgets from '../SettingCoreBoxWidgets.vue'
 import SettingLauncherImport from '../SettingLauncherImport.vue'
 import SettingSecretVault from '../SettingSecretVault.vue'
 import SettingSentry from '../SettingSentry.vue'
 import SettingSetup from '../SettingSetup.vue'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
+
+const coreBoxWidgetsRef = ref<InstanceType<typeof SettingCoreBoxWidgets> | null>(null)
+const widgetsDeepLinked = ref(false)
+
 const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secretVault'))
+const coreBoxWidgetsEnabled = computed(() => isCoreBoxWidgetsEnabled(appSetting))
+
+watch(
+  [() => route.query[SETTINGS_PANEL_QUERY], () => route.hash],
+  async ([panel, hash]) => {
+    const isWidgetsTarget =
+      panel === 'widgets' || hash === '#widgets' || hash === '#corebox-widgets'
+    if (!isWidgetsTarget) return
+    widgetsDeepLinked.value = true
+    await nextTick()
+    coreBoxWidgetsRef.value?.scrollIntoView()
+    if (panel === 'widgets') {
+      const { [SETTINGS_PANEL_QUERY]: _opened, ...rest } = route.query
+      void router.replace({ query: rest })
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <template>
@@ -19,6 +49,11 @@ const secretVaultEnabled = computed(() => isBetaFeatureEnabled(appSetting, 'secr
     <SettingSetup />
     <SettingLauncherImport />
     <SettingBetaFeatures />
+    <SettingCoreBoxWidgets
+      v-if="coreBoxWidgetsEnabled || widgetsDeepLinked"
+      ref="coreBoxWidgetsRef"
+      :deep-linked="widgetsDeepLinked"
+    />
     <SettingSecretVault v-if="secretVaultEnabled" />
     <!--
       Telemetry consent lives on a default-visible page on purpose. The previous group was only

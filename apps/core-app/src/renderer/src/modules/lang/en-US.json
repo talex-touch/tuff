@@ -8472,6 +8472,10 @@
       "sessionOrchestration": {
         "title": "Lead Tuffer & Sub-task Orchestration",
         "desc": "Enable multi-thread sub-task delegation with nested sidebar threads, inline progress cards, isolated worktree diffs, and unified confirmation handling. All orchestration state stays local-only."
+      },
+      "coreBoxWidgets": {
+        "title": "CoreBox Launcher Widgets",
+        "desc": "Show up to 4 customizable quick-glance widget cards below the CoreBox search input in empty state (world clocks, system metrics, Focus sessions, recent notes, AI conversations, usage, and agenda). Automatically hides while typing with zero background polling when closed."
       }
     },
     "sessionOrchestration": {
@@ -10759,6 +10763,268 @@
       "saveAndContinue": "Save & Continue",
       "openPreferences": "Open Full Preferences",
       "setupGuide": "View setup guide"
+    },
+    "widgets": {
+      "rowLabel": "Launcher widgets",
+      "unknownWidget": "Unknown widget",
+      "maskedTitle": "Hidden for privacy",
+      "status": {
+        "available": "Available",
+        "ready": "Ready",
+        "loading": "Loading…",
+        "empty": "Nothing to show",
+        "degraded": "Degraded",
+        "unavailable": "Unavailable",
+        "unsupported": "Unsupported",
+        "permissionRequired": "Permission required",
+        "comingSoon": "Coming soon"
+      },
+      "manageCommand": {
+        "title": "Manage Widgets",
+        "subtitle": "Configure CoreBox launcher widget cards, widths, and privacy",
+        "action": "Open Gallery"
+      },
+      "catalog": {
+        "worldClocks": {
+          "title": "World Clocks",
+          "description": "Compare live times across up to 12 cities offline with instant clipboard copy."
+        },
+        "cpuUsage": {
+          "title": "CPU Usage",
+          "description": "Live processor load percentage and rolling sparkline sampled only while CoreBox is open."
+        },
+        "memoryUsage": {
+          "title": "Memory Usage",
+          "description": "Active system memory usage and sparkline with macOS pressure-aware readings."
+        },
+        "networkSpeed": {
+          "title": "Network Speed",
+          "description": "Real-time download and upload throughput sparklines across active network interfaces."
+        },
+        "quickOpsSessions": {
+          "title": "Focus & Quick Sessions",
+          "description": "Track active Pomodoro, countdown, and Keep-Awake sessions with one-key pause or start."
+        },
+        "floatingNotes": {
+          "title": "Recent Notes",
+          "description": "Jump straight back to recent Floating Notes with optional privacy title masking."
+        },
+        "aiSessions": {
+          "title": "AI Conversations",
+          "description": "Resume recent AI threads and spot active background agents or pending approvals."
+        },
+        "aiUsage": {
+          "title": "AI Usage & Limits",
+          "description": "Monitor local AI token usage and configured daily or monthly budget limits."
+        },
+        "agenda": {
+          "title": "Agenda & Next Meeting",
+          "description": "Preview upcoming macOS Calendar events and join meetings directly from CoreBox."
+        },
+        "nowPlaying": {
+          "title": "Now Playing",
+          "description": "Control active media playback and track progress across supported desktop players (Phase 2)."
+        },
+        "weather": {
+          "title": "Weather",
+          "description": "Current conditions and hourly forecast for manually selected cities with zero silent location access (Phase 2)."
+        },
+        "flightTracker": {
+          "title": "Flight Tracker",
+          "description": "Track flight route progress, gates, and ETA with strictly local-only flight numbers (Phase 2)."
+        }
+      },
+      "footer": {
+        "primaryDefault": "Run Action",
+        "nextPage": "Next Page",
+        "pageHint": "{current}/{total}"
+      },
+      "meta": {
+        "sections": {
+          "actions": "Widget Actions",
+          "layout": "Card Layout",
+          "row": "Widget Row"
+        },
+        "widen": "Widen Widget",
+        "shrink": "Shrink Widget",
+        "moveLeft": "Move Left",
+        "moveRight": "Move Right",
+        "remove": "Remove Widget",
+        "manage": "Manage Widgets…",
+        "hideRow": "Hide Widget Row"
+      },
+      "actions": {
+        "copyTime": "Copy Time",
+        "openPerformance": "Open Performance",
+        "copySnapshot": "Copy Snapshot",
+        "openNetwork": "Open Network Settings",
+        "copyLocalIp": "Copy Local IP",
+        "pauseSession": "Pause Session",
+        "resumeSession": "Resume Session",
+        "startPomodoro": "Start Pomodoro",
+        "startKeepAwake": "Start Keep Awake",
+        "extendSession5m": "Extend +5 min",
+        "stopSession": "Stop Session",
+        "openNote": "Open Note",
+        "newNote": "New Note",
+        "openNotesWindow": "Open Floating Notes",
+        "openConversation": "Open Conversation",
+        "openInbox": "Open Approvals",
+        "newConversation": "New Conversation",
+        "openAiUsage": "Open AI Audit",
+        "refresh": "Refresh Now",
+        "joinMeeting": "Join Meeting",
+        "copyMeetingLink": "Copy Meeting Link",
+        "openCalendarSettings": "Open Calendar Settings",
+        "enableCalendar": "Enable Calendar Integration"
+      },
+      "degraded": {
+        "cpuUnavailable": "CPU metrics unavailable on this host",
+        "memoryUnavailable": "Memory metrics unavailable on this host",
+        "networkCountersUnavailable": "Network interface counters unavailable",
+        "notesReadFailed": "Unable to read recent notes",
+        "aiSessionsReadFailed": "Unable to read AI conversations",
+        "aiUsageReadFailed": "Unable to read AI usage ledger",
+        "calendarReadFailed": "Unable to read calendar events",
+        "adapterError": "Widget temporarily unavailable"
+      },
+      "unavailable": {
+        "agendaUnsupportedPlatform": "Agenda widget requires macOS Calendar",
+        "calendarDisabled": "Calendar integration is turned off",
+        "comingSoon": "Planned for Phase 2"
+      },
+      "permission": {
+        "calendarRequired": "Grant macOS Calendar permission to preview upcoming events"
+      },
+      "feedback": {
+        "rowFull": "Widget row is full — shrink another card first",
+        "maxWidth": "Widget is already at maximum width",
+        "minWidth": "Widget is already at minimum width",
+        "widened": "Widget widened",
+        "shrunk": "Widget shrunk",
+        "moved": "Widget order updated",
+        "removed": "Widget removed",
+        "rowHidden": "Widget row hidden (layout preserved)",
+        "actionDone": "Done",
+        "actionFailed": "Action failed",
+        "copied": "Copied to clipboard",
+        "noLocalIp": "No active local IP address found",
+        "sessionStarted": "Session started",
+        "sessionPaused": "Session paused",
+        "sessionResumed": "Session resumed",
+        "sessionExtended": "Extended by 5 minutes",
+        "sessionStopped": "Session stopped",
+        "refreshed": "Widget refreshed",
+        "noMeetingLink": "No meeting link in this event",
+        "calendarEnabled": "Calendar integration enabled",
+        "calendarPermissionOpened": "Opened macOS Calendar privacy settings",
+        "windowUnavailable": "Main window is unavailable",
+        "actionUnavailable": "Action is currently unavailable"
+      },
+      "body": {
+        "noItems": "No items yet",
+        "noActiveSession": "No active session",
+        "noUpcomingEvents": "No upcoming events",
+        "nothingPlaying": "Nothing playing",
+        "download": "Down",
+        "upload": "Up",
+        "live": "Live"
+      },
+      "labels": {
+        "cpu": "CPU",
+        "memory": "Memory",
+        "network": "Network",
+        "today": "Today",
+        "month": "This month",
+        "noLimitSet": "No limit set",
+        "focusPhase": "Focus",
+        "breakPhase": "Break",
+        "paused": "Paused",
+        "running": "Running",
+        "allDay": "All day",
+        "maskedNote": "Private note",
+        "maskedSession": "Private conversation",
+        "maskedMeeting": "Private event",
+        "activeAgents": "{count} active",
+        "pendingApprovals": "{count} pending"
+      },
+      "gallery": {
+        "title": "CoreBox Launcher Widgets",
+        "desc": "Arrange up to 4 cards across a 12-column row shown when CoreBox opens with an empty query.",
+        "optInTitle": "Enable CoreBox Launcher Widgets",
+        "optInDesc": "Launcher Widgets is currently turned off in Experimental features. Enable it to configure up to 4 quick-glance cards above CoreBox suggestions.",
+        "enableAction": "Enable Launcher Widgets",
+        "loadFailedTitle": "Could not load live widget catalog",
+        "loadFailedDesc": "Showing built-in widget definitions. Retry to refresh host platform status.",
+        "retry": "Retry",
+        "hideRowTitle": "Hide widget row (keep layout)",
+        "hideRowDesc": "Temporarily hide the top widget bar in CoreBox without losing your cards or column widths.",
+        "maskTitlesTitle": "Mask sensitive titles",
+        "maskTitlesDesc": "Replace note, AI conversation, and calendar titles with generic placeholders in CoreBox.",
+        "previewTitle": "Active 12-column row preview",
+        "previewSummary": "{count} / {max} cards · {cols} / 12 cols",
+        "previewHiddenNotice": "Row is hidden in CoreBox — toggle off to restore immediately.",
+        "previewEmptyTitle": "No widgets configured yet",
+        "previewEmptyDesc": "Add up to 4 widgets from the catalog below. Cards automatically fill the 12-column row.",
+        "spanLabel": "{span} cols",
+        "tier": {
+          "compact": "Compact",
+          "medium": "Medium",
+          "wide": "Wide",
+          "hero": "Hero",
+          "full": "Full"
+        },
+        "catalogTitle": "Widget catalog",
+        "catalogDesc": "Built-in widgets require zero plugins and run with 0 Hz polling whenever CoreBox is hidden or searching.",
+        "categories": {
+          "all": "All",
+          "time": "Time",
+          "system": "System",
+          "productivity": "Productivity",
+          "ai": "AI",
+          "media": "Media",
+          "network": "Network",
+          "plugin": "Plugins"
+        },
+        "spanRange": "{min}–{max} cols",
+        "supportsPaging": "Pageable",
+        "supportsPrivacy": "Privacy mask",
+        "addedBadge": "Added",
+        "addAction": "Add",
+        "replaceAction": "Replace",
+        "replaceSlotOption": "Replace Slot {slot}: {name}",
+        "configureAction": "Configure",
+        "removeAction": "Remove",
+        "moveLeftAria": "Move {name} left",
+        "moveRightAria": "Move {name} right",
+        "shrinkAria": "Shrink {name}",
+        "widenAria": "Widen {name}",
+        "removeAria": "Remove {name}",
+        "configureAria": "Configure {name}",
+        "addedToast": "Added {name}",
+        "replacedToast": "Replaced slot with {name}",
+        "savedToast": "Widget settings saved",
+        "saveFailedToast": "Could not update widget layout",
+        "worldClocks": {
+          "title": "Configure World Clocks",
+          "desc": "Select 1 to 12 cities. CoreBox shows 3 cities per page and cycles with ⇧⌘↓.",
+          "presetLabel": "Add preset city",
+          "presetPlaceholder": "Choose a city…",
+          "addPresetAction": "Add city",
+          "customCityPlaceholder": "City label (e.g. Zurich)",
+          "customZonePlaceholder": "IANA timezone (e.g. Europe/Zurich)",
+          "addCustomAction": "Add custom",
+          "invalidTimezone": "Enter a valid IANA timezone (e.g. Asia/Tokyo)",
+          "duplicateTimezone": "That timezone is already in your list",
+          "maxCitiesReached": "Up to 12 cities are supported",
+          "moveUpAria": "Move {city} up",
+          "moveDownAria": "Move {city} down",
+          "removeCityAria": "Remove {city}",
+          "saveAction": "Save cities",
+          "cancelAction": "Cancel",
+          "citiesCount": "{count} / 12 cities"
+        }
+      }
     }
   },
   "shortcuts": {

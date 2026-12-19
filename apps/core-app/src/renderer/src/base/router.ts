@@ -399,6 +399,15 @@ const routes: RouteRecordRaw[] = [
     path: '/setting/storage',
     redirect: '/setting/storage-usage'
   },
+  {
+    // Deep-link aliases for CoreBox Launcher Widgets Gallery (Manage Widgets command & docs).
+    path: '/setting/corebox',
+    redirect: { path: '/setting/general', query: { panel: 'widgets' } }
+  },
+  {
+    path: '/settings/corebox',
+    redirect: { path: '/setting/general', query: { panel: 'widgets' } }
+  },
   ...createLegacyIntelligenceRedirects(),
   {
     path: '/meta-overlay',
