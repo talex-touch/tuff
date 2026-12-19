@@ -193,9 +193,10 @@ select {
   overflow: hidden;
 }
 
-/* Keep top toasts cleanly below iOS Dynamic Island / status bar safe area */
+/* Keep top toasts cleanly below iOS Dynamic Island and above TxNavBar (2000) / TxDrawer (10000) */
 .tx-toast-host[data-position^='top-'] {
   top: calc(var(--tx-safe-top, env(safe-area-inset-top, 0px)) + 10px) !important;
+  z-index: 12000 !important;
 }
 
 /* Inbox list exit/enter animation */
