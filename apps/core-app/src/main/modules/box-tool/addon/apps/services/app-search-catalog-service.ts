@@ -1,4 +1,5 @@
 import type { TuffQuery } from '@talex-touch/utils/core-box'
+import type { AppCatalogMatchInput, UserRankingContext } from '@talex-touch/utils/search'
 import type { files as filesSchema } from '../../../../../db/schema'
 import type {
   ExtendedFileIndexModule,
@@ -6,16 +7,21 @@ import type {
   NativeUnifiedCatalogHandle
 } from '../../files/services/native-index/native-index-extended-types'
 import type { ScannedAppInfo } from '../app-types'
+import type { AppPriorContextService } from './app-prior-context-service'
 import path from 'node:path'
 import * as tuffNativeFileIndex from '@talex-touch/tuff-native/file-index'
 import { getLogger } from '@talex-touch/utils/common/logger'
 import {
   expandSearchLookupVariants,
   foldSearchText,
-  normalizeSearchText
+  getActiveAppPriorCatalogRegistry,
+  normalizeSearchText,
+  resolveEffectivePriorScore,
+  subscribeAppPriorCatalogChanges
 } from '@talex-touch/utils/search'
 import { resolveAppItemId, resolveAppItemIds } from '../app-index-metadata'
 import { warmLocalFileExistencePaths } from '../app-icon-existence-cache'
+import { getAppPriorContextService } from './app-prior-context-service'
 
 const log = getLogger('app-search-catalog')
 
@@ -42,6 +48,10 @@ export interface AppCatalogEntry {
   readonly ftsTokens: ReadonlySet<string>
   /** Tokens of the title alone: the order candidates fill up in mirrors bm25's title bias. */
   readonly titleTokens: ReadonlySet<string>
+  /** Precomputed Stage-1 prior score in `[0..100]`, computed once per snapshot/profile change. */
+  readonly priorScore: number
+  /** Primary canonical catalog category ID when matched, or `null`. */
+  readonly primaryCategory: string | null
 }
 
 export interface AppCatalogRecallStats {
@@ -111,6 +121,13 @@ export interface AppSearchCatalogDeps {
   unifiedSink?: AppSearchCatalogUnifiedSink
   /** Optional native catalog factory override (primarily for testing). */
   createNativeCatalog?: () => NativeUnifiedCatalogHandle | null
+  /** Optional local prior ranking context resolver; defaults to the shared singleton. */
+  priorContextService?: Pick<
+    AppPriorContextService,
+    'getContext' | 'getProfileSignature' | 'subscribe'
+  >
+  /** Subscribe to global app prior catalog hot-swaps automatically (default `true`). */
+  subscribePriorCatalogChanges?: boolean
   now?: () => number
   debounceMs?: number
   staleAfterMs?: number
@@ -242,13 +259,53 @@ function resolveIndexedExtension(info: ScannedAppInfo, launchTarget: string): st
   return path.extname(launchTarget).toLowerCase() || undefined
 }
 
+function toAppCatalogMatchInput(row: AppCatalogRow, info: ScannedAppInfo): AppCatalogMatchInput {
+  return {
+    name: info.name,
+    displayName: info.displayName,
+    fileName: info.fileName,
+    alternateNames: info.alternateNames,
+    bundleId: info.bundleId || row.extensions.bundleId || undefined,
+    uniqueId: info.uniqueId,
+    stableId: info.stableId,
+    appIdentity: row.extensions.appIdentity || undefined,
+    path: row.path,
+    launchTarget: info.launchTarget || row.path,
+    displayPath: info.displayPath,
+    description: info.description
+  }
+}
+
+function resolveCatalogEntryPrior(
+  row: AppCatalogRow,
+  info: ScannedAppInfo,
+  context: UserRankingContext
+): { priorScore: number; primaryCategory: string | null } {
+  const registry = getActiveAppPriorCatalogRegistry()
+  const match = registry.resolveMatch(toAppCatalogMatchInput(row, info), context.platform)
+  if (!match) {
+    return { priorScore: 0, primaryCategory: null }
+  }
+  const rawPrior =
+    context.priorEnabled === false ? 0 : resolveEffectivePriorScore(match.entry, context)
+  const priorScore = Number.isFinite(rawPrior) ? Math.max(0, Math.min(100, rawPrior)) : 0
+  return {
+    priorScore,
+    primaryCategory: match.entry.categories[0] ?? null
+  }
+}
+
 export async function buildAppCatalogEntry(
   row: AppCatalogRow,
-  deps: Pick<AppSearchCatalogDeps, 'toScannedInfo' | 'generateKeywords'>
+  deps: Pick<AppSearchCatalogDeps, 'toScannedInfo' | 'generateKeywords' | 'priorContextService'>,
+  priorContext?: UserRankingContext
 ): Promise<AppCatalogEntry> {
   const info = deps.toScannedInfo(row)
   const title = info.displayName?.trim() || info.name
   const launchTarget = info.launchTarget || row.path
+  const resolvedContext =
+    priorContext ?? (deps.priorContextService ?? getAppPriorContextService()).getContext()
+  const { priorScore, primaryCategory } = resolveCatalogEntryPrior(row, info, resolvedContext)
 
   // The index holds its keywords in two tiers. The provider's keywords (1.1 / 1.5), the alias
   // list the record mapper attaches (1.5) and the title (1.25) sit at or above the 1.1 line that
@@ -323,7 +380,9 @@ export async function buildAppCatalogEntry(
     nativeKeywords,
     ngrams,
     ftsTokens,
-    titleTokens
+    titleTokens,
+    priorScore,
+    primaryCategory
   }
 }
 
@@ -508,20 +567,36 @@ export class AppSearchCatalogService {
   private reloadRequestedDuringRun: string | null = null
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private unsubscribeCommits: (() => void) | null = null
+  private unsubscribePriorContext: (() => void) | null = null
+  private unsubscribePriorCatalogChanges: (() => void) | null = null
   private disposed = false
   private readonly now: () => number
   private readonly debounceMs: number
   private readonly staleAfterMs: number
   private readonly createNativeCatalog: () => NativeUnifiedCatalogHandle | null
+  private readonly priorContextService: Pick<
+    AppPriorContextService,
+    'getContext' | 'getProfileSignature' | 'subscribe'
+  >
 
   constructor(private readonly deps: AppSearchCatalogDeps) {
     this.now = deps.now ?? (() => Date.now())
     this.debounceMs = deps.debounceMs ?? DEFAULT_DEBOUNCE_MS
     this.staleAfterMs = deps.staleAfterMs ?? DEFAULT_STALE_AFTER_MS
     this.createNativeCatalog = deps.createNativeCatalog ?? defaultCreateNativeUnifiedCatalog
+    this.priorContextService = deps.priorContextService ?? getAppPriorContextService()
     this.unsubscribeCommits = deps.subscribeCommits((providerIds) => {
       if (providerIds.includes(deps.providerId)) this.scheduleReload('index-commit')
     })
+    this.unsubscribePriorContext = this.priorContextService.subscribe(() => {
+      if (this.disposed || this.reloading) return
+      this.recomputePriorScores()
+    })
+    if (deps.subscribePriorCatalogChanges !== false) {
+      this.unsubscribePriorCatalogChanges = subscribeAppPriorCatalogChanges(() => {
+        if (!this.disposed) this.scheduleReload('prior-catalog-upgrade')
+      })
+    }
     activeAppSearchCatalogs.add(this)
   }
 
@@ -531,6 +606,57 @@ export class AppSearchCatalogService {
 
   getCurrentEntriesByCatalogId(): ReadonlyMap<string, AppCatalogEntry> {
     return this.entriesByCatalogId
+  }
+
+  getCurrentEntries(): readonly AppCatalogEntry[] {
+    return this.entries
+  }
+
+  findEntryByItemId(itemId: string): AppCatalogEntry | null {
+    if (!itemId) return null
+    const direct = this.entriesByCatalogId.get(itemId)
+    if (direct) return direct
+    for (const entry of this.entries) {
+      if (entry.itemId === itemId) return entry
+    }
+    return null
+  }
+
+  /**
+   * Recomputes precomputed `priorScore` and `primaryCategory` in memory without touching SQLite
+   * or regenerating keywords, then invalidates downstream search caches via `onSnapshotReplaced`.
+   */
+  recomputePriorScores(): boolean {
+    if (this.disposed || !this.ready) return false
+    const context = this.priorContextService.getContext()
+    const nextEntries: AppCatalogEntry[] = []
+    const entryByOld = new Map<AppCatalogEntry, AppCatalogEntry>()
+
+    for (const entry of this.entries) {
+      const info = this.deps.toScannedInfo(entry.row)
+      const { priorScore, primaryCategory } = resolveCatalogEntryPrior(entry.row, info, context)
+      const updated: AppCatalogEntry =
+        entry.priorScore === priorScore && entry.primaryCategory === primaryCategory
+          ? entry
+          : {
+              ...entry,
+              priorScore,
+              primaryCategory
+            }
+      nextEntries.push(updated)
+      entryByOld.set(entry, updated)
+    }
+
+    const nextEntriesByCatalogId = new Map<string, AppCatalogEntry>()
+    for (const [catalogId, oldEntry] of this.entriesByCatalogId) {
+      nextEntriesByCatalogId.set(catalogId, entryByOld.get(oldEntry) ?? oldEntry)
+    }
+
+    this.entries = nextEntries
+    this.entriesByCatalogId = nextEntriesByCatalogId
+    this.notifyUnifiedSinksReplaced(nextEntriesByCatalogId)
+    this.deps.onSnapshotReplaced?.()
+    return true
   }
 
   isReady(): boolean {
@@ -736,6 +862,10 @@ export class AppSearchCatalogService {
     }
     this.unsubscribeCommits?.()
     this.unsubscribeCommits = null
+    this.unsubscribePriorContext?.()
+    this.unsubscribePriorContext = null
+    this.unsubscribePriorCatalogChanges?.()
+    this.unsubscribePriorCatalogChanges = null
     if (this.nativeCatalog) {
       try {
         this.nativeCatalog.clear()
@@ -789,15 +919,29 @@ export class AppSearchCatalogService {
     const startedAt = this.now()
     try {
       const rows = await this.deps.loadRows()
+      const contextBefore = this.priorContextService.getContext()
+      const signatureBefore = this.priorContextService.getProfileSignature()
       const entries: AppCatalogEntry[] = []
       for (const row of rows) {
         if (this.disposed) return
-        entries.push(await buildAppCatalogEntry(row, this.deps))
+        entries.push(await buildAppCatalogEntry(row, this.deps, contextBefore))
         // Building an entry is synchronous string work; ~150 back to back would hold the main
         // thread for tens of milliseconds while CoreBox may be mid-keystroke, so the loop hands
         // the event loop back every few dozen rows. The snapshot swaps in whole once complete.
         if (entries.length % RELOAD_YIELD_EVERY_ROWS === 0) {
           await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+      }
+      if (this.priorContextService.getProfileSignature() !== signatureBefore) {
+        const latestContext = this.priorContextService.getContext()
+        for (let index = 0; index < entries.length; index += 1) {
+          const entry = entries[index]!
+          const { priorScore, primaryCategory } = resolveCatalogEntryPrior(
+            entry.row,
+            this.deps.toScannedInfo(entry.row),
+            latestContext
+          )
+          entries[index] = { ...entry, priorScore, primaryCategory }
         }
       }
       const rowsByItemId = new Map<string, AppCatalogRow>()

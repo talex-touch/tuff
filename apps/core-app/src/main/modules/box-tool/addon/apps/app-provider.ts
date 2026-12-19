@@ -45,12 +45,13 @@ import {
   IndexedSourceResetReasons,
   IndexedSourceScanReasons,
   hasHanCharacter,
-  normalizeSearchText
+  normalizeSearchText,
+  subscribeAppPriorCatalogChanges
 } from '@talex-touch/utils/search'
 import chalk from 'chalk'
 import { eq, inArray } from 'drizzle-orm'
 
-import { BrowserWindow } from 'electron'
+import { app as electronApp, BrowserWindow } from 'electron'
 import type {
   DirectoryAddedEvent,
   DirectoryUnlinkedEvent,
@@ -65,7 +66,7 @@ import { createDbUtils, type DbUtils } from '../../../../db/utils'
 import { appTaskGate } from '../../../../service/app-task-gate'
 import { deviceIdleService } from '../../../../service/device-idle-service'
 import { iconService } from '../../../../service/icon-service'
-import { getMainConfig, saveMainConfig } from '../../../storage'
+import * as mainStorage from '../../../storage'
 import { operationalErrorService } from '../../../observability'
 import FileSystemWatcher from '../../file-system-watcher'
 import { resolvePreviousAppContext } from '../../search-engine/app-launch-recorder'
@@ -138,6 +139,7 @@ import {
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
 import { searchAppCatalog, type AppSearchFinishOptions } from './app-search-pipeline'
 import { AppSearchCatalogService } from './services/app-search-catalog-service'
+import { getAppPriorContextService } from './services/app-prior-context-service'
 import { resolveAuthoritativeExecuteLaunch } from './services/app-execute-authority'
 import { AppIconHydrationService } from './services/app-icon-hydration-service'
 import { AppIndexStateStore } from './services/app-index-state-store'
@@ -269,6 +271,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private startupBackfillTask: Promise<void> | null = null
   private semanticAliasCatalogTimer: NodeJS.Timeout | null = null
   private semanticAliasCatalogTask: Promise<void> | null = null
+  private readonly priorContext = getAppPriorContextService()
+  private unsubscribePriorCatalogChanges: (() => void) | null = null
   private readonly startupProducerAbort = new AbortController()
   private readonly resolutionRetry = new AppResolutionRetryService({
     isShuttingDown: () => this.shuttingDown,
@@ -334,6 +338,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     generateKeywords: (info) => this._generateKeywordsForApp(info),
     subscribeCommits: (listener) =>
       searchIndexCommitHub.subscribe((payload) => listener(payload.providerIds)),
+    priorContextService: this.priorContext,
+    // AppProvider subscribes with idle gating so hot-swaps never collide with busy startup work.
+    subscribePriorCatalogChanges: false,
     // No provider id: naming this provider would schedule another reload of the same snapshot.
     onSnapshotReplaced: () => searchIndexCommitHub.markCommitted()
   })
@@ -616,6 +623,11 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     this.maintenanceSearchIndex = context.maintenanceSearchIndex
 
     this.loadAppIndexSettings()
+    this.connectPriorContextSettings()
+    this.unsubscribePriorCatalogChanges?.()
+    this.unsubscribePriorCatalogChanges = subscribeAppPriorCatalogChanges(() => {
+      this.schedulePriorCatalogRefresh('prior-catalog-upgrade')
+    })
     // Before any scan publishes a projection: `resolveAliasesForApp` folds this map in, so an
     // empty map at scan time silently drops every user alias from the search index. Awaited
     // because `_scheduleFullSync` below is what publishes those projections.
@@ -643,13 +655,92 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     })
   }
 
+  private connectPriorContextSettings(): void {
+    this.priorContext.connectSystemSignals({
+      getCountryCode: () => {
+        try {
+          return typeof electronApp?.getLocaleCountryCode === 'function'
+            ? electronApp.getLocaleCountryCode()
+            : null
+        } catch {
+          return null
+        }
+      },
+      getSystemLocale: () => {
+        try {
+          return typeof electronApp?.getSystemLocale === 'function'
+            ? electronApp.getSystemLocale()
+            : null
+        } catch {
+          return null
+        }
+      },
+      getLocale: () => {
+        try {
+          return typeof electronApp?.getLocale === 'function' ? electronApp.getLocale() : null
+        } catch {
+          return null
+        }
+      }
+    })
+    const appSettingKey = (StorageList as unknown as Record<string, string | undefined>).APP_SETTING
+    if (!appSettingKey) return
+    this.priorContext.connectAppSettingStore({
+      read: () => mainStorage.getMainConfig(appSettingKey as StorageList.APP_SETTING),
+      subscribe:
+        typeof mainStorage.subscribeMainConfig === 'function'
+          ? (listener) =>
+              mainStorage.subscribeMainConfig(appSettingKey as StorageList.APP_SETTING, listener)
+          : undefined
+    })
+  }
+
+  private schedulePriorCatalogRefresh(reason: string): void {
+    if (this.shuttingDown) return
+    const triggerRefresh = (): void => {
+      if (this.shuttingDown) return
+      this.searchCatalog.scheduleReload(reason)
+      this.indexedSourceRuntimeDelegate?.invalidateRecommendations()
+    }
+    if (appTaskGate.isActive()) {
+      void appTaskGate
+        .waitForIdle()
+        .then(triggerRefresh)
+        .catch(() => undefined)
+      return
+    }
+    triggerRefresh()
+  }
+
+  private updatePriorContextFromRows(rows: readonly DbAppWithExtensions[]): void {
+    const matchInputs = rows
+      .filter((row) => isAppEntryEnabledExtensionMap(row.extensions))
+      .map((row) => {
+        const info = this._mapDbAppToScannedInfo(row)
+        return {
+          name: info.name,
+          displayName: info.displayName,
+          fileName: info.fileName,
+          alternateNames: info.alternateNames,
+          bundleId: info.bundleId || row.extensions.bundleId || undefined,
+          uniqueId: info.uniqueId,
+          stableId: info.stableId,
+          appIdentity: row.extensions.appIdentity || undefined,
+          path: row.path,
+          launchTarget: info.launchTarget || row.path,
+          displayPath: info.displayPath
+        }
+      })
+    this.priorContext.updateInstalledAppsSnapshot(matchInputs)
+  }
+
   private loadAppIndexSettings(): void {
     try {
-      const raw = getMainConfig(StorageList.APP_INDEX_SETTINGS) as
+      const raw = mainStorage.getMainConfig(StorageList.APP_INDEX_SETTINGS) as
         | Partial<AppIndexSettings>
         | undefined
       this.appIndexSettings = this.normalizeAppIndexSettings(raw)
-      saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
+      mainStorage.saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
     } catch (error) {
       this.appIndexSettings = { ...DEFAULT_APP_INDEX_SETTINGS }
       logApp('Failed to load app index settings, using defaults', LogStyle.warning, {
@@ -722,6 +813,8 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   async onDestroy(): Promise<void> {
     logApp('Unloading AppProvider service', LogStyle.process)
+    this.unsubscribePriorCatalogChanges?.()
+    this.unsubscribePriorCatalogChanges = null
     this.searchCatalog.dispose()
     await this.prepareForSearchIndexShutdown()
     logApp('AppProvider service unloaded', LogStyle.success)
@@ -739,7 +832,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     })
 
     try {
-      saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
+      mainStorage.saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
     } catch (error) {
       logApp('Failed to persist app index settings', LogStyle.warning, {
         error: error instanceof Error ? error.message : String(error)
@@ -1401,9 +1494,10 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   private async syncExistingAppKeywordsForSemanticAliasCatalog(): Promise<void> {
     logApp(
-      `App Semantic Alias Catalog v${chalk.cyan(APP_SEMANTIC_ALIAS_CATALOG_VERSION)} will apply on the next runtime scan`,
+      `App Semantic Alias Catalog v${chalk.cyan(APP_SEMANTIC_ALIAS_CATALOG_VERSION)} detected; scheduling idle search catalog refresh`,
       LogStyle.info
     )
+    this.schedulePriorCatalogRefresh('semantic-alias-catalog-upgrade')
   }
 
   private _scheduleStartupBackfill(): void {
@@ -2446,7 +2540,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       .select()
       .from(filesSchema)
       .where(eq(filesSchema.type, 'app'))
-    return await this.fetchExtensionsForFiles(files)
+    const rows = await this.fetchExtensionsForFiles(files)
+    this.updatePriorContextFromRows(rows)
+    return rows
   }
 
   async onExecute(args: IExecuteArgs): Promise<IProviderActivate | null> {

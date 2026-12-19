@@ -3,7 +3,8 @@ import type {
   FeatureMatchAlias,
   FeatureMatchResult,
   FeatureSearchToken,
-  FeatureSearchTokenSource
+  FeatureSearchTokenSource,
+  UserRankingContext
 } from '@talex-touch/utils/search'
 import type { files as filesSchema } from '../../../../db/schema'
 import type { Range } from './highlighting-service'
@@ -12,7 +13,12 @@ import { performance } from 'node:perf_hooks'
 import { startTiming, timingLogger } from '@talex-touch/utils'
 import { TuffItemBuilder } from '@talex-touch/utils/core-box'
 import { resolveLocalFilePath, toTfileUrl } from '@talex-touch/utils/network'
-import { buildAppSearchTokens, matchFeature } from '@talex-touch/utils/search'
+import {
+  buildAppSearchTokens,
+  getActiveAppPriorCatalogRegistry,
+  matchFeature,
+  resolveEffectivePriorScore
+} from '@talex-touch/utils/search'
 import chalk from 'chalk'
 import { pinyin } from 'pinyin-pro'
 import type { AppLaunchKind, ScannedAppInfo } from './app-types'
@@ -29,6 +35,7 @@ import {
 import { getAppIconCacheDirs, resolveVersionedAppIconCachePath } from './app-icon-cache'
 import { resolveAppSemanticAliases } from './app-semantic-catalog'
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
+import { getAppPriorContextService } from './services/app-prior-context-service'
 
 const SLOW_PROCESS_THRESHOLD_MS = 300
 const searchProcessingLog = createLogger('AppScanner').child('SearchProcessing')
@@ -49,6 +56,8 @@ interface AppMatchState {
   alias?: FeatureMatchAlias
   searchTokens?: FeatureSearchToken[]
   toolSources?: string[]
+  priorScore?: number
+  priorCategory?: string | null
 }
 
 export function isSearchableAppRow(app: AppSearchRow): boolean {
@@ -79,6 +88,14 @@ function buildProcessedAppItem(
         ? app.ctime.toISOString()
         : undefined
   const version = app.extensions.version || undefined
+  const clampedPriorScore =
+    typeof match.priorScore === 'number' && Number.isFinite(match.priorScore)
+      ? Math.max(0, Math.min(100, match.priorScore))
+      : 0
+  const priorCategory =
+    typeof match.priorCategory === 'string' && match.priorCategory.trim()
+      ? match.priorCategory.trim()
+      : undefined
   const isLocalAppPath =
     launchKind === 'path' && Boolean(app.path) && !app.path.startsWith('shell:')
   const isAppBundle = isLocalAppPath && app.path.toLowerCase().endsWith('.app')
@@ -162,6 +179,8 @@ function buildProcessedAppItem(
         searchTokens: match.searchTokens,
         source: match.source,
         toolSources: match.toolSources,
+        ...(clampedPriorScore > 0 ? { priorScore: clampedPriorScore } : {}),
+        ...(priorCategory ? { priorCategory } : {}),
         keyWords: [
           ...new Set([displayName, name, ...alternateNames, deriveAppFileName(keywordPath)])
         ].filter(Boolean)
@@ -420,20 +439,30 @@ interface AppSearchDerivedInput {
   appIdentity: string
   launchTarget: string
   description: string
+  priorProfileSignature: string
+  catalogVersion: string
+  priorContext: UserRankingContext
 }
 
 interface AppSearchDerived {
   toolSourceIds: AppToolSourceId[]
   searchTokens: FeatureSearchToken[]
+  priorScore: number
+  priorCategory: string | null
 }
 
 // Query-independent per-app derivation (catalog scans, pinyin expansion, token
-// build) memoized on content so repeated keystrokes reuse it; fileName derives
-// from displayPath/path/name so the key omits it.
+// build, Stage-1 prior score) memoized on content + catalog/profile signature so
+// repeated keystrokes reuse it; fileName derives from displayPath/path/name so
+// the key omits it.
 const APP_SEARCH_DERIVED_CACHE_LIMIT = 512
 const DERIVED_KEY_FIELD_SEP = '\u0001'
 const DERIVED_KEY_LIST_SEP = '\u0002'
 const appSearchDerivedCache = new Map<string, AppSearchDerived>()
+
+export function clearAppSearchDerivedCache(): void {
+  appSearchDerivedCache.clear()
+}
 
 function buildAppSearchDerivedKey(input: AppSearchDerivedInput): string {
   return [
@@ -446,7 +475,9 @@ function buildAppSearchDerivedKey(input: AppSearchDerivedInput): string {
     input.bundleId,
     input.appIdentity,
     input.launchTarget,
-    input.description
+    input.description,
+    input.catalogVersion,
+    input.priorProfileSignature
   ].join(DERIVED_KEY_FIELD_SEP)
 }
 
@@ -473,6 +504,17 @@ function resolveAppSearchDerived(input: AppSearchDerivedInput): AppSearchDerived
   }
   const semanticAliases = resolveAppSemanticAliases(catalogInput)
   const toolSourceIds = resolveAppToolSourceIds(catalogInput)
+  let priorScore = 0
+  let priorCategory: string | null = null
+  if (input.priorContext.priorEnabled !== false) {
+    const registry = getActiveAppPriorCatalogRegistry()
+    const match = registry.resolveMatch(catalogInput, input.priorContext.platform)
+    if (match) {
+      const rawScore = resolveEffectivePriorScore(match.entry, input.priorContext)
+      priorScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, rawScore)) : 0
+      priorCategory = match.entry.categories[0] ?? null
+    }
+  }
   const searchTokens = buildAppSearchTokens(
     {
       title: input.displayName,
@@ -494,7 +536,7 @@ function resolveAppSearchDerived(input: AppSearchDerivedInput): AppSearchDerived
     }
   )
 
-  const derived: AppSearchDerived = { toolSourceIds, searchTokens }
+  const derived: AppSearchDerived = { toolSourceIds, searchTokens, priorScore, priorCategory }
   appSearchDerivedCache.set(cacheKey, derived)
   if (appSearchDerivedCache.size > APP_SEARCH_DERIVED_CACHE_LIMIT) {
     const oldestKey = appSearchDerivedCache.keys().next().value
@@ -516,6 +558,10 @@ export async function processSearchResults(
 ): Promise<ProcessedTuffItem[]> {
   const processStart = startTiming()
   const queryText = query.text.trim()
+  const priorContextService = getAppPriorContextService()
+  const priorContext = priorContextService.getContext()
+  const priorProfileSignature = priorContextService.getProfileSignature()
+  const catalogVersion = String(getActiveAppPriorCatalogRegistry().meta.catalogVersion)
   const matchedCandidates: Array<{ app: AppSearchRow; match: AppMatchState }> = []
 
   for (const app of apps) {
@@ -545,7 +591,10 @@ export async function processSearchResults(
       bundleId: app.extensions.bundleId || '',
       appIdentity,
       launchTarget: app.extensions.launchTarget || app.path,
-      description
+      description,
+      priorProfileSignature,
+      catalogVersion,
+      priorContext
     })
 
     const result = matchFeature({
@@ -568,7 +617,9 @@ export async function processSearchResults(
         score: normalizeAppMatchScore(result.score),
         source: resolveAppMatchSource(result),
         searchTokens: derived.searchTokens,
-        toolSources: derived.toolSourceIds
+        toolSources: derived.toolSourceIds,
+        priorScore: derived.priorScore,
+        priorCategory: derived.priorCategory
       }
     })
   }
