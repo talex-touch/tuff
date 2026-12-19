@@ -38,6 +38,14 @@ async function init(): Promise<void> {
   useDropperResolver()
 
   await appSettings.whenHydrated()
+  // Crash-safety: if a previous Settings guide replay crashed while Done.vue was mounted, clear
+  // stale persisted `shortcutArmed` so the main-process CoreBox shortcut is never stranded.
+  const beginnerState = appSetting?.beginner as
+    | { init?: boolean; shortcutArmed?: boolean }
+    | undefined
+  if (beginnerState?.init === true && beginnerState.shortcutArmed === true) {
+    beginnerState.shortcutArmed = false
+  }
   void runStartupPermissionAudit()
   if (!appSetting?.beginner?.init) {
     emit('beginnerRequired')

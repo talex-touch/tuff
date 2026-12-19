@@ -34,8 +34,9 @@ function mergeDeep(target: Record<string, unknown>, source: Record<string, unkno
 
 export const appSetting = reactive<Record<string, unknown>>({
   animation: {
-    listItemStagger: true,
-    resultTransition: true,
+    listItemStagger: false,
+    resultTransition: false,
+    coreBoxResize: true,
     autoDisableOnLowBattery: true
   },
   coreBox: {

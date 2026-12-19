@@ -22,6 +22,26 @@ function appPathSafe(name: AppPathName): string {
 }
 
 let additionalAllowedRoots: string[] = []
+const PLUGIN_ROOTS_CACHE_TTL_MS = 1000
+const CANONICAL_ROOTS_BURST_TTL_MS = 300
+
+interface TimedCacheEntry<T> {
+  key: string
+  expiresAt: number
+  value: T
+}
+
+let cachedRuntimePluginRoots: TimedCacheEntry<string[]> | null = null
+let cachedCanonicalRoots: TimedCacheEntry<string[]> | null = null
+
+function shouldUsePolicyCache(): boolean {
+  return !process.env.VITEST && process.env.NODE_ENV !== 'test'
+}
+
+export function invalidateLocalFilePolicyCache(): void {
+  cachedRuntimePluginRoots = null
+  cachedCanonicalRoots = null
+}
 
 /**
  * Roots the `tfile:` handler serves beyond the built-in allowlist — today the temp-file base dir,
@@ -31,9 +51,11 @@ let additionalAllowedRoots: string[] = []
 export function configureAdditionalAllowedLocalFileRoots(roots: string[]): () => void {
   const configured = roots.filter((root) => typeof root === 'string' && root.length > 0)
   additionalAllowedRoots = configured
+  invalidateLocalFilePolicyCache()
   return () => {
     if (additionalAllowedRoots === configured) {
       additionalAllowedRoots = []
+      invalidateLocalFilePolicyCache()
     }
   }
 }
@@ -79,14 +101,39 @@ function getAllowedHomeSubRoots(): string[] {
 
 function getRuntimePluginResourceRoots(): string[] {
   const runtimePluginRoot = path.join(resolveRuntimeRootPath(app), 'modules', 'plugins')
+  const useCache = shouldUsePolicyCache()
+  const now = useCache ? Date.now() : 0
+  if (
+    useCache &&
+    cachedRuntimePluginRoots &&
+    cachedRuntimePluginRoots.key === runtimePluginRoot &&
+    now < cachedRuntimePluginRoots.expiresAt
+  ) {
+    return cachedRuntimePluginRoots.value
+  }
   try {
-    return readdirSync(runtimePluginRoot, { withFileTypes: true }).flatMap((entry) => {
+    const resolved = readdirSync(runtimePluginRoot, { withFileTypes: true }).flatMap((entry) => {
       if (!entry.isDirectory() || entry.name.startsWith('.')) return []
       return ['assets', 'public'].map((directory) =>
         path.join(runtimePluginRoot, entry.name, directory)
       )
     })
+    if (useCache) {
+      cachedRuntimePluginRoots = {
+        key: runtimePluginRoot,
+        expiresAt: now + PLUGIN_ROOTS_CACHE_TTL_MS,
+        value: resolved
+      }
+    }
+    return resolved
   } catch {
+    if (useCache) {
+      cachedRuntimePluginRoots = {
+        key: runtimePluginRoot,
+        expiresAt: now + PLUGIN_ROOTS_CACHE_TTL_MS,
+        value: []
+      }
+    }
     return []
   }
 }
@@ -278,7 +325,18 @@ export async function canonicalizeLocalFileRoots(roots: string[]): Promise<strin
   if (typeof fs.realpath !== 'function') {
     return roots
   }
-  return await Promise.all(
+  const useCache = shouldUsePolicyCache()
+  const cacheKey = useCache ? roots.join('\0') : ''
+  const now = useCache ? Date.now() : 0
+  if (
+    useCache &&
+    cachedCanonicalRoots &&
+    cachedCanonicalRoots.key === cacheKey &&
+    now < cachedCanonicalRoots.expiresAt
+  ) {
+    return cachedCanonicalRoots.value
+  }
+  const resolved = await Promise.all(
     roots.map(async (root) => {
       const normalizedRoot = normalizeAbsolutePath(root)
       if (!normalizedRoot) return root
@@ -286,6 +344,14 @@ export async function canonicalizeLocalFileRoots(roots: string[]): Promise<strin
       return canonical?.canonicalPath ?? normalizedRoot
     })
   )
+  if (useCache) {
+    cachedCanonicalRoots = {
+      key: cacheKey,
+      expiresAt: now + CANONICAL_ROOTS_BURST_TTL_MS,
+      value: resolved
+    }
+  }
+  return resolved
 }
 
 function canonicalizeNearestExistingSync(normalizedPath: string): string | null {

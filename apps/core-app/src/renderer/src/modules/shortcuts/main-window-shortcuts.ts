@@ -179,6 +179,8 @@ export interface MainWindowShortcutCaptureOptions {
   hintDelayMs?: number
   /** Minimum quiet time after typing before shortcut hints are allowed. Defaults to 1000ms. */
   typingCooldownMs?: number
+  /** When true (e.g. full-window modal like Beginner Guide), global MainWindow chords are suspended. */
+  suspended?: () => boolean
 }
 
 /**
@@ -247,6 +249,10 @@ export function installMainWindowShortcutCapture(
   }
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (options.suspended?.()) {
+      releaseCommandKey()
+      return
+    }
     const isMac = options.isMac()
     const isCommandModifier = isMac ? event.key === 'Meta' : event.key === 'Control'
 

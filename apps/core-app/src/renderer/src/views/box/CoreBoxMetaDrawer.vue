@@ -645,7 +645,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Transition name="meta-panel" @leave="endLeave">
+  <Transition name="meta-panel" appear @leave="endLeave">
     <div
       v-if="visible && request"
       class="CoreBoxMetaDrawer"

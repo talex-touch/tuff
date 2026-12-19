@@ -142,7 +142,7 @@ export function useNetworkSdk() {
     readText: (source: string, options?: Record<string, unknown>) =>
       transport.send(makeEvent('network:read-text'), {
         source,
-        ...(options ?? {})
+        options
       })
   }
 }

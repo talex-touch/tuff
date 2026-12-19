@@ -1,14 +1,16 @@
 import type { MainWindowCommandHandler } from '~/modules/shortcuts/main-window-shortcuts'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { onBeforeUnmount } from 'vue'
+import { onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useBeginnerGuide } from '~/composables/useBeginnerGuide'
 import { useConversationEntry } from '~/modules/conversation/useConversationEntry'
 import { useShellSidebar } from '~/modules/layout/useShellSidebar'
 import { useShellTerminal } from '~/modules/layout/useShellTerminal'
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
 import { PALETTE_COMMAND_ID } from '~/modules/shortcuts/main-window-command-catalog'
 import {
+  closeMainWindowPalette,
   installMainWindowShortcutCapture,
   mainWindowCommands,
   mainWindowPaletteOpen,
@@ -28,6 +30,7 @@ import {
  */
 export function useMainWindowCommands() {
   const { isMac } = useRendererPlatform()
+  const { visible: beginnerGuideVisible } = useBeginnerGuide()
   const router = useRouter()
   const { enterConversation, enterPickedProjectConversation } = useConversationEntry()
   const { toggle: toggleSidebar } = useShellSidebar()
@@ -61,9 +64,16 @@ export function useMainWindowCommands() {
   ]
 
   const disposeHandlers = registerMainWindowCommandHandlers(handlers)
-  const disposeCapture = installMainWindowShortcutCapture({ isMac: () => isMac.value })
+  const disposeCapture = installMainWindowShortcutCapture({
+    isMac: () => isMac.value,
+    suspended: () => beginnerGuideVisible.value
+  })
+  const stopBeginnerPaletteWatch = watch(beginnerGuideVisible, (open) => {
+    if (open) closeMainWindowPalette()
+  })
 
   onBeforeUnmount(() => {
+    stopBeginnerPaletteWatch()
     disposeCapture()
     disposeHandlers()
   })

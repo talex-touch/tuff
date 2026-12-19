@@ -63,6 +63,24 @@ const COREBOX_SOURCE_BADGE_ICONS = [
   'i-ri-hashtag'
 ]
 
+/**
+ * Recommendation badge icon classes generated in main (`recommendation-presentation.ts`)
+ * and rendered inside `BoxGridItem.vue` and `ItemSubtitle.vue`. Safelisted so empty-state
+ * recommendations paint at Frame 0 with zero IPC.
+ */
+const COREBOX_RECOMMENDATION_BADGE_ICONS = [
+  'i-ri-lightbulb-line',
+  'i-ri-fire-line',
+  'i-ri-time-line',
+  'i-ri-history-line',
+  'i-ri-apps-2-line',
+  'i-ri-line-chart-line',
+  'i-ri-sparkling-line',
+  'i-ri-download-2-line',
+  'i-ri-file-add-line',
+  'i-ri-pushpin-line'
+]
+
 /** Sidebar icons from `renderer/src/modules/settings/categories.ts`. */
 const SETTINGS_CATEGORY_ICONS = [
   'i-ri-dashboard-3-line',
@@ -162,7 +180,13 @@ const SHARED_TRANSFORMERS = [transformerAttributifyJsx()]
 export function createCoreBoxUnoConfig() {
   return defineConfig({
     configFile: false,
-    safelist: Array.from(new Set([...COREBOX_ACTION_ICONS, ...COREBOX_SOURCE_BADGE_ICONS])),
+    safelist: Array.from(
+      new Set([
+        ...COREBOX_ACTION_ICONS,
+        ...COREBOX_SOURCE_BADGE_ICONS,
+        ...COREBOX_RECOMMENDATION_BADGE_ICONS
+      ])
+    ),
     theme: SHARED_THEME,
     presets: createSharedPresets(),
     transformers: SHARED_TRANSFORMERS
@@ -188,6 +212,7 @@ export default defineConfig({
   safelist: [
     ...COREBOX_ACTION_ICONS,
     ...COREBOX_SOURCE_BADGE_ICONS,
+    ...COREBOX_RECOMMENDATION_BADGE_ICONS,
     ...SETTINGS_CATEGORY_ICONS,
     // AI provider icons: the same trap, in `renderer/src/modules/intelligence/provider-icons.ts`.
     // Imported rather than copied so the list cannot drift; that module has only type-level

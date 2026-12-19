@@ -6,7 +6,8 @@ import {
   createCoreAppIconConfig,
   encodeIconGlyphMaskUrl,
   resetCoreAppClassGlyphCacheForTesting,
-  resolveCoreAppClassGlyph
+  resolveCoreAppClassGlyph,
+  setCompiledIconClassesForTesting
 } from './icon-config'
 
 const sendMock = vi.fn()
@@ -39,6 +40,29 @@ describe('renderer icon-config classGlyph runtime resolver', () => {
     expect(sendMock).not.toHaveBeenCalled()
   })
 
+  it('uses zero-IPC fast path from build-time compiled manifest even when file:// stylesheets throw SecurityError', () => {
+    setCompiledIconClassesForTesting(['i-ri-home-line', 'i-ri-fire-line'])
+
+    const fakeStyleSheet = {
+      get cssRules(): CSSRuleList {
+        throw new DOMException('Cannot access rules', 'SecurityError')
+      }
+    } as unknown as CSSStyleSheet
+    const spy = vi.spyOn(document, 'styleSheets', 'get').mockReturnValue({
+      length: 1,
+      0: fakeStyleSheet,
+      item: () => fakeStyleSheet
+    } as unknown as StyleSheetList)
+
+    try {
+      expect(resolveCoreAppClassGlyph('i-ri-home-line')).toBeNull()
+      expect(resolveCoreAppClassGlyph('i-ri-fire-line')).toBeNull()
+      expect(sendMock).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('does not short-circuit on appearance-only, descendant, or unprefixed class mismatches', async () => {
     const style = document.createElement('style')
     style.textContent = [
@@ -56,12 +80,11 @@ describe('renderer icon-config classGlyph runtime resolver', () => {
       }
     })
 
-    // Unprefixed `ri-home-line` cannot rely on `.i-ri-home-line` CSS fallback.
-    expect(resolveCoreAppClassGlyph('ri-home-line')).toEqual({ d: '' })
-    // Appearance-only rule does not define a glyph.
-    expect(resolveCoreAppClassGlyph('i-ri-rocket-2-line')).toEqual({ d: '' })
-    // Descendant/scoped rule does not define a global glyph.
-    expect(resolveCoreAppClassGlyph('i-ri-star-line')).toEqual({ d: '' })
+    // In-flight returns null so any CSS-styled icon renders immediately without being blanked
+    // by an empty <svg>, then reactively upgrades once the batched IPC resolves.
+    expect(resolveCoreAppClassGlyph('ri-home-line')).toBeNull()
+    expect(resolveCoreAppClassGlyph('i-ri-rocket-2-line')).toBeNull()
+    expect(resolveCoreAppClassGlyph('i-ri-star-line')).toBeNull()
 
     await Promise.resolve()
     await nextTick()
@@ -148,10 +171,10 @@ describe('renderer icon-config classGlyph runtime resolver', () => {
     const p2 = resolveCoreAppClassGlyph('i-carbon-circle-filled')
     const p3 = resolveCoreAppClassGlyph('i-ri-unknown-xyz')
 
-    // Pending empty path avoids a blank square flash while IPC is in-flight.
-    expect(p1).toEqual({ d: '' })
-    expect(p2).toEqual({ d: '' })
-    expect(p3).toEqual({ d: '' })
+    // In-flight returns null instead of an empty SVG path so existing CSS rules are never blanked.
+    expect(p1).toBeNull()
+    expect(p2).toBeNull()
+    expect(p3).toBeNull()
 
     await Promise.resolve()
     await nextTick()

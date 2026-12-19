@@ -14,7 +14,34 @@ const MAX_GLYPH_CACHE_ENTRIES = 512
 const MAX_TRANSPORT_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 150
 
-const PENDING_GLYPH: TxIconGlyph = Object.freeze({ d: '' })
+/**
+ * Global manifest populated by Vite's `injectCompiledIconClassesPlugin` (appended on a trailing
+ * line before any `//# sourceMappingURL=` comment so source-map column offsets are never shifted).
+ *
+ * Packaged Electron windows load `file://` HTML with `webSecurity: true`, which gives the document
+ * an opaque origin so `document.styleSheets[i].cssRules` throws `SecurityError`. Using a build-time
+ * compiled manifest keeps every built-in icon on the O(1) zero-IPC Frame-0 CSS fast path.
+ */
+declare global {
+  var __TUFF_COMPILED_ICON_CLASSES__: string | undefined
+}
+
+function parseCompiledIconClasses(raw: string | undefined): string[] {
+  if (!raw) return []
+  return raw.split(' ').filter(Boolean)
+}
+
+let compiledIconManifestLoaded = false
+const compiledIconClassSet = new Set<string>()
+
+function ensureCompiledIconClassSetLoaded(): void {
+  if (compiledIconManifestLoaded) return
+  compiledIconManifestLoaded = true
+  for (const cls of parseCompiledIconClasses(globalThis.__TUFF_COMPILED_ICON_CLASSES__)) {
+    compiledIconClassSet.add(cls)
+  }
+}
+
 const glyphCache = shallowReactive(new Map<string, TxIconGlyph | null>())
 const failedAttempts = new Map<string, number>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -23,7 +50,7 @@ const pendingBatch = new Set<string>()
 let batchScheduled = false
 
 let cachedCssIconSet = new Set<string>()
-let cachedStyleSheetCount = -1
+let cachedStyleSheetSignature = ''
 
 function normalizeIconSource(source: string): string {
   const raw = source.trim()
@@ -106,11 +133,27 @@ function collectCssRules(rules: CSSRuleList, out: Set<string>): void {
 function isIconClassDefinedInStylesheets(className: string): boolean {
   if (!hasDocument() || !document.styleSheets) return false
   const sheetCount = document.styleSheets.length
-  if (sheetCount !== cachedStyleSheetCount) {
+  const parts: string[] = [String(sheetCount)]
+  const readableSheets: CSSStyleSheet[] = []
+  for (let i = 0; i < sheetCount; i += 1) {
+    const sheet = document.styleSheets[i]
+    if (!sheet) continue
+    try {
+      const rules = sheet.cssRules
+      if (rules) {
+        parts.push(String(rules.length))
+        readableSheets.push(sheet)
+      } else {
+        parts.push('0')
+      }
+    } catch {
+      parts.push('x')
+    }
+  }
+  const signature = parts.join(':')
+  if (signature !== cachedStyleSheetSignature) {
     const nextSet = new Set<string>()
-    for (let i = 0; i < sheetCount; i += 1) {
-      const sheet = document.styleSheets[i]
-      if (!sheet) continue
+    for (const sheet of readableSheets) {
       try {
         if (sheet.cssRules) {
           collectCssRules(sheet.cssRules, nextSet)
@@ -120,7 +163,7 @@ function isIconClassDefinedInStylesheets(className: string): boolean {
       }
     }
     cachedCssIconSet = nextSet
-    cachedStyleSheetCount = sheetCount
+    cachedStyleSheetSignature = signature
   }
   return cachedCssIconSet.has(className)
 }
@@ -240,24 +283,32 @@ async function flushPendingGlyphBatch(): Promise<void> {
 /**
  * Runtime `TxIconConfig.classGlyph` resolver backed by the main-process Brotli Icon Atlas.
  *
- * - Frame-0 fast path: returns `null` immediately when the exact rendered class is already defined
- *   as a global glyph rule in loaded CSS stylesheets (zero IPC, synchronous CSS rendering).
+ * - Frame-0 fast path: returns `null` immediately when the exact rendered class is present in the
+ *   build-time UnoCSS icon manifest (safe under packaged `file://` + `webSecurity: true`) or in
+ *   readable loaded CSS stylesheets (zero IPC, synchronous CSS rendering).
  * - Runtime atlas path: coalesces unseen dynamic/plugin `i-(ri|carbon|simple-icons)-*` classes in
  *   the same render pass into a single microtask-batched IPC request and caches the encoded SVG
- *   mask URL reactively in a bounded cache. Transient transport errors schedule bounded one-shot
- *   retries up to `MAX_TRANSPORT_RETRIES` so already-mounted `TxIcon` instances recover reactively.
+ *   mask URL reactively in a bounded cache. While in-flight it returns `null` so any CSS-styled
+ *   icon renders immediately without being blanked by an empty `<svg>`, and upgrades reactively
+ *   when the atlas payload resolves.
  */
 export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null {
   const trimmed = className.trim()
   const normalized = normalizeIconifyClassName(trimmed)
   if (!normalized) return null
 
-  if (trimmed === normalized && isIconClassDefinedInStylesheets(normalized)) {
+  ensureCompiledIconClassSetLoaded()
+  if (
+    trimmed === normalized &&
+    (compiledIconClassSet.has(normalized) || isIconClassDefinedInStylesheets(normalized))
+  ) {
     return null
   }
 
-  if (glyphCache.has(normalized)) {
-    return glyphCache.get(normalized) ?? null
+  // Always read `glyphCache.get(normalized)` so Vue tracks reactive updates for this key.
+  const cached = glyphCache.get(normalized)
+  if (cached !== undefined) {
+    return cached
   }
 
   if ((failedAttempts.get(normalized) ?? 0) >= MAX_TRANSPORT_RETRIES) {
@@ -268,7 +319,15 @@ export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null 
     enqueueGlyphLookup(normalized)
   }
 
-  return PENDING_GLYPH
+  return null
+}
+
+export function setCompiledIconClassesForTesting(classes: readonly string[]): void {
+  compiledIconManifestLoaded = true
+  compiledIconClassSet.clear()
+  for (const cls of classes) {
+    if (cls) compiledIconClassSet.add(cls)
+  }
 }
 
 export function resetCoreAppClassGlyphCacheForTesting(): void {
@@ -282,7 +341,9 @@ export function resetCoreAppClassGlyphCacheForTesting(): void {
   pendingBatch.clear()
   batchScheduled = false
   cachedCssIconSet = new Set<string>()
-  cachedStyleSheetCount = -1
+  cachedStyleSheetSignature = ''
+  compiledIconManifestLoaded = false
+  compiledIconClassSet.clear()
 }
 
 export function createCoreAppIconConfig(): TxIconConfig {

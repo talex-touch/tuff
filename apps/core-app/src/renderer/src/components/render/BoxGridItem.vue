@@ -215,7 +215,12 @@ const badgeText = computed(() => {
         :class="`badge-${recommendationBadge.variant}`"
         :title="badgeTitle"
       >
-        <i v-if="recommendationBadgeIcon" :class="recommendationBadgeIcon" aria-hidden="true" />
+        <TuffIcon
+          v-if="recommendationBadgeIcon"
+          :name="recommendationBadgeIcon"
+          :size="11"
+          aria-hidden="true"
+        />
         <span class="BoxGridItem-BadgeText">{{ badgeText }}</span>
         <span
           v-if="executeCount > 0"

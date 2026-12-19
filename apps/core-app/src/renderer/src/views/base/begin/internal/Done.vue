@@ -1,13 +1,13 @@
 <script setup lang="ts" name="Done">
 import type { AnimationItem } from 'lottie-web'
-import type { Component } from 'vue'
+import type { Component, Ref } from 'vue'
 import type { AcceleratorModifier } from '../../../../../../shared/accelerator-label'
 import { sleep } from '@talex-touch/utils/common/utils'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { useAppSdk } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
-import { computed, onMounted, onUnmounted, reactive, ref, toRaw } from 'vue'
+import { computed, inject, onMounted, onUnmounted, reactive, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import WelcomeData from '~/assets/lotties/welcome.json'
@@ -33,6 +33,7 @@ type StepFunction = (
 ) => void
 
 const step: StepFunction = inject('step')!
+const beginnerCompletionPending = inject<Ref<boolean>>('beginnerCompletionPending', ref(false))
 const { t } = useI18n()
 const doneLog = createRendererLogger('BeginnerDone')
 /** Bounded because the user is waiting on a button; three tries cover a contended flush. */
@@ -65,6 +66,7 @@ const isShortcutSuccess = ref(false)
 const showShortcutCompletionChoice = ref(false)
 const isShortcutFlowRunning = ref(false)
 const isDoneClosing = ref(false)
+const isReplay = appSetting.beginner?.init === true
 let removeShortcutTriggeredListener: (() => void) | null = null
 
 /** The word printed on a modifier key: `option` on a Mac keyboard, `alt` on a PC one. */
@@ -147,6 +149,7 @@ async function completeBeginner(
   if (isDoneClosing.value) return false
 
   isDoneClosing.value = true
+  beginnerCompletionPending.value = true
   const beginnerState = getBeginnerState()
   const completedBeginnerState = {
     ...toRaw(beginnerState),
@@ -192,6 +195,7 @@ async function completeBeginner(
     }
   } catch (error) {
     isDoneClosing.value = false
+    beginnerCompletionPending.value = false
     doneLog.error('Failed to persist onboarding completion', error)
     toast.error(t('beginner.done.persistFailed'))
     return false
@@ -200,6 +204,7 @@ async function completeBeginner(
   beginnerState.init = true
   disarmDoneShortcut()
   step({ comp: null })
+  beginnerCompletionPending.value = false
 
   if (options.hideMainWindow !== false) {
     try {
@@ -241,7 +246,7 @@ async function resolveShortcutCompletion(hideMainWindow: boolean): Promise<void>
 }
 
 function goon(): void {
-  void completeBeginner()
+  void completeBeginner({ hideMainWindow: !isReplay })
 }
 
 function syncHeldModifiers(event: KeyboardEvent): void {
@@ -307,6 +312,7 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeyDown)
   window.addEventListener('keyup', handleKeyUp)
   window.addEventListener('blur', resetKeyPressedState)
+  window.addEventListener('beforeunload', disarmDoneShortcut)
 })
 
 onUnmounted(() => {
@@ -320,6 +326,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
   window.removeEventListener('keyup', handleKeyUp)
   window.removeEventListener('blur', resetKeyPressedState)
+  window.removeEventListener('beforeunload', disarmDoneShortcut)
 })
 </script>
 
@@ -403,6 +410,7 @@ onUnmounted(() => {
 
   &-Welcome {
     width: 630px;
+    max-width: 100%;
     height: 128px;
     display: flex;
     align-items: center;
