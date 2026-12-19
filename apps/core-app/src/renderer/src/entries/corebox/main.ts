@@ -2,6 +2,8 @@ import { setRuntimeEnv } from '@talex-touch/utils/env'
 import { useArgMapper } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { TX_ICON_CONFIG_KEY } from '@talex-touch/tuffex/icon'
+import { configureZIndex } from '@talex-touch/tuffex/utils'
+import { registerTuffexFxSurface } from '@talex-touch/tuffex-fx/surface-provider'
 import { createApp } from 'vue'
 import { installCompositorFreeze } from '~/modules/platform/compositor-freeze'
 import { appSettingStore } from '~/modules/storage/app-storage'
@@ -11,6 +13,11 @@ import CoreBoxShell from '~/views/box/CoreBoxShell.vue'
 import { setupCoreBoxI18n } from './corebox-i18n'
 import { makeEvent } from './shims/event-factory'
 
+import '@talex-touch/tuffex/base.css'
+import '~/styles/index.scss'
+// Must load after tuffex base.css so the `html.contrast` overrides win on source order.
+import '~/styles/shell-tokens.scss'
+import '~/styles/accessibility.scss'
 import './corebox.scss'
 import 'uno.css'
 
@@ -23,6 +30,8 @@ const reportComponentErrorEvent = /*#__PURE__*/ makeEvent<Record<string, unknown
 const beforeQuitEvent = /*#__PURE__*/ makeEvent<void, void>('app:lifecycle:before-quit')
 
 setRuntimeEnv(import.meta.env as Record<string, string | undefined>)
+registerTuffexFxSurface()
+configureZIndex({ seed: 10000 })
 
 const transport = useTuffTransport()
 const coreBoxLog = createRendererLogger('CoreBoxEntry')

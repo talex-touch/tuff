@@ -128,6 +128,11 @@ export interface OrchestrationWiringDeps {
   workspaceRunner?:
     | OrchestrationWorkspaceRunnerTarget
     | (() => OrchestrationWorkspaceRunnerTarget | null | undefined)
+  /**
+   * When true (default production wiring), dispatch fails closed instead of falling back
+   * to the legacy non-workspace execution path if `workspaceRunner` is absent.
+   */
+  requireWorkspaceRunner?: boolean
   getDb?: () => MainDatabase | null
   isLocalCliProfileAvailable?: (profileId: string) => boolean | undefined
   resolveSessionCwd?: (sessionId: string, runId?: string) => Promise<string | null> | string | null
@@ -374,6 +379,12 @@ export function wireSessionOrchestrationRuntime(
             .catch(() => undefined)
         }
       } else if (outcome.status === 'cancelled') {
+        await sessionOrchestration.taskDag
+          .cancelTask(createHostHumanCaller(), {
+            taskId: request.taskId,
+            reason: outcome.error || 'Workspace turn cancelled'
+          })
+          .catch(() => undefined)
         return
       } else {
         await sessionOrchestration.taskDag
@@ -387,6 +398,9 @@ export function wireSessionOrchestrationRuntime(
       }
     } else if (activeRunBySession.get(request.sessionId) === runId) {
       const latestSession = await sessionOrchestration.store.getSessionRecord(request.sessionId)
+      if (activeRunBySession.get(request.sessionId) !== runId) {
+        return
+      }
       if (
         latestSession &&
         (outcome.viaWorkspace
@@ -407,11 +421,26 @@ export function wireSessionOrchestrationRuntime(
     }
   }
 
-  const launchWorkspaceExecution = (
+  const dispatchViaWorkspaceRunner = async (
     request: SessionDispatchRequest,
     runId: string,
-    workspaceRunner: OrchestrationWorkspaceRunnerTarget
-  ): void => {
+    workspaceRunner: OrchestrationWorkspaceRunnerTarget,
+    isControlPlaneContinuation: boolean
+  ): Promise<SessionDispatchResult> => {
+    // Control-plane continuations (wakeup / human_answer) must always be admitted as tagged
+    // user messages (`meta.orchestrationInternal: true`), never folded into steer parts on
+    // an existing assistant message. Preserve mid-turn steering for ordinary sends.
+    const workspaceDispatchMode =
+      isControlPlaneContinuation && request.mode === 'steer' ? 'queue' : request.mode
+
+    const sessionRecord = await sessionOrchestration.store.getSessionRecord(request.sessionId)
+    const environmentId = sessionRecord?.environmentId || 'local'
+    const effectiveCwd =
+      request.worktreePath ?? request.cwd ?? (await resolveCallerCwd(request.sessionId))
+    if (effectiveCwd) {
+      rememberSessionCwd(request.sessionId, effectiveCwd)
+    }
+
     const settled = Promise.withResolvers<void>()
     let resolved = false
     const finishTracking = (): void => {
@@ -423,124 +452,107 @@ export function wireSessionOrchestrationRuntime(
       settled.resolve()
     }
 
-    const execution = (async () => {
-      // Yield a microtask so `dispatchSession` returns immediately and `TaskDagEngine`
-      // persists `status = 'dispatched'` before the worker executes.
-      await Promise.resolve()
-      if (disposed) {
-        finishTracking()
-        return
-      }
-
-      if (request.taskId) {
-        const stillActive = await waitUntilTaskLeftReady(request.taskId)
-        if (!stillActive || disposed) {
-          finishTracking()
-          return
-        }
-      }
-
-      const sessionRecord = await sessionOrchestration.store.getSessionRecord(request.sessionId)
-      const environmentId = sessionRecord?.environmentId || 'local'
-      const effectiveCwd =
-        request.worktreePath ?? request.cwd ?? (await resolveCallerCwd(request.sessionId))
-      if (effectiveCwd) {
-        rememberSessionCwd(request.sessionId, effectiveCwd)
-      }
-
-      try {
-        const submission = await workspaceRunner.submitOrchestratedTurn({
-          conversationId: request.sessionId,
-          title: sessionRecord?.title,
-          projectId: sessionRecord?.projectId ?? null,
-          prompt: request.prompt,
-          profileId: request.executorProfileId,
-          model: request.model ?? null,
-          cwd: effectiveCwd,
-          mode: request.mode,
-          runId,
-          orchestrationScope: {
-            callerSessionId: request.sessionId,
-            permissionCeiling: request.permissionCeiling,
-            hopDepth: request.hopDepth,
-            runGroupId: request.runGroupId,
-            environmentId
-          },
-          metadata: {
-            bridgeTuffMcp: true,
-            ...(request.model ? { model: request.model } : {}),
-            ...(request.worktreeId ? { worktreeId: request.worktreeId } : {}),
-            ...(request.taskId ? { taskId: request.taskId } : {}),
-            ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
-            ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
-            ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
-          },
-          dispatchKind: request.dispatchKind,
-          taskId: request.taskId ?? null,
-          onSettled: async (settlement: WorkspaceOrchestratedTurnSettlement) => {
-            try {
-              await settleExecutionOutcome(request, settlement.runId ?? runId, {
-                status: settlement.status,
-                output: settlement.output,
-                error: settlement.error,
-                viaWorkspace: true
-              })
-            } finally {
-              finishTracking()
-            }
-          }
-        })
-        if (submission.disposition === 'duplicate') {
-          finishTracking()
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        wiringLog.warn('Orchestrated workspace turn dispatch failed', {
-          meta: {
-            sessionId: request.sessionId,
-            runId,
-            taskId: request.taskId ?? undefined
-          },
-          error: message
-        })
-        await settleExecutionOutcome(request, runId, {
-          status: 'failed',
-          output: '',
-          error: message,
-          viaWorkspace: true
-        }).catch(() => undefined)
-        finishTracking()
-      }
-      await settled.promise
-    })()
-
-    inFlightExecutions.add(execution)
-    void execution.finally(() => {
-      inFlightExecutions.delete(execution)
+    const trackedSettlement = settled.promise.finally(() => {
+      inFlightExecutions.delete(trackedSettlement)
     })
+    inFlightExecutions.add(trackedSettlement)
+
+    try {
+      const submission = await workspaceRunner.submitOrchestratedTurn({
+        conversationId: request.sessionId,
+        title: sessionRecord?.title,
+        projectId: sessionRecord?.projectId ?? null,
+        prompt: request.prompt,
+        profileId: request.executorProfileId,
+        model: request.model ?? null,
+        cwd: effectiveCwd,
+        mode: workspaceDispatchMode,
+        runId,
+        orchestrationScope: {
+          callerSessionId: request.sessionId,
+          permissionCeiling: request.permissionCeiling,
+          hopDepth: request.hopDepth,
+          runGroupId: request.runGroupId,
+          environmentId
+        },
+        metadata: {
+          bridgeTuffMcp: true,
+          ...(request.model ? { model: request.model } : {}),
+          ...(request.worktreeId ? { worktreeId: request.worktreeId } : {}),
+          ...(request.taskId ? { taskId: request.taskId } : {}),
+          ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
+          ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
+          ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
+        },
+        dispatchKind: request.dispatchKind,
+        taskId: request.taskId ?? null,
+        ...(request.taskId
+          ? {
+              beforeExecute: async () => {
+                // Preserve the task-dispatch barrier before the worker begins execution,
+                // without delaying synchronous admission verification.
+                await Promise.resolve()
+                if (disposed) return false
+                return await waitUntilTaskLeftReady(request.taskId!)
+              }
+            }
+          : {}),
+        onStarted: () => {
+          activeRunBySession.set(request.sessionId, runId)
+        },
+        onSettled: async (settlement: WorkspaceOrchestratedTurnSettlement) => {
+          try {
+            await settleExecutionOutcome(request, settlement.runId ?? runId, {
+              status: settlement.status,
+              output: settlement.output,
+              error: settlement.error,
+              viaWorkspace: true
+            })
+          } finally {
+            finishTracking()
+          }
+        }
+      })
+
+      if (submission.disposition === 'duplicate') {
+        finishTracking()
+      } else if (submission.disposition === 'started' && !resolved) {
+        activeRunBySession.set(request.sessionId, runId)
+      }
+
+      return {
+        accepted: true,
+        mode: submission.disposition === 'queued' ? 'queue' : workspaceDispatchMode,
+        runId: submission.disposition === 'started' ? (submission.runId ?? runId) : null,
+        queueId: submission.queueId
+      }
+    } catch (error) {
+      finishTracking()
+      throw error
+    }
   }
 
   const launchExecution = (request: SessionDispatchRequest, runId: string): void => {
     const execution = (async () => {
-      // Yield a microtask so `dispatchSession` returns immediately and `TaskDagEngine`
-      // persists `status = 'dispatched'` before the worker executes.
-      await Promise.resolve()
-      if (disposed) return
-
-      if (request.taskId) {
-        const stillActive = await waitUntilTaskLeftReady(request.taskId)
-        if (!stillActive || disposed) return
-      }
-
-      const sessionRecord = await sessionOrchestration.store.getSessionRecord(request.sessionId)
-      const environmentId = sessionRecord?.environmentId || 'local'
-      const effectiveCwd =
-        request.worktreePath ?? request.cwd ?? (await resolveCallerCwd(request.sessionId))
-      if (effectiveCwd) {
-        rememberSessionCwd(request.sessionId, effectiveCwd)
-      }
-
       try {
+        // Yield a microtask so `dispatchSession` returns immediately and `TaskDagEngine`
+        // persists `status = 'dispatched'` before the worker executes.
+        await Promise.resolve()
+        if (disposed) return
+
+        if (request.taskId) {
+          const stillActive = await waitUntilTaskLeftReady(request.taskId)
+          if (!stillActive || disposed) return
+        }
+
+        const sessionRecord = await sessionOrchestration.store.getSessionRecord(request.sessionId)
+        const environmentId = sessionRecord?.environmentId || 'local'
+        const effectiveCwd =
+          request.worktreePath ?? request.cwd ?? (await resolveCallerCwd(request.sessionId))
+        if (effectiveCwd) {
+          rememberSessionCwd(request.sessionId, effectiveCwd)
+        }
+
         const runRecord = await aiOrchestrator.executeOrchestrated(
           {
             objective: request.prompt,
@@ -623,9 +635,11 @@ export function wireSessionOrchestrationRuntime(
     })()
 
     inFlightExecutions.add(execution)
-    void execution.finally(() => {
-      inFlightExecutions.delete(execution)
-    })
+    void execution
+      .catch(() => undefined)
+      .finally(() => {
+        inFlightExecutions.delete(execution)
+      })
   }
 
   // 1. Execution Adapter (`SessionOrchestrationModule` -> `AiCliOrchestrator` + `GitWorktreeManager`)
@@ -773,16 +787,19 @@ export function wireSessionOrchestrationRuntime(
 
       if (workspaceRunner) {
         const runId = request.runId?.trim() || `orch_run_${randomUUID()}`
-        if (!activeRunBySession.has(request.sessionId) || request.mode === 'restart') {
-          activeRunBySession.set(request.sessionId, runId)
-        }
-        launchWorkspaceExecution(request, runId, workspaceRunner)
-        return {
-          accepted: true,
-          mode: request.mode,
+        return await dispatchViaWorkspaceRunner(
+          request,
           runId,
-          queueId: null
-        }
+          workspaceRunner,
+          isControlPlaneContinuation
+        )
+      }
+
+      if (deps.requireWorkspaceRunner) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.ExecutorUnavailable,
+          'ConversationWorkspaceRunner is not available for session orchestration dispatch'
+        )
       }
 
       await sessionOrchestration.store.appendConversationMessage(request.sessionId, {
@@ -1153,8 +1170,8 @@ export function wireSessionOrchestrationRuntime(
 
     ...(typeof mcpHost.suspendOrchestrationSessionToken === 'function'
       ? {
-          suspendSessionEndpoint: (tokenId: string) =>
-            mcpHost.suspendOrchestrationSessionToken!(tokenId)
+          suspendSessionEndpoint: (tokenId: string, expectedRunId?: string) =>
+            mcpHost.suspendOrchestrationSessionToken!(tokenId, expectedRunId)
         }
       : {}),
 
@@ -1446,6 +1463,13 @@ export async function wireDefaultSessionOrchestrationRuntime(
     import('../conversation')
   ])
 
+  if (!conversationModule.getWorkspaceRunner()) {
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.ExecutorUnavailable,
+      'ConversationWorkspaceRunner is not initialized yet'
+    )
+  }
+
   const runtime = wireSessionOrchestrationRuntime({
     sessionOrchestration,
     mcpHost: mcpHostModule,
@@ -1453,6 +1477,7 @@ export async function wireDefaultSessionOrchestrationRuntime(
     toolGateway: toolGatewayModule,
     worktreeManager: gitWorktreeManager,
     workspaceRunner: () => conversationModule.getWorkspaceRunner(),
+    requireWorkspaceRunner: true,
     getDb: () => {
       try {
         return databaseModule.getDb()
@@ -1466,7 +1491,7 @@ export async function wireDefaultSessionOrchestrationRuntime(
 
   // Reconcile any interrupted tasks, orphaned approvals, and budget counters off the critical
   // startup path once DB and modules are live.
-  setImmediate(() => {
+  const reconcileTimer = setImmediate(() => {
     void sessionOrchestration
       .reconcileOnStartup({
         getRunRecord: (runId) => aiOrchestratorStore.getOrchestratorRun(runId),
@@ -1480,5 +1505,11 @@ export async function wireDefaultSessionOrchestrationRuntime(
       })
   })
 
-  return runtime
+  return {
+    ...runtime,
+    dispose: () => {
+      clearImmediate(reconcileTimer)
+      runtime.dispose()
+    }
+  }
 }

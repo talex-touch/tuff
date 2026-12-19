@@ -1180,26 +1180,64 @@ export class SessionBusService {
     _caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const storeFilter: OrchestrationListSessionsRequest | undefined =
-      request?.status === 'waiting_human' || request?.status === 'completed'
-        ? { ...request, status: undefined }
-        : request
-    const [sessionRecords, tasks] = await Promise.all([
-      this.store.listSessionRecords(storeFilter),
+    const fetchTasks = () =>
       this.store.listTasks({
         ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
         ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
         limit: request?.limit
       })
-    ])
 
-    const allSessions = await Promise.all(
-      sessionRecords.map((record) => this.buildSessionSummary(record))
-    )
-    const sessions = request?.status
-      ? allSessions.filter((session) => session.state === request.status)
-      : allSessions
+    const requestedStatus = request?.status
+    const needsProjectedStatusFilter =
+      requestedStatus === 'working' ||
+      requestedStatus === 'waiting_human' ||
+      requestedStatus === 'completed'
 
+    if (!needsProjectedStatusFilter) {
+      const [sessionRecords, tasks] = await Promise.all([
+        this.store.listSessionRecords(request),
+        fetchTasks()
+      ])
+      const allSessions = await Promise.all(
+        sessionRecords.map((record) => this.buildSessionSummary(record))
+      )
+      const sessions = requestedStatus
+        ? allSessions.filter((session) => session.state === requestedStatus)
+        : allSessions
+      return { sessions, tasks }
+    }
+
+    // Projected states (`working` from active task, `waiting_human` from pending inbox,
+    // `completed` from terminal child task on an idle workspace) cannot be pre-filtered in SQL
+    // or paged via mutable `updated_at` OFFSETs without risking skip drift. Capture a single
+    // consistent SQLite snapshot in stable order and project chunks until `limit` is satisfied,
+    // observing both the session scan and task query together in `Promise.all`.
+    const requestedLimit =
+      typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
+        ? Math.min(500, Math.floor(request.limit))
+        : 100
+    const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
+      const snapshot = await this.store.listSessionRecords({
+        ...request,
+        status: undefined,
+        unbounded: true
+      })
+      const matched: OrchestrationSessionSummary[] = []
+      const chunkSize = 50
+      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
+        const chunk = snapshot.slice(i, i + chunkSize)
+        const summaries = await Promise.all(chunk.map((record) => this.buildSessionSummary(record)))
+        for (const summary of summaries) {
+          if (summary.state === requestedStatus) {
+            matched.push(summary)
+            if (matched.length >= requestedLimit) break
+          }
+        }
+      }
+      return matched
+    }
+
+    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
     return { sessions, tasks }
   }
 

@@ -621,7 +621,6 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        await this.ensureRuntimeReady()
         return await this.sessionBus.transferSession(createHostHumanCaller(), payload)
       }) as never),
 
@@ -671,7 +670,6 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
-        await this.ensureRuntimeReady()
         return await this.humanInbox.withdrawInboxQuestion(createHostHumanCaller(), payload)
       }) as never),
 

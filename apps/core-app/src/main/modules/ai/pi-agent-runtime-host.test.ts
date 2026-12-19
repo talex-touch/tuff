@@ -2802,6 +2802,34 @@ describe('piAgentRuntimeHost protocol boundary', () => {
       })
     )
 
+    // Workspace syncSteers replaces workspace-owned steers (ws-1 -> dropped) while preserving
+    // appended orchestration steers (pi-s2, pi-s3).
+    expect(
+      host.syncSteers(payload.run.id, [{ id: 'ws-1', text: 'workspace', createdAt: 40 }])
+    ).toBe(true)
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'ws-1', text: 'workspace', createdAt: 40 },
+          { id: 'pi-s2', text: 'second', createdAt: 20 },
+          { id: 'pi-s3', text: 'third', createdAt: 30 }
+        ]
+      })
+    )
+    expect(host.syncSteers(payload.run.id, [])).toBe(true)
+    expect(hostMocks.child.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: 'run.steer.sync',
+        runId: payload.run.id,
+        items: [
+          { id: 'pi-s2', text: 'second', createdAt: 20 },
+          { id: 'pi-s3', text: 'third', createdAt: 30 }
+        ]
+      })
+    )
+
     await completeRun(payload, execution)
   })
 })

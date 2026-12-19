@@ -791,4 +791,88 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
       moduleInstance.budgetGuard.getUsage(rgCrash).autoTurnsWithoutHuman
     ).toBeGreaterThanOrEqual(4)
   })
+
+  it('paginates projected session states accurately and keeps transfer/withdraw available when runtime wiring fails', async () => {
+    const human = createHostHumanCaller()
+    // Spawn 3 idle sessions, then mark the oldest one working via an active workspace turn projection.
+    const s1 = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Oldest Working Session',
+      executorProfileId: 'default-pi'
+    })
+    clockMs += 10
+    await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Newer Idle 1',
+      executorProfileId: 'default-pi'
+    })
+    clockMs += 10
+    await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Newer Idle 2',
+      executorProfileId: 'default-pi'
+    })
+
+    // Stored state is 'idle', while an active dispatched child task projects 'working'.
+    expect(s1.session.state).toBe('idle')
+    await moduleInstance.store.createTask({
+      id: 'task-projected-working',
+      runGroupId: s1.session.rootRunGroupId ?? 'rg-proj',
+      parentSessionId: s1.sessionId,
+      childSessionId: s1.sessionId,
+      objective: 'Projected working task',
+      executorProfileId: 'default-pi',
+      dependsOn: [],
+      status: 'dispatched',
+      hopDepth: 1
+    })
+
+    // limit=1 must scan past the two newer idle sessions and still return the projected working session!
+    const working = await moduleInstance.sessionBus.listSessions(human, {
+      status: 'working',
+      limit: 1
+    })
+    expect(working.sessions.map((s) => s.sessionId)).toEqual([s1.sessionId])
+    expect(working.sessions[0]?.state).toBe('working')
+
+    // Even when autoWire fails, transferSession and withdrawInboxQuestion remain operational over IPC.
+    const failingWireModule = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-failwire'),
+      isEnabled: () => true,
+      autoWire: true,
+      clock: { now: () => clockMs },
+      transport: mockTransport.transport,
+      wireRuntime: async () => {
+        throw new Error('forced wiring failure')
+      }
+    })
+    failingWireModule.onInit({} as ModuleInitContext<TalexEvents>)
+    const hostCtx = {} as HandlerContext
+    const question = await failingWireModule.store.createInboxItem({
+      sessionId: s1.sessionId,
+      kind: 'human_question',
+      payload: { target: 'human', blocking: true, question: 'Need guidance' }
+    })
+    const transferred = await mockTransport.invoke<{
+      targetSessionId: string
+    }>(
+      SessionOrchestrationEvents.transferSession,
+      {
+        action: 'fork',
+        sourceSessionId: s1.sessionId
+      },
+      hostCtx
+    )
+    expect(transferred.targetSessionId).toBeTruthy()
+
+    const withdrawn = await mockTransport.invoke<{ item: { status: string } }>(
+      SessionOrchestrationEvents.withdrawInboxQuestion,
+      { inboxItemId: question.id },
+      hostCtx
+    )
+    expect(withdrawn.item.status).toBe('withdrawn')
+
+    await failingWireModule.onDestroy()
+  })
 })

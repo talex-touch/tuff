@@ -96,6 +96,9 @@ export const AuthEvents = {
 }
 
 export const AppEvents = {
+  icon: /*#__PURE__*/ group('app:icon', {
+    resolveGlyph: 'resolve-glyph'
+  }),
   fileIndex: /*#__PURE__*/ group('app:file-index', {
     status: 'status',
     stats: 'stats',

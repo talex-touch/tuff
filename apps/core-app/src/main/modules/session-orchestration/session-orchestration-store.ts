@@ -1018,6 +1018,35 @@ export class SessionOrchestrationStore {
     })
   }
 
+  async reopenInboxItem(id: string): Promise<OrchestrationInboxItem | null> {
+    return await this.scheduleWrite('session-orchestration:reopen-inbox', async () => {
+      const db = this.requireDb()
+      const updatedRows = await db
+        .update(orchestrationInboxItems)
+        .set({
+          status: 'pending',
+          answerJson: null,
+          resolvedAt: null
+        })
+        .where(
+          and(
+            eq(orchestrationInboxItems.id, id),
+            inArray(orchestrationInboxItems.status, ['answered', 'withdrawn'])
+          )
+        )
+        .returning()
+      if (updatedRows[0]) {
+        return mapInboxRow(updatedRows[0])
+      }
+      const rows = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      return rows[0] ? mapInboxRow(rows[0]) : null
+    })
+  }
+
   // ===========================================================================
   // orchestration_board_items (atomic active claim_repo_branch conflict handling)
   // ===========================================================================
@@ -1476,7 +1505,7 @@ export class SessionOrchestrationStore {
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest = {}
+    filter: OrchestrationListSessionsRequest & { offset?: number; unbounded?: boolean } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -1522,7 +1551,6 @@ export class SessionOrchestrationStore {
       }
     }
 
-    const limit = normalizeLimit(filter.limit, 100, 500)
     const baseQuery = db
       .select({
         conv: conversations,
@@ -1531,15 +1559,33 @@ export class SessionOrchestrationStore {
       .from(conversationWorkspaces)
       .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
 
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await baseQuery
+              .where(and(...conditions))
+              .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+          : await baseQuery.orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+      return rows.map((row) => mapSessionRow(row.conv, row.ws))
+    }
+
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
+
     const rows =
       conditions.length > 0
         ? await baseQuery
             .where(and(...conditions))
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
         : await baseQuery
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
 
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
   }

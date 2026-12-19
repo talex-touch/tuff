@@ -315,7 +315,8 @@ export function buildExternalCliExecutionMetadata(params: {
   const worktree = parseWorktreeRequestOptions(rawWorktree) ?? undefined
 
   const canWidenBeyondManual =
-    params.gatewayMode === 'full' && params.profilePermissionMode === 'auto'
+    params.gatewayMode === 'full' &&
+    (params.profilePermissionMode === 'auto' || params.profilePermissionMode === 'preauthorized')
 
   let permissionMode: CliRuntimePermissionMode | undefined
   const rawPermissionMode =
@@ -410,6 +411,8 @@ export interface WorkspaceOrchestratedTurnRequest {
   metadata?: Record<string, unknown>
   dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
   taskId?: string | null
+  beforeExecute?: () => Promise<boolean>
+  onStarted?: (info: { runId: string; turnId: string }) => void
   onSettled?: (settlement: WorkspaceOrchestratedTurnSettlement) => void | Promise<void>
 }
 
@@ -547,6 +550,21 @@ export class ConversationWorkspaceRunner {
   }
 
   private launchSlotExecution(slot: ExecutionSlot): void {
+    const turnId = slot.turn?.input.id
+    const orchestrated = turnId ? this.orchestratedTurns.get(turnId) : undefined
+    if (orchestrated?.onStarted && turnId) {
+      try {
+        orchestrated.onStarted({
+          runId: orchestrated.runId ?? slot.runId ?? '',
+          turnId
+        })
+      } catch (error) {
+        log.warn('Orchestrated workspace turn start callback failed', {
+          meta: { conversationId: slot.conversationId, turnId },
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
     slot.task = this.execute(slot).catch(async (error) => {
       if (slot.ended || slot.pendingApproval || slot.shuttingDown) return
       const detail = error instanceof Error && error.message ? error.message : String(error)
@@ -716,16 +734,18 @@ export class ConversationWorkspaceRunner {
     if (!entry) return
     this.orchestratedTurns.delete(turnId)
     if (!entry.onSettled) return
-    void Promise.resolve(entry.onSettled(settlement)).catch((error) => {
-      log.warn('Orchestrated workspace turn settlement callback failed', {
-        meta: {
-          conversationId: entry.conversationId,
-          turnId,
-          status: settlement.status
-        },
-        error: error instanceof Error ? error.message : String(error)
+    void Promise.resolve()
+      .then(() => entry.onSettled!(settlement))
+      .catch((error) => {
+        log.warn('Orchestrated workspace turn settlement callback failed', {
+          meta: {
+            conversationId: entry.conversationId,
+            turnId,
+            status: settlement.status
+          },
+          error: error instanceof Error ? error.message : String(error)
+        })
       })
-    })
   }
 
   getActiveRunId(conversationId: string): string | null {
@@ -824,7 +844,7 @@ export class ConversationWorkspaceRunner {
 
     this.orchestratedTurns.set(turnId, request)
     try {
-      const result = await this.submitInternal(submitRequest, { userMeta })
+      const result = await this.submitInternal(submitRequest, { userMeta, orchestrated: true })
       if (result.disposition === 'duplicate') {
         this.orchestratedTurns.delete(turnId)
       }
@@ -972,13 +992,15 @@ export class ConversationWorkspaceRunner {
   }
 
   async removeQueued(conversationId: string, queueId: string): Promise<ConversationWorkspaceState> {
-    const state = await this.service.removeQueued(conversationId, queueId)
-    this.settleOrchestratedTurn(queueId, {
-      status: 'cancelled',
-      runId: null,
-      output: '',
-      error: 'WORKSPACE_TURN_CANCELLED'
-    })
+    const { removed, state } = await this.service.removeQueuedWithResult(conversationId, queueId)
+    if (removed) {
+      this.settleOrchestratedTurn(queueId, {
+        status: 'cancelled',
+        runId: null,
+        output: '',
+        error: 'WORKSPACE_TURN_CANCELLED'
+      })
+    }
     await this.syncActiveRunSteers(conversationId)
     return state
   }
@@ -1343,10 +1365,26 @@ export class ConversationWorkspaceRunner {
     if (turn.input.projectId && (!project || project.archived))
       throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
     const orchestrated = this.orchestratedTurns.get(turn.input.id)
+    if (turn.orchestrated && !orchestrated) {
+      if (!slot.shuttingDown) {
+        await this.end(slot, 'WORKSPACE_TURN_INTERRUPTED', 'interrupted')
+      }
+      return
+    }
+    if (orchestrated?.beforeExecute) {
+      const proceed = await orchestrated.beforeExecute()
+      if (!proceed || slot.controller.signal.aborted || slot.shuttingDown) {
+        if (!slot.shuttingDown) {
+          await this.end(slot, 'WORKSPACE_TURN_CANCELLED', 'cancelled')
+        }
+        return
+      }
+    }
     const projectRoot = project ? await realpath(project.rootPath) : null
-    const defaultRoot =
-      project?.rootPath ?? (await resolveConversationWorkspaceRoot(conversation.id))
-    const root = await realpath(orchestrated?.cwd?.trim() || defaultRoot)
+    const explicitCwd = orchestrated?.cwd?.trim() || ''
+    const resolvedRoot =
+      explicitCwd || project?.rootPath || (await resolveConversationWorkspaceRoot(conversation.id))
+    const root = await realpath(resolvedRoot)
     if (!(await stat(root)).isDirectory()) throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
     const history = conversation.messages
       .filter(
@@ -1427,6 +1465,7 @@ export class ConversationWorkspaceRunner {
         conversationId: slot.conversationId,
         turnId: turn.input.id,
         projectId: turn.input.projectId,
+        ...(explicitCwd ? { worktreeRoot: root } : {}),
         providerId: turn.input.settings.providerId,
         model: orchestrated?.model?.trim() || turn.input.settings.model,
         ...(turn.input.settings.reasoningEffort && turn.input.settings.reasoningEffort !== 'auto'
@@ -1840,11 +1879,26 @@ export class ConversationWorkspaceRunner {
     }
   }
 
-  private async reviewedRoot(authority: FileReviewRollbackAuthority): Promise<string | null> {
-    if (!authority.projectId)
+  private async reviewedRoot(
+    authority: FileReviewRollbackAuthority,
+    run?: { metadata?: Record<string, unknown> } | null
+  ): Promise<string | null> {
+    const project = authority.projectId ? await getProject(authority.projectId) : null
+    if (authority.projectId && (!project || project.archived)) {
+      return null
+    }
+    const authorizedWorktreeRoot =
+      typeof run?.metadata?.authorizedWorkspaceRoot === 'string' &&
+      run.metadata.authorizedWorkspaceRoot.trim()
+        ? run.metadata.authorizedWorkspaceRoot.trim()
+        : null
+    if (authorizedWorktreeRoot) {
+      return realpath(authorizedWorktreeRoot).catch(() => null)
+    }
+    if (!project) {
       return realpath(await resolveConversationWorkspaceRoot(authority.conversationId))
-    const project = await getProject(authority.projectId)
-    return project && !project.archived ? realpath(project.rootPath) : null
+    }
+    return realpath(project.rootPath)
   }
 
   private async validateRollbackAuthority(
@@ -1865,7 +1919,7 @@ export class ConversationWorkspaceRunner {
       !run ||
       run.profileId !== profile.id ||
       run.sessionId !== conversation.id ||
-      (await this.reviewedRoot(authority)) !== authority.canonicalRoot ||
+      (await this.reviewedRoot(authority, run)) !== authority.canonicalRoot ||
       (await realpath(run.cwd)) !== authority.canonicalRoot ||
       !profile.allowedToolIds.includes(`file.${authority.operation}`)
     )
@@ -1979,7 +2033,8 @@ export class ConversationWorkspaceRunner {
         }
       })
     )
-    for (const turnId of [...this.orchestratedTurns.keys()]) {
+    for (const [turnId, entry] of [...this.orchestratedTurns.entries()]) {
+      await this.service.removeQueued(entry.conversationId, turnId).catch(() => undefined)
       this.settleOrchestratedTurn(turnId, {
         status: 'interrupted',
         runId: null,

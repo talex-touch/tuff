@@ -96,6 +96,8 @@ export interface PiWorkspaceAuthority {
   readonly conversationId: string
   readonly turnId: string
   readonly projectId: string | null
+  /** Main-only canonical root for an orchestrated worktree/explicit cwd turn outside the project root. */
+  readonly worktreeRoot?: string
   readonly providerId?: string
   readonly model?: string
   readonly reasoningEffort?: IntelligenceReasoningEffort
@@ -160,6 +162,8 @@ interface ActiveRunContext {
   steerAttachments: Map<string, IntelligenceMessageAttachment[]>
   /** Host-tracked pending steers for incremental `appendSteer` without overwriting earlier unconsumed steers. */
   pendingSteers: PiRuntimeSteerItem[]
+  /** Steer ids added via `appendSteer` (e.g. orchestration) that must survive workspace queue syncs. */
+  appendedSteerIds: Set<string>
   /** Steer ids already consumed by the worker (`steer_consumed` event). */
   consumedSteerIds: Set<string>
 }
@@ -1027,6 +1031,7 @@ export class PiAgentRuntimeHost {
         textStreamedByHost: false,
         steerAttachments: new Map(),
         pendingSteers: [],
+        appendedSteerIds: new Set(),
         consumedSteerIds: new Set()
       })
       try {
@@ -1069,7 +1074,15 @@ export class PiAgentRuntimeHost {
   ): boolean {
     const context = this.activeRuns.get(runId)
     if (!context || context.controller.signal.aborted || !this.child) return false
-    context.pendingSteers = items.filter((item) => !context.consumedSteerIds.has(item.id))
+    const syncedIds = new Set(items.map((item) => item.id))
+    const preservedAppended = context.pendingSteers.filter(
+      (existing) =>
+        context.appendedSteerIds.has(existing.id) &&
+        !syncedIds.has(existing.id) &&
+        !context.consumedSteerIds.has(existing.id)
+    )
+    const syncedPending = items.filter((item) => !context.consumedSteerIds.has(item.id))
+    context.pendingSteers = [...syncedPending, ...preservedAppended]
     if (attachmentsById) {
       for (const [steerId, attachments] of attachmentsById) {
         if (attachments.length > 0) {
@@ -1080,7 +1093,7 @@ export class PiAgentRuntimeHost {
       }
     }
     try {
-      this.post({ type: 'run.steer.sync', runId, items })
+      this.post({ type: 'run.steer.sync', runId, items: [...context.pendingSteers] })
       return true
     } catch {
       return false
@@ -1099,6 +1112,7 @@ export class PiAgentRuntimeHost {
     const context = this.activeRuns.get(runId)
     if (!context || context.controller.signal.aborted || !this.child) return false
     if (context.consumedSteerIds.has(item.id)) return true
+    context.appendedSteerIds.add(item.id)
 
     const existingIndex = context.pendingSteers.findIndex((existing) => existing.id === item.id)
     if (existingIndex >= 0) {
@@ -1191,6 +1205,7 @@ export class PiAgentRuntimeHost {
               : ''
           if (consumedId) {
             context.consumedSteerIds.add(consumedId)
+            context.appendedSteerIds.delete(consumedId)
             context.pendingSteers = context.pendingSteers.filter((item) => item.id !== consumedId)
           }
         }

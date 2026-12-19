@@ -274,4 +274,71 @@ describe('mcp host listener lifecycle', () => {
     await invokeHandler(McpHostEvents.setEnabled.toEventName(), { enabled: false })
     expect(module.remembered.size).toBe(0)
   })
+
+  it('keeps the listener alive across disable, token rotation, and port rebind while a suspended session token is registered', async () => {
+    startMcpHostServer.mockReset()
+    handlers.clear()
+
+    const { module, handle } = setupModule({ port: 43110 })
+    handle.releaseClose()
+    const reboundHandle = makeControllableHandle('http://127.0.0.1:43112/mcp', 43112)
+    reboundHandle.releaseClose()
+    startMcpHostServer.mockResolvedValue(reboundHandle)
+
+    // Issue and suspend a pooled session token (active=0, registered=1).
+    const issued = (
+      module as unknown as {
+        sessionTokens: {
+          issueToken: (scope: {
+            callerSessionId: string
+            callerRunId: string
+            permissionCeiling: 'review'
+            hopDepth: number
+            runGroupId: string
+            environmentId: string
+          }) => { tokenId: string; revoke: () => void }
+          suspendToken: (tokenId: string) => boolean
+          hasActiveTokens: () => boolean
+          hasRegisteredTokens: () => boolean
+        }
+      }
+    ).sessionTokens.issueToken({
+      callerSessionId: 'sess-pooled-listener',
+      callerRunId: 'run-1',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'rg-1',
+      environmentId: 'local'
+    })
+    const tokens = (
+      module as unknown as {
+        sessionTokens: {
+          suspendToken: (tokenId: string) => boolean
+          hasActiveTokens: () => boolean
+          hasRegisteredTokens: () => boolean
+        }
+      }
+    ).sessionTokens
+    expect(tokens.suspendToken(issued.tokenId)).toBe(true)
+    expect(tokens.hasActiveTokens()).toBe(false)
+    expect(tokens.hasRegisteredTokens()).toBe(true)
+
+    // 1. Rotating external token does not stop/restart the shared listener while suspended token exists.
+    await invokeHandler(McpHostEvents.rotateToken.toEventName(), {})
+    expect(handle.closeCalls).toBe(0)
+    expect(startMcpHostServer).not.toHaveBeenCalled()
+
+    // 2. Disabling external MCP host preserves the shared listener for the suspended pooled session.
+    await invokeHandler(McpHostEvents.setEnabled.toEventName(), { enabled: false })
+    expect(handle.closeCalls).toBe(0)
+    expect(module.handle).toBe(handle)
+
+    // 3. Changing port while external host is disabled restores the internal listener.
+    await invokeHandler(McpHostEvents.setPort.toEventName(), { port: 43112 })
+    expect(handle.closeCalls).toBe(1)
+    expect(startMcpHostServer).toHaveBeenCalledTimes(1)
+    expect(module.handle).toBe(reboundHandle)
+
+    issued.revoke()
+  })
 })

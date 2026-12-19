@@ -299,6 +299,10 @@ code: |
 ---
 :::
 
+### 宿主图标配置（`TX_ICON_CONFIG_KEY`）
+
+可在应用根节点通过 `TX_ICON_CONFIG_KEY` 提供 `classGlyph`，按需解析运行时 `class` 图标（单路径传 `{ d, viewBox }`，多元素 SVG 传 `{ maskUrl }` 经 `currentColor` 遮罩绘制）；返回 `null` 时回退到 CSS 类名渲染。
+
 ## 图标集
 
 | 图标集 | 前缀 | 描述 |

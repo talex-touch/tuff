@@ -58,6 +58,35 @@ const idSchema = z
   .min(1)
   .max(128)
   .refine((value) => !value.includes('\0'))
+const externalCliPermissionModeSchema = z.enum(['read-only', 'review', 'workspace-write', 'full'])
+const externalCliClaudePermissionModeSchema = z.enum([
+  'plan',
+  'manual',
+  'acceptEdits',
+  'dontAsk',
+  'auto'
+])
+const externalCliWorktreeSchema = z.union([
+  z.boolean(),
+  z
+    .object({
+      enabled: z.boolean().optional(),
+      baseRef: z.string().min(1).max(256).optional(),
+      branchPrefix: z.string().min(1).max(128).optional(),
+      detached: z.boolean().optional(),
+      cleanupOnComplete: z.boolean().optional(),
+      forceCleanup: z.boolean().optional()
+    })
+    .strict()
+])
+const externalCliSettingsSchema = z
+  .object({
+    bridgeTuffMcp: z.boolean().optional(),
+    permissionMode: externalCliPermissionModeSchema.optional(),
+    claudePermissionMode: externalCliClaudePermissionModeSchema.optional(),
+    worktree: externalCliWorktreeSchema.optional()
+  })
+  .strict()
 const settingsSchema = z
   .object({
     mode: z.enum(['chat', 'agent']),
@@ -65,7 +94,12 @@ const settingsSchema = z
     providerId: z.string().min(1).max(256).optional(),
     model: z.string().min(1).max(512).optional(),
     reasoningEffort: z.enum(['auto', 'low', 'medium', 'high', 'max']).optional(),
-    autoContext: z.boolean().optional()
+    autoContext: z.boolean().optional(),
+    bridgeTuffMcp: z.boolean().optional(),
+    permissionMode: externalCliPermissionModeSchema.optional(),
+    claudePermissionMode: externalCliClaudePermissionModeSchema.optional(),
+    worktree: externalCliWorktreeSchema.optional(),
+    externalCli: externalCliSettingsSchema.optional()
   })
   .strict()
 const refSchema = z
@@ -100,7 +134,10 @@ const inputSchema = z
       .strict()
       .optional(),
     retryOfMessageId: idSchema.optional(),
-    answersToolCallId: idSchema.optional()
+    answersToolCallId: idSchema.optional(),
+    /** Main-only durable queue markers (never accepted on renderer `submitSchema` and stripped on read). */
+    orchestrated: z.boolean().optional(),
+    internalUserMeta: z.record(z.string(), z.unknown()).optional()
   })
   .strict()
 const submitSchema = z
@@ -154,6 +191,7 @@ export interface WorkspaceAdmittedTurn {
   assistant: StoredConversationMessage
   context?: ConversationWorkspaceState['context']
   recovery?: WorkspaceTurnRecoveryContext
+  orchestrated?: boolean
 }
 export type WorkspaceDirectAdmission =
   | { disposition: 'duplicate'; state: ConversationWorkspaceState }
@@ -166,6 +204,7 @@ export interface WorkspaceInitializeOptions {
 /** Main-only metadata attached to an admitted user message (never exposed on renderer IPC). */
 export interface WorkspaceInternalAdmissionOptions {
   userMeta?: Record<string, unknown>
+  orchestrated?: boolean
 }
 
 export interface WorkspaceServiceOptions {
@@ -195,6 +234,30 @@ interface PendingClaim {
   input: WorkspaceQueuedInput
   user: StoredConversationMessage
   assistant: StoredConversationMessage
+}
+
+const MAIN_ONLY_USER_META_KEYS = new Set([
+  'orchestrationDispatchKind',
+  'executorProfileId',
+  'runGroupId',
+  'taskId'
+])
+
+function stripMainOnlyMessageMeta(
+  meta: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined {
+  if (!meta) return undefined
+  let stripped = false
+  const next: Record<string, unknown> = {}
+  for (const [entryKey, value] of Object.entries(meta)) {
+    if (MAIN_ONLY_USER_META_KEYS.has(entryKey)) {
+      stripped = true
+      continue
+    }
+    next[entryKey] = value
+  }
+  if (!stripped) return meta
+  return Object.keys(next).length > 0 ? next : undefined
 }
 
 const DEFAULT_SETTINGS: ConversationWorkspaceSettings = {
@@ -239,11 +302,56 @@ export class ConversationWorkspaceService {
           const workspaces = await tx.select().from(conversationWorkspaces)
           for (const workspace of workspaces) {
             const active = workspace.activeTurnId
-            const [pending] = await tx
-              .select({ id: conversationQueuedInputs.id })
+            const queuedRows = await tx
+              .select({
+                id: conversationQueuedInputs.id,
+                inputJson: conversationQueuedInputs.inputJson
+              })
               .from(conversationQueuedInputs)
               .where(eq(conversationQueuedInputs.conversationId, workspace.conversationId))
-              .limit(1)
+            const orphanedOrchestratedIds: string[] = []
+            let remainingPending = 0
+            for (const qRow of queuedRows) {
+              const parsedInput = safeJsonParse(qRow.inputJson)
+              const isOrchestratedQueued =
+                parsedInput &&
+                typeof parsedInput === 'object' &&
+                ((parsedInput as { orchestrated?: unknown }).orchestrated === true ||
+                  Boolean(
+                    (
+                      parsedInput as {
+                        internalUserMeta?: { orchestrationDispatchKind?: unknown }
+                      }
+                    ).internalUserMeta?.orchestrationDispatchKind
+                  ))
+              if (isOrchestratedQueued) {
+                orphanedOrchestratedIds.push(qRow.id)
+              } else {
+                remainingPending += 1
+              }
+            }
+            if (orphanedOrchestratedIds.length > 0) {
+              const cleanupNow = Date.now()
+              await tx
+                .delete(conversationQueuedInputs)
+                .where(
+                  and(
+                    eq(conversationQueuedInputs.conversationId, workspace.conversationId),
+                    inArray(conversationQueuedInputs.id, orphanedOrchestratedIds)
+                  )
+                )
+              await tx
+                .update(conversationWorkspaceReceipts)
+                .set({ status: 'interrupted', updatedAt: cleanupNow })
+                .where(
+                  and(
+                    eq(conversationWorkspaceReceipts.conversationId, workspace.conversationId),
+                    inArray(conversationWorkspaceReceipts.id, orphanedOrchestratedIds),
+                    eq(conversationWorkspaceReceipts.status, 'queued')
+                  )
+                )
+            }
+            const pending = remainingPending > 0 ? { id: queuedRows[0]?.id } : undefined
             if (!active && !pending) continue
             const now = Date.now()
             if (!autoResume) {
@@ -288,7 +396,9 @@ export class ConversationWorkspaceService {
               const pair = findActiveAssistantAndUser(mapped, active)
               const parsedSettings = settingsSchema.safeParse(safeJsonParse(workspace.settingsJson))
               const attempts = pair ? readRecoveryAttempts(pair.assistant.meta) : Infinity
+              const isOrchestratedTurn = Boolean(pair?.user.meta?.orchestrationDispatchKind)
               const eligible =
+                !isOrchestratedTurn &&
                 workspace.status === 'running' &&
                 workspace.queueHeld === false &&
                 pair !== null &&
@@ -852,8 +962,10 @@ export class ConversationWorkspaceService {
               .where(eq(conversationWorkspaces.conversationId, conversationId))
               .limit(1)
             const isInternalQueuedUser =
+              (input as { internalUserMeta?: Record<string, unknown> }).internalUserMeta
+                ?.orchestrationInternal === true ||
               this.internalUserMeta.get(key(conversationId, input.id))?.orchestrationInternal ===
-              true
+                true
             if (
               (conversation ? conversation.projectId : input.projectId) === null &&
               !isLocalOnlyOrchestrationWorkspace(wsSyncRow) &&
@@ -1153,31 +1265,41 @@ export class ConversationWorkspaceService {
       .where(eq(conversationAttachments.conversationId, conversationId))
     const publicAssets = new Map<string, WorkspaceAttachmentRef>()
     for (const asset of assets) publicAssets.set(asset.id, await this.attachments.publicRef(asset))
-    const messages: WorkspaceHostMessage[] = conversation.messages.map((message) => ({
-      ...message,
-      ...(Array.isArray(message.meta?.parts) ? { parts: message.meta.parts } : {}),
-      // As the runner sent it live (`wireMessage`): a reload that dropped the detail would leave a
-      // failure main caught with no words but its code.
-      ...(typeof message.meta?.errorCode === 'string'
-        ? {
-            error: {
-              code: message.meta.errorCode,
-              detail: typeof message.meta.errorDetail === 'string' ? message.meta.errorDetail : ''
+    const messages: WorkspaceHostMessage[] = conversation.messages.map((message) => {
+      const { meta: rawMeta, ...restMessage } = message
+      const publicMeta = stripMainOnlyMessageMeta(rawMeta)
+      return {
+        ...restMessage,
+        ...(publicMeta ? { meta: publicMeta } : {}),
+        ...(Array.isArray(rawMeta?.parts) ? { parts: rawMeta.parts } : {}),
+        // As the runner sent it live (`wireMessage`): a reload that dropped the detail would leave a
+        // failure main caught with no words but its code.
+        ...(typeof rawMeta?.errorCode === 'string'
+          ? {
+              error: {
+                code: rawMeta.errorCode,
+                detail: typeof rawMeta.errorDetail === 'string' ? rawMeta.errorDetail : ''
+              }
             }
-          }
-        : {}),
-      attachments: links
-        .filter((link) => link.messageId === message.id)
-        .flatMap((link) => publicAssets.get(link.attachmentId) ?? [])
-    }))
+          : {}),
+        attachments: links
+          .filter((link) => link.messageId === message.id)
+          .flatMap((link) => publicAssets.get(link.attachmentId) ?? [])
+      }
+    })
     const queue = await this.queue(conversationId)
-    const inputs = queue.list(conversationId).map((record) => ({
-      ...inputSchema.parse(record.payload),
-      ...(record.priority === undefined ? {} : { priority: 'promoted' as const }),
-      attachments: inputSchema
-        .parse(record.payload)
-        .attachments?.map((ref) => publicAssets.get(ref.id) ?? ref)
-    }))
+    const inputs = queue.list(conversationId).map((record) => {
+      const {
+        orchestrated: _orchestrated,
+        internalUserMeta: _internalUserMeta,
+        ...publicInput
+      } = inputSchema.parse(record.payload)
+      return {
+        ...publicInput,
+        ...(record.priority === undefined ? {} : { priority: 'promoted' as const }),
+        attachments: publicInput.attachments?.map((ref) => publicAssets.get(ref.id) ?? ref)
+      }
+    })
     const workspaceRoot = conversation.projectId
       ? ((await getProject(conversation.projectId).catch(() => null))?.rootPath ?? undefined)
       : await peekConversationWorkspaceRoot(conversationId).catch(() => undefined)
@@ -1321,6 +1443,9 @@ export class ConversationWorkspaceService {
         )
       if (receipt) {
         if (receipt.inputHash !== digest) throw new Error('WORKSPACE_STALE_TURN')
+        if (receipt.status === 'interrupted' && internal?.orchestrated) {
+          throw new Error('WORKSPACE_TURN_INTERRUPTED')
+        }
         return { disposition: 'duplicate', state: (await this.readState(request.conversationId))! }
       }
       const queue = await this.queue(request.conversationId)
@@ -1353,7 +1478,10 @@ export class ConversationWorkspaceService {
           .find((message) => message.role === 'user')
         refs = previousUser?.attachments?.map(({ previewUrl: _preview, ...ref }) => ref) ?? []
       }
-      const input: WorkspaceQueuedInput = {
+      const input: WorkspaceQueuedInput & {
+        orchestrated?: boolean
+        internalUserMeta?: Record<string, unknown>
+      } = {
         id: request.id,
         conversationId: request.conversationId,
         text: request.text,
@@ -1364,7 +1492,9 @@ export class ConversationWorkspaceService {
         ...(refs.length ? { attachments: refs } : {}),
         ...(request.lead ? { lead: request.lead } : {}),
         ...(request.retryOfMessageId ? { retryOfMessageId: request.retryOfMessageId } : {}),
-        ...(request.answersToolCallId ? { answersToolCallId: request.answersToolCallId } : {})
+        ...(request.answersToolCallId ? { answersToolCallId: request.answersToolCallId } : {}),
+        ...(internal?.orchestrated ? { orchestrated: true } : {}),
+        ...(internal?.userMeta ? { internalUserMeta: { ...internal.userMeta } } : {})
       }
       this.admissions.set(key(request.conversationId, request.id), {
         create: held ? undefined : request.create,
@@ -1373,6 +1503,7 @@ export class ConversationWorkspaceService {
       if (internal?.userMeta) {
         this.internalUserMeta.set(key(request.conversationId, request.id), { ...internal.userMeta })
       }
+      let pushed = false
       try {
         await queue.push({
           id: input.id,
@@ -1382,12 +1513,22 @@ export class ConversationWorkspaceService {
           createdAt: input.createdAt,
           payload: input
         })
+        pushed = true
         if (input.deliveryMode === 'steer') {
           await queue.promote(request.conversationId, input.id)
         }
       } catch (error) {
-        this.internalUserMeta.delete(key(request.conversationId, request.id))
-        await this.attachments.remove(stored)
+        let rolledBack = !pushed
+        if (pushed) {
+          rolledBack = await queue
+            .remove(request.conversationId, input.id)
+            .then(() => true)
+            .catch(() => false)
+        }
+        if (rolledBack) {
+          this.internalUserMeta.delete(key(request.conversationId, request.id))
+          await this.attachments.remove(stored)
+        }
         throw error
       } finally {
         this.admissions.delete(key(request.conversationId, request.id))
@@ -1484,6 +1625,9 @@ export class ConversationWorkspaceService {
         )
       if (receipt) {
         if (receipt.inputHash !== digest) throw new Error('WORKSPACE_STALE_TURN')
+        if (receipt.status === 'interrupted' && internal?.orchestrated) {
+          throw new Error('WORKSPACE_TURN_INTERRUPTED')
+        }
         return { disposition: 'duplicate', state: (await this.readState(request.conversationId))! }
       }
       const stored = await this.attachments.persist(
@@ -1734,7 +1878,13 @@ export class ConversationWorkspaceService {
       const state = (await this.changed(request.conversationId, !held))!
       return {
         disposition: 'started',
-        turn: { input, user, assistant, context: held?.context },
+        turn: {
+          input,
+          user,
+          assistant,
+          context: held?.context,
+          ...(internal?.orchestrated ? { orchestrated: true } : {})
+        },
         state
       }
     })
@@ -1747,14 +1897,16 @@ export class ConversationWorkspaceService {
       const queue = await this.queue(conversationId)
       const record = queue.peek(conversationId)
       if (!record) return undefined
-      const input = inputSchema.parse(record.payload)
+      const parsedPayload = inputSchema.parse(record.payload)
+      const { orchestrated, internalUserMeta: durableUserMeta, ...input } = parsedPayload
       await this.validate(input.settings, input.projectId)
       if (input.projectId !== state.projectId) throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
       const now = Date.now()
       const previousUser = input.retryOfMessageId
         ? [...state.messages].reverse().find((message) => message.role === 'user')
         : undefined
-      const internalMeta = this.internalUserMeta.get(key(conversationId, input.id))
+      const internalMeta =
+        durableUserMeta ?? this.internalUserMeta.get(key(conversationId, input.id))
       const user: StoredConversationMessage = previousUser ?? {
         id: `user-${input.id}`,
         role: 'user',
@@ -1786,7 +1938,13 @@ export class ConversationWorkspaceService {
         this.claims.delete(key(conversationId, input.id))
       }
       await this.changed(conversationId, true)
-      return { input, user, assistant, context: state.context }
+      return {
+        input,
+        user,
+        assistant,
+        context: state.context,
+        ...(orchestrated ? { orchestrated: true } : {})
+      }
     })
   }
 
@@ -2000,11 +2158,23 @@ export class ConversationWorkspaceService {
     })
   }
 
-  async removeQueued(conversationId: string, queueId: string): Promise<ConversationWorkspaceState> {
+  async removeQueuedWithResult(
+    conversationId: string,
+    queueId: string
+  ): Promise<{ removed: boolean; state: ConversationWorkspaceState }> {
     return this.serial(conversationId, async () => {
-      await (await this.queue(conversationId)).remove(conversationId, queueId)
-      return this.changed(conversationId)
+      const queue = await this.queue(conversationId)
+      const existed = queue.list(conversationId).some((record) => record.id === queueId)
+      if (existed) {
+        await queue.remove(conversationId, queueId)
+      }
+      return { removed: existed, state: await this.changed(conversationId) }
     })
+  }
+
+  async removeQueued(conversationId: string, queueId: string): Promise<ConversationWorkspaceState> {
+    const result = await this.removeQueuedWithResult(conversationId, queueId)
+    return result.state
   }
   async reorderQueued(
     conversationId: string,

@@ -35,7 +35,6 @@ import MetaPanel from '~/components/meta/MetaPanel.vue'
 import MetaPanelFilter from '~/components/meta/MetaPanelFilter.vue'
 import MetaPanelList from '~/components/meta/MetaPanelList.vue'
 import { normalizeCoreBoxIcon } from '~/components/render/icon-color-mode'
-import { ensureCoreBoxExtraIcons } from './extra-icons-loader'
 import {
   buildMetaActionModel,
   estimateMetaActionPanelHeight,
@@ -65,8 +64,6 @@ const props = defineProps<{
   request: MetaShowRequest | null
   shouldAnimate: () => boolean
 }>()
-
-ensureCoreBoxExtraIcons()
 
 const emit = defineEmits<{
   (e: 'close'): void
