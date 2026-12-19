@@ -1,8 +1,8 @@
 # PRD: Tuff CoreBox Launcher Widgets（启动器顶栏小组件行）
 
-> 状态：Active（Phase 1 实施中；Beta Opt-in `betaFeatures.coreBoxWidgets` 默认关闭）  
-> 创建时间：2026-12-19  
-> 质量基线：[`../PRD-QUALITY-BASELINE.md`](../PRD-QUALITY-BASELINE.md)  
+> 状态：Active（Phase 1 实施中；Beta Opt-in `betaFeatures.coreBoxWidgets` 默认关闭）
+> 创建时间：2026-12-19
+> 质量基线：[`../PRD-QUALITY-BASELINE.md`](../PRD-QUALITY-BASELINE.md)
 > 关联规范：
 > - [`docs/engineering/specs/frontend/corebox-results-contracts.md`](../../engineering/specs/frontend/corebox-results-contracts.md)
 > - [`docs/engineering/specs/frontend/hook-guidelines.md`](../../engineering/specs/frontend/hook-guidelines.md)
@@ -332,7 +332,7 @@ flowchart LR
   - [ ] 关闭/空态启动耗时零增长；CoreBox 隐藏或非空查询时 `HostMetricsSampler` 活跃定时器计数为 `0`。
   - [ ] 4 张满配卡片增量内存 ≤ 8 MiB；调宽、翻页、刷新零窗口垂直抖动。
 - [ ] **安全验收**：
-  - [ ] 全部 `corebox/widgets/*` 控制面事件校验 `assertHostOwned` 拦截插件调用；零裸 IPC / `console.*` / direct `fetch`。
+  - [ ] 全部 `corebox:widgets:*` 控制面事件校验 `assertHostOwned` 拦截插件调用；零裸 IPC / `console.*` / direct `fetch`。
   - [ ] 无敏感数据落 `localStorage`、普通日志或同步 payload。
 - [ ] **文档验收**：
   - [ ] 同步 [`docs/plan-prd/README.md`](../README.md) 与 [`docs/INDEX.md`](../../INDEX.md) 专题索引，不含本地分支/HEAD/版本快照。
@@ -348,5 +348,5 @@ flowchart LR
    - 缺少 `coreBox.widgets` 或 `betaFeatures.coreBoxWidgets` 的旧配置安全归一化为 `{ hidden: false, maskTitles: false, cards: [] }` 与 `false`。
    - 新配置被旧版本读取时多余字段被安全忽略，不影响既有 `coreBox` 项。
    - 遇到未知 `widgetType` 时安全保留/跳过渲染，不破坏其余合法卡片。
-3. **传输契约向后兼容**：`CoreBoxLayoutUpdateRequest.widgetRowHeight` 为追加可选字段；新增独立命名空间 `corebox/widgets/*`，不改变既有搜索与结果传输载荷。
+3. **传输契约向后兼容**：`CoreBoxLayoutUpdateRequest.widgetRowHeight` 为追加可选字段；新增独立命名空间 `corebox:widgets:*`，不改变既有搜索与结果传输载荷。
 4. **单卡故障隔离**：单卡适配器异常或超时仅令该卡进入 `degraded` 态，绝不拖垮整行或阻断 CoreBox 搜索。

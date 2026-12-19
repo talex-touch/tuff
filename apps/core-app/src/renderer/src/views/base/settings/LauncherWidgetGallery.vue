@@ -225,6 +225,15 @@ function applyLayoutToAppSetting(nextLayout: CoreBoxWidgetsSetting): void {
   } else {
     appSetting.coreBox.widgets = normalized
   }
+
+  if (configuringCardId.value) {
+    const stillClockCard = normalized.cards.some(
+      (card) => card.id === configuringCardId.value && card.widgetType === 'world-clocks'
+    )
+    if (!stillClockCard) {
+      closeWorldClocksConfigurator()
+    }
+  }
 }
 
 function getWidgetTitle(widgetType: string): string {
@@ -516,6 +525,10 @@ function handleMoveDraftCity(index: number, delta: -1 | 1): void {
 function handleRemoveDraftCity(index: number): void {
   if (draftCities.value.length <= 1) return
   draftCities.value = draftCities.value.filter((_, idx) => idx !== index)
+  customCityError.value = null
+  if (!selectedPresetZone.value) {
+    selectedPresetZone.value = availablePresetOptions.value[0]?.timeZone ?? ''
+  }
 }
 
 async function handleSaveWorldClocks(): Promise<void> {

@@ -520,6 +520,39 @@ describe('LauncherWidgetGallery', () => {
     expect(wrapper.find('[data-testid="world-clocks-configurator"]').exists()).toBe(false)
   })
 
+  it('closes the World Clocks configurator if the card is removed externally or replaced', async () => {
+    const catalog = makeCatalog()
+    appSettingMock.coreBox.widgets = {
+      hidden: false,
+      maskTitles: false,
+      cards: [{ id: 'wc-1', source: 'builtin', widgetType: 'world-clocks', span: 6 }]
+    }
+    const { sdk, layoutListeners } = createFakeSdk(catalog)
+    const wrapper = mount(LauncherWidgetGallery, {
+      props: { sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="widget-slot-configure-wc-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="world-clocks-configurator"]').exists()).toBe(true)
+
+    // External layout push replaces wc-1 with cpu-usage -> configurator must close immediately
+    for (const listener of layoutListeners) {
+      listener({
+        revision: 3,
+        layout: {
+          hidden: false,
+          maskTitles: false,
+          cards: [{ id: 'wc-1', source: 'builtin', widgetType: 'cpu-usage', span: 6 }]
+        }
+      })
+    }
+    await flushPromises()
+    expect(wrapper.find('[data-testid="world-clocks-configurator"]').exists()).toBe(false)
+  })
+
   it('displays honest platform status badges, disables unsupported widgets, filters categories, and handles catalog errors', async () => {
     const catalog = makeCatalog({ macOS: false })
     const { sdk, listCatalogSpy, layoutListeners, unsubSpy } = createFakeSdk(catalog)
