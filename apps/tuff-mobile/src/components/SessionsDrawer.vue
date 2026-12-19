@@ -20,14 +20,20 @@ const visible = computed({
   set: (v: boolean) => { store.drawerOpen = v },
 })
 
-function statusDotClass(status: CompanionSession['status']): string {
+function statusDotStyle(status: CompanionSession['status']): Record<string, string> {
   if (status === 'streaming' || status === 'running')
-    return 'bg-[var(--tx-color-success)] tm-dot-pulse'
+    return { backgroundColor: 'var(--tx-color-success)' }
   if (status === 'waiting_input')
-    return 'bg-[var(--tx-color-warning)] tm-dot-pulse'
+    return { backgroundColor: 'var(--tx-color-warning)' }
+  if (status === 'completed')
+    return { backgroundColor: 'var(--tx-color-success)', opacity: '0.55' }
   if (status === 'error')
-    return 'bg-[var(--tx-color-danger)]'
-  return 'bg-[var(--tx-color-info)] opacity-60'
+    return { backgroundColor: 'var(--tx-color-danger)' }
+  return { backgroundColor: 'var(--tx-text-color-placeholder)', opacity: '0.72' }
+}
+
+function isStatusPulsing(status: CompanionSession['status']): boolean {
+  return status === 'streaming' || status === 'running' || status === 'waiting_input'
 }
 
 function statusLabel(status: CompanionSession['status']): string {
@@ -102,8 +108,9 @@ async function openPair(): Promise<void> {
   <TxDrawer
     v-model:visible="visible"
     direction="left"
-    size="86%"
+    size="84%"
     surface="solid"
+    :mobile-adapt="false"
     :show-header="false"
     :show-footer="false"
     :close-label="t('scanner.close')"
@@ -173,7 +180,12 @@ async function openPair(): Promise<void> {
               @click="openSession(session.id)"
             >
               <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                <span class="w-2 h-2 rounded-full shrink-0" :class="statusDotClass(session.status)" aria-hidden="true" />
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  :class="{ 'tm-dot-pulse': isStatusPulsing(session.status) }"
+                  :style="statusDotStyle(session.status)"
+                  aria-hidden="true"
+                />
                 <div class="min-w-0 flex-1">
                   <div class="text-sm font-medium text-tx-primary truncate">
                     {{ session.title }}
@@ -213,7 +225,12 @@ async function openPair(): Promise<void> {
               @click="openSession(session.id)"
             >
               <div class="flex items-start gap-2.5 min-w-0 flex-1">
-                <span class="w-2 h-2 rounded-full mt-1.5 shrink-0" :class="statusDotClass(session.status)" aria-hidden="true" />
+                <span
+                  class="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                  :class="{ 'tm-dot-pulse': isStatusPulsing(session.status) }"
+                  :style="statusDotStyle(session.status)"
+                  aria-hidden="true"
+                />
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center gap-1.5 min-w-0">
                     <span class="text-sm font-medium text-tx-primary truncate">{{ session.title }}</span>
@@ -257,7 +274,12 @@ async function openPair(): Promise<void> {
                 : 'bg-transparent text-tx-regular tm-hover-surface'"
               @click="openSession(session.id)"
             >
-              <span class="w-1.5 h-1.5 rounded-full bg-tx-muted shrink-0" aria-hidden="true" />
+              <span
+                class="w-2 h-2 rounded-full shrink-0"
+                :class="{ 'tm-dot-pulse': isStatusPulsing(session.status) }"
+                :style="statusDotStyle(session.status)"
+                aria-hidden="true"
+              />
               <span class="text-sm truncate flex-1">{{ session.title }}</span>
             </button>
           </div>

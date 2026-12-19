@@ -128,11 +128,12 @@ async function openInbox(): Promise<void> {
       @click-right="store.settingsOpen = true"
     >
       <template #left>
-        <span class="relative inline-flex items-center justify-center w-9 h-9 text-tx-primary" data-testid="nav-drawer-trigger">
+        <span class="relative inline-flex items-center justify-center w-11 h-11 text-tx-primary" data-testid="nav-drawer-trigger">
           <span class="i-carbon-menu text-lg" aria-hidden="true" />
           <span
             v-if="store.pendingInboxCount > 0"
-            class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--tx-color-warning)]"
+            class="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--tx-color-warning)]"
+            style="box-shadow: 0 0 0 2px var(--tx-bg-color-page);"
             aria-hidden="true"
           />
         </span>
@@ -161,11 +162,8 @@ async function openInbox(): Promise<void> {
       </template>
     </TxNavBar>
 
-    <!-- Main Scrollable Conversation Stream -->
-    <div
-      class="flex-1 min-h-0 flex flex-col"
-      style="padding-top: calc(var(--tm-nav-height) + var(--tx-safe-top));"
-    >
+    <!-- Main Scrollable Conversation Stream (TxNavBar is sticky in-flow, so zero duplicate top padding) -->
+    <div class="flex-1 min-h-0 flex flex-col">
       <!-- Worker back-to-Lead contextual bar -->
       <div
         v-if="parentLeadSession"

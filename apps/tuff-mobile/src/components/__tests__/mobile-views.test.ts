@@ -67,6 +67,14 @@ describe('Mobile Companion UI Components & Views', () => {
     expect(wrapper.text()).toContain('-12')
     expect(wrapper.text()).not.toContain('const newLine = true')
 
+    // Single-file diff uses singular copy cleanly
+    const singleWrapper = mount(MobileDiffCard, {
+      props: { diff: { ...SAMPLE_DIFF, files: [SAMPLE_DIFF.files[0]!] } },
+      global: { plugins: [i18n] },
+    })
+    expect(singleWrapper.text()).toMatch(/1 file changed|1 个变更文件/)
+    singleWrapper.unmount()
+
     await wrapper.find('button').trigger('click')
     expect(wrapper.text()).toContain('const newLine = true')
     expect(wrapper.text()).toContain('const oldLine = true')

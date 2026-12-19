@@ -10,7 +10,7 @@ function wait(ms: number): Promise<void> {
 
 describe('MockHostEngine orchestration & safety invariants', () => {
   it('streams Lead Tuffer replies and supports mid-turn Steer interruption', async () => {
-    const engine = new MockHostEngine({ streamChunkDelayMs: 12 })
+    const engine = new MockHostEngine({ streamChunkDelayMs: 6 })
     const events: CompanionStreamEvent[] = []
     engine.onEvent(evt => events.push(evt))
 
@@ -24,14 +24,14 @@ describe('MockHostEngine orchestration & safety invariants', () => {
     })
 
     // Interrupt mid-flight with a Steer directive
-    await wait(25)
+    await wait(30)
     await engine.call('sessions.send', {
       sessionId: 'sess-lead-tuffer',
       content: 'Focus on memory cap first',
       mode: 'steer',
     })
 
-    await wait(220)
+    await wait(320)
 
     const completeEvents = events.filter(e => e.type === 'message_complete')
     expect(completeEvents.some(e => e.payload.steered === true)).toBe(true)
@@ -42,7 +42,7 @@ describe('MockHostEngine orchestration & safety invariants', () => {
   })
 
   it('resumes blocked Claude worker and triggers Lead Tuffer continuation when worker_ask is answered', async () => {
-    const engine = new MockHostEngine({ streamChunkDelayMs: 8 })
+    const engine = new MockHostEngine({ streamChunkDelayMs: 5 })
     const events: CompanionStreamEvent[] = []
     engine.onEvent(evt => events.push(evt))
 
@@ -58,7 +58,7 @@ describe('MockHostEngine orchestration & safety invariants', () => {
     expect(resolved.item.status).toBe('resolved')
     expect(resolved.item.resolution?.selectedOptions).toEqual(['ARC'])
 
-    await wait(260)
+    await wait(450)
 
     const claudeEvents = events.filter(e => e.sessionId === 'sess-worker-claude')
     const leadEvents = events.filter(e => e.sessionId === 'sess-lead-tuffer')

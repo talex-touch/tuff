@@ -5,6 +5,7 @@
   --tx-bg-color-page: #f8f9fb;
   --tx-bg-color: #ffffff;
   --tx-bg-color-overlay: #ffffff;
+  --tx-surface-raised: #ffffff;
   --tx-fill-color-lighter: #f1f3f7;
   --tx-fill-color-light: #ebedf2;
   --tx-border-color-light: rgba(15, 23, 42, 0.08);
@@ -37,6 +38,7 @@
   --tx-bg-color-page: #0b0d11;
   --tx-bg-color: #13161d;
   --tx-bg-color-overlay: #181c26;
+  --tx-surface-raised: rgba(255, 255, 255, 0.08);
   --tx-fill-color-lighter: #1a1f2b;
   --tx-fill-color-light: #202634;
   --tx-border-color-light: rgba(255, 255, 255, 0.08);
@@ -85,6 +87,7 @@ a,
 input,
 textarea,
 select {
+  font-family: inherit;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
@@ -176,6 +179,18 @@ select {
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   border-top: 1px solid var(--tm-chrome-border);
+}
+
+.tm-shell .tx-tab-bar__badge {
+  top: -3px;
+  right: -11px;
+  box-shadow: 0 0 0 2px var(--tx-bg-color-page);
+}
+
+/* Edge-to-edge full-bleed sidebar body for left slide-in navigation drawer */
+.tx-drawer--left .tx-drawer__body {
+  padding: 0;
+  overflow: hidden;
 }
 
 /* Inbox list exit/enter animation */

@@ -172,7 +172,7 @@ function sendVoice(): void {
         rows="1"
         :disabled="disabled"
         :placeholder="streaming ? t('composer.placeholderStreaming') : t('composer.placeholder')"
-        class="flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-2.5 px-1 text-[16px] leading-[1.35] text-tx-primary placeholder:text-tx-muted max-h-[132px]"
+        class="flex-1 min-w-0 min-h-[44px] bg-transparent border-0 outline-none resize-none py-[11px] px-1 text-[16px] leading-[22px] text-tx-primary placeholder:text-tx-muted max-h-[132px]"
         data-testid="composer-input"
         @input="autoResize"
         @keydown="onKeydown"

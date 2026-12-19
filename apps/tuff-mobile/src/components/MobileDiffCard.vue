@@ -39,8 +39,10 @@ function toggleExpanded(): void {
             {{ diff.title }}
           </div>
           <div class="text-xs text-tx-subtle flex items-center gap-1.5 mt-0.5 min-w-0">
-            <span class="truncate">{{ t('stream.diffFiles', { count: diff.files.length }) }}</span>
-            <span v-if="diff.branch" class="font-mono opacity-80 truncate">· {{ diff.branch }}</span>
+            <span class="shrink-0">
+              {{ diff.files.length === 1 ? t('stream.diffFileSingle') : t('stream.diffFiles', { count: diff.files.length }) }}
+            </span>
+            <span v-if="diff.branch" class="font-mono opacity-80 truncate min-w-0">· {{ diff.branch }}</span>
           </div>
         </div>
       </div>

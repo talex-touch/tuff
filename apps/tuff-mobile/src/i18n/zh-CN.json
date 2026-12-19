@@ -50,7 +50,7 @@
     "errorInvalidUri": "无法解析配对链接，请确认以 tuff://pair?d= 开头。",
     "errorManualMissing": "请填写完整的局域网 ws:// 地址与配对码。",
     "errorConnectFailed": "连接主机失败：{message}",
-    "securityFoot": "X25519 + AES-256-GCM 端到端加密 · 密钥保险库仅限桌面端"
+    "securityFoot": "X25519 + AES-256-GCM 端到端加密 · 保险库仅限桌面端"
   },
   "scanner": {
     "title": "扫描桌面端配对二维码",
@@ -79,6 +79,7 @@
     "toolError": "失败",
     "toolInput": "输入参数",
     "toolEmpty": "无输出",
+    "diffFileSingle": "1 个变更文件",
     "diffFiles": "{count} 个变更文件",
     "diffExpand": "展开代码差异",
     "diffCollapse": "收起代码差异",
@@ -93,8 +94,8 @@
     "voiceUnavailable": "演示语音波形"
   },
   "composer": {
-    "placeholder": "向当前会话发送消息…",
-    "placeholderStreaming": "输入新方向，点击 Steer 即刻中途转向…",
+    "placeholder": "给 Tuff 发消息…",
+    "placeholderStreaming": "输入新方向，点 Steer 转向…",
     "send": "发送",
     "steer": "Steer 转向",
     "queue": "排队",

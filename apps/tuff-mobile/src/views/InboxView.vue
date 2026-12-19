@@ -170,7 +170,7 @@ async function returnToStream(): Promise<void> {
 
     <div
       class="flex-1 min-h-0 overflow-y-auto px-4"
-      style="padding-top: calc(var(--tm-nav-height) + var(--tx-safe-top) + 12px); padding-bottom: calc(var(--tm-tab-height) + var(--tx-safe-bottom) + 24px);"
+      style="padding-top: 12px; padding-bottom: calc(var(--tm-tab-height) + var(--tx-safe-bottom) + 24px);"
     >
       <!-- Filter Pills -->
       <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-tx-recessed mb-4">

@@ -136,7 +136,7 @@ export class MockHostEngine {
   private quickNotes: QuickCaptureNote[]
 
   constructor(options: MockHostOptions = {}) {
-    this.chunkDelayMs = options.streamChunkDelayMs ?? 34
+    this.chunkDelayMs = options.streamChunkDelayMs ?? 125
     const now = Date.now()
     this.hostInfo = createInitialHostInfo()
 
@@ -630,8 +630,18 @@ export class MockHostEngine {
       cursorMs += this.chunkDelayMs
     }
 
-    // 3. Token-by-token message_delta streaming
-    for (const chunk of opts.chunks) {
+    // 3. Token-by-token message_delta streaming (~18-24 smooth token chunks for realistic ~2.5s steer window)
+    const tokenChunks = opts.chunks.flatMap((chunk) => {
+      const tokens = chunk.match(/\S+\s*|\n+/g)
+      if (!tokens || tokens.length <= 2)
+        return [chunk]
+      const grouped: string[] = []
+      for (let i = 0; i < tokens.length; i += 2)
+        grouped.push(tokens.slice(i, i + 2).join(''))
+      return grouped
+    })
+
+    for (const chunk of tokenChunks) {
       const t = setTimeout(() => {
         if (handle.cancelled)
           return

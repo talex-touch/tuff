@@ -50,7 +50,7 @@
     "errorInvalidUri": "Invalid pairing URI. Expected tuff://pair?d=...",
     "errorManualMissing": "Please enter both a ws:// LAN URL and pairing code.",
     "errorConnectFailed": "Failed to connect to host: {message}",
-    "securityFoot": "X25519 + AES-256-GCM E2EE · Secret Vault stays Desktop-Only"
+    "securityFoot": "X25519 + AES-256-GCM E2EE · Vault Desktop-Only"
   },
   "scanner": {
     "title": "Scan Desktop Pairing QR",
@@ -79,6 +79,7 @@
     "toolError": "Failed",
     "toolInput": "Input",
     "toolEmpty": "No output",
+    "diffFileSingle": "1 file changed",
     "diffFiles": "{count} files changed",
     "diffExpand": "Inspect diff",
     "diffCollapse": "Hide diff",
@@ -93,8 +94,8 @@
     "voiceUnavailable": "Simulated voice waveform"
   },
   "composer": {
-    "placeholder": "Message active session…",
-    "placeholderStreaming": "Redirect mid-turn, then tap Steer…",
+    "placeholder": "Message Tuff…",
+    "placeholderStreaming": "Steer mid-turn…",
     "send": "Send",
     "steer": "Steer",
     "queue": "Queue",

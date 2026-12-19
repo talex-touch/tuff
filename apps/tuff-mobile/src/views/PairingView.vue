@@ -321,9 +321,9 @@ async function enterLiveDemo(): Promise<void> {
     </div>
 
     <!-- Bottom E2EE security note -->
-    <footer class="text-center text-[11px] text-tx-muted flex items-center justify-center gap-1.5">
-      <span class="i-carbon-locked text-xs" aria-hidden="true" />
-      <span>{{ t('pairing.securityFoot') }}</span>
+    <footer class="text-center text-[11px] text-tx-muted flex items-center justify-center gap-1.5 whitespace-nowrap">
+      <span class="i-carbon-locked text-xs shrink-0" aria-hidden="true" />
+      <span class="truncate">{{ t('pairing.securityFoot') }}</span>
     </footer>
 
     <QrScannerModal
