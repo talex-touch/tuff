@@ -388,4 +388,63 @@ describe('useHumanInbox', () => {
     expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-page-1', 'q-page-2'])
     expect(inbox.hasMore.value).toBe(false)
   })
+
+  it('uses keyset cursor for loadMore and blocks loadMore while a refresh is pending', async () => {
+    const harness = createHarness()
+    const slowRefresh2 = Promise.withResolvers<{
+      items: OrchestrationInboxItem[]
+      pendingCount: number
+      totalCount: number
+      hasMore: boolean
+      nextOffset: number | null
+      nextCursor: string | null
+    }>()
+    harness.listInbox
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 2,
+        totalCount: 2,
+        hasMore: true,
+        nextOffset: 1,
+        nextCursor: 'v1:0:100:q-1'
+      })
+      .mockImplementationOnce(() => slowRefresh2.promise)
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-2')],
+        pendingCount: 2,
+        totalCount: 2,
+        hasMore: false,
+        nextOffset: null,
+        nextCursor: null
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true, pageSize: 1 }))!
+    cleanups.push(() => scope.stop())
+
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(inbox.hasMore.value).toBe(true)
+
+    // Start refresh; calling loadMore() while refresh is pending MUST be rejected as a no-op!
+    const refreshPromise = inbox.refresh()
+    expect(inbox.refreshing.value).toBe(true)
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenCalledTimes(2)
+
+    slowRefresh2.resolve({
+      items: [makeQuestionItem('q-1')],
+      pendingCount: 2,
+      totalCount: 2,
+      hasMore: true,
+      nextOffset: 1,
+      nextCursor: 'v1:0:100:q-1'
+    })
+    await refreshPromise
+
+    // Once refresh settles, loadMore() sends the stable keyset cursor instead of mutable offset.
+    await inbox.loadMore()
+    expect(harness.listInbox).toHaveBeenLastCalledWith({ limit: 1, cursor: 'v1:0:100:q-1' })
+    expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-1', 'q-2'])
+  })
 })

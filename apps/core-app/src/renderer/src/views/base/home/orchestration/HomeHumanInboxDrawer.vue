@@ -78,18 +78,23 @@ const drawerVisible = computed({
 const selectedOptionsMap = reactive<Record<string, string[]>>({})
 const replyDraftMap = reactive<Record<string, string>>({})
 
-// Retain user drafts on failed submission; clear ONLY once an item is actually resolved or removed.
+// Retain user drafts on failed submission AND across paginated refreshes where page 2+ items are
+// temporarily unloaded (`hasMore === true`). Clear only once an item is observed resolved or when
+// all pages are loaded (`!hasMore`) and the item is absent.
 watch(
-  () => props.humanQuestions,
-  (questions) => {
-    const pendingIds = new Set(
-      questions.filter((item) => item.status === 'pending').map((item) => item.id)
-    )
+  [() => props.humanQuestions, () => props.hasMore],
+  ([questions, hasMore]) => {
+    const statusById = new Map(questions.map((item) => [item.id, item.status]))
+    const shouldClear = (id: string): boolean => {
+      const status = statusById.get(id)
+      if (status !== undefined) return status !== 'pending'
+      return !hasMore
+    }
     for (const id of Object.keys(selectedOptionsMap)) {
-      if (!pendingIds.has(id)) delete selectedOptionsMap[id]
+      if (shouldClear(id)) delete selectedOptionsMap[id]
     }
     for (const id of Object.keys(replyDraftMap)) {
-      if (!pendingIds.has(id)) delete replyDraftMap[id]
+      if (shouldClear(id)) delete replyDraftMap[id]
     }
   },
   { deep: true }
@@ -582,6 +587,7 @@ function handleCancelBudgetTask(item: BudgetEscalationInboxItem): void {
             size="sm"
             variant="ghost"
             :loading="loadingMore"
+            :disabled="loading || loadingMore"
             data-testid="inbox-load-more-btn"
             @click="emit('load-more')"
           >

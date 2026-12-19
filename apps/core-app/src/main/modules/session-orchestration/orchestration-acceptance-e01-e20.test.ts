@@ -152,6 +152,7 @@ async function initTempGitRepo(rootDir: string): Promise<void> {
   await execFileAsync('git', ['init', '-b', 'main'], { cwd: rootDir })
   await execFileAsync('git', ['config', 'user.email', 'test@tuff.local'], { cwd: rootDir })
   await execFileAsync('git', ['config', 'user.name', 'Tuff Test'], { cwd: rootDir })
+  await execFileAsync('git', ['config', 'commit.gpgsign', 'false'], { cwd: rootDir })
   await writeFile(join(rootDir, 'README.md'), '# Acceptance Repo\n', 'utf8')
   await execFileAsync('git', ['add', 'README.md'], { cwd: rootDir })
   await execFileAsync('git', ['commit', '-m', 'init'], { cwd: rootDir })
@@ -815,7 +816,16 @@ describe('Tuffer Session Orchestration — E01–E20 Acceptance Matrix', () => {
     expect(batchSpy).toHaveBeenCalledTimes(1)
     expect(singleSpy).not.toHaveBeenCalled()
 
-    // Create 2 resolved + 2 pending inbox items; page 1 (limit=2) MUST return BOTH pending items first!
+    // Create 1 resolved + 3 pending inbox items; page 1 (limit=2) returns the 2 newest pending
+    // items. Resolving page 1 item A before continuing MUST NOT skip pending item C when using
+    // `nextCursor` keyset continuation, AND creating a nonblocking inbox item must advance
+    // `summaryRevision` even when the session row's `updatedAt` does not change.
+    const baselineListed = await moduleInstance.sessionBus.listSessions(createHostHumanCaller(), {
+      parentSessionId: lead.sessionId
+    })
+    const baselineRev = baselineListed.sessions[0]?.summaryRevision ?? 0
+
+    const createdItems: string[] = []
     for (let idx = 0; idx < 4; idx += 1) {
       clockMs += 100
       const created = await moduleInstance.humanInbox.createPermissionApproval({
@@ -827,22 +837,34 @@ describe('Tuffer Session Orchestration — E01–E20 Acceptance Matrix', () => {
           confirmationId: `c-${idx}`
         }
       })
-      if (idx < 2) {
+      createdItems.push(created.id)
+      if (idx === 0) {
         await moduleInstance.humanInbox.syncMirroredPermissionSettlement(created.id, 'expired')
       }
     }
-    const page1 = await moduleInstance.humanInbox.listInbox({ limit: 2, offset: 0 })
+    const afterInboxListed = await moduleInstance.sessionBus.listSessions(createHostHumanCaller(), {
+      parentSessionId: lead.sessionId
+    })
+    expect(afterInboxListed.sessions[0]?.summaryRevision ?? 0).toBeGreaterThan(baselineRev)
+
+    const page1 = await moduleInstance.humanInbox.listInbox({ limit: 2 })
     expect(page1.items).toHaveLength(2)
     expect(page1.items.every((item) => item.status === 'pending')).toBe(true)
-    expect(page1.pendingCount).toBe(2)
+    expect(page1.pendingCount).toBe(3)
     expect(page1.totalCount).toBe(4)
     expect(page1.hasMore).toBe(true)
-    expect(page1.nextOffset).toBe(2)
+    expect(page1.nextCursor).toBeTruthy()
 
-    const page2 = await moduleInstance.humanInbox.listInbox({ limit: 2, offset: page1.nextOffset! })
-    expect(page2.items).toHaveLength(2)
-    expect(page2.items.every((item) => item.status !== 'pending')).toBe(true)
-    expect(page2.hasMore).toBe(false)
-    expect(page2.nextOffset).toBeNull()
+    // Resolve the first item on page 1 (shifting pending-first order); keyset cursor MUST still
+    // deliver the 3rd pending item (`createdItems[1]`) without skipping it!
+    await moduleInstance.humanInbox.syncMirroredPermissionSettlement(
+      page1.items[0]!.id,
+      'withdrawn'
+    )
+    const page2 = await moduleInstance.humanInbox.listInbox({ limit: 2, cursor: page1.nextCursor! })
+    expect(
+      page2.items.some((item) => item.id === createdItems[1] && item.status === 'pending')
+    ).toBe(true)
+    expect(page2.pendingCount).toBe(2)
   })
 })

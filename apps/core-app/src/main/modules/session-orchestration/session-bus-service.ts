@@ -571,6 +571,11 @@ export class SessionBusService {
     string,
     { address?: string; mode?: string; handedOffAt: number }
   >()
+  private handoffRevision = 0
+
+  private getSummaryRevision(): number {
+    return this.store.getMutationRevision() + this.handoffRevision
+  }
 
   constructor(options: SessionBusServiceOptions) {
     this.store = options.store
@@ -679,7 +684,8 @@ export class SessionBusService {
     pendingInboxCount: number,
     activeTask: { id: string; status: string } | null,
     latestTask: { id: string; status: string } | null,
-    worktreeInfo: { branch: string | null; path: string | null } | null
+    worktreeInfo: { branch: string | null; path: string | null } | null,
+    summaryRevision: number
   ): OrchestrationSessionSummary {
     let projectedState: OrchestrationSessionState = record.state
     if (
@@ -720,6 +726,7 @@ export class SessionBusService {
       activeTaskId: activeTask?.id ?? null,
       activeRunId: record.activeRunId,
       pendingInboxCount,
+      summaryRevision,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
@@ -728,29 +735,37 @@ export class SessionBusService {
   async buildSessionSummary(
     record: StoredOrchestrationSession
   ): Promise<OrchestrationSessionSummary> {
-    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
-      this.store.countPendingInboxItems(record.sessionId),
-      this.store.listTasks({
-        childSessionId: record.sessionId,
-        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
-        limit: 1
-      }),
-      record.state === 'idle'
-        ? this.store.listTasks({
-            childSessionId: record.sessionId,
-            limit: 1
-          })
-        : Promise.resolve([]),
-      this.resolveWorktreeMeta(record.worktreeId)
-    ])
-
-    return this.projectSessionSummary(
-      record,
-      pendingInboxCount,
-      activeTasks[0] ?? null,
-      latestChildTasks[0] ?? null,
-      worktreeInfo
-    )
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const revBefore = this.getSummaryRevision()
+      const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
+        this.store.countPendingInboxItems(record.sessionId),
+        this.store.listTasks({
+          childSessionId: record.sessionId,
+          statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
+          limit: 1
+        }),
+        record.state === 'idle'
+          ? this.store.listTasks({
+              childSessionId: record.sessionId,
+              limit: 1
+            })
+          : Promise.resolve([]),
+        this.resolveWorktreeMeta(record.worktreeId)
+      ])
+      const revAfter = this.getSummaryRevision()
+      if (revBefore === revAfter || attempt === 2) {
+        return this.projectSessionSummary(
+          record,
+          pendingInboxCount,
+          activeTasks[0] ?? null,
+          latestChildTasks[0] ?? null,
+          worktreeInfo,
+          revBefore
+        )
+      }
+    }
+    // Unreachable, satisfies strict return typing.
+    return this.projectSessionSummary(record, 0, null, null, null, this.getSummaryRevision())
   }
 
   /**
@@ -770,30 +785,38 @@ export class SessionBusService {
       )
     )
 
-    const [pendingCounts, tasksByChildSession, worktreeEntries] = await Promise.all([
-      this.store.countPendingInboxItemsBySessions(sessionIds),
-      this.store.listTasksByChildSessions(sessionIds),
-      Promise.all(
-        uniqueWorktreeIds.map(
-          async (worktreeId) => [worktreeId, await this.resolveWorktreeMeta(worktreeId)] as const
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const revBefore = this.getSummaryRevision()
+      const [pendingCounts, tasksByChildSession, worktreeEntries] = await Promise.all([
+        this.store.countPendingInboxItemsBySessions(sessionIds),
+        this.store.listTasksByChildSessions(sessionIds),
+        Promise.all(
+          uniqueWorktreeIds.map(
+            async (worktreeId) => [worktreeId, await this.resolveWorktreeMeta(worktreeId)] as const
+          )
         )
-      )
-    ])
-    const worktreeById = new Map(worktreeEntries)
-    const activeStatuses = new Set(['dispatched', 'waiting_human', 'ready', 'pending'])
+      ])
+      const revAfter = this.getSummaryRevision()
+      if (revBefore === revAfter || attempt === 2) {
+        const worktreeById = new Map(worktreeEntries)
+        const activeStatuses = new Set(['dispatched', 'waiting_human', 'ready', 'pending'])
 
-    return records.map((record) => {
-      const childTasks = tasksByChildSession.get(record.sessionId) ?? []
-      const activeTask = childTasks.find((task) => activeStatuses.has(task.status)) ?? null
-      const latestTask = childTasks[0] ?? null
-      return this.projectSessionSummary(
-        record,
-        pendingCounts.get(record.sessionId) ?? 0,
-        activeTask,
-        latestTask,
-        record.worktreeId ? (worktreeById.get(record.worktreeId) ?? null) : null
-      )
-    })
+        return records.map((record) => {
+          const childTasks = tasksByChildSession.get(record.sessionId) ?? []
+          const activeTask = childTasks.find((task) => activeStatuses.has(task.status)) ?? null
+          const latestTask = childTasks[0] ?? null
+          return this.projectSessionSummary(
+            record,
+            pendingCounts.get(record.sessionId) ?? 0,
+            activeTask,
+            latestTask,
+            record.worktreeId ? (worktreeById.get(record.worktreeId) ?? null) : null,
+            revBefore
+          )
+        })
+      }
+    }
+    return []
   }
 
   /**
@@ -807,8 +830,9 @@ export class SessionBusService {
   ): Promise<StoredOrchestrationSession | null> {
     if (patch.state === 'handed_off') {
       this.handedOffSessions.set(sessionId, { handedOffAt: this.clock.now() })
-    } else {
-      this.handedOffSessions.delete(sessionId)
+      this.handoffRevision += 1
+    } else if (this.handedOffSessions.delete(sessionId)) {
+      this.handoffRevision += 1
     }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (updated) {
@@ -835,6 +859,7 @@ export class SessionBusService {
       ...(meta?.mode ? { mode: meta.mode } : {}),
       handedOffAt: this.clock.now()
     })
+    this.handoffRevision += 1
     const existing = await this.store.getSessionRecord(sessionId)
     if (!existing) return null
     const updated = await this.store.updateSessionMetadata(sessionId, {
@@ -850,6 +875,7 @@ export class SessionBusService {
   async clearSessionHandedOff(sessionId: string): Promise<void> {
     const existed = this.handedOffSessions.delete(sessionId)
     if (!existed) return
+    this.handoffRevision += 1
     const existing = await this.store.getSessionRecord(sessionId)
     if (existing) {
       this.emitSessionUpdated(await this.buildSessionSummary(existing), 'state_changed')

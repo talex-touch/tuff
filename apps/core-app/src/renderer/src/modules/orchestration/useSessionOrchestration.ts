@@ -191,6 +191,36 @@ export function useSessionOrchestration(
     return true
   }
 
+  function isIncomingSessionStale(
+    existing: OrchestrationSessionSummary,
+    incoming: OrchestrationSessionSummary
+  ): boolean {
+    if (
+      typeof existing.summaryRevision === 'number' &&
+      typeof incoming.summaryRevision === 'number'
+    ) {
+      if (incoming.summaryRevision !== existing.summaryRevision) {
+        return incoming.summaryRevision < existing.summaryRevision
+      }
+    }
+    return incoming.updatedAt < existing.updatedAt
+  }
+
+  function isSnapshotSessionStrictlyNewer(
+    pushed: OrchestrationSessionSummary,
+    snapshot: OrchestrationSessionSummary
+  ): boolean {
+    if (
+      typeof pushed.summaryRevision === 'number' &&
+      typeof snapshot.summaryRevision === 'number'
+    ) {
+      if (snapshot.summaryRevision !== pushed.summaryRevision) {
+        return snapshot.summaryRevision > pushed.summaryRevision
+      }
+    }
+    return snapshot.updatedAt > pushed.updatedAt
+  }
+
   function applySessionUpdate(payload: OrchestrationSessionUpdatedPayload): void {
     if (disposed || !isEnabled.value) return
     const next = payload.session
@@ -204,7 +234,7 @@ export function useSessionOrchestration(
     }
     const existingIndex = sessions.value.findIndex((entry) => entry.sessionId === next.sessionId)
     const existing = existingIndex >= 0 ? sessions.value[existingIndex] : undefined
-    if (existing && next.updatedAt < existing.updatedAt) {
+    if (existing && isIncomingSessionStale(existing, next)) {
       return
     }
     pushSeq += 1
@@ -268,7 +298,8 @@ export function useSessionOrchestration(
     getId: (item: T) => string,
     pushedSeqMap: ReadonlyMap<string, number>,
     startedAtPushSeq: number,
-    removedSeqMap?: ReadonlyMap<string, number>
+    removedSeqMap?: ReadonlyMap<string, number>,
+    isSnapshotStrictlyNewer?: (pushed: T, snapshot: T) => boolean
   ): T[] {
     const merged = new Map<string, T>()
     for (const existing of current) {
@@ -284,8 +315,14 @@ export function useSessionOrchestration(
       }
       const existing = merged.get(id)
       // Every entry already in `merged` arrived via live push after `startedAtPushSeq`, so keep it
-      // unless the snapshot carries a strictly newer timestamp (protects same-ms transitions).
-      if (existing && existing.updatedAt >= item.updatedAt) {
+      // unless the snapshot is strictly newer (using `summaryRevision` when available so projected
+      // inbox/task/handoff updates at the same `updatedAt` still win cleanly).
+      const snapshotWins =
+        !existing ||
+        (isSnapshotStrictlyNewer
+          ? isSnapshotStrictlyNewer(existing, item)
+          : item.updatedAt > existing.updatedAt)
+      if (!snapshotWins) {
         continue
       }
       merged.set(id, item)
@@ -370,7 +407,8 @@ export function useSessionOrchestration(
           (entry) => entry.sessionId,
           sessionPushSeq,
           startedAtPushSeq,
-          removedSessionSeq
+          removedSessionSeq,
+          isSnapshotSessionStrictlyNewer
         )
       )
       tasks.value = sortTasksByRecency(

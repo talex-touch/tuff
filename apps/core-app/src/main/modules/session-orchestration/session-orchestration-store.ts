@@ -29,9 +29,11 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
+  lt,
   lte,
   ne,
   or,
@@ -201,6 +203,28 @@ function parseStringArrayJson(raw: string | null | undefined): string[] {
 function normalizeLimit(limit: number | undefined, fallback = 100, max = 500): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return fallback
   return Math.min(max, Math.floor(limit))
+}
+
+interface ParsedInboxCursor {
+  pendingBucket: 0 | 1
+  createdAt: number
+  id: string
+}
+
+function encodeInboxCursor(row: { status: string; createdAt: number; id: string }): string {
+  const bucket = row.status === 'pending' ? 0 : 1
+  return `v1:${bucket}:${row.createdAt}:${row.id}`
+}
+
+function parseInboxCursor(raw: string | undefined): ParsedInboxCursor | null {
+  if (typeof raw !== 'string') return null
+  const match = /^v1:([01]):(\d+):(.+)$/.exec(raw.trim())
+  if (!match) return null
+  const pendingBucket = match[1] === '0' ? 0 : 1
+  const createdAt = Number(match[2])
+  const id = match[3]
+  if (!Number.isSafeInteger(createdAt) || !id) return null
+  return { pendingBucket, createdAt, id }
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
@@ -431,14 +455,28 @@ export class SessionOrchestrationStore {
   private readonly scheduleWrite: <T>(label: string, op: () => Promise<T>) => Promise<T>
   private readonly clock: OrchestrationClock
   private getSecrets: () => readonly string[]
+  private mutationRevision = 0
 
   constructor(options: SessionOrchestrationStoreOptions = {}) {
     this.getDb = options.getDb ?? (() => databaseModule.getDb())
-    this.scheduleWrite =
+    const baseScheduleWrite =
       options.scheduleWrite ??
-      ((label, op) => scheduleDbWrite(label, op, { priority: 'interactive' }))
+      (<T>(label: string, op: () => Promise<T>) =>
+        scheduleDbWrite(label, op, { priority: 'interactive' }))
+    this.scheduleWrite = async <T>(label: string, op: () => Promise<T>): Promise<T> =>
+      await baseScheduleWrite(label, async () => {
+        try {
+          return await op()
+        } finally {
+          this.mutationRevision += 1
+        }
+      })
     this.clock = options.clock ?? systemOrchestrationClock
     this.getSecrets = options.getSecrets ?? (() => [])
+  }
+
+  getMutationRevision(): number {
+    return this.mutationRevision
   }
 
   setSecretProvider(provider: () => readonly string[]): void {
@@ -977,6 +1015,7 @@ export class SessionOrchestrationStore {
     totalCount: number
     hasMore: boolean
     nextOffset: number | null
+    nextCursor: string | null
   }> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -994,8 +1033,12 @@ export class SessionOrchestrationStore {
     }
 
     const limit = normalizeLimit(filter.limit, 50, 500)
+    const parsedCursor = filter.unbounded ? null : parseInboxCursor(filter.cursor)
     const offset =
-      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+      !parsedCursor &&
+      typeof filter.offset === 'number' &&
+      Number.isFinite(filter.offset) &&
+      filter.offset > 0
         ? Math.floor(filter.offset)
         : 0
     const pendingConditions: SQL[] = [eq(orchestrationInboxItems.status, 'pending')]
@@ -1010,12 +1053,31 @@ export class SessionOrchestrationStore {
     }
 
     const pendingFirstOrder = sql`CASE WHEN ${orchestrationInboxItems.status} = 'pending' THEN 0 ELSE 1 END`
+    const itemConditions: SQL[] = [...conditions]
+    if (parsedCursor) {
+      const afterCursor = or(
+        sql`(${pendingFirstOrder}) > ${parsedCursor.pendingBucket}`,
+        and(
+          sql`(${pendingFirstOrder}) = ${parsedCursor.pendingBucket}`,
+          lt(orchestrationInboxItems.createdAt, parsedCursor.createdAt)
+        ),
+        and(
+          sql`(${pendingFirstOrder}) = ${parsedCursor.pendingBucket}`,
+          eq(orchestrationInboxItems.createdAt, parsedCursor.createdAt),
+          gt(orchestrationInboxItems.id, parsedCursor.id)
+        )
+      )
+      if (afterCursor) {
+        itemConditions.push(afterCursor)
+      }
+    }
+
     const itemQuery =
-      conditions.length > 0
+      itemConditions.length > 0
         ? db
             .select()
             .from(orchestrationInboxItems)
-            .where(and(...conditions))
+            .where(and(...itemConditions))
             .orderBy(
               asc(pendingFirstOrder),
               desc(orchestrationInboxItems.createdAt),
@@ -1031,7 +1093,11 @@ export class SessionOrchestrationStore {
             )
 
     const [rows, pendingRows, totalRows] = await Promise.all([
-      filter.unbounded ? itemQuery : itemQuery.limit(limit + 1).offset(offset),
+      filter.unbounded
+        ? itemQuery
+        : parsedCursor
+          ? itemQuery.limit(limit + 1)
+          : itemQuery.limit(limit + 1).offset(offset),
       db
         .select({ count: sql<number>`count(*)` })
         .from(orchestrationInboxItems)
@@ -1046,12 +1112,14 @@ export class SessionOrchestrationStore {
 
     const hasMore = !filter.unbounded && rows.length > limit
     const pageRows = hasMore ? rows.slice(0, limit) : rows
+    const lastRow = pageRows[pageRows.length - 1]
     return {
       items: pageRows.map(mapInboxRow),
       pendingCount: Number(pendingRows[0]?.count ?? 0),
       totalCount: Number(totalRows[0]?.count ?? pageRows.length),
       hasMore,
-      nextOffset: hasMore ? offset + pageRows.length : null
+      nextOffset: hasMore ? offset + pageRows.length : null,
+      nextCursor: hasMore && lastRow ? encodeInboxCursor(lastRow) : null
     }
   }
 

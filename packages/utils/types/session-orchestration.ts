@@ -360,6 +360,8 @@ export interface OrchestrationSessionSummary {
   activeTaskId: string | null;
   activeRunId: string | null;
   pendingInboxCount: number;
+  /** Monotonic host projection revision covering session, task, inbox, and handoff state. */
+  summaryRevision?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -639,6 +641,8 @@ export interface OrchestrationListInboxRequest {
   status?: OrchestrationInboxStatus;
   limit?: number;
   offset?: number;
+  /** Stable keyset continuation token from a previous `listInbox` response. */
+  cursor?: string;
 }
 
 export interface OrchestrationListInboxResult {
@@ -647,6 +651,7 @@ export interface OrchestrationListInboxResult {
   totalCount?: number;
   hasMore?: boolean;
   nextOffset?: number | null;
+  nextCursor?: string | null;
 }
 
 export interface OrchestrationAnswerInboxQuestionRequest {

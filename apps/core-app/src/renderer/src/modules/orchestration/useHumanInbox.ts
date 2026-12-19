@@ -168,6 +168,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   const hasMore = ref(false)
   const loadingMore = ref(false)
   const nextOffset = ref<number | null>(null)
+  const nextCursor = ref<string | null>(null)
   const loading = ref(false)
   const refreshing = ref(false)
   const error = ref<string | null>(null)
@@ -325,6 +326,12 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
           ? Math.max(items.value.length, Math.floor(result.totalCount))
           : items.value.length
       hasMore.value = result.hasMore === true
+      nextCursor.value =
+        result.hasMore === true &&
+        typeof result.nextCursor === 'string' &&
+        result.nextCursor.trim().length > 0
+          ? result.nextCursor.trim()
+          : null
       nextOffset.value =
         typeof result.nextOffset === 'number' && Number.isFinite(result.nextOffset)
           ? result.nextOffset
@@ -356,9 +363,19 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   }
 
   async function loadMore(): Promise<void> {
-    if (disposed || !isEnabled.value || loadingMore.value || !hasMore.value) return
+    if (
+      disposed ||
+      !isEnabled.value ||
+      loading.value ||
+      refreshing.value ||
+      loadingMore.value ||
+      !hasMore.value
+    ) {
+      return
+    }
+    const cursor = nextCursor.value
     const offset = nextOffset.value
-    if (offset === null) return
+    if (cursor === null && offset === null) return
     const generation = refreshGeneration
     const startedAtPushSeq = pushSeq
     loadingMore.value = true
@@ -369,7 +386,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         ...(sessionId ? { sessionId } : {}),
         ...(lastRequestFilter ?? {}),
         limit: lastRequestFilter?.limit ?? pageSize,
-        offset
+        ...(cursor !== null ? { cursor } : { offset: offset! })
       }
       const result = await getSdk().listInbox(request)
       if (disposed || generation !== refreshGeneration || !isEnabled.value) return
@@ -380,11 +397,17 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
           ? Math.max(items.value.length, Math.floor(result.totalCount))
           : items.value.length
       hasMore.value = result.hasMore === true
+      nextCursor.value =
+        result.hasMore === true &&
+        typeof result.nextCursor === 'string' &&
+        result.nextCursor.trim().length > 0
+          ? result.nextCursor.trim()
+          : null
       nextOffset.value =
         typeof result.nextOffset === 'number' && Number.isFinite(result.nextOffset)
           ? result.nextOffset
           : result.hasMore === true
-            ? offset + fetched.length
+            ? (offset ?? items.value.length) + fetched.length
             : null
     } catch (err) {
       if (disposed || generation !== refreshGeneration) return
@@ -563,6 +586,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     hasMore.value = false
     loadingMore.value = false
     nextOffset.value = null
+    nextCursor.value = null
     loading.value = false
     refreshing.value = false
     error.value = null
