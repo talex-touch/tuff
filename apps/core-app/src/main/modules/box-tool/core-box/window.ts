@@ -641,16 +641,6 @@ export class WindowManager {
     } catch {
       // Ignore if animation settings are unsupported on this platform/environment.
     }
-    try {
-      if (
-        settings.animation?.autoDisableOnLowBattery !== false &&
-        electron.powerMonitor?.isOnBatteryPower?.() === true
-      ) {
-        return false
-      }
-    } catch {
-      // Ignore if powerMonitor is unavailable.
-    }
     return true
   }
 

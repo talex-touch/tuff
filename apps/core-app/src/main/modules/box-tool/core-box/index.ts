@@ -128,6 +128,7 @@ export class CoreBoxModule extends BaseModule {
           appSettingConfig?.beginner?.shortcutArmed === true &&
           mainWindow &&
           !mainWindow.isDestroyed() &&
+          !mainWindow.webContents?.isCrashed?.() &&
           mainWindow.isFocused() &&
           this.transport
         ) {
