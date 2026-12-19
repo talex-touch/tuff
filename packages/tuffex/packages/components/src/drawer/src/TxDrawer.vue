@@ -491,10 +491,22 @@ onUnmounted(() => {
     border: none;
     border-radius: 6px;
     cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
 
-    &:hover {
-      color: var(--tx-text-color-primary, #303133);
-      background: var(--tx-fill-color-light, #f5f7fa);
+    @media (hover: hover) {
+      &:hover {
+        color: var(--tx-text-color-primary, #303133);
+        background: var(--tx-fill-color-light, #f5f7fa);
+      }
+    }
+
+    @media (pointer: coarse) {
+      width: 44px;
+      height: 44px;
+      min-width: 44px;
+      min-height: 44px;
+      margin: -6px -6px -6px 0;
     }
   }
 

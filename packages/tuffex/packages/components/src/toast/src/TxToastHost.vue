@@ -535,6 +535,10 @@ defineExpose({ pause: pauseToasts, resume: resumeToasts, expanded })
   align-items: flex-start;
   gap: 10px;
   padding: 14px 16px;
+
+  @media (pointer: coarse) {
+    min-height: 48px;
+  }
 }
 
 .tx-toast__icon {
@@ -600,12 +604,28 @@ defineExpose({ pause: pauseToasts, resume: resumeToasts, expanded })
   color: var(--tx-text-color-secondary, #909399);
   opacity: 0.6;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transition: opacity 0.2s;
 
-  &:hover,
+  @media (hover: hover) {
+    &:hover {
+      opacity: 1;
+      background: color-mix(in srgb, var(--tx-fill-color-light, #f5f7fa) 70%, transparent);
+    }
+  }
+
   &:focus-visible {
     opacity: 1;
     background: color-mix(in srgb, var(--tx-fill-color-light, #f5f7fa) 70%, transparent);
+  }
+
+  @media (pointer: coarse) {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    margin: -12px -12px -12px -4px;
   }
 }
 

@@ -746,8 +746,11 @@ describe('txConversationStream', () => {
     expect(wrapper.vm.following).toBe(false)
   })
 
-  it('configures mobile overscroll containment and momentum scrolling on the scroller', () => {
+  it('configures mobile overscroll containment, momentum scrolling, and 44x44px coarse-pointer pill target', () => {
     expect(conversationStreamSource).toContain('overscroll-behavior-y: contain;')
     expect(conversationStreamSource).toContain('-webkit-overflow-scrolling: touch;')
+    expect(conversationStreamSource).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*min-width:\s*44px;[\s\S]*min-height:\s*44px;/)
+    expect(conversationStreamSource).toContain('touch-action: manipulation;')
+    expect(conversationStreamSource).toContain('-webkit-tap-highlight-color: transparent;')
   })
 })

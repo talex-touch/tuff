@@ -937,13 +937,24 @@ defineExpose({
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transform: translateX(-50%);
   animation: tx-conversation-stream-pill-in 0.32s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 
-  &:hover {
-    box-shadow:
-      inset 0 0 0 1px var(--tx-color-primary, #409eff),
-      1px 2px 12px color-mix(in srgb, var(--tx-color-black, #000) 14%, transparent);
+  @media (hover: hover) {
+    &:hover {
+      box-shadow:
+        inset 0 0 0 1px var(--tx-color-primary, #409eff),
+        1px 2px 12px color-mix(in srgb, var(--tx-color-black, #000) 14%, transparent);
+    }
+  }
+
+  @media (pointer: coarse) {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 14px;
   }
 
   &:focus-visible {

@@ -542,4 +542,13 @@ describe('txDrawer', () => {
     expect(setups).toHaveBeenCalledTimes(1)
     eager.unmount()
   })
+
+  it('enforces a 44x44px coarse-pointer hit target and isolated hover on the close button', () => {
+    const css = shippedDrawerCss()
+
+    expect(css).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*\.tx-drawer__close[\s\S]*min-width:\s*44px[\s\S]*min-height:\s*44px/)
+    expect(css).toContain('touch-action: manipulation')
+    expect(css).toContain('-webkit-tap-highlight-color: transparent')
+    expect(css).toMatch(/@media\s*\(hover:\s*hover\)\s*\{[\s\S]*\.tx-drawer__close:hover/)
+  })
 })
