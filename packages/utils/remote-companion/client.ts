@@ -1,0 +1,264 @@
+import {
+  CompanionReplayGuard,
+  decryptCompanionFrame,
+  deriveCompanionSessionKey,
+  encryptCompanionFrame,
+  generateCompanionKeyPair
+} from './crypto'
+import type {
+  CompanionEncryptedFrame,
+  CompanionEventEnvelope,
+  CompanionHello,
+  CompanionHelloAck,
+  CompanionRpcMethod,
+  CompanionRpcRequest,
+  CompanionRpcResponse,
+  CompanionSessionSummary,
+  CompanionStreamEvent,
+  PairingPayload
+} from './protocol'
+import { isCompanionEncryptedFrame } from './protocol'
+
+type WebSocketLike = {
+  readyState: number
+  send(data: string): void
+  close(code?: number, reason?: string): void
+  addEventListener(type: string, listener: (event: CompanionSocketEvent) => void): void
+}
+
+interface CompanionSocketEvent {
+  data?: unknown
+}
+
+type WebSocketFactory = (url: string) => WebSocketLike
+
+function decodeSocketData(data: unknown): string {
+  if (typeof data === 'string') return data
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(data)
+  if (data instanceof Uint8Array) return new TextDecoder().decode(data)
+  return String(data)
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export interface RemoteCompanionClientOptions {
+  pairing: PairingPayload
+  requestTimeoutMs?: number
+  reconnect?: boolean
+  webSocketFactory?: WebSocketFactory
+}
+
+export class RemoteCompanionClient {
+  private readonly pairing: PairingPayload
+  private readonly requestTimeoutMs: number
+  private readonly reconnectEnabled: boolean
+  private readonly webSocketFactory: WebSocketFactory
+  private readonly listeners = new Map<string, Set<(event: CompanionStreamEvent) => void>>()
+  private readonly pending = new Map<string, PendingRequest>()
+  private readonly replayGuard = new CompanionReplayGuard()
+  private socket: WebSocketLike | null = null
+  private keyPair: Awaited<ReturnType<typeof generateCompanionKeyPair>> | null = null
+  private sessionKey: CryptoKey | null = null
+  private sendSeq = 0
+  private lastEventSeq = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private reconnectAttempt = 0
+  private closedByUser = false
+  private connectionPromise: Promise<void> | null = null
+
+  constructor(options: RemoteCompanionClientOptions) {
+    this.pairing = options.pairing
+    this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000
+    this.reconnectEnabled = options.reconnect !== false
+    this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike)
+  }
+
+  async connect(): Promise<void> {
+    if (this.sessionKey && this.socket?.readyState === 1) return
+    if (this.connectionPromise) return await this.connectionPromise
+    this.closedByUser = false
+    this.reconnectAttempt = 0
+    this.connectionPromise = this.connectInternal().finally(() => {
+      this.connectionPromise = null
+    })
+    return await this.connectionPromise
+  }
+
+  close(): void {
+    this.closedByUser = true
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
+    this.reconnectTimer = null
+    this.socket?.close(1000, 'client closed')
+    this.socket = null
+    this.sessionKey = null
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer)
+      pending.reject(new Error('COMPANION_CLIENT_CLOSED'))
+      this.pending.delete(id)
+    }
+  }
+
+  onEvent(type: CompanionStreamEvent['type'] | '*', listener: (event: CompanionStreamEvent) => void): () => void {
+    const current = this.listeners.get(type) ?? new Set()
+    current.add(listener)
+    this.listeners.set(type, current)
+    return () => current.delete(listener)
+  }
+
+  async request<T = unknown>(method: CompanionRpcMethod, params: Record<string, unknown> = {}): Promise<T> {
+    await this.connect()
+    if (!this.sessionKey || !this.socket || this.socket.readyState !== 1) {
+      throw new Error('COMPANION_NOT_CONNECTED')
+    }
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    const request: CompanionRpcRequest = { kind: 'rpc_request', id, method, params }
+    const response = new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error('COMPANION_REQUEST_TIMEOUT'))
+      }, this.requestTimeoutMs)
+      this.pending.set(id, { resolve, reject, timer })
+    })
+    await this.sendEncrypted(request as unknown as Record<string, unknown>)
+    return (await response) as T
+  }
+
+  async listSessions(): Promise<CompanionSessionSummary[]> {
+    return await this.request<CompanionSessionSummary[]>('sessions.list')
+  }
+
+  async subscribe(afterSeq = this.lastEventSeq): Promise<void> {
+    await this.request('sessions.subscribe', { afterSeq })
+  }
+
+  getLastEventSeq(): number {
+    return this.lastEventSeq
+  }
+
+  private async connectInternal(): Promise<void> {
+    const urls = [this.pairing.lanUrl, this.pairing.relayUrl].filter((url): url is string => Boolean(url))
+    let lastError: unknown
+    for (const url of urls) {
+      try {
+        await this.connectTo(url)
+        return
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('COMPANION_NO_ENDPOINT')
+  }
+
+  private async connectTo(url: string): Promise<void> {
+    const socket = this.webSocketFactory(url)
+    this.socket = socket
+    this.keyPair = await generateCompanionKeyPair()
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const finish = (error?: Error): void => {
+        if (settled) return
+        settled = true
+        error ? reject(error) : resolve()
+      }
+      const onOpen = (): void => {
+        const hello: CompanionHello = {
+          kind: 'hello',
+          v: 1,
+          roomId: this.pairing.roomId,
+          pairingCode: this.pairing.pairingCode,
+          curve: this.keyPair!.curve,
+          publicKeyB64: this.keyPair!.publicKeyB64,
+          sender: 'mobile'
+        }
+        socket.send(JSON.stringify(hello))
+      }
+      const onMessage = (event: CompanionSocketEvent): void => {
+        if (this.sessionKey) void this.handleEncryptedMessage(event)
+        else void this.handleHandshakeMessage(event, finish)
+      }
+      const onError = (): void => finish(new Error('COMPANION_SOCKET_ERROR'))
+      const onClose = (): void => {
+        if (!settled) finish(new Error('COMPANION_SOCKET_CLOSED'))
+        this.handleDisconnect()
+      }
+      socket.addEventListener('open', onOpen)
+      socket.addEventListener('message', onMessage)
+      socket.addEventListener('error', onError)
+      socket.addEventListener('close', onClose)
+    })
+    await this.subscribe(this.lastEventSeq)
+  }
+
+  private async handleHandshakeMessage(event: CompanionSocketEvent, finish: (error?: Error) => void): Promise<void> {
+    try {
+      const data = decodeSocketData(event.data)
+      const message = JSON.parse(data) as CompanionHelloAck
+      if (message.kind !== 'hello_ack' || message.v !== 1 || !this.keyPair) throw new Error('COMPANION_HANDSHAKE_REJECTED')
+      if (message.publicKeyB64 !== this.pairing.hostPublicKeyB64 || message.curve !== this.keyPair.curve) {
+        throw new Error('COMPANION_HOST_KEY_MISMATCH')
+      }
+      this.sessionKey = await deriveCompanionSessionKey(
+        this.keyPair.privateKey,
+        message.publicKeyB64,
+        message.curve,
+        this.pairing.roomId,
+        this.pairing.pairingCode
+      )
+      finish()
+    } catch (error) {
+      finish(error instanceof Error ? error : new Error('COMPANION_HANDSHAKE_REJECTED'))
+    }
+  }
+
+  private async sendEncrypted(payload: Record<string, unknown>): Promise<void> {
+    if (!this.sessionKey || !this.socket || this.socket.readyState !== 1) throw new Error('COMPANION_NOT_CONNECTED')
+    this.sendSeq += 1
+    const frame = await encryptCompanionFrame(this.sessionKey, payload, this.sendSeq, 'mobile')
+    this.socket.send(JSON.stringify(frame))
+  }
+
+  private async handleEncryptedMessage(event: CompanionSocketEvent): Promise<void> {
+    if (!this.sessionKey) return
+    try {
+      const data = decodeSocketData(event.data)
+      const frame = JSON.parse(data) as CompanionEncryptedFrame
+      if (!isCompanionEncryptedFrame(frame)) throw new Error('COMPANION_INVALID_FRAME')
+      const payload = await decryptCompanionFrame(this.sessionKey, frame, this.replayGuard)
+      if (payload.kind === 'rpc_response') this.resolveResponse(payload as unknown as CompanionRpcResponse)
+      if (payload.kind === 'stream_event') this.emitEvent((payload as unknown as CompanionEventEnvelope).event)
+    } catch {
+      this.socket?.close(1008, 'invalid encrypted frame')
+    }
+  }
+
+  private resolveResponse(response: CompanionRpcResponse): void {
+    const pending = this.pending.get(response.id)
+    if (!pending) return
+    this.pending.delete(response.id)
+    clearTimeout(pending.timer)
+    if (response.ok) pending.resolve(response.result)
+    else pending.reject(new Error(response.error?.message ?? 'COMPANION_RPC_FAILED'))
+  }
+
+  private emitEvent(event: CompanionStreamEvent): void {
+    if (!Number.isSafeInteger(event.seq) || event.seq <= this.lastEventSeq) return
+    this.lastEventSeq = event.seq
+    this.listeners.get(event.type)?.forEach((listener) => listener(event))
+    this.listeners.get('*')?.forEach((listener) => listener(event))
+  }
+
+  private handleDisconnect(): void {
+    this.sessionKey = null
+    if (this.closedByUser || !this.reconnectEnabled || this.reconnectTimer) return
+    const delay = Math.min(30_000, 500 * 2 ** Math.min(6, this.reconnectAttempt))
+    this.reconnectAttempt += 1
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      void this.connect().catch(() => this.handleDisconnect())
+    }, delay)
+  }
+}

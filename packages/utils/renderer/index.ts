@@ -4,6 +4,7 @@ export * from './ref'
 export * from './storage'
 export * from './window-role'
 export * from './screenshot-selection'
+export * from '../transport/sdk/domains/remote-companion'
 
 export * from './touch-sdk'
 export * from './touch-sdk/utils'

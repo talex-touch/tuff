@@ -57,6 +57,20 @@
       "id": "8c235ea8b96d4209bed631ee6c698803"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COMPANION_RELAY",
+        "class_name": "CompanionRelayRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "companion-relay-v1",
+      "new_classes": ["CompanionRelayRoom"]
+    }
+  ],
   "vars": {
     "AUTH_ORIGIN": "https://tuff.tagzxia.com",
     "AUTH_EMAIL_FROM": "tuff@tagzxia.com",

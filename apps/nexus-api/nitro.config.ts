@@ -46,6 +46,7 @@ export default defineNitroConfig({
         return
       renameSync(entryPath, innerPath)
       const wrapper = `import nitroEntry from './_nitro-entry.mjs';
+export { CompanionRelayRoom } from './chunks/routes/api/v1/companion/pairing.post.mjs';
 
 const ROUTE_BODY_LIMITS = {
   '/api/v1/keys/recover-device': ${16 * 1024},
