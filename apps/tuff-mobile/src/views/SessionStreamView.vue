@@ -212,17 +212,17 @@ async function openInbox(): Promise<void> {
       </div>
 
       <!-- Conversation Stream -->
-      <TxConversationStream
-        v-else
-        class="flex-1 min-h-0"
-        :items="messages"
-        item-key="id"
-        :streaming="store.isActiveSessionStreaming"
-        :top-padding="14"
-        :bottom-clearance="20"
-        :item-gap="18"
-        :scroll-to-bottom-label="t('stream.scrollToBottom')"
-      >
+      <div v-else class="flex-1 min-h-0 flex flex-col pt-2.5">
+        <TxConversationStream
+          class="flex-1 min-h-0"
+          :items="messages"
+          item-key="id"
+          :streaming="store.isActiveSessionStreaming"
+          :top-padding="10"
+          :bottom-clearance="20"
+          :item-gap="18"
+          :scroll-to-bottom-label="t('stream.scrollToBottom')"
+        >
         <template #empty>
           <TxEmptyState
             preset="empty"
@@ -366,7 +366,8 @@ async function openInbox(): Promise<void> {
             </div>
           </article>
         </template>
-      </TxConversationStream>
+        </TxConversationStream>
+      </div>
 
       <!-- Floating Keyboard-Aware Composer -->
       <MobileComposer
