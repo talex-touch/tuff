@@ -84,11 +84,59 @@ function readPlainRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+function normalizePermissionModeValue(
+  value: unknown
+): 'read-only' | 'review' | 'workspace-write' | 'full' | undefined {
+  if (
+    value === 'read-only' ||
+    value === 'review' ||
+    value === 'workspace-write' ||
+    value === 'full'
+  ) {
+    return value
+  }
+  return undefined
+}
+
+const SESSION_PERMISSION_RANK: Readonly<
+  Record<'read-only' | 'review' | 'workspace-write' | 'full', number>
+> = Object.freeze({
+  'read-only': 0,
+  review: 1,
+  'workspace-write': 2,
+  full: 3
+})
+
+const CLAUDE_MODE_RANK: Readonly<
+  Record<'plan' | 'manual' | 'acceptEdits' | 'dontAsk' | 'auto', number>
+> = Object.freeze({
+  plan: 0,
+  manual: 1,
+  acceptEdits: 2,
+  dontAsk: 3,
+  auto: 4
+})
+
+function normalizeClaudeModeValue(
+  value: unknown
+): 'plan' | 'manual' | 'acceptEdits' | 'dontAsk' | 'auto' | undefined {
+  if (
+    value === 'plan' ||
+    value === 'manual' ||
+    value === 'acceptEdits' ||
+    value === 'dontAsk' ||
+    value === 'auto'
+  ) {
+    return value
+  }
+  return undefined
+}
+
 /**
  * Production resolver wired into `ConversationWorkspaceRunner.resolveExternalCliMetadata`.
  * - Reads host-level `appSetting.externalCli` defaults while respecting per-conversation opt-outs.
- * - Enforces stricter session-orchestration `permissionCeiling` bounds (`read-only` -> Codex
- *   `read-only`, Claude `plan`) when the conversation belongs to a managed orchestration session.
+ * - Enforces stricter session-orchestration `permissionCeiling` bounds monotonically
+ *   (`read-only < review < workspace-write < full`) without ever widening an explicit narrower choice.
  * - Fails closed (`null`) when no host override applies so Zero-Interference defaults stay intact.
  */
 export async function resolveProductionExternalCliMetadata(
@@ -168,13 +216,48 @@ export async function resolveProductionExternalCliMetadata(
     sessionCeiling = null
   }
 
-  if (sessionCeiling === 'read-only') {
-    override.permissionMode = 'read-only'
-    if (context.kind === 'claude') {
-      override.claudePermissionMode = 'plan'
+  if (sessionCeiling) {
+    const selectedPermission = normalizePermissionModeValue(
+      explicitConversationPermission !== undefined
+        ? explicitConversationPermission
+        : override.permissionMode
+    )
+    if (sessionCeiling === 'read-only') {
+      override.permissionMode = 'read-only'
+      if (context.kind === 'claude') {
+        override.claudePermissionMode = 'plan'
+      }
+    } else if (sessionCeiling === 'review') {
+      override.permissionMode =
+        selectedPermission &&
+        SESSION_PERMISSION_RANK[selectedPermission] < SESSION_PERMISSION_RANK.review
+          ? selectedPermission
+          : 'review'
+      if (context.kind === 'claude') {
+        const selectedClaude = normalizeClaudeModeValue(
+          explicitConversationClaudeMode !== undefined
+            ? explicitConversationClaudeMode
+            : override.claudePermissionMode
+        )
+        if (selectedClaude && CLAUDE_MODE_RANK[selectedClaude] > CLAUDE_MODE_RANK.manual) {
+          override.claudePermissionMode = 'manual'
+        }
+      }
+    } else if (sessionCeiling === 'workspace-write') {
+      if (selectedPermission === 'full') {
+        override.permissionMode = 'workspace-write'
+      }
+      if (context.kind === 'claude') {
+        const selectedClaude = normalizeClaudeModeValue(
+          explicitConversationClaudeMode !== undefined
+            ? explicitConversationClaudeMode
+            : override.claudePermissionMode
+        )
+        if (selectedClaude && CLAUDE_MODE_RANK[selectedClaude] > CLAUDE_MODE_RANK.acceptEdits) {
+          override.claudePermissionMode = 'acceptEdits'
+        }
+      }
     }
-  } else if (sessionCeiling === 'review' && override.permissionMode === undefined) {
-    override.permissionMode = 'review'
   }
 
   return Object.keys(override).length > 0 ? override : null

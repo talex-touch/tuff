@@ -59,7 +59,13 @@ vi.mock('../../core/runtime-accessor', () => ({
 }))
 
 vi.mock('./gateway-server', () => ({
-  startToolGateway: mocks.startToolGateway
+  startToolGateway: mocks.startToolGateway,
+  ToolConfirmationUnavailableError: class ToolConfirmationUnavailableError extends Error {
+    constructor(message: string) {
+      super(message)
+      this.name = 'ToolConfirmationUnavailableError'
+    }
+  }
 }))
 
 vi.mock('../ai/ai-import-content-store', () => ({
@@ -628,5 +634,43 @@ describe('enabling and disabling tools', () => {
 
     decide({ requestId: lastConfirmRequest().requestId, approved: false, remember: false })
     await expect(inFlight).resolves.toEqual({ approved: false, remember: false })
+  })
+
+  it('enforces requireExplicitConfirmation even when the global gateway mode is full', async () => {
+    await setEnabled({ enabled: true, mode: 'full' })
+    const controller = new AbortController()
+
+    // Fails closed when surface is unmounted despite global full mode.
+    await expect(() =>
+      gateway!.requestConfirmation(
+        {
+          tool: 'codex.fileChange',
+          risk: 'write',
+          summary: 'Write foo.ts',
+          input: '{"path":"foo.ts"}'
+        },
+        controller.signal,
+        { requireExplicitConfirmation: true }
+      )
+    ).toThrow('not on screen')
+
+    // Prompts explicitly once confirmation surface is mounted.
+    const setSurface = mocks.handlers.get(AgentToolEvents.setConfirmationSurface)
+    expect(setSurface).toBeTypeOf('function')
+    setSurface!({ mounted: true }, hostContext())
+    const pending = gateway!.requestConfirmation(
+      {
+        tool: 'codex.fileChange',
+        risk: 'write',
+        summary: 'Write foo.ts',
+        input: '{"path":"foo.ts"}'
+      },
+      controller.signal,
+      { requireExplicitConfirmation: true }
+    )
+    await flush()
+    expect(mocks.broadcast).toHaveBeenCalledTimes(1)
+    decide({ requestId: lastConfirmRequest().requestId, approved: false, remember: false })
+    await expect(pending).resolves.toEqual({ approved: false, remember: false })
   })
 })

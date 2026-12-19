@@ -308,7 +308,8 @@ export function buildExternalCliExecutionMetadata(params: {
   const worktree = parseWorktreeRequestOptions(rawWorktree) ?? undefined
 
   const canWidenBeyondManual =
-    params.gatewayMode === 'full' && params.profilePermissionMode === 'auto'
+    params.gatewayMode === 'full' &&
+    (params.profilePermissionMode === 'auto' || params.profilePermissionMode === 'preauthorized')
 
   let permissionMode: CliRuntimePermissionMode | undefined
   const rawPermissionMode =
