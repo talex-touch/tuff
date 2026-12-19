@@ -466,10 +466,11 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
     expect(result[0]?.path).toBe(freshShotPath)
   })
 
-  it('surfaces live FSEvents-observed downloads with old server mtime and preserves real casing under case-folding normalizePath', async () => {
+  it('surfaces live FSEvents-observed downloads with old server mtime even under modifiedAfterMs while gating static old-mtime arena files', async () => {
     const baseMs = 1_765_000_000_000
     const oldServerMtime = new Date(baseMs - 90 * 24 * 60 * 60 * 1000)
     const freshDownloadPath = '/Users/DevUser/Downloads/Archive_2026.zip'
+    const staticOldCorpusPath = '/Users/DevUser/Documents/Historical_Plan.xlsx'
 
     vi.mocked(fs.lstat).mockResolvedValue({
       isSymbolicLink: () => false,
@@ -480,7 +481,7 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
       birthtime: new Date(baseMs - 2_000),
       ctime: new Date(baseMs - 2_000)
     } as unknown as Stats)
-    vi.mocked(fs.realpath).mockResolvedValue(freshDownloadPath)
+    vi.mocked(fs.realpath).mockImplementation(async (p) => String(p))
 
     const impl = new FileRecommendationBridgeImpl(
       makeDeps({
@@ -499,14 +500,22 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
                 observedAtMs: baseMs - 1_000
               }
             ],
-            listRecentArenaFiles: async () => []
+            listRecentArenaFiles: async () => [
+              {
+                path: staticOldCorpusPath,
+                mtimeSec: Math.floor(oldServerMtime.getTime() / 1000),
+                isDir: false
+              }
+            ]
           }) as never
       })
     )
 
+    const cutoffMs = baseMs - 7 * 24 * 60 * 60 * 1000
     const result = await impl.listRecentFiles({
       limit: 4,
-      createdAfterMs: baseMs - 7 * 24 * 60 * 60 * 1000
+      createdAfterMs: cutoffMs,
+      modifiedAfterMs: cutoffMs
     })
 
     expect(result).toHaveLength(1)

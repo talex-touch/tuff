@@ -221,7 +221,11 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             : []
         const arenaItems = await readRecentArenaItems(nativeService, fetchLimit)
         if (arenaItems || observedItems.length > 0) {
-          const candidates: Array<{ path: string; mtimeEpoch: number | undefined }> = []
+          const candidates: Array<{
+            path: string
+            mtimeEpoch: number | undefined
+            ignoreModifiedAfter: boolean
+          }> = []
           const seenKeys = new Set<string>()
           const tryAdmitCandidate = (
             rawPath: string,
@@ -253,7 +257,7 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             }
             if (acceptPath && !acceptPath(realPath)) return
             seenKeys.add(key)
-            candidates.push({ path: realPath, mtimeEpoch })
+            candidates.push({ path: realPath, mtimeEpoch, ignoreModifiedAfter })
           }
 
           // Live FSEvents-observed creations go first so newly downloaded/extracted files with
@@ -281,10 +285,18 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
               slice.map((c) => () => statToRecord(c.path, this.deps.normalizePath)),
               LSTAT_CONCURRENCY
             )
-            for (const record of waveResults) {
+            for (let i = 0; i < waveResults.length; i += 1) {
+              const record = waveResults[i]
+              const candidate = slice[i]
               if (!record || record.isDir) continue
               if (record.ctime.getTime() < createdAfterMs) continue
-              if (modifiedAfterMs != null && record.mtime.getTime() < modifiedAfterMs) continue
+              if (
+                !candidate?.ignoreModifiedAfter &&
+                modifiedAfterMs != null &&
+                record.mtime.getTime() < modifiedAfterMs
+              ) {
+                continue
+              }
               records.push(record)
             }
             if (records.length > 0) {

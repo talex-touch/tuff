@@ -397,10 +397,10 @@ describe('recommendation modular refactor & dual-layer bridge', () => {
 
       expect(listRecentFiles).toHaveBeenCalledWith(
         expect.objectContaining({
-          createdAfterMs: expect.any(Number)
+          createdAfterMs: expect.any(Number),
+          modifiedAfterMs: expect.any(Number)
         })
       )
-      expect(listRecentFiles.mock.calls[0]?.[0]?.modifiedAfterMs).toBeUndefined()
       expect(candidates.map((c) => c.itemId)).toEqual([
         '/Users/x/Downloads/fresh-invoice.pdf',
         '/Users/x/Documents/notes.md'
