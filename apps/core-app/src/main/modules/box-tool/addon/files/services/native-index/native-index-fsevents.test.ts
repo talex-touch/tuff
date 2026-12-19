@@ -2898,5 +2898,128 @@ describe('native-index-fsevents', () => {
         expect.any(Object)
       )
     })
+
+    it('preserves real path casing under macOS case-folding normalizePath, heals legacy lowercased arena entries, and tracks fresh downloads with old server mtime', async () => {
+      const now = 1_765_000_000_000
+      const oldServerMtimeMs = now - 60 * 24 * 60 * 60 * 1000 // 60 days old HTTP Last-Modified
+      const root = '/Users/DevUser'
+      const screenshotPath = '/Users/DevUser/Pictures/PixPinAutoSave/PixPin_2026-12-19.png'
+      const legacyLowerScreenshot = screenshotPath.toLowerCase()
+      const downloadPath = '/Users/DevUser/Downloads/Q4_Report.pdf'
+      const tempCrdownload = '/Users/DevUser/Downloads/Q4_Report.pdf.crdownload'
+      const indexedPaths = new Set<string>([legacyLowerScreenshot])
+
+      const applyDeltaAsync = vi.fn(
+        async (
+          upserts: Array<{ dir: string; name: string; size?: number; ctimeSec?: number }>,
+          removedPaths: string[]
+        ) => {
+          for (const removed of removedPaths) indexedPaths.delete(removed)
+          for (const entry of upserts) indexedPaths.add(path.join(entry.dir, entry.name))
+          return createStats()
+        }
+      )
+      const onDeltaApplied = vi.fn()
+      const caseFoldingNormalize = (p: string) => p.toLowerCase()
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            applyDeltaAsync,
+            hasPath: (p: string) => indexedPaths.has(p)
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => [root],
+        getFilterOptions: () => buildNativeScanFilterOptions([root]),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => caseFoldingNormalize(p).startsWith(caseFoldingNormalize(root)),
+        normalizePath: caseFoldingNormalize,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        onDeltaApplied,
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        now: () => now,
+        lstat: async (target) => {
+          if (target === tempCrdownload) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+          if (target === downloadPath) {
+            return {
+              isSymbolicLink: () => false,
+              isDirectory: () => false,
+              size: 409_600,
+              mtimeMs: oldServerMtimeMs,
+              birthtimeMs: now - 1_500,
+              ctimeMs: now - 1_500
+            }
+          }
+          return {
+            isSymbolicLink: () => false,
+            isDirectory: () => false,
+            size: 102_859,
+            mtimeMs: now - 500,
+            birthtimeMs: now - 500,
+            ctimeMs: now - 500
+          }
+        }
+      })
+
+      controller.handleFsEvents([
+        createEvent(screenshotPath, { eventId: '201', kind: 'file', action: 'created' }),
+        createEvent(tempCrdownload, { eventId: '202', kind: 'file', action: 'renamed' }),
+        createEvent(downloadPath, { eventId: '203', kind: 'file', action: 'renamed' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(applyDeltaAsync).toHaveBeenCalledTimes(1)
+      const [upserts, removedPaths] = applyDeltaAsync.mock.calls[0]!
+      expect(upserts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            dir: '/Users/DevUser/Pictures/PixPinAutoSave',
+            name: 'PixPin_2026-12-19.png',
+            size: 102_859
+          }),
+          expect.objectContaining({
+            dir: '/Users/DevUser/Downloads',
+            name: 'Q4_Report.pdf',
+            size: 409_600
+          })
+        ])
+      )
+      // Legacy lowercased duplicate is cleaned up alongside the finished .crdownload temp file.
+      expect(removedPaths).toContain(legacyLowerScreenshot)
+      expect(removedPaths).toContain(tempCrdownload)
+      expect(indexedPaths.has(screenshotPath)).toBe(true)
+      expect(indexedPaths.has(legacyLowerScreenshot)).toBe(false)
+      expect(indexedPaths.has(downloadPath)).toBe(true)
+
+      expect(onDeltaApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasFreshRecommendableFile: true
+        })
+      )
+
+      // Both the fresh screenshot and the downloaded PDF with 60-day-old server mtime are
+      // tracked in real-cased live observed recent files, ordered newest birthtime first.
+      const observed = controller.getRecentObservedFiles()
+      expect(observed.map((entry) => entry.path)).toEqual([screenshotPath, downloadPath])
+
+      // Depth-1 collapse also preserves original casing when normalizePath folds case.
+      expect(
+        collapseSubtreesToDepthOneChildren(
+          ['/Users/DevUser/Workspace/Projects/App/src'],
+          [root],
+          caseFoldingNormalize
+        )
+      ).toEqual(['/Users/DevUser/Workspace'])
+    })
   })
 })

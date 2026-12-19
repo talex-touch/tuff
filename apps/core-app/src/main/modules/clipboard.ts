@@ -41,6 +41,7 @@ import { isStartupDegradeActive } from '../db/startup-degrade'
 import { clipboardHistory } from '../db/schema'
 import { APP_TASK_GATE_STARTUP_WAIT_MS, appTaskGate } from '../service/app-task-gate'
 import { normalizeRenderableSource } from '../utils/local-renderable-assets'
+import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import { normalizeAbsolutePath } from '@talex-touch/utils/common/utils/safe-path'
 import { normalizeDarwinUsersPath } from '../utils/local-file-policy'
 import { createLogger, type LogOptions } from '../utils/logger'
@@ -694,10 +695,19 @@ export class ClipboardModule extends BaseModule {
     try {
       const files: unknown = JSON.parse(capturedContent)
       if (!Array.isArray(files) || !files.some((entry) => entry === rawPath)) return null
-      const candidate = normalizeAbsolutePath(normalizeDarwinUsersPath(rawPath))
-      if (!candidate || !(await fs.promises.lstat(candidate)).isFile()) return null
-      const canonical = normalizeAbsolutePath(await fs.promises.realpath(candidate))
-      if (canonical !== candidate) return null
+      const candidate = normalizeAbsolutePath(normalizeDarwinUsersPath(normalizeFsPath(rawPath)))
+      if (!candidate) return null
+      const linkStat = await fs.promises.lstat(candidate)
+      if (linkStat.isSymbolicLink() || !linkStat.isFile()) return null
+      const canonical = normalizeAbsolutePath(
+        normalizeFsPath(await fs.promises.realpath(candidate))
+      )
+      if (!canonical) return null
+      const sameTarget =
+        process.platform === 'darwin' || process.platform === 'win32'
+          ? canonical.toLowerCase() === candidate.toLowerCase()
+          : canonical === candidate
+      if (!sameTarget) return null
       // Bypass the history cache: a deleted or changed DB record must not mint a grant.
       const [item] = await this.db
         .select({ type: clipboardHistory.type, content: clipboardHistory.content })
@@ -1236,7 +1246,12 @@ export class ClipboardModule extends BaseModule {
     if (!options.bypassCooldown && now < this.clipboardCheckCooldownUntil) {
       return
     }
-    await this.checkClipboardInternal(options.source, deferRound > 0 ? signal.at : undefined)
+    const hasLiveChangeSignal = signal.isChange && options.source !== 'native-watch'
+    await this.checkClipboardInternal(
+      options.source,
+      deferRound > 0 ? signal.at : undefined,
+      hasLiveChangeSignal
+    )
   }
 
   /**
@@ -1275,7 +1290,8 @@ export class ClipboardModule extends BaseModule {
   /** `signalAt` is set for a deferred capture: the capture is dated by when the change was noticed. */
   private async checkClipboardInternal(
     source: ClipboardCaptureSource,
-    signalAt?: number
+    signalAt?: number,
+    hasLiveChangeSignal = false
   ): Promise<void> {
     if (this.isDestroyed || !this.clipboardHelper || !this.db) {
       return
@@ -1289,9 +1305,12 @@ export class ClipboardModule extends BaseModule {
     // Single reader: capture always reads via Electron's clipboard API. The native
     // watcher is only a change signal (see ClipboardService), so there is no second
     // reader that could disagree with Electron on edge cases.
-    await (signalAt === undefined
+    const processOptions: { observedAt?: number; hasLiveChangeSignal?: boolean } = {}
+    if (signalAt !== undefined) processOptions.observedAt = signalAt
+    if (hasLiveChangeSignal) processOptions.hasLiveChangeSignal = true
+    await (Object.keys(processOptions).length === 0
       ? this.capturePipeline.process(source)
-      : this.capturePipeline.process(source, { observedAt: signalAt }))
+      : this.capturePipeline.process(source, processOptions))
 
     this.lastCaptureChangeToken = tokenAtStart
   }

@@ -25,9 +25,9 @@ import type { ClipboardClassificationSettings } from './clipboard-classification
 import { DEFAULT_CLIPBOARD_CLASSIFICATION_SETTINGS } from './clipboard-classification-settings'
 import {
   CLIPBOARD_HTML_FORMATS,
-  CLIPBOARD_IMAGE_FORMATS,
   CLIPBOARD_TEXT_FORMATS,
   ClipboardHelper,
+  hasClipboardImageFormat,
   hasConcealedOrTransientClipboardFormat,
   includesAnyClipboardFormat
 } from './clipboard-capture-freshness'
@@ -67,7 +67,6 @@ const CLIPBOARD_SLOW_THRESHOLD_MS = 200
 const CLIPBOARD_COOLDOWN_TRIGGER_MS = 500
 const CLIPBOARD_COOLDOWN_BASE_MS = 800
 const CLIPBOARD_COOLDOWN_MAX_MS = 3000
-const CLIPBOARD_IMAGE_PERSIST_DEBOUNCE_MS = 2000
 const CLIPBOARD_POLL_TASK_ID = 'clipboard.monitor'
 
 export interface ClipboardCapturePipelineOptions {
@@ -120,7 +119,7 @@ export class ClipboardCapturePipeline {
    */
   public async process(
     source: ClipboardCaptureSource,
-    options?: { observedAt?: number }
+    options?: { observedAt?: number; hasLiveChangeSignal?: boolean }
   ): Promise<void> {
     // The app writes to the clipboard itself during selection capture. Those writes are not user
     // copies and must not reach the history (#769).
@@ -151,6 +150,7 @@ export class ClipboardCapturePipeline {
         source,
         observedAt,
         replayed: replayedAt !== undefined,
+        hasLiveChangeSignal: options?.hasLiveChangeSignal === true,
         previousScanAt,
         phaseDurations
       })
@@ -169,6 +169,7 @@ export class ClipboardCapturePipeline {
     source,
     observedAt,
     replayed,
+    hasLiveChangeSignal,
     previousScanAt,
     phaseDurations
   }: {
@@ -177,6 +178,8 @@ export class ClipboardCapturePipeline {
     observedAt: number
     /** `observedAt` is the time a deferred change was noticed, so the history row is stamped with it. */
     replayed: boolean
+    /** True when a live OS `native-watch` signal merged into a concurrent baseline check. */
+    hasLiveChangeSignal: boolean
     previousScanAt: number | null
     phaseDurations: ClipboardPhaseDurations
   }): Promise<void> {
@@ -203,7 +206,7 @@ export class ClipboardCapturePipeline {
       return sortedFormats.join(',')
     })
     const hasFileFormats = helper.hasFileFormats(formats)
-    const hasImageFormats = includesAnyClipboardFormat(formats, CLIPBOARD_IMAGE_FORMATS)
+    const hasImageFormats = hasClipboardImageFormat(formats)
     const hasTextFormats = includesAnyClipboardFormat(formats, CLIPBOARD_TEXT_FORMATS)
     const hasHtmlFormats = includesAnyClipboardFormat(formats, CLIPBOARD_HTML_FORMATS)
     let prefetchedText: string | undefined
@@ -343,7 +346,8 @@ export class ClipboardCapturePipeline {
     const freshness = createClipboardFreshnessState({
       source,
       observedAt,
-      previousScanAt
+      previousScanAt,
+      hasLiveChangeSignal: hasLiveChangeSignal && !shouldCaptureCoreBoxBaselineImage
     })
     metaObject.auto_paste_eligible = freshness.eligible
     metaEntries.push({ key: 'auto_paste_eligible', value: freshness.eligible })
@@ -365,13 +369,6 @@ export class ClipboardCapturePipeline {
         retentionClass === 'verification-code'
           ? new Date(Date.now() + settings.verificationCodeRetentionMs)
           : null
-    }
-
-    if (
-      item.type === 'image' &&
-      Date.now() - this.options.getLastImagePersistAt() < CLIPBOARD_IMAGE_PERSIST_DEBOUNCE_MS
-    ) {
-      return
     }
 
     await this.yieldBeforePersist(phaseDurations)

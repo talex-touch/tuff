@@ -598,6 +598,91 @@ describe('clipboard-capture-pipeline', () => {
     expect(context.notifyTransportChange).toHaveBeenCalled()
   })
 
+  it('captures two distinct images copied consecutively within two seconds instead of dropping the second', async () => {
+    const pngA = Buffer.concat([VALID_1X1_PNG, Buffer.from('A')])
+    const pngB = Buffer.concat([VALID_1X1_PNG, Buffer.from('B')])
+    const imageA = { ...createImage(), toPNG: vi.fn(() => pngA) }
+    const imageB = { ...createImage(), toPNG: vi.fn(() => pngB) }
+    let current = { image: imageA, png: pngA }
+    mocks.availableFormats.mockReturnValue(['image/tiff'])
+    mocks.readText.mockReturnValue('')
+    mocks.readHTML.mockReturnValue('')
+    mocks.values
+      .mockReturnValueOnce({
+        returning: vi.fn(async () => [
+          {
+            id: 21,
+            type: 'image',
+            content: '/tmp/tuff/clipboard/images/a.png',
+            rawContent: '',
+            thumbnail: 'data:image/png;base64,thumbA',
+            metadata: null
+          }
+        ])
+      })
+      .mockReturnValueOnce({
+        returning: vi.fn(async () => [
+          {
+            id: 22,
+            type: 'image',
+            content: '/tmp/tuff/clipboard/images/b.png',
+            rawContent: '',
+            thumbnail: 'data:image/png;base64,thumbB',
+            metadata: null
+          }
+        ])
+      })
+
+    const context = createPipeline(undefined, {
+      readImageWithEncoded: async () => current
+    })
+    // Bootstrap against empty clipboard first so both copies are live changes.
+    mocks.availableFormats.mockReturnValueOnce([])
+    await context.pipeline.process('native-watch')
+
+    mocks.availableFormats.mockReturnValue(['image/tiff'])
+    await context.pipeline.process('native-watch')
+
+    current = { image: imageB, png: pngB }
+    await context.pipeline.process('native-watch')
+
+    expect(context.createClipboardImageFile).toHaveBeenCalledTimes(2)
+    expect(context.updateMemoryCache).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 21, type: 'image' })
+    )
+    expect(context.updateMemoryCache).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 22, type: 'image' })
+    )
+    expect(context.rememberFreshness).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 22, type: 'image' }),
+      expect.objectContaining({ eligible: true, captureSource: 'native-watch' })
+    )
+  })
+
+  it('keeps autoPasteEligible true when a live native-watch signal merged into a CoreBox show baseline', async () => {
+    mocks.availableFormats.mockReturnValue(['public.utf8-plain-text'])
+    mocks.readText.mockReturnValueOnce('initial').mockReturnValue('https://copied.example')
+    mocks.readHTML.mockReturnValue('')
+    const context = createPipeline()
+    const changedAt = Date.now() - 500
+
+    await context.pipeline.process('corebox-show-baseline', {
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
+    })
+
+    expect(context.rememberFreshness).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 11 }),
+      expect.objectContaining({
+        eligible: true,
+        captureSource: 'corebox-show-baseline',
+        freshnessBaseAt: changedAt
+      })
+    )
+  })
+
   describe('a deferred capture is dated by when its change was signalled', () => {
     async function capture(options?: { observedAt?: number }) {
       const context = createPipeline()

@@ -553,7 +553,6 @@ export async function collectNewlyAddedFileItems(
         ? bridge
             .listRecentFiles({
               createdAfterMs,
-              modifiedAfterMs: createdAfterMs,
               limit: bridgeScanLimit,
               acceptPath: (filePath) =>
                 !isSensitiveFilePath(filePath) &&

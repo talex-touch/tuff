@@ -1489,7 +1489,8 @@ describe('ClipboardModule retries a change signal held back by a transient gate'
     await vi.advanceTimersByTimeAsync(1)
     expect(module.capturePipeline.process).toHaveBeenCalledTimes(1)
     expect(module.capturePipeline.process).toHaveBeenCalledWith('corebox-show-baseline', {
-      observedAt: changedAt
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
     })
   })
 

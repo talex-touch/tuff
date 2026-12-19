@@ -10,6 +10,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileFilterService } from '@talex-touch/utils/common/file-filter-service'
+import { normalizeFsPath } from '@talex-touch/utils/common/file-scan-utils'
 import type {
   ContextualSemanticFileHit,
   FileRecommendationBridge,
@@ -68,22 +69,44 @@ async function runConcurrent<T>(tasks: (() => Promise<T>)[], concurrency: number
 // Helper: stat a single path → NativeRecommendedFileRecord | null
 // ---------------------------------------------------------------------------
 
-async function statToRecord(fullPath: string): Promise<NativeRecommendedFileRecord | null> {
+function toRealPath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  return normalizeFsPath(trimmed)
+}
+
+async function statToRecord(
+  fullPath: string,
+  normalizeCompareKey: (rawPath: string) => string
+): Promise<NativeRecommendedFileRecord | null> {
   try {
     const stat = await fs.lstat(fullPath)
     if (stat.isSymbolicLink()) return null
     const isDir = stat.isDirectory()
     const isFile = typeof stat.isFile === 'function' ? stat.isFile() : !isDir
     if (!isFile && !isDir) return null
+    let resolvedPath = fullPath
+    if (typeof fs.realpath === 'function') {
+      try {
+        const realPath = normalizeFsPath(await fs.realpath(fullPath))
+        // Heal case-only differences (e.g. legacy lowercased usage_stats/WAL paths on macOS)
+        // without rewriting temp/alias symlink prefixes like /var -> /private/var.
+        if (realPath && normalizeCompareKey(realPath) === normalizeCompareKey(fullPath)) {
+          resolvedPath = realPath
+        }
+      } catch {
+        // Keep lstat-verified path when realpath is unavailable.
+      }
+    }
     const birthtimeMs = stat.birthtime?.getTime()
     const createdAt =
       typeof birthtimeMs === 'number' && Number.isFinite(birthtimeMs) && birthtimeMs > 0
         ? stat.birthtime
         : stat.ctime
     return {
-      path: fullPath,
-      name: path.basename(fullPath),
-      extension: path.extname(fullPath).replace(/^\./, ''),
+      path: resolvedPath,
+      name: path.basename(resolvedPath),
+      extension: path.extname(resolvedPath).replace(/^\./, ''),
       size: isDir ? null : stat.size,
       mtime: stat.mtime,
       ctime: createdAt,
@@ -138,26 +161,33 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
     const result = new Map<string, NativeRecommendedFileRecord>()
     if (paths.length === 0) return result
 
-    const admitted = paths
-      .map((p) => this.deps.normalizePath(p))
-      .filter((p) => {
-        if (!p || !this.deps.isPathAdmitted(p)) return false
-        const name = path.basename(p)
-        const extension = path.extname(p).replace(/^\./, '')
-        return (
-          fileFilterService.getManualIndexExclusionReason({ path: p, name, extension }) === null
-        )
-      })
+    const admitted: Array<{ requested: string; fsPath: string }> = []
+    for (const raw of paths) {
+      const fsPath = toRealPath(raw)
+      if (!fsPath || !this.deps.isPathAdmitted(fsPath)) continue
+      const name = path.basename(fsPath)
+      const extension = path.extname(fsPath).replace(/^\./, '')
+      if (
+        fileFilterService.getManualIndexExclusionReason({ path: fsPath, name, extension }) !== null
+      ) {
+        continue
+      }
+      admitted.push({ requested: raw, fsPath })
+    }
 
     // Bounded concurrent lstat
     const records = await runConcurrent(
-      admitted.map((p) => () => statToRecord(p)),
+      admitted.map((entry) => () => statToRecord(entry.fsPath, this.deps.normalizePath)),
       LSTAT_CONCURRENCY
     )
 
     for (let i = 0; i < admitted.length; i++) {
       const record = records[i]
-      if (record) result.set(admitted[i], record)
+      if (!record) continue
+      result.set(admitted[i]!.requested, record)
+      if (record.path !== admitted[i]!.requested) {
+        result.set(record.path, record)
+      }
     }
 
     return result
@@ -178,44 +208,67 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
 
     const nativeService = this.deps.getNativeIndexService()
 
-    // Fast path: use native arena search("") with mtime filtering (< 0.5 ms, no lstat).
-    // The arena returns items sorted by recency when query is empty.
+    // Fast path: merge live FSEvents-observed newly created files (including downloads whose
+    // server/archive mtime is older than createdAfterMs) with native arena recency scan.
     if (nativeService?.isReady()) {
       try {
         // Fetch a wider RAM slice so noisy non-recommendable files don't starve real candidates
         // before bounded lazy `fs.lstat` runs.
         const fetchLimit = Math.min(Math.max(limit * 8, 512), 2000)
+        const observedItems =
+          typeof nativeService.getRecentObservedFiles === 'function'
+            ? nativeService.getRecentObservedFiles(Math.max(limit * 4, 64))
+            : []
         const arenaItems = await readRecentArenaItems(nativeService, fetchLimit)
-        if (arenaItems) {
+        if (arenaItems || observedItems.length > 0) {
           const candidates: Array<{ path: string; mtimeEpoch: number | undefined }> = []
-
-          for (const item of arenaItems) {
-            if (item.isDir) continue
-            // NativeFileArena stores integer `mtime_sec` (floored to whole seconds), so apply 1s tolerance.
-            const mtimeEpoch =
-              item.mtimeMs ?? (item.mtimeSec != null ? item.mtimeSec * 1000 : undefined)
+          const seenKeys = new Set<string>()
+          const tryAdmitCandidate = (
+            rawPath: string,
+            mtimeEpoch: number | undefined,
+            ignoreModifiedAfter: boolean
+          ): void => {
             if (
+              !ignoreModifiedAfter &&
               modifiedAfterMs != null &&
               mtimeEpoch != null &&
               mtimeEpoch + 1_000 < modifiedAfterMs
             ) {
-              continue
+              return
             }
-            const normalizedPath = this.deps.normalizePath(item.path)
-            if (!normalizedPath || !this.deps.isPathAdmitted(normalizedPath)) continue
-            const name = path.basename(normalizedPath)
-            const extension = path.extname(normalizedPath).replace(/^\./, '')
+            const realPath = toRealPath(rawPath)
+            const key = realPath ? this.deps.normalizePath(realPath) : ''
+            if (!realPath || !key || seenKeys.has(key)) return
+            if (!this.deps.isPathAdmitted(realPath)) return
+            const name = path.basename(realPath)
+            const extension = path.extname(realPath).replace(/^\./, '')
             if (
               fileFilterService.getManualIndexExclusionReason({
-                path: normalizedPath,
+                path: realPath,
                 name,
                 extension
               }) !== null
             ) {
-              continue
+              return
             }
-            if (acceptPath && !acceptPath(normalizedPath)) continue
-            candidates.push({ path: normalizedPath, mtimeEpoch })
+            if (acceptPath && !acceptPath(realPath)) return
+            seenKeys.add(key)
+            candidates.push({ path: realPath, mtimeEpoch })
+          }
+
+          // Live FSEvents-observed creations go first so newly downloaded/extracted files with
+          // preserved old `mtime` are never buried behind 512 recently modified files.
+          for (const observed of observedItems) {
+            if (createdAfterMs != null && observed.ctimeMs < createdAfterMs) continue
+            tryAdmitCandidate(observed.path, observed.mtimeMs, createdAfterMs != null)
+          }
+
+          for (const item of arenaItems ?? []) {
+            if (item.isDir) continue
+            // NativeFileArena stores integer `mtime_sec` (floored to whole seconds), so apply 1s tolerance.
+            const mtimeEpoch =
+              item.mtimeMs ?? (item.mtimeSec != null ? item.mtimeSec * 1000 : undefined)
+            tryAdmitCandidate(item.path, mtimeEpoch, false)
           }
 
           // If createdAfterMs is requested, inspect the full bounded lstat pool before sorting by
@@ -225,7 +278,7 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             const records: NativeRecommendedFileRecord[] = []
             const slice = candidates.slice(0, maxStatCandidates)
             const waveResults = await runConcurrent(
-              slice.map((c) => () => statToRecord(c.path)),
+              slice.map((c) => () => statToRecord(c.path, this.deps.normalizePath)),
               LSTAT_CONCURRENCY
             )
             for (const record of waveResults) {
@@ -271,9 +324,9 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
         const rows = await dbUtils.getRecentlyCreatedFiles(createdAfter, limit * 2)
         const records: NativeRecommendedFileRecord[] = []
         for (const row of rows) {
-          const normalizedPath = this.deps.normalizePath(row.path)
-          if (!normalizedPath || !this.deps.isPathAdmitted(normalizedPath)) continue
-          if (acceptPath && !acceptPath(normalizedPath)) continue
+          const realPath = toRealPath(row.path)
+          if (!realPath || !this.deps.isPathAdmitted(realPath)) continue
+          if (acceptPath && !acceptPath(realPath)) continue
 
           const ctimeEpoch =
             row.ctime instanceof Date ? row.ctime.getTime() : Number(row.ctime ?? 0)
@@ -281,9 +334,9 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
 
           const rowRecord = row as unknown as { size?: number | null; isDir?: boolean }
           records.push({
-            path: normalizedPath,
-            name: path.basename(normalizedPath),
-            extension: path.extname(normalizedPath).replace(/^\./, ''),
+            path: realPath,
+            name: path.basename(realPath),
+            extension: path.extname(realPath).replace(/^\./, ''),
             size: rowRecord.size ?? null,
             mtime: new Date(0), // mtime not in this query projection
             ctime: new Date(ctimeEpoch),
@@ -367,9 +420,9 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
               const fileId = Number(item.sourceId)
               const filePath = idToPath.get(fileId)
               if (!filePath) continue
-              const normalizedPath = this.deps.normalizePath(filePath)
-              if (!normalizedPath || !this.deps.isPathAdmitted(normalizedPath)) continue
-              hits.push({ path: normalizedPath, score: item.score, contentHash: item.contentHash })
+              const realPath = toRealPath(filePath)
+              if (!realPath || !this.deps.isPathAdmitted(realPath)) continue
+              hits.push({ path: realPath, score: item.score, contentHash: item.contentHash })
             }
           }
         }

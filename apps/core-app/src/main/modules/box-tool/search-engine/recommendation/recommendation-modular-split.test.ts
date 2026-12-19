@@ -345,15 +345,19 @@ describe('recommendation modular refactor & dual-layer bridge', () => {
   describe('collectNewlyAddedFileItems dual-layer merge', () => {
     it('merges SQLite files and NativeFileArena listRecentFiles while gating sensitive and opened files', async () => {
       const now = Date.now()
-      disposeBridge = registerFileRecommendationBridge({
-        lookupFilesByPaths: async () => new Map(),
-        listRecentFiles: async () => [
+      const listRecentFiles = vi.fn(
+        async (_options?: {
+          createdAfterMs?: number
+          modifiedAfterMs?: number
+          limit: number
+          acceptPath?: (filePath: string) => boolean
+        }) => [
           {
             path: '/Users/x/Downloads/fresh-invoice.pdf',
             name: 'fresh-invoice.pdf',
             extension: '.pdf',
             size: 2048,
-            mtime: new Date(now - 3_000),
+            mtime: new Date(now - 90 * 24 * 60 * 60 * 1000),
             ctime: new Date(now - 3_000),
             isDir: false
           },
@@ -366,7 +370,11 @@ describe('recommendation modular refactor & dual-layer bridge', () => {
             ctime: new Date(now - 2_000),
             isDir: false
           }
-        ],
+        ]
+      )
+      disposeBridge = registerFileRecommendationBridge({
+        lookupFilesByPaths: async () => new Map(),
+        listRecentFiles,
         recallSemanticFiles: async () => []
       })
 
@@ -387,6 +395,12 @@ describe('recommendation modular refactor & dual-layer bridge', () => {
         warn: vi.fn()
       })
 
+      expect(listRecentFiles).toHaveBeenCalledWith(
+        expect.objectContaining({
+          createdAfterMs: expect.any(Number)
+        })
+      )
+      expect(listRecentFiles.mock.calls[0]?.[0]?.modifiedAfterMs).toBeUndefined()
       expect(candidates.map((c) => c.itemId)).toEqual([
         '/Users/x/Downloads/fresh-invoice.pdf',
         '/Users/x/Documents/notes.md'

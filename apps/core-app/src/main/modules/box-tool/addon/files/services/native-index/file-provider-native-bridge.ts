@@ -53,6 +53,8 @@ export interface FileProviderNativeBridgeOptions {
   getDbUtils?: () => DbUtils | null
   getEmbeddingService?: () => EmbeddingService | null | undefined
   ensureThumbnail?: (file: IndexedFileRow, extensions: Record<string, string>) => Promise<void>
+  getCachedPathThumbnail?: (file: IndexedFileRow) => Record<string, string> | null
+  ensurePathThumbnail?: (file: IndexedFileRow) => Promise<Record<string, string> | null>
   isContentIndexingEnabled: () => boolean
   isShuttingDown: () => boolean
   isPathAdmitted: (filePath: string) => boolean
@@ -87,8 +89,18 @@ export class FileProviderNativeBridge {
       isContentIndexingEnabled: options.isContentIndexingEnabled,
       isPathAdmitted: options.isPathAdmitted,
       normalizePath: options.normalizePath,
-      buildItem: (file, extensions) =>
-        mapFileToTuffItem(file, extensions, options.providerId, options.providerName),
+      buildItem: (file, extensions) => {
+        const effectiveExtensions =
+          Object.keys(extensions).length > 0
+            ? extensions
+            : (options.getCachedPathThumbnail?.(file) ?? extensions)
+        return mapFileToTuffItem(
+          file,
+          effectiveExtensions,
+          options.providerId,
+          options.providerName
+        )
+      },
       extractFilters: options.extractFilters,
       resolveExtensionsForTypeFilters,
       onIndexMutated: (mutation) => this.handleIndexMutated(mutation),
@@ -105,7 +117,11 @@ export class FileProviderNativeBridge {
       })
       this.disposeAssetBridge = registerFileAssetBridge({
         lookupIndexedFiles,
-        ensureThumbnail: options.ensureThumbnail
+        ensureThumbnail: options.ensureThumbnail,
+        ...(options.getCachedPathThumbnail
+          ? { getCachedPathThumbnail: options.getCachedPathThumbnail }
+          : {}),
+        ...(options.ensurePathThumbnail ? { ensurePathThumbnail: options.ensurePathThumbnail } : {})
       })
     }
 
@@ -334,8 +350,10 @@ export class FileProviderNativeBridge {
       const linkStat = await fs.lstat(candidate)
       if (linkStat.isSymbolicLink() || !linkStat.isFile()) return null
       const realPath = normalizeFsPath(await fs.realpath(candidate))
-      if (realPath !== candidate) return null
-      return (await this.service.checkIndexedFile(candidate)) ? realPath : null
+      if (this.options.normalizePath(realPath) !== this.options.normalizePath(candidate)) {
+        return null
+      }
+      return (await this.service.checkIndexedFile(realPath)) ? realPath : null
     } catch {
       return null
     }

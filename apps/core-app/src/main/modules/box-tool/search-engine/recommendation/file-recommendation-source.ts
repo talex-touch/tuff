@@ -3,7 +3,7 @@ import type { files as filesSchema } from '../../../../db/schema'
 import type { DbUtils } from '../../../../db/utils'
 import type { NativeRecommendedFileRecord } from '../../addon/files/file-recommendation-bridge'
 import path from 'node:path'
-import { getFileAssetBridge } from '../../addon/files/file-asset-bridge'
+import { getFileAssetBridge, type FileAssetBridge } from '../../addon/files/file-asset-bridge'
 import { getFileRecommendationBridge } from '../../addon/files/file-recommendation-bridge'
 import { normalizeExtension, THUMBNAIL_EXTENSIONS } from '../../addon/files/thumbnail-config'
 import { mapFileToTuffItem } from '../../addon/files/utils'
@@ -53,25 +53,37 @@ export const FILE_RECOMMENDATION_ALIASES = [
  */
 async function loadExtensionsByFileId(
   dbUtils: DbUtils,
-  files: Array<{ id: number }>
+  files: FileRow[],
+  bridge: FileAssetBridge | null
 ): Promise<Map<number, Record<string, string>>> {
   const byFileId = new Map<number, Record<string, string>>()
   const persistedFiles = files.filter((file) => file.id > 0)
-  if (persistedFiles.length === 0) return byFileId
 
-  try {
-    const rows = await dbUtils.getFileExtensionsByFileIds(persistedFiles.map((file) => file.id))
-    for (const row of rows) {
-      if (row.value == null) continue
-      const bucket = byFileId.get(row.fileId) ?? {}
-      bucket[row.key] = row.value
-      byFileId.set(row.fileId, bucket)
+  if (persistedFiles.length > 0) {
+    try {
+      const rows = await dbUtils.getFileExtensionsByFileIds(persistedFiles.map((file) => file.id))
+      for (const row of rows) {
+        if (row.value == null) continue
+        const bucket = byFileId.get(row.fileId) ?? {}
+        bucket[row.key] = row.value
+        byFileId.set(row.fileId, bucket)
+      }
+    } catch (error) {
+      fileSourceLog.warn('Failed to load file extensions for recommendations', {
+        error,
+        meta: { fileCount: persistedFiles.length }
+      })
     }
-  } catch (error) {
-    fileSourceLog.warn('Failed to load file extensions for recommendations', {
-      error,
-      meta: { fileCount: persistedFiles.length }
-    })
+  }
+
+  if (typeof bridge?.getCachedPathThumbnail === 'function') {
+    for (const file of files) {
+      if (file.id > 0 || file.isDir) continue
+      const cached = bridge.getCachedPathThumbnail(file)
+      if (cached?.thumbnail) {
+        byFileId.set(file.id, cached)
+      }
+    }
   }
 
   return byFileId
@@ -122,10 +134,12 @@ async function resolveArenaFallbackFiles(missingPaths: readonly string[]): Promi
 
 function isMissingThumbnail(
   file: FileRow,
-  extensions: Record<string, string> | undefined
+  extensions: Record<string, string> | undefined,
+  bridge: FileAssetBridge | null
 ): boolean {
-  if (file.id <= 0) return false
+  if (file.isDir) return false
   if (extensions?.thumbnail) return false
+  if (file.id <= 0 && typeof bridge?.ensurePathThumbnail !== 'function') return false
   const extension = normalizeExtension(file.extension || path.extname(file.name) || '')
   return THUMBNAIL_EXTENSIONS.has(extension)
 }
@@ -167,25 +181,43 @@ export function createFileRecommendationSource(
 
   async function warmMissingThumbnails(
     files: FileRow[],
-    extensionsByFileId: Map<number, Record<string, string>>
+    extensionsByFileId: Map<number, Record<string, string>>,
+    bridge: FileAssetBridge | null
   ): Promise<boolean> {
-    const bridge = getFileAssetBridge()
     if (!bridge) return true
 
     const missing = files.filter((file) =>
-      isMissingThumbnail(file, extensionsByFileId.get(file.id))
+      isMissingThumbnail(file, extensionsByFileId.get(file.id), bridge)
     )
     if (missing.length === 0) return true
 
-    const generation = Promise.allSettled(
-      missing.map((file) => bridge.ensureThumbnail(file, extensionsByFileId.get(file.id) ?? {}))
-    )
+    const persistedMissing = missing.filter((file) => file.id > 0)
+    const syntheticMissing = missing.filter((file) => file.id <= 0)
+    let syntheticLanded = false
+
+    const generation = Promise.allSettled([
+      ...persistedMissing.map((file) =>
+        bridge.ensureThumbnail(file, extensionsByFileId.get(file.id) ?? {})
+      ),
+      ...syntheticMissing.map(async (file) => {
+        const generated = await bridge.ensurePathThumbnail?.(file)
+        if (generated?.thumbnail) {
+          syntheticLanded = true
+          extensionsByFileId.set(file.id, generated)
+        }
+      })
+    ])
     const landedInTime = await settlesWithin(generation, thumbnailWaitMs)
     if (landedInTime) return true
 
     void generation.then(async () => {
-      const refreshed = await loadExtensionsByFileId(dbUtils, missing)
-      if (missing.some((file) => refreshed.get(file.id)?.thumbnail)) {
+      if (syntheticLanded) {
+        options.onThumbnailLanded?.()
+        return
+      }
+      if (persistedMissing.length === 0) return
+      const refreshed = await loadExtensionsByFileId(dbUtils, persistedMissing, bridge)
+      if (persistedMissing.some((file) => refreshed.get(file.id)?.thumbnail)) {
         options.onThumbnailLanded?.()
       }
     })
@@ -211,15 +243,24 @@ export function createFileRecommendationSource(
         // a picture under ~/Pictures cannot be shown directly because `tfile` only serves
         // allowlisted roots, so the *generated thumbnail* — recorded here and living in an
         // allowlisted cache dir — is the only way an image card ever shows the image.
-        let extensionsByFileId = await loadExtensionsByFileId(dbUtils, files)
         const bridge = getFileAssetBridge()
+        let extensionsByFileId = await loadExtensionsByFileId(dbUtils, files, bridge)
         if (
           bridge &&
-          files.some((file) => isMissingThumbnail(file, extensionsByFileId.get(file.id)))
+          files.some((file) => isMissingThumbnail(file, extensionsByFileId.get(file.id), bridge))
         ) {
-          await warmMissingThumbnails(files, extensionsByFileId)
-          // Whatever landed in time is on disk now; the rest still map to the OS icon.
-          extensionsByFileId = await loadExtensionsByFileId(dbUtils, files)
+          await warmMissingThumbnails(files, extensionsByFileId, bridge)
+          // Reload persisted SQLite extensions that landed in time while keeping ephemeral path
+          // thumbnails resolved for synthetic NativeFileArena rows.
+          if (files.some((file) => file.id > 0)) {
+            const refreshed = await loadExtensionsByFileId(dbUtils, files, bridge)
+            for (const [fileId, exts] of extensionsByFileId) {
+              if (fileId <= 0 && exts.thumbnail && !refreshed.has(fileId)) {
+                refreshed.set(fileId, exts)
+              }
+            }
+            extensionsByFileId = refreshed
+          }
         }
 
         return files.flatMap((file) => {

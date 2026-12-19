@@ -32,7 +32,7 @@ function convertClipboardItem(item: ClipboardItem | null): IClipboardItem | null
     id: item.id,
     type,
     content: item.value,
-    thumbnail: undefined, // Not available in ClipboardItem
+    thumbnail: item.thumbnail ?? undefined,
     rawContent: item.html || item.rtf || undefined,
     sourceApp: item.source || undefined,
     timestamp: new Date(item.createdAt),

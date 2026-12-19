@@ -52,7 +52,8 @@ describe('FileRecommendationBridge registry', () => {
 // We use a mock of fs/promises to avoid real filesystem access.
 vi.mock('node:fs/promises', () => ({
   default: {
-    lstat: vi.fn()
+    lstat: vi.fn(),
+    realpath: vi.fn(async (p: string) => p)
   }
 }))
 
@@ -145,6 +146,32 @@ describe('FileRecommendationBridgeImpl.lookupFilesByPaths', () => {
     const impl = new FileRecommendationBridgeImpl(makeDeps())
     const result = await impl.lookupFilesByPaths(['/does/not/exist.ts'])
     expect(result.size).toBe(0)
+  })
+
+  it('preserves real casing under case-folding normalizePath and heals legacy lowercased lookup paths via realpath', async () => {
+    const realPath = '/Users/DevUser/Pictures/PixPinAutoSave/PixPin_2026.png'
+    const lowerPath = realPath.toLowerCase()
+    vi.mocked(fs.lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 102_859,
+      mtime: new Date('2026-12-19T13:12:56.000Z'),
+      birthtime: new Date('2026-12-19T13:12:56.000Z'),
+      ctime: new Date('2026-12-19T13:12:56.000Z')
+    } as unknown as Stats)
+    vi.mocked(fs.realpath).mockResolvedValue(realPath)
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase()
+      })
+    )
+
+    const result = await impl.lookupFilesByPaths([lowerPath])
+    expect(result.get(lowerPath)?.path).toBe(realPath)
+    expect(result.get(realPath)?.path).toBe(realPath)
+    expect(result.get(lowerPath)?.name).toBe('PixPin_2026.png')
   })
 })
 
@@ -437,6 +464,54 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
 
     expect(result).toHaveLength(2)
     expect(result[0]?.path).toBe(freshShotPath)
+  })
+
+  it('surfaces live FSEvents-observed downloads with old server mtime and preserves real casing under case-folding normalizePath', async () => {
+    const baseMs = 1_765_000_000_000
+    const oldServerMtime = new Date(baseMs - 90 * 24 * 60 * 60 * 1000)
+    const freshDownloadPath = '/Users/DevUser/Downloads/Archive_2026.zip'
+
+    vi.mocked(fs.lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 8_192,
+      mtime: oldServerMtime,
+      birthtime: new Date(baseMs - 2_000),
+      ctime: new Date(baseMs - 2_000)
+    } as unknown as Stats)
+    vi.mocked(fs.realpath).mockResolvedValue(freshDownloadPath)
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase(),
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            getRecentObservedFiles: () => [
+              {
+                path: freshDownloadPath,
+                name: 'Archive_2026.zip',
+                extension: 'zip',
+                size: 8_192,
+                mtimeMs: oldServerMtime.getTime(),
+                ctimeMs: baseMs - 2_000,
+                observedAtMs: baseMs - 1_000
+              }
+            ],
+            listRecentArenaFiles: async () => []
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 4,
+      createdAfterMs: baseMs - 7 * 24 * 60 * 60 * 1000
+    })
+
+    expect(result).toHaveLength(1)
+    expect(result[0]?.path).toBe(freshDownloadPath)
+    expect(result[0]?.name).toBe('Archive_2026.zip')
   })
 })
 
