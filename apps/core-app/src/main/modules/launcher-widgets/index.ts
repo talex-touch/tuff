@@ -83,8 +83,8 @@ function createAppSettingWidgetsStore(): LauncherWidgetSettingsStore {
         }
       }
     },
-    writeLayout(nextLayout: CoreBoxWidgetsSetting): void {
-      if (!isMainStorageReady()) return
+    writeLayout(nextLayout: CoreBoxWidgetsSetting): boolean {
+      if (!isMainStorageReady()) return false
       try {
         const appSetting = getMainConfig(StorageList.APP_SETTING) as AppSetting
         const nextAppSetting: AppSetting = {
@@ -94,9 +94,11 @@ function createAppSettingWidgetsStore(): LauncherWidgetSettingsStore {
             widgets: nextLayout
           }
         }
-        saveMainConfig(StorageList.APP_SETTING, nextAppSetting)
+        const result = saveMainConfig(StorageList.APP_SETTING, nextAppSetting)
+        return result?.success === true
       } catch (error) {
         moduleLog.warn('Failed to persist coreBox.widgets layout', { error })
+        return false
       }
     }
   }

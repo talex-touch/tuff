@@ -31,9 +31,14 @@ const widgetsLog = createRendererLogger('CoreBoxWidgets')
 
 const FEEDBACK_NOTICE_DURATION_MS = 1400
 
+interface CachedWidgetSnapshotEntry {
+  readonly snapshot: LauncherWidgetSnapshot
+  readonly maskTitles: boolean
+}
+
 // Module-level in-memory snapshot cache so re-opening CoreBox or clearing a search query paints
 // the previous snapshot on Frame 0 (<=16ms) with zero skeleton flicker while main refreshes.
-const cachedSnapshots = new Map<string, LauncherWidgetSnapshot>()
+const cachedSnapshots = new Map<string, CachedWidgetSnapshotEntry>()
 let cachedCatalog: LauncherWidgetCatalogItem[] | null = null
 let cachedGeneration = 0
 let cachedLayoutRevision = -1
@@ -112,9 +117,25 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     normalizeWidgetLayout(settingState.value.cards, catalogByType.value)
   )
 
+  function isPrivacySensitiveWidget(widgetType: string): boolean {
+    const catalogItem = catalogByType.value.get(widgetType)
+    if (catalogItem) return catalogItem.supportsPrivacyMask === true
+    return getBuiltinLauncherWidgetSpec(widgetType)?.supportsPrivacyMask === true
+  }
+
   const snapshots = reactive<Record<string, LauncherWidgetSnapshot>>({})
-  for (const [cardId, snapshot] of cachedSnapshots) {
-    snapshots[cardId] = snapshot
+  const initialMaskTitles = settingState.value.maskTitles === true
+  for (const [cardId, entry] of cachedSnapshots) {
+    if (
+      entry.maskTitles !== initialMaskTitles ||
+      (initialMaskTitles &&
+        isPrivacySensitiveWidget(entry.snapshot.widgetType) &&
+        entry.snapshot.masked !== true)
+    ) {
+      cachedSnapshots.delete(cardId)
+      continue
+    }
+    snapshots[cardId] = entry.snapshot
   }
 
   const pageIndices = reactive<Record<string, number>>({})
@@ -141,9 +162,25 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     }
   }
 
-  function applySnapshot(cardId: string, snapshot: LauncherWidgetSnapshot): void {
+  function clearCachedAndReactiveSnapshots(): void {
+    cachedSnapshots.clear()
+    for (const key of Object.keys(snapshots)) {
+      delete snapshots[key]
+    }
+  }
+
+  function applySnapshot(cardId: string, snapshot: LauncherWidgetSnapshot): boolean {
+    const currentMaskTitles = settingState.value.maskTitles === true
+    if (
+      currentMaskTitles &&
+      (snapshot.masked === false ||
+        (isPrivacySensitiveWidget(snapshot.widgetType) && snapshot.masked !== true))
+    ) {
+      return false
+    }
     snapshots[cardId] = snapshot
-    cachedSnapshots.set(cardId, snapshot)
+    cachedSnapshots.set(cardId, { snapshot, maskTitles: currentMaskTitles })
+    return true
   }
 
   // Re-sync whenever appSetting.coreBox.widgets mutates from storage broadcast.
@@ -153,7 +190,18 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
       if (!next) return
       settingState.value = normalizeCoreBoxWidgetsSetting(next)
     },
-    { deep: true }
+    { deep: true, flush: 'sync' }
+  )
+
+  // Immediately purge both module-level cache and reactive snapshot map whenever maskTitles toggles
+  // so unmasked privacy-sensitive titles can never flash after enabling masking (CWE-524).
+  watch(
+    () => settingState.value.maskTitles === true,
+    (nextMask, prevMask) => {
+      if (nextMask === prevMask) return
+      clearCachedAndReactiveSnapshots()
+    },
+    { flush: 'sync' }
   )
 
   // Keep focusedCardId pointing to an existing card when cards are removed or replaced.
@@ -229,10 +277,12 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     if (typeof payload.generation === 'number' && payload.generation < cachedGeneration) {
       return
     }
+    if (!applySnapshot(payload.cardId, payload.snapshot)) {
+      return
+    }
     if (typeof payload.generation === 'number') {
       cachedGeneration = payload.generation
     }
-    applySnapshot(payload.cardId, payload.snapshot)
   })
 
   const unregLayoutChanged = sdk.onLayoutChanged((payload) => {
@@ -286,7 +336,7 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     }
 
     const activePageIndices = buildActivePageIndices(activeIds)
-    const signature = `${activeIds.join(',')}|${JSON.stringify(activePageIndices)}`
+    const signature = `${activeIds.join(',')}|${JSON.stringify(activePageIndices)}|${settingState.value.maskTitles === true ? '1' : '0'}`
     if (isSubscribed && signature === lastSubscribeSignature) {
       return
     }
@@ -327,7 +377,8 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     () => [
       effectiveVisible.value,
       cards.value.map((c) => `${c.id}:${c.span}`).join(','),
-      JSON.stringify(pageIndices)
+      JSON.stringify(pageIndices),
+      settingState.value.maskTitles === true
     ],
     () => {
       syncSubscription()

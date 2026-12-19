@@ -23,6 +23,12 @@ const state = vi.hoisted(() => ({
   lowBatteryMode: undefined as unknown as Ref<boolean>,
   results: undefined as unknown as Ref<TuffItem[]>,
   searchVal: undefined as unknown as Ref<string>,
+  handleExecute: vi.fn(async (_item?: TuffItem) => {}),
+  widgetKeyboardController: null as unknown as {
+    focusZone: Ref<'results' | 'widgets'>
+    enterFromResults: (preferredColumnFraction?: number) => boolean
+    exitToResults: () => void
+  } | null,
   appSetting: null as unknown as {
     betaFeatures: { coreBoxWidgets: boolean }
     coreBox: { widgets: CoreBoxWidgetsSetting }
@@ -129,7 +135,7 @@ vi.mock('~/modules/box/adapter/hooks/useSearch', async () => {
           state.results.value = items
         },
         cancelPendingSearch: () => {},
-        handleExecute: async () => {},
+        handleExecute: (item: TuffItem) => state.handleExecute(item),
         handleExit: async () => {},
         handleSearchImmediate: async () => {},
         deactivateProvider: async () => true,
@@ -177,7 +183,11 @@ vi.mock('~/modules/box/adapter/hooks/useFocus', () => ({
 vi.mock('~/modules/box/adapter/hooks/useKeyboard', () => ({
   hasCoreBoxAttachment: () => false,
   isCoreBoxFooterShown: () => false,
-  useKeyboard: () => ({ scrollActiveItemIntoView: () => {}, openMetaOverlay: () => {} })
+  useKeyboard: (...args: unknown[]) => {
+    const controller = args[14] as typeof state.widgetKeyboardController
+    state.widgetKeyboardController = controller ?? null
+    return { scrollActiveItemIntoView: () => {}, openMetaOverlay: () => {} }
+  }
 }))
 
 vi.mock('~/modules/box/adapter/hooks/useVisibility', () => ({
@@ -190,14 +200,25 @@ vi.mock('~/utils/renderer-log', () => ({
 
 const stubs = {
   BoxInput: { template: '<div class="box-input-stub" />' },
-  BoxGrid: { template: '<section class="grid-stub" />' },
+  BoxGrid: {
+    name: 'BoxGrid',
+    props: ['items', 'focus'],
+    emits: ['select', 'update:visible-columns'],
+    template:
+      '<section class="grid-stub" :data-focus="focus"><button v-for="(item, idx) in items" :key="item.id" class="grid-item-stub" @click="$emit(\'select\', idx, item)">{{ item.render.basic.title }}</button></section>'
+  },
   CoreBoxFooter: {
+    name: 'CoreBoxFooter',
     props: ['display', 'item', 'focusedWidget'],
-    template: '<footer v-if="display" class="footer-stub" />'
+    emits: ['primary-action', 'open-actions', 'cycle-widget-page', 'plugin-action'],
+    template:
+      '<footer v-if="display" class="footer-stub" :data-focused-widget="focusedWidget?.cardId ?? \'none\'" :data-item-id="item?.id ?? \'none\'" @click="$emit(\'primary-action\')" />'
   },
   CoreBoxRender: {
-    props: ['item'],
-    template: '<div class="row-stub">{{ item.render.basic.title }}</div>'
+    props: ['item', 'active'],
+    emits: ['trigger'],
+    template:
+      '<div class="row-stub" :data-active="active ? \'true\' : \'false\'" @click="$emit(\'trigger\')">{{ item.render.basic.title }}</div>'
   },
   DivisionBoxHeader: { template: '<div />' },
   PrefixPart: { template: '<div />' },
@@ -215,6 +236,8 @@ describe('CoreBox.vue launcher widget strip layout & gating', () => {
     state.searchVal.value = ''
     state.loading.value = false
     state.activeActivations.value = null
+    state.handleExecute.mockReset()
+    state.widgetKeyboardController = null
     state.appSetting.betaFeatures.coreBoxWidgets = false
     state.appSetting.coreBox.widgets = { hidden: false, maskTitles: false, cards: [] }
   })
@@ -293,5 +316,97 @@ describe('CoreBox.vue launcher widget strip layout & gating', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="corebox-widget-row"]').exists()).toBe(false)
     expect(state.appSetting.coreBox.widgets.cards).toHaveLength(2)
+  })
+
+  it('resets focusZone to results and clears widget footer focus when clicking a result in list or grid mode while in widget focus', async () => {
+    state.appSetting.betaFeatures.coreBoxWidgets = true
+    state.appSetting.coreBox.widgets = {
+      hidden: false,
+      maskTitles: false,
+      cards: [{ id: 'c1', source: 'builtin', widgetType: 'cpu-usage', span: 12 }]
+    }
+    const fileItem0 = {
+      id: 'file-0',
+      kind: 'file',
+      source: { id: 'file-provider', type: 'file', name: 'Files' },
+      render: { mode: 'default', basic: { title: 'notes.md' } },
+      meta: { file: { path: '/Users/demo/notes.md' } }
+    } as unknown as TuffItem
+    const fileItem1 = {
+      id: 'file-1',
+      kind: 'file',
+      source: { id: 'file-provider', type: 'file', name: 'Files' },
+      render: { mode: 'default', basic: { title: 'report.pdf' } },
+      meta: { file: { path: '/Users/demo/report.pdf' } }
+    } as unknown as TuffItem
+    const appItem2 = {
+      id: 'app-2',
+      kind: 'app',
+      source: { id: 'app-provider', type: 'app', name: 'Apps' },
+      render: { mode: 'default', basic: { title: 'Calendar' } }
+    } as unknown as TuffItem
+    state.results.value = [fileItem0, fileItem1, appItem2]
+
+    wrapper = mount(CoreBox, { global: { plugins: [router], stubs } })
+    await vi.waitFor(() => {
+      expect(wrapper!.find('[data-testid="corebox-widget-row"]').exists()).toBe(true)
+      expect(wrapper!.find('.footer-stub').exists()).toBe(true)
+    })
+
+    // 1. Enter widget focus in list mode
+    expect(state.widgetKeyboardController?.enterFromResults()).toBe(true)
+    await flushPromises()
+    await nextTick()
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('widgets')
+    expect(wrapper.get('.footer-stub').attributes('data-focused-widget')).toBe('c1')
+
+    // Trigger result list item 1 (file) while in widget focus -> returns to results, highlights item 1, clears widget footer
+    const resultList = wrapper.findComponent({ name: 'CoreBoxResultList' })
+    expect(resultList.props('focus')).toBe(-1)
+    resultList.vm.$emit('trigger', 1, fileItem1)
+    await nextTick()
+
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('results')
+    expect(state.boxOptions.focus).toBe(1)
+    expect(resultList.props('focus')).toBe(1)
+    expect(wrapper.get('.footer-stub').attributes('data-focused-widget')).toBe('none')
+    expect(wrapper.get('.footer-stub').attributes('data-item-id')).toBe('file-1')
+    expect(state.handleExecute).not.toHaveBeenCalled()
+
+    // Footer primary action now targets clicked result file-1 instead of widget
+    await wrapper.get('.footer-stub').trigger('click')
+    expect(state.handleExecute).toHaveBeenCalledWith(fileItem1)
+
+    // 2. Re-enter widget focus while boxOptions.focus is already 1; clicking file-1 again focuses it instead of executing an unhighlighted row
+    state.handleExecute.mockReset()
+    expect(state.widgetKeyboardController?.enterFromResults()).toBe(true)
+    await nextTick()
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('widgets')
+    resultList.vm.$emit('trigger', 1, fileItem1)
+    await nextTick()
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('results')
+    expect(resultList.props('focus')).toBe(1)
+    expect(state.handleExecute).not.toHaveBeenCalled()
+
+    // 3. Switch to BoxGrid mode, enter widget focus, and click a grid item (app-2)
+    state.boxOptions.layout = { mode: 'grid', grid: { columns: 4 } }
+    await nextTick()
+    expect(state.widgetKeyboardController?.enterFromResults()).toBe(true)
+    await nextTick()
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('widgets')
+    expect(wrapper.get('.grid-stub').attributes('data-focus')).toBe('-1')
+    expect(wrapper.get('.footer-stub').attributes('data-focused-widget')).toBe('c1')
+
+    const gridButtons = wrapper.findAll('.grid-item-stub')
+    expect(gridButtons).toHaveLength(3)
+    await gridButtons[2]!.trigger('click')
+    await nextTick()
+
+    expect(state.widgetKeyboardController?.focusZone.value).toBe('results')
+    expect(state.boxOptions.focus).toBe(2)
+    expect(wrapper.get('.grid-stub').attributes('data-focus')).toBe('2')
+    expect(wrapper.get('.footer-stub').attributes('data-focused-widget')).toBe('none')
+    expect(wrapper.get('.footer-stub').attributes('data-item-id')).toBe('app-2')
+    expect(state.handleExecute).toHaveBeenCalledWith(appItem2)
   })
 })

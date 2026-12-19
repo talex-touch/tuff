@@ -5,6 +5,8 @@ import {
   MediaControlService,
   normalizeMediaTrack,
   sanitizeMediaArtworkUrl,
+  WIN_GSMTC_COMMAND_SCRIPTS,
+  WIN_GSMTC_PROBE_SCRIPT,
   type MediaExecFileFn
 } from './media-control-service'
 
@@ -330,6 +332,82 @@ describe('MediaControlService', () => {
       const res2 = await serviceNoPs.probe()
       expect(res2.status).toBe('unavailable')
       expect(res2.reasonCode).toBe('WIN_GSMTC_UNAVAILABLE')
+    })
+
+    it('targets the displayed SourceAppUserModelId on transport commands, shares GetSessions fallback, and returns NO_ACTIVE_PLAYER when displayed session is gone', async () => {
+      // Static PowerShell scripts share Resolve-GsmtcSession (GetSessions fallback + strict target matching)
+      expect(WIN_GSMTC_PROBE_SCRIPT).toContain('function Resolve-GsmtcSession')
+      expect(WIN_GSMTC_PROBE_SCRIPT).toContain('$mgr.GetSessions()')
+      for (const cmd of ['play-pause', 'previous', 'next'] as const) {
+        const script = WIN_GSMTC_COMMAND_SCRIPTS[cmd]
+        expect(script).toContain('function Resolve-GsmtcSession')
+        expect(script).toContain('$env:TUFF_MEDIA_TARGET_AUMID')
+        expect(script).toContain('Resolve-GsmtcSession $mgr $targetAumid $true')
+        expect(script).toContain('$mgr.GetSessions()')
+        expect(script).toContain('"NO_ACTIVE_PLAYER"')
+      }
+
+      const observedEnvs: Array<string | undefined> = []
+      let displayedSessionAlive = true
+      const execFileFn = vi.fn<MediaExecFileFn>(async (file, args, opts) => {
+        expect(file).toBe('powershell.exe')
+        const script = args[args.length - 1] ?? ''
+        if (
+          script.includes('TryTogglePlayPauseAsync') ||
+          script.includes('TrySkipPreviousAsync') ||
+          script.includes('TrySkipNextAsync')
+        ) {
+          observedEnvs.push(opts.env?.TUFF_MEDIA_TARGET_AUMID)
+          if (!displayedSessionAlive) {
+            return { stdout: JSON.stringify({ ok: false, code: 'NO_ACTIVE_PLAYER' }), stderr: '' }
+          }
+          return { stdout: JSON.stringify({ ok: true }), stderr: '' }
+        }
+        return {
+          stdout: JSON.stringify({
+            status: 'ready',
+            activePlayerId: 'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify',
+            track: {
+              playing: true,
+              state: 'playing',
+              title: 'Clair de Lune',
+              artist: 'Claude Debussy'
+            }
+          }),
+          stderr: ''
+        }
+      })
+
+      // 1. Before any probe, no target AUMID is pinned -> env var omitted so GetSessions fallback works
+      const coldService = new MediaControlService({ platform: 'win32', execFileFn })
+      const coldToggle = await coldService.executeCommand('play-pause')
+      expect(coldToggle.ok).toBe(true)
+      expect(observedEnvs[0]).toBeUndefined()
+
+      // 2. After probe displays Spotify, play-pause / previous / next pin TUFF_MEDIA_TARGET_AUMID
+      observedEnvs.length = 0
+      const service = new MediaControlService({ platform: 'win32', execFileFn })
+      const probed = await service.probe()
+      expect(probed.activePlayerId).toBe('SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify')
+
+      expect((await service.executeCommand('play-pause')).ok).toBe(true)
+      expect((await service.executeCommand('previous')).ok).toBe(true)
+      expect((await service.executeCommand('next')).ok).toBe(true)
+      expect(observedEnvs).toEqual([
+        'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify',
+        'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify',
+        'SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify'
+      ])
+
+      // 3. When displayed Spotify session disappears (e.g. another browser session is open), return NO_ACTIVE_PLAYER
+      displayedSessionAlive = false
+      const callCountBefore = execFileFn.mock.calls.length
+      const gone = await service.executeCommand('next')
+      expect(gone.ok).toBe(false)
+      expect(gone.code).toBe('NO_ACTIVE_PLAYER')
+      expect(gone.messageKey).toBe('corebox.widgets.feedback.mediaNoActivePlayer')
+      // Only the command call ran (no erroneous success/re-probe)
+      expect(execFileFn.mock.calls.length).toBe(callCountBefore + 1)
     })
   })
 

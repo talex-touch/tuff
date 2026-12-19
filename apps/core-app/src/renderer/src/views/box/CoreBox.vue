@@ -1151,11 +1151,19 @@ async function handleTogglePin(): Promise<void> {
 }
 
 function handleItemTrigger(index: number, item: TuffItem): void {
+  const wasWidgetFocus = focusZone.value === 'widgets'
+  if (wasWidgetFocus) {
+    widgetKeyboardController.exitToResults()
+    handleWidgetFocusZoneChange('results')
+  }
+
   if (item.kind === 'file') {
-    if (boxOptions.focus !== index) {
+    if (wasWidgetFocus || boxOptions.focus !== index) {
       boxOptions.focus = index
       return
     }
+  } else if (wasWidgetFocus) {
+    boxOptions.focus = index
   }
 
   handleExecute(item)

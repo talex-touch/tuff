@@ -86,7 +86,10 @@ export function createBuiltinLauncherWidgetAdapters(
     createFloatingNotesAdapter(deps.floatingNotes),
     createAiSessionsAdapter({ navigator: deps.navigator, ...deps.aiSessions }),
     createAiUsageAdapter({ navigator: deps.navigator, ...deps.aiUsage }),
-    createAgendaAdapter(deps.agenda),
+    createAgendaAdapter({
+      openExternal: deps.openExternal,
+      ...deps.agenda
+    }),
     createNowPlayingAdapter(deps.nowPlaying),
     createWeatherAdapter({
       localConfigStore,

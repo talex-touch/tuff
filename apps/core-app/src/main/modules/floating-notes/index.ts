@@ -195,6 +195,10 @@ export class FloatingNotesModule extends BaseModule<TalexEvents> {
     return await this.repository.list()
   }
 
+  async listRecentNotes(limit: number): Promise<FloatingNoteSummary[]> {
+    return await this.repository.listRecentSummaries(limit)
+  }
+
   async readNote(id: string): Promise<FloatingNoteDocument | null> {
     const doc = await this.repository.read(id)
     if (doc) {

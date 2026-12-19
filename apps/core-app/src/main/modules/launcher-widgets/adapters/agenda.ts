@@ -19,6 +19,7 @@ import {
   formatMeetingCountdown,
   selectNextMeeting
 } from '../../mac-calendar/meeting-link-extractor'
+import { openValidatedExternalUrl } from '../../../utils/external-url-policy'
 import { sanitizeInlineText } from '../text-utils'
 
 const AGENDA_MAX_VISIBLE_PER_PAGE = 2
@@ -36,7 +37,13 @@ export interface AgendaCalendarBackend {
 
 export interface AgendaAdapterDeps {
   backend?: AgendaCalendarBackend
+  openExternal?: (url: string) => Promise<void>
   now?: () => number
+}
+
+async function defaultOpenExternalUrl(url: string): Promise<void> {
+  const { shell } = await import('electron')
+  await shell.openExternal(url)
 }
 
 function createDefaultAgendaBackend(): AgendaCalendarBackend {
@@ -104,6 +111,7 @@ function sortUpcomingEvents(
 
 export function createAgendaAdapter(deps: AgendaAdapterDeps = {}): LauncherWidgetAdapter<'agenda'> {
   const backend = deps.backend ?? createDefaultAgendaBackend()
+  const openExternal = deps.openExternal ?? defaultOpenExternalUrl
   const now = deps.now ?? Date.now
 
   return defineLauncherWidget({
@@ -262,7 +270,8 @@ export function createAgendaAdapter(deps: AgendaAdapterDeps = {}): LauncherWidge
               {
                 id: 'join-meeting',
                 labelKey: 'corebox.widgets.actions.joinMeeting',
-                icon: 'i-ri-video-chat-line'
+                icon: 'i-ri-video-chat-line',
+                payload: { eventId: focused.id }
               },
               {
                 id: 'copy-meeting-link',
@@ -296,7 +305,11 @@ export function createAgendaAdapter(deps: AgendaAdapterDeps = {}): LauncherWidge
           items
         },
         primaryAction: hasLink
-          ? { id: 'join-meeting', labelKey: 'corebox.widgets.actions.joinMeeting' }
+          ? {
+              id: 'join-meeting',
+              labelKey: 'corebox.widgets.actions.joinMeeting',
+              payload: { eventId: focused.id }
+            }
           : { id: 'refresh', labelKey: 'corebox.widgets.actions.refresh' },
         actions
       }
@@ -311,6 +324,88 @@ export function createAgendaAdapter(deps: AgendaAdapterDeps = {}): LauncherWidge
       }
 
       if (actionId === 'join-meeting') {
+        const eventId =
+          typeof payload?.eventId === 'string' && payload.eventId.trim()
+            ? payload.eventId.trim()
+            : undefined
+
+        if (eventId) {
+          let schedule: MacCalendarResult<CalendarEventItem[]>
+          try {
+            schedule = await backend.getSchedule()
+          } catch {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_READ_FAILED',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+
+          if (!schedule.ok) {
+            return {
+              ok: false,
+              code: schedule.reasonCode ?? 'JOIN_FAILED',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+
+          const upcoming = sortUpcomingEvents(schedule.data, now())
+          const targetEvent = upcoming.find((event) => event.id === eventId)
+          const rawUrl = targetEvent?.meetingLink?.url
+          if (!rawUrl) {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_NO_MEETING_LINK',
+              messageKey: 'corebox.widgets.feedback.noMeetingLink'
+            }
+          }
+
+          let parsed: URL
+          try {
+            parsed = new URL(rawUrl.trim())
+          } catch {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_URL_INVALID_URL',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_URL_BLOCKED_PROTOCOL',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+          if (parsed.username || parsed.password) {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_URL_CREDENTIALS_DISALLOWED',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+
+          try {
+            const decision = await openValidatedExternalUrl(parsed.toString(), {
+              opener: openExternal
+            })
+            if (!decision.allowed) {
+              return {
+                ok: false,
+                code: 'MAC_CALENDAR_URL_BLOCKED',
+                messageKey: 'corebox.widgets.feedback.actionFailed'
+              }
+            }
+            return { ok: true, closeCoreBox: true }
+          } catch {
+            return {
+              ok: false,
+              code: 'MAC_CALENDAR_OPEN_URL_FAILED',
+              messageKey: 'corebox.widgets.feedback.actionFailed'
+            }
+          }
+        }
+
         const result = await backend.joinNextMeeting()
         if (result.ok) {
           return { ok: true, closeCoreBox: true }

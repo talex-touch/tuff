@@ -106,12 +106,30 @@ export class QuickOpsSessionManager {
     const session = this.sessions.get('keep-awake')
     if (!session?.expiresAt) return null
 
-    this.rescheduleSession(session, session.expiresAt + Math.max(1_000, durationMs))
+    const extraMs = Math.max(1_000, durationMs)
+    this.rescheduleSession(session, session.expiresAt + extraMs, extraMs)
     quickOpsLog.info('QuickOps keep-awake session extended', {
       meta: {
         kind: session.kind,
         sessionId: session.id,
-        durationMs
+        durationMs: extraMs
+      }
+    })
+    this.emitSessionChange()
+    return session
+  }
+
+  extendSystemAwake(durationMs: number): QuickOpsSession | null {
+    const session = this.sessions.get('system-awake')
+    if (!session?.expiresAt) return null
+
+    const extraMs = Math.max(1_000, durationMs)
+    this.rescheduleSession(session, session.expiresAt + extraMs, extraMs)
+    quickOpsLog.info('QuickOps system-awake session extended', {
+      meta: {
+        kind: session.kind,
+        sessionId: session.id,
+        durationMs: extraMs
       }
     })
     this.emitSessionChange()
@@ -130,15 +148,15 @@ export class QuickOpsSessionManager {
     const session = this.sessions.get('timer')
     if (!session) return null
 
+    const extraMs = Math.max(1_000, durationMs)
     if (session.pausedAt) {
-      const extraMs = Math.max(1_000, durationMs)
       session.durationMs += extraMs
       session.remainingMs = Math.max(1_000, (session.remainingMs ?? 0) + extraMs)
       quickOpsLog.info('QuickOps timer session extended', {
         meta: {
           kind: session.kind,
           sessionId: session.id,
-          durationMs
+          durationMs: extraMs
         }
       })
       this.emitSessionChange()
@@ -147,12 +165,12 @@ export class QuickOpsSessionManager {
 
     if (!session.expiresAt) return null
 
-    this.rescheduleSession(session, session.expiresAt + Math.max(1_000, durationMs), durationMs)
+    this.rescheduleSession(session, session.expiresAt + extraMs, extraMs)
     quickOpsLog.info('QuickOps timer session extended', {
       meta: {
         kind: session.kind,
         sessionId: session.id,
-        durationMs
+        durationMs: extraMs
       }
     })
     this.emitSessionChange()
@@ -196,6 +214,43 @@ export class QuickOpsSessionManager {
         ? session.pomodoro.breakDurationMs
         : (session?.pomodoro?.focusDurationMs ?? DEFAULT_POMODORO_DURATION_MS)
     return this.resumeCountdown('pomodoro', defaultDurationMs)
+  }
+
+  extendPomodoro(durationMs: number): QuickOpsSession | null {
+    const session = this.sessions.get('pomodoro')
+    if (!session) return null
+
+    const extraMs = Math.max(1_000, durationMs)
+    if (session.pausedAt) {
+      session.durationMs += extraMs
+      session.remainingMs = Math.max(1_000, (session.remainingMs ?? 0) + extraMs)
+      quickOpsLog.info('QuickOps pomodoro session extended', {
+        meta: {
+          kind: session.kind,
+          sessionId: session.id,
+          phase: session.pomodoro?.phase,
+          cycle: session.pomodoro?.cycle,
+          durationMs: extraMs
+        }
+      })
+      this.emitSessionChange()
+      return session
+    }
+
+    if (!session.expiresAt) return null
+
+    this.rescheduleSession(session, session.expiresAt + extraMs, extraMs)
+    quickOpsLog.info('QuickOps pomodoro session extended', {
+      meta: {
+        kind: session.kind,
+        sessionId: session.id,
+        phase: session.pomodoro?.phase,
+        cycle: session.pomodoro?.cycle,
+        durationMs: extraMs
+      }
+    })
+    this.emitSessionChange()
+    return session
   }
 
   startScreenClean(

@@ -426,6 +426,7 @@ describe('createNowPlayingAdapter', () => {
         readLayout: () => layout,
         writeLayout: (next) => {
           layout = next
+          return true
         }
       },
       pushSink: {

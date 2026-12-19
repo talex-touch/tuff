@@ -57,7 +57,7 @@ const HARDWARE_METRICS_WIDGET_TYPES = new Set<string>([
 export interface LauncherWidgetSettingsStore {
   isEnabled: () => boolean
   readLayout: () => CoreBoxWidgetsSetting
-  writeLayout: (nextLayout: CoreBoxWidgetsSetting) => void
+  writeLayout: (nextLayout: CoreBoxWidgetsSetting) => boolean
 }
 
 export interface LauncherWidgetPushSink {
@@ -152,6 +152,7 @@ export class LauncherWidgetCoordinator {
   private generation = 0
   private layoutRevision = 0
   private visibilityEpoch = 0
+  private lastMaskTitles: boolean | null = null
   private disposed = false
 
   constructor(deps: LauncherWidgetCoordinatorDeps) {
@@ -326,8 +327,19 @@ export class LauncherWidgetCoordinator {
       return
     }
     const layout = this.readNormalizedLayout()
+    const nextMask = layout.maskTitles === true
+    const forceRefreshIds = new Set<string>()
+    if (this.lastMaskTitles !== null && this.lastMaskTitles !== nextMask) {
+      for (const card of layout.cards) {
+        if (this.adapters.get(card.widgetType)?.supportsPrivacyMask) {
+          this.lastSnapshots.delete(card.id)
+          forceRefreshIds.add(card.id)
+        }
+      }
+    }
+    this.lastMaskTitles = nextMask
     this.pruneSnapshotsForLayout(layout)
-    this.reconcilePolling(false)
+    this.reconcilePolling(false, forceRefreshIds.size > 0 ? forceRefreshIds : undefined)
   }
 
   /**
@@ -369,11 +381,20 @@ export class LauncherWidgetCoordinator {
 
     const snapshots: Record<string, LauncherWidgetSnapshot> = {}
     const activeCards = this.resolveActiveCards(layout)
+    const maskTitles = layout.maskTitles === true
+    this.lastMaskTitles = maskTitles
     for (const card of activeCards) {
       const cached = this.lastSnapshots.get(card.id)
-      if (cached && cached.widgetType === card.widgetType) {
-        snapshots[card.id] = cached
+      if (!cached || cached.widgetType !== card.widgetType) continue
+      if (
+        maskTitles &&
+        this.adapters.get(card.widgetType)?.supportsPrivacyMask &&
+        cached.masked !== true
+      ) {
+        this.lastSnapshots.delete(card.id)
+        continue
       }
+      snapshots[card.id] = cached
     }
 
     return {
@@ -488,6 +509,8 @@ export class LauncherWidgetCoordinator {
 
     let nextLayout: CoreBoxWidgetsSetting
     const cardsToInvalidate = new Set<string>()
+    const timersToClear = new Set<string>()
+    const stateToDelete = new Set<string>()
     let invalidatePrivacyCards = false
 
     switch (request.op) {
@@ -555,12 +578,11 @@ export class LauncherWidgetCoordinator {
             messageKey: mutation.messageKey
           }
         }
-        this.clearCardTimer(request.targetCardId)
+        timersToClear.add(request.targetCardId)
         if (id !== request.targetCardId) {
-          this.clearCardTimer(id)
+          timersToClear.add(id)
         }
-        this.lastSnapshots.delete(request.targetCardId)
-        this.pageIndices.delete(request.targetCardId)
+        stateToDelete.add(request.targetCardId)
         nextLayout = { ...current, cards: mutation.cards }
         cardsToInvalidate.add(id)
         break
@@ -576,9 +598,8 @@ export class LauncherWidgetCoordinator {
             messageKey: mutation.messageKey
           }
         }
-        this.clearCardTimer(request.cardId)
-        this.lastSnapshots.delete(request.cardId)
-        this.pageIndices.delete(request.cardId)
+        timersToClear.add(request.cardId)
+        stateToDelete.add(request.cardId)
         nextLayout = { ...current, cards: mutation.cards }
         break
       }
@@ -678,8 +699,22 @@ export class LauncherWidgetCoordinator {
     }
 
     const normalized = normalizeCoreBoxWidgetsSetting(nextLayout, catalog)
-    this.settingsStore.writeLayout(normalized)
+    if (!this.persistLayout(normalized)) {
+      return {
+        ok: false,
+        layout: current,
+        reasonCode: 'STORAGE_WRITE_FAILED',
+        messageKey: 'corebox.widgets.feedback.actionFailed'
+      }
+    }
 
+    for (const timerId of timersToClear) {
+      this.clearCardTimer(timerId)
+    }
+    for (const deletedId of stateToDelete) {
+      this.lastSnapshots.delete(deletedId)
+      this.pageIndices.delete(deletedId)
+    }
     for (const cardId of cardsToInvalidate) {
       this.lastSnapshots.delete(cardId)
     }
@@ -691,6 +726,7 @@ export class LauncherWidgetCoordinator {
         }
       }
     }
+    this.lastMaskTitles = normalized.maskTitles === true
     this.pruneSnapshotsForLayout(normalized)
 
     this.layoutRevision += 1
@@ -731,10 +767,26 @@ export class LauncherWidgetCoordinator {
       { ...current, cards: mutation.cards },
       catalog
     )
-    this.settingsStore.writeLayout(normalized)
+    if (!this.persistLayout(normalized)) {
+      return {
+        ok: false,
+        layout: current,
+        reasonCode: 'STORAGE_WRITE_FAILED',
+        messageKey: 'corebox.widgets.feedback.actionFailed'
+      }
+    }
     this.layoutRevision += 1
     this.pushSink?.pushLayoutChanged({ layout: normalized, revision: this.layoutRevision })
     return { ok: true, layout: normalized }
+  }
+
+  private persistLayout(nextLayout: CoreBoxWidgetsSetting): boolean {
+    try {
+      return this.settingsStore.writeLayout(nextLayout) === true
+    } catch (error) {
+      coordLog.warn('Launcher widget layout writeLayout threw', { error })
+      return false
+    }
   }
 
   async dispose(): Promise<void> {

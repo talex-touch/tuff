@@ -91,6 +91,7 @@ export type LauncherWidgetLayoutReasonCode
     | 'DUPLICATE_CARD_ID'
     | 'AT_BOUNDARY'
     | 'INVALID_SETTINGS'
+    | 'STORAGE_WRITE_FAILED'
 
 const SPAN_SET = new Set<number>(LAUNCHER_WIDGET_SPANS)
 const BUILTIN_TYPE_SET = new Set<string>(BUILTIN_LAUNCHER_WIDGET_TYPES)

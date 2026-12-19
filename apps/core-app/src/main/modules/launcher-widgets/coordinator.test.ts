@@ -32,11 +32,14 @@ import {
 function createMemorySettingsStore(initial: {
   enabled?: boolean
   layout?: CoreBoxWidgetsSetting
+  failWrite?: boolean | 'throw'
 }): LauncherWidgetSettingsStore & {
   setEnabled: (next: boolean) => void
+  setFailWrite: (next: boolean | 'throw') => void
   getState: () => CoreBoxWidgetsSetting
 } {
   let enabled = initial.enabled ?? true
+  let failWrite: boolean | 'throw' = initial.failWrite ?? false
   let layout: CoreBoxWidgetsSetting = initial.layout ?? {
     hidden: false,
     maskTitles: false,
@@ -47,10 +50,20 @@ function createMemorySettingsStore(initial: {
     isEnabled: () => enabled,
     readLayout: () => layout,
     writeLayout: (next) => {
+      if (failWrite === 'throw') {
+        throw new Error('simulated disk full')
+      }
+      if (failWrite) {
+        return false
+      }
       layout = next
+      return true
     },
     setEnabled: (next) => {
       enabled = next
+    },
+    setFailWrite: (next) => {
+      failWrite = next
     },
     getState: () => layout
   }
@@ -758,5 +771,116 @@ describe('LauncherWidgetCoordinator', () => {
     await coordinator.dispose()
     expect(disposeMedia).toHaveBeenCalledTimes(1)
     expect(coordinator.getActiveTimerCount()).toBe(0)
+  })
+
+  it('keeps layout, timers, snapshots, and revision intact when writeLayout fails or throws in handleUpdateLayout and moveCard', async () => {
+    const store = createMemorySettingsStore({
+      enabled: true,
+      layout: {
+        hidden: false,
+        maskTitles: false,
+        cards: [
+          { id: 'c1', source: 'builtin', widgetType: 'world-clocks', span: 6 },
+          { id: 'c2', source: 'builtin', widgetType: 'floating-notes', span: 6 }
+        ]
+      }
+    })
+    const layoutEvents: LauncherWidgetLayoutChangedPayload[] = []
+    const clocksAdapter: LauncherWidgetAdapter = defineLauncherWidget({
+      widgetType: 'world-clocks',
+      refreshIntervalMs: 10_000,
+      readSnapshot(ctx) {
+        return {
+          cardId: ctx.cardId,
+          widgetType: 'world-clocks',
+          status: 'ready',
+          updatedAt: 1_000,
+          body: {
+            kind: 'clocks',
+            items: [{ id: 'utc', city: 'UTC', timeZone: 'UTC', timeText: '12:00' }]
+          }
+        }
+      }
+    })
+    const notesAdapter: LauncherWidgetAdapter = defineLauncherWidget({
+      widgetType: 'floating-notes',
+      refreshIntervalMs: 10_000,
+      readSnapshot(ctx) {
+        return {
+          cardId: ctx.cardId,
+          widgetType: 'floating-notes',
+          status: 'ready',
+          updatedAt: 1_000,
+          body: {
+            kind: 'list',
+            items: [{ id: 'n1', title: 'Draft Note' }]
+          }
+        }
+      }
+    })
+
+    const coordinator = new LauncherWidgetCoordinator({
+      adapters: [clocksAdapter, notesAdapter],
+      settingsStore: store,
+      pushSink: {
+        pushSnapshot: vi.fn(),
+        pushLayoutChanged: (p) => layoutEvents.push(p)
+      }
+    })
+
+    coordinator.setNativeVisibility(true)
+    coordinator.handleSubscribe({
+      visible: true,
+      activeCardIds: ['c1', 'c2'],
+      pageIndices: { c1: 1 }
+    })
+    await vi.advanceTimersByTimeAsync(10)
+
+    expect(coordinator.getActiveTimerCount()).toBe(2)
+    expect(coordinator.getCachedSnapshot('c1')).toBeDefined()
+    expect(coordinator.getCachedSnapshot('c2')).toBeDefined()
+
+    // 1. Storage write returns false -> remove, replace, set-hidden, and moveCard MUST fail cleanly without mutating state
+    store.setFailWrite(true)
+
+    const removeFail = coordinator.handleUpdateLayout({ op: 'remove', cardId: 'c1' })
+    expect(removeFail).toEqual({
+      ok: false,
+      layout: store.getState(),
+      reasonCode: 'STORAGE_WRITE_FAILED',
+      messageKey: 'corebox.widgets.feedback.actionFailed'
+    })
+    expect(coordinator.getActiveTimerCount()).toBe(2)
+    expect(coordinator.getCachedSnapshot('c1')).toBeDefined()
+
+    const replaceFail = coordinator.handleUpdateLayout({
+      op: 'replace',
+      targetCardId: 'c1',
+      id: 'c1-new',
+      widgetType: 'floating-notes'
+    })
+    expect(replaceFail.ok).toBe(false)
+    expect(replaceFail.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(coordinator.getActiveTimerCount()).toBe(2)
+    expect(coordinator.getCachedSnapshot('c1')).toBeDefined()
+
+    const hideFail = coordinator.handleUpdateLayout({ op: 'set-hidden', hidden: true })
+    expect(hideFail.ok).toBe(false)
+    expect(hideFail.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(coordinator.getActiveTimerCount()).toBe(2)
+
+    const moveFail = coordinator.moveCard('c1', 'right')
+    expect(moveFail.ok).toBe(false)
+    expect(moveFail.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(moveFail.layout.cards.map((c) => c.id)).toEqual(['c1', 'c2'])
+
+    // 2. Storage write throws -> also caught cleanly and returns STORAGE_WRITE_FAILED
+    store.setFailWrite('throw')
+    const throwFail = coordinator.moveCard('c1', 'right')
+    expect(throwFail.ok).toBe(false)
+    expect(throwFail.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(layoutEvents).toHaveLength(0)
+
+    await coordinator.dispose()
   })
 })

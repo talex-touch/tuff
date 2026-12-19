@@ -192,6 +192,24 @@ describe('Built-in Launcher Widget Adapters', () => {
         }
         return active
       },
+      extendPomodoro: (extraMs: number) => {
+        if (!active) return null
+        if (active.pausedAt) {
+          active = {
+            ...active,
+            durationMs: active.durationMs + extraMs,
+            remainingMs: (active.remainingMs ?? 0) + extraMs
+          }
+          return active
+        }
+        if (!active.expiresAt) return null
+        active = {
+          ...active,
+          durationMs: active.durationMs + extraMs,
+          expiresAt: active.expiresAt + extraMs
+        }
+        return active
+      },
       stopPomodoro: () => {
         active = null
         return true
@@ -199,10 +217,13 @@ describe('Built-in Launcher Widget Adapters', () => {
       startTimer: vi.fn() as never,
       pauseTimer: vi.fn(() => null),
       resumeTimer: vi.fn(() => null),
+      extendTimer: vi.fn(() => null),
       stopTimer: vi.fn(() => false),
       startKeepAwake: vi.fn() as never,
+      extendKeepAwake: vi.fn(() => null),
       stopKeepAwake: vi.fn(() => false),
       startSystemAwake: vi.fn() as never,
+      extendSystemAwake: vi.fn(() => null),
       stopSystemAwake: vi.fn(() => false),
       pauseStopwatch: vi.fn(() => null),
       resumeStopwatch: vi.fn(() => null),
@@ -813,5 +834,281 @@ describe('Built-in Launcher Widget Adapters', () => {
       expect(agendaSnap.body.items[1]?.title).toBe('evt-empty-cal')
       expect(agendaSnap.body.items[1]?.calendarName).toBeUndefined()
     }
+  })
+
+  it('agenda: joins the focused page meeting by exact eventId via openValidatedExternalUrl and never falls back to a different meeting', async () => {
+    const nowMs = Date.UTC(2026, 11, 19, 14, 0, 0)
+    const openedUrls: string[] = []
+    const joinNextMeeting = vi.fn(async () => ({
+      ok: true,
+      url: 'https://zoom.us/j/111111111',
+      platform: 'zoom' as const
+    }))
+    let events = [
+      {
+        id: 'evt-a',
+        title: 'Event A (Page 0)',
+        calendarName: 'Work',
+        startMs: nowMs + 10 * 60_000,
+        endMs: nowMs + 40 * 60_000,
+        isAllDay: false,
+        meetingLink: {
+          url: 'https://zoom.us/j/111111111',
+          platform: 'zoom' as const,
+          label: 'Zoom'
+        }
+      },
+      {
+        id: 'evt-b',
+        title: 'Event B (Page 1)',
+        calendarName: 'Work',
+        startMs: nowMs + 60 * 60_000,
+        endMs: nowMs + 120 * 60_000,
+        isAllDay: false,
+        meetingLink: {
+          url: 'https://meet.google.com/bbb-cccc-ddd',
+          platform: 'google-meet' as const,
+          label: 'Google Meet'
+        }
+      },
+      {
+        id: 'evt-unsafe',
+        title: 'Unsafe Link Event',
+        calendarName: 'Work',
+        startMs: nowMs + 180 * 60_000,
+        endMs: nowMs + 210 * 60_000,
+        isAllDay: false,
+        meetingLink: {
+          url: 'javascript:alert(1)',
+          platform: 'other' as const,
+          label: 'Unsafe'
+        }
+      }
+    ]
+
+    const adapter = createAgendaAdapter({
+      now: () => nowMs,
+      openExternal: async (url) => {
+        openedUrls.push(url)
+      },
+      backend: {
+        getSchedule: async () => ({
+          ok: true,
+          status: 'supported',
+          cached: false,
+          fetchedAt: nowMs,
+          data: events
+        }),
+        joinNextMeeting,
+        copyMeetingLink: vi.fn(async () => ({ ok: true })),
+        openPrivacySettings: vi.fn(async () => ({ ok: true })),
+        enableCalendar: vi.fn()
+      }
+    })
+
+    // Page 1 focuses evt-b: BOTH primaryAction and actions join descriptor carry payload.eventId = 'evt-b'
+    const page1 = await adapter.readSnapshot(
+      makeCtx('agenda', { platform: 'darwin', pageIndex: 1 })
+    )
+    expect(validateLauncherWidgetSnapshot(page1).ok).toBe(true)
+    expect(page1.primaryAction).toMatchObject({
+      id: 'join-meeting',
+      payload: { eventId: 'evt-b' }
+    })
+    expect(page1.actions?.find((a) => a.id === 'join-meeting')?.payload).toEqual({
+      eventId: 'evt-b'
+    })
+
+    // Joining page 1 opens evt-b's Google Meet link directly, NOT evt-a via joinNextMeeting()
+    const joinB = await adapter.invokeAction(
+      makeCtx('agenda', { platform: 'darwin', pageIndex: 1 }),
+      'join-meeting',
+      page1.primaryAction?.payload
+    )
+    expect(joinB.ok).toBe(true)
+    expect(joinB.closeCoreBox).toBe(true)
+    expect(openedUrls).toEqual(['https://meet.google.com/bbb-cccc-ddd'])
+    expect(joinNextMeeting).not.toHaveBeenCalled()
+
+    // Disallowed URL protocol fails closed without invoking openExternal
+    const unsafeJoin = await adapter.invokeAction(
+      makeCtx('agenda', { platform: 'darwin' }),
+      'join-meeting',
+      { eventId: 'evt-unsafe' }
+    )
+    expect(unsafeJoin.ok).toBe(false)
+    expect(openedUrls).toHaveLength(1)
+
+    // If evt-b disappeared from the schedule, MUST return ok: false instead of joining evt-a
+    events = [events[0]!]
+    const disappearedJoin = await adapter.invokeAction(
+      makeCtx('agenda', { platform: 'darwin' }),
+      'join-meeting',
+      { eventId: 'evt-b' }
+    )
+    expect(disappearedJoin.ok).toBe(false)
+    expect(disappearedJoin.code).toBe('MAC_CALENDAR_NO_MEETING_LINK')
+    expect(disappearedJoin.messageKey).toBe('corebox.widgets.feedback.noMeetingLink')
+    expect(openedUrls).toHaveLength(1)
+    expect(joinNextMeeting).not.toHaveBeenCalled()
+  })
+
+  it('floating-notes: uses bounded listRecentNotes(limit) when available instead of full listNotes()', async () => {
+    const listNotes = vi.fn(async () => [])
+    const listRecentNotes = vi.fn(async (limit: number) => [
+      {
+        id: 'recent-1',
+        fileName: 'recent-1.md',
+        title: `Bounded Top ${limit}`,
+        excerpt: 'Fast summary',
+        updatedAt: 190_000,
+        mtimeMs: 190_000,
+        byteLength: 42
+      }
+    ])
+
+    const adapter = createFloatingNotesAdapter({
+      now: () => 200_000,
+      backend: {
+        listNotes,
+        listRecentNotes,
+        showWindow: vi.fn(async () => undefined)
+      }
+    })
+
+    const snap = await adapter.readSnapshot(makeCtx('floating-notes'))
+    expect(validateLauncherWidgetSnapshot(snap).ok).toBe(true)
+    expect(listRecentNotes).toHaveBeenCalledWith(8)
+    expect(listNotes).not.toHaveBeenCalled()
+    if (snap.body.kind === 'list') {
+      expect(snap.body.items[0]?.title).toBe('Bounded Top 8')
+    }
+  })
+
+  it('quick-ops-sessions: enforces exact sessionId matching on stale sessions and extends Pomodoro breaks in place', async () => {
+    const nowMs = 500_000
+    let sessions: QuickOpsSession[] = [
+      {
+        id: 'quick-ops:pomodoro:cycle2-break',
+        kind: 'pomodoro',
+        startedAt: nowMs - 60_000,
+        durationMs: 5 * 60_000,
+        pausedAt: nowMs - 10_000,
+        remainingMs: 4 * 60_000,
+        pomodoro: {
+          mode: 'cycle',
+          phase: 'break',
+          cycle: 2,
+          totalCycles: 4,
+          focusDurationMs: 25 * 60_000,
+          breakDurationMs: 5 * 60_000
+        }
+      }
+    ]
+
+    const startPomodoro = vi.fn(() => {
+      throw new Error('extend-5m must never restart Pomodoro via startPomodoro')
+    })
+    const pauseTimer = vi.fn(() => null)
+    const stopTimer = vi.fn(() => true)
+    let allowExtend = true
+    const extendPomodoro = vi.fn((extraMs: number) => {
+      if (!allowExtend) return null
+      const current = sessions.find((s) => s.kind === 'pomodoro')
+      if (!current) return null
+      const updated: QuickOpsSession = {
+        ...current,
+        durationMs: current.durationMs + extraMs,
+        remainingMs: (current.remainingMs ?? 0) + extraMs
+      }
+      sessions = [updated]
+      return updated
+    })
+
+    const backend: QuickOpsSessionsBackend = {
+      listSessions: () => sessions,
+      startPomodoro,
+      pausePomodoro: vi.fn(() => null),
+      resumePomodoro: vi.fn(() => null),
+      extendPomodoro,
+      stopPomodoro: vi.fn(() => true),
+      startTimer: vi.fn() as never,
+      pauseTimer,
+      resumeTimer: vi.fn(() => null),
+      extendTimer: vi.fn(() => null),
+      stopTimer,
+      startKeepAwake: vi.fn() as never,
+      extendKeepAwake: vi.fn(() => null),
+      stopKeepAwake: vi.fn(() => false),
+      startSystemAwake: vi.fn() as never,
+      extendSystemAwake: vi.fn(() => null),
+      stopSystemAwake: vi.fn(() => false),
+      pauseStopwatch: vi.fn(() => null),
+      resumeStopwatch: vi.fn(() => null),
+      resetStopwatch: vi.fn(() => false)
+    }
+
+    const adapter = createQuickOpsSessionsAdapter({ backend, now: () => nowMs })
+    const snap = await adapter.readSnapshot(makeCtx('quick-ops-sessions'))
+    expect(validateLauncherWidgetSnapshot(snap).ok).toBe(true)
+
+    // Every per-session action descriptor carries the exact session.id
+    expect(snap.primaryAction?.payload).toEqual({
+      sessionId: 'quick-ops:pomodoro:cycle2-break',
+      kind: 'pomodoro'
+    })
+    for (const actionId of ['resume', 'extend-5m', 'stop']) {
+      expect(snap.actions?.find((a) => a.id === actionId)?.payload).toEqual({
+        sessionId: 'quick-ops:pomodoro:cycle2-break',
+        kind: 'pomodoro'
+      })
+    }
+
+    // In-place Pomodoro break extend preserves sessionId, break phase, cycle 2, and paused state
+    const extended = await adapter.invokeAction(
+      makeCtx('quick-ops-sessions'),
+      'extend-5m',
+      snap.actions?.find((a) => a.id === 'extend-5m')?.payload
+    )
+    expect(extended.ok).toBe(true)
+    expect(extendPomodoro).toHaveBeenCalledWith(5 * 60_000)
+    expect(startPomodoro).not.toHaveBeenCalled()
+    expect(sessions[0]?.id).toBe('quick-ops:pomodoro:cycle2-break')
+    expect(sessions[0]?.pausedAt).toBe(nowMs - 10_000)
+    expect(sessions[0]?.pomodoro?.phase).toBe('break')
+    expect(sessions[0]?.pomodoro?.cycle).toBe(2)
+    expect(sessions[0]?.remainingMs).toBe(9 * 60_000)
+
+    // If backend extend returns null, adapter MUST report ok: false
+    allowExtend = false
+    const failedExtend = await adapter.invokeAction(makeCtx('quick-ops-sessions'), 'extend-5m', {
+      sessionId: 'quick-ops:pomodoro:cycle2-break',
+      kind: 'pomodoro'
+    })
+    expect(failedExtend.ok).toBe(false)
+    expect(failedExtend.code).toBe('EXTEND_FAILED')
+
+    // Session expires and a different session (timer) becomes active -> stale sessionId MUST be rejected
+    sessions = [
+      {
+        id: 'quick-ops:timer:different',
+        kind: 'timer',
+        startedAt: nowMs,
+        durationMs: 10 * 60_000,
+        expiresAt: nowMs + 10 * 60_000
+      }
+    ]
+    for (const actionId of ['pause', 'resume', 'extend-5m', 'stop']) {
+      const staleRes = await adapter.invokeAction(makeCtx('quick-ops-sessions'), actionId, {
+        sessionId: 'quick-ops:pomodoro:cycle2-break',
+        kind: 'pomodoro'
+      })
+      expect(staleRes.ok).toBe(false)
+      expect(staleRes.code).toBe('SESSION_NOT_FOUND')
+    }
+    expect(pauseTimer).not.toHaveBeenCalled()
+    expect(stopTimer).not.toHaveBeenCalled()
+    expect(sessions).toHaveLength(1)
+    expect(sessions[0]?.id).toBe('quick-ops:timer:different')
   })
 })

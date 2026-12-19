@@ -33,14 +33,18 @@ export interface QuickOpsSessionsBackend {
   ) => QuickOpsSession
   pausePomodoro: () => QuickOpsSession | null
   resumePomodoro: () => QuickOpsSession | null
+  extendPomodoro: (durationMs: number) => QuickOpsSession | null
   stopPomodoro: (reason?: string) => boolean
   startTimer: (durationMs?: number) => QuickOpsSession
   pauseTimer: () => QuickOpsSession | null
   resumeTimer: () => QuickOpsSession | null
+  extendTimer: (durationMs: number) => QuickOpsSession | null
   stopTimer: (reason?: string) => boolean
   startKeepAwake: (durationMs?: number) => QuickOpsSession
+  extendKeepAwake: (durationMs: number) => QuickOpsSession | null
   stopKeepAwake: (reason?: string) => boolean
   startSystemAwake: (durationMs?: number) => QuickOpsSession
+  extendSystemAwake: (durationMs: number) => QuickOpsSession | null
   stopSystemAwake: (reason?: string) => boolean
   pauseStopwatch: () => QuickOpsSession | null
   resumeStopwatch: () => QuickOpsSession | null
@@ -149,6 +153,7 @@ function buildQuickOpsSnapshot(
         ? 'corebox.widgets.labels.paused'
         : 'corebox.widgets.labels.running'
 
+  const sessionPayload = { sessionId: session.id, kind: session.kind }
   const actions: LauncherWidgetActionDescriptor[] = []
   if (canPauseResume) {
     actions.push({
@@ -157,7 +162,7 @@ function buildQuickOpsSnapshot(
         ? 'corebox.widgets.actions.resumeSession'
         : 'corebox.widgets.actions.pauseSession',
       icon: isPaused ? 'i-ri-play-circle-line' : 'i-ri-pause-circle-line',
-      payload: { kind: session.kind }
+      payload: { ...sessionPayload }
     })
   }
   if (canExtend) {
@@ -165,7 +170,7 @@ function buildQuickOpsSnapshot(
       id: 'extend-5m',
       labelKey: 'corebox.widgets.actions.extendSession5m',
       icon: 'i-ri-add-circle-line',
-      payload: { kind: session.kind }
+      payload: { ...sessionPayload }
     })
   }
   actions.push({
@@ -173,7 +178,7 @@ function buildQuickOpsSnapshot(
     labelKey: 'corebox.widgets.actions.stopSession',
     icon: 'i-ri-stop-circle-line',
     destructive: true,
-    payload: { kind: session.kind }
+    payload: { ...sessionPayload }
   })
   if (!sessions.some((item) => item.kind === 'keep-awake')) {
     actions.push({
@@ -205,7 +210,7 @@ function buildQuickOpsSnapshot(
     primaryAction: {
       id: primaryActionId,
       labelKey: primaryLabelKey,
-      payload: { kind: session.kind }
+      payload: { ...sessionPayload }
     },
     actions
   }
@@ -241,13 +246,26 @@ export function createQuickOpsSessionsAdapter(
     },
     invokeAction(ctx, actionId, payload) {
       const sessions = backend.listSessions().filter(isTrackableSession)
+      const requestedSessionId =
+        typeof payload?.sessionId === 'string' && payload.sessionId.trim()
+          ? payload.sessionId.trim()
+          : undefined
       const requestedKind =
         typeof payload?.kind === 'string' ? (payload.kind as QuickOpsSessionKind) : undefined
       const pageIdx =
         sessions.length > 0 ? Math.abs(Math.floor(ctx.pageIndex)) % sessions.length : 0
-      const target =
-        (requestedKind ? sessions.find((item) => item.kind === requestedKind) : undefined) ??
-        sessions[pageIdx]
+
+      let target: QuickOpsSession | undefined
+      if (requestedSessionId) {
+        target = sessions.find((item) => item.id === requestedSessionId)
+        if (target && requestedKind && target.kind !== requestedKind) {
+          target = undefined
+        }
+      } else {
+        target =
+          (requestedKind ? sessions.find((item) => item.kind === requestedKind) : undefined) ??
+          sessions[pageIdx]
+      }
 
       if (actionId === 'start-pomodoro') {
         backend.startPomodoro(DEFAULT_POMODORO_DURATION_MS)
@@ -270,8 +288,9 @@ export function createQuickOpsSessionsAdapter(
       if (!target) {
         return {
           ok: false,
-          code: 'NO_ACTIVE_SESSION',
-          messageKey: 'corebox.widgets.feedback.actionUnavailable'
+          code: requestedSessionId ? 'SESSION_NOT_FOUND' : 'NO_ACTIVE_SESSION',
+          messageKey: 'corebox.widgets.feedback.actionUnavailable',
+          snapshot: buildQuickOpsSnapshot(ctx, backend, now())
         }
       }
 
@@ -284,7 +303,7 @@ export function createQuickOpsSessionsAdapter(
               : target.kind === 'stopwatch'
                 ? backend.pauseStopwatch()
                 : null
-        if (!paused) {
+        if (!paused || paused.id !== target.id) {
           return {
             ok: false,
             code: 'PAUSE_UNAVAILABLE',
@@ -307,7 +326,7 @@ export function createQuickOpsSessionsAdapter(
               : target.kind === 'stopwatch'
                 ? backend.resumeStopwatch()
                 : null
-        if (!resumed) {
+        if (!resumed || resumed.id !== target.id) {
           return {
             ok: false,
             code: 'RESUME_UNAVAILABLE',
@@ -322,33 +341,29 @@ export function createQuickOpsSessionsAdapter(
       }
 
       if (actionId === 'extend-5m') {
-        const currentRemaining = getSessionDisplayDurationMs(target)
-        const nextDurationMs = Math.max(1_000, currentRemaining + EXTEND_FIVE_MINUTES_MS)
-        const wasPaused = Boolean(target.pausedAt)
-
+        let extended: QuickOpsSession | null = null
         if (target.kind === 'timer') {
-          backend.startTimer(nextDurationMs)
-          if (wasPaused) backend.pauseTimer()
+          extended = backend.extendTimer(EXTEND_FIVE_MINUTES_MS)
         } else if (target.kind === 'pomodoro') {
-          const state = target.pomodoro
-          backend.startPomodoro(
-            nextDurationMs,
-            state?.mode,
-            state?.breakDurationMs,
-            state?.totalCycles,
-            state?.longBreakDurationMs,
-            state?.longBreakEveryCycles
-          )
-          if (wasPaused) backend.pausePomodoro()
+          extended = backend.extendPomodoro(EXTEND_FIVE_MINUTES_MS)
         } else if (target.kind === 'keep-awake') {
-          backend.startKeepAwake(nextDurationMs)
+          extended = backend.extendKeepAwake(EXTEND_FIVE_MINUTES_MS)
         } else if (target.kind === 'system-awake') {
-          backend.startSystemAwake(nextDurationMs)
+          extended = backend.extendSystemAwake(EXTEND_FIVE_MINUTES_MS)
         } else {
           return {
             ok: false,
             code: 'EXTEND_UNAVAILABLE',
             messageKey: 'corebox.widgets.feedback.actionUnavailable'
+          }
+        }
+
+        if (!extended || extended.id !== target.id) {
+          return {
+            ok: false,
+            code: 'EXTEND_FAILED',
+            messageKey: 'corebox.widgets.feedback.actionUnavailable',
+            snapshot: buildQuickOpsSnapshot(ctx, backend, now())
           }
         }
 

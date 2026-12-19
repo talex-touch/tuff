@@ -236,6 +236,55 @@ const WIN_GSMTC_HELPER_PREAMBLE = [
   '  $task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))',
   '  $task.Wait(1500) | Out-Null',
   '  return $task.Result',
+  '}',
+  'function Resolve-GsmtcSession($mgr, [string]$targetAumid, [bool]$strictTarget) {',
+  '  $current = $mgr.GetCurrentSession()',
+  '  $sessions = $mgr.GetSessions()',
+  '  if (-not [string]::IsNullOrEmpty($targetAumid)) {',
+  '    if ($null -ne $current -and ([string]$current.SourceAppUserModelId) -ieq $targetAumid) {',
+  '      return $current',
+  '    }',
+  '    $matchedFallback = $null',
+  '    if ($sessions) {',
+  '      foreach ($candidate in $sessions) {',
+  '        if (([string]$candidate.SourceAppUserModelId) -ieq $targetAumid) {',
+  '          $pInfo = $null',
+  '          try { $pInfo = $candidate.GetPlaybackInfo() } catch {}',
+  "          $st = if ($pInfo) { $pInfo.PlaybackStatus.ToString() } else { '' }",
+  "          if ($st -eq 'Playing') {",
+  '            return $candidate',
+  '          }',
+  "          if ($null -eq $matchedFallback -or $st -eq 'Paused') {",
+  '            $matchedFallback = $candidate',
+  '          }',
+  '        }',
+  '      }',
+  '    }',
+  '    if ($null -ne $matchedFallback) {',
+  '      return $matchedFallback',
+  '    }',
+  '    if ($strictTarget) {',
+  '      return $null',
+  '    }',
+  '  }',
+  '  if ($null -ne $current) {',
+  '    return $current',
+  '  }',
+  '  $pausedCandidate = $null',
+  '  if ($sessions) {',
+  '    foreach ($candidate in $sessions) {',
+  '      $pInfo = $null',
+  '      try { $pInfo = $candidate.GetPlaybackInfo() } catch {}',
+  "      $st = if ($pInfo) { $pInfo.PlaybackStatus.ToString() } else { '' }",
+  "      if ($st -eq 'Playing') {",
+  '        return $candidate',
+  '      }',
+  "      if ($null -eq $pausedCandidate -and $st -eq 'Paused') {",
+  '        $pausedCandidate = $candidate',
+  '      }',
+  '    }',
+  '  }',
+  '  return $pausedCandidate',
   '}'
 ].join('\n')
 
@@ -247,17 +296,7 @@ export const WIN_GSMTC_PROBE_SCRIPT = [
   WIN_GSMTC_HELPER_PREAMBLE,
   'try {',
   '  $mgr = Await-WinRt ($mgrType::RequestAsync()) $mgrType',
-  '  $session = $mgr.GetCurrentSession()',
-  '  if ($null -eq $session) {',
-  '    $sessions = $mgr.GetSessions()',
-  '    foreach ($candidate in $sessions) {',
-  '      $pInfo = $candidate.GetPlaybackInfo()',
-  "      if ($pInfo -and ($pInfo.PlaybackStatus.ToString() -eq 'Playing' -or $pInfo.PlaybackStatus.ToString() -eq 'Paused')) {",
-  '        $session = $candidate',
-  '        break',
-  '      }',
-  '    }',
-  '  }',
+  "  $session = Resolve-GsmtcSession $mgr '' $false",
   '  if ($null -eq $session) {',
   '    Write-Output \'{"status":"empty"}\'',
   '    exit 0',
@@ -323,7 +362,8 @@ function buildWinGsmtcCommandScript(methodCall: string): string {
     WIN_GSMTC_HELPER_PREAMBLE,
     'try {',
     '  $mgr = Await-WinRt ($mgrType::RequestAsync()) $mgrType',
-    '  $session = $mgr.GetCurrentSession()',
+    "  $targetAumid = if ($env:TUFF_MEDIA_TARGET_AUMID) { [string]$env:TUFF_MEDIA_TARGET_AUMID } else { '' }",
+    '  $session = Resolve-GsmtcSession $mgr $targetAumid $true',
     '  if ($null -eq $session) {',
     '    Write-Output \'{"ok":false,"code":"NO_ACTIVE_PLAYER"}\'',
     '    exit 0',
@@ -408,6 +448,7 @@ export interface MediaExecFileOptions {
   maxBuffer: number
   killSignal: NodeJS.Signals
   windowsHide?: boolean
+  env?: NodeJS.ProcessEnv
 }
 
 export type MediaExecFileFn = (
@@ -449,7 +490,8 @@ function defaultExecFile(
         maxBuffer: options.maxBuffer,
         killSignal: options.killSignal,
         windowsHide: options.windowsHide ?? true,
-        encoding: 'utf8'
+        encoding: 'utf8',
+        ...(options.env ? { env: options.env } : {})
       },
       (error, stdout, stderr) => {
         if (error) {
@@ -1169,6 +1211,10 @@ export class MediaControlService {
         }
       }
       this.clearRetainedTrack()
+      if (!raw.activePlayerId) {
+        this.lastActivePlayerId = undefined
+        this.lastActivePlayerName = undefined
+      }
       return {
         status: 'empty',
         track: null,
@@ -1459,6 +1505,14 @@ export class MediaControlService {
       }
     }
 
+    const targetAumid = this.lastActivePlayerId ?? this.lastKnownTrack?.playerId
+    const env: NodeJS.ProcessEnv = { ...process.env }
+    if (targetAumid) {
+      env.TUFF_MEDIA_TARGET_AUMID = targetAumid
+    } else {
+      delete env.TUFF_MEDIA_TARGET_AUMID
+    }
+
     const script = WIN_GSMTC_COMMAND_SCRIPTS[command]
     let stdout: string
     try {
@@ -1469,7 +1523,8 @@ export class MediaControlService {
           timeout: this.timeoutMs,
           maxBuffer: MEDIA_EXEC_MAX_BUFFER,
           killSignal: 'SIGTERM',
-          windowsHide: true
+          windowsHide: true,
+          env
         }
       )
       stdout = res.stdout

@@ -19,6 +19,7 @@ const MASKED_PLACEHOLDER = '••••••'
 
 export interface FloatingNotesBackend {
   listNotes: () => Promise<FloatingNoteSummary[]>
+  listRecentNotes?: (limit: number) => Promise<FloatingNoteSummary[]>
   showWindow: (request?: FloatingNotesShowRequest) => Promise<unknown>
 }
 
@@ -32,6 +33,10 @@ function createDefaultFloatingNotesBackend(): FloatingNotesBackend {
     async listNotes() {
       const { floatingNotesModule } = await import('../../floating-notes')
       return await floatingNotesModule.listNotes()
+    },
+    async listRecentNotes(limit) {
+      const { floatingNotesModule } = await import('../../floating-notes')
+      return await floatingNotesModule.listRecentNotes(limit)
     },
     async showWindow(request) {
       const { floatingNotesModule } = await import('../../floating-notes')
@@ -63,7 +68,9 @@ export function createFloatingNotesAdapter(
       const timestamp = now()
       let notes: FloatingNoteSummary[]
       try {
-        notes = (await backend.listNotes()).slice(0, NOTES_MAX_TRACKED)
+        notes = backend.listRecentNotes
+          ? (await backend.listRecentNotes(NOTES_MAX_TRACKED)).slice(0, NOTES_MAX_TRACKED)
+          : (await backend.listNotes()).slice(0, NOTES_MAX_TRACKED)
       } catch {
         return createStatusWidgetSnapshot({
           cardId: ctx.cardId,

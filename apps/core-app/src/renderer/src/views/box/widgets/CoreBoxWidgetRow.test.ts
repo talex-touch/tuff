@@ -447,4 +447,167 @@ describe('CoreBoxWidgetRow & useCoreBoxWidgets', () => {
 
     wrapper.unmount()
   })
+
+  it('never flashes unmasked privacy-sensitive titles after unmount -> enable maskTitles -> remount (CWE-524)', async () => {
+    appSettingMock.appSetting.coreBox.widgets = reactive({
+      hidden: false,
+      maskTitles: false,
+      cards: [
+        { id: 'c-notes', source: 'builtin', widgetType: 'floating-notes', span: 4 },
+        { id: 'c-ai', source: 'builtin', widgetType: 'ai-sessions', span: 4 },
+        { id: 'c-agenda', source: 'builtin', widgetType: 'agenda', span: 4 }
+      ]
+    })
+
+    let holdSubscribe = false
+    let resolvePendingSubscribe: ((value: unknown) => void) | undefined
+    let nextGeneration = 1
+
+    mocks.send.mockImplementation(async (event, payload) => {
+      const name = eventNameOf(event)
+      if (name === CoreBoxEvents.ui.getVisibility.toEventName()) {
+        return { visible: true }
+      }
+      if (name === LauncherWidgetEvents.listCatalog.toEventName()) {
+        return []
+      }
+      if (name === LauncherWidgetEvents.subscribe.toEventName()) {
+        const req = payload as { visible: boolean }
+        if (!req.visible) {
+          return { snapshots: {}, generation: nextGeneration }
+        }
+        if (holdSubscribe) {
+          return new Promise((resolve) => {
+            resolvePendingSubscribe = resolve
+          })
+        }
+        const masked = appSettingMock.appSetting.coreBox.widgets.maskTitles === true
+        nextGeneration += 1
+        return {
+          generation: nextGeneration,
+          snapshots: {
+            'c-notes': makeSnapshot('c-notes', 'floating-notes', {
+              masked,
+              body: {
+                kind: 'list',
+                items: [
+                  {
+                    id: 'n1',
+                    title: masked ? '••••••' : 'Secret M&A Acquisition Plan',
+                    ...(masked ? { maskedTitleKey: 'corebox.widgets.labels.maskedNote' } : {})
+                  }
+                ]
+              }
+            }),
+            'c-ai': makeSnapshot('c-ai', 'ai-sessions', {
+              masked,
+              body: {
+                kind: 'list',
+                items: [
+                  {
+                    id: 's1',
+                    title: masked ? '••••••' : 'Confidential HR Salary Review',
+                    ...(masked ? { maskedTitleKey: 'corebox.widgets.labels.maskedSession' } : {})
+                  }
+                ]
+              }
+            }),
+            'c-agenda': makeSnapshot('c-agenda', 'agenda', {
+              masked,
+              body: {
+                kind: 'agenda',
+                items: [
+                  {
+                    id: 'a1',
+                    title: masked ? '••••••' : 'Private Board Compensation Call',
+                    ...(masked ? { maskedTitleKey: 'corebox.widgets.labels.maskedMeeting' } : {}),
+                    timeText: '14:00'
+                  }
+                ]
+              }
+            })
+          }
+        }
+      }
+      return undefined
+    })
+
+    // 1. Mount unmasked -> module cache records unmasked snapshots
+    const firstMount = mount(CoreBoxWidgetRow, {
+      props: { active: true, focusZone: 'results', shouldAnimate: () => false }
+    })
+    await flushPromises()
+    expect(firstMount.text()).toContain('Secret M&A Acquisition Plan')
+    expect(firstMount.text()).toContain('Confidential HR Salary Review')
+    expect(firstMount.text()).toContain('Private Board Compensation Call')
+
+    // 2. Unmount widget row, enable maskTitles while unmounted, and hold next subscribe IPC reply
+    firstMount.unmount()
+    appSettingMock.appSetting.coreBox.widgets.maskTitles = true
+    holdSubscribe = true
+
+    // 3. Remount: Frame 0 (before subscribe resolves) MUST NOT flash any unmasked titles
+    const remount = mount(CoreBoxWidgetRow, {
+      props: { active: true, focusZone: 'results', shouldAnimate: () => false }
+    })
+    await nextTick()
+    expect(remount.text()).not.toContain('Secret M&A Acquisition Plan')
+    expect(remount.text()).not.toContain('Confidential HR Salary Review')
+    expect(remount.text()).not.toContain('Private Board Compensation Call')
+
+    // Flush getVisibility so subscribe is dispatched and held on resolvePendingSubscribe
+    await flushPromises()
+    expect(resolvePendingSubscribe).toBeDefined()
+    expect(remount.text()).not.toContain('Secret M&A Acquisition Plan')
+
+    // Stale unmasked push arriving while maskTitles=true must be dropped without poisoning generation
+    emitTransport(LauncherWidgetEvents.snapshotPush, {
+      generation: 99,
+      cardId: 'c-notes',
+      snapshot: makeSnapshot('c-notes', 'floating-notes', {
+        masked: false,
+        body: {
+          kind: 'list',
+          items: [{ id: 'n1', title: 'Secret M&A Acquisition Plan' }]
+        }
+      })
+    })
+    await nextTick()
+    expect(remount.text()).not.toContain('Secret M&A Acquisition Plan')
+
+    // 4. Masked subscribe reply resolves -> renders masked placeholders only
+    nextGeneration += 1
+    resolvePendingSubscribe?.({
+      generation: nextGeneration,
+      snapshots: {
+        'c-notes': makeSnapshot('c-notes', 'floating-notes', {
+          masked: true,
+          body: {
+            kind: 'list',
+            items: [
+              { id: 'n1', title: '••••••', maskedTitleKey: 'corebox.widgets.labels.maskedNote' }
+            ]
+          }
+        })
+      }
+    })
+    await flushPromises()
+    expect(remount.text()).not.toContain('Secret M&A Acquisition Plan')
+    expect(remount.text()).toContain('corebox.widgets.labels.maskedNote')
+
+    // 5. Toggling maskTitles while mounted immediately clears reactive + module cache
+    holdSubscribe = false
+    appSettingMock.appSetting.coreBox.widgets.maskTitles = false
+    await flushPromises()
+    expect(remount.text()).toContain('Secret M&A Acquisition Plan')
+
+    holdSubscribe = true
+    appSettingMock.appSetting.coreBox.widgets.maskTitles = true
+    await nextTick()
+    expect(remount.text()).not.toContain('Secret M&A Acquisition Plan')
+    expect(remount.text()).not.toContain('Confidential HR Salary Review')
+    expect(remount.text()).not.toContain('Private Board Compensation Call')
+
+    remount.unmount()
+  })
 })

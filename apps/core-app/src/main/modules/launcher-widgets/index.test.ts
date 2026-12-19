@@ -42,7 +42,8 @@ const mocks = vi.hoisted(() => {
       coreBox: { widgets: { hidden: false, maskTitles: false, cards: [] } }
     } as Record<string, unknown>,
     localConfig: {} as Record<string, unknown>,
-    saveMainConfig: vi.fn(),
+    isMainStorageReady: vi.fn(() => true),
+    saveMainConfig: vi.fn(() => ({ success: true, version: 1 })),
     subscribeMainConfig: vi.fn(() => () => undefined),
     getConfig: vi.fn(() => ({})),
     saveConfigDurable: vi.fn(async () => ({ success: true, version: 1 }))
@@ -81,7 +82,7 @@ vi.mock('../../core/eventbus/touch-event', () => ({
 }))
 
 vi.mock('../storage', () => ({
-  isMainStorageReady: vi.fn(() => true),
+  isMainStorageReady: mocks.isMainStorageReady,
   getMainConfig: vi.fn(() => mocks.appSetting),
   saveMainConfig: mocks.saveMainConfig,
   subscribeMainConfig: mocks.subscribeMainConfig,
@@ -172,5 +173,59 @@ describe('LauncherWidgetsModule', () => {
     await mod.onDestroy({} as unknown as ModuleDestroyContext<TalexEvents>)
     expect(mocks.registeredHandlers.size).toBe(0)
     expect(mocks.unregisterProvider).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns STORAGE_WRITE_FAILED from updateLayout when storage is unready or saveMainConfig fails', async () => {
+    const mod = new LauncherWidgetsModule()
+    mod.onInit({} as unknown as ModuleInitContext<TalexEvents>)
+
+    const updateLayout = mocks.registeredHandlers.get(
+      LauncherWidgetEvents.updateLayout.toEventName()
+    )!
+    const hostContext = { sender: { id: 1, isDestroyed: () => false } }
+
+    // 1. Storage not ready -> writeLayout returns false -> STORAGE_WRITE_FAILED
+    mocks.isMainStorageReady.mockReturnValue(false)
+    const unreadyRes = updateLayout(
+      { op: 'add', id: 'c-unready', widgetType: 'world-clocks' },
+      hostContext
+    ) as { ok: boolean; reasonCode?: string }
+    expect(unreadyRes.ok).toBe(false)
+    expect(unreadyRes.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(mocks.transportBroadcast).not.toHaveBeenCalled()
+
+    // 2. saveMainConfig returns { success: false } -> STORAGE_WRITE_FAILED
+    mocks.isMainStorageReady.mockReturnValue(true)
+    mocks.saveMainConfig.mockReturnValueOnce({ success: false, version: 1 })
+    const failedRes = updateLayout(
+      { op: 'add', id: 'c-fail', widgetType: 'world-clocks' },
+      hostContext
+    ) as { ok: boolean; reasonCode?: string }
+    expect(failedRes.ok).toBe(false)
+    expect(failedRes.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(mocks.transportBroadcast).not.toHaveBeenCalled()
+
+    // 3. saveMainConfig throws -> STORAGE_WRITE_FAILED
+    mocks.saveMainConfig.mockImplementationOnce(() => {
+      throw new Error('disk io error')
+    })
+    const throwRes = updateLayout(
+      { op: 'add', id: 'c-throw', widgetType: 'world-clocks' },
+      hostContext
+    ) as { ok: boolean; reasonCode?: string }
+    expect(throwRes.ok).toBe(false)
+    expect(throwRes.reasonCode).toBe('STORAGE_WRITE_FAILED')
+    expect(mocks.transportBroadcast).not.toHaveBeenCalled()
+
+    // 4. saveMainConfig succeeds -> ok: true and broadcasts layoutChanged
+    mocks.saveMainConfig.mockReturnValueOnce({ success: true, version: 2 })
+    const okRes = updateLayout(
+      { op: 'add', id: 'c-ok', widgetType: 'world-clocks' },
+      hostContext
+    ) as { ok: boolean }
+    expect(okRes.ok).toBe(true)
+    expect(mocks.transportBroadcast).toHaveBeenCalledTimes(1)
+
+    await mod.onDestroy({} as unknown as ModuleDestroyContext<TalexEvents>)
   })
 })
