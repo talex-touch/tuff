@@ -63,6 +63,41 @@ const MEETING_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   other: 'i-ri-calendar-event-line'
 }
 
+const WEATHER_CONDITION_ICONS: Readonly<Record<string, string>> = {
+  'i-ri-sun-line': 'i-ri-sun-line',
+  'i-ri-sun-cloudy-line': 'i-ri-sun-cloudy-line',
+  'i-ri-cloudy-line': 'i-ri-cloudy-line',
+  'i-ri-cloudy-2-line': 'i-ri-cloudy-2-line',
+  'i-ri-mist-line': 'i-ri-mist-line',
+  'i-ri-drizzle-line': 'i-ri-drizzle-line',
+  'i-ri-rainy-line': 'i-ri-rainy-line',
+  'i-ri-heavy-showers-line': 'i-ri-heavy-showers-line',
+  'i-ri-snowy-line': 'i-ri-snowy-line',
+  'i-ri-thunderstorms-line': 'i-ri-thunderstorms-line',
+  'i-ri-moon-clear-line': 'i-ri-moon-clear-line',
+  'i-ri-moon-cloudy-line': 'i-ri-moon-cloudy-line',
+  'i-ri-temp-cold-line': 'i-ri-temp-cold-line',
+  'i-ri-temp-hot-line': 'i-ri-temp-hot-line'
+}
+
+// Phase 2 adapter action & media/flight icon safelist for UnoCSS extraction.
+const _PHASE2_EXTRA_ICONS = [
+  'i-ri-play-fill',
+  'i-ri-pause-fill',
+  'i-ri-skip-back-fill',
+  'i-ri-skip-forward-fill',
+  'i-ri-skip-back-line',
+  'i-ri-skip-forward-line',
+  'i-ri-external-link-line',
+  'i-ri-refresh-line',
+  'i-ri-shield-keyhole-line',
+  'i-ri-plane-fill',
+  'i-ri-plane-line',
+  'i-ri-flight-takeoff-line',
+  'i-ri-flight-land-line'
+] as const
+void _PHASE2_EXTRA_ICONS
+
 function resolveText(
   key: string | undefined,
   params?: Record<string, string | number>,
@@ -154,6 +189,74 @@ function resolveStatusIcon(state: string | undefined, explicitIcon?: string): st
 function clampProgressPercent(progress: number | undefined): number {
   if (typeof progress !== 'number' || !Number.isFinite(progress)) return 0
   return Math.max(0, Math.min(100, Math.round(progress * 100)))
+}
+
+function formatMediaDuration(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return ''
+  const total = Math.floor(seconds)
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return `${mins}:${secs.toString().padStart(2, '0')}`
+}
+
+function formatMediaTimeRange(
+  positionSec: number | undefined,
+  durationSec: number | undefined
+): string {
+  if (
+    typeof positionSec !== 'number' ||
+    typeof durationSec !== 'number' ||
+    !Number.isFinite(positionSec) ||
+    !Number.isFinite(durationSec) ||
+    durationSec <= 0
+  ) {
+    return ''
+  }
+  const clampedPos = Math.max(0, Math.min(positionSec, durationSec))
+  return `${formatMediaDuration(clampedPos)} / ${formatMediaDuration(durationSec)}`
+}
+
+function resolveWeatherIcon(icon: string | undefined): string {
+  if (icon && WEATHER_CONDITION_ICONS[icon]) return WEATHER_CONDITION_ICONS[icon]
+  if (icon && icon.startsWith('i-ri-')) return icon
+  return 'i-ri-sun-cloudy-line'
+}
+
+const weatherActiveHourIndex = computed(() => {
+  if (props.body?.kind !== 'weather' || !props.body.hourly?.length) return 0
+  const idx = props.body.activeHourIndex
+  if (typeof idx === 'number' && idx >= 0 && idx < props.body.hourly.length) return idx
+  return 0
+})
+
+const visibleWeatherHours = computed(() => {
+  if (props.body?.kind !== 'weather' || !props.body.hourly?.length) return []
+  const list = props.body.hourly
+  const activeIdx = weatherActiveHourIndex.value
+  const windowSize = props.density === 'hero' || props.density === 'full' ? 4 : 3
+  if (list.length <= windowSize) {
+    return list.map((slot, index) => ({ slot, index, active: index === activeIdx }))
+  }
+  const maxStart = Math.max(0, list.length - windowSize)
+  const start = Math.max(0, Math.min(activeIdx, maxStart))
+  return list.slice(start, start + windowSize).map((slot, offset) => ({
+    slot,
+    index: start + offset,
+    active: start + offset === activeIdx
+  }))
+})
+
+function formatFlightGate(terminal: string | undefined, gate: string | undefined): string {
+  if (terminal && gate) return `${terminal} · ${gate}`
+  return gate || terminal || ''
+}
+
+function formatFlightTiming(
+  remainingText: string | undefined,
+  etaText: string | undefined
+): string {
+  if (remainingText && etaText) return `${remainingText} · ${etaText}`
+  return remainingText || etaText || ''
 }
 </script>
 
@@ -489,18 +592,61 @@ function clampProgressPercent(progress: number | undefined): number {
         <div class="WidgetMedia-Info">
           <div class="WidgetMedia-TitleRow">
             <span class="WidgetMedia-Title WidgetText-Truncate">{{ body.title }}</span>
-            <i
-              class="WidgetMedia-PlayIcon"
-              :class="body.playing ? 'i-ri-pause-fill' : 'i-ri-play-fill'"
+            <span
+              v-if="isWide"
+              class="WidgetMedia-Transport"
+              data-testid="widget-media-transport"
               aria-hidden="true"
-            />
+            >
+              <i
+                class="WidgetMedia-ControlIcon i-ri-skip-back-fill"
+                :class="{ 'is-disabled': body.canPrevious === false }"
+              />
+              <span class="WidgetMedia-PlayPill" :class="{ 'is-playing': body.playing }">
+                <i :class="body.playing ? 'i-ri-pause-fill' : 'i-ri-play-fill'" />
+              </span>
+              <i
+                class="WidgetMedia-ControlIcon i-ri-skip-forward-fill"
+                :class="{ 'is-disabled': body.canNext === false }"
+              />
+            </span>
+            <span
+              v-else
+              class="WidgetMedia-PlayPill"
+              :class="{ 'is-playing': body.playing }"
+              data-testid="widget-media-state"
+              aria-hidden="true"
+            >
+              <i :class="body.playing ? 'i-ri-pause-fill' : 'i-ri-play-fill'" />
+            </span>
           </div>
-          <div v-if="body.artist" class="WidgetMedia-Artist WidgetText-Truncate">
-            {{ body.artist }}
+          <div
+            v-if="
+              body.artist ||
+              body.album ||
+              body.appName ||
+              (isWide && formatMediaTimeRange(body.positionSec, body.durationSec))
+            "
+            class="WidgetMedia-SubRow"
+          >
+            <span
+              v-if="body.artist || body.album || body.appName"
+              class="WidgetMedia-Artist WidgetText-Truncate"
+            >
+              {{ body.artist || body.album || body.appName }}
+            </span>
+            <span
+              v-if="isWide && formatMediaTimeRange(body.positionSec, body.durationSec)"
+              class="WidgetMedia-Time WidgetNum"
+              data-testid="widget-media-time"
+            >
+              {{ formatMediaTimeRange(body.positionSec, body.durationSec) }}
+            </span>
           </div>
           <div
             v-if="isWide && body.progress !== undefined"
             class="WidgetProgress-Track is-tone-primary"
+            data-testid="widget-media-progress"
             aria-hidden="true"
           >
             <div
@@ -511,32 +657,72 @@ function clampProgressPercent(progress: number | undefined): number {
         </div>
       </template>
       <div v-else class="WidgetBody-EmptyLine">
-        {{ t('corebox.widgets.body.nothingPlaying') }}
+        <i class="i-ri-music-2-line WidgetMedia-EmptyIcon" aria-hidden="true" />
+        <span class="WidgetText-Truncate">{{ t('corebox.widgets.body.nothingPlaying') }}</span>
       </div>
     </div>
 
     <!-- 9. Weather -->
     <div v-else-if="body?.kind === 'weather'" class="WidgetBody-Weather">
       <div class="WidgetWeather-Main">
+        <span class="WidgetWeather-IconWrap" aria-hidden="true">
+          <i
+            class="WidgetWeather-Icon"
+            :class="resolveWeatherIcon(body.conditionIcon)"
+            data-testid="widget-weather-icon"
+          />
+        </span>
         <span class="WidgetWeather-Temp WidgetNum">{{ body.tempText }}</span>
         <div class="WidgetWeather-Meta">
           <span class="WidgetWeather-City WidgetText-Truncate">{{ body.city }}</span>
           <span
-            v-if="body.highLowText || body.conditionKey || body.conditionText"
+            v-if="
+              body.highLowText ||
+              (isWide && body.feelsLikeText) ||
+              body.conditionKey ||
+              body.conditionText
+            "
             class="WidgetWeather-Sub WidgetText-Truncate WidgetNum"
           >
-            {{ body.highLowText || resolveText(body.conditionKey, undefined, body.conditionText) }}
+            <template v-if="isWide && body.highLowText && body.feelsLikeText">
+              <span>{{ body.highLowText }}</span>
+              <span data-testid="widget-weather-feels-like"> · {{ body.feelsLikeText }}</span>
+            </template>
+            <template v-else-if="isWide && body.feelsLikeText">
+              <span data-testid="widget-weather-feels-like">{{ body.feelsLikeText }}</span>
+            </template>
+            <template v-else>
+              {{
+                body.highLowText || resolveText(body.conditionKey, undefined, body.conditionText)
+              }}
+            </template>
           </span>
         </div>
       </div>
-      <div v-if="isWide && body.hourly?.length" class="WidgetWeather-Hourly">
+      <div v-if="isWide && visibleWeatherHours.length > 0" class="WidgetWeather-HourlyCol">
+        <div class="WidgetWeather-Hourly">
+          <div
+            v-for="entry in visibleWeatherHours"
+            :key="`${entry.index}-${entry.slot.timeText}`"
+            class="WidgetWeather-Hour"
+            :class="{ 'is-active': entry.active }"
+          >
+            <span class="WidgetWeather-HourTime WidgetNum">{{ entry.slot.timeText }}</span>
+            <span class="WidgetWeather-HourTemp WidgetNum">{{ entry.slot.tempText }}</span>
+          </div>
+        </div>
         <div
-          v-for="slot in body.hourly.slice(0, 3)"
-          :key="slot.timeText"
-          class="WidgetWeather-Hour"
+          v-if="body.hourly && body.hourly.length > 1"
+          class="WidgetWeather-Dots"
+          data-testid="widget-weather-dots"
+          aria-hidden="true"
         >
-          <span class="WidgetNum">{{ slot.timeText }}</span>
-          <span class="WidgetNum">{{ slot.tempText }}</span>
+          <span
+            v-for="(_, dotIdx) in body.hourly.slice(0, 6)"
+            :key="dotIdx"
+            class="WidgetWeather-Dot"
+            :class="{ 'is-active': dotIdx === weatherActiveHourIndex }"
+          />
         </div>
       </div>
     </div>
@@ -547,30 +733,99 @@ function clampProgressPercent(progress: number | undefined): number {
       class="WidgetBody-Flight"
       :class="toneClass(body.tone ?? 'info')"
     >
-      <div class="WidgetFlight-Top">
-        <span class="WidgetFlight-Route WidgetNum">
-          {{ body.originCode }} → {{ body.destinationCode }}
-        </span>
-        <span class="WidgetFlight-Number WidgetNum">{{ body.flightNumber }}</span>
-        <span v-if="body.gate" class="WidgetBadge is-tone-info WidgetNum">{{ body.gate }}</span>
-      </div>
-      <div
-        v-if="isWide && body.progress !== undefined"
-        class="WidgetProgress-Track"
-        aria-hidden="true"
-      >
-        <div
-          class="WidgetProgress-Fill"
-          :style="{ width: `${clampProgressPercent(body.progress)}%` }"
-        />
-      </div>
-      <div class="WidgetFlight-Sub WidgetText-Truncate WidgetNum">
-        <span v-if="body.statusKey || body.statusText">
-          {{ resolveText(body.statusKey, undefined, body.statusText) }}
-        </span>
-        <span v-if="body.remainingText"> · {{ body.remainingText }}</span>
-        <span v-else-if="body.etaText"> · {{ body.etaText }}</span>
-      </div>
+      <template v-if="isWide">
+        <div class="WidgetFlight-WideRoute">
+          <div class="WidgetFlight-Endpoint">
+            <span class="WidgetFlight-Route WidgetNum">{{ body.originCode }}</span>
+            <span
+              v-if="body.originTimeText"
+              class="WidgetFlight-Clock WidgetNum"
+              data-testid="widget-flight-origin-time"
+            >
+              {{ body.originTimeText }}
+            </span>
+          </div>
+
+          <div class="WidgetFlight-TrackWrap" data-testid="widget-flight-track" aria-hidden="true">
+            <div class="WidgetFlight-TrackInner">
+              <div class="WidgetFlight-TrackLine">
+                <div
+                  v-if="body.progress !== undefined"
+                  class="WidgetFlight-TrackFill"
+                  :style="{ width: `${clampProgressPercent(body.progress)}%` }"
+                />
+              </div>
+              <i
+                class="WidgetFlight-Plane i-ri-plane-fill"
+                data-testid="widget-flight-plane"
+                :style="{
+                  left: `${body.progress !== undefined ? clampProgressPercent(body.progress) : 50}%`
+                }"
+              />
+            </div>
+          </div>
+
+          <div class="WidgetFlight-Endpoint is-dest">
+            <span
+              v-if="body.destinationTimeText"
+              class="WidgetFlight-Clock WidgetNum"
+              data-testid="widget-flight-destination-time"
+            >
+              {{ body.destinationTimeText }}
+            </span>
+            <span class="WidgetFlight-Route WidgetNum">{{ body.destinationCode }}</span>
+          </div>
+        </div>
+
+        <div class="WidgetFlight-WideMeta">
+          <span class="WidgetFlight-Number WidgetNum">{{ body.flightNumber }}</span>
+          <span
+            v-if="body.statusKey || body.statusText"
+            class="WidgetFlight-Status WidgetText-Truncate"
+          >
+            {{ resolveText(body.statusKey, undefined, body.statusText) }}
+          </span>
+          <span
+            v-if="formatFlightGate(body.terminal, body.gate)"
+            class="WidgetBadge WidgetNum"
+            :class="toneClass(body.tone ?? 'info')"
+            data-testid="widget-flight-gate"
+          >
+            {{ formatFlightGate(body.terminal, body.gate) }}
+          </span>
+          <span
+            v-if="formatFlightTiming(body.remainingText, body.etaText)"
+            class="WidgetFlight-Timing WidgetNum WidgetText-Truncate"
+            data-testid="widget-flight-timing"
+          >
+            {{ formatFlightTiming(body.remainingText, body.etaText) }}
+          </span>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="WidgetFlight-Top">
+          <span class="WidgetFlight-Route WidgetNum">
+            {{ body.originCode }} → {{ body.destinationCode }}
+          </span>
+          <span
+            v-if="formatFlightGate(body.terminal, body.gate)"
+            class="WidgetBadge WidgetNum"
+            :class="toneClass(body.tone ?? 'info')"
+            data-testid="widget-flight-gate"
+          >
+            {{ formatFlightGate(body.terminal, body.gate) }}
+          </span>
+        </div>
+        <div class="WidgetFlight-Sub WidgetText-Truncate WidgetNum">
+          <span v-if="body.statusKey || body.statusText">
+            {{ resolveText(body.statusKey, undefined, body.statusText) }}
+          </span>
+          <span v-else>{{ body.flightNumber }}</span>
+          <span v-if="body.remainingText"> · {{ body.remainingText }}</span>
+          <span v-else-if="body.etaText"> · {{ body.etaText }}</span>
+        </div>
+      </template>
     </div>
 
     <!-- 11. Metric (Generic Plugin / Host Metric) -->
@@ -1133,14 +1388,22 @@ function clampProgressPercent(progress: number | undefined): number {
   border-radius: 6px;
   flex: none;
   object-fit: cover;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
 }
 
 .WidgetMedia-ArtworkFallback {
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background-color: var(--tx-fill-color);
   color: var(--tx-text-color-secondary);
   font-size: 15px;
+}
+
+.WidgetMedia-EmptyIcon {
+  flex: none;
+  font-size: 14px;
+  color: var(--tx-text-color-secondary);
 }
 
 .WidgetMedia-Info {
@@ -1154,25 +1417,78 @@ function clampProgressPercent(progress: number | undefined): number {
 .WidgetMedia-TitleRow {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
 .WidgetMedia-Title {
   font-size: 12px;
   font-weight: 600;
+  line-height: 15px;
   color: var(--tx-text-color-primary);
 }
 
-.WidgetMedia-PlayIcon {
+.WidgetMedia-Transport {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  font-size: 12px;
+}
+
+.WidgetMedia-ControlIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
   color: var(--tx-text-color-regular);
+
+  &.is-disabled {
+    opacity: 0.35;
+  }
+}
+
+.WidgetMedia-PlayPill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  flex: none;
+  font-size: 10px;
+  background-color: var(--tx-fill-color);
+  color: var(--tx-text-color-regular);
+
+  &.is-playing {
+    background-color: var(--tx-color-primary-light-9);
+    color: color-mix(in srgb, var(--tx-color-primary) 55%, var(--tx-text-color-primary));
+  }
+}
+
+.WidgetMedia-Transport .WidgetMedia-PlayPill {
+  margin-left: 0;
+}
+
+.WidgetMedia-SubRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 
 .WidgetMedia-Artist {
   font-size: 11px;
+  line-height: 14px;
+  color: var(--tx-text-color-secondary);
+}
+
+.WidgetMedia-Time {
+  flex: none;
+  font-size: 10px;
+  line-height: 13px;
   color: var(--tx-text-color-secondary);
 }
 
@@ -1189,13 +1505,32 @@ function clampProgressPercent(progress: number | undefined): number {
 .WidgetWeather-Main {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.WidgetWeather-IconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background-color: var(--tx-color-primary-light-9);
+  color: color-mix(in srgb, var(--tx-color-primary) 55%, var(--tx-text-color-primary));
+  font-size: 14px;
+}
+
+.WidgetWeather-Icon {
+  display: inline-flex;
 }
 
 .WidgetWeather-Temp {
   font-size: 14px;
   font-weight: 600;
+  line-height: 18px;
   color: var(--tx-text-color-primary);
   flex: none;
 }
@@ -1204,23 +1539,34 @@ function clampProgressPercent(progress: number | undefined): number {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .WidgetWeather-City {
   font-size: 12px;
   font-weight: 500;
+  line-height: 15px;
   color: var(--tx-text-color-primary);
 }
 
 .WidgetWeather-Sub {
   font-size: 11px;
+  line-height: 14px;
   color: var(--tx-text-color-secondary);
+}
+
+.WidgetWeather-HourlyCol {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex: none;
 }
 
 .WidgetWeather-Hourly {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex: none;
 }
 
@@ -1228,15 +1574,56 @@ function clampProgressPercent(progress: number | undefined): number {
   display: flex;
   flex-direction: column;
   align-items: center;
+  padding: 1px 4px;
+  border-radius: 5px;
   font-size: 10px;
-  line-height: 13px;
+  line-height: 12px;
   color: var(--tx-text-color-secondary);
+
+  &.is-active {
+    background-color: var(--tx-color-primary-light-9);
+    color: color-mix(in srgb, var(--tx-color-primary) 55%, var(--tx-text-color-primary));
+  }
+}
+
+.WidgetWeather-HourTime {
+  font-size: 9px;
+}
+
+.WidgetWeather-HourTemp {
+  font-weight: 500;
+  color: var(--tx-text-color-regular);
+}
+
+.WidgetWeather-Hour.is-active .WidgetWeather-HourTemp {
+  color: color-mix(in srgb, var(--tx-color-primary) 55%, var(--tx-text-color-primary));
+}
+
+.WidgetWeather-Dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 2px;
+}
+
+.WidgetWeather-Dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background-color: var(--tx-border-color);
+
+  &.is-active {
+    width: 10px;
+    border-radius: 999px;
+    background-color: var(--tx-color-primary);
+  }
 }
 
 /* 10. Flight */
 .WidgetBody-Flight {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 4px;
   width: 100%;
   min-width: 0;
@@ -1245,23 +1632,110 @@ function clampProgressPercent(progress: number | undefined): number {
 .WidgetFlight-Top {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 6px;
   min-width: 0;
+}
+
+.WidgetFlight-WideRoute {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 18px;
+}
+
+.WidgetFlight-Endpoint {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: none;
 }
 
 .WidgetFlight-Route {
   font-size: 13px;
   font-weight: 600;
+  line-height: 16px;
   color: var(--tx-text-color-primary);
 }
 
+.WidgetFlight-Clock {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  color: var(--tx-text-color-regular);
+}
+
+.WidgetFlight-TrackWrap {
+  flex: 1 1 auto;
+  min-width: 28px;
+  display: flex;
+  align-items: center;
+  height: 14px;
+}
+
+.WidgetFlight-TrackInner {
+  position: relative;
+  width: 100%;
+  margin: 0 5px;
+  display: flex;
+  align-items: center;
+}
+
+.WidgetFlight-TrackLine {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background-color: var(--tx-fill-color);
+  overflow: hidden;
+}
+
+.WidgetFlight-TrackFill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--widget-tone);
+}
+
+.WidgetFlight-Plane {
+  position: absolute;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--widget-tone);
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+.WidgetFlight-WideMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 16px;
+}
+
 .WidgetFlight-Number {
+  flex: none;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tx-text-color-regular);
+}
+
+.WidgetFlight-Status {
+  font-size: 11px;
+  color: var(--tx-text-color-secondary);
+}
+
+.WidgetFlight-Timing {
+  margin-left: auto;
   font-size: 11px;
   color: var(--tx-text-color-secondary);
 }
 
 .WidgetFlight-Sub {
   font-size: 11px;
+  line-height: 14px;
   color: var(--tx-text-color-secondary);
 }
 

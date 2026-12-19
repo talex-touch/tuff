@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import type {
   CoreBoxWidgetsSetting,
-  LauncherWidgetCatalogItem
+  LauncherWidgetCatalogItem,
+  LauncherWidgetLocalConfig,
+  LauncherWidgetWeatherCityOption
 } from '@talex-touch/utils/core-box/launcher-widgets'
 import type {
   LauncherWidgetLayoutChangedPayload,
   LauncherWidgetsSdk,
+  LauncherWidgetSearchWeatherCitiesRequest,
+  LauncherWidgetSearchWeatherCitiesResponse,
+  LauncherWidgetSetLocalConfigRequest,
+  LauncherWidgetSetLocalConfigResponse,
   LauncherWidgetUpdateLayoutRequest,
   LauncherWidgetUpdateLayoutResponse
 } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
@@ -14,6 +20,8 @@ import {
   BUILTIN_LAUNCHER_WIDGET_CATALOG_SPECS,
   BUILTIN_LAUNCHER_WIDGET_TYPES,
   normalizeCoreBoxWidgetsSetting,
+  normalizeFlightNumber,
+  normalizeWeatherLocation,
   removeWidgetCard,
   reorderWidgetCards,
   replaceWidgetCard,
@@ -87,6 +95,7 @@ vi.mock('~/modules/platform/renderer-platform', () => ({
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale: ref('en-US'),
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key}:${JSON.stringify(params)}` : key
   })
@@ -108,12 +117,14 @@ vi.mock('~/utils/renderer-log', () => ({
 import LauncherWidgetGallery from './LauncherWidgetGallery.vue'
 import SettingCoreBoxWidgets from './SettingCoreBoxWidgets.vue'
 
-function makeCatalog(options: { macOS?: boolean } = {}): LauncherWidgetCatalogItem[] {
+function makeCatalog(
+  options: { macOS?: boolean; comingSoonTypes?: readonly string[] } = {}
+): LauncherWidgetCatalogItem[] {
   const isMac = options.macOS ?? true
+  const comingSoonSet = new Set(options.comingSoonTypes ?? [])
   return BUILTIN_LAUNCHER_WIDGET_TYPES.map((widgetType) => {
     const spec = BUILTIN_LAUNCHER_WIDGET_CATALOG_SPECS[widgetType]
-    const isPhase2 =
-      widgetType === 'now-playing' || widgetType === 'weather' || widgetType === 'flight-tracker'
+    const isComingSoon = comingSoonSet.has(widgetType)
     const isUnsupportedAgenda = widgetType === 'agenda' && !isMac
     return {
       widgetType: spec.widgetType,
@@ -130,12 +141,12 @@ function makeCatalog(options: { macOS?: boolean } = {}): LauncherWidgetCatalogIt
       supportsPrivacyMask: spec.supportsPrivacyMask,
       configurable: spec.configurable,
       availability:
-        isPhase2 || isUnsupportedAgenda
+        isComingSoon || isUnsupportedAgenda
           ? 'unsupported'
           : widgetType === 'network-speed'
             ? 'degraded'
             : 'available',
-      availabilityReasonKey: isPhase2
+      availabilityReasonKey: isComingSoon
         ? 'corebox.widgets.unavailable.comingSoon'
         : isUnsupportedAgenda
           ? 'corebox.widgets.unavailable.agendaUnsupportedPlatform'
@@ -179,18 +190,113 @@ const galleryStubs = {
   }
 }
 
-function createFakeSdk(catalogItems: LauncherWidgetCatalogItem[]): {
+function createFakeSdk(
+  catalogItems: LauncherWidgetCatalogItem[],
+  options: {
+    initialLocalConfig?: LauncherWidgetLocalConfig
+    weatherSearchItems?: LauncherWidgetWeatherCityOption[]
+  } = {}
+): {
   sdk: LauncherWidgetsSdk
   layoutListeners: Set<(payload: LauncherWidgetLayoutChangedPayload) => void>
   updateLayoutSpy: ReturnType<typeof vi.fn>
   listCatalogSpy: ReturnType<typeof vi.fn>
+  getLocalConfigSpy: ReturnType<typeof vi.fn>
+  setLocalConfigSpy: ReturnType<typeof vi.fn>
+  searchWeatherCitiesSpy: ReturnType<typeof vi.fn>
   unsubSpy: ReturnType<typeof vi.fn>
+  localConfigState: LauncherWidgetLocalConfig
 } {
   let idSeq = 1
   const layoutListeners = new Set<(payload: LauncherWidgetLayoutChangedPayload) => void>()
   const unsubSpy = vi.fn()
+  const localConfigState: LauncherWidgetLocalConfig = {
+    weather: options.initialLocalConfig?.weather ?? null,
+    flight: options.initialLocalConfig?.flight ?? null
+  }
 
   const listCatalogSpy = vi.fn(async () => catalogItems)
+  const getLocalConfigSpy = vi.fn(
+    async (): Promise<LauncherWidgetLocalConfig> => ({
+      weather: localConfigState.weather ? { ...localConfigState.weather } : null,
+      flight: localConfigState.flight ? { ...localConfigState.flight } : null
+    })
+  )
+  const setLocalConfigSpy = vi.fn(
+    async (
+      req: LauncherWidgetSetLocalConfigRequest
+    ): Promise<LauncherWidgetSetLocalConfigResponse> => {
+      if ('weather' in req) {
+        if (req.weather === null) {
+          localConfigState.weather = null
+        } else if (req.weather !== undefined) {
+          const normalized = normalizeWeatherLocation(req.weather)
+          if (!normalized) {
+            return {
+              ok: false,
+              config: { ...localConfigState },
+              code: 'INVALID_WEATHER_LOCATION',
+              messageKey: 'corebox.widgets.feedback.invalidWeatherLocation'
+            }
+          }
+          localConfigState.weather = normalized
+        }
+      }
+      if ('flight' in req) {
+        if (req.flight === null) {
+          localConfigState.flight = null
+        } else if (req.flight !== undefined) {
+          const normalizedNumber = normalizeFlightNumber(req.flight.flightNumber)
+          if (!normalizedNumber) {
+            return {
+              ok: false,
+              config: { ...localConfigState },
+              code: 'INVALID_FLIGHT_NUMBER',
+              messageKey: 'corebox.widgets.feedback.invalidFlightNumber'
+            }
+          }
+          localConfigState.flight = {
+            flightNumber: normalizedNumber,
+            ...(req.flight.feedUrl ? { feedUrl: req.flight.feedUrl } : {})
+          }
+        }
+      }
+      return {
+        ok: true,
+        config: {
+          weather: localConfigState.weather ? { ...localConfigState.weather } : null,
+          flight: localConfigState.flight ? { ...localConfigState.flight } : null
+        }
+      }
+    }
+  )
+  const searchWeatherCitiesSpy = vi.fn(
+    async (
+      _req: LauncherWidgetSearchWeatherCitiesRequest
+    ): Promise<LauncherWidgetSearchWeatherCitiesResponse> => ({
+      ok: true,
+      items: options.weatherSearchItems ?? [
+        {
+          id: 'geo-sf',
+          city: 'San Francisco',
+          region: 'California',
+          country: 'United States',
+          latitude: 37.7749,
+          longitude: -122.4194,
+          timeZone: 'America/Los_Angeles'
+        },
+        {
+          id: 'geo-tokyo',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6762,
+          longitude: 139.6503,
+          timeZone: 'Asia/Tokyo'
+        }
+      ]
+    })
+  )
   const updateLayoutSpy = vi.fn(
     async (req: LauncherWidgetUpdateLayoutRequest): Promise<LauncherWidgetUpdateLayoutResponse> => {
       const current = normalizeCoreBoxWidgetsSetting(appSettingMock.coreBox.widgets, catalogItems)
@@ -288,6 +394,9 @@ function createFakeSdk(catalogItems: LauncherWidgetCatalogItem[]): {
     subscribe: vi.fn(async () => ({ snapshots: {}, generation: 1 })),
     invokeAction: vi.fn(async () => ({ ok: true })),
     updateLayout: updateLayoutSpy,
+    getLocalConfig: getLocalConfigSpy,
+    setLocalConfig: setLocalConfigSpy,
+    searchWeatherCities: searchWeatherCitiesSpy,
     onSnapshotPush: vi.fn(() => () => {}),
     onLayoutChanged: vi.fn((listener) => {
       layoutListeners.add(listener)
@@ -298,7 +407,17 @@ function createFakeSdk(catalogItems: LauncherWidgetCatalogItem[]): {
     })
   }
 
-  return { sdk, layoutListeners, updateLayoutSpy, listCatalogSpy, unsubSpy }
+  return {
+    sdk,
+    layoutListeners,
+    updateLayoutSpy,
+    listCatalogSpy,
+    getLocalConfigSpy,
+    setLocalConfigSpy,
+    searchWeatherCitiesSpy,
+    unsubSpy,
+    localConfigState
+  }
 }
 
 describe('SettingCoreBoxWidgets', () => {
@@ -554,7 +673,7 @@ describe('LauncherWidgetGallery', () => {
   })
 
   it('displays honest platform status badges, disables unsupported widgets, filters categories, and handles catalog errors', async () => {
-    const catalog = makeCatalog({ macOS: false })
+    const catalog = makeCatalog({ macOS: false, comingSoonTypes: ['now-playing'] })
     const { sdk, listCatalogSpy, layoutListeners, unsubSpy } = createFakeSdk(catalog)
     const wrapper = mount(LauncherWidgetGallery, {
       props: { sdk },
@@ -573,12 +692,12 @@ describe('LauncherWidgetGallery', () => {
       wrapper.find('[data-testid="widget-unavailable-btn-agenda"]').attributes('disabled')
     ).toBeDefined()
 
-    // Phase 2 comingSoon widgets cannot be added
-    expect(wrapper.find('[data-testid="widget-status-weather"]').text()).toContain(
+    // Coming-soon catalog items cannot be added
+    expect(wrapper.find('[data-testid="widget-status-now-playing"]').text()).toContain(
       'corebox.widgets.status.comingSoon'
     )
     expect(
-      wrapper.find('[data-testid="widget-unavailable-btn-weather"]').attributes('disabled')
+      wrapper.find('[data-testid="widget-unavailable-btn-now-playing"]').attributes('disabled')
     ).toBeDefined()
 
     // Network speed degraded badge shows reason
@@ -619,5 +738,248 @@ describe('LauncherWidgetGallery', () => {
     await flushPromises()
     expect(errWrapper.find('[data-testid="widget-gallery-error"]').exists()).toBe(true)
     expect(errWrapper.find('[data-testid="widget-catalog-card-world-clocks"]').exists()).toBe(true)
+  })
+
+  it('applies one-click preset templates cleanly, preserves sync-safe settings, and adapts to platform availability', async () => {
+    const catalog = makeCatalog({ macOS: true })
+    appSettingMock.coreBox.widgets = {
+      hidden: false,
+      maskTitles: false,
+      cards: [
+        {
+          id: 'old-weather',
+          source: 'builtin',
+          widgetType: 'weather',
+          span: 6,
+          settings: { unit: 'fahrenheit' }
+        }
+      ]
+    }
+    const { sdk } = createFakeSdk(catalog)
+    const wrapper = mount(LauncherWidgetGallery, {
+      props: { sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    // Apply Travel & Media preset -> flight-tracker (6) + now-playing (3) + weather (3)
+    await wrapper.find('[data-testid="widget-preset-apply-travel-media"]').trigger('click')
+    await flushPromises()
+
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.widgetType)).toEqual([
+      'flight-tracker',
+      'now-playing',
+      'weather'
+    ])
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.span)).toEqual([6, 3, 3])
+    expect(appSettingMock.coreBox.widgets.cards[2]?.settings).toEqual({ unit: 'fahrenheit' })
+    expect(wrapper.find('[data-testid="widget-preset-active-travel-media"]').exists()).toBe(true)
+
+    // Apply Developer Monitor preset -> 4 cards x 3 cols
+    await wrapper.find('[data-testid="widget-preset-apply-developer-monitor"]').trigger('click')
+    await flushPromises()
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.widgetType)).toEqual([
+      'cpu-usage',
+      'memory-usage',
+      'network-speed',
+      'world-clocks'
+    ])
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.span)).toEqual([3, 3, 3, 3])
+
+    // On non-macOS, Daily Focus skips unsupported agenda cleanly -> 2 cards x 6 cols
+    const nonMacCatalog = makeCatalog({ macOS: false })
+    const nonMacSdk = createFakeSdk(nonMacCatalog)
+    appSettingMock.coreBox.widgets = { hidden: false, maskTitles: false, cards: [] }
+    const nonMacWrapper = mount(LauncherWidgetGallery, {
+      props: { sdk: nonMacSdk.sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    await nonMacWrapper.find('[data-testid="widget-preset-apply-daily-focus"]').trigger('click')
+    await flushPromises()
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.widgetType)).toEqual([
+      'quick-ops-sessions',
+      'floating-notes'
+    ])
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.span)).toEqual([6, 6])
+  })
+
+  it('supports HTML5 drag-and-drop card reorder with drop-target ring while preserving arrow buttons', async () => {
+    const catalog = makeCatalog()
+    appSettingMock.coreBox.widgets = normalizeCoreBoxWidgetsSetting(
+      {
+        hidden: false,
+        maskTitles: false,
+        cards: [
+          { id: 'c1', source: 'builtin', widgetType: 'cpu-usage', span: 4 },
+          { id: 'c2', source: 'builtin', widgetType: 'memory-usage', span: 4 },
+          { id: 'c3', source: 'builtin', widgetType: 'world-clocks', span: 4 }
+        ]
+      },
+      catalog
+    )
+
+    const { sdk, updateLayoutSpy } = createFakeSdk(catalog)
+    const wrapper = mount(LauncherWidgetGallery, {
+      props: { sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    const slot1 = wrapper.find('[data-testid="widget-slot-c1"]')
+    const slot3 = wrapper.find('[data-testid="widget-slot-c3"]')
+    expect(slot1.attributes('draggable')).toBe('true')
+    expect(wrapper.find('[data-testid="widget-slot-move-left-c2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="widget-slot-move-right-c2"]').exists()).toBe(true)
+
+    const store = new Map<string, string>()
+    const dataTransfer = {
+      effectAllowed: 'none',
+      dropEffect: 'none',
+      setData: (k: string, v: string) => store.set(k, v),
+      getData: (k: string) => store.get(k) ?? ''
+    }
+
+    await slot1.trigger('dragstart', { dataTransfer })
+    expect(slot1.attributes('data-dragging')).toBe('true')
+
+    await slot3.trigger('dragover', { dataTransfer })
+    expect(slot3.attributes('data-drop-target')).toBe('true')
+    expect(slot3.classes()).toContain('is-drop-target')
+
+    await slot3.trigger('drop', { dataTransfer })
+    await flushPromises()
+
+    expect(updateLayoutSpy).toHaveBeenCalledWith({
+      op: 'reorder',
+      cardId: 'c1',
+      fromIndex: 0,
+      toIndex: 2
+    })
+    expect(appSettingMock.coreBox.widgets.cards.map((c) => c.id)).toEqual(['c2', 'c3', 'c1'])
+    expect(slot3.attributes('data-drop-target')).toBeUndefined()
+  })
+
+  it('configures Weather city via device-local config (never appSetting) and temperature unit via card settings', async () => {
+    const catalog = makeCatalog()
+    appSettingMock.coreBox.widgets = {
+      hidden: false,
+      maskTitles: false,
+      cards: [{ id: 'w-1', source: 'builtin', widgetType: 'weather', span: 6 }]
+    }
+    const { sdk, updateLayoutSpy, setLocalConfigSpy, searchWeatherCitiesSpy, localConfigState } =
+      createFakeSdk(catalog)
+    const wrapper = mount(LauncherWidgetGallery, {
+      props: { sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="widget-slot-configure-w-1"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="weather-configurator"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="weather-local-only-note"]').text()).toContain(
+      'corebox.widgets.gallery.weather.localOnlyNote'
+    )
+
+    // Search cities via SDK
+    await wrapper.find('[data-testid="weather-city-search-input"]').setValue('San Francisco')
+    await wrapper.find('[data-testid="weather-city-search-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(searchWeatherCitiesSpy).toHaveBeenCalledWith({
+      query: 'San Francisco',
+      limit: 6,
+      locale: 'en-US'
+    })
+    expect(wrapper.find('[data-testid="weather-city-option-geo-sf"]').exists()).toBe(true)
+
+    // Select city -> saves device-local location via sdk.setLocalConfig (never in appSetting)
+    await wrapper.find('[data-testid="weather-city-option-geo-sf"]').trigger('click')
+    await flushPromises()
+
+    expect(setLocalConfigSpy).toHaveBeenCalledWith({
+      weather: {
+        city: 'San Francisco',
+        country: 'United States',
+        latitude: 37.7749,
+        longitude: -122.4194,
+        timeZone: 'America/Los_Angeles'
+      }
+    })
+    expect(localConfigState.weather?.city).toBe('San Francisco')
+    expect(wrapper.find('[data-testid="weather-selected-city-label"]').text()).toContain(
+      'San Francisco, United States'
+    )
+    // Verify coordinates / city were NOT persisted into synced appSetting
+    expect(JSON.stringify(appSettingMock.coreBox.widgets)).not.toContain('San Francisco')
+    expect(JSON.stringify(appSettingMock.coreBox.widgets)).not.toContain('37.7749')
+
+    // Toggle unit to °F -> saves via updateLayout('update-card-settings')
+    await wrapper.find('[data-testid="weather-unit-fahrenheit"]').trigger('click')
+    await flushPromises()
+    expect(updateLayoutSpy).toHaveBeenCalledWith({
+      op: 'update-card-settings',
+      cardId: 'w-1',
+      settings: { unit: 'fahrenheit' }
+    })
+
+    // Clear weather city -> calls sdk.setLocalConfig({ weather: null })
+    await wrapper.find('[data-testid="weather-clear-btn"]').trigger('click')
+    await flushPromises()
+    expect(setLocalConfigSpy).toHaveBeenLastCalledWith({ weather: null })
+    expect(localConfigState.weather).toBeNull()
+  })
+
+  it('configures Flight Tracker IATA flight number with client-side validation and device-local save/clear', async () => {
+    const catalog = makeCatalog()
+    appSettingMock.coreBox.widgets = {
+      hidden: false,
+      maskTitles: false,
+      cards: [{ id: 'fl-1', source: 'builtin', widgetType: 'flight-tracker', span: 6 }]
+    }
+    const { sdk, setLocalConfigSpy, localConfigState } = createFakeSdk(catalog)
+    const wrapper = mount(LauncherWidgetGallery, {
+      props: { sdk },
+      global: { stubs: galleryStubs }
+    })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="widget-slot-configure-fl-1"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="flight-configurator"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="flight-local-only-note"]').text()).toContain(
+      'corebox.widgets.gallery.flight.localOnlyNote'
+    )
+
+    // Invalid IATA format shows inline error & keeps Save disabled
+    await wrapper.find('[data-testid="flight-number-input"]').setValue('INVALID!!!')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="flight-format-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="flight-save-btn"]').attributes('disabled')).toBeDefined()
+
+    // Valid IATA format normalizes preview & saves via sdk.setLocalConfig (never appSetting)
+    await wrapper.find('[data-testid="flight-number-input"]').setValue('ba 282')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="flight-format-valid"]').text()).toContain('BA282')
+    expect(wrapper.find('[data-testid="flight-save-btn"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('[data-testid="flight-save-btn"]').trigger('click')
+    await flushPromises()
+    expect(setLocalConfigSpy).toHaveBeenCalledWith({
+      flight: { flightNumber: 'BA282' }
+    })
+    expect(localConfigState.flight?.flightNumber).toBe('BA282')
+    expect(wrapper.find('[data-testid="flight-current-chip"]').text()).toContain('BA282')
+    expect(JSON.stringify(appSettingMock.coreBox.widgets)).not.toContain('BA282')
+
+    // Clear flight -> calls sdk.setLocalConfig({ flight: null })
+    await wrapper.find('[data-testid="flight-clear-btn"]').trigger('click')
+    await flushPromises()
+    expect(setLocalConfigSpy).toHaveBeenLastCalledWith({ flight: null })
+    expect(localConfigState.flight).toBeNull()
   })
 })

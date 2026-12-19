@@ -1,6 +1,6 @@
 # PRD: Tuff CoreBox Launcher Widgets（启动器顶栏小组件行）
 
-> 状态：Active（Phase 1 实施中；Beta Opt-in `betaFeatures.coreBoxWidgets` 默认关闭）
+> 状态：Active（Phase 1 + Phase 2 实施完成；Beta Opt-in `betaFeatures.coreBoxWidgets` 默认关闭）
 > 创建时间：2026-12-19
 > 质量基线：[`../PRD-QUALITY-BASELINE.md`](../PRD-QUALITY-BASELINE.md)
 > 关联规范：
@@ -34,7 +34,7 @@
 | 顶栏位置与显隐 | 位于搜索框与推荐区之间；默认空，输入即隐藏 | 位于 `CoreBoxHeader` 下方、推荐结果区之上；**全宽独立带**（不被右侧 `TuffItemAddon` 预览窗压缩）；输入/激活插件/附件即收起 |
 | 卡片槽位与缩放 | 最多 4 张；支持 `⌘+`/`⌘-` 调整宽度 | **12 列弹性行栅格（A 模式全行铺满）**：最多 4 张，每张 `3/4/6/9/12` 列（`compact / medium / wide / hero / full`）；固定 `76px` 卡片高度，调宽纯水平重排，**零窗口垂直抖动** |
 | 键盘流 | `↑` 进卡片行、`←/→` 切卡、`Return` 主动作、`⇧⌘↓` 翻页、`⌘K` Actions | 完整继承并深度融合 Tuff：`↑` 支持列表首项与 `BoxGrid` 首行进入；`⌘K` 直接复用**内联 `CoreBoxMetaDrawer`**（零新增 `WebContentsView`）；结果反馈走既有 `CoreBoxActionFeedback` |
-| 内置数据源 | 11 个独立内置项 | **12 个内置组件**（Phase 1 首批上线 9 个本地/既有宿主模块适配器 + 3 个 Phase 2 诚实占位项）：复用 `QuickOpsSessionManager`、`FloatingNotes`、`ConversationStore` + `SessionOrchestration`、`AI Usage Ledger`、`MacCalendar` |
+| 内置数据源 | 11 个独立内置项 | **12 个内置组件**（Phase 1 9 个本地/既有宿主模块适配器 + Phase 2 3 个媒体与可选网络适配器）：复用 `QuickOpsSessionManager`、`FloatingNotes`、`ConversationStore` + `SessionOrchestration`、`AI Usage Ledger`、`MacCalendar`、`NetworkService` 与本机隔离配置库 |
 | 扩展体系 | 封闭内置 | **Unified Launcher Widgets SDK** 贯通 Built-in Host Adapters、Renderer、Settings Gallery 与 Phase 3 插件 `launcherWidgets[]`（声明式优先 + fail-closed 插件门面） |
 
 ---
@@ -44,8 +44,8 @@
 ### 本 PRD 覆盖范围（In Scope）
 - **Unified Launcher Widgets SDK**（`packages/utils`）：规范数据模型、声明式卡片正文联合类型、纯 12 列弹性布局引擎、`defineLauncherWidget` 适配器工厂、Typed Transport Domain SDK（`corebox/widgets/*`）、插件侧 fail-closed SDK 门面、`appSetting.betaFeatures.coreBoxWidgets` 与 `appSetting.coreBox.widgets` 归一化器。
 - **CoreBox 顶栏 Widget Row 与交互层**：懒加载 `CoreBoxWidgetRow`、统一声明式卡片正文渲染器、`focusZone`（`'results' | 'widgets'`）键盘状态机、与 `BoxGrid` / `CoreBoxResultList` / `CoreBoxFooter` / `CoreBoxMetaDrawer` / `useResize` 的协作契约。
-- **主进程运行时**：`LauncherWidgetCoordinator`（延迟初始化、原生窗口可见性与渲染订阅 AND 门禁、单调 `generation` 内存快照缓存、单卡错误隔离）、共享 `HostMetricsSampler`（1000ms ref-counted 采样环）、9 个 Phase 1 宿主内置适配器与 3 个 Phase 2 诚实占位描述、`Manage Widgets` CoreBox 内置命令。
-- **Settings & Widget Gallery 管理面**：`SettingBetaFeatures` Beta 总开关、`SettingCoreBoxWidgets` + `LauncherWidgetGallery`（实时 12 列槽位预览条、排序/调宽/移除/隐藏行保留布局/隐私遮罩开关、组件画廊网格、满 4 卡自动切换 `Replace` 下拉、世界时钟城市配置、平台状态徽章）、设置页路由与深链（`/setting/general?panel=widgets` 及 `/setting/corebox` 别名）、完整 `en-US` / `zh-CN` 文案。
+- **主进程运行时**：`LauncherWidgetCoordinator`（延迟初始化、原生窗口可见性与渲染订阅 AND 门禁、单调 `generation` 内存快照缓存、单卡错误隔离）、共享 `HostMetricsSampler`（1000ms ref-counted 采样环）、12 个内置宿主适配器（Phase 1 9 个 + Phase 2 `now-playing` / `weather` / `flight-tracker`）、本机隔离配置库 `local-widget-config-store`（`launcher-widgets-local`）、`Manage Widgets` CoreBox 内置命令。
+- **Settings & Widget Gallery 管理面**：`SettingBetaFeatures` Beta 总开关、`SettingCoreBoxWidgets` + `LauncherWidgetGallery`（实时 12 列槽位预览条、拖拽与键盘左右移重排、调宽/移除/隐藏行保留布局/隐私遮罩开关、4 套一键场景预设模板、组件画廊网格、满 4 卡自动切换 `Replace` 下拉、世界时钟/天气/航班追踪配置器、平台状态徽章）、设置页路由与深链（`/setting/general?panel=widgets` 及 `/setting/corebox` 别名）、完整 `en-US` / `zh-CN` 文案。
 - **Phase 3 插件扩展契约**：统一复用同一套声明式卡片与动作协议的插件 `launcher-widget` fail-closed SDK 契约。
 
 ### 明确非目标（Non-goals）
@@ -156,7 +156,8 @@ stateDiagram-v2
 
 提供双入口，共享同一套 TuffEx 组件（`SettingCoreBoxWidgets.vue` + `LauncherWidgetGallery.vue`）：
 1. **设置页**：`设置 → 通用配置 → 实验功能`（`SettingBetaFeatures.vue`）提供 `CoreBox 顶栏小组件行` Beta 开关；开启后在 `SettingGeneralPage.vue` 展示 `SettingCoreBoxWidgets` 管理区：
-   - **顶部 12 列实时槽位预览条**：直观展示当前 0–4 张卡片的 12 列占比与密度标签，支持左移/右移排序、加宽/缩窄、单卡配置（如世界时钟城市增删与排序）、移除；并提供「隐藏顶栏但保留布局」与「隐私遮罩（隐藏笔记/对话/日程标题）」开关。
+   - **顶部 12 列实时槽位预览条**：直观展示当前 0–4 张卡片的 12 列占比与密度标签，支持 HTML5 拖拽重排（带 `--tx-color-primary` 落点环）并完整保留左右移键盘按钮、加宽/缩窄、单卡配置（世界时钟城市、天气城市搜索与 `°C/°F` 单位、航班追踪 IATA 航班号本机隔离配置）、移除；并提供「隐藏顶栏但保留布局」与「隐私遮罩（隐藏笔记/对话/日程标题）」开关。
+   - **一键场景预设模板（4 套）**：`Daily Focus`（专注会话 + 日程 + 最近笔记）、`Developer Monitor`（CPU + 内存 + 网速 + 世界时钟）、`AI Workspace`（AI 对话 + AI 用量 + 最近笔记）、`Travel & Media`（航班追踪 6 列 + 正在播放 3 列 + 天气 3 列），按当前平台可用状态自动过滤并经布局引擎归一化为合法 12 列组合，保留既有可同步卡片设置。
    - **组件画廊网格**：按分类展示全部内置小组件，显示平台状态徽章（`Available` / `Degraded` / `Coming Soon` / `Unsupported`）与原因说明；未添加卡片提供 `Add`，满 4 卡时自动切换为 `Replace` 下拉菜单选择要替换的槽位；不可用/不支持平台的组件禁止静默添加或清晰提示原因。
 2. **CoreBox 内置命令与深链**：
    - `betaFeatures.coreBoxWidgets` 开启时，输入 `Manage Widgets` / `管理小组件` 命中内置命令，通过 `AppEvents.window.navigate` 跳转至规范路由 `/setting/general?panel=widgets`（同时支持 `/setting/corebox`、`/settings/corebox` 与 `#widgets` 别名重定向并自动滚动定位至 Widget Gallery）。
@@ -190,13 +191,13 @@ stateDiagram-v2
 | 8 | `ai-usage` | AI 额度与用量 | `ai/usage-ledger`（`buildUsageLimitsStatus` + `readGlobalUsage`） | `3–6` (`3`) | `Enter`: 打开 AI 审计与限额页；`⇧⌘↓`: 切换周期维度；`⌘K`: 刷新 | 全平台 Native（未配限额时展示实际用量，不伪造百分比） |
 | 9 | `agenda` | 日程与下场会议 | `MacCalendarModule`（`selectNextMeeting` / `join` / `copyLink`） | `3–6` (`4`) | `Enter`: 加入会议或查看日程；`⇧⌘↓`: 后续日程；`⌘K`: 复制会议链接、刷新 | macOS Native；Win/Linux 明确返回 `unsupported` + `reasonMessageKey` |
 
-### Phase 2 诚实占位项（3 个，目录可见但明确标记 `unavailable`）
+### Phase 2 已实现内置宿主适配器（3 个，OS 媒体控制桥与可选网络 / 本机隔离组件）
 
-| # | `widgetType` | 名称 | 计划数据源与安全边界 | `span` 范围（默认） | Phase 1 状态 |
-| --- | --- | --- | --- | --- | --- |
-| 10 | `now-playing` | 正在播放 | 分平台媒体控制桥（macOS 原生 / Win GSMTC / Linux MPRIS） | `3–9` (`4`) | `unavailable`（Phase 2 规划中，无假数据） |
-| 11 | `weather` | 天气预报 | `@talex-touch/utils/network` + 手动城市配置 + 服务端缓存尊重（零静默定位） | `3–6` (`3`) | `unavailable`（Phase 2 规划中，无网络请求） |
-| 12 | `flight-tracker` | 航班追踪 | `@talex-touch/utils/network` 受控聚合端点 + LRU/限流 + 本机隔离存储（绝不云同步） | `3–9` (`6`) | `unavailable`（Phase 2 规划中，无网络请求） |
+| # | `widgetType` | 名称 | 数据源与安全边界 | `span` 范围（默认） | 主动作 (`Enter`) / 翻页 (`⇧⌘↓`) / `⌘K` | 平台支持（mac / win / linux） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | `now-playing` | 正在播放 | 分平台媒体控制桥（macOS 受控超时 `osascript` + Automation `-1743` 权限识别 / Win PowerShell GSMTC / Linux `playerctl` MPRIS）；暂停/隐藏/重开期间仅内存保留最近曲目与校验后封面（不落盘/不同步/不打日志） | `3–9` (`4`) | `Enter`: 播放/暂停（命令后立即刷新）；`⌘K`: 上一曲、下一曲、打开播放器、刷新（macOS 缺权限时提供打开自动化隐私设置） | 全平台（缺失 `playerctl` / 权限 / 会话时诚实返回 `permission-required` / `unavailable`） |
+| 11 | `weather` | 天气预报 | 经 `getNetworkService().request` 访问 Open-Meteo Forecast + Geocoding（零直连 `fetch`、尊重 `>=15m` 缓存与响应头）；手动选城存本机 `launcher-widgets-local`（零静默定位、未配置 0 网络请求）；`°C/°F` 单位可同步 | `3–6` (`3`) | `Enter`: 切换下一小时预报或刷新；`⇧⌘↓`: 逐小时翻页（最多 6 小时）；`⌘K`: 下一小时、切换温度单位、刷新、配置天气城市 | 全平台 Native |
+| 12 | `flight-tracker` | 航班追踪 | 本机隔离 IATA 航班号（`launcher-widgets-local`，绝不云同步/不写日志）；128 条 LRU 内存缓存（命中 5m / 未命中 24h TTL + 显式刷新限流冷却）；支持 `TUFF_FLIGHT_API_URL` 或显式 `https://` `feedUrl`（经 `getNetworkService().request`）；无有效数据源时诚实返回 `unavailable`（零伪造航班）并保留外链追踪 | `3–9` (`6`) | `Enter`: 经 `openValidatedExternalUrl` 打开在线航班追踪；`⌘K`: 在线追踪、复制航班号、刷新、配置航班号 | 全平台 Native（未配航班号返回 `empty` 且 0 请求；未配数据源诚实 fail-closed 返回 `unavailable`） |
 
 ---
 
@@ -225,7 +226,7 @@ flowchart LR
     subgraph Main["CoreApp Main Process"]
         COORD["LauncherWidgetCoordinator\n(lazy init, visibility AND-gate, cache)"]
         SAMP["HostMetricsSampler\n(ref-counted 1s ring buffer)"]
-        ADAP["9 Built-in Adapters\n(defineLauncherWidget)"]
+        ADAP["12 Built-in Adapters\n(defineLauncherWidget)"]
     end
 
     CBR --> BODY
@@ -253,16 +254,16 @@ flowchart LR
    - **统一声明式卡片正文（`LauncherWidgetDeclarativeBody`，12 种）**：`clocks | sparkline | dual-sparkline | session | list | gauge | agenda | media | weather | flight | metric | status`，全部严格经 `validateStructuredCloneSafe` / `validateLauncherWidgetBody` / `validateLauncherWidgetSnapshot` 校验，零函数、零 Vue Proxy。
    - **内置目录元数据**：`BUILTIN_LAUNCHER_WIDGET_CATALOG_SPECS`、`getBuiltinLauncherWidgetSpec`、`DEFAULT_FALLBACK_WIDGET_CONSTRAINTS`。
    - **纯 12 列 A 模式弹性布局引擎**：`normalizeWidgetLayout`、`resizeWidgetCard`、`canResizeWidgetCard`、`addWidgetCard`、`replaceWidgetCard`、`removeWidgetCard`、`reorderWidgetCards`、`moveWidgetCard`、`resolveWidgetConstraints`、`snapToAllowedSpan`。
-   - **宿主适配器工厂与归一化**：`defineLauncherWidget`、`createStatusWidgetSnapshot`、`LauncherWidgetAdapter`、`LauncherWidgetRuntimeContext`、`DEFAULT_CORE_BOX_WIDGETS_SETTING`、`normalizeCoreBoxWidgetsSetting`、`normalizeLauncherWidgetCard`、`normalizeLauncherWidgetCardSettings`、`normalizeLauncherWidgetSpan`。
+   - **宿主适配器工厂与归一化**：`defineLauncherWidget`、`createStatusWidgetSnapshot`、`LauncherWidgetAdapter`、`LauncherWidgetRuntimeContext`、`DEFAULT_CORE_BOX_WIDGETS_SETTING`、`normalizeCoreBoxWidgetsSetting`、`normalizeLauncherWidgetCard`、`normalizeLauncherWidgetCardSettings`、`normalizeLauncherWidgetSpan`、`LauncherWidgetLocalConfig`、`LauncherWidgetWeatherLocation`、`LauncherWidgetWeatherCityOption`、`LauncherWidgetFlightLocalConfig`、`normalizeFlightNumber`、`normalizeWeatherLocation`、`normalizeFlightFeedUrl`、`normalizeLauncherWidgetLocalConfig`。
 2. **存储与 Beta 门禁**：
    - `@talex-touch/utils/common/storage/entity/app-settings`：`appSettingOriginData.betaFeatures.coreBoxWidgets = false`、`appSettingOriginData.coreBox.widgets = { hidden: false, maskTitles: false, cards: [] }`，并重导出 `normalizeCoreBoxWidgetsSetting` 与 `DEFAULT_CORE_BOX_WIDGETS_SETTING`。
    - `apps/core-app/src/shared/beta-features.ts`：`BetaFeature` 纳入 `'coreBoxWidgets'`，新增 `isCoreBoxWidgetsEnabled(settings)` 守卫函数。
-   - **本机隔离敏感项（Phase 2 扩展约束）**：天气城市坐标、航班号、本地遥测缓存严禁进入 `appSetting` 云同步载荷、`localStorage` 或普通日志；未来引入持久敏感字段时须同步 `docs/engineering/sensitive-data-inventory.json` 并通过 `pnpm privacy:inventory:verify`。
+   - **本机隔离敏感项（Phase 2 已落地）**：天气城市坐标与航班号持久化于主进程专用非同步键 `launcher-widgets-local`（`local-widget-config-store.ts`），严禁进入 `appSetting` 云同步载荷、`localStorage` 或普通日志，并已登记于 `docs/engineering/sensitive-data-inventory.json` 通过 `privacy:inventory:verify` 校验。
 3. **Typed Transport Domain SDK（`@talex-touch/utils/transport/sdk/domains/launcher-widgets` 与 `@talex-touch/utils/transport`）**：
    - 全部通过 typed `defineEvent` 构建（零 `defineRawEvent`）：
-     - 宿主控制面 `LauncherWidgetEvents`（`corebox:widgets:{list-catalog, subscribe, snapshot-push, layout-changed, invoke-action, update-layout}`），主进程全量强制 `assertHostOwned(context)`。
+     - 宿主控制面 `LauncherWidgetEvents`（`corebox:widgets:{list-catalog, subscribe, snapshot-push, layout-changed, invoke-action, update-layout, get-local-config, set-local-config, search-weather-cities}`），全部严格排除出 `PLUGIN_FACING_EVENTS` 且主进程全量强制 `assertHostOwned(context)`。
      - 插件声明面 `PluginLauncherWidgetEvents`（`plugin:launcher-widgets:{register, unregister, push-snapshot, action-requested, visibility-changed}`）。
-   - 统一渲染侧客户端门面 `createLauncherWidgetsSdk(transport)`，暴露 `{ listCatalog, subscribe, invokeAction, updateLayout, onSnapshotPush, onLayoutChanged }`。
+   - 统一渲染侧客户端门面 `createLauncherWidgetsSdk(transport)`，暴露 `{ listCatalog, subscribe, invokeAction, updateLayout, getLocalConfig, setLocalConfig, searchWeatherCities, onSnapshotPush, onLayoutChanged }`。
 4. **Phase 3 插件 SDK 门面（`@talex-touch/utils/plugin/sdk/launcher-widgets` 与 `@talex-touch/utils/plugin/sdk`）**：
    - 导出 `createPluginLauncherWidgetsSdk(transport, options?)`、`useLauncherWidgetsSdk`、`usePluginLauncherWidgetsSdk`。
    - 复用与内置组件**完全一致**的 `LauncherWidgetDeclarativeBody` 与 `LauncherWidgetActionDescriptor` / `LauncherWidgetActionResult` 契约，在插件边界执行 fail-closed 注册校验、`32 KiB` structured-clone 快照校验、`>= 5000ms` 刷新节流下限与错误隔离的 `onAction` / `onVisibilityChange` 多路复用回调。
@@ -302,13 +303,15 @@ flowchart LR
 
 ## 8. 分期演进
 
-- **Phase 1（当前交付，Beta Opt-in 默认关闭）**：
+- **Phase 1（已交付，Beta Opt-in 默认关闭）**：
   - Unified Launcher Widgets SDK（数据模型、声明式卡片正文、12 列 A 模式布局引擎、Typed Transport、Plugin SDK fail-closed 门面、`appSetting` 归一化）。
-  - 主进程 `LauncherWidgetCoordinator` + `HostMetricsSampler` + 9 个内置宿主适配器（`world-clocks`、`cpu-usage`、`memory-usage`、`network-speed`、`quick-ops-sessions`、`floating-notes`、`ai-sessions`、`ai-usage`、`agenda`）+ 3 个 Phase 2 诚实占位项 + `Manage Widgets` 命令。
+  - 主进程 `LauncherWidgetCoordinator` + `HostMetricsSampler` + 9 个内置宿主适配器（`world-clocks`、`cpu-usage`、`memory-usage`、`network-speed`、`quick-ops-sessions`、`floating-notes`、`ai-sessions`、`ai-usage`、`agenda`）+ `Manage Widgets` 命令。
   - CoreBox 顶栏 `CoreBoxWidgetRow`、全宽独立带布局、`focusZone` 键盘状态机、`useResize`、`CoreBoxFooter`、`CoreBoxMetaDrawer`。
   - `SettingBetaFeatures` 开关、`SettingCoreBoxWidgets` + `LauncherWidgetGallery`、深链路由与完整双语词条。
-- **Phase 2（OS 媒体桥接与可选网络组件）**：
-  - 落地 `now-playing`（分平台媒体控制桥）、`weather`（手动城市 + `@talex-touch/utils/network`）、`flight-tracker`（受控端点 + LRU/限流 + 本机隔离存储 + `sensitive-data-inventory.json` 登记）与画廊场景预设模板。
+- **Phase 2（当前交付，OS 媒体桥接、可选网络组件与画廊增强）**：
+  - 落地 `now-playing`（跨平台媒体控制服务 `MediaControlService` + 内存曲目/封面保留 + macOS Automation `-1743` 权限识别）、`weather`（Open-Meteo 经 `getNetworkService().request` + 手动城市搜索 + 零自动定位 + `°C/°F` 单位 + 逐小时翻页）、`flight-tracker`（本机隔离 IATA 航班号 + 128 条 LRU 缓存与限流 + 无数据源诚实 fail-closed `unavailable` + 校验外链追踪）。
+  - 扩展 `LauncherWidgetEvents`（`getLocalConfig` / `setLocalConfig` / `searchWeatherCities`，严格 host-only 且排除出 `PLUGIN_FACING_EVENTS`）、主进程 `launcher-widgets-local` 非同步配置库与 `docs/engineering/sensitive-data-inventory.json` 登记。
+  - 增强 `LauncherWidgetGallery`（4 套一键预设模板、HTML5 拖拽重排 + 键盘左右移无障碍保留、天气城市与单位配置器、航班号本机隔离配置器）、精修 CoreBox `LauncherWidgetBody` 的 `media` / `weather` / `flight` 紧凑与宽幅/超宽视图及完整双语词条。
 - **Phase 3（插件生态开放）**：
   - 接入插件 `manifest.launcherWidgets[]` 校验、声明式 Tier A 卡片与受控 Shadow `WidgetFrame` Tier B 沙箱及安全审计测试。
 
@@ -321,7 +324,8 @@ flowchart LR
   - [ ] 开启并配置 1–4 张卡片后：空态正常渲染；输入首字、粘贴附件、激活插件时当帧收起；清空返回空态即刻恢复。
   - [ ] 完整键盘流通过：`↑` 从列表首项及 `BoxGrid` 首行进入 Widget Row；`←/→` 切卡；`Enter` 主动作（含 IME / held-Enter 保护）；`⌘±` 调宽并在满行/极值反馈提示；`⇧⌘↓` 翻页；`⌘K` 打开内联 `CoreBoxMetaDrawer`；`⌘1–⌘0` 保留；`Escape` 先退回结果列表再关窗；打字零丢键。
   - [ ] 空态触发右侧 `TuffItemAddon` 预览时，Widget Row 保持 `720px` 全宽不压缩。
-  - [ ] Settings Gallery 支持新增、满 4 卡替换下拉、重排、调宽、移除、隐藏行保留布局、隐私遮罩、世界时钟城市配置；`Manage Widgets` 深链直达。
+  - [ ] Settings Gallery 支持新增、满 4 卡替换下拉、拖拽与键盘重排、调宽、移除、隐藏行保留布局、隐私遮罩、4 套一键预设模板，以及世界时钟/天气（城市搜索 + `°C/°F`）/航班追踪（IATA 校验）配置器；`Manage Widgets` 深链直达。
+  - [ ] Phase 2 适配器诚实运行：`now-playing` 跨平台控制与内存保留；`weather` 未配城 0 网络请求且零自动定位；`flight-tracker` 无数据源时诚实返回 `unavailable` 且航班号/天气坐标仅存本机 `launcher-widgets-local`（不进同步与日志）。
   - [ ] 隐私遮罩生效时，`floating-notes`、`ai-sessions`、`agenda` 隐藏敏感标题；不支持/降级状态展示本地化原因，无伪成功。
 - [ ] **质量验收**：
   - [ ] `@talex-touch/utils` 构建与单测通过。
