@@ -340,7 +340,32 @@ function clampProgressPercent(progress: number | undefined): number {
     </div>
 
     <!-- 5. List (Floating Notes / AI Sessions / Generic List) -->
-    <div v-else-if="body?.kind === 'list'" class="WidgetBody-List">
+    <div
+      v-else-if="body?.kind === 'list'"
+      class="WidgetBody-List"
+      :class="{
+        'has-header-badge':
+          typeof body.headerBadgeCount === 'number' &&
+          body.headerBadgeCount > 0 &&
+          Boolean(body.headerBadgeKey)
+      }"
+    >
+      <div
+        v-if="
+          typeof body.headerBadgeCount === 'number' &&
+          body.headerBadgeCount > 0 &&
+          body.headerBadgeKey
+        "
+        class="WidgetList-HeaderBadgeRow"
+      >
+        <span
+          class="WidgetBadge WidgetList-HeaderBadge WidgetNum"
+          :class="toneClass(body.headerBadgeTone)"
+          data-testid="widget-list-header-badge"
+        >
+          {{ resolveText(body.headerBadgeKey, { count: body.headerBadgeCount }) }}
+        </span>
+      </div>
       <template v-if="body.items.length > 0">
         <div v-for="entry in body.items.slice(0, 2)" :key="entry.id" class="WidgetList-Row">
           <span class="WidgetList-Title WidgetText-Truncate">
@@ -936,6 +961,26 @@ function clampProgressPercent(progress: number | undefined): number {
   flex-direction: column;
   gap: 4px;
   width: 100%;
+
+  &.has-header-badge {
+    gap: 1px;
+
+    .WidgetList-Row {
+      font-size: 11px;
+      line-height: 13px;
+    }
+  }
+}
+
+.WidgetList-HeaderBadgeRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.WidgetList-HeaderBadge {
+  height: 14px;
+  font-size: 10px;
 }
 
 .WidgetList-Row {

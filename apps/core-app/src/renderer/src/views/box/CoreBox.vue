@@ -1750,7 +1750,10 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
     class="CoreBox-Wrapper"
     :class="[
       { 'CoreBox-Wrapper--division-no-header': isDivisionBox && !showDivisionBoxHeader },
-      { 'CoreBox-Wrapper--meta-fill': metaPanelFill },
+      {
+        'CoreBox-Wrapper--meta-fill':
+          metaPanelFill || (widgetMetaVisible && widgetMetaMinWindowHeight > 0)
+      },
       { 'CoreBox-Wrapper--meta-blur': metaPanelBlur }
     ]"
   >

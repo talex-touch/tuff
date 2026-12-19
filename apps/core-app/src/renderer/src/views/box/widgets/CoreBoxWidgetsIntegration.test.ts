@@ -41,9 +41,11 @@ vi.mock('~/modules/platform/renderer-platform', () => ({
   })
 }))
 
-vi.mock('~/modules/plugin/widget-host-key-bridge', () => ({
+const widgetHostKeyBridgeMock = vi.hoisted(() => ({
   publishWidgetHostKeyEvent: vi.fn()
 }))
+
+vi.mock('~/modules/plugin/widget-host-key-bridge', () => widgetHostKeyBridgeMock)
 
 vi.mock('~/composables/useFileIndexMonitor', async () => {
   const { ref: vueRef } = await vi.importActual<typeof import('vue')>('vue')
@@ -285,9 +287,30 @@ describe('useKeyboard focusZone widget state machine', () => {
     dispatchKey('ArrowUp', { ctrlKey: true, shiftKey: true })
     expect(h.cycleFocusedCardPage).toHaveBeenLastCalledWith(-1)
 
-    // ⌘K opens widget meta drawer instead of result MetaOverlay
+    // ⌘K opens widget meta drawer once; held auto-repeats must not re-fire
     dispatchKey('k', { metaKey: true })
+    dispatchKey('k', { metaKey: true, repeat: true })
     expect(h.openFocusedCardMeta).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a custom widget item at res[0] steal keys while focusZone === widgets', () => {
+    widgetHostKeyBridgeMock.publishWidgetHostKeyEvent.mockClear()
+    const customWidgetItem = {
+      id: 'custom-vue-widget',
+      kind: 'feature',
+      source: { id: 'plugin-features', type: 'plugin' },
+      render: {
+        mode: 'custom',
+        custom: { type: 'vue', content: 'plugin::custom-card' },
+        basic: { title: 'Custom Card' }
+      }
+    } as unknown as TuffItem
+    const h = mountWidgetKeyboard({ items: [customWidgetItem], focus: 0 })
+    h.focusZone.value = 'widgets'
+
+    dispatchKey('Enter', { code: 'Enter' })
+    expect(widgetHostKeyBridgeMock.publishWidgetHostKeyEvent).not.toHaveBeenCalled()
+    expect(h.runPrimaryAction).toHaveBeenCalledTimes(1)
   })
 
   it('keeps ⌘1-⌘0 executing numbered results, passes printable chars with 0 drops, and steps Escape cleanly', async () => {
@@ -469,8 +492,19 @@ describe('CoreBoxFooter & CoreBoxMetaDrawer widget modes', () => {
         status: 'ready',
         updatedAt: Date.now(),
         body: { kind: 'clocks', items: [] },
-        primaryAction: { id: 'copy-first', labelKey: 'corebox.widgets.actions.copyTime' },
-        actions: [{ id: 'refresh', labelKey: 'corebox.widgets.actions.refresh' }]
+        primaryAction: {
+          id: 'copy-city:tokyo',
+          labelKey: 'corebox.widgets.actions.copyTime',
+          label: 'Tokyo · 17:30'
+        },
+        actions: [
+          {
+            id: 'copy-city:london',
+            labelKey: 'corebox.widgets.actions.copyTime',
+            label: 'London · 08:30'
+          },
+          { id: 'refresh', labelKey: 'corebox.widgets.actions.refresh' }
+        ]
       },
       canWiden: true,
       canShrink: false,
@@ -497,6 +531,12 @@ describe('CoreBoxFooter & CoreBoxMetaDrawer widget modes', () => {
     ])
 
     const items = wrapper.findAll('.MetaActionItem')
+    // Both localized labelKey and distinct dynamic label (subtitle) must render for multi-item actions
+    expect(items[0]?.text()).toContain('corebox.widgets.actions.copyTime')
+    expect(items[0]?.text()).toContain('Tokyo · 17:30')
+    expect(items[1]?.text()).toContain('corebox.widgets.actions.copyTime')
+    expect(items[1]?.text()).toContain('London · 08:30')
+
     // Click Widen widget row
     const widenBtn = items.find((btn) => btn.text().includes('corebox.widgets.meta.widen'))
     expect(widenBtn).toBeDefined()

@@ -176,6 +176,34 @@ describe('LauncherWidgetBody declarative renderer', () => {
     agendaWrap.unmount()
   })
 
+  it('renders list headerBadgeCount and headerBadgeKey on both non-empty and empty lists', () => {
+    const withItems = mountBody({
+      kind: 'list',
+      items: [{ id: 's1', title: 'CoreBox Widgets', metaText: '1m' }],
+      headerBadgeCount: 2,
+      headerBadgeKey: 'corebox.widgets.labels.pendingApprovals',
+      headerBadgeTone: 'warning'
+    })
+    const badge = withItems.get('[data-testid="widget-list-header-badge"]')
+    expect(badge.text()).toBe('corebox.widgets.labels.pendingApprovals:{"count":2}')
+    expect(badge.classes()).toContain('is-tone-warning')
+    expect(withItems.text()).toContain('CoreBox Widgets')
+    withItems.unmount()
+
+    const emptyWithBadge = mountBody({
+      kind: 'list',
+      items: [],
+      headerBadgeCount: 1,
+      headerBadgeKey: 'corebox.widgets.labels.activeAgents',
+      headerBadgeTone: 'primary'
+    })
+    expect(emptyWithBadge.get('[data-testid="widget-list-header-badge"]').text()).toBe(
+      'corebox.widgets.labels.activeAgents:{"count":1}'
+    )
+    expect(emptyWithBadge.text()).toContain('corebox.widgets.body.noItems')
+    emptyWithBadge.unmount()
+  })
+
   it('renders gauge honestly with and without configured percent limit', () => {
     const withLimit = mountBody({
       kind: 'gauge',

@@ -205,6 +205,86 @@ describe('CoreBoxWidgetRow & useCoreBoxWidgets', () => {
     expect(afterUnmount.at(-1)?.[1]).toEqual({ visible: false, activeCardIds: [] })
   })
 
+  it('does not subscribe on mount while hidden prewarmed CoreBox awaits getVisibility', async () => {
+    let resolveVisibility: ((value: unknown) => void) | undefined
+    mocks.send.mockImplementation(async (event, payload) => {
+      const name = eventNameOf(event)
+      if (name === CoreBoxEvents.ui.getVisibility.toEventName()) {
+        return new Promise((resolve) => {
+          resolveVisibility = resolve
+        })
+      }
+      if (name === LauncherWidgetEvents.subscribe.toEventName()) {
+        return { snapshots: {}, generation: 1 }
+      }
+      if (name === LauncherWidgetEvents.listCatalog.toEventName()) {
+        return []
+      }
+      return payload
+    })
+
+    const wrapper = mount(CoreBoxWidgetRow, {
+      props: { active: true, focusZone: 'results', shouldAnimate: () => false }
+    })
+    await nextTick()
+
+    // While getVisibility is pending (even with document.hidden === false), must NOT fire visible: true.
+    expect(
+      mocks.send.mock.calls.filter(
+        ([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName()
+      )
+    ).toHaveLength(0)
+
+    // Resolving with visible: false keeps zero subscribe({ visible: true }) calls.
+    resolveVisibility?.({ visible: false })
+    await flushPromises()
+    expect(
+      mocks.send.mock.calls.filter(
+        ([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName()
+      )
+    ).toHaveLength(0)
+
+    // Push says visible: true -> subscribes now.
+    emitTransport(CoreBoxEvents.ui.trigger, { show: true })
+    await nextTick()
+    const subCalls = mocks.send.mock.calls.filter(
+      ([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName()
+    )
+    expect(subCalls).toHaveLength(1)
+    expect((subCalls[0]?.[1] as { visible: boolean }).visible).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('falls back to document visibility only when initial getVisibility rejects before any push', async () => {
+    mocks.send.mockImplementation(async (event, payload) => {
+      const name = eventNameOf(event)
+      if (name === CoreBoxEvents.ui.getVisibility.toEventName()) {
+        throw new Error('visibility rpc unavailable')
+      }
+      if (name === LauncherWidgetEvents.subscribe.toEventName()) {
+        return { snapshots: {}, generation: 1 }
+      }
+      if (name === LauncherWidgetEvents.listCatalog.toEventName()) {
+        return []
+      }
+      return payload
+    })
+
+    const wrapper = mount(CoreBoxWidgetRow, {
+      props: { active: true, focusZone: 'results', shouldAnimate: () => false }
+    })
+    await flushPromises()
+
+    const subCalls = mocks.send.mock.calls.filter(
+      ([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName()
+    )
+    expect(subCalls).toHaveLength(1)
+    expect((subCalls[0]?.[1] as { visible: boolean }).visible).toBe(true)
+
+    wrapper.unmount()
+  })
+
   it('lets authoritative native push win over a late getVisibility reply', async () => {
     let resolveVisibility: ((value: unknown) => void) | undefined
     mocks.send.mockImplementation(async (event, payload) => {
@@ -239,7 +319,7 @@ describe('CoreBoxWidgetRow & useCoreBoxWidgets', () => {
     const subscribeCalls = mocks.send.mock.calls.filter(
       ([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName()
     )
-    expect(subscribeCalls.at(-1)?.[1]).toEqual({ visible: false, activeCardIds: [] })
+    expect(subscribeCalls).toHaveLength(0)
 
     wrapper.unmount()
   })
@@ -302,14 +382,25 @@ describe('CoreBoxWidgetRow & useCoreBoxWidgets', () => {
     exposed.stepCard(-1)
     expect(exposed.getFocusedCardId()).toBe('c1')
 
-    // Cycle page on c1 (pageCount = 3)
+    // Cycle page on c1 (pageCount = 3): 0 -> 1 -> 2 -> 0 (wrap back to 0 explicitly notifies main!)
     exposed.cycleFocusedCardPage(1)
     await nextTick()
-    const subCall = mocks.send.mock.calls
+    const subCall1 = mocks.send.mock.calls
       .filter(([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName())
       .at(-1)
-    expect((subCall?.[1] as { pageIndices?: Record<string, number> }).pageIndices).toEqual({
+    expect((subCall1?.[1] as { pageIndices?: Record<string, number> }).pageIndices).toEqual({
       c1: 1
+    })
+
+    exposed.cycleFocusedCardPage(1)
+    await nextTick()
+    exposed.cycleFocusedCardPage(1)
+    await nextTick()
+    const subCallWrap = mocks.send.mock.calls
+      .filter(([ev]) => eventNameOf(ev) === LauncherWidgetEvents.subscribe.toEventName())
+      .at(-1)
+    expect((subCallWrap?.[1] as { pageIndices?: Record<string, number> }).pageIndices).toEqual({
+      c1: 0
     })
 
     wrapper.unmount()

@@ -208,15 +208,19 @@ const widgetSectionSpecs = computed<WidgetSectionSpec[]>(() => {
   if (snapshot?.primaryAction) {
     const primary = snapshot.primaryAction
     seenActionIds.add(primary.id)
+    const translatedFromKey = primary.labelKey
+      ? resolveWidgetText(primary.labelKey, primary.labelParams)
+      : ''
+    const rawLabel = typeof primary.label === 'string' ? primary.label.trim() : ''
+    const detailSubtitle =
+      translatedFromKey && rawLabel && rawLabel !== translatedFromKey ? rawLabel : undefined
     widgetEntries.push({
       id: `widget:${primary.id}`,
-      label:
-        resolveWidgetText(primary.labelKey, primary.labelParams, primary.label) ||
-        t('corebox.widgets.footer.primaryDefault'),
+      label: translatedFromKey || rawLabel || t('corebox.widgets.footer.primaryDefault'),
       subtitle:
         primary.disabled && primary.disabledReasonKey
           ? resolveWidgetText(primary.disabledReasonKey)
-          : undefined,
+          : detailSubtitle,
       icon: { glyph: 'enter' },
       shortcuts: ['↵'],
       disabled: primary.disabled === true,
@@ -232,14 +236,20 @@ const widgetSectionSpecs = computed<WidgetSectionSpec[]>(() => {
   for (const action of snapshot?.actions ?? []) {
     if (!action?.id || seenActionIds.has(action.id)) continue
     seenActionIds.add(action.id)
-    const label = resolveWidgetText(action.labelKey, action.labelParams, action.label) || action.id
+    const translatedFromKey = action.labelKey
+      ? resolveWidgetText(action.labelKey, action.labelParams)
+      : ''
+    const rawLabel = typeof action.label === 'string' ? action.label.trim() : ''
+    const label = translatedFromKey || rawLabel || action.id
+    const detailSubtitle =
+      translatedFromKey && rawLabel && rawLabel !== translatedFromKey ? rawLabel : undefined
     widgetEntries.push({
       id: `widget:${action.id}`,
       label,
       subtitle:
         action.disabled && action.disabledReasonKey
           ? resolveWidgetText(action.disabledReasonKey)
-          : undefined,
+          : detailSubtitle,
       icon: action.icon
         ? { icon: { type: 'class', value: action.icon } }
         : { glyph: action.destructive ? 'delete' : 'play' },

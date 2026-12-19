@@ -123,7 +123,7 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
   let disposed = false
   let hasNativeVisibilitySignal = false
   let nativeVisibilityVersion = 0
-  const nativeVisible = ref<boolean>(hasDocument() ? document.visibilityState !== 'hidden' : true)
+  const nativeVisible = ref<boolean>(false)
   const documentHidden = ref<boolean>(hasDocument() ? document.visibilityState === 'hidden' : false)
 
   let isSubscribed = false
@@ -206,6 +206,9 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
   }
 
   // Request initial native visibility AFTER registering push listeners.
+  // Stay inactive (`nativeVisible = false`) until native authority responds so a hidden prewarmed
+  // CoreBox never fires `subscribe({ visible: true })` on startup; only fall back to document
+  // visibility when the host query rejects before any native push arrives.
   const initialVisibilityVersion = nativeVisibilityVersion
   void transport
     .send(CoreBoxEvents.ui.getVisibility)
@@ -215,7 +218,10 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
       hasNativeVisibilitySignal = true
       nativeVisible.value = response.visible
     })
-    .catch(() => {})
+    .catch(() => {
+      if (disposed || nativeVisibilityVersion !== initialVisibilityVersion) return
+      nativeVisible.value = hasDocument() ? document.visibilityState !== 'hidden' : true
+    })
 
   // --- SDK event listeners ---
   const unregSnapshotPush = sdk.onSnapshotPush((payload) => {
@@ -259,7 +265,7 @@ export function useCoreBoxWidgets(options: UseCoreBoxWidgetsOptions) {
     const out: Record<string, number> = {}
     for (const id of cardIds) {
       const idx = pageIndices[id]
-      if (typeof idx === 'number' && idx > 0) {
+      if (typeof idx === 'number' && idx >= 0) {
         out[id] = idx
       }
     }

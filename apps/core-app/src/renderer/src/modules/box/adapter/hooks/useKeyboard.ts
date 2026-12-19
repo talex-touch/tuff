@@ -703,7 +703,9 @@ export function useKeyboard(
     ) {
       if (!isDivisionBoxHost) {
         if (inWidgetZone) {
-          widgetController!.openFocusedCardMeta()
+          if (!event.repeat) {
+            widgetController!.openFocusedCardMeta()
+          }
         } else {
           openMetaOverlay()
         }
@@ -747,7 +749,7 @@ export function useKeyboard(
       return
     }
 
-    if (!uiMode && shouldForwardToCustomWidget(event, focusedItem)) {
+    if (!uiMode && !inWidgetZone && shouldForwardToCustomWidget(event, focusedItem)) {
       publishWidgetHostKeyEvent(focusedItem!.id, serializeKeyEvent(event))
       event.preventDefault()
       return
