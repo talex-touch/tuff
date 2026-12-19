@@ -2,7 +2,10 @@
 
 ## 摘要
 
-- 多 Agent 会话编排体验打磨、分页优化与 E01–E20 验收矩阵收官（`#2486`）：完成对标 T3 的 5 批 Tuffer 会话编排与外部 CLI 运行时重构收官，新增待办优先键集游标分页（`cursor`/`nextCursor`）、失败与跨页草稿保留、覆盖全状态变更的线性化 `summaryRevision` 快照/推送合并、O(1) 批量 `listSessions` 查询以及完整的 E01–E20 自动化验收套件与三端打包发布门禁手册。
+- 待办优先键集游标分页（`#2486`）：为 `SessionOrchestrationStore.listInboxItems` 与 `useHumanInbox` 新增稳定的键集游标分页（`cursor`/`nextCursor`）、前瞻 `hasMore` 及刷新期间翻页拦截，确保已解决待办项不会导致后续页待办被跳过。
+- Human Inbox 与 Steer 草稿保留（`#2486`）：在提交失败、提交飞行中触发刷新以及分页重载（`hasMore: true`）场景下保留回复草稿与已选项，并防止 `HomeOrchestrationRail` 在切换会话时误清空当前 steer 草稿。
+- 线性化 `summaryRevision` 与 O(1) 批量会话摘要（`#2486`）：通过 `buildSessionSummariesBatch` 消除 `listSessions` 的 N+1 查询，在 `revBefore === revAfter` 版本校验环内重读 session 记录并覆盖 session/task/inbox/handoff 全量变更，避免同毫秒快照覆盖更新的投影状态。
+- E01–E20 验收矩阵与三端发布门禁（`#2486`）：完成对标 T3 的 5 批 Tuffer 会话编排与外部 CLI 重构收官，补齐端到端 E01–E20 自动化验收套件与 macOS `arm64`/Windows/Linux 三端打包实机冒烟手册，并继续保持 `betaFeatures.sessionOrchestration` 默认关闭直至三端打包冒烟通过。
 
 ## 变更内容
 
