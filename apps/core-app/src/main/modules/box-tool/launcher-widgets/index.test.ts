@@ -1,0 +1,166 @@
+import type { ModuleDestroyContext, ModuleInitContext } from '@talex-touch/utils'
+import type { TalexEvents } from '../../../core/eventbus/touch-event'
+import { LauncherWidgetEvents } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => {
+  const registeredHandlers = new Map<string, (payload: unknown, context: unknown) => unknown>()
+  const eventBusListeners = new Map<string, Set<() => void>>()
+  let managerVisibilityListener: ((visible: boolean) => void) | null = null
+
+  return {
+    registeredHandlers,
+    eventBusListeners,
+    getManagerVisibilityListener: () => managerVisibilityListener,
+    resetManagerVisibilityListener: () => {
+      managerVisibilityListener = null
+    },
+    transportOn: vi.fn(
+      (event: { toEventName: () => string }, handler: (p: unknown, c: unknown) => unknown) => {
+        const name = event.toEventName()
+        registeredHandlers.set(name, handler)
+        return () => {
+          registeredHandlers.delete(name)
+        }
+      }
+    ),
+    transportBroadcast: vi.fn(),
+    transportBroadcastToWindow: vi.fn(),
+    transportNotifyTo: vi.fn(),
+    registerProvider: vi.fn(),
+    unregisterProvider: vi.fn(),
+    onVisibilityChange: vi.fn((listener: (visible: boolean) => void) => {
+      managerVisibilityListener = listener
+      return () => {
+        if (managerVisibilityListener === listener) {
+          managerVisibilityListener = null
+        }
+      }
+    }),
+    appSetting: {
+      betaFeatures: { coreBoxWidgets: true },
+      coreBox: { widgets: { hidden: false, maskTitles: false, cards: [] } }
+    } as Record<string, unknown>,
+    saveMainConfig: vi.fn(),
+    subscribeMainConfig: vi.fn(() => () => undefined)
+  }
+})
+
+vi.mock('../../../core/runtime-accessor', () => ({
+  resolveMainRuntime: vi.fn(() => ({
+    transport: {
+      on: mocks.transportOn,
+      broadcast: mocks.transportBroadcast,
+      broadcastToWindow: mocks.transportBroadcastToWindow,
+      notifyTo: mocks.transportNotifyTo
+    }
+  }))
+}))
+
+vi.mock('../../../core/eventbus/touch-event', () => ({
+  TalexEvents: {
+    COREBOX_WINDOW_SHOWN: 'corebox/window-shown',
+    COREBOX_WINDOW_HIDDEN: 'corebox/window-hidden'
+  },
+  touchEventBus: {
+    on: vi.fn((event: string, listener: () => void) => {
+      let set = mocks.eventBusListeners.get(event)
+      if (!set) {
+        set = new Set()
+        mocks.eventBusListeners.set(event, set)
+      }
+      set.add(listener)
+    }),
+    off: vi.fn((event: string, listener: () => void) => {
+      mocks.eventBusListeners.get(event)?.delete(listener)
+    })
+  }
+}))
+
+vi.mock('../../storage', () => ({
+  isMainStorageReady: vi.fn(() => true),
+  getMainConfig: vi.fn(() => mocks.appSetting),
+  saveMainConfig: mocks.saveMainConfig,
+  subscribeMainConfig: mocks.subscribeMainConfig
+}))
+
+vi.mock('../core-box/manager', () => ({
+  coreBoxManager: {
+    onVisibilityChange: mocks.onVisibilityChange
+  }
+}))
+
+vi.mock('../core-box/window', () => ({
+  windowManager: {
+    windows: [],
+    current: null
+  }
+}))
+
+vi.mock('../search-engine/search-core', () => ({
+  default: {
+    registerProvider: mocks.registerProvider,
+    unregisterProvider: mocks.unregisterProvider
+  }
+}))
+
+import { LauncherWidgetsModule } from './index'
+
+describe('LauncherWidgetsModule', () => {
+  beforeEach(() => {
+    mocks.registeredHandlers.clear()
+    mocks.eventBusListeners.clear()
+    mocks.resetManagerVisibilityListener()
+    vi.clearAllMocks()
+  })
+
+  it('initializes synchronously with 0 timers, enforces assertHostOwned on all 4 handlers, and cleans up onDestroy', async () => {
+    const mod = new LauncherWidgetsModule()
+    const initReturn = mod.onInit({} as unknown as ModuleInitContext<TalexEvents>)
+
+    // Must not block startup with a Promise / serial await
+    expect(initReturn).toBeUndefined()
+    expect(mod.getCoordinator().getActiveTimerCount()).toBe(0)
+    expect(mocks.registerProvider).toHaveBeenCalledTimes(1)
+
+    const eventNames = [
+      LauncherWidgetEvents.listCatalog.toEventName(),
+      LauncherWidgetEvents.subscribe.toEventName(),
+      LauncherWidgetEvents.invokeAction.toEventName(),
+      LauncherWidgetEvents.updateLayout.toEventName()
+    ]
+
+    for (const name of eventNames) {
+      expect(mocks.registeredHandlers.has(name)).toBe(true)
+      const handler = mocks.registeredHandlers.get(name)!
+      const pluginContext = {
+        sender: { id: 99, isDestroyed: () => false },
+        plugin: { name: 'rogue' }
+      }
+      await expect(Promise.resolve().then(() => handler({}, pluginContext))).rejects.toThrow(
+        /rogue/
+      )
+    }
+
+    // Host call to listCatalog returns all 12 built-in catalog items
+    const listCatalog = mocks.registeredHandlers.get(
+      LauncherWidgetEvents.listCatalog.toEventName()
+    )!
+    const catalog = listCatalog(undefined, {
+      sender: { id: 1, isDestroyed: () => false }
+    }) as Array<{
+      widgetType: string
+    }>
+    expect(catalog).toHaveLength(12)
+
+    // Native visibility hook propagates through coreBoxManager.onVisibilityChange
+    expect(mocks.getManagerVisibilityListener()).not.toBeNull()
+    mocks.getManagerVisibilityListener()?.(true)
+    mocks.getManagerVisibilityListener()?.(false)
+    expect(mod.getCoordinator().getActiveTimerCount()).toBe(0)
+
+    await mod.onDestroy({} as unknown as ModuleDestroyContext<TalexEvents>)
+    expect(mocks.registeredHandlers.size).toBe(0)
+    expect(mocks.unregisterProvider).toHaveBeenCalledTimes(1)
+  })
+})
