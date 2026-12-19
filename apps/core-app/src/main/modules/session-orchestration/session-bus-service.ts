@@ -1161,27 +1161,64 @@ export class SessionBusService {
     _caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const storeFilter: OrchestrationListSessionsRequest | undefined =
-      request?.status === 'waiting_human' || request?.status === 'completed'
-        ? { ...request, status: undefined }
-        : request
-    const [sessionRecords, tasks] = await Promise.all([
-      this.store.listSessionRecords(storeFilter),
-      this.store.listTasks({
-        ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
-        ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
-        limit: request?.limit
+    const tasksPromise = this.store.listTasks({
+      ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
+      ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
+      limit: request?.limit
+    })
+
+    const requestedStatus = request?.status
+    const needsProjectedStatusFilter =
+      requestedStatus === 'working' ||
+      requestedStatus === 'waiting_human' ||
+      requestedStatus === 'completed'
+
+    if (!needsProjectedStatusFilter) {
+      const [sessionRecords, tasks] = await Promise.all([
+        this.store.listSessionRecords(request),
+        tasksPromise
+      ])
+      const allSessions = await Promise.all(
+        sessionRecords.map((record) => this.buildSessionSummary(record))
+      )
+      const sessions = requestedStatus
+        ? allSessions.filter((session) => session.state === requestedStatus)
+        : allSessions
+      return { sessions, tasks }
+    }
+
+    // Projected states (`working` from active task, `waiting_human` from pending inbox,
+    // `completed` from terminal child task on an idle workspace) cannot be safely pre-filtered
+    // or pre-truncated in SQL. Page candidate rows until the requested limit is satisfied.
+    const requestedLimit =
+      typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
+        ? Math.min(500, Math.floor(request.limit))
+        : 100
+    const pageSize = Math.min(500, Math.max(50, requestedLimit * 2))
+    const matched: OrchestrationSessionSummary[] = []
+    let offset = 0
+
+    while (matched.length < requestedLimit) {
+      const batch = await this.store.listSessionRecords({
+        ...request,
+        status: undefined,
+        limit: pageSize,
+        offset
       })
-    ])
+      if (batch.length === 0) break
+      const summaries = await Promise.all(batch.map((record) => this.buildSessionSummary(record)))
+      for (const summary of summaries) {
+        if (summary.state === requestedStatus) {
+          matched.push(summary)
+          if (matched.length >= requestedLimit) break
+        }
+      }
+      if (batch.length < pageSize) break
+      offset += batch.length
+    }
 
-    const allSessions = await Promise.all(
-      sessionRecords.map((record) => this.buildSessionSummary(record))
-    )
-    const sessions = request?.status
-      ? allSessions.filter((session) => session.state === request.status)
-      : allSessions
-
-    return { sessions, tasks }
+    const tasks = await tasksPromise
+    return { sessions: matched, tasks }
   }
 
   async readSession(

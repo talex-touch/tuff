@@ -27,7 +27,21 @@ import {
   type LocalAiCliProviderSetting
 } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { app } from 'electron'
-import { and, asc, desc, eq, gt, gte, inArray, lt, notExists, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql
+} from 'drizzle-orm'
 import type { MainDatabase } from '../../db/db-write'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
@@ -1960,13 +1974,20 @@ export class AiOrchestratorStore {
   ): Promise<AiSessionHistoryMessage[]> {
     const normalizedLimit = normalizeLimit(limit)
     const fetchLimit = Math.max(100, normalizedLimit)
+    const conditions = [
+      eq(aiOrchestratorRuns.sessionId, sessionId),
+      eq(aiOrchestratorRuns.status, 'completed'),
+      isNotNull(aiOrchestratorRuns.output),
+      ne(aiOrchestratorRuns.output, '')
+    ]
+    if (excludeRunId) {
+      conditions.push(ne(aiOrchestratorRuns.id, excludeRunId))
+    }
     const rows = await databaseModule
       .getDb()
       .select()
       .from(aiOrchestratorRuns)
-      .where(
-        and(eq(aiOrchestratorRuns.sessionId, sessionId), eq(aiOrchestratorRuns.status, 'completed'))
-      )
+      .where(and(...conditions))
       .orderBy(desc(aiOrchestratorRuns.createdAt), desc(aiOrchestratorRuns.id))
       .limit(fetchLimit)
     const messages: AiSessionHistoryMessage[] = []

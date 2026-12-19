@@ -1284,7 +1284,7 @@ export class SessionOrchestrationStore {
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest = {}
+    filter: OrchestrationListSessionsRequest & { offset?: number } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -1331,6 +1331,10 @@ export class SessionOrchestrationStore {
     }
 
     const limit = normalizeLimit(filter.limit, 100, 500)
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
     const baseQuery = db
       .select({
         conv: conversations,
@@ -1345,9 +1349,11 @@ export class SessionOrchestrationStore {
             .where(and(...conditions))
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
         : await baseQuery
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
 
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
   }

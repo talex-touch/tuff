@@ -719,8 +719,8 @@ export function buildPiOrchestrationRolePrompt(scope: SessionTokenScope): string
   return [
     '[Tuff Session Orchestration — Lead Role]',
     `You are the lead coordinator for this conversation (permission ceiling: ${scope.permissionCeiling}).`,
-    '- For independent parallel subtasks, isolated worktree edits, or explicit specialist runtimes, inspect `tuff_orchestrator_capabilities` once and delegate concrete tasks via `tuff_task_delegate` with an explicit `executorProfileId`.',
-    '- After delegating with `awaitsParent: true`, conclude your turn promptly so the host wakes you with worker results; never poll `tuff_task_status` in a loop.',
+    '- For independent parallel subtasks, isolated worktree edits, or explicit specialist runtimes, inspect `tuff_orch_capabilities` once and delegate concrete tasks via `tuff_task_delegate` with an explicit `executorProfileId`.',
+    '- After delegating via `tuff_task_delegate`, conclude your turn promptly so the host wakes you when workers finish; never poll `tuff_task_status` in a loop.',
     '- When an `[Orchestration Invocation Continuation` or `[Human Answer]` turn arrives with worker results, synthesize and present a clear final answer to the user.'
   ].join('\n')
 }
@@ -738,6 +738,7 @@ export class AiCliOrchestrator {
   private readonly volatileRunInputs = new Map<string, { digest: string; input: unknown }>()
   private readonly trustedAllowedToolIds = new Map<string, readonly string[]>()
   private readonly trustedAutomationPolicies = new Map<string, AiAutomationPolicy>()
+  private readonly trustedRunModels = new Map<string, string>()
   private readonly agentTaskRunIds = new Map<string, string>()
   private readonly workspaceAuthorities = new Map<string, PiWorkspaceAuthority>()
   /** Why a workspace run failed, redacted, until the conversation that owns it has read it once. */
@@ -2193,6 +2194,7 @@ export class AiCliOrchestrator {
     this.volatileRunInputs.delete(runId)
     this.trustedAllowedToolIds.delete(runId)
     this.trustedAutomationPolicies.delete(runId)
+    this.trustedRunModels.delete(runId)
     this.workspaceAuthorities.delete(runId)
     this.resumePlans.delete(runId)
     this.runLogSeq.delete(runId)
@@ -2542,6 +2544,9 @@ export class AiCliOrchestrator {
       !isPluginCaller && typeof rawMetadata.model === 'string' && rawMetadata.model.trim()
         ? rawMetadata.model.trim()
         : undefined
+    if (requestedModel) {
+      this.trustedRunModels.set(run.id, requestedModel)
+    }
     const worktreeId =
       !isPluginCaller && typeof rawMetadata.worktreeId === 'string' && rawMetadata.worktreeId.trim()
         ? rawMetadata.worktreeId.trim()
@@ -2671,6 +2676,7 @@ export class AiCliOrchestrator {
         delegationPlanId: approvedRun.delegationPlan?.planId
       })
     })
+    const trustedModel = this.trustedRunModels.get(run.id)
     const result = await this.executePreparedRun(
       approvedRun,
       {
@@ -2683,6 +2689,7 @@ export class AiCliOrchestrator {
         sessionId: run.sessionId,
         metadata: {
           ...(authority.automationPolicy ? { automationPolicy: authority.automationPolicy } : {}),
+          ...(trustedModel ? { model: trustedModel } : {}),
           approvalGrantFingerprint: pendingFingerprint
         },
         parentRunId: run.parentRunId,
