@@ -3,7 +3,7 @@
  * dispatcher contract, and `tuff://orchestration/guide` resource provider.
  *
  * Security invariants (see `session-orchestration-contracts.md` §4–§7):
- * - All 18 schemas are hand-written with `additionalProperties: false`.
+ * - All registered schemas are hand-written with `additionalProperties: false`.
  * - Caller identity (`callerSessionId`, `callerRunId`, `permissionCeiling`,
  *   `hopDepth`, `runGroupId`, `environmentId`) is derived EXCLUSIVELY from
  *   the verified per-session memory token; spoofed identity arguments are
@@ -22,6 +22,8 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationConfigureSessionRequest,
+  OrchestrationConfigureSessionResult,
   OrchestrationDelegateTaskRequest,
   OrchestrationDelegateTaskResult,
   OrchestrationGetCapabilitiesRequest,
@@ -29,12 +31,15 @@ import type {
   OrchestrationListBoardResult,
   OrchestrationListSessionsRequest,
   OrchestrationListSessionsResult,
+  OrchestrationListProjectsResult,
   OrchestrationPutArtifactRequest,
   OrchestrationPutArtifactResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
   OrchestrationReadSessionRequest,
   OrchestrationReadSessionResult,
+  OrchestrationSearchSessionsRequest,
+  OrchestrationSearchSessionsResult,
   OrchestrationScheduleCreateRequest,
   OrchestrationScheduleCreateResult,
   OrchestrationSendMode,
@@ -51,6 +56,8 @@ import type {
   OrchestrationTransferAction,
   OrchestrationTransferSessionRequest,
   OrchestrationTransferSessionResult,
+  OrchestrationWaitSessionRequest,
+  OrchestrationWaitSessionResult,
   OrchestrationUpdateBoardRequest,
   OrchestrationUpdateBoardResult,
   OrchestrationWithdrawInboxQuestionRequest,
@@ -91,6 +98,7 @@ const STABLE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
 const SPAWNABLE_ROLES = ['worker', 'peer'] as const
 const WORKER_ASK_TARGETS = ['parent', 'human'] as const
 const SESSION_READ_VIEWS = ['messages', 'activity'] as const
+const REASONING_EFFORTS = ['auto', 'low', 'medium', 'high', 'max'] as const
 
 const WORKTREE_SCHEMA: Record<string, unknown> = {
   oneOf: [
@@ -251,6 +259,15 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
     }
   },
   {
+    name: 'tuff_project_list',
+    description: 'List non-archived projects with their active managed session counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
     name: 'tuff_session_list',
     description:
       'List visible managed sessions and tasks with state, bound executor, worktree branch, and pending inbox count.',
@@ -258,6 +275,10 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
       type: 'object',
       properties: {
         projectId: { type: 'string', description: 'Optional project id filter' },
+        allProjects: { type: 'boolean', description: 'Include sessions from every project' },
+        titleContains: { type: 'string', description: 'Case-insensitive title filter' },
+        includeSubagents: { type: 'boolean', description: 'Include worker and subagent sessions' },
+        cursor: { type: 'string', description: 'Opaque pagination cursor' },
         status: {
           type: 'string',
           enum: [...ORCHESTRATION_SESSION_STATES],
@@ -280,6 +301,23 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
     }
   },
   {
+    name: 'tuff_session_search',
+    description:
+      'Search active managed sessions by title, project, branch, and recent message text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query' },
+        projectId: { type: 'string', description: 'Optional project id filter' },
+        allProjects: { type: 'boolean', description: 'Search every project' },
+        includeSubagents: { type: 'boolean', description: 'Include worker and subagent sessions' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 }
+      },
+      required: ['query'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'tuff_session_read',
     description:
       'Read paginated messages or activity stream from a visible session, bounded to 64 KiB per chunk with cursor continuation.',
@@ -293,6 +331,9 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           description: 'Stream view to read ("messages" or "activity", default "messages")'
         },
         cursor: { type: 'string', description: 'Optional pagination cursor from a previous read' },
+        newestFirst: { type: 'boolean' },
+        beforePosition: { type: 'integer', minimum: 0 },
+        afterPosition: { type: 'integer', minimum: 0 },
         maxChars: {
           type: 'integer',
           minimum: 1,
@@ -322,12 +363,46 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           type: 'object',
           description: 'Optional JSON Schema requiring structured output on this turn'
         },
+        freshContext: {
+          type: 'boolean',
+          description: 'Start a fresh provider session for this turn'
+        },
         clientRequestId: {
           type: 'string',
           description: 'Optional idempotency key scoped to your session'
         }
       },
       required: ['sessionId', 'message'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_wait',
+    description: 'Wait for a target session run to settle without busy-polling from the caller.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        runId: { type: 'string' },
+        timeoutMs: { type: 'integer', minimum: 0, maximum: 30000 },
+        untilOutput: { type: 'boolean' }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_configure',
+    description:
+      'Read or update a session executor, model, and reasoning effort without changing its permission ceiling.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        executorProfileId: { type: 'string' },
+        model: { type: ['string', 'null'] },
+        reasoningEffort: { type: 'string', enum: [...REASONING_EFFORTS] }
+      },
       additionalProperties: false
     }
   },
@@ -586,7 +661,7 @@ export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP
  * T3-aligned minimal default orchestration surface exposed to models on `tools/list`.
  * Secondary tools (`tuff_session_submit_output`, `tuff_question_answer`,
  * `tuff_question_withdraw`, artifacts, advanced peer tools) are surfaced contextually
- * when relevant instead of dumping all 18 schemas into every turn.
+ * when relevant instead of dumping every schema into every turn.
  */
 export const ORCHESTRATION_CORE_TOOL_NAMES = [
   'tuff_orch_capabilities',
@@ -608,9 +683,11 @@ export interface OrchestrationToolExposureContext {
   includeArtifacts?: boolean
   /** Expose advanced peer/worktree tools (`spawn`, `list`, `read`, `transfer`, `worktree_handoff`). */
   includeAdvancedSessionTools?: boolean
+  /** Expose cross-session discovery and control tools to leads, peers, or active orchestration. */
+  includeCrossSessionTools?: boolean
   /** Expose whiteboard tools (`tuff_board_read`, `tuff_board_update`) — hidden by default. */
   includeBoardTools?: boolean
-  /** Expose all 18 registered orchestration tool schemas. */
+  /** Expose all registered orchestration tool schemas. */
   includeAll?: boolean
 }
 
@@ -646,6 +723,14 @@ export function selectOrchestrationMcpToolSpecs(
     allowed.add('tuff_session_read')
     allowed.add('tuff_session_transfer')
     allowed.add('tuff_worktree_handoff')
+  }
+  if (context?.includeCrossSessionTools || context?.includeAdvancedSessionTools) {
+    allowed.add('tuff_project_list')
+    allowed.add('tuff_session_list')
+    allowed.add('tuff_session_search')
+    allowed.add('tuff_session_read')
+    allowed.add('tuff_session_wait')
+    allowed.add('tuff_session_configure')
   }
   if (context?.includeBoardTools) {
     allowed.add('tuff_board_read')
@@ -706,6 +791,11 @@ export interface OrchestrationMcpDispatcher {
     signal: AbortSignal
   ) => Promise<OrchestrationCancelTaskResult>
 
+  listProjects?: (
+    caller: SessionTokenScope,
+    signal: AbortSignal
+  ) => Promise<OrchestrationListProjectsResult>
+
   spawnSession: (
     caller: SessionTokenScope,
     input: OrchestrationSpawnSessionRequest,
@@ -718,6 +808,12 @@ export interface OrchestrationMcpDispatcher {
     signal: AbortSignal
   ) => Promise<OrchestrationListSessionsResult>
 
+  searchSessions?: (
+    caller: SessionTokenScope,
+    input: OrchestrationSearchSessionsRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationSearchSessionsResult>
+
   readSession: (
     caller: SessionTokenScope,
     input: OrchestrationReadSessionRequest,
@@ -729,6 +825,18 @@ export interface OrchestrationMcpDispatcher {
     input: OrchestrationSendSessionRequest,
     signal: AbortSignal
   ) => Promise<OrchestrationSendSessionResult>
+
+  waitSession?: (
+    caller: SessionTokenScope,
+    input: OrchestrationWaitSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationWaitSessionResult>
+
+  configureSession?: (
+    caller: SessionTokenScope,
+    input: OrchestrationConfigureSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationConfigureSessionResult>
 
   submitOutput: (
     caller: SessionTokenScope,
@@ -1087,6 +1195,7 @@ const TASK_DELEGATE_KEYS = new Set([
 ])
 const TASK_STATUS_KEYS = new Set(['taskId'])
 const TASK_CANCEL_KEYS = new Set(['taskId', 'reason'])
+const PROJECT_LIST_KEYS = new Set<string>()
 const SESSION_SPAWN_KEYS = new Set([
   'title',
   'executorProfileId',
@@ -1100,14 +1209,47 @@ const SESSION_SPAWN_KEYS = new Set([
   'environmentId',
   'clientRequestId'
 ])
-const SESSION_LIST_KEYS = new Set(['projectId', 'status', 'role', 'environmentId', 'limit'])
-const SESSION_READ_KEYS = new Set(['sessionId', 'view', 'cursor', 'maxChars'])
+const SESSION_LIST_KEYS = new Set([
+  'projectId',
+  'allProjects',
+  'titleContains',
+  'includeSubagents',
+  'cursor',
+  'status',
+  'role',
+  'environmentId',
+  'limit'
+])
+const SESSION_SEARCH_KEYS = new Set([
+  'query',
+  'projectId',
+  'allProjects',
+  'includeSubagents',
+  'limit'
+])
+const SESSION_READ_KEYS = new Set([
+  'sessionId',
+  'view',
+  'cursor',
+  'newestFirst',
+  'beforePosition',
+  'afterPosition',
+  'maxChars'
+])
 const SESSION_SEND_KEYS = new Set([
   'sessionId',
   'message',
   'mode',
   'outputSchema',
+  'freshContext',
   'clientRequestId'
+])
+const SESSION_WAIT_KEYS = new Set(['sessionId', 'runId', 'timeoutMs', 'untilOutput'])
+const SESSION_CONFIGURE_KEYS = new Set([
+  'sessionId',
+  'executorProfileId',
+  'model',
+  'reasoningEffort'
 ])
 const SESSION_SUBMIT_OUTPUT_KEYS = new Set(['json'])
 const SESSION_TRANSFER_KEYS = new Set([
@@ -1302,11 +1444,26 @@ export async function executeOrchestrationMcpTool(
         return serializeOutcome(result)
       }
 
+      case 'tuff_project_list': {
+        const keyError = checkAllowedKeys(name, args, PROJECT_LIST_KEYS)
+        if (keyError) return invalidInput(keyError)
+        if (!dispatcher.listProjects) return invalidInput('tuff_project_list is unavailable')
+        return serializeOutcome(await dispatcher.listProjects(caller, signal))
+      }
+
       case 'tuff_session_list': {
         const keyError = checkAllowedKeys(name, args, SESSION_LIST_KEYS)
         if (keyError) return invalidInput(keyError)
         const projectId = readOptionalString(args, 'projectId')
         if ('error' in projectId) return invalidInput(projectId.error)
+        const allProjects = readOptionalBoolean(args, 'allProjects')
+        if ('error' in allProjects) return invalidInput(allProjects.error)
+        const titleContains = readOptionalString(args, 'titleContains')
+        if ('error' in titleContains) return invalidInput(titleContains.error)
+        const includeSubagents = readOptionalBoolean(args, 'includeSubagents')
+        if ('error' in includeSubagents) return invalidInput(includeSubagents.error)
+        const cursor = readOptionalString(args, 'cursor')
+        if ('error' in cursor) return invalidInput(cursor.error)
         const status = readOptionalEnum<OrchestrationSessionState>(
           args,
           'status',
@@ -1328,6 +1485,12 @@ export async function executeOrchestrationMcpTool(
           caller,
           {
             ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+            ...(allProjects.value !== undefined ? { allProjects: allProjects.value } : {}),
+            ...(titleContains.value !== undefined ? { titleContains: titleContains.value } : {}),
+            ...(includeSubagents.value !== undefined
+              ? { includeSubagents: includeSubagents.value }
+              : {}),
+            ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
             ...(status.value !== undefined ? { status: status.value } : {}),
             ...(role.value !== undefined ? { role: role.value } : {}),
             ...(environmentId.value !== undefined ? { environmentId: environmentId.value } : {}),
@@ -1336,6 +1499,37 @@ export async function executeOrchestrationMcpTool(
           signal
         )
         return serializeOutcome(result)
+      }
+
+      case 'tuff_session_search': {
+        const keyError = checkAllowedKeys(name, args, SESSION_SEARCH_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const query = readRequiredString(args, 'query')
+        if ('error' in query) return invalidInput(query.error)
+        const projectId = readOptionalString(args, 'projectId')
+        if ('error' in projectId) return invalidInput(projectId.error)
+        const allProjects = readOptionalBoolean(args, 'allProjects')
+        if ('error' in allProjects) return invalidInput(allProjects.error)
+        const includeSubagents = readOptionalBoolean(args, 'includeSubagents')
+        if ('error' in includeSubagents) return invalidInput(includeSubagents.error)
+        const limit = readOptionalInteger(args, 'limit', 1, 50)
+        if ('error' in limit) return invalidInput(limit.error)
+        if (!dispatcher.searchSessions) return invalidInput('tuff_session_search is unavailable')
+        return serializeOutcome(
+          await dispatcher.searchSessions(
+            caller,
+            {
+              query: query.value,
+              ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+              ...(allProjects.value !== undefined ? { allProjects: allProjects.value } : {}),
+              ...(includeSubagents.value !== undefined
+                ? { includeSubagents: includeSubagents.value }
+                : {}),
+              ...(limit.value !== undefined ? { limit: limit.value } : {})
+            },
+            signal
+          )
+        )
       }
 
       case 'tuff_session_read': {
@@ -1351,6 +1545,12 @@ export async function executeOrchestrationMcpTool(
         if ('error' in view) return invalidInput(view.error)
         const cursor = readOptionalString(args, 'cursor')
         if ('error' in cursor) return invalidInput(cursor.error)
+        const newestFirst = readOptionalBoolean(args, 'newestFirst')
+        if ('error' in newestFirst) return invalidInput(newestFirst.error)
+        const beforePosition = readOptionalInteger(args, 'beforePosition', 0)
+        if ('error' in beforePosition) return invalidInput(beforePosition.error)
+        const afterPosition = readOptionalInteger(args, 'afterPosition', 0)
+        if ('error' in afterPosition) return invalidInput(afterPosition.error)
         const maxChars = readOptionalInteger(
           args,
           'maxChars',
@@ -1365,6 +1565,9 @@ export async function executeOrchestrationMcpTool(
             sessionId: sessionId.value,
             ...(view.value !== undefined ? { view: view.value } : {}),
             ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
+            ...(newestFirst.value !== undefined ? { newestFirst: newestFirst.value } : {}),
+            ...(beforePosition.value !== undefined ? { beforePosition: beforePosition.value } : {}),
+            ...(afterPosition.value !== undefined ? { afterPosition: afterPosition.value } : {}),
             ...(maxChars.value !== undefined ? { maxChars: maxChars.value } : {})
           },
           signal
@@ -1383,6 +1586,8 @@ export async function executeOrchestrationMcpTool(
         if ('error' in mode) return invalidInput(mode.error)
         const outputSchema = readOptionalObject(args, 'outputSchema')
         if ('error' in outputSchema) return invalidInput(outputSchema.error)
+        const freshContext = readOptionalBoolean(args, 'freshContext')
+        if ('error' in freshContext) return invalidInput(freshContext.error)
         const clientRequestId = readOptionalString(args, 'clientRequestId')
         if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
 
@@ -1393,6 +1598,7 @@ export async function executeOrchestrationMcpTool(
             message: message.value,
             ...(mode.value !== undefined ? { mode: mode.value } : {}),
             ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
+            ...(freshContext.value !== undefined ? { freshContext: freshContext.value } : {}),
             ...(clientRequestId.value !== undefined
               ? { clientRequestId: clientRequestId.value }
               : {})
@@ -1400,6 +1606,63 @@ export async function executeOrchestrationMcpTool(
           signal
         )
         return serializeOutcome(result)
+      }
+
+      case 'tuff_session_wait': {
+        const keyError = checkAllowedKeys(name, args, SESSION_WAIT_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readRequiredString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const runId = readOptionalString(args, 'runId')
+        if ('error' in runId) return invalidInput(runId.error)
+        const timeoutMs = readOptionalInteger(args, 'timeoutMs', 0, 30000)
+        if ('error' in timeoutMs) return invalidInput(timeoutMs.error)
+        const untilOutput = readOptionalBoolean(args, 'untilOutput')
+        if ('error' in untilOutput) return invalidInput(untilOutput.error)
+        if (!dispatcher.waitSession) return invalidInput('tuff_session_wait is unavailable')
+        return serializeOutcome(
+          await dispatcher.waitSession(
+            caller,
+            {
+              sessionId: sessionId.value,
+              ...(runId.value !== undefined ? { runId: runId.value } : {}),
+              ...(timeoutMs.value !== undefined ? { timeoutMs: timeoutMs.value } : {}),
+              ...(untilOutput.value !== undefined ? { untilOutput: untilOutput.value } : {})
+            },
+            signal
+          )
+        )
+      }
+
+      case 'tuff_session_configure': {
+        const keyError = checkAllowedKeys(name, args, SESSION_CONFIGURE_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readOptionalString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const executorProfileId = readOptionalString(args, 'executorProfileId')
+        if ('error' in executorProfileId) return invalidInput(executorProfileId.error)
+        const model = readOptionalNullableString(args, 'model')
+        if ('error' in model) return invalidInput(model.error)
+        const reasoningEffort = readOptionalEnum(args, 'reasoningEffort', REASONING_EFFORTS)
+        if ('error' in reasoningEffort) return invalidInput(reasoningEffort.error)
+        if (!dispatcher.configureSession)
+          return invalidInput('tuff_session_configure is unavailable')
+        return serializeOutcome(
+          await dispatcher.configureSession(
+            caller,
+            {
+              ...(sessionId.value !== undefined ? { sessionId: sessionId.value } : {}),
+              ...(executorProfileId.value !== undefined
+                ? { executorProfileId: executorProfileId.value }
+                : {}),
+              ...(model.value !== undefined ? { model: model.value } : {}),
+              ...(reasoningEffort.value !== undefined
+                ? { reasoningEffort: reasoningEffort.value }
+                : {})
+            },
+            signal
+          )
+        )
       }
 
       case 'tuff_session_submit_output': {

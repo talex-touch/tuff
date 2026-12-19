@@ -412,16 +412,20 @@ function createModule(options: {
 }
 
 describe('orchestrator MCP tool schemas & truncation', () => {
-  it('defines all 18 active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
+  it('defines all active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
     const expectedTools = [
       'tuff_orch_capabilities',
       'tuff_task_delegate',
       'tuff_task_status',
       'tuff_task_cancel',
+      'tuff_project_list',
       'tuff_session_spawn',
       'tuff_session_list',
+      'tuff_session_search',
       'tuff_session_read',
       'tuff_session_send',
+      'tuff_session_wait',
+      'tuff_session_configure',
       'tuff_session_submit_output',
       'tuff_session_transfer',
       'tuff_worker_ask',
@@ -521,7 +525,7 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
     expect(externalAttempt.text).not.toContain('tuff_task_delegate')
     expect(externalAttempt.text).not.toContain(endpoint.token)
 
-    // Internal scoped session token sees all 18 orchestration tools + guide resource.
+    // Internal scoped session token sees the orchestration tools + guide resource.
     const init = await sendRpc(endpoint.url, {
       token: endpoint.token,
       body: {

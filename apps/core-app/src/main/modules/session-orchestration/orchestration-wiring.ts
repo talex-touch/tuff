@@ -210,7 +210,7 @@ interface QueuedSessionDispatch {
 
 /**
  * Wires all Phase 2C cross-module main-process boundaries synchronously (zero startup `await`):
- * 1. `sessionOrchestrationModule` <-> `mcpHostModule` (all 18 Orchestrator MCP tools + guide doc + beta gate)
+ * 1. `sessionOrchestrationModule` <-> `mcpHostModule` (all Orchestrator MCP tools + guide doc + beta gate)
  * 2. `sessionOrchestrationModule.setSecretProvider(...)` (safe in-memory runtime secret redaction)
  * 3. `sessionOrchestrationModule.setExecutionAdapter(...)` <-> `aiCliOrchestrator` + `gitWorktreeManager`
  * 4. `aiCliOrchestrator.setOrchestrationBridge(...)` (scoped token auto-injection for CLI & Pi + `agent.delegate` DAG bridge)
@@ -493,7 +493,8 @@ export function wireSessionOrchestrationRuntime(
           ...(request.taskId ? { taskId: request.taskId } : {}),
           ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
           ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
-          ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
+          ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+          ...(request.freshContext ? { freshContext: true } : {})
         },
         dispatchKind: request.dispatchKind,
         taskId: request.taskId ?? null,
@@ -577,7 +578,8 @@ export function wireSessionOrchestrationRuntime(
               ...(request.taskId ? { taskId: request.taskId } : {}),
               ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
               ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
-              ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
+              ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+              ...(request.freshContext ? { freshContext: true } : {})
             }
           },
           {
@@ -859,6 +861,12 @@ export function wireSessionOrchestrationRuntime(
       return false
     },
 
+    async getLatestAssistantSummary(sessionId: string): Promise<string | null> {
+      const messages = await sessionOrchestration.store.listConversationMessages(sessionId)
+      const latest = [...messages].reverse().find((message) => message.role === 'assistant')
+      return latest ? latest.content.slice(0, 4000) : null
+    },
+
     async cancelRun(runId: string): Promise<boolean> {
       for (const [sessionId, activeRunId] of activeRunBySession.entries()) {
         if (activeRunId === runId) {
@@ -1028,6 +1036,17 @@ export function wireSessionOrchestrationRuntime(
       )
     },
 
+    listProjects: async () => {
+      return await sessionOrchestration.sessionBus.listProjects()
+    },
+
+    searchSessions: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.searchSessions(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
     readSession: async (caller, input) => {
       return await sessionOrchestration.sessionBus.readSession(
         toSessionCallerContext(caller),
@@ -1037,6 +1056,20 @@ export function wireSessionOrchestrationRuntime(
 
     sendSession: async (caller, input) => {
       return await sessionOrchestration.sessionBus.sendSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
+    waitSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.waitSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
+    configureSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.configureSession(
         toSessionCallerContext(caller),
         input
       )
@@ -1163,12 +1196,16 @@ export function wireSessionOrchestrationRuntime(
         const includeArtifacts = Boolean(
           activeTask && (activeTask.artifactIds.length > 0 || activeTask.dependsOn.length > 0)
         )
+        const session = await sessionOrchestration.store.getSessionRecord(caller.callerSessionId)
+        const includeCrossSessionTools =
+          session?.role === 'lead' || session?.role === 'peer' || activeTasks.length > 0
         return {
           hasOutputSchema: Boolean(activeTask?.outputSchema),
           hasPendingChildQuestions,
           hasPendingOutgoingQuestions: pendingOwnQuestions.items.length > 0,
           includeArtifacts,
-          includeAdvancedSessionTools: false,
+          includeAdvancedSessionTools: includeCrossSessionTools,
+          includeCrossSessionTools,
           includeBoardTools: false
         }
       } catch {

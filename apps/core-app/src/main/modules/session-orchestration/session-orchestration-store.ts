@@ -16,6 +16,7 @@ import {
   type OrchestrationListBoardRequest,
   type OrchestrationListInboxRequest,
   type OrchestrationListSessionsRequest,
+  type OrchestrationProjectSummary,
   type OrchestrationSessionRole,
   type OrchestrationSessionState,
   type OrchestrationTaskRecord,
@@ -35,6 +36,7 @@ import {
   isNull,
   lt,
   lte,
+  like,
   ne,
   or,
   sql,
@@ -48,7 +50,8 @@ import {
   orchestrationArtifacts,
   orchestrationBoardItems,
   orchestrationInboxItems,
-  orchestrationTasks
+  orchestrationTasks,
+  projects
 } from '../../db/schema'
 import { databaseModule } from '../database'
 import {
@@ -124,6 +127,7 @@ export interface StoredOrchestrationSession {
   executorProfileId: string
   executorKind: string
   model: string | null
+  reasoningEffort: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
   permissionCeiling: SessionPermissionLevel
   worktreeId: string | null
   environmentId: string
@@ -158,6 +162,7 @@ export interface UpdateOrchestrationSessionPatch {
   executorProfileId?: string
   executorKind?: string
   model?: string | null
+  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
   permissionCeiling?: SessionPermissionLevel
   worktreeId?: string | null
   environmentId?: string
@@ -174,6 +179,12 @@ export interface StoredSessionMessage {
   meta: Record<string, unknown> | null
   seq: number
   createdAt: number
+}
+
+export interface SessionSearchFilter {
+  projectId?: string | null
+  includeSubagents?: boolean
+  limit?: number
 }
 
 interface WorkspaceSettingsShape {
@@ -369,7 +380,11 @@ function normalizeSessionRole(raw: string | null | undefined): OrchestrationSess
  */
 function buildStrictWorkspaceSettingsJson(
   existingRaw: string | null | undefined,
-  overrides: { profileId?: string; model?: string | null }
+  overrides: {
+    profileId?: string
+    model?: string | null
+    reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
+  }
 ): string {
   const parsed = parseJsonSafe<Record<string, unknown>>(existingRaw, {})
   const next: WorkspaceSettingsShape = {
@@ -392,14 +407,16 @@ function buildStrictWorkspaceSettingsJson(
   if (model) {
     next.model = model
   }
+  const reasoningEffort =
+    overrides.reasoningEffort !== undefined ? overrides.reasoningEffort : parsed.reasoningEffort
   if (
-    parsed.reasoningEffort === 'auto' ||
-    parsed.reasoningEffort === 'low' ||
-    parsed.reasoningEffort === 'medium' ||
-    parsed.reasoningEffort === 'high' ||
-    parsed.reasoningEffort === 'max'
+    reasoningEffort === 'auto' ||
+    reasoningEffort === 'low' ||
+    reasoningEffort === 'medium' ||
+    reasoningEffort === 'high' ||
+    reasoningEffort === 'max'
   ) {
-    next.reasoningEffort = parsed.reasoningEffort
+    next.reasoningEffort = reasoningEffort
   }
   if (typeof parsed.autoContext === 'boolean') {
     next.autoContext = parsed.autoContext
@@ -431,6 +448,14 @@ function mapSessionRow(
       ws.executorKind?.trim() ||
       (executorProfileId === 'default-pi' ? 'pi-core' : executorProfileId),
     model,
+    reasoningEffort:
+      settings.reasoningEffort === 'auto' ||
+      settings.reasoningEffort === 'low' ||
+      settings.reasoningEffort === 'medium' ||
+      settings.reasoningEffort === 'high' ||
+      settings.reasoningEffort === 'max'
+        ? settings.reasoningEffort
+        : null,
     permissionCeiling: normalizeSessionPermissionLevel(ws.permissionCeiling, 'review'),
     worktreeId: ws.worktreeId ?? null,
     environmentId: ws.environmentId?.trim() || 'local',
@@ -1721,10 +1746,15 @@ export class SessionOrchestrationStore {
         const wsUpdates: Partial<typeof conversationWorkspaces.$inferInsert> = {
           updatedAt: now
         }
-        if (patch.executorProfileId !== undefined || patch.model !== undefined) {
+        if (
+          patch.executorProfileId !== undefined ||
+          patch.model !== undefined ||
+          patch.reasoningEffort !== undefined
+        ) {
           wsUpdates.settingsJson = buildStrictWorkspaceSettingsJson(existingWs.settingsJson, {
             profileId: patch.executorProfileId,
-            model: patch.model
+            model: patch.model,
+            reasoningEffort: patch.reasoningEffort
           })
         }
         if (patch.role !== undefined) wsUpdates.sessionRole = patch.role
@@ -1763,8 +1793,12 @@ export class SessionOrchestrationStore {
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
-    if (filter.projectId) {
-      conditions.push(eq(conversations.projectId, filter.projectId))
+    if (filter.projectId !== undefined) {
+      conditions.push(
+        filter.projectId === null
+          ? isNull(conversations.projectId)
+          : eq(conversations.projectId, filter.projectId)
+      )
     }
     if (filter.rootRunGroupId) {
       conditions.push(eq(conversationWorkspaces.rootRunGroupId, filter.rootRunGroupId))
@@ -1777,6 +1811,12 @@ export class SessionOrchestrationStore {
     }
     if (filter.environmentId) {
       conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
+    }
+    if (filter.titleContains?.trim()) {
+      conditions.push(like(conversations.title, `%${filter.titleContains.trim()}%`))
+    }
+    if (filter.includeSubagents === false) {
+      conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
     }
     if (filter.status) {
       if (filter.status === 'working') {
@@ -1842,6 +1882,69 @@ export class SessionOrchestrationStore {
             .offset(offset)
 
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
+  }
+
+  async listProjects(): Promise<OrchestrationProjectSummary[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select({
+        id: projects.id,
+        name: projects.name,
+        rootPath: projects.rootPath,
+        activeSessionCount: sql<number>`coalesce(sum(case when ${conversationWorkspaces.status} in ('running', 'pending_approval') then 1 else 0 end), 0)`
+      })
+      .from(projects)
+      .leftJoin(conversations, eq(conversations.projectId, projects.id))
+      .leftJoin(conversationWorkspaces, eq(conversationWorkspaces.conversationId, conversations.id))
+      .where(eq(projects.archived, false))
+      .groupBy(projects.id, projects.name, projects.rootPath)
+      .orderBy(asc(projects.name), asc(projects.id))
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      rootPath: row.rootPath,
+      activeSessionCount: Number(row.activeSessionCount ?? 0)
+    }))
+  }
+
+  async searchSessionRecords(
+    query: string,
+    filter: SessionSearchFilter = {}
+  ): Promise<StoredOrchestrationSession[]> {
+    const db = this.requireDb()
+    const needle = query.trim()
+    if (!needle) return []
+    const conditions: SQL[] = [
+      inArray(conversationWorkspaces.status, ['idle', 'running', 'pending_approval']),
+      or(
+        like(conversations.title, `%${needle}%`),
+        like(projects.name, `%${needle}%`),
+        like(conversationMessages.content, `%${needle}%`)
+      )!
+    ]
+    if (filter.projectId !== undefined) {
+      conditions.push(
+        filter.projectId === null
+          ? isNull(conversations.projectId)
+          : eq(conversations.projectId, filter.projectId)
+      )
+    }
+    if (filter.includeSubagents !== true) {
+      conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
+    }
+    const rows = await db
+      .select({ conv: conversations, ws: conversationWorkspaces })
+      .from(conversationWorkspaces)
+      .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+      .leftJoin(projects, eq(projects.id, conversations.projectId))
+      .leftJoin(conversationMessages, eq(conversationMessages.conversationId, conversations.id))
+      .where(and(...conditions))
+      .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+      .limit(normalizeLimit(filter.limit, 50, 50))
+    const seen = new Set<string>()
+    return rows
+      .map((row) => mapSessionRow(row.conv, row.ws))
+      .filter((session) => !seen.has(session.sessionId) && seen.add(session.sessionId))
   }
 
   async listConversationMessages(
