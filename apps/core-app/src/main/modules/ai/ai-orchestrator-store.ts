@@ -27,7 +27,21 @@ import {
   type LocalAiCliProviderSetting
 } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { app } from 'electron'
-import { and, asc, desc, eq, gt, gte, inArray, lt, notExists, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql
+} from 'drizzle-orm'
 import type { MainDatabase } from '../../db/db-write'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
@@ -1958,16 +1972,27 @@ export class AiOrchestratorStore {
     excludeRunId?: string,
     limit = 50
   ): Promise<AiSessionHistoryMessage[]> {
+    const normalizedLimit = normalizeLimit(limit)
+    const fetchLimit = Math.max(100, normalizedLimit)
+    const conditions = [
+      eq(aiOrchestratorRuns.sessionId, sessionId),
+      eq(aiOrchestratorRuns.status, 'completed'),
+      isNotNull(aiOrchestratorRuns.output),
+      ne(aiOrchestratorRuns.output, '')
+    ]
+    if (excludeRunId) {
+      conditions.push(ne(aiOrchestratorRuns.id, excludeRunId))
+    }
     const rows = await databaseModule
       .getDb()
       .select()
       .from(aiOrchestratorRuns)
-      .where(eq(aiOrchestratorRuns.sessionId, sessionId))
-      .orderBy(asc(aiOrchestratorRuns.createdAt))
-      .limit(100)
+      .where(and(...conditions))
+      .orderBy(desc(aiOrchestratorRuns.createdAt), desc(aiOrchestratorRuns.id))
+      .limit(fetchLimit)
     const messages: AiSessionHistoryMessage[] = []
-    for (const row of rows) {
-      if (row.id === excludeRunId || row.status !== 'completed' || !row.output) continue
+    for (const row of rows.reverse()) {
+      if (row.id === excludeRunId || !row.output) continue
       messages.push(
         { role: 'user', text: row.objective, createdAt: row.createdAt },
         {
@@ -1977,7 +2002,7 @@ export class AiOrchestratorStore {
         }
       )
     }
-    return messages.slice(-normalizeLimit(limit))
+    return messages.slice(-normalizedLimit)
   }
 
   async getOrchestratorRun(runId: string): Promise<AiOrchestratorRunRecord | null> {

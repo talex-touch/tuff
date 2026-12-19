@@ -631,10 +631,21 @@ export class FileReviewService {
     let canonicalRoot: string
     let canonicalCwd: string
     try {
-      const root = project
-        ? project.rootPath
-        : await resolveConversationWorkspaceRoot(workspace.conversationId)
-      canonicalRoot = await fs.realpath(root)
+      let authorizedRoot: string
+      if (workspace.worktreeRoot) {
+        if (
+          typeof run.metadata?.authorizedWorkspaceRoot !== 'string' ||
+          run.metadata.authorizedWorkspaceRoot !== workspace.worktreeRoot
+        ) {
+          throw toolRefusal('TOOL_RESOURCE_ACCESS_DENIED')
+        }
+        authorizedRoot = workspace.worktreeRoot
+      } else {
+        authorizedRoot = project
+          ? project.rootPath
+          : await resolveConversationWorkspaceRoot(workspace.conversationId)
+      }
+      canonicalRoot = await fs.realpath(authorizedRoot)
       canonicalCwd = await fs.realpath(run.cwd)
     } catch {
       throw toolRefusal('TOOL_RESOURCE_ACCESS_DENIED')

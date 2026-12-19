@@ -383,14 +383,16 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
       handoff.worktreeId
     )
 
-    // scheduleCreate validates cron & runAt.
-    const cronSchedule = await moduleInstance.sessionBus.scheduleCreate(human, {
-      targetSessionId: gemini.sessionId,
-      memo: 'Check CI status',
-      cron: '*/15 * * * *'
+    // scheduleCreate validates cron & runAt and fails closed when no real persistent scheduler adapter is bound.
+    await expect(
+      moduleInstance.sessionBus.scheduleCreate(human, {
+        targetSessionId: gemini.sessionId,
+        memo: 'Check CI status',
+        cron: '*/15 * * * *'
+      })
+    ).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.Disabled
     })
-    expect(cronSchedule.scheduleId).toMatch(/^sched_/)
-    expect(cronSchedule.nextRunAt).toBeGreaterThan(clockMs)
 
     await expect(
       moduleInstance.sessionBus.scheduleCreate(human, {
@@ -596,5 +598,162 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     })
     await moduleInstance.taskDag.cancelTask(human, { taskId: tCancel.taskId, reason: 'Stop' })
     expect(observedStates(tCancel.childSessionId!)).toContain('cancelled')
+  })
+
+  it('fails closed with ORCHESTRATION_RUNTIME_NOT_READY until autoWire succeeds and retries cleanly via ensureRuntimeReady()', async () => {
+    let attempts = 0
+    const dispatched: SessionDispatchRequest[] = []
+    const autoWireModule = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-autowire'),
+      isEnabled: () => true,
+      autoWire: true,
+      clock: { now: () => clockMs },
+      wireRuntime: async (mod) => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error('simulated transient wiring failure')
+        }
+        mod.setExecutionAdapter({
+          async listExecutors() {
+            return buildBuiltinExecutorDescriptors('local')
+          },
+          async dispatchSession(request) {
+            dispatched.push(request)
+            return {
+              accepted: true,
+              mode: request.mode,
+              runId: `wired-run-${dispatched.length}`,
+              queueId: null
+            }
+          },
+          async cancelRun() {
+            return true
+          }
+        })
+        return {
+          dispose: () => undefined
+        }
+      }
+    })
+
+    // Before wiring completes, capabilities report unavailable and dispatch fails closed.
+    const unwiredCaps = await autoWireModule.sessionBus.getCapabilities(createHostHumanCaller())
+    expect(
+      unwiredCaps.executors.every((e) => !e.available && e.readinessStage === 'unavailable')
+    ).toBe(true)
+
+    // Attempt 1 fails transiently -> ensureRuntimeReady rejects with ORCHESTRATION_RUNTIME_NOT_READY.
+    await expect(autoWireModule.ensureRuntimeReady()).rejects.toMatchObject({
+      code: SessionOrchestrationErrorCode.ExecutorUnavailable
+    })
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('failed')
+    expect(autoWireModule.getRuntimeReadiness().lastError).toContain(
+      'simulated transient wiring failure'
+    )
+
+    // Attempt 2 retries and succeeds cleanly.
+    await autoWireModule.ensureRuntimeReady()
+    expect(attempts).toBe(2)
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('ready')
+
+    const spawned = await autoWireModule.sessionBus.spawnSession(createHostHumanCaller(), {
+      title: 'Wired Lead',
+      executorProfileId: 'default-pi',
+      initialPrompt: 'Run via wired adapter'
+    })
+    expect(spawned.sessionId).toBeTruthy()
+    expect(dispatched).toHaveLength(1)
+    expect(dispatched[0]?.prompt).toBe('Run via wired adapter')
+
+    await autoWireModule.onDestroy()
+    expect(autoWireModule.getRuntimeReadiness().state).toBe('unwired')
+  })
+
+  it('paginates projected session states accurately and keeps transfer/withdraw available when runtime wiring fails', async () => {
+    const human = createHostHumanCaller()
+    // Spawn 3 idle sessions, then mark the oldest one working via an active workspace turn projection.
+    const s1 = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Oldest Working Session',
+      executorProfileId: 'default-pi'
+    })
+    clockMs += 10
+    await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Newer Idle 1',
+      executorProfileId: 'default-pi'
+    })
+    clockMs += 10
+    await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Newer Idle 2',
+      executorProfileId: 'default-pi'
+    })
+
+    // Stored state is 'idle', while an active dispatched child task projects 'working'.
+    expect(s1.session.state).toBe('idle')
+    await moduleInstance.store.createTask({
+      id: 'task-projected-working',
+      runGroupId: s1.session.rootRunGroupId ?? 'rg-proj',
+      parentSessionId: s1.sessionId,
+      childSessionId: s1.sessionId,
+      objective: 'Projected working task',
+      executorProfileId: 'default-pi',
+      dependsOn: [],
+      status: 'dispatched',
+      hopDepth: 1
+    })
+
+    // limit=1 must scan past the two newer idle sessions and still return the projected working session!
+    const working = await moduleInstance.sessionBus.listSessions(human, {
+      status: 'working',
+      limit: 1
+    })
+    expect(working.sessions.map((s) => s.sessionId)).toEqual([s1.sessionId])
+    expect(working.sessions[0]?.state).toBe('working')
+
+    // Even when autoWire fails, transferSession and withdrawInboxQuestion remain operational over IPC.
+    const failingWireModule = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-failwire'),
+      isEnabled: () => true,
+      autoWire: true,
+      clock: { now: () => clockMs },
+      transport: mockTransport.transport,
+      wireRuntime: async () => {
+        throw new Error('forced wiring failure')
+      }
+    })
+    failingWireModule.onInit({} as ModuleInitContext<TalexEvents>)
+    const hostCtx = {} as HandlerContext
+    const question = await failingWireModule.store.createInboxItem({
+      sessionId: s1.sessionId,
+      kind: 'human_question',
+      payload: { target: 'human', blocking: true, question: 'Need guidance' }
+    })
+    const transferred = await mockTransport.invoke<{
+      targetSessionId: string
+    }>(
+      SessionOrchestrationEvents.transferSession,
+      {
+        action: 'fork',
+        sourceSessionId: s1.sessionId
+      },
+      hostCtx
+    )
+    expect(transferred.targetSessionId).toBeTruthy()
+
+    const withdrawn = await mockTransport.invoke<{ item: { status: string } }>(
+      SessionOrchestrationEvents.withdrawInboxQuestion,
+      { inboxItemId: question.id },
+      hostCtx
+    )
+    expect(withdrawn.item.status).toBe('withdrawn')
+
+    await failingWireModule.onDestroy()
   })
 })

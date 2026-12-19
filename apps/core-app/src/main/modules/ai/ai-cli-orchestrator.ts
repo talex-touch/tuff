@@ -694,6 +694,37 @@ function toPromptWorkflowExecution(run: WorkflowRunRecord): PromptWorkflowExecut
   }
 }
 
+function normalizeTrustedPermissionMode(
+  raw: unknown
+): 'read-only' | 'review' | 'workspace-write' | 'full' | undefined {
+  return raw === 'read-only' || raw === 'review' || raw === 'workspace-write' || raw === 'full'
+    ? raw
+    : undefined
+}
+
+/**
+ * Concise Lead / Worker orchestration role instructions injected ONLY into the built-in Pi
+ * runtime when Session Orchestration tools are active. Never injected into external CLIs.
+ */
+export function buildPiOrchestrationRolePrompt(scope: SessionTokenScope): string {
+  if (scope.hopDepth > 0) {
+    return [
+      '[Tuff Session Orchestration — Worker Role]',
+      `You are a delegated worker session (hop depth: ${scope.hopDepth}, permission ceiling: ${scope.permissionCeiling}).`,
+      '- Complete your assigned objective directly and return a concise, verified result. Avoid recursive delegation unless explicitly required.',
+      '- If blocked on a missing user decision or requirement, call `tuff_worker_ask` (with `blocking: true` when you cannot proceed) instead of guessing.',
+      '- If an `outputSchema` was requested, submit the structured JSON via `tuff_session_submit_output` before finishing.'
+    ].join('\n')
+  }
+  return [
+    '[Tuff Session Orchestration — Lead Role]',
+    `You are the lead coordinator for this conversation (permission ceiling: ${scope.permissionCeiling}).`,
+    '- For independent parallel subtasks, isolated worktree edits, or explicit specialist runtimes, inspect `tuff_orch_capabilities` once and delegate concrete tasks via `tuff_task_delegate` with an explicit `executorProfileId`.',
+    '- After delegating via `tuff_task_delegate`, conclude your turn promptly so the host wakes you when workers finish; never poll `tuff_task_status` in a loop.',
+    '- When an `[Orchestration Invocation Continuation` or `[Human Answer]` turn arrives with worker results, synthesize and present a clear final answer to the user.'
+  ].join('\n')
+}
+
 export class AiCliOrchestrator {
   private initialized = false
   private closing = false
@@ -707,6 +738,7 @@ export class AiCliOrchestrator {
   private readonly volatileRunInputs = new Map<string, { digest: string; input: unknown }>()
   private readonly trustedAllowedToolIds = new Map<string, readonly string[]>()
   private readonly trustedAutomationPolicies = new Map<string, AiAutomationPolicy>()
+  private readonly trustedRunModels = new Map<string, string>()
   private readonly agentTaskRunIds = new Map<string, string>()
   private readonly workspaceAuthorities = new Map<string, PiWorkspaceAuthority>()
   /** Why a workspace run failed, redacted, until the conversation that owns it has read it once. */
@@ -2162,6 +2194,7 @@ export class AiCliOrchestrator {
     this.volatileRunInputs.delete(runId)
     this.trustedAllowedToolIds.delete(runId)
     this.trustedAutomationPolicies.delete(runId)
+    this.trustedRunModels.delete(runId)
     this.workspaceAuthorities.delete(runId)
     this.resumePlans.delete(runId)
     this.runLogSeq.delete(runId)
@@ -2224,6 +2257,7 @@ export class AiCliOrchestrator {
     allowedToolIds: string[]
     automationPolicy?: AiAutomationPolicy
     input?: unknown
+    model?: string
   }> {
     const metadata = toRecord(run.metadata)
     if (metadata.workspaceExecution === true) {
@@ -2298,9 +2332,19 @@ export class AiCliOrchestrator {
       throw new Error(AI_RUN_AUTHORITY_CHANGED)
     }
 
+    const rawTrustedModel = metadata.trustedModel
+    let trustedModel: string | undefined
+    if (rawTrustedModel !== undefined) {
+      if (typeof rawTrustedModel !== 'string' || !rawTrustedModel.trim()) {
+        throw new Error(AI_RUN_AUTHORITY_CHANGED)
+      }
+      trustedModel = rawTrustedModel.trim()
+      this.trustedRunModels.set(run.id, trustedModel)
+    }
+
     this.trustedAllowedToolIds.set(run.id, Object.freeze([...allowedToolIds]))
     if (automationPolicy) this.trustedAutomationPolicies.set(run.id, automationPolicy)
-    return { profile, allowedToolIds, automationPolicy, input }
+    return { profile, allowedToolIds, automationPolicy, input, model: trustedModel }
   }
 
   /** Main-only orchestrated session dispatch with authoritative server-derived scope. */
@@ -2328,9 +2372,19 @@ export class AiCliOrchestrator {
   /** Workspace authority is supplied only by the Main conversation controller. */
   executeWorkspace(
     request: AiOrchestratorExecuteRequest,
-    workspace: PiWorkspaceAuthority
+    workspace: PiWorkspaceAuthority,
+    options?: {
+      runId?: string
+      orchestrationScope?: Omit<SessionTokenScope, 'callerRunId'>
+    }
   ): Promise<AiOrchestratorRunRecord> {
     if (request.sessionId && request.sessionId !== workspace.conversationId) {
+      throw new Error(AI_RUN_AUTHORITY_CHANGED)
+    }
+    if (
+      options?.orchestrationScope &&
+      options.orchestrationScope.callerSessionId !== workspace.conversationId
+    ) {
       throw new Error(AI_RUN_AUTHORITY_CHANGED)
     }
     return this.trackExecution(() =>
@@ -2339,8 +2393,9 @@ export class AiCliOrchestrator {
         undefined,
         undefined,
         undefined,
-        undefined,
-        workspace
+        options?.runId,
+        workspace,
+        options?.orchestrationScope
       )
     )
   }
@@ -2428,6 +2483,14 @@ export class AiCliOrchestrator {
       ? digestStructuredValue(request.input)
       : undefined
     const worktreeOption = parseWorktreeRequestOptions(toRecord(request.metadata).worktree)
+    const requestedModel =
+      !isPluginCaller && typeof rawMetadata.model === 'string' && rawMetadata.model.trim()
+        ? rawMetadata.model.trim()
+        : undefined
+    const authorizedWorkspaceRoot =
+      workspace?.worktreeRoot && workspace.worktreeRoot.trim()
+        ? workspace.worktreeRoot.trim()
+        : undefined
     const run: AiOrchestratorRunRecord = {
       id: runId,
       automationId,
@@ -2440,6 +2503,8 @@ export class AiCliOrchestrator {
       metadata: {
         schemaVersion: AI_RUN_METADATA_SCHEMA_VERSION,
         ...(workspace ? { workspaceExecution: true } : {}),
+        ...(authorizedWorkspaceRoot ? { authorizedWorkspaceRoot } : {}),
+        ...(requestedModel ? { trustedModel: requestedModel } : {}),
         executionBudget: budget,
         allowedToolRefs: toAllowedToolRefs(allowedToolIds),
         requestInputPresent,
@@ -2491,21 +2556,54 @@ export class AiCliOrchestrator {
 
     const bridgeTuffMcp = !isPluginCaller && rawMetadata.bridgeTuffMcp === true
     const permissionMode = !isPluginCaller
-      ? normalizeExternalCliPermissionModeValue(rawMetadata.permissionMode)
+      ? normalizeTrustedPermissionMode(rawMetadata.permissionMode)
       : undefined
     const claudePermissionMode = !isPluginCaller
       ? normalizeClaudePermissionMode(rawMetadata.claudePermissionMode)
       : undefined
-    const preparedMetadata: Record<string, unknown> | undefined =
-      automationPolicy || worktreeOption || bridgeTuffMcp || permissionMode || claudePermissionMode
-        ? {
-            ...(automationPolicy ? { automationPolicy } : {}),
-            ...(worktreeOption ? { worktree: worktreeOption } : {}),
-            ...(bridgeTuffMcp ? { bridgeTuffMcp: true } : {}),
-            ...(permissionMode ? { permissionMode } : {}),
-            ...(claudePermissionMode ? { claudePermissionMode } : {})
-          }
+    if (requestedModel) {
+      this.trustedRunModels.set(run.id, requestedModel)
+    }
+    const worktreeId =
+      !isPluginCaller && typeof rawMetadata.worktreeId === 'string' && rawMetadata.worktreeId.trim()
+        ? rawMetadata.worktreeId.trim()
         : undefined
+    const taskId =
+      !isPluginCaller && typeof rawMetadata.taskId === 'string' && rawMetadata.taskId.trim()
+        ? rawMetadata.taskId.trim()
+        : undefined
+    const dispatchKind =
+      !isPluginCaller &&
+      typeof rawMetadata.dispatchKind === 'string' &&
+      rawMetadata.dispatchKind.trim()
+        ? rawMetadata.dispatchKind.trim()
+        : undefined
+    const upstreamTasks =
+      !isPluginCaller && Array.isArray(rawMetadata.upstreamTasks)
+        ? rawMetadata.upstreamTasks
+        : undefined
+    const outputSchema =
+      !isPluginCaller &&
+      rawMetadata.outputSchema &&
+      typeof rawMetadata.outputSchema === 'object' &&
+      !Array.isArray(rawMetadata.outputSchema)
+        ? (rawMetadata.outputSchema as Record<string, unknown>)
+        : undefined
+    const preparedMetadataObj: Record<string, unknown> = {
+      ...(automationPolicy ? { automationPolicy } : {}),
+      ...(worktreeOption ? { worktree: worktreeOption } : {}),
+      ...(bridgeTuffMcp ? { bridgeTuffMcp: true } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(claudePermissionMode ? { claudePermissionMode } : {}),
+      ...(requestedModel ? { model: requestedModel } : {}),
+      ...(worktreeId ? { worktreeId } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(dispatchKind ? { dispatchKind } : {}),
+      ...(upstreamTasks ? { upstreamTasks } : {}),
+      ...(outputSchema ? { outputSchema } : {})
+    }
+    const preparedMetadata: Record<string, unknown> | undefined =
+      Object.keys(preparedMetadataObj).length > 0 ? preparedMetadataObj : undefined
     const result = await this.executePreparedRun(
       run,
       {
@@ -2542,6 +2640,7 @@ export class AiCliOrchestrator {
       allowedToolIds: string[]
       automationPolicy?: AiAutomationPolicy
       input?: unknown
+      model?: string
     }
     try {
       authority = await this.restoreRunAuthority(run)
@@ -2595,6 +2694,7 @@ export class AiCliOrchestrator {
         delegationPlanId: approvedRun.delegationPlan?.planId
       })
     })
+    const trustedModel = authority.model ?? this.trustedRunModels.get(run.id)
     const result = await this.executePreparedRun(
       approvedRun,
       {
@@ -2607,6 +2707,7 @@ export class AiCliOrchestrator {
         sessionId: run.sessionId,
         metadata: {
           ...(authority.automationPolicy ? { automationPolicy: authority.automationPolicy } : {}),
+          ...(trustedModel ? { model: trustedModel } : {}),
           approvalGrantFingerprint: pendingFingerprint
         },
         parentRunId: run.parentRunId,
@@ -2700,6 +2801,19 @@ export class AiCliOrchestrator {
         let piRuntimeOptions: PiExecuteRuntimeOptions | undefined
         const bridge = this.orchestrationBridge
         const requestMeta = toRecord(request.metadata)
+        const requestedModel =
+          typeof requestMeta.model === 'string' && requestMeta.model.trim()
+            ? requestMeta.model.trim()
+            : undefined
+        if (requestedModel && !workspace?.model) {
+          runtimeProfile = {
+            ...runtimeProfile,
+            modelPreference: [
+              requestedModel,
+              ...(runtimeProfile.modelPreference ?? []).filter((entry) => entry !== requestedModel)
+            ]
+          }
+        }
         const activeAutomationPolicy = requestMeta.automationPolicy as
           | AiAutomationPolicy
           | undefined
@@ -2754,6 +2868,11 @@ export class AiCliOrchestrator {
                 scope: orchestrationScope,
                 dispatcher
               }
+            }
+            const rolePrompt = buildPiOrchestrationRolePrompt(orchestrationScope)
+            runtimeProfile = {
+              ...runtimeProfile,
+              systemPrompt: [runtimeProfile.systemPrompt, rolePrompt].filter(Boolean).join('\n\n')
             }
           }
         }

@@ -526,6 +526,10 @@ export class ConversationModule extends BaseModule<TalexEvents> {
     this.runner?.beginShutdown()
   }
 
+  getWorkspaceRunner(): ConversationWorkspaceRunner | null {
+    return this.runner ?? null
+  }
+
   async recoverOnStartup(): Promise<WorkspaceStartupRecoveryResult | null> {
     if (!this.runner) return null
     return this.runner.recoverOnStartup()

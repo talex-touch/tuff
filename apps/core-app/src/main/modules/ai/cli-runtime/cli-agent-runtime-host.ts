@@ -355,15 +355,32 @@ export function resolvePreferredCliModel(
   workspace?: PiWorkspaceAuthority
 ): string | undefined {
   const expectedProviderId = cliProviderIdForKind(kind)
+  const rawMetadataModel =
+    payload.request.metadata &&
+    typeof payload.request.metadata === 'object' &&
+    !Array.isArray(payload.request.metadata) &&
+    typeof (payload.request.metadata as Record<string, unknown>).model === 'string'
+      ? ((payload.request.metadata as Record<string, unknown>).model as string).trim()
+      : ''
+  const explicitRequestModel =
+    rawMetadataModel && !PROVIDER_MODEL_SENTINELS.has(rawMetadataModel)
+      ? rawMetadataModel
+      : undefined
   if (workspace) {
-    if (workspace.providerId !== expectedProviderId) {
+    if (workspace.providerId && workspace.providerId !== expectedProviderId) {
       return undefined
     }
-    const workspaceModel = workspace.model?.trim()
-    if (workspaceModel && !PROVIDER_MODEL_SENTINELS.has(workspaceModel)) {
-      return workspaceModel
+    if (workspace.providerId === expectedProviderId) {
+      const workspaceModel = workspace.model?.trim()
+      if (workspaceModel && !PROVIDER_MODEL_SENTINELS.has(workspaceModel)) {
+        return workspaceModel
+      }
+      return explicitRequestModel
     }
-    return undefined
+    return explicitRequestModel
+  }
+  if (explicitRequestModel) {
+    return explicitRequestModel
   }
   for (const candidate of payload.profile.modelPreference ?? []) {
     const trimmed = typeof candidate === 'string' ? candidate.trim() : ''

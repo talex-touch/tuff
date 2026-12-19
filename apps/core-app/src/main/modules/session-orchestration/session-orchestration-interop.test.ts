@@ -1204,7 +1204,7 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
           expect(mergeRes.isError).toBe(false)
           expect(mergeRes.json?.transferredMessageCount).toBe(1)
 
-          // 6. Worktree handoff + schedule creation over HTTP MCP
+          // 6. Worktree handoff succeeds; disabled schedule stub fails closed over HTTP MCP
           const handoff = await ctx.callMcp('tuff_worktree_handoff', {
             slug: 'lead-handoff'
           })
@@ -1216,8 +1216,8 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
             memo: 'Re-check CI status',
             cron: '*/15 * * * *'
           })
-          expect(schedule.isError).toBe(false)
-          expect(String(schedule.json?.scheduleId ?? '')).toMatch(/^sched_/)
+          expect(schedule.isError).toBe(true)
+          expect(schedule.text).toContain('Unknown tool: tuff_schedule_create')
 
           leadDone.resolve()
           return 'Lead peer bus orchestration complete'

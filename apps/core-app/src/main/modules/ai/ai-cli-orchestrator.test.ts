@@ -1884,11 +1884,17 @@ describe('AiCliOrchestrator delegation boundary', () => {
     expect(okRun.status).toBe('completed')
     expect(issueSessionEndpoint).not.toHaveBeenCalled()
     const okCall = orchestratorMocks.runtimeExecute.mock.calls.at(-1)
-    const okPayload = okCall?.[0] as { tools: Array<{ id: string }> }
+    const okPayload = okCall?.[0] as {
+      tools: Array<{ id: string }>
+      profile: { systemPrompt?: string; modelPreference: string[] }
+      request: { metadata?: Record<string, unknown> }
+    }
     const okRuntimeOpts = okCall?.[2] as { orchestration?: { scope: Record<string, unknown> } }
     expect(okPayload.tools.map((t) => t.id)).toContain('tuff_task_delegate')
     expect(okPayload.tools.map((t) => t.id)).toContain('tuff_worker_ask')
-    expect(okPayload.tools.length).toBeGreaterThanOrEqual(18)
+    expect(okPayload.tools.map((t) => t.id)).not.toContain('tuff_schedule_create')
+    expect(okPayload.tools.length).toBeGreaterThanOrEqual(17)
+    expect(okPayload.profile.systemPrompt).toContain('[Tuff Session Orchestration — Lead Role]')
     expect(okRuntimeOpts?.orchestration?.scope).toEqual({
       callerSessionId: 'sess-lead-1',
       callerRunId: 'run-orch-ok',
@@ -1896,6 +1902,54 @@ describe('AiCliOrchestrator delegation boundary', () => {
       hopDepth: 0,
       runGroupId: 'rg-1',
       environmentId: 'local'
+    })
+
+    // 1b) Worker hopDepth > 0 preserves model/permissionMode/worktreeId/taskId metadata and gets Worker Role prompt.
+    orchestratorMocks.runtimeExecute.mockResolvedValueOnce({
+      runId: 'orch-worker',
+      output: 'Subtask done',
+      usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+    })
+    const workerRun = await orchestrator.executeOrchestrated(
+      {
+        objective: 'Execute delegated subtask',
+        profileId: 'profile-default',
+        metadata: {
+          model: 'gpt-5.4',
+          permissionMode: 'read-only',
+          worktreeId: 'wt-sub-1',
+          taskId: 'task-sub-1',
+          dispatchKind: 'task'
+        }
+      },
+      {
+        callerSessionId: 'sess-worker-1',
+        permissionCeiling: 'read-only',
+        hopDepth: 1,
+        runGroupId: 'rg-1',
+        environmentId: 'local'
+      },
+      { runId: 'run-orch-worker' }
+    )
+    expect(workerRun.status).toBe('completed')
+    const workerCall = orchestratorMocks.runtimeExecute.mock.calls.at(-1)
+    const workerPayload = workerCall?.[0] as {
+      profile: { systemPrompt?: string; modelPreference: string[] }
+      request: { metadata?: Record<string, unknown> }
+    }
+    expect(workerPayload.profile.systemPrompt).toContain(
+      '[Tuff Session Orchestration — Worker Role]'
+    )
+    expect(workerPayload.profile.systemPrompt).not.toContain(
+      '[Tuff Session Orchestration — Lead Role]'
+    )
+    expect(workerPayload.profile.modelPreference[0]).toBe('gpt-5.4')
+    expect(workerPayload.request.metadata).toMatchObject({
+      model: 'gpt-5.4',
+      permissionMode: 'read-only',
+      worktreeId: 'wt-sub-1',
+      taskId: 'task-sub-1',
+      dispatchKind: 'task'
     })
 
     // 2) Error path: in-process Pi run fails cleanly with zero HTTP endpoint / secret leaks.

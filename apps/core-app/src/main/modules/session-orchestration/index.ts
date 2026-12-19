@@ -39,7 +39,11 @@ import {
 } from './errors'
 import { HumanInboxService } from './human-inbox-service'
 import { generateOrchestrationSkillDoc } from './orchestration-skill-doc'
-import { SessionBusService, type SessionExecutionAdapter } from './session-bus-service'
+import {
+  createUnwiredSessionExecutionAdapter,
+  SessionBusService,
+  type SessionExecutionAdapter
+} from './session-bus-service'
 import {
   SessionOrchestrationStore,
   type SessionOrchestrationStoreOptions
@@ -82,6 +86,8 @@ export interface SessionOrchestrationModuleDeps {
    * Keep `false` in hermetic unit tests to avoid mutating global singletons.
    */
   autoWire?: boolean
+  /** Optional custom runtime wiring function (used for testing retry & fail-closed readiness). */
+  wireRuntime?: (module: SessionOrchestrationModule) => Promise<{ dispose: () => void }>
 }
 
 /**
@@ -135,6 +141,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   >()
   private wiringDisposer: (() => void) | null = null
   private wiringPending: Promise<void> | null = null
+  private wiringError: string | null = null
   private transport: SessionOrchestrationTransport | null = null
   private deferredMaintenanceHandle: ReturnType<typeof setImmediate> | null = null
   private destroyed = false
@@ -143,6 +150,9 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   private readonly isIdlePausedFn: () => boolean
   private readonly injectedTransport?: SessionOrchestrationTransport
   private readonly autoWire: boolean
+  private readonly wireRuntimeFn?: (
+    module: SessionOrchestrationModule
+  ) => Promise<{ dispose: () => void }>
 
   constructor(deps: SessionOrchestrationModuleDeps = {}) {
     super(SessionOrchestrationModule.key, { create: false })
@@ -154,6 +164,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       deps.isIdlePaused ?? (() => idleBudgetCoordinator.isPausedFor('background-hidden'))
     this.injectedTransport = deps.transport
     this.autoWire = deps.autoWire === true
+    this.wireRuntimeFn = deps.wireRuntime
 
     this.store = new SessionOrchestrationStore({
       ...deps.storeOptions,
@@ -178,11 +189,14 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       getSecrets
     })
 
+    const initialAdapter =
+      deps.adapter ?? (this.autoWire ? createUnwiredSessionExecutionAdapter() : undefined)
+
     this.sessionBus = new SessionBusService({
       store: this.store,
       budgetGuard: this.budgetGuard,
       humanInbox: this.humanInbox,
-      adapter: deps.adapter,
+      adapter: initialAdapter,
       isEnabled: () => this.isEnabled(),
       clock,
       getSecrets
@@ -270,6 +284,98 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     return this.isEnabledFn() === true
   }
 
+  getRuntimeReadiness(): {
+    ready: boolean
+    state: 'ready' | 'unwired' | 'failed'
+    error: string | null
+    lastError: string | null
+  } {
+    if (!this.autoWire) {
+      return {
+        ready: !this.destroyed,
+        state: this.destroyed ? 'unwired' : 'ready',
+        error: this.destroyed ? 'Module destroyed' : null,
+        lastError: this.destroyed ? 'Module destroyed' : null
+      }
+    }
+    const ready = Boolean(this.wiringDisposer) && !this.destroyed
+    const state = ready ? 'ready' : this.wiringError ? 'failed' : 'unwired'
+    return {
+      ready,
+      state,
+      error: this.wiringError,
+      lastError: this.wiringError
+    }
+  }
+
+  private startDefaultWiring(): Promise<void> {
+    if (!this.autoWire || this.wiringDisposer || this.destroyed) {
+      return Promise.resolve()
+    }
+    if (this.wiringPending) {
+      return this.wiringPending
+    }
+
+    const wiringPromise = this.wireRuntimeFn
+      ? this.wireRuntimeFn(this)
+      : import('./orchestration-wiring').then(({ wireDefaultSessionOrchestrationRuntime }) =>
+          wireDefaultSessionOrchestrationRuntime(this)
+        )
+
+    const pending = wiringPromise
+      .then((wired) => {
+        if (this.destroyed || this.wiringDisposer) {
+          wired.dispose()
+          return
+        }
+        this.wiringDisposer = wired.dispose
+        this.wiringError = null
+      })
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error)
+        this.wiringError = message
+        this.sessionBus.setAdapter(
+          createUnwiredSessionExecutionAdapter(`ORCHESTRATION_RUNTIME_NOT_READY: ${message}`)
+        )
+        orchLog.warn('Failed to wire session orchestration cross-module runtime', {
+          error: message
+        })
+      })
+      .finally(() => {
+        if (this.wiringPending === pending) {
+          this.wiringPending = null
+        }
+      })
+
+    this.wiringPending = pending
+    return pending
+  }
+
+  /**
+   * Ensures cross-module orchestration wiring (`mcp-host`, `aiCliOrchestrator`,
+   * `ConversationWorkspaceRunner`, `toolGatewayModule`, `gitWorktreeManager`) is live before
+   * dispatching work. Deduplicates concurrent callers, retries cleanly after transient init
+   * errors, and fails closed with `ORCHESTRATION_RUNTIME_NOT_READY` if wiring still fails.
+   */
+  async ensureRuntimeReady(): Promise<void> {
+    if (!this.autoWire) return
+    if (this.destroyed) {
+      throw new SessionOrchestrationError(
+        'EXECUTOR_UNAVAILABLE',
+        'ORCHESTRATION_RUNTIME_NOT_READY: Session orchestration module has been destroyed'
+      )
+    }
+    if (this.wiringDisposer) return
+
+    await this.startDefaultWiring()
+    if (!this.wiringDisposer) {
+      throw new SessionOrchestrationError(
+        'EXECUTOR_UNAVAILABLE',
+        `ORCHESTRATION_RUNTIME_NOT_READY: ${this.wiringError ?? 'Failed to initialize session orchestration runtime'}`
+      )
+    }
+  }
+
   getGuideDoc(): string {
     return generateOrchestrationSkillDoc({
       budgetPolicy: this.budgetGuard.getPolicy()
@@ -317,6 +423,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady().catch(() => undefined)
         return await this.sessionBus.getCapabilities(createHostHumanCaller(), payload ?? undefined)
       }) as never),
 
@@ -333,6 +440,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady()
         return await this.sessionBus.spawnSession(createHostHumanCaller(), payload)
       }) as never),
 
@@ -341,6 +449,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady()
         return await this.sessionBus.sendSession(createHostHumanCaller(), payload)
       }) as never),
 
@@ -349,6 +458,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady()
         return await this.taskDag.cancelTask(createHostHumanCaller(), payload)
       }) as never),
 
@@ -397,6 +507,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady()
         return await this.humanInbox.answerInboxQuestion(createHostHumanCaller(), payload)
       }) as never),
 
@@ -413,6 +524,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         context: HandlerContext
       ) => {
         assertHostOwned(context)
+        await this.ensureRuntimeReady()
         return await this.taskDag.extendBudgetAndResume(createHostHumanCaller(), payload)
       }) as never)
     )
@@ -426,24 +538,10 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
    */
   onInit(ctx: ModuleInitContext<TalexEvents>): MaybePromise<void> {
     this.destroyed = false
+    this.wiringError = null
     this.registerTransportHandlers(ctx)
-    if (this.autoWire && !this.wiringDisposer && !this.wiringPending) {
-      this.wiringPending = import('./orchestration-wiring')
-        .then(async ({ wireDefaultSessionOrchestrationRuntime }) => {
-          const wired = await wireDefaultSessionOrchestrationRuntime(this)
-          this.wiringPending = null
-          if (this.destroyed || this.wiringDisposer) {
-            wired.dispose()
-            return
-          }
-          this.wiringDisposer = wired.dispose
-        })
-        .catch((error) => {
-          this.wiringPending = null
-          orchLog.warn('Failed to wire session orchestration cross-module runtime', {
-            error: error instanceof Error ? error.message : String(error)
-          })
-        })
+    if (this.autoWire) {
+      void this.startDefaultWiring()
     }
 
     this.deferredMaintenanceHandle = setImmediate(() => {
@@ -468,6 +566,10 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       this.wiringDisposer = null
     }
     this.wiringPending = null
+    this.wiringError = null
+    if (this.autoWire) {
+      this.sessionBus.setAdapter(createUnwiredSessionExecutionAdapter())
+    }
     this.taskUpdatedListeners.clear()
     for (const dispose of this.disposers) dispose()
     this.disposers = []

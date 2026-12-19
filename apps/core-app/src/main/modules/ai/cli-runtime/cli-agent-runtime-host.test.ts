@@ -860,6 +860,37 @@ describe('CliAgentRuntimeHost', () => {
       })
     ).toBe('office/codex/gpt-6.2-astra')
 
+    // Orchestrated turn targeting Codex without a conflicting foreign providerId forwards metadata.model
+    const codexOrchestratedPayload = {
+      ...codexPayload,
+      request: {
+        ...codexPayload.request,
+        metadata: { model: 'gpt-5.4' }
+      }
+    }
+    expect(
+      resolvePreferredCliModel('codex', codexOrchestratedPayload, {
+        conversationId: 'c-1',
+        turnId: 't-1',
+        projectId: null,
+        model: 'gpt-5.4',
+        history: [],
+        assertAuthority: async () => undefined
+      })
+    ).toBe('gpt-5.4')
+    // Foreign providerId STILL blocks metadata.model leakage!
+    expect(
+      resolvePreferredCliModel('codex', codexOrchestratedPayload, {
+        conversationId: 'c-1',
+        turnId: 't-1',
+        projectId: null,
+        providerId: OMP_CLI_PROVIDER_ID,
+        model: 'gpt-5.4',
+        history: [],
+        assertAuthority: async () => undefined
+      })
+    ).toBeUndefined()
+
     // Provider sentinel is stripped so CLI uses its native default
     expect(
       resolvePreferredCliModel('claude', createPayload(CLAUDE_CLI_PROFILE_ID), {

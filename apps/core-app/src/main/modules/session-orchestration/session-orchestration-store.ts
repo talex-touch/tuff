@@ -280,6 +280,7 @@ function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
     case 'running':
       return 'working'
     case 'waiting_human':
+    case 'pending_approval':
       return 'waiting_human'
     case 'completed':
       return 'completed'
@@ -289,6 +290,29 @@ function normalizeWorkspaceStatus(raw: string): OrchestrationSessionState {
       return 'cancelled'
     default:
       return 'idle'
+  }
+}
+
+/**
+ * Maps orchestration session states onto canonical `ConversationWorkspaceStatus` values so
+ * `conversation_workspaces.status` never contains non-Workspace strings like `'working'`
+ * or `'waiting_human'`.
+ */
+function toCanonicalWorkspaceStatus(
+  state: OrchestrationSessionState
+): 'idle' | 'running' | 'pending_approval' | 'failed' | 'cancelled' {
+  switch (state) {
+    case 'working':
+      return 'running'
+    case 'waiting_human':
+      return 'pending_approval'
+    case 'completed':
+    case 'idle':
+      return 'idle'
+    case 'failed':
+      return 'failed'
+    case 'cancelled':
+      return 'cancelled'
   }
 }
 
@@ -802,6 +826,32 @@ export class SessionOrchestrationStore {
     })
   }
 
+  async reopenInboxItem(id: string): Promise<OrchestrationInboxItem | null> {
+    return await this.scheduleWrite('session-orchestration:reopen-inbox', async () => {
+      const db = this.requireDb()
+      const updatedRows = await db
+        .update(orchestrationInboxItems)
+        .set({
+          status: 'pending',
+          answerJson: null,
+          resolvedAt: null
+        })
+        .where(
+          and(eq(orchestrationInboxItems.id, id), eq(orchestrationInboxItems.status, 'answered'))
+        )
+        .returning()
+      if (updatedRows[0]) {
+        return mapInboxRow(updatedRows[0])
+      }
+      const rows = await db
+        .select()
+        .from(orchestrationInboxItems)
+        .where(eq(orchestrationInboxItems.id, id))
+        .limit(1)
+      return rows[0] ? mapInboxRow(rows[0]) : null
+    })
+  }
+
   // ===========================================================================
   // orchestration_board_items (atomic active claim_repo_branch conflict handling)
   // ===========================================================================
@@ -1128,7 +1178,7 @@ export class SessionOrchestrationStore {
           await tx.insert(conversationWorkspaces).values({
             conversationId: sessionId,
             settingsJson,
-            status: input.state ?? 'idle',
+            status: toCanonicalWorkspaceStatus(input.state ?? 'idle'),
             queueHeld: false,
             activeTurnId: null,
             runId: input.activeRunId ?? null,
@@ -1145,12 +1195,17 @@ export class SessionOrchestrationStore {
             environmentId
           })
         } else {
+          const workspaceOwnsTurn = Boolean(existingWs[0].activeTurnId)
           await tx
             .update(conversationWorkspaces)
             .set({
               settingsJson,
-              status: input.state ?? existingWs[0].status,
-              runId: input.activeRunId !== undefined ? input.activeRunId : existingWs[0].runId,
+              ...(!workspaceOwnsTurn && input.state !== undefined
+                ? { status: toCanonicalWorkspaceStatus(input.state) }
+                : {}),
+              ...(!workspaceOwnsTurn && input.activeRunId !== undefined
+                ? { runId: input.activeRunId }
+                : {}),
               updatedAt: now,
               sessionRole: input.role,
               parentSessionId:
@@ -1232,8 +1287,17 @@ export class SessionOrchestrationStore {
         }
         if (patch.worktreeId !== undefined) wsUpdates.worktreeId = patch.worktreeId
         if (patch.environmentId !== undefined) wsUpdates.environmentId = patch.environmentId
-        if (patch.state !== undefined) wsUpdates.status = patch.state
-        if (patch.activeRunId !== undefined) wsUpdates.runId = patch.activeRunId
+        // ConversationWorkspaceService is the sole writer of `status` and `runId` while a turn
+        // is active (`activeTurnId !== null`). Only update them when idle / unmanaged.
+        const workspaceOwnsTurn = Boolean(existingWs.activeTurnId)
+        if (!workspaceOwnsTurn) {
+          if (patch.state !== undefined) {
+            wsUpdates.status = toCanonicalWorkspaceStatus(patch.state)
+          }
+          if (patch.activeRunId !== undefined) {
+            wsUpdates.runId = patch.activeRunId
+          }
+        }
 
         await tx
           .update(conversationWorkspaces)
@@ -1246,7 +1310,7 @@ export class SessionOrchestrationStore {
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest = {}
+    filter: OrchestrationListSessionsRequest & { offset?: number; unbounded?: boolean } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
@@ -1273,12 +1337,25 @@ export class SessionOrchestrationStore {
             eq(conversationWorkspaces.status, 'running')
           )!
         )
+      } else if (filter.status === 'waiting_human') {
+        conditions.push(
+          or(
+            eq(conversationWorkspaces.status, 'waiting_human'),
+            eq(conversationWorkspaces.status, 'pending_approval')
+          )!
+        )
+      } else if (filter.status === 'completed') {
+        conditions.push(
+          or(
+            eq(conversationWorkspaces.status, 'completed'),
+            eq(conversationWorkspaces.status, 'idle')
+          )!
+        )
       } else {
         conditions.push(eq(conversationWorkspaces.status, filter.status))
       }
     }
 
-    const limit = normalizeLimit(filter.limit, 100, 500)
     const baseQuery = db
       .select({
         conv: conversations,
@@ -1287,15 +1364,33 @@ export class SessionOrchestrationStore {
       .from(conversationWorkspaces)
       .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
 
+    if (filter.unbounded) {
+      const rows =
+        conditions.length > 0
+          ? await baseQuery
+              .where(and(...conditions))
+              .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+          : await baseQuery.orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+      return rows.map((row) => mapSessionRow(row.conv, row.ws))
+    }
+
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
+
     const rows =
       conditions.length > 0
         ? await baseQuery
             .where(and(...conditions))
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
         : await baseQuery
             .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
             .limit(limit)
+            .offset(offset)
 
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
   }

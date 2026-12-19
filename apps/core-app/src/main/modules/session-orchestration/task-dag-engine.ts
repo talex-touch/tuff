@@ -213,6 +213,8 @@ export class TaskDagEngine {
 
   private readonly launchSpecs = new Map<string, PendingTaskLaunchSpec>()
   private readonly parkedWakeups = new Map<string, ParkedWakeupEntry[]>()
+  private readonly dispatchingTaskIds = new Set<string>()
+  private readonly inflightDispatchesByParent = new Map<string, number>()
 
   constructor(options: TaskDagEngineOptions) {
     this.store = options.store
@@ -583,73 +585,124 @@ export class TaskDagEngine {
     })
     if (readyTasks.length === 0) return []
 
-    let activeCount = await this.store.countTasksByParentAndStatus(parentSessionId, ['dispatched'])
     const dispatchedIds: string[] = []
 
     for (const task of readyTasks) {
-      const concurrencyCheck = this.budgetGuard.checkConcurrentChildren(runGroupId, activeCount)
+      if (this.dispatchingTaskIds.has(task.id)) {
+        continue
+      }
+
+      const [latestTask, dbActiveCount] = await Promise.all([
+        this.store.getTask(task.id),
+        this.store.countTasksByParentAndStatus(parentSessionId, ['dispatched'])
+      ])
+      if (!latestTask || latestTask.status !== 'ready' || this.dispatchingTaskIds.has(task.id)) {
+        continue
+      }
+
+      const inflightCount = this.inflightDispatchesByParent.get(parentSessionId) ?? 0
+      const concurrencyCheck = this.budgetGuard.checkConcurrentChildren(
+        runGroupId,
+        dbActiveCount + inflightCount
+      )
       if (!concurrencyCheck.allowed) {
         break
       }
 
-      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
-        sessionId: parentSessionId,
-        taskId: task.id
-      })
-      if (!turnCheck.allowed) {
-        await this.humanInbox.createBudgetEscalation({
-          sessionId: parentSessionId,
-          taskId: task.id,
-          payload: {
-            runGroupId,
-            reason: 'auto_turns',
-            currentCount: turnCheck.currentCount,
-            limit: turnCheck.limit,
-            summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
-          }
-        })
-        break
+      // Synchronously claim this task and its concurrency slot before any further awaits
+      // so concurrent `tryDispatchReadyTasks` calls (e.g. sibling completion during worktree
+      // setup) can never double-dispatch the same ready task or overshoot maxConcurrentChildren.
+      this.dispatchingTaskIds.add(task.id)
+      this.inflightDispatchesByParent.set(parentSessionId, inflightCount + 1)
+      let slotReleased = false
+      const releaseInflightSlot = (): void => {
+        if (slotReleased) return
+        slotReleased = true
+        const remaining = (this.inflightDispatchesByParent.get(parentSessionId) ?? 1) - 1
+        if (remaining <= 0) {
+          this.inflightDispatchesByParent.delete(parentSessionId)
+        } else {
+          this.inflightDispatchesByParent.set(parentSessionId, remaining)
+        }
       }
 
-      const upstreamTasks = await this.collectUpstreamResults(task.dependsOn)
-      const spec = this.launchSpecs.get(task.id)
-      const parentSession = await this.store.getSessionRecord(parentSessionId)
-      const permissionCeiling: SessionPermissionLevel =
-        spec?.permissionCeiling ?? parentSession?.permissionCeiling ?? 'review'
-
-      const prompt = buildUpstreamContextPrompt(task.objective, upstreamTasks, task.outputSchema)
-
+      let budgetExhausted = false
       try {
-        const dispatch = await this.sessionBus.dispatchTaskExecution({
-          taskId: task.id,
-          runGroupId: task.runGroupId,
-          parentSessionId: task.parentSessionId,
-          existingChildSessionId: task.childSessionId,
-          title: task.objective.slice(0, 72),
-          objective: task.objective,
-          prompt,
-          executorProfileId: task.executorProfileId,
-          model: task.modelPreference,
-          permissionCeiling,
-          cwd: spec?.cwd ?? null,
-          projectId: spec?.projectId ?? parentSession?.projectId ?? null,
-          worktree: spec?.worktree,
-          environmentId: spec?.environmentId ?? 'local',
-          upstreamTasks,
-          outputSchema: task.outputSchema,
-          hopDepth: task.hopDepth
+        const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+          sessionId: parentSessionId,
+          taskId: latestTask.id
         })
+        if (!turnCheck.allowed) {
+          await this.humanInbox.createBudgetEscalation({
+            sessionId: parentSessionId,
+            taskId: latestTask.id,
+            payload: {
+              runGroupId,
+              reason: 'auto_turns',
+              currentCount: turnCheck.currentCount,
+              limit: turnCheck.limit,
+              summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
+            }
+          })
+          budgetExhausted = true
+        } else {
+          const upstreamTasks = await this.collectUpstreamResults(latestTask.dependsOn)
+          const spec = this.launchSpecs.get(latestTask.id)
+          const parentSession = await this.store.getSessionRecord(parentSessionId)
+          const permissionCeiling: SessionPermissionLevel =
+            spec?.permissionCeiling ?? parentSession?.permissionCeiling ?? 'review'
 
-        await this.transitionTask(task.id, 'dispatched', {
-          childSessionId: dispatch.childSessionId,
-          latestRunId: dispatch.runId,
-          attemptCount: task.attemptCount + 1
-        })
-        activeCount += 1
-        dispatchedIds.push(task.id)
+          const prompt = buildUpstreamContextPrompt(
+            latestTask.objective,
+            upstreamTasks,
+            latestTask.outputSchema
+          )
+
+          const dispatch = await this.sessionBus.dispatchTaskExecution({
+            taskId: latestTask.id,
+            runGroupId: latestTask.runGroupId,
+            parentSessionId: latestTask.parentSessionId,
+            existingChildSessionId: latestTask.childSessionId,
+            title: latestTask.objective.slice(0, 72),
+            objective: latestTask.objective,
+            prompt,
+            executorProfileId: latestTask.executorProfileId,
+            model: latestTask.modelPreference,
+            permissionCeiling,
+            cwd: spec?.cwd ?? null,
+            projectId: spec?.projectId ?? parentSession?.projectId ?? null,
+            worktree: spec?.worktree,
+            environmentId: spec?.environmentId ?? 'local',
+            upstreamTasks,
+            outputSchema: latestTask.outputSchema,
+            hopDepth: latestTask.hopDepth
+          })
+
+          await this.transitionTask(latestTask.id, 'dispatched', {
+            childSessionId: dispatch.childSessionId,
+            latestRunId: dispatch.runId,
+            attemptCount: latestTask.attemptCount + 1
+          })
+          // Persisted `dispatched` row now accounts for the concurrency slot.
+          releaseInflightSlot()
+          dispatchedIds.push(latestTask.id)
+        }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        await this.failTask(task.id, `Dispatch failed: ${message}`)
+        // Release the inflight capacity slot BEFORE failTask drains waiting ready siblings,
+        // while keeping `dispatchingTaskIds` held until failure cleanup completes.
+        releaseInflightSlot()
+        const current = await this.store.getTask(latestTask.id)
+        if (current && !isTerminalOrchestrationTaskStatus(current.status)) {
+          const message = error instanceof Error ? error.message : String(error)
+          await this.failTask(latestTask.id, `Dispatch failed: ${message}`)
+        }
+      } finally {
+        releaseInflightSlot()
+        this.dispatchingTaskIds.delete(task.id)
+      }
+
+      if (budgetExhausted) {
+        break
       }
     }
 
@@ -873,13 +926,28 @@ export class TaskDagEngine {
         `[Inbox Answer for ${answeredItem.id}]`,
         JSON.stringify(answeredItem.answer ?? {}, null, 2)
       ].join('\n')
-      await this.sessionBus.dispatchControlPlaneContinuation({
-        targetSessionId: resumed.childSessionId,
-        runGroupId: resumed.runGroupId,
-        taskId: resumed.id,
-        prompt: answerPrompt,
-        dispatchKind: 'human_answer'
-      })
+      try {
+        await this.sessionBus.dispatchControlPlaneContinuation({
+          targetSessionId: resumed.childSessionId,
+          runGroupId: resumed.runGroupId,
+          taskId: resumed.id,
+          prompt: answerPrompt,
+          dispatchKind: 'human_answer'
+        })
+      } catch (error) {
+        // Roll back task & child session state to waiting_human so the human can retry once
+        // workspace queue capacity or runtime availability recovers.
+        const reverted = await this.store
+          .updateTask(taskId, { status: 'waiting_human' })
+          .catch(() => null)
+        if (reverted) {
+          this.emitTaskUpdated(reverted, 'status_changed')
+        }
+        await this.sessionBus
+          .updateSessionState(resumed.childSessionId, { state: 'waiting_human' })
+          .catch(() => undefined)
+        throw error
+      }
     }
     return resumed
   }

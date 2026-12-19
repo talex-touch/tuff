@@ -247,6 +247,8 @@ describe('SessionOrchestrationStore (real libSQL 0060)', () => {
       .limit(1)
     const parsedSettings = JSON.parse(rawWs[0]!.settingsJson) as Record<string, unknown>
     expect(Object.keys(parsedSettings).sort()).toEqual(['mode', 'model', 'profileId'])
+    // Canonical ConversationWorkspaceStatus only: never 'working' / 'waiting_human' / 'completed'.
+    expect(rawWs[0]!.status).toBe('running')
 
     // Verify Local-Only boundary: orchestration store NEVER writes to conversation_sync_state.
     const syncRows = await db.select().from(schema.conversationSyncState)
@@ -267,6 +269,80 @@ describe('SessionOrchestrationStore (real libSQL 0060)', () => {
     const secondResolve = await store.resolveInboxItem(inboxItem.id, 'withdrawn', null)
     expect(secondResolve.updated).toBe(false)
     expect(secondResolve.item?.status).toBe('answered')
+  })
+
+  it('never writes non-canonical status strings and preserves Workspace status/runId while activeTurnId is owned', async () => {
+    await store.ensureSessionRecord({
+      sessionId: 'sess-ws-owned',
+      title: 'Workspace Owned Session',
+      role: 'worker',
+      executorProfileId: 'default-pi',
+      executorKind: 'pi-core',
+      permissionCeiling: 'workspace-write',
+      state: 'waiting_human'
+    })
+
+    const [afterWaiting] = await db
+      .select()
+      .from(schema.conversationWorkspaces)
+      .where(eq(schema.conversationWorkspaces.conversationId, 'sess-ws-owned'))
+      .limit(1)
+    expect(afterWaiting?.status).toBe('pending_approval')
+
+    // Simulate ConversationWorkspaceService admitting an active turn with its own runId.
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({
+        status: 'running',
+        activeTurnId: 'turn-live-1',
+        runId: 'ws-run-live-1'
+      })
+      .where(eq(schema.conversationWorkspaces.conversationId, 'sess-ws-owned'))
+
+    // Orchestration store updates metadata, but MUST NOT overwrite status or runId while activeTurnId !== null.
+    await store.updateSessionMetadata('sess-ws-owned', {
+      state: 'waiting_human',
+      activeRunId: 'orch-clobber-attempt',
+      worktreeId: 'wt-999'
+    })
+    await store.ensureSessionRecord({
+      sessionId: 'sess-ws-owned',
+      title: 'Workspace Owned Session Renamed',
+      role: 'worker',
+      executorProfileId: 'default-pi',
+      executorKind: 'pi-core',
+      permissionCeiling: 'read-only',
+      state: 'idle',
+      activeRunId: null
+    })
+
+    const [whileActive] = await db
+      .select()
+      .from(schema.conversationWorkspaces)
+      .where(eq(schema.conversationWorkspaces.conversationId, 'sess-ws-owned'))
+      .limit(1)
+    expect(whileActive?.status).toBe('running')
+    expect(whileActive?.activeTurnId).toBe('turn-live-1')
+    expect(whileActive?.runId).toBe('ws-run-live-1')
+    expect(whileActive?.worktreeId).toBe('wt-999')
+    expect(whileActive?.permissionCeiling).toBe('read-only')
+
+    // Once activeTurnId is released, idle orchestration updates map cleanly to canonical statuses.
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({ activeTurnId: null })
+      .where(eq(schema.conversationWorkspaces.conversationId, 'sess-ws-owned'))
+    await store.updateSessionMetadata('sess-ws-owned', {
+      state: 'completed',
+      activeRunId: null
+    })
+    const [afterComplete] = await db
+      .select()
+      .from(schema.conversationWorkspaces)
+      .where(eq(schema.conversationWorkspaces.conversationId, 'sess-ws-owned'))
+      .limit(1)
+    expect(afterComplete?.status).toBe('idle')
+    expect(afterComplete?.runId).toBeNull()
   })
 
   it('rejects empty board scopeId/key with InvalidInput', async () => {

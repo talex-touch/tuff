@@ -216,9 +216,35 @@ export function buildBuiltinExecutorDescriptors(
 }
 
 /**
- * Default execution adapter wired to real `CLI_DRIVER_REGISTRY` and `gitWorktreeManager`.
- * PR 2C replaces or wraps `dispatchSession` / `cancelRun` / `revokeSessionToken` to connect
- * live `AiCliOrchestrator`, `PiAgentRuntimeHost`, `CliAgentRuntimeHost`, and `mcp-host`.
+ * Fail-closed production sentinel adapter installed before `wireDefaultSessionOrchestrationRuntime`
+ * completes (or after a wiring failure). Never pretends a dispatch or cancellation succeeded.
+ */
+export function createUnwiredSessionExecutionAdapter(
+  reason = 'ORCHESTRATION_RUNTIME_NOT_READY: Session orchestration runtime has not finished wiring'
+): SessionExecutionAdapter {
+  return {
+    async listExecutors(environmentId = 'local') {
+      if (environmentId !== 'local') return []
+      return buildBuiltinExecutorDescriptors(environmentId).map((descriptor) => ({
+        ...descriptor,
+        available: false,
+        readinessStage: 'unavailable' as const,
+        unavailableReason: reason
+      }))
+    },
+    async dispatchSession() {
+      throw new SessionOrchestrationError(SessionOrchestrationErrorCode.Disabled, reason)
+    },
+    async cancelRun() {
+      return false
+    }
+  }
+}
+
+/**
+ * Hermetic test-only fallback execution adapter wired to `CLI_DRIVER_REGISTRY` and `gitWorktreeManager`.
+ * Production (`SessionOrchestrationModule({ autoWire: true })`) NEVER installs this adapter; it starts
+ * fail-closed with {@link createUnwiredSessionExecutionAdapter} until live wiring binds.
  */
 export function createDefaultSessionExecutionAdapter(
   store: SessionOrchestrationStore
@@ -510,7 +536,6 @@ export class SessionBusService {
     { branch: string | null; path: string | null }
   >()
   private readonly sessionCwdCache = new Map<string, string>()
-  private readonly schedules = new Map<string, SessionScheduleRecord>()
 
   constructor(options: SessionBusServiceOptions) {
     this.store = options.store
@@ -572,9 +597,8 @@ export class SessionBusService {
     this.pendingOutputSchemas.delete(sessionId)
   }
 
-  listSchedules(targetSessionId?: string): SessionScheduleRecord[] {
-    const all = Array.from(this.schedules.values())
-    return targetSessionId ? all.filter((item) => item.targetSessionId === targetSessionId) : all
+  listSchedules(_targetSessionId?: string): SessionScheduleRecord[] {
+    return []
   }
 
   private emitSessionUpdated(
@@ -615,15 +639,36 @@ export class SessionBusService {
   async buildSessionSummary(
     record: StoredOrchestrationSession
   ): Promise<OrchestrationSessionSummary> {
-    const [pendingInboxCount, activeTasks, worktreeInfo] = await Promise.all([
+    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
       this.store.countPendingInboxItems(record.sessionId),
       this.store.listTasks({
         childSessionId: record.sessionId,
         statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
         limit: 1
       }),
+      record.state === 'idle'
+        ? this.store.listTasks({
+            childSessionId: record.sessionId,
+            limit: 1
+          })
+        : Promise.resolve([]),
       this.resolveWorktreeMeta(record.worktreeId)
     ])
+
+    const activeTask = activeTasks[0] ?? null
+    const latestTask = latestChildTasks[0] ?? null
+    let projectedState: OrchestrationSessionState = record.state
+    if (
+      (pendingInboxCount > 0 || activeTask?.status === 'waiting_human') &&
+      projectedState !== 'failed' &&
+      projectedState !== 'cancelled'
+    ) {
+      projectedState = 'waiting_human'
+    } else if (activeTask?.status === 'dispatched' && projectedState === 'idle') {
+      projectedState = 'working'
+    } else if (projectedState === 'idle' && !activeTask && latestTask?.status === 'completed') {
+      projectedState = 'completed'
+    }
 
     return {
       sessionId: record.sessionId,
@@ -640,8 +685,8 @@ export class SessionBusService {
       worktreeBranch: worktreeInfo?.branch ?? null,
       worktreePath: worktreeInfo?.path ?? null,
       environmentId: record.environmentId,
-      state: record.state,
-      activeTaskId: activeTasks[0]?.id ?? null,
+      state: projectedState,
+      activeTaskId: activeTask?.id ?? null,
       activeRunId: record.activeRunId,
       pendingInboxCount,
       createdAt: record.createdAt,
@@ -660,7 +705,12 @@ export class SessionBusService {
   ): Promise<StoredOrchestrationSession | null> {
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (updated) {
-      this.emitSessionUpdated(await this.buildSessionSummary(updated), reason)
+      const summary = await this.buildSessionSummary(updated)
+      const effectiveSummary =
+        patch.state === 'completed' && summary.state === 'idle'
+          ? { ...summary, state: 'completed' as const }
+          : summary
+      this.emitSessionUpdated(effectiveSummary, reason)
     }
     return updated
   }
@@ -830,7 +880,7 @@ export class SessionBusService {
       permissionCeiling: effectiveCeiling,
       worktreeId,
       environmentId,
-      state: request.initialPrompt?.trim() ? 'working' : 'idle'
+      state: 'idle'
     })
 
     const resolvedSessionCwd = worktreePath ?? request.cwd?.trim() ?? null
@@ -966,7 +1016,7 @@ export class SessionBusService {
         permissionCeiling: params.permissionCeiling,
         worktreeId,
         environmentId,
-        state: 'working'
+        state: 'idle'
       })
       this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
     } else {
@@ -1084,7 +1134,11 @@ export class SessionBusService {
       prompt: params.prompt,
       mode,
       permissionCeiling: target.permissionCeiling,
-      cwd: worktreeMeta?.path ?? this.sessionCwdCache.get(target.sessionId) ?? null,
+      cwd:
+        worktreeMeta?.path ??
+        this.sessionCwdCache.get(target.sessionId) ??
+        (target.parentSessionId ? this.sessionCwdCache.get(target.parentSessionId) : undefined) ??
+        null,
       worktreeId: target.worktreeId,
       worktreePath: worktreeMeta?.path ?? null,
       upstreamTasks: params.upstreamTasks,
@@ -1107,19 +1161,64 @@ export class SessionBusService {
     _caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const [sessionRecords, tasks] = await Promise.all([
-      this.store.listSessionRecords(request),
+    const fetchTasks = () =>
       this.store.listTasks({
         ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
         ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
         limit: request?.limit
       })
-    ])
 
-    const sessions = await Promise.all(
-      sessionRecords.map((record) => this.buildSessionSummary(record))
-    )
+    const requestedStatus = request?.status
+    const needsProjectedStatusFilter =
+      requestedStatus === 'working' ||
+      requestedStatus === 'waiting_human' ||
+      requestedStatus === 'completed'
 
+    if (!needsProjectedStatusFilter) {
+      const [sessionRecords, tasks] = await Promise.all([
+        this.store.listSessionRecords(request),
+        fetchTasks()
+      ])
+      const allSessions = await Promise.all(
+        sessionRecords.map((record) => this.buildSessionSummary(record))
+      )
+      const sessions = requestedStatus
+        ? allSessions.filter((session) => session.state === requestedStatus)
+        : allSessions
+      return { sessions, tasks }
+    }
+
+    // Projected states (`working` from active task, `waiting_human` from pending inbox,
+    // `completed` from terminal child task on an idle workspace) cannot be pre-filtered in SQL
+    // or paged via mutable `updated_at` OFFSETs without risking skip drift. Capture a single
+    // consistent SQLite snapshot in stable order and project chunks until `limit` is satisfied,
+    // observing both the session scan and task query together in `Promise.all`.
+    const requestedLimit =
+      typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
+        ? Math.min(500, Math.floor(request.limit))
+        : 100
+    const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
+      const snapshot = await this.store.listSessionRecords({
+        ...request,
+        status: undefined,
+        unbounded: true
+      })
+      const matched: OrchestrationSessionSummary[] = []
+      const chunkSize = 50
+      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
+        const chunk = snapshot.slice(i, i + chunkSize)
+        const summaries = await Promise.all(chunk.map((record) => this.buildSessionSummary(record)))
+        for (const summary of summaries) {
+          if (summary.state === requestedStatus) {
+            matched.push(summary)
+            if (matched.length >= requestedLimit) break
+          }
+        }
+      }
+      return matched
+    }
+
+    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
     return { sessions, tasks }
   }
 
@@ -1365,7 +1464,11 @@ export class SessionBusService {
       prompt: message,
       mode: effectiveMode,
       permissionCeiling: target.permissionCeiling,
-      cwd: worktreeMeta?.path ?? this.sessionCwdCache.get(target.sessionId) ?? null,
+      cwd:
+        worktreeMeta?.path ??
+        this.sessionCwdCache.get(target.sessionId) ??
+        (target.parentSessionId ? this.sessionCwdCache.get(target.parentSessionId) : undefined) ??
+        null,
       worktreeId: target.worktreeId,
       worktreePath: worktreeMeta?.path ?? null,
       outputSchema: request.outputSchema ?? null,
@@ -1752,9 +1855,9 @@ export class SessionBusService {
     )
 
     const now = this.clock.now()
-    const nextRunAt = hasRunAt
-      ? Math.floor(request.runAt!)
-      : validateAndComputeNextCronRun(cron!, now)
+    if (!hasRunAt) {
+      validateAndComputeNextCronRun(cron!, now)
+    }
     const redactedMemo = redactOrchestrationText(memo, this.getSecrets()).text
 
     if (this.adapter.createSchedule) {
@@ -1766,23 +1869,10 @@ export class SessionBusService {
       })
     }
 
-    const scheduleId = `sched_${randomUUID()}`
-    const record: SessionScheduleRecord = {
-      scheduleId,
-      targetSessionId,
-      memo: redactedMemo,
-      runAt: hasRunAt ? Math.floor(request.runAt!) : null,
-      cron,
-      nextRunAt,
-      createdAt: now
-    }
-    this.schedules.set(scheduleId, record)
-
-    return {
-      scheduleId,
-      targetSessionId,
-      nextRunAt
-    }
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.Disabled,
+      'ORCHESTRATION_SCHEDULE_UNAVAILABLE: Scheduled orchestration wakeups require a persistent scheduler adapter'
+    )
   }
 
   async listBoard(request?: OrchestrationListBoardRequest): Promise<OrchestrationListBoardResult> {
