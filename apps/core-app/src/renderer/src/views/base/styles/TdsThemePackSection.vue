@@ -104,7 +104,7 @@ function getPreviewStyle(pack: TdsThemePack): Record<string, string> {
   return {
     '--tp-l-bg': light.bg ?? fallbackLight.bg!,
     '--tp-l-surface': light.surface ?? fallbackLight.surface!,
-    '--tp-l-surface-2': light.surface2 ?? light.surface ?? fallbackLight.surface2!,
+    '--tp-l-surface-2': light.surface2 ?? fallbackLight.surface2!,
     '--tp-l-border': light.border ?? fallbackLight.border!,
     '--tp-l-text': light.textPrimary ?? fallbackLight.textPrimary!,
     '--tp-l-subtext': light.textSecondary ?? fallbackLight.textSecondary!,
@@ -112,7 +112,7 @@ function getPreviewStyle(pack: TdsThemePack): Record<string, string> {
     '--tp-l-on-primary': light.onPrimary ?? fallbackLight.onPrimary!,
     '--tp-d-bg': dark.bg ?? fallbackDark.bg!,
     '--tp-d-surface': dark.surface ?? fallbackDark.surface!,
-    '--tp-d-surface-2': dark.surface2 ?? dark.surface ?? fallbackDark.surface2!,
+    '--tp-d-surface-2': dark.surface2 ?? fallbackDark.surface2!,
     '--tp-d-border': dark.border ?? fallbackDark.border!,
     '--tp-d-text': dark.textPrimary ?? fallbackDark.textPrimary!,
     '--tp-d-subtext': dark.textSecondary ?? fallbackDark.textSecondary!,

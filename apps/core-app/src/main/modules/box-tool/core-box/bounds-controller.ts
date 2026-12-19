@@ -23,6 +23,7 @@ export class WindowBoundsController {
   private customTopPercent: number | null = null
   private animationTimer: ReturnType<typeof setTimeout> | null = null
   private targetBounds: Electron.Rectangle | null = null
+  private targetMinHeight: number | undefined = undefined
   private restoreAnimationResizable: (() => void) | null = null
 
   private static readonly FRAME_INTERVAL_MS = 16
@@ -128,6 +129,7 @@ export class WindowBoundsController {
       this.animationTimer = null
     }
     this.targetBounds = null
+    this.targetMinHeight = undefined
     if (this.restoreAnimationResizable) {
       const restore = this.restoreAnimationResizable
       this.restoreAnimationResizable = null
@@ -180,6 +182,12 @@ export class WindowBoundsController {
       isClose(this.targetBounds.width, target.width) &&
       isClose(this.targetBounds.height, target.height)
     ) {
+      // Coalesce without restarting the curve, while retaining the latest accepted target bounds
+      // and minimum height so completion always lands at the newest requested geometry.
+      this.targetBounds = { ...target }
+      if (typeof options?.minHeight === 'number') {
+        this.targetMinHeight = options.minHeight
+      }
       return
     }
 
@@ -237,18 +245,22 @@ export class WindowBoundsController {
 
     const startTime = Date.now()
     this.targetBounds = { ...target }
+    this.targetMinHeight = options?.minHeight
     let lastApplied: Electron.Rectangle = { ...startBounds }
 
     const finish = (): void => {
+      const finalTarget = this.targetBounds ?? target
+      const finalMinHeight = this.targetMinHeight
       this.animationTimer = null
       this.targetBounds = null
+      this.targetMinHeight = undefined
       const restore = this.restoreAnimationResizable
       this.restoreAnimationResizable = null
       try {
         if (!browserWindow.isDestroyed()) {
-          this.setBounds(browserWindow, target)
-          if (typeof options?.minHeight === 'number') {
-            browserWindow.setMinimumSize(this.options.defaultWidth, options.minHeight)
+          this.setBounds(browserWindow, finalTarget)
+          if (typeof finalMinHeight === 'number') {
+            browserWindow.setMinimumSize(this.options.defaultWidth, finalMinHeight)
           }
         }
       } catch (error) {
@@ -264,6 +276,7 @@ export class WindowBoundsController {
         return
       }
 
+      const activeTarget = this.targetBounds ?? target
       const elapsed = Date.now() - startTime
       const progress = Math.min(1, elapsed / durationMs)
       if (progress >= 1) {
@@ -273,10 +286,10 @@ export class WindowBoundsController {
 
       const eased = 1 - (1 - progress) ** 3
       const nextBounds: Electron.Rectangle = {
-        x: Math.round(startBounds.x + (target.x - startBounds.x) * eased),
-        y: Math.round(startBounds.y + (target.y - startBounds.y) * eased),
-        width: Math.round(startBounds.width + (target.width - startBounds.width) * eased),
-        height: Math.round(startBounds.height + (target.height - startBounds.height) * eased)
+        x: Math.round(startBounds.x + (activeTarget.x - startBounds.x) * eased),
+        y: Math.round(startBounds.y + (activeTarget.y - startBounds.y) * eased),
+        width: Math.round(startBounds.width + (activeTarget.width - startBounds.width) * eased),
+        height: Math.round(startBounds.height + (activeTarget.height - startBounds.height) * eased)
       }
 
       if (

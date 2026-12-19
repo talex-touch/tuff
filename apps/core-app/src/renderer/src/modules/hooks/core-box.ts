@@ -4,7 +4,10 @@ import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { reactive } from 'vue'
 import { devLog } from '~/utils/dev-log'
-import { setCompositorFrozen } from '~/modules/platform/compositor-freeze'
+import {
+  resetCompositorFreezeOverride,
+  setCompositorFrozen
+} from '~/modules/platform/compositor-freeze'
 import { coreBoxSummonEvent } from '~/modules/box/adapter/hooks/summon-event'
 import { useStartupInfo } from './useStartupInfo'
 
@@ -85,7 +88,7 @@ try {
         }
       }
       document.body.classList.add('core-box', 'division-box')
-      setCompositorFrozen(false)
+      resetCompositorFreezeOverride()
       return
     }
 

@@ -15,23 +15,32 @@ const MAX_TRANSPORT_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 150
 
 /**
- * Replaced during Vite `writeBundle` with a space-separated list of `.i-(ri|carbon|simple-icons)-*`
- * icon classes compiled into the bundle's CSS assets by UnoCSS.
+ * Global manifest populated by Vite's `injectCompiledIconClassesPlugin` (appended on a trailing
+ * line before any `//# sourceMappingURL=` comment so source-map column offsets are never shifted).
  *
  * Packaged Electron windows load `file://` HTML with `webSecurity: true`, which gives the document
  * an opaque origin so `document.styleSheets[i].cssRules` throws `SecurityError`. Using a build-time
  * compiled manifest keeps every built-in icon on the O(1) zero-IPC Frame-0 CSS fast path.
  */
-const BUILD_COMPILED_ICON_CLASSES_RAW = '__TUFF_COMPILED_ICON_CLASSES_MANIFEST__'
+declare global {
+  var __TUFF_COMPILED_ICON_CLASSES__: string | undefined
+}
 
-function parseCompiledIconClasses(raw: string): string[] {
-  if (!raw || raw.startsWith('__TUFF_COMPILED_')) return []
+function parseCompiledIconClasses(raw: string | undefined): string[] {
+  if (!raw) return []
   return raw.split(' ').filter(Boolean)
 }
 
-const compiledIconClassSet = new Set<string>(
-  parseCompiledIconClasses(BUILD_COMPILED_ICON_CLASSES_RAW)
-)
+let compiledIconManifestLoaded = false
+const compiledIconClassSet = new Set<string>()
+
+function ensureCompiledIconClassSetLoaded(): void {
+  if (compiledIconManifestLoaded) return
+  compiledIconManifestLoaded = true
+  for (const cls of parseCompiledIconClasses(globalThis.__TUFF_COMPILED_ICON_CLASSES__)) {
+    compiledIconClassSet.add(cls)
+  }
+}
 
 const glyphCache = shallowReactive(new Map<string, TxIconGlyph | null>())
 const failedAttempts = new Map<string, number>()
@@ -288,6 +297,7 @@ export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null 
   const normalized = normalizeIconifyClassName(trimmed)
   if (!normalized) return null
 
+  ensureCompiledIconClassSetLoaded()
   if (
     trimmed === normalized &&
     (compiledIconClassSet.has(normalized) || isIconClassDefinedInStylesheets(normalized))
@@ -313,6 +323,7 @@ export function resolveCoreAppClassGlyph(className: string): TxIconGlyph | null 
 }
 
 export function setCompiledIconClassesForTesting(classes: readonly string[]): void {
+  compiledIconManifestLoaded = true
   compiledIconClassSet.clear()
   for (const cls of classes) {
     if (cls) compiledIconClassSet.add(cls)
@@ -331,10 +342,8 @@ export function resetCoreAppClassGlyphCacheForTesting(): void {
   batchScheduled = false
   cachedCssIconSet = new Set<string>()
   cachedStyleSheetSignature = ''
+  compiledIconManifestLoaded = false
   compiledIconClassSet.clear()
-  for (const cls of parseCompiledIconClasses(BUILD_COMPILED_ICON_CLASSES_RAW)) {
-    compiledIconClassSet.add(cls)
-  }
 }
 
 export function createCoreAppIconConfig(): TxIconConfig {

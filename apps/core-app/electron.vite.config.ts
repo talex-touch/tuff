@@ -398,14 +398,25 @@ function buildIconAtlasPlugin(): Plugin {
   }
 }
 
-const COMPILED_ICON_MANIFEST_PLACEHOLDER = '__TUFF_COMPILED_ICON_CLASSES_MANIFEST__'
+const COMPILED_ICON_GLOBAL_KEY = '__TUFF_COMPILED_ICON_CLASSES__'
 const COMPILED_ICON_BLOCK_RE = /([^{};@]+)\{([^}]*)\}/g
 const COMPILED_ICON_SELECTOR_RE = /^\.(i-(?:ri|carbon|simple-icons)-[a-z0-9-]+)$/
 const COMPILED_ICON_SVG_URI_RE = /--un-icon|data:image\/svg\+xml/i
 
+function appendLineBeforeSourceMap(source: string, statement: string): string {
+  const sourceMapIdx = source.lastIndexOf('\n//# sourceMappingURL=')
+  if (sourceMapIdx !== -1) {
+    return `${source.slice(0, sourceMapIdx)}\n${statement}${source.slice(sourceMapIdx)}`
+  }
+  const trailingNewline = source.endsWith('\n') ? '' : '\n'
+  return `${source}${trailingNewline}${statement}\n`
+}
+
 /**
  * Extracts every global `.i-(ri|carbon|simple-icons)-*` glyph class actually emitted into this
- * build's CSS assets by UnoCSS and injects them into `icon-config.ts`'s compile-time manifest.
+ * build's CSS assets by UnoCSS and appends a trailing `globalThis.__TUFF_COMPILED_ICON_CLASSES__`
+ * assignment on a new line before `//# sourceMappingURL=` in entry chunks (preserving all existing
+ * source-map line/column offsets).
  *
  * Packaged Electron windows load `file://` HTML with `webSecurity: true`, giving them an opaque
  * origin where `document.styleSheets[i].cssRules` throws `SecurityError`. Without this manifest,
@@ -442,22 +453,19 @@ function injectCompiledIconClassesPlugin(): Plugin {
       }
 
       const manifest = [...compiledClasses].sort().join(' ')
+      const assignment = `globalThis.${COMPILED_ICON_GLOBAL_KEY}=${JSON.stringify(manifest)};`
+
       for (const output of Object.values(bundle)) {
-        if (output.type !== 'chunk') continue
+        if (output.type !== 'chunk' || !output.isEntry) continue
         const chunkPath = path.resolve(options.dir, output.fileName)
         if (!existsSync(chunkPath)) continue
         const source = readFileSync(chunkPath, 'utf8')
-        if (!source.includes(COMPILED_ICON_MANIFEST_PLACEHOLDER)) continue
         if (compiledClasses.size === 0) {
           throw new Error(
-            `[tuff:inject-compiled-icon-classes] Found manifest placeholder in ${output.fileName}, but extracted 0 compiled UnoCSS icon classes.`
+            `[tuff:inject-compiled-icon-classes] Extracted 0 compiled UnoCSS icon classes for entry ${output.fileName}.`
           )
         }
-        await writeFile(
-          chunkPath,
-          source.replaceAll(COMPILED_ICON_MANIFEST_PLACEHOLDER, manifest),
-          'utf8'
-        )
+        await writeFile(chunkPath, appendLineBeforeSourceMap(source, assignment), 'utf8')
       }
     }
   }

@@ -22,7 +22,8 @@ function appPathSafe(name: AppPathName): string {
 }
 
 let additionalAllowedRoots: string[] = []
-const POLICY_CACHE_TTL_MS = 2000
+const PLUGIN_ROOTS_CACHE_TTL_MS = 1000
+const CANONICAL_ROOTS_BURST_TTL_MS = 300
 
 interface TimedCacheEntry<T> {
   key: string
@@ -120,7 +121,7 @@ function getRuntimePluginResourceRoots(): string[] {
     if (useCache) {
       cachedRuntimePluginRoots = {
         key: runtimePluginRoot,
-        expiresAt: now + POLICY_CACHE_TTL_MS,
+        expiresAt: now + PLUGIN_ROOTS_CACHE_TTL_MS,
         value: resolved
       }
     }
@@ -129,7 +130,7 @@ function getRuntimePluginResourceRoots(): string[] {
     if (useCache) {
       cachedRuntimePluginRoots = {
         key: runtimePluginRoot,
-        expiresAt: now + POLICY_CACHE_TTL_MS,
+        expiresAt: now + PLUGIN_ROOTS_CACHE_TTL_MS,
         value: []
       }
     }
@@ -346,7 +347,7 @@ export async function canonicalizeLocalFileRoots(roots: string[]): Promise<strin
   if (useCache) {
     cachedCanonicalRoots = {
       key: cacheKey,
-      expiresAt: now + POLICY_CACHE_TTL_MS,
+      expiresAt: now + CANONICAL_ROOTS_BURST_TTL_MS,
       value: resolved
     }
   }

@@ -61,4 +61,14 @@ export function setCompositorFrozen(frozen: boolean): void {
   applyFreezeState()
 }
 
+/**
+ * Clears any explicit visibility override so the freeze state follows Chromium's
+ * `document.hidden` lifecycle directly (used by DivisionBox windows that do not receive
+ * CoreBox's explicit hide trigger).
+ */
+export function resetCompositorFreezeOverride(): void {
+  explicitHiddenOverride = null
+  applyFreezeState()
+}
+
 export const isCompositorFrozen = readonly(frozenState)

@@ -286,6 +286,44 @@ const colorStyleOptions = computed(() => [
   { value: 2, label: t('themeStyle.followSystem'), icon: 'i-ri-computer-line' }
 ])
 
+const colorStyleButtonRefs = ref<Array<HTMLButtonElement | null>>([])
+
+function setColorStyleButtonRef(el: unknown, index: number): void {
+  colorStyleButtonRefs.value[index] = el instanceof HTMLButtonElement ? el : null
+}
+
+function handleColorStyleKeydown(event: KeyboardEvent, currentIndex: number): void {
+  const options = colorStyleOptions.value
+  const total = options.length
+  if (total === 0) return
+
+  let nextIndex: number | null = null
+  switch (event.key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+      nextIndex = (currentIndex + 1) % total
+      break
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      nextIndex = (currentIndex - 1 + total) % total
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = total - 1
+      break
+    default:
+      return
+  }
+
+  event.preventDefault()
+  const targetOption = options[nextIndex]
+  if (!targetOption) return
+  colorStyleButtonRefs.value[nextIndex]?.focus()
+  handleThemeChange(targetOption.value, event)
+}
+
 function handleThemeChange(value: string | number, event?: Event): void {
   const mode = typeof value === 'number' ? (THEME_MODE_MAP[value] ?? value) : value
   if (event instanceof MouseEvent) {
@@ -552,14 +590,17 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
             data-testid="theme-style-color-segment"
           >
             <button
-              v-for="opt in colorStyleOptions"
+              v-for="(opt, index) in colorStyleOptions"
               :key="opt.value"
+              :ref="(el) => setColorStyleButtonRef(el, index)"
               type="button"
               role="radio"
               class="ThemeStyle-SegmentItem"
               :class="{ 'is-active': styleValue === opt.value }"
               :aria-checked="styleValue === opt.value"
+              :tabindex="styleValue === opt.value ? 0 : -1"
               @click="handleThemeChange(opt.value, $event)"
+              @keydown="handleColorStyleKeydown($event, index)"
             >
               <span :class="opt.icon" aria-hidden="true" />
               <span>{{ opt.label }}</span>
@@ -947,7 +988,7 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
   border: 1px solid transparent;
   border-radius: calc(var(--shell-radius-md) - 3px);
   background: transparent;
-  color: var(--shell-text-secondary);
+  color: var(--shell-text-regular);
   font-size: var(--shell-fs-sm);
   font-weight: var(--shell-font-weight-medium);
   line-height: 1.25;

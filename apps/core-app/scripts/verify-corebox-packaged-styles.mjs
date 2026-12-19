@@ -245,30 +245,25 @@ export function verifyPackagedCoreBoxStyles(
     }
   }
 
-  // Verify compiled UnoCSS icon manifest was injected into CoreBox JS chunks (so packaged file://
+  // Verify compiled UnoCSS icon manifest was injected into CoreBox JS entry (so packaged file://
   // windows never fall back to IPC + Brotli for built-in CoreBox icons).
   const coreboxJsFiles = assetNames.filter(
     (name) => name.startsWith('corebox-') && name.endsWith('.js')
   )
-  let foundUnreplacedIconManifest = false
   let foundInjectedIconManifest = false
   for (const fileName of coreboxJsFiles) {
     const js = readFileSync(path.join(assetsDir, fileName), 'utf8')
-    if (js.includes('__TUFF_COMPILED_ICON_CLASSES_MANIFEST__')) {
-      foundUnreplacedIconManifest = true
-    }
-    if (js.includes('i-ri-fire-line') && js.includes('i-ri-lightbulb-line')) {
+    if (
+      js.includes('globalThis.__TUFF_COMPILED_ICON_CLASSES__=') &&
+      js.includes('i-ri-fire-line') &&
+      js.includes('i-ri-lightbulb-line')
+    ) {
       foundInjectedIconManifest = true
     }
   }
-  if (foundUnreplacedIconManifest) {
-    errors.push(
-      'CoreBox JS chunks still contain unreplaced __TUFF_COMPILED_ICON_CLASSES_MANIFEST__ placeholder.'
-    )
-  }
   if (!foundInjectedIconManifest) {
     errors.push(
-      'CoreBox JS chunks are missing injected compiled UnoCSS icon manifest (expected i-ri-fire-line & i-ri-lightbulb-line).'
+      'CoreBox JS entry is missing injected globalThis.__TUFF_COMPILED_ICON_CLASSES__ manifest (expected i-ri-fire-line & i-ri-lightbulb-line).'
     )
   }
 

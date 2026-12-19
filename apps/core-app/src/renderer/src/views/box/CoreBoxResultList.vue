@@ -215,7 +215,7 @@ defineExpose({
 }
 
 .item-list > .CoreBoxRender.is-new-item {
-  animation: item-stagger-in 0.16s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  animation: item-stagger-in 0.14s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
   animation-fill-mode: both;
   animation-delay: var(--stagger-delay, 0s);
 }

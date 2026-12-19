@@ -1,5 +1,5 @@
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { appSetting, appSettingStore } from '~/modules/storage/app-storage'
@@ -75,6 +75,10 @@ export function useFileAccessPermission() {
   }
 
   async function persist(): Promise<void> {
+    if (typeof appSettingStore?.saveDurable === 'function') {
+      await appSettingStore.saveDurable({ ...toRaw(appSetting) })
+      return
+    }
     if (typeof appSettingStore?.saveToRemote === 'function') {
       await appSettingStore.saveToRemote({ force: true })
     }

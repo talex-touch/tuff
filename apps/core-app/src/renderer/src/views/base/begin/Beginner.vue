@@ -14,12 +14,17 @@ const component = shallowRef<Component | null>(markRaw(LanguageSetup))
 const historyStack = shallowRef<Component[]>([])
 const isTransitioning = ref(false)
 const isClosing = ref(false)
+const isCompletionPending = ref(false)
 const beginnerLanguagePicked = ref(false)
 const { t } = useI18n()
 const { close: closeBeginnerGuide } = useBeginnerGuide()
 
-const canBack = computed(() => historyStack.value.length > 0 && !isClosing.value)
-const canDismiss = computed(() => appSetting.beginner?.init === true && !isClosing.value)
+const canBack = computed(
+  () => historyStack.value.length > 0 && !isClosing.value && !isCompletionPending.value
+)
+const canDismiss = computed(
+  () => appSetting.beginner?.init === true && !isClosing.value && !isCompletionPending.value
+)
 const showTopBar = computed(() => canBack.value || canDismiss.value)
 
 if (!appSetting.beginner) {
@@ -79,7 +84,7 @@ async function step(
 }
 
 function back(): void {
-  if (!canBack.value || isTransitioning.value) return
+  if (!canBack.value || isTransitioning.value || isCompletionPending.value) return
   const stack = [...historyStack.value]
   const previous = stack.pop()
   if (!previous) return
@@ -88,12 +93,17 @@ function back(): void {
 }
 
 function handleDismiss(): void {
-  if (!canDismiss.value || isTransitioning.value) return
+  if (!canDismiss.value || isTransitioning.value || isCompletionPending.value) return
   void step({ comp: null })
 }
 
 function handleKeyDown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && canDismiss.value && !isTransitioning.value) {
+  if (
+    event.key === 'Escape' &&
+    canDismiss.value &&
+    !isTransitioning.value &&
+    !isCompletionPending.value
+  ) {
     event.preventDefault()
     event.stopPropagation()
     handleDismiss()
@@ -103,6 +113,7 @@ function handleKeyDown(event: KeyboardEvent): void {
 provide('step', step)
 provide('back', back)
 provide('beginnerLanguagePicked', beginnerLanguagePicked)
+provide('beginnerCompletionPending', isCompletionPending)
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeyDown, true)

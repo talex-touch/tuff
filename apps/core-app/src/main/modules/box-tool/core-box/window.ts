@@ -23,6 +23,7 @@ import { DivisionBoxErrorCode, sleep, StorageList } from '@talex-touch/utils'
 import { useWindowAnimation } from '@talex-touch/utils/animation/window-node'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { getTuffTransportMain } from '@talex-touch/utils/transport/main'
+import * as electron from 'electron'
 import { app, screen } from 'electron'
 import { BoxWindowOption } from '../../../config/default'
 import {
@@ -632,6 +633,27 @@ export class WindowManager {
     window.window.hide()
   }
 
+  private shouldAnimateWindowResize(settings: AppSetting): boolean {
+    if (settings.animation?.coreBoxResize !== true) return false
+    try {
+      const animSettings = electron.systemPreferences?.getAnimationSettings?.()
+      if (animSettings?.prefersReducedMotion === true) return false
+    } catch {
+      // Ignore if animation settings are unsupported on this platform/environment.
+    }
+    try {
+      if (
+        settings.animation?.autoDisableOnLowBattery !== false &&
+        electron.powerMonitor?.isOnBatteryPower?.() === true
+      ) {
+        return false
+      }
+    } catch {
+      // Ignore if powerMonitor is unavailable.
+    }
+    return true
+  }
+
   public expand(
     options: { length?: number; forceMax?: boolean; height?: number } = {},
     isUIMode: boolean = false
@@ -663,7 +685,7 @@ export class WindowManager {
       if (!bounds) return
 
       const settings = this.getAppSettingConfig()
-      if (settings.animation?.coreBoxResize === true && currentWindow.window.isVisible()) {
+      if (this.shouldAnimateWindowResize(settings) && currentWindow.window.isVisible()) {
         this.boundsController.animate(currentWindow.window, bounds, { minHeight: height })
       } else {
         this.boundsController.stopAnimation()
@@ -717,7 +739,7 @@ export class WindowManager {
       const logVerbose =
         settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
 
-      if (settings.animation?.coreBoxResize === true && currentWindow.window.isVisible()) {
+      if (this.shouldAnimateWindowResize(settings) && currentWindow.window.isVisible()) {
         this.boundsController.animate(currentWindow.window, bounds, {
           minHeight: COREBOX_MIN_HEIGHT
         })
@@ -806,7 +828,7 @@ export class WindowManager {
     const logVerbose =
       settings.searchEngine?.logsEnabled === true || settings.diagnostics?.verboseLogs === true
 
-    if (settings.animation?.coreBoxResize === true) {
+    if (this.shouldAnimateWindowResize(settings)) {
       this.boundsController.animate(currentWindow.window, bounds, { minHeight: safeHeight })
     } else {
       this.boundsController.stopAnimation()

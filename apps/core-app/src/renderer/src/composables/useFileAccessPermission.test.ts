@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
-  saveToRemote: vi.fn(),
+  saveDurable: vi.fn(),
   toastError: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn(),
@@ -31,7 +31,7 @@ vi.mock('vue-sonner', () => ({
 
 vi.mock('~/modules/storage/app-storage', () => ({
   appSetting: mocks.appSetting,
-  appSettingStore: { saveToRemote: mocks.saveToRemote }
+  appSettingStore: { saveDurable: mocks.saveDurable }
 }))
 
 vi.mock('~/utils/renderer-log', () => ({
@@ -78,11 +78,15 @@ describe('useFileAccessPermission openSettings', () => {
         canRequest: true
       }
     ])
-    mocks.saveToRemote.mockResolvedValueOnce(undefined)
+    mocks.saveDurable.mockResolvedValueOnce({ success: true, version: 1 })
 
     await useFileAccessPermission().request()
 
-    expect(mocks.saveToRemote).toHaveBeenCalledWith({ force: true })
+    expect(mocks.saveDurable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        setup: expect.objectContaining({ fileAccess: true })
+      })
+    )
     expect(mocks.send).toHaveBeenCalledTimes(1)
   })
 })
