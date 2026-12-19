@@ -167,6 +167,9 @@ function hasSendModePluginFeatureActivation(activations: IProviderActivate[] | n
 export interface UseSearchOptions {
   hasPreview?: Ref<boolean> | ComputedRef<boolean>
   hasDeclarativeOverlay?: Ref<boolean> | ComputedRef<boolean>
+  widgetRowHeight?: Ref<number> | ComputedRef<number>
+  hasWidgetFooter?: Ref<boolean> | ComputedRef<boolean>
+  minWindowHeight?: Ref<number> | ComputedRef<number>
 }
 
 export function useSearch(
@@ -1460,7 +1463,10 @@ export function useSearch(
     loading,
     recommendationPending,
     hasPreview: searchOptions?.hasPreview,
-    hasDeclarativeOverlay: searchOptions?.hasDeclarativeOverlay
+    hasDeclarativeOverlay: searchOptions?.hasDeclarativeOverlay,
+    widgetRowHeight: searchOptions?.widgetRowHeight,
+    hasWidgetFooter: searchOptions?.hasWidgetFooter,
+    minWindowHeight: searchOptions?.minWindowHeight
   })
 
   watch(
@@ -1726,7 +1732,8 @@ export function useSearch(
     recommendationPending.value = false
     loading.value = false
 
-    if (res.value.length === 0) {
+    const activeWidgetRowHeight = searchOptions?.widgetRowHeight?.value ?? 0
+    if (res.value.length === 0 && activeWidgetRowHeight <= 0) {
       transport.send(CoreBoxEvents.ui.expand, { mode: 'collapse' }).catch(() => {})
       return
     }

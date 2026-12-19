@@ -14,12 +14,16 @@ interface UseResizeOptions {
   recommendationPending?: Ref<boolean>
   hasPreview?: Ref<boolean> | ComputedRef<boolean>
   hasDeclarativeOverlay?: Ref<boolean> | ComputedRef<boolean>
+  widgetRowHeight?: Ref<number> | ComputedRef<number>
+  hasWidgetFooter?: Ref<boolean> | ComputedRef<boolean>
+  minWindowHeight?: Ref<number> | ComputedRef<number>
 }
 
 const SCROLLBAR_WIDTH_ESTIMATE = 12
 const HEIGHT_MEASUREMENT_PENDING = -1
 const HEIGHT_SAFETY_PADDING = 10
 const HEADER_HEIGHT = 56
+const FOOTER_HEIGHT = 44
 const MIN_HEIGHT = 56
 const MAX_HEIGHT = 600
 const RESULT_LAYOUT_SETTLE_MS = 180
@@ -83,9 +87,26 @@ function measureResultContentHeight(resultContent: HTMLElement): number {
   return Math.ceil(Math.max(visualBottom + paddingBottom, paddingTop + paddingBottom))
 }
 
-function calculateDesiredHeight(resultCount: number, isPreviewActive = false): number {
+function normalizeWidgetRowHeight(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0
+  return Math.ceil(value)
+}
+
+function calculateDesiredHeight(
+  resultCount: number,
+  isPreviewActive = false,
+  widgetRowHeight = 0,
+  hasWidgetFooter = false
+): number {
   const headerHeight = getHeaderHeight()
-  if (resultCount === 0) return clampHeight(headerHeight)
+  const safeWidgetRowHeight = normalizeWidgetRowHeight(widgetRowHeight)
+  if (resultCount === 0) {
+    if (safeWidgetRowHeight > 0) {
+      const footerReserve = hasWidgetFooter ? FOOTER_HEIGHT : 0
+      return clampHeight(headerHeight + safeWidgetRowHeight + footerReserve + HEIGHT_SAFETY_PADDING)
+    }
+    return clampHeight(headerHeight)
+  }
   if (isPreviewActive) return MAX_HEIGHT
   const scrollRoot = document.querySelector('.CoreBoxRes-Main .scroll-area')
   if (!scrollRoot) {
@@ -103,7 +124,7 @@ function calculateDesiredHeight(resultCount: number, isPreviewActive = false): n
   if (resultContent) {
     const contentHeight = measureResultContentHeight(resultContent)
     if (Number.isFinite(contentHeight) && contentHeight > 0) {
-      return clampHeight(contentHeight + headerHeight + HEIGHT_SAFETY_PADDING)
+      return clampHeight(contentHeight + safeWidgetRowHeight + headerHeight + HEIGHT_SAFETY_PADDING)
     }
     return HEIGHT_MEASUREMENT_PENDING
   }
@@ -123,7 +144,9 @@ function calculateDesiredHeight(resultCount: number, isPreviewActive = false): n
   const clientHeight = wrap.clientHeight
   const extraBuffer = scrollHeight > clientHeight ? SCROLLBAR_WIDTH_ESTIMATE : 0
 
-  return clampHeight(scrollHeight + headerHeight + extraBuffer + HEIGHT_SAFETY_PADDING)
+  return clampHeight(
+    scrollHeight + safeWidgetRowHeight + headerHeight + extraBuffer + HEIGHT_SAFETY_PADDING
+  )
 }
 
 function hasForceMaxActivation(activations: IProviderActivate[] | null | undefined): boolean {
@@ -138,7 +161,10 @@ export function useResize(options: UseResizeOptions): void {
     loading,
     recommendationPending,
     hasPreview,
-    hasDeclarativeOverlay
+    hasDeclarativeOverlay,
+    widgetRowHeight,
+    hasWidgetFooter,
+    minWindowHeight
   } = options
   const transport = useTuffTransport()
 
@@ -165,9 +191,17 @@ export function useResize(options: UseResizeOptions): void {
       hasForceMaxActivation(activeActivations.value) ||
       isPreviewActive ||
       isDeclarativeOverlayActive
+    const currentWidgetRowHeight = normalizeWidgetRowHeight(widgetRowHeight?.value)
+    const widgetFooterActive = Boolean(hasWidgetFooter?.value)
+    const currentMinWindowHeight = normalizeWidgetRowHeight(minWindowHeight?.value)
     const measuredHeight = isDeclarativeOverlayActive
       ? MAX_HEIGHT
-      : calculateDesiredHeight(resultCount, isPreviewActive)
+      : calculateDesiredHeight(
+          resultCount,
+          isPreviewActive,
+          currentWidgetRowHeight,
+          widgetFooterActive
+        )
     // Results exist but the list DOM is transiently empty/unmeasurable (mid
     // transition or progressive mount). Hold the last committed height instead
     // of emitting a collapse, so the window never flickers down then back up.
@@ -181,6 +215,10 @@ export function useResize(options: UseResizeOptions): void {
       } else {
         return
       }
+    }
+
+    if (currentMinWindowHeight > 0) {
+      height = clampHeight(Math.max(height, currentMinWindowHeight))
     }
 
     // A streaming search replaces the list layer by layer: the fast-layer snapshot is often
@@ -205,7 +243,8 @@ export function useResize(options: UseResizeOptions): void {
       recommendationPending: isRecommendationPending,
       activationCount,
       forceMax,
-      source
+      source,
+      ...(currentWidgetRowHeight > 0 ? { widgetRowHeight: currentWidgetRowHeight } : {})
     }
 
     if (
@@ -216,7 +255,8 @@ export function useResize(options: UseResizeOptions): void {
       lastPayload.loading === payload.loading &&
       lastPayload.recommendationPending === payload.recommendationPending &&
       lastPayload.activationCount === payload.activationCount &&
-      lastPayload.forceMax === payload.forceMax
+      lastPayload.forceMax === payload.forceMax &&
+      (lastPayload.widgetRowHeight ?? 0) === (payload.widgetRowHeight ?? 0)
     ) {
       return
     }
@@ -370,6 +410,33 @@ export function useResize(options: UseResizeOptions): void {
       () => hasDeclarativeOverlay.value,
       (overlayActive) => {
         scheduleLayoutUpdate(overlayActive ? 'declarative-overlay:on' : 'declarative-overlay:off')
+      }
+    )
+  }
+
+  if (widgetRowHeight) {
+    watch(
+      () => widgetRowHeight.value,
+      (heightValue) => {
+        scheduleLayoutUpdate(heightValue > 0 ? 'widget-row:on' : 'widget-row:off')
+      }
+    )
+  }
+
+  if (hasWidgetFooter) {
+    watch(
+      () => hasWidgetFooter.value,
+      (visible) => {
+        scheduleLayoutUpdate(visible ? 'widget-footer:on' : 'widget-footer:off')
+      }
+    )
+  }
+
+  if (minWindowHeight) {
+    watch(
+      () => minWindowHeight.value,
+      (nextHeight) => {
+        scheduleLayoutUpdate(nextHeight > 0 ? 'widget-meta:on' : 'widget-meta:off')
       }
     )
   }

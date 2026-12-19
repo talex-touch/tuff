@@ -1,5 +1,6 @@
 <script lang="ts" name="CoreBoxFooter" setup>
 import type { IProviderActivate, ITuffIcon, TuffFooterHints, TuffItem } from '@talex-touch/utils'
+import type { CoreBoxFooterWidgetContext } from '~/views/box/widgets/types'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
 import { TxDivider } from '@talex-touch/tuffex/divider'
 import { TxIcon as TuffIcon } from '@talex-touch/tuffex/icon'
@@ -56,19 +57,23 @@ const props = withDefaults(
     pluginActionPending?: boolean
     /** CoreBox's motion gate (`shouldAnimate()`): false lands an action's outcome in place. */
     animated?: boolean
+    /** Focused launcher widget card when `focusZone === 'widgets'`. */
+    focusedWidget?: CoreBoxFooterWidgetContext | null
   }>(),
   {
     animated: true,
     previewVisible: false,
     sidePaneVisible: false,
     pluginPaneVisible: false,
-    pluginActionPending: false
+    pluginActionPending: false,
+    focusedWidget: null
   }
 )
 
 const emit = defineEmits<{
   (event: 'primaryAction'): void
   (event: 'openActions'): void
+  (event: 'cycleWidgetPage'): void
   (event: 'pluginAction', actionId: PluginEntityActionId): void
 }>()
 
@@ -91,7 +96,12 @@ const isIndexing = computed(() => {
   const stage = indexProgress.value?.stage
   return stage && stage !== 'idle' && stage !== 'completed'
 })
-const footerVisible = computed(() => resolveCoreBoxFooterVisible(props.item))
+const isWidgetFocused = computed(() => Boolean(props.focusedWidget))
+const effectiveSidePaneVisible = computed(() => props.sidePaneVisible && !isWidgetFocused.value)
+const effectivePluginPaneVisible = computed(() => props.pluginPaneVisible && !isWidgetFocused.value)
+const footerVisible = computed(
+  () => isWidgetFocused.value || resolveCoreBoxFooterVisible(props.item)
+)
 const shouldDisplayFooter = computed(
   () => isIndexing.value || (displayValue.value && footerVisible.value)
 )
@@ -122,16 +132,27 @@ onBeforeUnmount(() => {
   unsubscribeIndex?.()
 })
 
-const displayIcon = computed<ITuffIcon>(() => normalizeCoreBoxIcon(props.item?.render?.basic?.icon))
+const displayIcon = computed<ITuffIcon>(() =>
+  normalizeCoreBoxIcon(props.focusedWidget?.icon ?? props.item?.render?.basic?.icon)
+)
 const iconStyle = computed(() => ({
   '--icon-color': resolveCoreBoxIconColor(displayIcon.value)
 }))
 const shouldRenderIconColorful = computed(() => {
-  return shouldRenderCoreBoxIconColorful(props.item?.render?.basic?.icon)
+  return shouldRenderCoreBoxIconColorful(
+    props.focusedWidget?.icon ?? props.item?.render?.basic?.icon
+  )
 })
 
-const title = computed(() => resolveCoreBoxFooterTitle(props.item, t))
-const subtitleMeta = computed(() => resolveSourceMeta(props.item || undefined, t))
+const title = computed(() => props.focusedWidget?.title ?? resolveCoreBoxFooterTitle(props.item, t))
+const subtitleMeta = computed(() =>
+  isWidgetFocused.value ? null : resolveSourceMeta(props.item || undefined, t)
+)
+const primaryActionDisabled = computed(() =>
+  isWidgetFocused.value
+    ? Boolean(props.focusedWidget?.primaryActionDisabled)
+    : props.pluginActionPending
+)
 
 /** 获取当前 item 的 footerHints 配置 */
 const footerHintsConfig = computed<TuffFooterHints | undefined>(() => {
@@ -191,7 +212,7 @@ const quickSelectVisible = computed(() => {
 
 /** Show the middle plugin quick-access links (`目录`, `详情`) in M3 unified footer mode. */
 const showPluginQuickActions = computed(() => {
-  return props.pluginPaneVisible && !shownFeedback.value
+  return effectivePluginPaneVisible.value && !shownFeedback.value
 })
 
 const hasPluginFolderAction = computed(() =>
@@ -201,17 +222,43 @@ const hasPluginDetailAction = computed(() =>
   Boolean(props.item?.actions?.some((action) => action.id === PLUGIN_ENTITY_ACTION_IDS.openDetail))
 )
 
-type FooterHintId = 'primary' | 'meta' | 'quick'
+type FooterHintId = 'primary' | 'page' | 'meta' | 'quick'
 
 /** Every hint the item offers, before the footer decides which of them fit. */
 const candidateHints = computed(() => {
+  const aiHotkey = isMac.value ? '⌘K' : 'Ctrl+K'
+
+  if (props.focusedWidget) {
+    const hints: Array<{ id: FooterHintId; key: string; label: string }> = []
+    if (!props.focusedWidget.primaryActionDisabled || props.focusedWidget.primaryActionLabel) {
+      hints.push({
+        id: 'primary',
+        key: '↵',
+        label: props.focusedWidget.primaryActionLabel || t('corebox.widgets.footer.primaryDefault')
+      })
+    }
+    if ((props.focusedWidget.pageCount ?? 0) > 1) {
+      hints.push({
+        id: 'page',
+        key: isMac.value ? '⇧⌘↓' : 'Ctrl+Shift+↓',
+        label:
+          props.focusedWidget.pageHintLabel ||
+          t('corebox.widgets.footer.pageHint', {
+            current: (props.focusedWidget.pageIndex ?? 0) + 1,
+            total: props.focusedWidget.pageCount ?? 1
+          })
+      })
+    }
+    hints.push({ id: 'meta', key: aiHotkey, label: t('coreBox.hints.actions') })
+    return hints
+  }
+
   const quickSelectLabelKey =
     normalizeCoreBoxQuickSelectAction(appSetting.coreBox?.quickSelectAction) === 'execute'
       ? 'coreBox.hints.quickSelectExecute'
       : 'coreBox.hints.quickSelect'
   const quickSelectLabel = t(quickSelectLabelKey)
 
-  const aiHotkey = isMac.value ? '⌘K' : 'Ctrl+K'
   const quickSelectHotkey = isMac.value ? '⌘1-0' : 'Alt+1-0'
 
   const hints: Array<{ id: FooterHintId; key: string; label: string }> = []
@@ -281,7 +328,8 @@ watch(
 )
 
 const hintDropOrder = computed<FooterHintId[]>(() => {
-  if (props.sidePaneVisible) return ['quick', 'meta', 'primary']
+  if (isWidgetFocused.value) return ['page', 'meta', 'primary']
+  if (effectiveSidePaneVisible.value) return ['quick', 'meta', 'primary']
   return metaPanelLearned.value ? ['meta', 'quick', 'primary'] : ['quick', 'meta', 'primary']
 })
 
@@ -292,8 +340,8 @@ const keyHints = computed(() => {
   const widths = hintWidths.value
   if (!footerWidth.value || hints.some((hint) => widths[hint.id] === undefined)) return hints
 
-  const quickReserve = props.pluginPaneVisible ? PLUGIN_QUICK_ACTIONS_RESERVE : 0
-  const infoReserve = props.sidePaneVisible
+  const quickReserve = effectivePluginPaneVisible.value ? PLUGIN_QUICK_ACTIONS_RESERVE : 0
+  const infoReserve = effectiveSidePaneVisible.value
     ? Math.max(FOOTER_INFO_MIN_WIDTH, footerWidth.value * 0.4)
     : FOOTER_INFO_MIN_WIDTH
   const available = footerWidth.value - FOOTER_PADDING_X - FOOTER_GAP - infoReserve - quickReserve
@@ -325,7 +373,7 @@ function handleFeedbackAction(): void {
     :class="{
       display: onScreen,
       'is-error-feedback': isErrorFeedback,
-      'is-split-aligned': sidePaneVisible && !shownFeedback
+      'is-split-aligned': effectiveSidePaneVisible && !shownFeedback
     }"
     class="CoreBoxFooter transition-cubic fake-background flex-shrink-0 absolute overflow-hidden z-0 flex items-center justify-between gap-3 h-44px px-3 border-t border-[var(--tx-border-color-lighter)] bg-transparent text-12px text-[color:var(--tx-text-color-secondary)]"
   >
@@ -378,7 +426,10 @@ function handleFeedbackAction(): void {
     </div>
 
     <!-- Empty while an outcome covers it, but kept: it holds the right-hand hints in place. -->
-    <div class="FooterInfo" :class="{ 'is-aligned-left': sidePaneVisible && !shownFeedback }">
+    <div
+      class="FooterInfo"
+      :class="{ 'is-aligned-left': effectiveSidePaneVisible && !shownFeedback }"
+    >
       <template v-if="!shownFeedback && isIndexing && !debouncedDisplay">
         <span class="IndexingDot" />
         <span class="IndexingLabel">{{ indexingLabel }}</span>
@@ -400,7 +451,7 @@ function handleFeedbackAction(): void {
             <span>{{ subtitleMeta.label }}</span>
           </span>
         </div>
-        <template v-if="item?.kind === 'feature'">
+        <template v-if="!isWidgetFocused && item?.kind === 'feature'">
           <span v-if="item.meta?.interaction" class="InteractionType">
             {{ item.meta.interaction.type }}
           </span>
@@ -410,7 +461,10 @@ function handleFeedbackAction(): void {
 
     <!-- M3 unified bar right-pane zone: vertical divider aligned to 40/60 split + quick plugin
          utilities + primary & MetaK (⌘K) actions. -->
-    <div class="FooterRightZone" :class="{ 'is-split-zone': sidePaneVisible && !shownFeedback }">
+    <div
+      class="FooterRightZone"
+      :class="{ 'is-split-zone': effectiveSidePaneVisible && !shownFeedback }"
+    >
       <template v-if="showPluginQuickActions">
         <TxDivider direction="vertical" class="FooterSplitDivider" />
         <div class="FooterQuickActions" role="group" :aria-label="t('corebox.pluginEntity.manage')">
@@ -454,24 +508,39 @@ function handleFeedbackAction(): void {
           <button
             v-if="hint.id === 'primary'"
             type="button"
-            :disabled="pluginActionPending"
-            :aria-busy="pluginPaneVisible && pluginActionPending ? 'true' : undefined"
+            :disabled="primaryActionDisabled"
+            :aria-busy="effectivePluginPaneVisible && pluginActionPending ? 'true' : undefined"
             class="FooterBtn FooterHint FooterHintButton"
-            :class="pluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
+            :class="effectivePluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
             data-footer-hint="primary"
             @mousedown.prevent
             @click="emit('primaryAction')"
           >
             <span class="HintLabel">{{ hint.label }}</span>
-            <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
+            <TxKbd
+              size="sm"
+              :tone="effectivePluginPaneVisible ? 'primary' : 'default'"
+              class="HintKey"
+            >
               {{ hint.key }}
             </TxKbd>
+          </button>
+          <button
+            v-else-if="hint.id === 'page'"
+            type="button"
+            class="FooterBtn FooterHint FooterHintButton FooterBtn--ghost"
+            data-footer-hint="page"
+            @mousedown.prevent
+            @click="emit('cycleWidgetPage')"
+          >
+            <span class="HintLabel">{{ hint.label }}</span>
+            <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
           </button>
           <button
             v-else-if="hint.id === 'meta'"
             type="button"
             class="FooterBtn FooterHint FooterHintButton"
-            :class="pluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
+            :class="effectivePluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
             data-footer-hint="meta"
             @mousedown.prevent
             @click="emit('openActions')"
@@ -496,20 +565,34 @@ function handleFeedbackAction(): void {
           type="button"
           :data-hint-id="hint.id"
           class="FooterBtn FooterHint FooterHintButton"
-          :class="pluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
+          :class="effectivePluginPaneVisible ? 'FooterBtn--primary' : 'FooterBtn--ghost'"
           tabindex="-1"
         >
           <span class="HintLabel">{{ hint.label }}</span>
-          <TxKbd size="sm" :tone="pluginPaneVisible ? 'primary' : 'default'" class="HintKey">
+          <TxKbd
+            size="sm"
+            :tone="effectivePluginPaneVisible ? 'primary' : 'default'"
+            class="HintKey"
+          >
             {{ hint.key }}
           </TxKbd>
+        </button>
+        <button
+          v-else-if="hint.id === 'page'"
+          type="button"
+          :data-hint-id="hint.id"
+          class="FooterBtn FooterHint FooterHintButton FooterBtn--ghost"
+          tabindex="-1"
+        >
+          <span class="HintLabel">{{ hint.label }}</span>
+          <TxKbd size="sm" class="HintKey">{{ hint.key }}</TxKbd>
         </button>
         <button
           v-else-if="hint.id === 'meta'"
           type="button"
           :data-hint-id="hint.id"
           class="FooterBtn FooterHint FooterHintButton"
-          :class="pluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
+          :class="effectivePluginPaneVisible ? 'FooterBtn--secondary' : 'FooterBtn--ghost'"
           tabindex="-1"
         >
           <span class="HintLabel">{{ hint.label }}</span>

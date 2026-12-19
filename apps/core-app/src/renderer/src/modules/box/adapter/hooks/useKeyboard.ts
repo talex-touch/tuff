@@ -1,5 +1,6 @@
 import type { IProviderActivate, TuffItem } from '@talex-touch/utils'
 import type { Ref } from 'vue'
+import type { CoreBoxWidgetKeyboardController } from '~/views/box/widgets/types'
 import type { IBoxOptions } from '..'
 import type { ForwardedKeyEvent } from '../transport/key-transport'
 import type { CoreBoxMetaActionEventDetail } from '../../meta-actions/meta-action-model'
@@ -18,6 +19,7 @@ import {
 } from './meta-action-shortcut-loader'
 import { dispatchCoreBoxMetaShowRequest } from './meta-show-request-loader'
 import { createCoreBoxKeyTransport } from '../transport/key-transport'
+import { resolveVisibleBoxGridColumnCount } from '~/components/render/box-grid-layout'
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { getKeyboardGridNavSync, warmKeyboardGridNav } from './keyboard-grid-nav-loader'
 import { publishWidgetHostKeyEvent } from '~/modules/plugin/widget-host-key-bridge'
@@ -196,12 +198,14 @@ export function clearCoreBoxAttachment(
   }
 }
 
-type EscapeKeyResult = 'overlay' | 'attachment' | 'provider' | 'query' | 'hide'
+type EscapeKeyResult = 'overlay' | 'widgets' | 'attachment' | 'provider' | 'query' | 'hide'
 
 export async function handleCoreBoxEscapeKey(options: {
   event: KeyboardEvent
   isMetaOverlayVisible: () => Promise<boolean>
   hideMetaOverlay: () => Promise<unknown>
+  isWidgetFocusActive?: () => boolean
+  exitWidgetFocus?: () => void
   boxOptions: Pick<IBoxOptions, 'mode' | 'file'>
   clipboardOptions: ClipboardOptions
   clearClipboard: (options?: { remember?: boolean }) => void
@@ -213,6 +217,8 @@ export async function handleCoreBoxEscapeKey(options: {
     event,
     isMetaOverlayVisible,
     hideMetaOverlay,
+    isWidgetFocusActive,
+    exitWidgetFocus,
     boxOptions,
     clipboardOptions,
     clearClipboard,
@@ -231,6 +237,11 @@ export async function handleCoreBoxEscapeKey(options: {
     }
   } catch {
     // If check fails, continue with normal ESC handling.
+  }
+
+  if (isWidgetFocusActive?.()) {
+    exitWidgetFocus?.()
+    return 'widgets'
   }
 
   if (hasCoreBoxAttachment(boxOptions, clipboardOptions)) {
@@ -373,6 +384,34 @@ function hasFocusableCoreBoxControls(): boolean {
   )
 }
 
+function matchWidgetResizeDelta(event: KeyboardEvent): 'widen' | 'shrink' | null {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return null
+  if (
+    event.code === 'Equal' ||
+    event.code === 'NumpadAdd' ||
+    event.key === '+' ||
+    event.key === '='
+  ) {
+    return 'widen'
+  }
+  if (
+    event.code === 'Minus' ||
+    event.code === 'NumpadSubtract' ||
+    event.key === '-' ||
+    event.key === '_'
+  ) {
+    return 'shrink'
+  }
+  return null
+}
+
+function matchWidgetPageDelta(event: KeyboardEvent): -1 | 1 | null {
+  if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return null
+  if (event.key === 'ArrowDown') return 1
+  if (event.key === 'ArrowUp') return -1
+  return null
+}
+
 export function useKeyboard(
   boxOptions: IBoxOptions,
   res: Ref<TuffItem[]>,
@@ -387,7 +426,8 @@ export function useKeyboard(
   activeActivations: Ref<IProviderActivate[] | null>,
   handlePaste: (options?: { overrideDismissed?: boolean }) => void,
   itemRefs: Ref<ItemRef[]>,
-  deactivateProvider?: (id?: string) => Promise<unknown>
+  deactivateProvider?: (id?: string) => Promise<unknown>,
+  widgetController?: CoreBoxWidgetKeyboardController
 ) {
   const transport = useTuffTransport()
   const keyTransport = createCoreBoxKeyTransport(transport)
@@ -642,6 +682,15 @@ export function useKeyboard(
     const inputAllowed = Boolean(activeActivations.value?.some((a) => a?.showInput === true))
     const inputHidden = uiMode && !inputAllowed
     const isDivisionBoxHost = document.body.classList.contains('division-box')
+    const widgetRowVisible = Boolean(
+      !uiMode && !isDivisionBoxHost && widgetController?.isWidgetRowVisible()
+    )
+    if (widgetController && widgetController.focusZone.value === 'widgets' && !widgetRowVisible) {
+      widgetController.exitToResults()
+    }
+    const inWidgetZone = Boolean(
+      widgetRowVisible && widgetController?.focusZone.value === 'widgets'
+    )
 
     // Command/Ctrl+K: Open MetaOverlay action panel (should work even in UI mode).
     // Not from a DivisionBox, which has no ⌘K card: main hangs the overlay on the CoreBox window
@@ -653,7 +702,11 @@ export function useKeyboard(
       (event.key === 'k' || event.key === 'K')
     ) {
       if (!isDivisionBoxHost) {
-        openMetaOverlay()
+        if (inWidgetZone) {
+          widgetController!.openFocusedCardMeta()
+        } else {
+          openMetaOverlay()
+        }
       }
 
       event.preventDefault()
@@ -702,7 +755,7 @@ export function useKeyboard(
 
     // Action shortcuts (⌘⇧C, ⌘⌥C, ⌘O, ⌘., ⌘↵ …) run on the selected result without opening the
     // panel. After the plugin-view and widget forwarding above, so a hosted view keeps its keys.
-    if (!uiMode && !isDivisionBoxHost && runResultListActionShortcut(event)) {
+    if (!uiMode && !isDivisionBoxHost && !inWidgetZone && runResultListActionShortcut(event)) {
       return
     }
 
@@ -710,6 +763,9 @@ export function useKeyboard(
       // In UI mode with visible input, keep native paste for CoreBox input.
       if (uiMode && !inputHidden) {
         return
+      }
+      if (inWidgetZone) {
+        widgetController!.exitToResults()
       }
       handlePaste({ overrideDismissed: true })
       event.preventDefault()
@@ -726,6 +782,9 @@ export function useKeyboard(
       const index = key === '0' ? 9 : Number.parseInt(key, 10) - 1
       const target = Number.isNaN(index) || index < 0 || index > 9 ? undefined : res.value[index]
       if (target) {
+        if (inWidgetZone) {
+          widgetController!.exitToResults()
+        }
         boxOptions.focus = index
         didNavigate = true
         // Read per press rather than once: the preference is written from the settings window, and
@@ -739,7 +798,90 @@ export function useKeyboard(
           handleExecute(target)
         }
         event.preventDefault()
+        if (inWidgetZone) {
+          scrollActiveItemIntoView()
+          return
+        }
       }
+    }
+
+    if (inWidgetZone) {
+      const resizeDelta = matchWidgetResizeDelta(event)
+      if (resizeDelta) {
+        event.preventDefault()
+        if (!event.repeat) {
+          widgetController!.resizeFocusedCard(resizeDelta)
+        }
+        return
+      }
+
+      const pageDelta = matchWidgetPageDelta(event)
+      if (pageDelta) {
+        event.preventDefault()
+        if (!event.repeat) {
+          widgetController!.cycleFocusedCardPage(pageDelta)
+        }
+        return
+      }
+
+      if (event.key === 'Escape') {
+        await handleCoreBoxEscapeKey({
+          event,
+          isMetaOverlayVisible: async () => !isDivisionBoxHost && metaOverlayVisible,
+          hideMetaOverlay: () => transport.send(MetaOverlayEvents.ui.hide),
+          isWidgetFocusActive: () => widgetController!.focusZone.value === 'widgets',
+          exitWidgetFocus: () => widgetController!.exitToResults(),
+          boxOptions,
+          clipboardOptions,
+          clearClipboard,
+          activeCount: activeActivations.value?.length ?? 0,
+          handleExit,
+          searchVal
+        })
+        return
+      }
+
+      const isBareNav = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+
+      if (event.key === 'Enter') {
+        if (isImeComposing(event)) {
+          return
+        }
+        if (focusedControl) {
+          return
+        }
+        event.preventDefault()
+        if (!event.repeat) {
+          widgetController!.runPrimaryAction()
+        }
+        return
+      }
+
+      if (isBareNav && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        event.preventDefault()
+        widgetController!.stepCard(event.key === 'ArrowLeft' ? -1 : 1)
+        return
+      }
+
+      if (isBareNav && event.key === 'ArrowUp') {
+        // Stay on the focused widget card (never wrap to the bottom of the result list).
+        event.preventDefault()
+        return
+      }
+
+      if (isBareNav && event.key === 'ArrowDown') {
+        event.preventDefault()
+        if (res.value.length > 0) {
+          widgetController!.exitToResults()
+          boxOptions.focus = 0
+          scrollActiveItemIntoView()
+        }
+        return
+      }
+
+      // Printable characters and input edits pass straight through to CoreBox's focused <input>
+      // with zero dropped keystrokes; changing `searchVal` immediately hides the widget row.
+      return
     }
 
     if (event.key === 'Enter') {
@@ -756,6 +898,18 @@ export function useKeyboard(
 
       handleExecute(target)
     } else if (event.key === 'ArrowDown') {
+      if (
+        widgetRowVisible &&
+        res.value.length === 0 &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        widgetController!.enterFromResults()
+      ) {
+        event.preventDefault()
+        return
+      }
       didNavigate = true
       if (focusedControl?.closest('.CoreBoxFooter')) {
         inputEl.value?.focus()
@@ -797,6 +951,47 @@ export function useKeyboard(
       const sections = isGrid
         ? gridNav?.resolveGridSections(boxOptions.layout?.sections, res.value)
         : undefined
+
+      if (
+        widgetRowVisible &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
+        let atTopRow = false
+        let preferredFraction: number | undefined
+
+        if (res.value.length === 0) {
+          atTopRow = true
+        } else if (!isGrid) {
+          atTopRow = boxOptions.focus <= 0
+        } else if (sections && sections.length > 0) {
+          const firstSection = sections.find((section) => section.itemIds.length > 0)
+          if (!firstSection || firstSection.layout === 'list') {
+            atTopRow = boxOptions.focus <= 0
+          } else {
+            const firstCols = resolveVisibleBoxGridColumnCount(
+              firstSection,
+              firstSection.itemIds.length,
+              cols
+            )
+            const firstRowLimit = Math.min(firstCols, firstSection.itemIds.length)
+            if (boxOptions.focus >= 0 && boxOptions.focus < firstRowLimit) {
+              atTopRow = true
+              preferredFraction = (boxOptions.focus + 0.5) / firstCols
+            }
+          }
+        } else if (boxOptions.focus >= 0 && boxOptions.focus < cols) {
+          atTopRow = true
+          preferredFraction = (boxOptions.focus + 0.5) / cols
+        }
+
+        if (atTopRow && widgetController!.enterFromResults(preferredFraction)) {
+          event.preventDefault()
+          return
+        }
+      }
 
       if (isGrid && gridNav && sections && sections.length > 0) {
         const prevIndex = gridNav.navigateGridUp(boxOptions.focus, cols, sections)

@@ -14,6 +14,7 @@ import type {
   MetaActionRow
 } from '~/modules/box/meta-actions/meta-action-model'
 import type { MetaFlowTargetRow } from '~/modules/box/meta-actions/meta-flow-page'
+import type { CoreBoxWidgetMetaExecutePayload, CoreBoxWidgetMetaRequest } from './widgets/types'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { AppEvents } from '@talex-touch/utils/transport/events'
 import { TxKbd } from '@talex-touch/tuffex/kbd'
@@ -50,7 +51,10 @@ import {
 import { getCurrentRendererPlatformState } from '~/modules/platform/renderer-platform'
 import { shortcutChordLabel } from '~/modules/shortcuts/shortcut-chord'
 import { COREBOX_FLOW_TRANSFER_ACTION_ID } from '../../../../shared/events/corebox-scenes'
-import { resolveMetaPanelCssVars } from '../../../../shared/meta-overlay-geometry'
+import {
+  estimateMetaPanelHeight,
+  resolveMetaPanelCssVars
+} from '../../../../shared/meta-overlay-geometry'
 
 /**
  * Inline Vue 3 ⌘K action panel & Flow picker rendered directly inside CoreBox DOM
@@ -62,6 +66,7 @@ import { resolveMetaPanelCssVars } from '../../../../shared/meta-overlay-geometr
 const props = defineProps<{
   visible: boolean
   request: MetaShowRequest | null
+  widgetRequest?: CoreBoxWidgetMetaRequest | null
   shouldAnimate: () => boolean
 }>()
 
@@ -77,9 +82,10 @@ const emit = defineEmits<{
       flow?: MetaFlowSelection
     }
   ): void
+  (e: 'widget-execute', payload: CoreBoxWidgetMetaExecutePayload): void
 }>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const transport = useTuffTransport()
 const { platform, isMac } = getCurrentRendererPlatformState()
 const shouldAnimate = (): boolean => props.shouldAnimate()
@@ -111,9 +117,37 @@ const flowFilterRef = ref<InstanceType<typeof MetaPanelFilter> | null>(null)
 const confirmRef = ref<InstanceType<typeof MetaFlowConfirm> | null>(null)
 
 const item = computed<TuffItem | null>(() => props.request?.item ?? null)
+const isWidgetMode = computed(() => Boolean(props.widgetRequest))
+
+/**
+ * UnoCSS icon safelist for launcher widget MetaDrawer layout/row actions.
+ */
+const WIDGET_LAYOUT_ICONS = {
+  widen: 'i-ri-expand-left-right-line',
+  shrink: 'i-ri-contract-left-right-line',
+  moveLeft: 'i-ri-arrow-left-line',
+  moveRight: 'i-ri-arrow-right-line',
+  hideRow: 'i-ri-eye-off-line'
+} as const
+
+function resolveWidgetText(
+  key: string | undefined,
+  params?: Record<string, string | number>,
+  fallback?: string
+): string {
+  if (key && te(key)) {
+    return params ? t(key, params) : t(key)
+  }
+  if (fallback) return fallback
+  if (key) {
+    const translated = params ? t(key, params) : t(key)
+    if (translated && translated !== key) return translated
+  }
+  return ''
+}
 
 const model = computed<MetaActionModel>(() =>
-  props.request
+  props.request && !props.widgetRequest
     ? buildMetaActionModel(
         openWithActions.value.length > 0
           ? {
@@ -137,6 +171,7 @@ interface PanelRow {
   shortcuts: string[]
   index: number
   domId: string
+  widgetAction?: CoreBoxWidgetMetaExecutePayload
 }
 
 interface PanelSection {
@@ -146,15 +181,213 @@ interface PanelSection {
   rows: PanelRow[]
 }
 
+interface WidgetSectionSpec {
+  key: string
+  title: string
+  entries: Array<{
+    id: string
+    label: string
+    subtitle?: string
+    icon: MetaActionRow['icon']
+    shortcuts: string[]
+    disabled?: boolean
+    danger?: boolean
+    widgetAction: CoreBoxWidgetMetaExecutePayload
+  }>
+}
+
+const widgetSectionSpecs = computed<WidgetSectionSpec[]>(() => {
+  const req = props.widgetRequest
+  if (!req) return []
+
+  const result: WidgetSectionSpec[] = []
+  const widgetEntries: WidgetSectionSpec['entries'] = []
+  const seenActionIds = new Set<string>()
+  const snapshot = req.snapshot
+
+  if (snapshot?.primaryAction) {
+    const primary = snapshot.primaryAction
+    seenActionIds.add(primary.id)
+    widgetEntries.push({
+      id: `widget:${primary.id}`,
+      label:
+        resolveWidgetText(primary.labelKey, primary.labelParams, primary.label) ||
+        t('corebox.widgets.footer.primaryDefault'),
+      subtitle:
+        primary.disabled && primary.disabledReasonKey
+          ? resolveWidgetText(primary.disabledReasonKey)
+          : undefined,
+      icon: { glyph: 'enter' },
+      shortcuts: ['↵'],
+      disabled: primary.disabled === true,
+      widgetAction: {
+        cardId: req.cardId,
+        kind: 'widget',
+        actionId: primary.id,
+        payload: primary.payload
+      }
+    })
+  }
+
+  for (const action of snapshot?.actions ?? []) {
+    if (!action?.id || seenActionIds.has(action.id)) continue
+    seenActionIds.add(action.id)
+    const label = resolveWidgetText(action.labelKey, action.labelParams, action.label) || action.id
+    widgetEntries.push({
+      id: `widget:${action.id}`,
+      label,
+      subtitle:
+        action.disabled && action.disabledReasonKey
+          ? resolveWidgetText(action.disabledReasonKey)
+          : undefined,
+      icon: action.icon
+        ? { icon: { type: 'class', value: action.icon } }
+        : { glyph: action.destructive ? 'delete' : 'play' },
+      shortcuts: action.shortcut ? [action.shortcut] : [],
+      disabled: action.disabled === true,
+      danger: action.destructive === true,
+      widgetAction: {
+        cardId: req.cardId,
+        kind: 'widget',
+        actionId: action.id,
+        payload: action.payload
+      }
+    })
+  }
+
+  if (widgetEntries.length > 0) {
+    result.push({
+      key: 'widget-actions',
+      title: t('corebox.widgets.meta.sections.actions'),
+      entries: widgetEntries
+    })
+  }
+
+  result.push({
+    key: 'widget-layout',
+    title: t('corebox.widgets.meta.sections.layout'),
+    entries: [
+      {
+        id: 'layout:widen',
+        label: t('corebox.widgets.meta.widen'),
+        subtitle: !req.canWiden ? req.widenDisabledReason : undefined,
+        icon: { icon: { type: 'class', value: WIDGET_LAYOUT_ICONS.widen } },
+        shortcuts: [isMac ? '⌘+' : 'Ctrl+='],
+        disabled: !req.canWiden,
+        widgetAction: { cardId: req.cardId, kind: 'layout', actionId: 'widen' }
+      },
+      {
+        id: 'layout:shrink',
+        label: t('corebox.widgets.meta.shrink'),
+        subtitle: !req.canShrink ? req.shrinkDisabledReason : undefined,
+        icon: { icon: { type: 'class', value: WIDGET_LAYOUT_ICONS.shrink } },
+        shortcuts: [isMac ? '⌘-' : 'Ctrl+-'],
+        disabled: !req.canShrink,
+        widgetAction: { cardId: req.cardId, kind: 'layout', actionId: 'shrink' }
+      },
+      {
+        id: 'layout:move-left',
+        label: t('corebox.widgets.meta.moveLeft'),
+        icon: { icon: { type: 'class', value: WIDGET_LAYOUT_ICONS.moveLeft } },
+        shortcuts: [],
+        disabled: !req.canMoveLeft,
+        widgetAction: { cardId: req.cardId, kind: 'layout', actionId: 'move-left' }
+      },
+      {
+        id: 'layout:move-right',
+        label: t('corebox.widgets.meta.moveRight'),
+        icon: { icon: { type: 'class', value: WIDGET_LAYOUT_ICONS.moveRight } },
+        shortcuts: [],
+        disabled: !req.canMoveRight,
+        widgetAction: { cardId: req.cardId, kind: 'layout', actionId: 'move-right' }
+      },
+      {
+        id: 'layout:remove',
+        label: t('corebox.widgets.meta.remove'),
+        icon: { glyph: 'delete' },
+        shortcuts: [],
+        danger: true,
+        widgetAction: { cardId: req.cardId, kind: 'layout', actionId: 'remove' }
+      }
+    ]
+  })
+
+  result.push({
+    key: 'widget-row',
+    title: t('corebox.widgets.meta.sections.row'),
+    entries: [
+      {
+        id: 'row:manage',
+        label: t('corebox.widgets.meta.manage'),
+        icon: { glyph: 'settings' },
+        shortcuts: [],
+        widgetAction: { cardId: req.cardId, kind: 'row', actionId: 'manage' }
+      },
+      {
+        id: 'row:hide',
+        label: t('corebox.widgets.meta.hideRow'),
+        icon: { icon: { type: 'class', value: WIDGET_LAYOUT_ICONS.hideRow } },
+        shortcuts: [],
+        widgetAction: { cardId: req.cardId, kind: 'row', actionId: 'hide' }
+      }
+    ]
+  })
+
+  return result
+})
+
 const sections = computed<PanelSection[]>(() => {
+  const query = normalizeMetaPanelQuery(searchQuery.value)
+  let index = 0
+
+  if (isWidgetMode.value) {
+    const result: PanelSection[] = []
+    for (const section of widgetSectionSpecs.value) {
+      const rows: PanelRow[] = []
+      for (const entry of section.entries) {
+        if (!matchesMetaPanelQuery(query, entry.label, [entry.subtitle])) continue
+        const row: MetaActionRow = {
+          id: entry.id,
+          origin: 'builtin',
+          slot: 'open',
+          section: section.key,
+          label: { text: entry.label },
+          subtitle: entry.subtitle,
+          icon: entry.icon,
+          chord: null,
+          role: null,
+          runsFromList: false,
+          disabled: entry.disabled === true,
+          danger: entry.danger === true
+        }
+        rows.push({
+          row,
+          label: entry.label,
+          subtitle: entry.subtitle,
+          shortcuts: entry.shortcuts,
+          index,
+          domId: `${LIST_ID}-option-${index}`,
+          widgetAction: entry.widgetAction
+        })
+        index += 1
+      }
+      if (rows.length === 0) continue
+      result.push({
+        key: section.key,
+        title: section.title,
+        titleId: `${LIST_ID}-section-${result.length}`,
+        rows
+      })
+    }
+    return result
+  }
+
   const resolved = model.value.rows.map((row) => ({ row, label: resolveLabel(row.label) }))
   const labelCounts = new Map<string, number>()
   for (const entry of resolved) {
     labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1)
   }
 
-  const query = normalizeMetaPanelQuery(searchQuery.value)
-  let index = 0
   const result: PanelSection[] = []
   for (const section of model.value.sections) {
     const rows: PanelRow[] = []
@@ -189,15 +422,32 @@ const activeRowHighlighted = computed(
   () => activeRow.value !== null && !activeRow.value.row.disabled
 )
 
-const itemTitle = computed(() => item.value?.render?.basic?.title?.trim() ?? '')
+const itemTitle = computed(
+  () => props.widgetRequest?.title?.trim() ?? item.value?.render?.basic?.title?.trim() ?? ''
+)
 const headerTitle = computed(
   () =>
     itemTitle.value || t(page.value === 'actions' ? 'corebox.actions.title' : 'flow.selectTarget')
 )
-const headerIcon = computed(() => normalizeCoreBoxIcon(item.value?.render?.basic?.icon))
+const headerIcon = computed(() =>
+  normalizeCoreBoxIcon(props.widgetRequest?.icon ?? item.value?.render?.basic?.icon)
+)
 const toggleKeyLabel = shortcutChordLabel({ code: 'KeyK' }, isMac)
-const overlayStyle = computed(() => resolveMetaPanelCssVars(props.request?.anchor))
-const actionsPanelHeight = computed(() => estimateMetaActionPanelHeight(model.value))
+const overlayStyle = computed(() =>
+  resolveMetaPanelCssVars(props.widgetRequest?.anchor ?? props.request?.anchor)
+)
+const actionsPanelHeight = computed(() => {
+  if (isWidgetMode.value) {
+    const specs = widgetSectionSpecs.value
+    const totalRows = specs.reduce((sum, sec) => sum + sec.entries.length, 0)
+    return estimateMetaPanelHeight({
+      rows: totalRows,
+      sections: specs.length,
+      titledSections: specs.length
+    })
+  }
+  return estimateMetaActionPanelHeight(model.value)
+})
 
 const currentPageHeight = computed(() => {
   if (page.value === 'flow-confirm') {
@@ -385,10 +635,24 @@ function initFromRequest(data: MetaShowRequest): void {
   void nextTick(focusCurrentPage)
 }
 
+function initWidgetDrawer(): void {
+  executingActionId.value = null
+  closeRequested = false
+  searchQuery.value = ''
+  composing.value = false
+  resetPages()
+  activeIndex.value = firstSelectableIndex()
+  reportedPage = reportKey(pageReport.value)
+  emit('page-change', pageReport.value)
+  void nextTick(focusCurrentPage)
+}
+
 watch(
-  () => [props.visible, props.request] as const,
-  ([nextVisible, nextRequest]) => {
-    if (nextVisible && nextRequest) {
+  () => [props.visible, props.request, props.widgetRequest] as const,
+  ([nextVisible, nextRequest, nextWidgetRequest]) => {
+    if (nextVisible && nextWidgetRequest) {
+      initWidgetDrawer()
+    } else if (nextVisible && nextRequest) {
       initFromRequest(nextRequest)
     } else if (!nextVisible) {
       searchQuery.value = ''
@@ -486,7 +750,34 @@ function handleActionsKey(event: KeyboardEvent): void {
 
   if (bare && !event.shiftKey && event.key === 'Enter') {
     stop(event)
-    if (!event.repeat && activeRow.value) handleActionExecute(activeRow.value.row)
+    if (!event.repeat && activeRow.value) handleEntryExecute(activeRow.value)
+    return
+  }
+
+  if (isWidgetMode.value) {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+      const resizeId =
+        event.code === 'Equal' ||
+        event.code === 'NumpadAdd' ||
+        event.key === '+' ||
+        event.key === '='
+          ? 'layout:widen'
+          : event.code === 'Minus' ||
+              event.code === 'NumpadSubtract' ||
+              event.key === '-' ||
+              event.key === '_'
+            ? 'layout:shrink'
+            : null
+      if (resizeId) {
+        const entry = flatRows.value.find((row) => row.row.id === resizeId)
+        stop(event)
+        if (!event.repeat && entry && !entry.row.disabled) {
+          handleEntryExecute(entry)
+        }
+        return
+      }
+      event.stopPropagation()
+    }
     return
   }
 
@@ -600,6 +891,19 @@ function cancelPendingAction(): void {
   popPage()
 }
 
+function handleEntryExecute(entry: PanelRow): void {
+  if (entry.widgetAction) {
+    if (executingActionId.value || entry.row.disabled) return
+    executingActionId.value = entry.row.id
+    emit('widget-execute', entry.widgetAction)
+    searchQuery.value = ''
+    activeIndex.value = 0
+    executingActionId.value = null
+    return
+  }
+  handleActionExecute(entry.row)
+}
+
 function handleActionExecute(row: MetaActionRow): void {
   if (executingActionId.value || row.disabled) return
   if (row.id === COREBOX_FLOW_TRANSFER_ACTION_ID) {
@@ -647,7 +951,7 @@ onBeforeUnmount(() => {
 <template>
   <Transition name="meta-panel" appear @leave="endLeave">
     <div
-      v-if="visible && request"
+      v-if="visible && (request || widgetRequest)"
       class="CoreBoxMetaDrawer"
       :style="overlayStyle"
       @click.self="handleClose"
@@ -698,7 +1002,7 @@ onBeforeUnmount(() => {
                 :active="entry.index === activeIndex"
                 :disabled="entry.row.disabled"
                 :danger="entry.row.danger"
-                @run="handleActionExecute(entry.row)"
+                @run="handleEntryExecute(entry)"
                 @hover="hoverRow(entry.index)"
               />
             </div>
