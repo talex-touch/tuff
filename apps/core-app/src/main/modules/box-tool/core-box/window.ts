@@ -392,6 +392,9 @@ export class WindowManager {
         this.focusDiagnostics.record('cancel', 'COREBOX_FOCUS_DESTROYED', true)
       }
       this.windows = this.windows.filter((w) => w !== window)
+      if (this.windows.length === 0) {
+        coreBoxManager.syncVisibility(false)
+      }
       metaOverlayManager.destroy()
       coreBoxWindowLog.debug('BoxWindow closed')
     })

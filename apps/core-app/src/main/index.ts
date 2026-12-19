@@ -37,6 +37,7 @@ import { getAnalyticsMessageStore } from './modules/analytics/message-store'
 import { assistantModule } from './modules/assistant'
 import { authModule } from './modules/auth'
 import { coreBoxModule } from './modules/box-tool/core-box/index'
+import { launcherWidgetsModule } from './modules/box-tool/launcher-widgets'
 import FileSystemWatcher from './modules/box-tool/file-system-watcher'
 import { buildVerificationModule } from './modules/build-verification'
 import { catalogModule } from './modules/catalog'
@@ -305,8 +306,9 @@ const tier1CoreModules = [
   pluginLogModule,
   flowBusModule, // Flow Transfer system - after plugin module
   divisionBoxModule,
-  // CoreBox renderers subscribe during window creation; Clipboard stream handlers must exist first.
+  // CoreBox renderers subscribe during window creation; Clipboard & LauncherWidgets handlers must exist first.
   clipboardModule,
+  launcherWidgetsModule,
   coreBoxModule,
   addonOpenerModule,
   privacyLifecycleModule,
