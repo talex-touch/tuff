@@ -61,7 +61,7 @@ catalog:
   '@langchain/openai': ^1.8.0
   '@nuxtjs/mdc': ^0.22.2
   '@panva/hkdf': 1.2.1
-  '@sentry/nuxt': 10.65.0
+  '@sentry/nuxt': 11.27.0
   '@sidebase/nuxt-auth': ^1.4.0
   '@unocss/preset-web-fonts': ^66.7.5
   '@vue/compiler-sfc': ^3.5.41
