@@ -427,7 +427,12 @@ watch(
     </span>
 
     <span v-else-if="safeIcon.type === 'class'" class="tuff-icon__class">
-      <svg v-if="classGlyph" :viewBox="classGlyph.viewBox || '0 0 24 24'" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
+      <span
+        v-if="classGlyph?.maskUrl"
+        class="tuff-icon__svg-mask"
+        :style="{ WebkitMaskImage: `url('${classGlyph.maskUrl}')`, maskImage: `url('${classGlyph.maskUrl}')` }"
+      />
+      <svg v-else-if="classGlyph" :viewBox="classGlyph.viewBox || '0 0 24 24'" width="1em" height="1em" xmlns="http://www.w3.org/2000/svg">
         <path v-if="classGlyph.d" :d="classGlyph.d" fill="currentColor" />
       </svg>
       <i v-else :class="safeIcon.value" />

@@ -131,6 +131,7 @@ import {
 import { buildSearchProviderRegistrySnapshot } from '../modules/box-tool/search-engine/search-provider-registry'
 import { buildVerificationModule } from '../modules/build-verification'
 import { databaseModule } from '../modules/database'
+import { resolveIconGlyphs } from '../modules/icon-atlas'
 import { operationalErrorService } from '../modules/observability'
 import { idleBudgetCoordinator, isStatePausedFor } from '../service/idle-budget-coordinator'
 import { pluginModule } from '../modules/plugin/plugin-module'
@@ -1905,6 +1906,9 @@ export class CommonChannelModule extends BaseModule {
         return process.cwd()
       }),
       transport.on(AppEvents.system.getOS, () => getOSInformation()),
+      transport.on(AppEvents.icon.resolveGlyph, async (payload) => ({
+        glyphs: await resolveIconGlyphs(payload?.classes ?? [])
+      })),
       transport.on(AppEvents.system.getPackage, (_payload, context) => {
         this.assertHostOnly(context, 'system.getPackage')
         return packageJson

@@ -26,6 +26,7 @@ import {
   watch
 } from 'vue'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
+import { TxBaseSurface } from '@talex-touch/tuffex-fx/base-surface'
 
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
 import type { TuffContainerLayout } from '@talex-touch/utils'
@@ -50,7 +51,6 @@ import { useMetaPanelState } from '../../modules/box/meta-actions/meta-panel-fil
 import CoreBoxHeader from './CoreBoxHeader.vue'
 import { CoreBoxResultList, TuffItemAddon } from './corebox-result-list-loader'
 import { resolveCoreBoxCompletionDisplay } from './completion-display'
-import { ensureCoreBoxExtraIcons } from './extra-icons-loader'
 import { devLog } from '~/utils/dev-log'
 import { useI18n } from 'vue-i18n'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
@@ -893,7 +893,6 @@ const inlineMetaRequest = shallowRef<MetaShowRequest | null>(null)
 
 const unregInlineMetaShow = transport.on(MetaOverlayEvents.ui.show, (data: MetaShowRequest) => {
   if (!data?.item) return { accepted: false }
-  ensureCoreBoxExtraIcons()
   inlineMetaRequest.value = data
   inlineMetaVisible.value = true
   return { accepted: true }
@@ -934,13 +933,6 @@ function handleInlineMetaExecute(payload: {
     .catch(() => {})
   focusCoreBoxInput()
 }
-
-watch(
-  () => res.value.length,
-  (len) => {
-    if (len > 0) ensureCoreBoxExtraIcons()
-  }
-)
 
 // The ⌘K panel grew the window for itself: paint the space it added instead of the desktop. And
 // while the card shows a Flow page, everything of CoreBox under it goes out of focus.
@@ -1526,7 +1518,14 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
 
 <template>
   <teleport to="body">
-    <div class="CoreBox-Mask CoreBox-Mask--surface" aria-hidden="true" />
+    <TxBaseSurface
+      class="CoreBox-Mask"
+      mode="refraction"
+      system-backdrop
+      fake
+      color="var(--tx-fill-color)"
+      :opacity="0.75"
+    />
   </teleport>
 
   <div
@@ -1920,6 +1919,35 @@ div.CoreBoxRes {
   }
 }
 
+div.CoreBoxRes.CoreBoxRes--widget {
+  overflow: hidden;
+
+  .CoreBoxRes-Main {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .CoreBoxRes-Widget {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+  }
+
+  .CoreBoxRender-Widget {
+    width: 100%;
+    height: 100%;
+  }
+
+  .CoreBoxRender-Custom {
+    margin: 0;
+    height: 100%;
+    border-radius: 0;
+    border-color: transparent;
+  }
+}
+
 .CoreBoxFooter-Sticky {
   z-index: 10;
   position: absolute;
@@ -2013,11 +2041,6 @@ div.CoreBox {
   // every `no-drag` box regardless of z-index, so a full-bleed `no-drag` mask cancels the
   // DivisionBox header's drag region and leaves the detached window unmovable.
   -webkit-app-region: none;
-}
-
-.core-box .CoreBox-Mask--surface {
-  background: var(--tx-fill-color);
-  opacity: 0.75;
 }
 
 // The ⌘K panel grew the window (`useMetaPanelState`). The results have no surface of their own,

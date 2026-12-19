@@ -107,7 +107,7 @@ catalogs:
     nuxt: 4.6.4
     unocss: ^66.7.5
     unplugin: ^2.3.11
-    vite: ^7.3.7
+    vite: ^7.3.8
   dev:
     '@antfu/eslint-config': ^5.4.1
     '@cloudflare/workers-types': ^4.20260702.1
@@ -247,7 +247,7 @@ overrides:
   # alias in electron-builder, while Nuxt 4.5.2 continues resolving unplugin@3.7.0.
   unplugin@<3.0.0: catalog:build
   uuid: 14.0.1
-  vite@^7.0.0: 7.3.7
+  vite@^7.0.0: 7.3.8
   # Keep every workspace project (including packages not touched in this batch) on one Vitest 4.1.x graph.
   vitest: 'catalog:'
   vue-i18n: 11.4.24
