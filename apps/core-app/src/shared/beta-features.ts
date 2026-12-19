@@ -48,9 +48,7 @@ export function isSessionOrchestrationEnabled(
   return isBetaFeatureEnabled(settings, 'sessionOrchestration')
 }
 
-export function isCoreBoxWidgetsEnabled(
-  settings: BetaFeatureSettings | null | undefined
-): boolean {
+export function isCoreBoxWidgetsEnabled(settings: BetaFeatureSettings | null | undefined): boolean {
   return isBetaFeatureEnabled(settings, 'coreBoxWidgets')
 }
 
