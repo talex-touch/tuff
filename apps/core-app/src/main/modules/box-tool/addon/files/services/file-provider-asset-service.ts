@@ -276,11 +276,7 @@ export class FileProviderAssetService {
   }
 
   private buildPathThumbnailCacheKey(file: Pick<FileRecord, 'path' | 'mtime' | 'size'>): string {
-    const normalizedPath = normalizeFsPath(file.path)
-    const pathKey =
-      process.platform === 'darwin' || process.platform === 'win32'
-        ? normalizedPath.toLowerCase()
-        : normalizedPath
+    const pathKey = normalizeFsPath(file.path)
     const mtime = this.deps.toTimestamp(file.mtime)
     const size = typeof file.size === 'number' ? file.size : ''
     return `${pathKey}|${mtime ?? ''}|${size}`

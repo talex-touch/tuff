@@ -141,4 +141,31 @@ describe('clipboard format classification and file extraction', () => {
     })
     expect(helper.readClipboardFiles()).toEqual(['/Users/alice/a.png', '/Users/alice/b.pdf'])
   })
+
+  it('seeds startup image/tiff signatures during bootstrapAsync while still detecting a distinct later TIFF', async () => {
+    const helper = new ClipboardHelper()
+    const pngA = Buffer.from('startup-tiff-png-a')
+    const pngB = Buffer.from('later-tiff-png-b')
+    const makeImg = (buf: Buffer) =>
+      ({
+        isEmpty: () => false,
+        getSize: () => ({ width: 10, height: 10 }),
+        toPNG: () => buf,
+        toDataURL: () => `data:image/png;base64,${buf.toString('base64')}`
+      }) as never
+    vi.mocked(clipboard.availableFormats).mockReturnValue(['image/tiff'])
+
+    await helper.bootstrapAsync({
+      kind: 'electron',
+      readText: async () => '',
+      readHtml: async () => '',
+      readFiles: async () => [],
+      readImage: async () => makeImg(pngA),
+      readImageWithEncoded: async () => ({ image: makeImg(pngA), png: pngA })
+    })
+
+    expect(helper.lastChangeHash).toMatch(/\|i:10x10:/)
+    expect(helper.didImageChange(makeImg(pngA), pngA)).toBe(false)
+    expect(helper.didImageChange(makeImg(pngB), pngB)).toBe(true)
+  })
 })

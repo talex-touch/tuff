@@ -405,4 +405,65 @@ describe('FileProviderAssetService ephemeral path thumbnails', () => {
       await fs.rm(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('preserves path casing in the ephemeral thumbnail cache key so case-distinct files do not collide', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'tuff-asset-ephemeral-case-'))
+    const upperThumb = path.join(tmpDir, 'upper.png')
+    const lowerThumb = path.join(tmpDir, 'lower.png')
+    await fs.writeFile(upperThumb, 'upper')
+    await fs.writeFile(lowerThumb, 'lower')
+    const { service, deps } = createHarness()
+    deps.thumbnailWorker.generate
+      .mockResolvedValueOnce({
+        status: 'generated',
+        kind: 'image',
+        path: upperThumb,
+        mimeType: 'image/png',
+        sizeBytes: 5,
+        durationMs: 2
+      })
+      .mockResolvedValueOnce({
+        status: 'generated',
+        kind: 'image',
+        path: lowerThumb,
+        mimeType: 'image/png',
+        sizeBytes: 5,
+        durationMs: 2
+      })
+
+    const sharedMtime = new Date('2026-12-19T13:12:56.000Z')
+    const upperFile = {
+      id: -1,
+      path: '/Volumes/CaseSensitive/A.png',
+      name: 'A.png',
+      extension: 'png',
+      size: 4096,
+      mtime: sharedMtime,
+      ctime: sharedMtime,
+      isDir: false
+    } as never
+    const lowerFile = {
+      id: -2,
+      path: '/Volumes/CaseSensitive/a.png',
+      name: 'a.png',
+      extension: 'png',
+      size: 4096,
+      mtime: sharedMtime,
+      ctime: sharedMtime,
+      isDir: false
+    } as never
+
+    try {
+      const upperResult = await service.ensurePathThumbnail(upperFile)
+      const lowerResult = await service.ensurePathThumbnail(lowerFile)
+
+      expect(deps.thumbnailWorker.generate).toHaveBeenCalledTimes(2)
+      expect(upperResult?.thumbnail).toBe(upperThumb)
+      expect(lowerResult?.thumbnail).toBe(lowerThumb)
+      expect(service.getCachedPathThumbnail(upperFile)?.thumbnail).toBe(upperThumb)
+      expect(service.getCachedPathThumbnail(lowerFile)?.thumbnail).toBe(lowerThumb)
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
 })

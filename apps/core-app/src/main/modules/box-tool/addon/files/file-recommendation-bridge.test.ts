@@ -522,6 +522,64 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
     expect(result[0]?.path).toBe(freshDownloadPath)
     expect(result[0]?.name).toBe('Archive_2026.zip')
   })
+
+  it('reserves bounded stat-pool capacity for Arena candidates even when 64 observed files are present', async () => {
+    const baseMs = 1_765_000_000_000
+    const cutoffMs = baseMs - 7 * 24 * 60 * 60 * 1000
+    const arenaScreenshot = '/Users/DevUser/Pictures/SubtreeReconciledShot.png'
+
+    const observedFiles = Array.from({ length: 64 }, (_, idx) => ({
+      path: `/Users/DevUser/Downloads/batch-${idx}.pdf`,
+      name: `batch-${idx}.pdf`,
+      extension: 'pdf',
+      size: 1024,
+      mtimeMs: baseMs - (idx + 10) * 60_000,
+      ctimeMs: baseMs - (idx + 10) * 60_000,
+      observedAtMs: baseMs - (idx + 10) * 60_000
+    }))
+
+    vi.mocked(fs.lstat).mockImplementation(async (p) => {
+      const target = String(p)
+      const createdAt =
+        target === arenaScreenshot ? new Date(baseMs - 1_000) : new Date(baseMs - 600_000)
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 4096,
+        mtime: createdAt,
+        birthtime: createdAt,
+        ctime: createdAt
+      } as unknown as Stats
+    })
+    vi.mocked(fs.realpath).mockImplementation(async (p) => String(p))
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase(),
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            getRecentObservedFiles: () => observedFiles,
+            listRecentArenaFiles: async () => [
+              {
+                path: arenaScreenshot,
+                mtimeSec: Math.floor((baseMs - 1_000) / 1000),
+                isDir: false
+              }
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 10,
+      createdAfterMs: cutoffMs,
+      modifiedAfterMs: cutoffMs
+    })
+
+    expect(result[0]?.path).toBe(arenaScreenshot)
+  })
 })
 
 describe('FileRecommendationBridgeImpl.recallSemanticFiles', () => {

@@ -279,7 +279,8 @@ export class ClipboardCapturePipeline {
       hasImageFormats &&
       (await readPrefetchedImage()) !== null
     const sameFormats = helper.lastFormats.length > 0 && helper.lastFormatsKey === formatsKey
-    if (sameFormats && helper.lastChangeHash === quickHash && !shouldCaptureCoreBoxBaselineImage) {
+    const isUnchangedSignature = sameFormats && helper.lastChangeHash === quickHash
+    if (isUnchangedSignature && !shouldCaptureCoreBoxBaselineImage) {
       return
     }
 
@@ -293,6 +294,7 @@ export class ClipboardCapturePipeline {
       { key: 'observed_at', value: observedAt }
     ]
     let item: PendingClipboardItem | null = null
+    let imageChanged = false
     let cachedImage: NativeImage | null = hasImageFormats ? await readPrefetchedImage() : null
 
     if (hasFileFormats) {
@@ -318,6 +320,7 @@ export class ClipboardCapturePipeline {
       })
       cachedImage = imageItem.cachedImage
       item = imageItem.item
+      imageChanged = imageItem.changed
     }
 
     if (!item && hasTextFormats) {
@@ -343,11 +346,13 @@ export class ClipboardCapturePipeline {
       previousScanAt,
       phaseDurations
     })
+    const usedUnchangedBaselineImageFallback =
+      isUnchangedSignature || (item.type === 'image' && !imageChanged)
     const freshness = createClipboardFreshnessState({
       source,
       observedAt,
       previousScanAt,
-      hasLiveChangeSignal: hasLiveChangeSignal && !shouldCaptureCoreBoxBaselineImage
+      hasLiveChangeSignal: hasLiveChangeSignal && !usedUnchangedBaselineImageFallback
     })
     metaObject.auto_paste_eligible = freshness.eligible
     metaEntries.push({ key: 'auto_paste_eligible', value: freshness.eligible })
@@ -473,12 +478,16 @@ export class ClipboardCapturePipeline {
     force?: boolean
     phaseDurations: ClipboardPhaseDurations
     metaEntries: ClipboardMetaEntry[]
-  }): Promise<{ item: PendingClipboardItem | null; cachedImage: NativeImage | null }> {
+  }): Promise<{
+    item: PendingClipboardItem | null
+    cachedImage: NativeImage | null
+    changed: boolean
+  }> {
     const changed = trackPhase(phaseDurations, 'diff.image', () =>
       helper.didImageChange(image, encodedPng)
     )
     if (!force && !changed) {
-      return { item: null, cachedImage: image }
+      return { item: null, cachedImage: image, changed: false }
     }
 
     trackPhase(phaseDurations, 'text.markEmpty', () => {
@@ -510,6 +519,7 @@ export class ClipboardCapturePipeline {
     metaEntries.push({ key: 'image_file_size', value: stored.sizeBytes })
     return {
       cachedImage: null,
+      changed,
       item: {
         type: 'image',
         content: stored.path,

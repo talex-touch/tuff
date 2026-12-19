@@ -1402,6 +1402,32 @@ export class NativeIndexFsEventsController {
       removedPrefixes.push(dirPath)
       this.evictObservedRecentPrefix(dirPath)
     }
+    const expandRemovedPrefixesWithLegacy = (
+      prefixes: readonly string[],
+      extraLegacyOnlyDirs: readonly string[] = []
+    ): string[] => {
+      const expanded: string[] = []
+      const seen = new Set<string>()
+      for (const prefix of prefixes) {
+        if (prefix && !seen.has(prefix)) {
+          seen.add(prefix)
+          expanded.push(prefix)
+        }
+        const legacyKey = this.toCompareKey(prefix)
+        if (legacyKey && legacyKey !== prefix && !seen.has(legacyKey)) {
+          seen.add(legacyKey)
+          expanded.push(legacyKey)
+        }
+      }
+      for (const dir of extraLegacyOnlyDirs) {
+        const legacyKey = this.toCompareKey(dir)
+        if (legacyKey && legacyKey !== dir && !seen.has(legacyKey)) {
+          seen.add(legacyKey)
+          expanded.push(legacyKey)
+        }
+      }
+      return expanded
+    }
 
     await runWithConcurrency(
       dedupedMustScanDirs,
@@ -1589,6 +1615,10 @@ export class NativeIndexFsEventsController {
       if (this.stopping) return
 
       const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes, compareKey)
+      const effectiveReconcileRemovedPrefixes = expandRemovedPrefixesWithLegacy(
+        collapsedRemovedPrefixes,
+        dirsToScan
+      )
       const checkNovelty = !stormCollapsed && !hasFreshRecommendableFile
       const combinedUpserts = dirUpserts.length > 0 ? [...upserts, ...dirUpserts] : upserts
       const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
@@ -1598,7 +1628,7 @@ export class NativeIndexFsEventsController {
           dirsToScan,
           combinedUpserts,
           removedPaths,
-          collapsedRemovedPrefixes,
+          effectiveReconcileRemovedPrefixes,
           {
             scanOptions: this.getReconcileScanOptions(),
             ...(walSnapshotPath ? { walSnapshotPath } : {}),
@@ -1897,8 +1927,9 @@ export class NativeIndexFsEventsController {
     }
 
     const collapsedRemovedPrefixes = collapseSubtreePaths(removedPrefixes, compareKey)
+    const effectiveRemovedPrefixes = expandRemovedPrefixesWithLegacy(collapsedRemovedPrefixes)
     if (
-      (upserts.length > 0 || removedPaths.length > 0 || collapsedRemovedPrefixes.length > 0) &&
+      (upserts.length > 0 || removedPaths.length > 0 || effectiveRemovedPrefixes.length > 0) &&
       arena
     ) {
       const extArena = arena as ExtendedNativeFileArenaHandle
@@ -1909,8 +1940,8 @@ export class NativeIndexFsEventsController {
       }> => {
         const stats: NativeArenaIndexStats =
           typeof arena.applyDeltaAsync === 'function'
-            ? await arena.applyDeltaAsync(upserts, removedPaths, collapsedRemovedPrefixes)
-            : arena.applyDelta(upserts, removedPaths, collapsedRemovedPrefixes)
+            ? await arena.applyDeltaAsync(upserts, removedPaths, effectiveRemovedPrefixes)
+            : arena.applyDelta(upserts, removedPaths, effectiveRemovedPrefixes)
         const walSnapshotPath = this.deps.getWalSnapshotPath?.() ?? null
         if (
           walSnapshotPath &&
@@ -1924,13 +1955,13 @@ export class NativeIndexFsEventsController {
                     walSnapshotPath,
                     upserts,
                     removedPaths,
-                    collapsedRemovedPrefixes
+                    effectiveRemovedPrefixes
                   )
                 : extArena.appendDeltaWalSync!(
                     walSnapshotPath,
                     upserts,
                     removedPaths,
-                    collapsedRemovedPrefixes
+                    effectiveRemovedPrefixes
                   )
             return { stats, walAppended: true, walStats }
           } catch (error) {

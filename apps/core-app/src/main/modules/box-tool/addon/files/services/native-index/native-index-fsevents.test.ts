@@ -3021,5 +3021,82 @@ describe('native-index-fsevents', () => {
         )
       ).toEqual(['/Users/DevUser/Workspace'])
     })
+
+    it('removes both real-cased and legacy lowercased directory prefixes on deletion and fallback subtree replacement', async () => {
+      const now = 1_765_000_000_000
+      const root = '/Users/DevUser'
+      const deletedDir = '/Users/DevUser/RemovedFolder'
+      const fallbackDir = '/Users/DevUser/FallbackFolder'
+      const caseFoldingNormalize = (p: string) => p.toLowerCase()
+      const applyDeltaAsync = vi.fn<NonNullable<NativeFileArenaHandle['applyDeltaAsync']>>(
+        async () => createStats()
+      )
+
+      const controller = new NativeIndexFsEventsController({
+        getArena: () =>
+          ({
+            applyDelta: vi.fn(() => createStats()),
+            applyDeltaAsync,
+            hasPath: () => false
+          }) as unknown as NativeFileArenaHandle,
+        getActiveRoots: () => [root],
+        getFilterOptions: () => buildNativeScanFilterOptions([root]),
+        getCheckpoint: () => null,
+        setCheckpoint: vi.fn(),
+        isPathAdmitted: (p) => caseFoldingNormalize(p).startsWith(caseFoldingNormalize(root)),
+        normalizePath: caseFoldingNormalize,
+        scanPolicy: new NativeScanPolicy({
+          readdir: async () => [],
+          readFile: async () => {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+        }),
+        scanBulk: async (dirs) => ({
+          entries: dirs.map((dir) => ({
+            dir,
+            name: 'Fresh.md',
+            isDir: false,
+            mtimeSec: Math.floor(now / 1000)
+          })),
+          fileCount: dirs.length,
+          dirCount: 0,
+          skippedCount: 0,
+          errorCount: 0,
+          durationMs: 1,
+          backend: 'test'
+        }),
+        onDeltaApplied: vi.fn(),
+        onReplayUnavailable: vi.fn(),
+        logDebug: vi.fn(),
+        logWarn: vi.fn(),
+        now: () => now,
+        lstat: async (target) => {
+          if (target === deletedDir) {
+            throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+          }
+          return {
+            isSymbolicLink: () => false,
+            isDirectory: () => true,
+            size: 0,
+            mtimeMs: now,
+            birthtimeMs: now,
+            ctimeMs: now
+          }
+        }
+      })
+
+      controller.handleFsEvents([
+        createEvent(deletedDir, { eventId: '301', kind: 'dir', action: 'removed' }),
+        createEvent(fallbackDir, { eventId: '302', kind: 'dir', action: 'must-scan' })
+      ])
+      await controller.flushPendingEvents()
+
+      expect(applyDeltaAsync).toHaveBeenCalledTimes(1)
+      const [, , removedPrefixes] = applyDeltaAsync.mock.calls[0]!
+      expect(removedPrefixes).toContain(deletedDir)
+      expect(removedPrefixes).toContain(deletedDir.toLowerCase())
+      expect(removedPrefixes).toContain(fallbackDir)
+      expect(removedPrefixes).toContain(fallbackDir.toLowerCase())
+    })
   })
 })

@@ -221,13 +221,16 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             : []
         const arenaItems = await readRecentArenaItems(nativeService, fetchLimit)
         if (arenaItems || observedItems.length > 0) {
-          const candidates: Array<{
+          interface StatCandidate {
             path: string
             mtimeEpoch: number | undefined
             ignoreModifiedAfter: boolean
-          }> = []
+          }
+          const observedCandidates: StatCandidate[] = []
+          const arenaCandidates: StatCandidate[] = []
           const seenKeys = new Set<string>()
           const tryAdmitCandidate = (
+            target: StatCandidate[],
             rawPath: string,
             mtimeEpoch: number | undefined,
             ignoreModifiedAfter: boolean
@@ -257,14 +260,18 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             }
             if (acceptPath && !acceptPath(realPath)) return
             seenKeys.add(key)
-            candidates.push({ path: realPath, mtimeEpoch, ignoreModifiedAfter })
+            target.push({ path: realPath, mtimeEpoch, ignoreModifiedAfter })
           }
 
-          // Live FSEvents-observed creations go first so newly downloaded/extracted files with
-          // preserved old `mtime` are never buried behind 512 recently modified files.
+          // Live FSEvents-observed creations retain capacity even with preserved old `mtime`.
           for (const observed of observedItems) {
             if (createdAfterMs != null && observed.ctimeMs < createdAfterMs) continue
-            tryAdmitCandidate(observed.path, observed.mtimeMs, createdAfterMs != null)
+            tryAdmitCandidate(
+              observedCandidates,
+              observed.path,
+              observed.mtimeMs,
+              createdAfterMs != null
+            )
           }
 
           for (const item of arenaItems ?? []) {
@@ -272,15 +279,26 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
             // NativeFileArena stores integer `mtime_sec` (floored to whole seconds), so apply 1s tolerance.
             const mtimeEpoch =
               item.mtimeMs ?? (item.mtimeSec != null ? item.mtimeSec * 1000 : undefined)
-            tryAdmitCandidate(item.path, mtimeEpoch, false)
+            tryAdmitCandidate(arenaCandidates, item.path, mtimeEpoch, false)
           }
 
-          // If createdAfterMs is requested, inspect the full bounded lstat pool before sorting by
-          // creation time so recently modified older files cannot hide a newly created screenshot.
-          if (createdAfterMs != null && candidates.length > 0) {
-            const maxStatCandidates = Math.min(candidates.length, Math.max(limit * 4, 64))
+          const totalCandidates = observedCandidates.length + arenaCandidates.length
+
+          // If createdAfterMs is requested, inspect a balanced bounded lstat pool from both
+          // live-observed creations and Arena recency candidates so neither pool can starve the other.
+          if (createdAfterMs != null && totalCandidates > 0) {
+            const maxStatCandidates = Math.min(totalCandidates, Math.max(limit * 4, 64))
+            const arenaReserve = Math.min(arenaCandidates.length, Math.floor(maxStatCandidates / 2))
+            const observedTake = Math.min(
+              observedCandidates.length,
+              maxStatCandidates - arenaReserve
+            )
+            const arenaTake = Math.min(arenaCandidates.length, maxStatCandidates - observedTake)
+            const slice = [
+              ...observedCandidates.slice(0, observedTake),
+              ...arenaCandidates.slice(0, arenaTake)
+            ]
             const records: NativeRecommendedFileRecord[] = []
-            const slice = candidates.slice(0, maxStatCandidates)
             const waveResults = await runConcurrent(
               slice.map((c) => () => statToRecord(c.path, this.deps.normalizePath)),
               LSTAT_CONCURRENCY
@@ -307,7 +325,7 @@ export class FileRecommendationBridgeImpl implements FileRecommendationBridge {
           } else {
             // No ctime filter — return directly from arena without lstat.
             const records: NativeRecommendedFileRecord[] = []
-            for (const c of candidates) {
+            for (const c of [...observedCandidates, ...arenaCandidates]) {
               const mtime = c.mtimeEpoch != null ? new Date(c.mtimeEpoch) : new Date(0)
               records.push({
                 path: c.path,

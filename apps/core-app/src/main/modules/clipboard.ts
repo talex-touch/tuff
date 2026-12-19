@@ -1149,7 +1149,7 @@ export class ClipboardModule extends BaseModule {
     // thread. Those reads can block the event loop for hundreds of ms to seconds
     // on a large clipboard image, which stalls CoreBox from opening and the
     // search results from rendering.
-    if (this.shouldSkipUnchangedCapture(options.source)) {
+    if (this.shouldSkipUnchangedCapture(options.source, options.signal?.isChange === true)) {
       return
     }
     // With the native watcher live a poll never reaches the gates below, so a
@@ -1247,11 +1247,8 @@ export class ClipboardModule extends BaseModule {
       return
     }
     const hasLiveChangeSignal = signal.isChange && options.source !== 'native-watch'
-    await this.checkClipboardInternal(
-      options.source,
-      deferRound > 0 ? signal.at : undefined,
-      hasLiveChangeSignal
-    )
+    const observedAt = deferRound > 0 || hasLiveChangeSignal ? signal.at : undefined
+    await this.checkClipboardInternal(options.source, observedAt, hasLiveChangeSignal)
   }
 
   /**
@@ -1264,8 +1261,11 @@ export class ClipboardModule extends BaseModule {
    * (`lastCaptureChangeToken === null`) always runs so pre-existing clipboard
    * content is still picked up.
    */
-  private shouldSkipUnchangedCapture(source: ClipboardCaptureSource): boolean {
-    if (source === 'native-watch') return false
+  private shouldSkipUnchangedCapture(
+    source: ClipboardCaptureSource,
+    isChangeDriven = false
+  ): boolean {
+    if (source === 'native-watch' || isChangeDriven) return false
     if (!this.clipboardService.isNativeActive()) return false
     if (this.lastCaptureChangeToken === null) return false
     return this.clipboardService.getNativeChangeCount() === this.lastCaptureChangeToken

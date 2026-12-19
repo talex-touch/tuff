@@ -683,6 +683,74 @@ describe('clipboard-capture-pipeline', () => {
     )
   })
 
+  it('retains autoPasteEligible for a genuinely changed first image merged into a CoreBox show baseline while keeping unchanged startup images ineligible', async () => {
+    const pngStartup = Buffer.concat([VALID_1X1_PNG, Buffer.from('startup')])
+    const pngNew = Buffer.concat([VALID_1X1_PNG, Buffer.from('fresh-copy')])
+    const startupImage = { ...createImage(), toPNG: vi.fn(() => pngStartup) }
+    const freshImage = { ...createImage(), toPNG: vi.fn(() => pngNew) }
+    let current = { image: startupImage, png: pngStartup }
+    mocks.availableFormats.mockReturnValue(['image/tiff'])
+    mocks.readText.mockReturnValue('')
+    mocks.readHTML.mockReturnValue('')
+    const returnedImageRow = {
+      returning: vi.fn(async () => [
+        {
+          id: 31,
+          type: 'image',
+          content: '/tmp/tuff/clipboard/images/fresh.png',
+          rawContent: '',
+          thumbnail: 'data:image/png;base64,thumbFresh',
+          metadata: null
+        }
+      ])
+    }
+    // Case 1: Startup had empty clipboard (lastImagePersistAt === 0), user copies their very first
+    // image live and opens CoreBox so native-watch merges into corebox-show-baseline.
+    mocks.availableFormats.mockReturnValue([])
+    const liveContext = createPipeline(undefined, {
+      readImageWithEncoded: async () => current
+    })
+    await liveContext.pipeline.process('native-watch')
+
+    mocks.availableFormats.mockReturnValue(['image/tiff'])
+    mocks.values.mockReturnValueOnce(returnedImageRow)
+    current = { image: freshImage, png: pngNew }
+    const changedAt = Date.now() - 300
+    await liveContext.pipeline.process('corebox-show-baseline', {
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
+    })
+
+    expect(liveContext.rememberFreshness).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 31, type: 'image' }),
+      expect.objectContaining({
+        eligible: true,
+        captureSource: 'corebox-show-baseline',
+        freshnessBaseAt: changedAt
+      })
+    )
+
+    // Case 2: Startup already had an image, clipboard never changed; even if hasLiveChangeSignal
+    // were set on a baseline fallback, unchanged startup image stays ineligible.
+    current = { image: startupImage, png: pngStartup }
+    const unchangedContext = createPipeline(undefined, {
+      readImageWithEncoded: async () => current
+    })
+    mocks.values.mockReturnValueOnce(returnedImageRow)
+    await unchangedContext.pipeline.process('corebox-show-baseline', {
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
+    })
+
+    expect(unchangedContext.rememberFreshness).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 31, type: 'image' }),
+      expect.objectContaining({
+        eligible: false,
+        captureSource: 'corebox-show-baseline'
+      })
+    )
+  })
+
   describe('a deferred capture is dated by when its change was signalled', () => {
     async function capture(options?: { observedAt?: number }) {
       const context = createPipeline()
