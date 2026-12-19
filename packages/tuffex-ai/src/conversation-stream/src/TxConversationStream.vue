@@ -522,6 +522,25 @@ function onWheel(event: WheelEvent): void {
     interactedSinceAutoLoad = true
 }
 
+function onTouchStart(event: TouchEvent): void {
+  stick.handleTouchStart(event)
+}
+
+function onTouchMove(event: TouchEvent): void {
+  const wasFollowing = stick.following.value
+  stick.handleTouchMove(event)
+  if (wasFollowing && !stick.following.value)
+    interactedSinceAutoLoad = true
+}
+
+function onTouchEnd(): void {
+  stick.handleTouchEnd()
+}
+
+function onTouchCancel(): void {
+  stick.handleTouchCancel()
+}
+
 let pointerHoldReleaseTimer: ReturnType<typeof setTimeout> | null = null
 let windowPointerCleanup: (() => void) | null = null
 
@@ -649,6 +668,7 @@ onBeforeUnmount(() => {
   windowPointerCleanup?.()
   windowPointerCleanup = null
   clearPointerHoldReleaseTimer()
+  stick.handleTouchCancel()
   stick.setInteractionHold(false)
   observer?.disconnect()
   observer = null
@@ -680,6 +700,10 @@ defineExpose({
       @scroll.passive="onScroll"
       @wheel.passive="onWheel"
       @pointerdown.passive="onPointerDown"
+      @touchstart.passive="onTouchStart"
+      @touchmove.passive="onTouchMove"
+      @touchend.passive="onTouchEnd"
+      @touchcancel.passive="onTouchCancel"
     >
       <div ref="headerRef" class="tx-conversation-stream__header">
         <slot name="header" />
@@ -797,6 +821,8 @@ defineExpose({
   padding-top: var(--tx-conversation-stream-pad-top, 0px);
   padding-bottom: var(--tx-conversation-stream-pad-bottom, 0px);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   // The component runs its own anchoring; the browser's would double-correct.
   overflow-anchor: none;
 }

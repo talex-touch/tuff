@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import TxConversationStream from '../src/TxConversationStream.vue'
+import conversationStreamSource from '../src/TxConversationStream.vue?raw'
 
 interface Message {
   id: string
@@ -713,5 +714,40 @@ describe('txConversationStream', () => {
     finally {
       vi.useRealTimers()
     }
+  })
+
+  it('protects iOS bottom rubber-band bounce while disengaging on genuine upward touch drag', async () => {
+    const wrapper = mountStream({ items: makeMessages(0, 12), estimatedItemHeight: 100 })
+    const control = stubScroller(wrapper, { clientHeight: 400, scrollHeight: 1200 })
+    fireResize(control.element, 400)
+    await nextTick()
+
+    const scroller = wrapper.find('.tx-conversation-stream__scroller')
+    ;(control.element as any).scrollTop = 800
+    await scroller.trigger('scroll')
+    expect(wrapper.vm.following).toBe(true)
+
+    // Bottom rubber-band stretch past target (800 -> 840 -> 800) must keep following armed.
+    await scroller.trigger('touchstart', { touches: [{ clientY: 520 }] })
+    await scroller.trigger('touchmove', { touches: [{ clientY: 460 }] })
+    ;(control.element as any).scrollTop = 840
+    await scroller.trigger('scroll')
+    await scroller.trigger('touchend', { changedTouches: [{ clientY: 460 }] })
+    ;(control.element as any).scrollTop = 800
+    await scroller.trigger('scroll')
+    expect(wrapper.vm.following).toBe(true)
+
+    // Genuine upward scroll (finger moving down from 300 -> 332) disengages immediately.
+    await scroller.trigger('touchstart', { touches: [{ clientY: 300 }] })
+    await scroller.trigger('touchmove', { touches: [{ clientY: 332 }] })
+    ;(control.element as any).scrollTop = 768
+    await scroller.trigger('scroll')
+    await scroller.trigger('touchend', { changedTouches: [{ clientY: 332 }] })
+    expect(wrapper.vm.following).toBe(false)
+  })
+
+  it('configures mobile overscroll containment and momentum scrolling on the scroller', () => {
+    expect(conversationStreamSource).toContain('overscroll-behavior-y: contain;')
+    expect(conversationStreamSource).toContain('-webkit-overflow-scrolling: touch;')
   })
 })

@@ -24,11 +24,19 @@ export function useStickToBottom(
   options: StickToBottomOptions = {},
 ) {
   const threshold = options.threshold ?? 80
+  const TOUCH_UPWARD_INTENT_PX = 8
+  const BOTTOM_BOUNCE_TOLERANCE_PX = 16
   const atBottom = ref(true)
   const following = ref(true)
   let programmatic = false
   let lastScrollTop = 0
   let interactionHeld = false
+  let touchActive = false
+  let touchStartY = 0
+  let touchLastY = 0
+  let touchDraggingUp = false
+  let bottomOverscrollActive = false
+  let bottomOverscrollAnchorTarget = 0
   let deferredGlideMs: number | null = null
   /** Bumped to cancel an in-flight tween; also true-flagged so growth follows defer to it. */
   let tweenSeq = 0
@@ -62,11 +70,11 @@ export function useStickToBottom(
     springRaf = 0
     const el = element.value
     // A tween that started after us owns the motion; the user walking away
-    // or holding a pointer press ends the chase immediately so targets never
-    // slide out from under a click.
-    if (!el || tweening || !following.value || interactionHeld) {
+    // or holding a pointer/touch press ends the chase immediately so targets
+    // never slide out from under a click or fight a finger gesture.
+    if (!el || tweening || !following.value || interactionHeld || touchActive) {
       springV = 0
-      if (interactionHeld && following.value)
+      if ((interactionHeld || touchActive) && following.value)
         deferredGlideMs = 220
       return
     }
@@ -164,55 +172,110 @@ export function useStickToBottom(
     springRaf = requestAnimationFrame(springStep)
   }
 
+  function maxScrollTop(el: HTMLElement): number {
+    return Math.max(0, el.scrollHeight - el.clientHeight)
+  }
+
+  function readTouchClientY(event: TouchEvent): number | null {
+    const touch = event.touches?.[0] ?? event.changedTouches?.[0]
+    return touch && typeof touch.clientY === 'number' ? touch.clientY : null
+  }
+
   function measure(): boolean {
     const el = element.value
     if (!el)
       return true
-    return el.scrollHeight - el.scrollTop - el.clientHeight < threshold
+    // Clamp negative iOS top rubber-band scrollTop so a short, non-overflowing
+    // list does not read as detached while bouncing above 0.
+    const effectiveScrollTop = Math.max(0, el.scrollTop)
+    return el.scrollHeight - effectiveScrollTop - el.clientHeight < threshold
   }
 
   function handleScroll(): void {
     const el = element.value
     atBottom.value = measure()
     if (programmatic) {
-      // A downward programmatic scroll never decreases scrollTop unless content
-      // shrank and clamped it to the new bottom. Any upward jump landing above
-      // the bottom is a real user escape (scrollbar drag, PageUp, touch) —
-      // including while a streaming spring is in flight. (An active fixed
-      // tween checks for upward escapes on its own rAF steps.)
-      if (el && !tweening && el.scrollTop < lastScrollTop - 2 && el.scrollTop < el.scrollHeight - el.clientHeight - 2) {
-        programmatic = false
-        tweenSeq += 1
-        tweening = false
-        stopSpring()
-        lastScrollTop = el.scrollTop
-        springPos = el.scrollTop
-        following.value = false
-        return
-      }
-      // Release only on arrival at the *live* bottom, not the recorded one:
-      // virtualized spacers settle a frame after a send, so the destination
-      // measured at issue time can be stale — releasing there lets the
-      // browser's own scroll-anchoring adjustment read as a user scroll and
-      // kill following. Allow a 2px tolerance for fractional DPR rounding.
-      if (!el || el.scrollTop >= el.scrollHeight - el.clientHeight - 2) {
-        programmatic = false
-        if (el) {
+      if (el) {
+        const target = maxScrollTop(el)
+        // A downward programmatic scroll never decreases scrollTop unless content
+        // shrank and clamped it to the new bottom. Any upward jump landing above
+        // the bottom is a real user escape (scrollbar drag, PageUp, touch) —
+        // including while a streaming spring is in flight. (An active fixed
+        // tween checks for upward escapes on its own rAF steps.)
+        if (!tweening && target > 0 && el.scrollTop < lastScrollTop - 2 && el.scrollTop < target - 2) {
+          programmatic = false
+          tweenSeq += 1
+          tweening = false
+          stopSpring()
           lastScrollTop = el.scrollTop
           springPos = el.scrollTop
+          following.value = false
+          return
+        }
+        // Release only on arrival at the *live* bottom, not the recorded one:
+        // virtualized spacers settle a frame after a send, so the destination
+        // measured at issue time can be stale — releasing there lets the
+        // browser's own scroll-anchoring adjustment read as a user scroll and
+        // kill following. Allow a 2px tolerance for fractional DPR rounding.
+        if (el.scrollTop >= target - 2) {
+          programmatic = false
+          lastScrollTop = Math.min(el.scrollTop, target)
+          springPos = lastScrollTop
+        }
+        else {
+          lastScrollTop = Math.max(lastScrollTop, el.scrollTop)
         }
       }
-      else if (el) {
-        lastScrollTop = Math.max(lastScrollTop, el.scrollTop)
+      else {
+        programmatic = false
       }
       return
     }
     if (el) {
-      const movedUp = el.scrollTop < lastScrollTop - 0.5
-      const movedDown = el.scrollTop > lastScrollTop + 0.5
-      lastScrollTop = el.scrollTop
-      springPos = el.scrollTop
-      if (movedUp && el.scrollTop < el.scrollHeight - el.clientHeight - 2) {
+      const target = maxScrollTop(el)
+      const overscrolledPastBottom = el.scrollTop > target + 0.5
+      if (overscrolledPastBottom) {
+        bottomOverscrollActive = true
+        bottomOverscrollAnchorTarget = target
+      }
+
+      const clampedScrollTop = Math.max(0, Math.min(el.scrollTop, target))
+      const movedUp = clampedScrollTop < lastScrollTop - 0.5
+      const movedDown = clampedScrollTop > lastScrollTop + 0.5
+      lastScrollTop = clampedScrollTop
+      springPos = clampedScrollTop
+
+      // Short list with no scrollable overflow: iOS negative rubber-band bounce
+      // (`scrollTop < 0` returning to 0) cannot scroll away from the bottom.
+      if (target <= 0) {
+        bottomOverscrollActive = false
+        return
+      }
+
+      // Still at or past the bottom (including iOS rubber-band overscroll
+      // returning from `scrollTop > target` back to `target`): never disarm.
+      if (el.scrollTop >= target - 2) {
+        if (!overscrolledPastBottom && !touchActive)
+          bottomOverscrollActive = false
+        if (following.value || movedDown)
+          following.value = true
+        return
+      }
+
+      // Protected bottom rubber-band rebound: after stretching past the bottom,
+      // elastic deceleration returning to the anchor target (even if streaming
+      // grew `target` mid-bounce or rebound dipped briefly inside the bottom
+      // zone) must not falsely disarm `following` unless the user dragged up.
+      if (bottomOverscrollActive && !touchDraggingUp) {
+        const withinBounceReturn
+          = el.scrollTop >= bottomOverscrollAnchorTarget - BOTTOM_BOUNCE_TOLERANCE_PX
+            && (atBottom.value || el.scrollTop >= bottomOverscrollAnchorTarget - 2)
+        if (withinBounceReturn)
+          return
+        bottomOverscrollActive = false
+      }
+
+      if (movedUp && el.scrollTop < target - 2) {
         // An upward scroll (including the scroll event right after a small
         // upward trackpad wheel delta still within `threshold`) must disengage
         // rather than re-arming `following` and fighting the user back down.
@@ -234,6 +297,8 @@ export function useStickToBottom(
     if (event.deltaY >= 0)
       return
     programmatic = false
+    bottomOverscrollActive = false
+    touchDraggingUp = false
     tweenSeq += 1
     tweening = false
     stopSpring()
@@ -243,6 +308,102 @@ export function useStickToBottom(
       springPos = element.value.scrollTop
     }
     atBottom.value = measure()
+  }
+
+  function handleTouchStart(event: TouchEvent): void {
+    const y = readTouchClientY(event)
+    if (y === null)
+      return
+    touchActive = true
+    touchStartY = y
+    touchLastY = y
+    touchDraggingUp = false
+    if (following.value) {
+      programmatic = false
+      stopSpring()
+    }
+    const el = element.value
+    if (el) {
+      const target = maxScrollTop(el)
+      if (el.scrollTop > target + 0.5) {
+        bottomOverscrollActive = true
+        bottomOverscrollAnchorTarget = target
+      }
+      else {
+        bottomOverscrollActive = false
+      }
+    }
+  }
+
+  function handleTouchMove(event: TouchEvent): void {
+    const y = readTouchClientY(event)
+    if (y === null)
+      return
+    if (!touchActive) {
+      touchActive = true
+      touchStartY = y
+      touchLastY = y
+      touchDraggingUp = false
+    }
+    const el = element.value
+    const deltaFromStart = y - touchStartY
+    const stepDelta = y - touchLastY
+    touchLastY = y
+
+    if (!el)
+      return
+
+    const target = maxScrollTop(el)
+    if (el.scrollTop > target + 0.5) {
+      bottomOverscrollActive = true
+      bottomOverscrollAnchorTarget = target
+    }
+
+    // Finger moving UP (decreasing clientY) scrolls content DOWN toward or past the bottom.
+    if (deltaFromStart < -TOUCH_UPWARD_INTENT_PX || (stepDelta < -2 && el.scrollTop >= target - 2)) {
+      touchDraggingUp = false
+      if (el.scrollTop >= target - 2) {
+        bottomOverscrollActive = true
+        bottomOverscrollAnchorTarget = target
+      }
+      return
+    }
+
+    // Genuine upward scroll: finger dragging DOWN (increasing clientY) scrolls
+    // content UP away from the bottom. Ignore non-scrollable lists (`target <= 0`)
+    // and unwinding while still stretched past the bottom rubber-band edge.
+    const draggingUpFromStart = deltaFromStart >= TOUCH_UPWARD_INTENT_PX && el.scrollTop <= target + 1
+    const draggingUpAfterBounceUnwind = stepDelta > 0 && el.scrollTop < target - TOUCH_UPWARD_INTENT_PX
+    if (target > 0 && (draggingUpFromStart || draggingUpAfterBounceUnwind)) {
+      touchDraggingUp = true
+      bottomOverscrollActive = false
+      disengage()
+    }
+  }
+
+  function handleTouchEnd(): void {
+    if (!touchActive)
+      return
+    touchActive = false
+    touchDraggingUp = false
+    const el = element.value
+    if (el) {
+      const target = maxScrollTop(el)
+      if (el.scrollTop > target + 0.5) {
+        bottomOverscrollActive = true
+        bottomOverscrollAnchorTarget = target
+      }
+    }
+    if (!interactionHeld) {
+      const pendingGlide = deferredGlideMs
+      deferredGlideMs = null
+      if (pendingGlide !== null && following.value && !tweening)
+        followIfSticking(pendingGlide)
+    }
+  }
+
+  function handleTouchCancel(): void {
+    handleTouchEnd()
   }
 
   /**
@@ -266,6 +427,8 @@ export function useStickToBottom(
     // An explicit jump outranks a tween or spring still gliding there.
     tweenSeq += 1
     tweening = false
+    bottomOverscrollActive = false
+    touchDraggingUp = false
     stopSpring()
     following.value = true
     const before = el.scrollTop
@@ -308,6 +471,8 @@ export function useStickToBottom(
     tweenSeq += 1
     const seq = tweenSeq
     tweening = true
+    bottomOverscrollActive = false
+    touchDraggingUp = false
     stopSpring()
     following.value = true
     programmatic = true
@@ -373,7 +538,7 @@ export function useStickToBottom(
       return
     if (!following.value)
       return
-    if (interactionHeld) {
+    if (interactionHeld || touchActive) {
       deferredGlideMs = Math.max(deferredGlideMs ?? 0, glideMs)
       return
     }
@@ -398,6 +563,8 @@ export function useStickToBottom(
       stopSpring()
       return
     }
+    if (touchActive)
+      return
     const pendingGlide = deferredGlideMs
     deferredGlideMs = null
     if (pendingGlide !== null && following.value && !tweening) {
@@ -408,6 +575,7 @@ export function useStickToBottom(
   /** Yields auto-follow cleanly (for example when expanding a collapsed card mid-stream). */
   function disengage(): void {
     programmatic = false
+    bottomOverscrollActive = false
     deferredGlideMs = null
     tweenSeq += 1
     tweening = false
@@ -425,6 +593,10 @@ export function useStickToBottom(
     following,
     handleScroll,
     handleWheel,
+    handleTouchStart,
+    handleTouchMove,
+    handleTouchEnd,
+    handleTouchCancel,
     syncPosition,
     scrollToBottom,
     tweenToBottom,

@@ -149,7 +149,7 @@ function onLeftAction() {
 }
 
 .tx-nav-bar__safe {
-  height: env(safe-area-inset-top, 0px);
+  height: var(--tx-safe-top, env(safe-area-inset-top, 0px));
 }
 
 .tx-nav-bar__inner {
@@ -172,6 +172,9 @@ function onLeftAction() {
   color: inherit;
   font: inherit;
   background: transparent;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 
   &:not(:disabled) {
     cursor: pointer;
@@ -213,11 +216,29 @@ function onLeftAction() {
   color: var(--tx-text-color-primary, #303133);
 }
 
-.tx-nav-bar__left:not(:disabled):hover .tx-nav-bar__back {
-  background: color-mix(in srgb, var(--tx-fill-color, #f0f2f5) 70%, transparent);
+@media (hover: hover) {
+  .tx-nav-bar__left:not(:disabled):hover .tx-nav-bar__back {
+    background: color-mix(in srgb, var(--tx-fill-color, #f0f2f5) 70%, transparent);
+  }
+}
+
+.tx-nav-bar__left:not(:disabled):active .tx-nav-bar__back {
+  background: color-mix(in srgb, var(--tx-fill-color, #f0f2f5) 85%, transparent);
 }
 
 .tx-nav-bar__left:disabled .tx-nav-bar__back {
   opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  .tx-nav-bar__inner {
+    min-height: 44px;
+  }
+
+  .tx-nav-bar__left,
+  .tx-nav-bar__right {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 </style>

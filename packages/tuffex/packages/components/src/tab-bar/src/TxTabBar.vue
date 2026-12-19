@@ -344,6 +344,9 @@ function onPick(v: TabBarValue, disabled?: boolean) {
   background: transparent;
   cursor: pointer;
   color: var(--tx-text-color-secondary, #909399);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
 
   &.is-active {
     color: var(--tx-color-primary, #409eff);
@@ -352,6 +355,23 @@ function onPick(v: TabBarValue, disabled?: boolean) {
   &:disabled {
     cursor: not-allowed;
     opacity: 0.55;
+  }
+}
+
+@media (hover: hover) {
+  .tx-tab-bar__item:not(:disabled):not(.is-active):hover {
+    color: var(--tx-text-color-primary, #303133);
+  }
+}
+
+@media (pointer: coarse) {
+  .tx-tab-bar__inner {
+    min-height: 44px;
+  }
+
+  .tx-tab-bar__item {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -390,6 +410,6 @@ function onPick(v: TabBarValue, disabled?: boolean) {
 }
 
 .tx-tab-bar__safe {
-  height: env(safe-area-inset-bottom, 0px);
+  height: var(--tx-safe-bottom, env(safe-area-inset-bottom, 0px));
 }
 </style>

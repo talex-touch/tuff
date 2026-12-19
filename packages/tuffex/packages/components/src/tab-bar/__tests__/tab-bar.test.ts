@@ -358,4 +358,20 @@ describe('txTabBar indicator styles', () => {
     expect(transitioned).toEqual([['opacity'], ['opacity']])
     expect(css).toMatch(/prefers-reduced-motion:\s*reduce/)
   })
+
+  it('enforces mobile touch targets, hover isolation, tap hygiene, and safe-area overrides', () => {
+    const css = [...tabBarSource.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)]
+      .map(([, block = '']) => sass.compileString(block, { url: pathToFileURL(SFC), syntax: 'scss' }).css)
+      .join('\n')
+
+    expect(css).toContain('touch-action: manipulation')
+    expect(css).toContain('-webkit-tap-highlight-color: transparent')
+    expect(css).toContain('height: var(--tx-safe-bottom, env(safe-area-inset-bottom, 0px))')
+    expect(css).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*min-width:\s*44px[\s\S]*min-height:\s*44px/)
+
+    // Every :hover rule must be isolated inside @media (hover: hover) to prevent iOS sticky hover.
+    const withoutHoverMedia = css.replace(/@media\s*\(hover:\s*hover\)\s*\{(?:[^{}]*|\{[^{}]*\})*\}/g, '')
+    expect(withoutHoverMedia).not.toMatch(/:hover\b/)
+    expect(css).toMatch(/@media\s*\(hover:\s*hover\)/)
+  })
 })
