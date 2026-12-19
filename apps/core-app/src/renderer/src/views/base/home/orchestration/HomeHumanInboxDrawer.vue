@@ -78,14 +78,16 @@ const drawerVisible = computed({
 const selectedOptionsMap = reactive<Record<string, string[]>>({})
 const replyDraftMap = reactive<Record<string, string>>({})
 
-// Retain user drafts on failed submission AND across paginated refreshes where page 2+ items are
-// temporarily unloaded (`hasMore === true`). Clear only once an item is observed resolved or when
-// all pages are loaded (`!hasMore`) and the item is absent.
+// Retain user drafts on failed submission, while a submission is in flight (protecting against
+// interleaved refreshes observing a pre-rollback status), and across paginated refreshes where
+// page 2+ items are temporarily unloaded (`hasMore === true`). Clear only once a non-submitting
+// item is confirmed resolved or when all pages are loaded (`!hasMore`) and the item is absent.
 watch(
-  [() => props.humanQuestions, () => props.hasMore],
-  ([questions, hasMore]) => {
+  [() => props.humanQuestions, () => props.hasMore, () => props.submittingIds],
+  ([questions, hasMore, submittingIds]) => {
     const statusById = new Map(questions.map((item) => [item.id, item.status]))
     const shouldClear = (id: string): boolean => {
+      if (submittingIds.has(id)) return false
       const status = statusById.get(id)
       if (status !== undefined) return status !== 'pending'
       return !hasMore

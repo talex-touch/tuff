@@ -856,15 +856,29 @@ describe('Tuffer Session Orchestration — E01–E20 Acceptance Matrix', () => {
     expect(page1.nextCursor).toBeTruthy()
 
     // Resolve the first item on page 1 (shifting pending-first order); keyset cursor MUST still
-    // deliver the 3rd pending item (`createdItems[1]`) without skipping it!
+    // deliver the 3rd pending item (`createdItems[1]`) without skipping it, and cursor responses
+    // MUST NOT emit a reset `nextOffset`.
     await moduleInstance.humanInbox.syncMirroredPermissionSettlement(
       page1.items[0]!.id,
       'withdrawn'
     )
-    const page2 = await moduleInstance.humanInbox.listInbox({ limit: 2, cursor: page1.nextCursor! })
+    const page2 = await moduleInstance.humanInbox.listInbox({ limit: 1, cursor: page1.nextCursor! })
     expect(
       page2.items.some((item) => item.id === createdItems[1] && item.status === 'pending')
     ).toBe(true)
+    expect(page2.hasMore).toBe(true)
+    expect(page2.nextOffset).toBeNull()
+    expect(page2.nextCursor).toBeTruthy()
     expect(page2.pendingCount).toBe(2)
+
+    // Verify `buildSessionSummariesBatch` re-reads fresh session state inside the revision-checked
+    // read even when invoked with a stale `StoredOrchestrationSession` snapshot.
+    const staleWorkerSnapshot = await moduleInstance.store.getSessionRecord(workers[0]!.sessionId)
+    expect(staleWorkerSnapshot).not.toBeNull()
+    await moduleInstance.store.updateSessionMetadata(workers[0]!.sessionId, { state: 'failed' })
+    const [projectedWorker] = await moduleInstance.sessionBus.buildSessionSummariesBatch([
+      staleWorkerSnapshot!
+    ])
+    expect(projectedWorker?.state).toBe('failed')
   })
 })

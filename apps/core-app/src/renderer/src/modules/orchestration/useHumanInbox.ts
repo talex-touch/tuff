@@ -178,6 +178,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   let refreshGeneration = 0
   let pushSeq = 0
   const pushedAtSeqById = new Map<string, number>()
+  const deferredSnapshotWhileSubmitting = new Set<string>()
   let lastRequestFilter: OrchestrationListInboxRequest | undefined
 
   const initialLoading = computed(() => loading.value && !hasLoadedOnce.value)
@@ -244,13 +245,23 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     } else {
       for (const existing of items.value) {
         const pushedAt = pushedAtSeqById.get(existing.id) ?? 0
-        if (pushedAt > startedAtPushSeq) {
+        if (pushedAt > startedAtPushSeq || submittingIds.value.has(existing.id)) {
           mergedById.set(existing.id, existing)
         }
       }
     }
     for (const incoming of snapshotItems) {
       const current = mergedById.get(incoming.id)
+      // Defer tentative non-pending statuses seen by an interleaved refresh while a submission is
+      // still in flight (e.g. host stores `answered` before `onQuestionAnswered` fails & reopens).
+      if (
+        submittingIds.value.has(incoming.id) &&
+        current?.status === 'pending' &&
+        incoming.status !== 'pending'
+      ) {
+        deferredSnapshotWhileSubmitting.add(incoming.id)
+        continue
+      }
       const pushedAt = pushedAtSeqById.get(incoming.id) ?? 0
       if (current && pushedAt > startedAtPushSeq) {
         // Keep the live push unless the snapshot is strictly newer (e.g. settled a pending item or
@@ -439,9 +450,11 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
     const wasPending = existing?.status === 'pending'
     const countSeqBefore = authoritativeCountSeq
+    let shouldReconcileAfterFailure = false
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().answerInboxQuestion(request)
+      deferredSnapshotWhileSubmitting.delete(request.inboxItemId)
       if (!disposed && result.item) {
         upsertItem(result.item)
         if (
@@ -453,8 +466,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         }
       }
       return result
+    } catch (err) {
+      if (deferredSnapshotWhileSubmitting.delete(request.inboxItemId)) {
+        shouldReconcileAfterFailure = true
+      }
+      throw err
     } finally {
       setSubmitting(request.inboxItemId, false)
+      if (shouldReconcileAfterFailure && !disposed && isEnabled.value) {
+        void refresh(lastRequestFilter)
+      }
     }
   }
 
@@ -467,9 +488,11 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     }
     const wasPending = existing?.status === 'pending'
     const countSeqBefore = authoritativeCountSeq
+    let shouldReconcileAfterFailure = false
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().withdrawInboxQuestion(request)
+      deferredSnapshotWhileSubmitting.delete(request.inboxItemId)
       if (!disposed && result.item) {
         upsertItem(result.item)
         if (
@@ -481,8 +504,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
         }
       }
       return result
+    } catch (err) {
+      if (deferredSnapshotWhileSubmitting.delete(request.inboxItemId)) {
+        shouldReconcileAfterFailure = true
+      }
+      throw err
     } finally {
       setSubmitting(request.inboxItemId, false)
+      if (shouldReconcileAfterFailure && !disposed && isEnabled.value) {
+        void refresh(lastRequestFilter)
+      }
     }
   }
 
@@ -580,6 +611,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     pushSeq += 1
     authoritativeCountSeq += 1
     pushedAtSeqById.clear()
+    deferredSnapshotWhileSubmitting.clear()
     items.value = []
     serverPendingCount.value = null
     totalCount.value = 0

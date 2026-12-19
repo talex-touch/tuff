@@ -1118,7 +1118,7 @@ export class SessionOrchestrationStore {
       pendingCount: Number(pendingRows[0]?.count ?? 0),
       totalCount: Number(totalRows[0]?.count ?? pageRows.length),
       hasMore,
-      nextOffset: hasMore ? offset + pageRows.length : null,
+      nextOffset: hasMore && !parsedCursor ? offset + pageRows.length : null,
       nextCursor: hasMore && lastRow ? encodeInboxCursor(lastRow) : null
     }
   }
@@ -1666,6 +1666,33 @@ export class SessionOrchestrationStore {
       .limit(1)
     const row = rows[0]
     return row ? mapSessionRow(row.conv, row.ws) : null
+  }
+
+  async getSessionRecordsByIds(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, StoredOrchestrationSession>> {
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => id.trim()).filter((id) => id.length > 0))
+    )
+    const byId = new Map<string, StoredOrchestrationSession>()
+    if (uniqueIds.length === 0) return byId
+    const db = this.requireDb()
+    for (let i = 0; i < uniqueIds.length; i += 400) {
+      const chunk = uniqueIds.slice(i, i + 400)
+      const rows = await db
+        .select({
+          conv: conversations,
+          ws: conversationWorkspaces
+        })
+        .from(conversationWorkspaces)
+        .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+        .where(inArray(conversationWorkspaces.conversationId, chunk))
+      for (const row of rows) {
+        const mapped = mapSessionRow(row.conv, row.ws)
+        byId.set(mapped.sessionId, mapped)
+      }
+    }
+    return byId
   }
 
   async updateSessionMetadata(

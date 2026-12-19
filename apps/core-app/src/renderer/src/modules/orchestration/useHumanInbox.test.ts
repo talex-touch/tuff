@@ -447,4 +447,45 @@ describe('useHumanInbox', () => {
     expect(harness.listInbox).toHaveBeenLastCalledWith({ limit: 1, cursor: 'v1:0:100:q-1' })
     expect(inbox.items.value.map((i) => i.id).sort()).toEqual(['q-1', 'q-2'])
   })
+
+  it('defers tentative non-pending refresh status while answerQuestion is in flight and reconciles after failure', async () => {
+    const harness = createHarness()
+    const pendingAnswer =
+      Promise.withResolvers<Awaited<ReturnType<typeof harness.answerInboxQuestion>>>()
+    harness.answerInboxQuestion.mockImplementationOnce(() => pendingAnswer.promise)
+    harness.listInbox
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 1
+      })
+      // Interleaved refresh sees tentative `answered` before host hook rollback.
+      .mockResolvedValueOnce({
+        items: [{ ...makeQuestionItem('q-1'), status: 'answered', resolvedAt: 300 }],
+        pendingCount: 0
+      })
+      // Post-failure reconciliation refresh reads the reopened `pending` row from host.
+      .mockResolvedValueOnce({
+        items: [makeQuestionItem('q-1')],
+        pendingCount: 1
+      })
+
+    const scope = effectScope()
+    const inbox = scope.run(() => useHumanInbox({ enabled: true }))!
+    cleanups.push(() => scope.stop())
+
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const submitPromise = inbox.answerQuestion({ inboxItemId: 'q-1', text: 'Retryable answer' })
+    await inbox.refresh()
+    // Must stay pending while submission is still in flight!
+    expect(inbox.humanQuestions.value[0]?.status).toBe('pending')
+
+    pendingAnswer.reject(new Error('admission failed'))
+    await expect(submitPromise).rejects.toThrow('admission failed')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(inbox.humanQuestions.value[0]?.status).toBe('pending')
+  })
 })

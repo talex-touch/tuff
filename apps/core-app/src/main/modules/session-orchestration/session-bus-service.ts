@@ -737,25 +737,26 @@ export class SessionBusService {
   ): Promise<OrchestrationSessionSummary> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const revBefore = this.getSummaryRevision()
+      const currentRecord = (await this.store.getSessionRecord(record.sessionId)) ?? record
       const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
-        this.store.countPendingInboxItems(record.sessionId),
+        this.store.countPendingInboxItems(currentRecord.sessionId),
         this.store.listTasks({
-          childSessionId: record.sessionId,
+          childSessionId: currentRecord.sessionId,
           statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
           limit: 1
         }),
-        record.state === 'idle'
+        currentRecord.state === 'idle'
           ? this.store.listTasks({
-              childSessionId: record.sessionId,
+              childSessionId: currentRecord.sessionId,
               limit: 1
             })
           : Promise.resolve([]),
-        this.resolveWorktreeMeta(record.worktreeId)
+        this.resolveWorktreeMeta(currentRecord.worktreeId)
       ])
       const revAfter = this.getSummaryRevision()
       if (revBefore === revAfter || attempt === 2) {
         return this.projectSessionSummary(
-          record,
+          currentRecord,
           pendingInboxCount,
           activeTasks[0] ?? null,
           latestChildTasks[0] ?? null,
@@ -769,24 +770,27 @@ export class SessionBusService {
   }
 
   /**
-   * Batch-projects session summaries in O(1) SQLite queries (1 grouped inbox count + 1
-   * `IN (...)` task lookup + deduplicated worktree metadata) instead of 3N N+1 queries.
+   * Batch-projects session summaries in O(1) SQLite queries (1 session batch read + 1 grouped
+   * inbox count + 1 `IN (...)` task lookup + deduplicated worktree metadata) inside a
+   * revision-checked read so stale session records can never be stamped with a newer revision.
    */
   async buildSessionSummariesBatch(
     records: readonly StoredOrchestrationSession[]
   ): Promise<OrchestrationSessionSummary[]> {
     if (records.length === 0) return []
     const sessionIds = records.map((record) => record.sessionId)
-    const uniqueWorktreeIds = Array.from(
-      new Set(
-        records
-          .map((record) => record.worktreeId)
-          .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      )
-    )
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const revBefore = this.getSummaryRevision()
+      const freshById = await this.store.getSessionRecordsByIds(sessionIds)
+      const currentRecords = records.map((record) => freshById.get(record.sessionId) ?? record)
+      const uniqueWorktreeIds = Array.from(
+        new Set(
+          currentRecords
+            .map((record) => record.worktreeId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0)
+        )
+      )
       const [pendingCounts, tasksByChildSession, worktreeEntries] = await Promise.all([
         this.store.countPendingInboxItemsBySessions(sessionIds),
         this.store.listTasksByChildSessions(sessionIds),
@@ -801,7 +805,7 @@ export class SessionBusService {
         const worktreeById = new Map(worktreeEntries)
         const activeStatuses = new Set(['dispatched', 'waiting_human', 'ready', 'pending'])
 
-        return records.map((record) => {
+        return currentRecords.map((record) => {
           const childTasks = tasksByChildSession.get(record.sessionId) ?? []
           const activeTask = childTasks.find((task) => activeStatuses.has(task.status)) ?? null
           const latestTask = childTasks[0] ?? null

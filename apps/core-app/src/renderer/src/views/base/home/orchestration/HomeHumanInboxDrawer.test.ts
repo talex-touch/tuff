@@ -307,6 +307,21 @@ describe('HomeHumanInboxDrawer', () => {
         .value
     ).toBe('Keep my detailed reply draft')
 
+    // Interleaved refresh observes transient `answered` while `q-retry` is still submitting ->
+    // draft MUST be deferred (not deleted) until submission settles, then kept if reopened!
+    await wrapper.setProps({
+      submittingIds: new Set(['q-retry']),
+      humanQuestions: [qPage1, { ...q, status: 'answered', resolvedAt: 400 }]
+    })
+    await wrapper.setProps({
+      submittingIds: new Set(),
+      humanQuestions: [qPage1, q]
+    })
+    expect(
+      (wrapper.get('[data-testid="inbox-question-card-q-retry"] input').element as HTMLInputElement)
+        .value
+    ).toBe('Keep my detailed reply draft')
+
     // Once item resolves, draft cleans up automatically.
     await wrapper.setProps({
       humanQuestions: [qPage1, { ...q, status: 'answered', resolvedAt: 500 }]
