@@ -1826,17 +1826,29 @@ describe('AiCliOrchestrator delegation boundary', () => {
     const asyncResult = (await delegationTool()(
       { nodes: [asyncNode] },
       { taskId: parentRunId }
-    )) as { results: Array<{ taskId?: string; status?: string }> }
+    )) as {
+      mode?: string
+      async?: boolean
+      results: Array<{ taskId?: string; status?: string }>
+    }
     expect(delegatePlanAsync).toHaveBeenCalledTimes(1)
+    expect(asyncResult.mode).toBe('async_dag')
+    expect(asyncResult.async).toBe(true)
     expect(asyncResult.results[0]).toMatchObject({
       taskId: 'task-dag-1',
       status: 'dispatched'
     })
+    // Async Task DAG delegation MUST keep the delegation plan in `executing` rather than
+    // prematurely marking it `completed` while child tasks are still running!
+    expect(orchestratorMocks.runs.get(parentRunId)?.delegationPlan?.status).toBe('executing')
     orchestrator.setOrchestrationBridge(null)
   })
 
-  it('auto-issues scoped orchestration token for Pi runs, attaches all 18 tools with server-derived scope, and revokes in finally on success and failure', async () => {
-    orchestratorMocks.profiles.set('profile-default', enabledProfile('profile-default'))
+  it('attaches T3-pruned 6 core tools + contextual optional tools in-process for Pi runs without starting HTTP MCP', async () => {
+    orchestratorMocks.profiles.set(
+      'profile-default',
+      enabledProfile('profile-default', ['agent.delegate'])
+    )
     const issueSessionEndpoint = vi.fn(async () => {
       throw new Error('Built-in Pi must NOT start an HTTP MCP listener')
     })
@@ -1862,8 +1874,8 @@ describe('AiCliOrchestrator delegation boundary', () => {
       getDispatcher: () => dispatcher ?? ({} as NonNullable<typeof dispatcher>)
     })
 
-    // 1) Success path: 18 orchestration tools + server-derived scope passed in-process to Pi host
-    //    WITHOUT ever touching HTTP `issueSessionEndpoint`.
+    // 1) Success path: default 6 core orchestration tools + server-derived scope passed in-process
+    //    WITHOUT ever touching HTTP `issueSessionEndpoint` or duplicating legacy `agent.delegate`.
     orchestratorMocks.runtimeExecute.mockResolvedValueOnce({
       runId: 'orch-ok',
       output: 'Done',
@@ -1890,11 +1902,20 @@ describe('AiCliOrchestrator delegation boundary', () => {
       request: { metadata?: Record<string, unknown> }
     }
     const okRuntimeOpts = okCall?.[2] as { orchestration?: { scope: Record<string, unknown> } }
-    expect(okPayload.tools.map((t) => t.id)).toContain('tuff_task_delegate')
-    expect(okPayload.tools.map((t) => t.id)).toContain('tuff_worker_ask')
-    expect(okPayload.tools.map((t) => t.id)).not.toContain('tuff_schedule_create')
-    expect(okPayload.tools.length).toBeGreaterThanOrEqual(17)
+    const exposedIds = okPayload.tools.map((t) => t.id)
+    expect(exposedIds).toEqual([
+      'tuff_orch_capabilities',
+      'tuff_task_delegate',
+      'tuff_task_status',
+      'tuff_task_cancel',
+      'tuff_session_send',
+      'tuff_worker_ask'
+    ])
+    expect(exposedIds).not.toContain('agent.delegate')
+    expect(exposedIds).not.toContain('tuff_board_read')
+    expect(exposedIds).not.toContain('tuff_schedule_create')
     expect(okPayload.profile.systemPrompt).toContain('[Tuff Session Orchestration — Lead Role]')
+    expect(okPayload.profile.systemPrompt).toContain('tuff_orch_capabilities')
     expect(okRuntimeOpts?.orchestration?.scope).toEqual({
       callerSessionId: 'sess-lead-1',
       callerRunId: 'run-orch-ok',

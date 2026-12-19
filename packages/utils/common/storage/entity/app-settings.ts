@@ -625,6 +625,11 @@ const _appSettingOriginData = {
     session: 'default',
     binaryPath: '',
   },
+  sessionOrchestration: {
+    defaultLeadExecutorProfileId: 'default-pi',
+    maxConcurrentChildren: 4,
+    maxAutoTurnsWithoutHuman: 12,
+  },
   voiceWake: {
     enabled: false,
     wakeWords: ['阿洛', 'aler'],
@@ -1137,6 +1142,43 @@ export interface HerdrCoreSettings {
   socketPath: string
   session: string
   binaryPath: string
+}
+
+export interface SessionOrchestrationSettings {
+  defaultLeadExecutorProfileId: string
+  maxConcurrentChildren: number
+  maxAutoTurnsWithoutHuman: number
+}
+
+export const DEFAULT_SESSION_ORCHESTRATION_SETTINGS: Readonly<SessionOrchestrationSettings> =
+  Object.freeze({
+    defaultLeadExecutorProfileId: 'default-pi',
+    maxConcurrentChildren: 4,
+    maxAutoTurnsWithoutHuman: 12,
+  })
+
+export function normalizeSessionOrchestrationSettings(
+  value: unknown,
+): SessionOrchestrationSettings {
+  const source = isSettingRecord(value) ? value : {}
+  const defaultLeadExecutorProfileId =
+    typeof source.defaultLeadExecutorProfileId === 'string' &&
+    source.defaultLeadExecutorProfileId.trim()
+      ? source.defaultLeadExecutorProfileId.trim()
+      : DEFAULT_SESSION_ORCHESTRATION_SETTINGS.defaultLeadExecutorProfileId
+  const rawConcurrent = Number(source.maxConcurrentChildren)
+  const maxConcurrentChildren = Number.isFinite(rawConcurrent)
+    ? Math.min(8, Math.max(1, Math.floor(rawConcurrent)))
+    : DEFAULT_SESSION_ORCHESTRATION_SETTINGS.maxConcurrentChildren
+  const rawAutoTurns = Number(source.maxAutoTurnsWithoutHuman)
+  const maxAutoTurnsWithoutHuman = Number.isFinite(rawAutoTurns)
+    ? Math.min(64, Math.max(2, Math.floor(rawAutoTurns)))
+    : DEFAULT_SESSION_ORCHESTRATION_SETTINGS.maxAutoTurnsWithoutHuman
+  return {
+    defaultLeadExecutorProfileId,
+    maxConcurrentChildren,
+    maxAutoTurnsWithoutHuman,
+  }
 }
 
 export const DEFAULT_HERDR_CORE_SETTINGS: Readonly<HerdrCoreSettings> = Object.freeze({

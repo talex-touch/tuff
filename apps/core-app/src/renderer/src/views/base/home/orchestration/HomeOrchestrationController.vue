@@ -4,19 +4,26 @@ import type {
   OrchestrationBoardStatus,
   OrchestrationCancelTaskRequest,
   OrchestrationExtendBudgetRequest,
+  OrchestrationGetWorktreeDiffResult,
   OrchestrationReadArtifactResult,
   OrchestrationResolvePermissionApprovalRequest,
   OrchestrationSessionSummary,
   OrchestrationWithdrawInboxQuestionRequest
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
+import { TxDrawer } from '@talex-touch/tuffex/drawer'
+import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
+import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
+import { TxTag } from '@talex-touch/tuffex/tag'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createAgentWorkspaceSdk } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { useHumanInbox } from '~/modules/orchestration/useHumanInbox'
 import { useSessionOrchestration } from '~/modules/orchestration/useSessionOrchestration'
+import { isExternalCliProfile } from '../workspace/scheduler'
+import HomeDelegationCard from './HomeDelegationCard.vue'
 import HomeHumanInboxDrawer from './HomeHumanInboxDrawer.vue'
 import HomeLeadStatusStrip from './HomeLeadStatusStrip.vue'
 import HomeOrchestrationRail from './HomeOrchestrationRail.vue'
@@ -31,6 +38,8 @@ const props = withDefaults(
   defineProps<{
     projectId?: string | null
     conversationId?: string | null
+    workspaceMode?: 'chat' | 'agent'
+    activeProfileId?: string | null
     isDirectExecutor?: boolean
     executorLabel?: string
     launchExternalCliInHerdr?: (profileId: string) => Promise<void>
@@ -38,6 +47,8 @@ const props = withDefaults(
   {
     projectId: null,
     conversationId: null,
+    workspaceMode: undefined,
+    activeProfileId: null,
     isDirectExecutor: false,
     executorLabel: '',
     launchExternalCliInHerdr: undefined
@@ -50,6 +61,11 @@ const workspaceSdk = createAgentWorkspaceSdk(useTuffTransport())
 
 const railOpen = ref(false)
 const inboxOpen = ref(false)
+const diffDrawerOpen = ref(false)
+const diffLoading = ref(false)
+const diffError = ref<string | null>(null)
+const activeDiff = ref<OrchestrationGetWorktreeDiffResult | null>(null)
+let diffRequestGeneration = 0
 
 const orchestration = useSessionOrchestration({
   enabled: true,
@@ -59,6 +75,70 @@ const orchestration = useSessionOrchestration({
 const inbox = useHumanInbox({
   enabled: true
 })
+
+const effectiveIsDirectExecutor = computed(() => {
+  if (props.workspaceMode === 'chat') return true
+  const profileId = props.activeProfileId?.trim()
+  if (profileId) {
+    if (!isExternalCliProfile(profileId)) return false
+    const matched = orchestration.capabilities.value?.executors.find(
+      (executor) => executor.profileId === profileId
+    )
+    if (matched) {
+      if (matched.supportsHttpMcp === true || matched.readinessStage === 'http_mcp_ready') {
+        return false
+      }
+      if (matched.supportsHttpMcp === false || !matched.available) {
+        return true
+      }
+    }
+  }
+  return props.isDirectExecutor
+})
+
+const parentSessionForActive = computed<{ sessionId: string; title: string } | null>(() => {
+  const activeId = props.conversationId
+  if (!activeId) return null
+  const current = orchestration.sessions.value.find((s) => s.sessionId === activeId)
+  if (!current?.parentSessionId) return null
+  const parent = orchestration.sessions.value.find((s) => s.sessionId === current.parentSessionId)
+  return {
+    sessionId: current.parentSessionId,
+    title: parent?.title || t('home.orchestration.lead.parentFallback')
+  }
+})
+
+const childTasksForActiveParent = computed(() => {
+  const activeId = props.conversationId
+  if (!activeId) return []
+  return orchestration.tasks.value.filter((task) => task.parentSessionId === activeId)
+})
+
+const childSessionsForActiveParent = computed(() => {
+  const activeId = props.conversationId
+  if (!activeId) return []
+  return orchestration.sessions.value.filter((session) => session.parentSessionId === activeId)
+})
+
+async function handleViewDiff(sessionId: string): Promise<void> {
+  diffDrawerOpen.value = true
+  diffLoading.value = true
+  diffError.value = null
+  activeDiff.value = null
+  const generation = ++diffRequestGeneration
+  try {
+    const result = await orchestration.getWorktreeDiff({ sessionId })
+    if (generation !== diffRequestGeneration) return
+    activeDiff.value = result
+  } catch (error) {
+    if (generation !== diffRequestGeneration) return
+    diffError.value = error instanceof Error ? error.message : String(error ?? '')
+  } finally {
+    if (generation === diffRequestGeneration) {
+      diffLoading.value = false
+    }
+  }
+}
 
 function openSession(sessionId: string): void {
   inboxOpen.value = false
@@ -116,12 +196,22 @@ async function handleMergeBack(payload: {
   targetSessionId?: string
 }): Promise<void> {
   try {
-    await orchestration.transferSession({
+    const result = await orchestration.transferSession({
       action: 'merge_back',
       sourceSessionId: payload.sourceSessionId,
       ...(payload.targetSessionId ? { targetSessionId: payload.targetSessionId } : {})
     })
-    toast.success(t('home.orchestration.rail.mergedBack'))
+    const changedCount = result.worktreeDiff?.changedFileCount ?? 0
+    if (changedCount > 0 && result.worktreeDiff?.branch) {
+      toast.success(t('home.orchestration.rail.mergedBack'), {
+        description: t('home.orchestration.rail.mergedBackWithFiles', {
+          count: changedCount,
+          branch: result.worktreeDiff.branch
+        })
+      })
+    } else {
+      toast.success(t('home.orchestration.rail.mergedBack'))
+    }
   } catch (error) {
     toast.error(t('home.orchestration.rail.actionFailed'), {
       description: error instanceof Error ? error.message : String(error ?? '')
@@ -214,8 +304,9 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
   <div class="HomeOrchestrationController">
     <div class="HomeOrchestrationController-StripBand">
       <HomeLeadStatusStrip
-        :is-direct-executor="isDirectExecutor"
+        :is-direct-executor="effectiveIsDirectExecutor"
         :executor-label="executorLabel"
+        :parent-session="parentSessionForActive"
         :working-count="orchestration.workingCount.value"
         :waiting-human-count="orchestration.waitingHumanCount.value"
         :total-session-count="orchestration.sessions.value.length"
@@ -224,6 +315,18 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
         :inbox-open="inboxOpen"
         @toggle-rail="railOpen = !railOpen"
         @open-inbox="inboxOpen = !inboxOpen"
+        @open-parent="openSession"
+      />
+
+      <HomeDelegationCard
+        v-if="childTasksForActiveParent.length > 0 || childSessionsForActiveParent.length > 0"
+        :tasks="childTasksForActiveParent"
+        :sessions="childSessionsForActiveParent"
+        :pending-inbox-count="inbox.pendingCount.value"
+        @open-session="openSession"
+        @view-diff="handleViewDiff"
+        @cancel-task="handleCancelTask"
+        @open-inbox="inboxOpen = true"
       />
     </div>
 
@@ -243,6 +346,7 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
         @refresh="orchestration.refresh()"
         @open-inbox="inboxOpen = true"
         @open-session="openSession"
+        @view-diff="handleViewDiff"
         @steer="handleSteer"
         @handoff-terminal="handleHandoffTerminal"
         @cancel-task="handleCancelTask"
@@ -250,6 +354,58 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
         @update-board="handleUpdateBoard"
       />
     </div>
+
+    <TxDrawer
+      v-model:visible="diffDrawerOpen"
+      :title="
+        activeDiff
+          ? t('home.orchestration.diffDrawer.titleWithBranch', { branch: activeDiff.branch })
+          : t('home.orchestration.diffDrawer.title')
+      "
+      width="560px"
+    >
+      <div class="HomeOrchestrationController-DiffBody" data-testid="worktree-diff-drawer">
+        <div v-if="diffLoading" class="HomeOrchestrationController-DiffLoading">
+          <TxSkeleton width="48%" :height="14" :radius="6" />
+          <TxSkeleton width="100%" :height="140" :radius="8" />
+        </div>
+        <TxEmptyState
+          v-else-if="diffError"
+          preset="error"
+          size="sm"
+          :title="t('home.orchestration.diffDrawer.loadError')"
+          :description="diffError"
+        />
+        <template v-else-if="activeDiff">
+          <div
+            v-if="activeDiff.changedFiles.length > 0"
+            class="HomeOrchestrationController-DiffFiles"
+            data-testid="worktree-diff-files"
+          >
+            <TxTag
+              v-for="file in activeDiff.changedFiles"
+              :key="file.path"
+              size="sm"
+              variant="outline"
+              :label="`${file.status} ${file.path}`"
+            />
+          </div>
+          <TxEmptyState
+            v-if="!activeDiff.patch.trim()"
+            preset="empty"
+            size="sm"
+            :title="t('home.orchestration.diffDrawer.cleanTitle')"
+            :description="t('home.orchestration.diffDrawer.cleanDesc')"
+          />
+          <pre
+            v-else
+            class="HomeOrchestrationController-DiffPatch"
+            data-testid="worktree-diff-patch"
+            >{{ activeDiff.patch }}</pre
+          >
+        </template>
+      </div>
+    </TxDrawer>
 
     <HomeHumanInboxDrawer
       v-model:visible="inboxOpen"
@@ -282,9 +438,44 @@ async function handleInboxCancelTask(request: OrchestrationCancelTaskRequest): P
   position: relative;
   z-index: var(--home-z-topbar, 6);
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   padding: 4px 16px 6px;
   box-sizing: border-box;
+}
+
+.HomeOrchestrationController-DiffBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.HomeOrchestrationController-DiffLoading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.HomeOrchestrationController-DiffFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.HomeOrchestrationController-DiffPatch {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--tx-fill-color-lighter);
+  color: var(--tx-text-color-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
 }
 
 .HomeOrchestrationController-RailSlot {

@@ -2615,19 +2615,36 @@
         "modeDirect": "直连执行器",
         "workingCount": "{count} 运行中",
         "waitingCount": "{count} 待确认",
-        "idleSummary": "暂无活跃子会话",
-        "toggleRail": "会话与白板",
-        "openInbox": "人类收件箱",
-        "inboxUnreadAria": "人类收件箱（{count} 项待处理）"
+        "idleSummary": "暂无活跃子任务",
+        "toggleRail": "子任务",
+        "openInbox": "待确认",
+        "inboxUnreadAria": "待确认事项（{count} 项待处理）",
+        "backToParent": "返回 {title}",
+        "parentFallback": "父会话"
+      },
+      "delegationCard": {
+        "title": "本轮委派子任务",
+        "counts": "共 {total} 项 · {active} 运行中 · {completed} 已完成",
+        "pendingConfirm": "{count} 项待确认",
+        "viewDiff": "查看变更",
+        "openThread": "打开"
+      },
+      "diffDrawer": {
+        "title": "文件变更",
+        "titleWithBranch": "文件变更（{branch}）",
+        "loadError": "无法加载分支变更",
+        "cleanTitle": "暂无文件变更",
+        "cleanDesc": "当前隔离分支与基准提交一致，没有未提交改动。"
       },
       "worktree": {
-        "branchAria": "Git Worktree 分支：{branch}",
+        "branchAria": "隔离分支：{branch}",
         "fallback": "隔离目录"
       },
       "states": {
         "idle": "空闲",
         "working": "运行中",
-        "waiting_human": "等待人工",
+        "waiting_human": "待确认",
+        "handed_off": "终端接管中",
         "completed": "已完成",
         "failed": "失败",
         "cancelled": "已取消"
@@ -2645,40 +2662,41 @@
         "cancelled": "已取消"
       },
       "rail": {
-        "title": "会话与白板",
+        "title": "子任务列表",
         "tabs": {
-          "sessions": "会话",
-          "board": "协作白板"
+          "sessions": "子任务",
+          "board": "状态笔记"
         },
         "refresh": "刷新",
-        "close": "收起侧栏",
-        "emptySessionsTitle": "暂无编排子会话",
-        "emptySessionsDesc": "向主 Tuffer 下达复杂任务或派生子会话后，进度与产物将在此聚合显示。",
-        "emptyBoardTitle": "协作白板为空",
-        "emptyBoardDesc": "多会话共享进度卡、分支独占租约与关联产物将显示在此处。",
-        "loadErrorTitle": "无法加载编排状态",
+        "close": "收起面板",
+        "emptySessionsTitle": "暂无委派子任务",
+        "emptySessionsDesc": "向主 Tuffer 下达复杂任务后，并行子任务进度与变更将在此显示。",
+        "emptyBoardTitle": "暂无状态笔记",
+        "emptyBoardDesc": "多任务共享进度与分支占用记录会显示在此处。",
+        "loadErrorTitle": "无法加载子任务状态",
         "retry": "重试",
-        "pendingInbox": "{count} 项待人工处理",
+        "pendingInbox": "{count} 项待确认",
         "actions": {
-          "steer": "插话",
-          "steerPlaceholder": "输入要注入该会话的引导内容…",
+          "steer": "补充引导",
+          "steerPlaceholder": "输入要发送给该子任务的补充说明…",
           "sendSteer": "发送",
           "cancelSteer": "取消",
-          "handoff": "移交终端",
+          "handoff": "终端接管",
           "cancelTask": "中止",
-          "mergeBack": "合并回主线",
+          "mergeBack": "摘要回主线",
           "markCompleted": "标为完成"
         },
-        "artifactsHeading": "关联产物",
+        "artifactsHeading": "结果文件",
         "unblocksLabel": "解除阻塞",
         "ownerLabel": "负责人",
-        "artifactPreviewTitle": "产物预览",
+        "artifactPreviewTitle": "结果文件预览",
         "artifactTruncated": "仅预览前段内容（{shown} / {total} 字符）。",
-        "artifactLoadError": "无法读取产物内容。",
-        "steerSent": "插话指令已发送",
-        "actionFailed": "编排操作执行失败",
-        "taskCancelled": "任务已中止",
-        "mergedBack": "子会话已合并回主线"
+        "artifactLoadError": "无法读取文件内容。",
+        "steerSent": "补充引导已发送",
+        "actionFailed": "操作执行失败",
+        "taskCancelled": "子任务已中止",
+        "mergedBack": "子任务摘要已发送回主线",
+        "mergedBackWithFiles": "分支 {branch} 共 {count} 个变更文件"
       },
       "inbox": {
         "title": "人类收件箱",
@@ -8450,8 +8468,34 @@
         "desc": "启用 Tuff 内置零明文密钥代理，支持外部 MCP 工具与 `tuff vault` CLI 按需弹出顶层安全浮窗、子进程盲注入、`.gitignore` 守卫的 `.env` 写入与流式脱敏，不触碰系统钥匙串。"
       },
       "sessionOrchestration": {
-        "title": "主 Tuffer 与多会话编排控制面",
-        "desc": "启用主 Tuffer（Miko）多会话编排工作台，提供可折叠会话与白板侧栏、Worktree 隔离徽章、产物预览及统一人类收件箱；全部编排数据与产物严格仅存本机。"
+        "title": "主 Tuffer 与子任务编排",
+        "desc": "启用多会话子任务委派，提供左侧父子会话树、内嵌委派进度卡、隔离分支变更预览与统一确认中心；所有编排数据严格仅存本机。"
+      }
+    },
+    "sessionOrchestration": {
+      "title": "子任务编排默认配置",
+      "desc": "配置默认主控执行器，以及子任务并行数量与自动唤醒安全上限。",
+      "defaultLead": {
+        "title": "默认主控执行器",
+        "desc": "开启编排会话时优先使用的主控运行时。"
+      },
+      "leadOptions": {
+        "defaultPi": "内置 Tuff（Pi）",
+        "claude": "Claude Code",
+        "codex": "Codex",
+        "omp": "Oh-My-Pi",
+        "opencode": "OpenCode",
+        "gemini": "Gemini CLI"
+      },
+      "maxConcurrent": {
+        "title": "最大并行子任务数",
+        "desc": "单个父会话同时运行的子任务数量上限。",
+        "option": "最多 {count} 个并行"
+      },
+      "maxAutoTurns": {
+        "title": "自动唤醒轮次上限",
+        "desc": "连续自动执行达到该轮次后暂停，等待人工确认放行。",
+        "option": "最多 {count} 轮"
       }
     },
     "secretVault": {

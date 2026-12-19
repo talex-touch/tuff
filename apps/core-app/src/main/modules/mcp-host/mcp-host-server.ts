@@ -52,7 +52,9 @@ export interface McpHostServerOptions {
   ) => SessionTokenScope | VerifiedSessionTokenRecord | null
   serverVersion: string
   /** Read per request, so a tool switched off stops being listed immediately. */
-  listTools: (auth: McpHostAuthContext) => McpToolDescriptor[]
+  listTools: (auth: McpHostAuthContext) => McpToolDescriptor[] | Promise<McpToolDescriptor[]>
+  /** Optional callable predicate for callers with contextually pruned tool lists. */
+  canCallTool?: (name: string, auth: McpHostAuthContext) => boolean | Promise<boolean>
   callTool: (
     name: string,
     args: Record<string, unknown>,
@@ -265,6 +267,9 @@ export function startMcpHostServer(options: McpHostServerOptions): Promise<McpHo
             {
               serverVersion: options.serverVersion,
               listTools: () => options.listTools(authenticated),
+              ...(options.canCallTool
+                ? { canCallTool: (name: string) => options.canCallTool!(name, authenticated) }
+                : {}),
               callTool: (name, args, signal) => options.callTool(name, args, signal, authenticated),
               ...(callerResources !== undefined && options.readResource
                 ? {

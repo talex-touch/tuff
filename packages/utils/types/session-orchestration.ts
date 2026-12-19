@@ -80,6 +80,7 @@ export const ORCHESTRATION_SESSION_STATES = [
   "idle",
   "working",
   "waiting_human",
+  "handed_off",
   "completed",
   "failed",
   "cancelled",
@@ -333,6 +334,7 @@ export interface OrchestrationCapabilitiesSnapshot {
   guideSummary: string;
   enabled: boolean;
   environmentId: string;
+  defaultLeadExecutorProfileId?: string;
   callerPermissionCeiling: SessionPermissionLevel;
   budgetPolicy: OrchestrationBudgetPolicy;
   executors: OrchestrationExecutorCapability[];
@@ -516,11 +518,44 @@ export interface OrchestrationTransferSessionRequest {
   artifactIds?: string[];
 }
 
+export interface OrchestrationWorktreeChangedFile {
+  path: string;
+  status: string;
+  untracked: boolean;
+}
+
+export interface OrchestrationWorktreeDiffSummary {
+  worktreeId: string;
+  branch: string;
+  dirty: boolean;
+  changedFileCount: number;
+  changedFiles: OrchestrationWorktreeChangedFile[];
+}
+
+export interface OrchestrationGetWorktreeDiffRequest {
+  sessionId: string;
+  maxBytes?: number;
+}
+
+export interface OrchestrationGetWorktreeDiffResult {
+  sessionId: string;
+  worktreeId: string;
+  branch: string;
+  dirty: boolean;
+  changedFiles: OrchestrationWorktreeChangedFile[];
+  patch: string;
+  truncated: boolean;
+  byteLength: number;
+}
+
 export interface OrchestrationTransferSessionResult {
   action: OrchestrationTransferAction;
   sourceSessionId: string;
   targetSessionId: string;
   transferredMessageCount?: number;
+  summary?: string;
+  artifactIds?: string[];
+  worktreeDiff?: OrchestrationWorktreeDiffSummary | null;
 }
 
 export interface OrchestrationListBoardRequest {

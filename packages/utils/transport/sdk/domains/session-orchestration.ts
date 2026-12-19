@@ -8,6 +8,8 @@ import type {
   OrchestrationExtendBudgetRequest,
   OrchestrationExtendBudgetResult,
   OrchestrationGetCapabilitiesRequest,
+  OrchestrationGetWorktreeDiffRequest,
+  OrchestrationGetWorktreeDiffResult,
   OrchestrationInboxUpdatedPayload,
   OrchestrationListBoardRequest,
   OrchestrationListBoardResult,
@@ -54,6 +56,8 @@ export type {
   OrchestrationExtendBudgetRequest,
   OrchestrationExtendBudgetResult,
   OrchestrationGetCapabilitiesRequest,
+  OrchestrationGetWorktreeDiffRequest,
+  OrchestrationGetWorktreeDiffResult,
   OrchestrationInboxAnswer,
   OrchestrationInboxBudgetPayload,
   OrchestrationInboxItem,
@@ -106,6 +110,8 @@ export type {
   OrchestrationWithdrawInboxQuestionResult,
   OrchestrationWorkerAskRequest,
   OrchestrationWorkerAskResult,
+  OrchestrationWorktreeChangedFile,
+  OrchestrationWorktreeDiffSummary,
   OrchestrationWorktreeHandoffRequest,
   OrchestrationWorktreeHandoffResult,
   OrchestrationWorktreeSpec,
@@ -181,6 +187,10 @@ export const SessionOrchestrationEvents = {
     .module('api')
     .event('read-artifact')
     .define<OrchestrationReadArtifactRequest, OrchestrationReadArtifactResult>(),
+  getWorktreeDiff: defineEvent('session-orchestration')
+    .module('api')
+    .event('get-worktree-diff')
+    .define<OrchestrationGetWorktreeDiffRequest, OrchestrationGetWorktreeDiffResult>(),
   listInbox: defineEvent('session-orchestration')
     .module('api')
     .event('list-inbox')
@@ -252,6 +262,9 @@ export interface SessionOrchestrationSdk {
   readArtifact: (
     request: OrchestrationReadArtifactRequest,
   ) => Promise<OrchestrationReadArtifactResult>
+  getWorktreeDiff?: (
+    request: OrchestrationGetWorktreeDiffRequest,
+  ) => Promise<OrchestrationGetWorktreeDiffResult>
   listInbox: (
     request?: OrchestrationListInboxRequest,
   ) => Promise<OrchestrationListInboxResult>
@@ -294,6 +307,8 @@ export function createSessionOrchestrationSdk(
     listBoard: request => transport.send(SessionOrchestrationEvents.listBoard, request),
     updateBoard: request => transport.send(SessionOrchestrationEvents.updateBoard, request),
     readArtifact: request => transport.send(SessionOrchestrationEvents.readArtifact, request),
+    getWorktreeDiff: request =>
+      transport.send(SessionOrchestrationEvents.getWorktreeDiff, request),
     listInbox: request => transport.send(SessionOrchestrationEvents.listInbox, request),
     answerInboxQuestion: request =>
       transport.send(SessionOrchestrationEvents.answerInboxQuestion, request),

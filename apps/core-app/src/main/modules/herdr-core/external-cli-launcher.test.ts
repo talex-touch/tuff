@@ -205,7 +205,20 @@ describe('buildZeroInterferenceCliArgv', () => {
     for (const kind of ['opencode', 'gemini', 'kiro'] as const) {
       const built = buildZeroInterferenceCliArgv({ kind, nativeSessionId: 'sess-x' })
       expect(built.argv).toHaveLength(1)
+      expect(built.resumed).toBe(false)
+      expect(built.nativeSessionId).toBeUndefined()
     }
+
+    expect(
+      buildZeroInterferenceCliArgv({
+        kind: 'claude',
+        executablePath: '/usr/local/bin/claude',
+        nativeSessionId: '11111111-2222-3333-4444-555555555555'
+      })
+    ).toMatchObject({
+      resumed: true,
+      nativeSessionId: '11111111-2222-3333-4444-555555555555'
+    })
 
     // Zero interference guarantee: no forbidden flags ever injected.
     for (const kind of [

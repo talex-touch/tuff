@@ -63,6 +63,7 @@ import {
 import { startMcpHostServer } from './mcp-host-server'
 import {
   DEFAULT_ORCHESTRATION_GUIDE_TEXT,
+  ORCHESTRATION_CORE_TOOL_NAMES,
   ORCHESTRATION_MCP_MAX_OUTPUT_BYTES,
   ORCHESTRATION_MCP_TOOL_NAMES,
   ORCHESTRATION_MCP_TOOL_SPECS,
@@ -548,7 +549,31 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
     const listedTools = (
       (list.body?.result as { tools?: Array<{ name: string }> })?.tools ?? []
     ).map((t) => t.name)
-    expect(listedTools).toEqual(ORCHESTRATION_MCP_TOOL_NAMES)
+    // T3-aligned minimal default surface: only the 6 core orchestration tools are listed by default
+    // (no whiteboard or secondary tool bloat unless contextually requested).
+    expect(listedTools).toEqual([...ORCHESTRATION_CORE_TOOL_NAMES])
+    expect(listedTools).not.toContain('tuff_board_read')
+    expect(listedTools).not.toContain('tuff_board_update')
+
+    // Contextual exposure dynamically surfaces task-relevant optional tools (outputSchema, child questions, artifacts).
+    dispatcher.resolveToolExposureContext = () => ({
+      hasOutputSchema: true,
+      hasPendingChildQuestions: true,
+      includeArtifacts: true
+    })
+    const contextualList = await sendRpc(endpoint.url, {
+      token: endpoint.token,
+      body: { jsonrpc: '2.0', id: 30, method: 'tools/list' }
+    })
+    const contextualTools = (
+      (contextualList.body?.result as { tools?: Array<{ name: string }> })?.tools ?? []
+    ).map((t) => t.name)
+    expect(contextualTools).toContain('tuff_session_submit_output')
+    expect(contextualTools).toContain('tuff_question_answer')
+    expect(contextualTools).toContain('tuff_artifact_put')
+    expect(contextualTools).toContain('tuff_artifact_get')
+    expect(contextualTools).not.toContain('tuff_board_read')
+    dispatcher.resolveToolExposureContext = undefined
 
     // Revoking the last internal token invalidates auth and closes the idle on-demand listener.
     endpoint.revoke()

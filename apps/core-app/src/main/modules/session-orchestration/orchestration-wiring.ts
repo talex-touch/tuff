@@ -83,6 +83,7 @@ export interface OrchestrationWorktreeTarget extends Pick<
   'acquireWorktree' | 'inspectWorktree' | 'releaseWorktree' | 'getLease'
 > {
   listLeases?: GitWorktreeManager['listLeases']
+  getWorktreeDiff?: GitWorktreeManager['getWorktreeDiff']
 }
 
 export interface OrchestrationToolGatewayTarget extends Pick<
@@ -346,6 +347,12 @@ export function wireSessionOrchestrationRuntime(
     }
 
     if (outcome.status === 'steered') {
+      return
+    }
+
+    // If the human explicitly handed this session off to Herdr interactive terminal,
+    // pausing the managed run must NOT mark the task failed/cancelled or clear `handed_off`.
+    if (sessionOrchestration.isSessionHandedOff(request.sessionId)) {
       return
     }
 
@@ -933,6 +940,41 @@ export function wireSessionOrchestrationRuntime(
       }
     },
 
+    async getWorktreeDiff(worktreeId: string, options?: { maxBytes?: number }) {
+      if (typeof worktreeManager.getWorktreeDiff !== 'function') {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.WorktreeError,
+          'Worktree diff inspection is unavailable on this worktree manager'
+        )
+      }
+      try {
+        const diff = await worktreeManager.getWorktreeDiff(worktreeId, options)
+        const lease = worktreeManager.getLease(worktreeId)
+        return {
+          worktreeId: diff.worktreeId,
+          branch: diff.status.branchName ?? lease?.baseRef ?? diff.status.headCommit,
+          dirty: diff.status.dirty,
+          changedFiles: diff.status.changedFiles.map((file) => ({
+            path: file.path,
+            status: file.untracked
+              ? '?'
+              : `${file.indexStatus}${file.worktreeStatus}`.trim() || file.kind,
+            untracked: file.untracked
+          })),
+          patch: diff.patch,
+          truncated: diff.truncated,
+          byteLength: diff.byteLength
+        }
+      } catch (error) {
+        const message = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
+      }
+    },
+
     revokeSessionToken(sessionId: string): void {
       aiOrchestrator.revokeSessionOrchestrationEndpoint?.(sessionId)
       mcpHost.revokeOrchestrationSessionTokens(sessionId)
@@ -1091,6 +1133,47 @@ export function wireSessionOrchestrationRuntime(
       )
       rememberSessionCwd(result.sessionId, result.worktreePath)
       return result
+    },
+
+    resolveToolExposureContext: async (caller) => {
+      try {
+        const [activeTasks, pendingParentQuestions, pendingOwnQuestions] = await Promise.all([
+          sessionOrchestration.store.listTasks({
+            childSessionId: caller.callerSessionId,
+            statuses: ['dispatched', 'waiting_human', 'ready'],
+            limit: 1
+          }),
+          sessionOrchestration.store.listInboxItems({
+            kind: 'human_question',
+            status: 'pending',
+            limit: 25
+          }),
+          sessionOrchestration.store.listInboxItems({
+            sessionId: caller.callerSessionId,
+            kind: 'human_question',
+            status: 'pending',
+            limit: 5
+          })
+        ])
+        const activeTask = activeTasks[0] ?? null
+        const hasPendingChildQuestions = pendingParentQuestions.items.some((item) => {
+          const payload = item.payload as { target?: unknown }
+          return payload?.target === 'parent' && item.sessionId !== caller.callerSessionId
+        })
+        const includeArtifacts = Boolean(
+          activeTask && (activeTask.artifactIds.length > 0 || activeTask.dependsOn.length > 0)
+        )
+        return {
+          hasOutputSchema: Boolean(activeTask?.outputSchema),
+          hasPendingChildQuestions,
+          hasPendingOutgoingQuestions: pendingOwnQuestions.items.length > 0,
+          includeArtifacts,
+          includeAdvancedSessionTools: false,
+          includeBoardTools: false
+        }
+      } catch {
+        return {}
+      }
     },
 
     getOrchestrationGuide: () => {

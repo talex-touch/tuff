@@ -40,12 +40,15 @@ import { readMcpFailureReason } from './intelligence-mcp-failure'
 import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
 import { tuffIntelligence } from './intelligence-sdk'
-import type { OrchestrationMcpDispatcher } from '../mcp-host/orchestrator-mcp-tools'
+import type {
+  OrchestrationMcpDispatcher,
+  OrchestrationToolExposureContext
+} from '../mcp-host/orchestrator-mcp-tools'
 import type { SessionTokenScope } from '../mcp-host/session-token-registry'
 import {
   executeOrchestrationMcpTool,
   isOrchestrationMcpTool,
-  ORCHESTRATION_MCP_TOOL_SPECS
+  selectOrchestrationMcpToolSpecs
 } from '../mcp-host/orchestrator-mcp-tools'
 import { toolGatewayModule } from '../tool-gateway'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
@@ -2132,13 +2135,15 @@ export function resolvePiRuntimeToolSpecs(
   return resolved
 }
 
-export function resolveOrchestrationPiRuntimeToolSpecs(): Array<{
+export function resolveOrchestrationPiRuntimeToolSpecs(
+  context?: OrchestrationToolExposureContext | null
+): Array<{
   id: string
   name: string
   description: string
   inputSchema: NonNullable<ReturnType<typeof agentManager.getTool>>['inputSchema']
 }> {
-  return ORCHESTRATION_MCP_TOOL_SPECS.map((spec) => ({
+  return selectOrchestrationMcpToolSpecs(context).map((spec) => ({
     id: spec.name,
     name: spec.name,
     description: spec.description,

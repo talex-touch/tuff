@@ -36,6 +36,8 @@ export interface PersistedRunGroupBudgetState {
 
 export interface OrchestrationBudgetGuardOptions {
   defaultPolicy?: Partial<OrchestrationBudgetPolicy>
+  /** Optional dynamic reader for user-configured default budget limits (clamped to hard caps). */
+  getDefaultPolicy?: () => Partial<OrchestrationBudgetPolicy> | null | undefined
   onEscalation?: (event: BudgetEscalationEvent) => void | Promise<void>
   onStateChanged?: (
     runGroupId: string,
@@ -108,6 +110,7 @@ function makePairKey(sessionA: string, sessionB: string): string {
  */
 export class OrchestrationBudgetGuard {
   private readonly basePolicy: OrchestrationBudgetPolicy
+  private readonly getDefaultPolicyFn?: () => Partial<OrchestrationBudgetPolicy> | null | undefined
   private readonly runGroups = new Map<string, RunGroupBudgetState>()
   private onEscalation?: (event: BudgetEscalationEvent) => void | Promise<void>
   private onStateChanged?: (
@@ -117,8 +120,20 @@ export class OrchestrationBudgetGuard {
 
   constructor(options: OrchestrationBudgetGuardOptions = {}) {
     this.basePolicy = clampBudgetPolicy(options.defaultPolicy, DEFAULT_ORCHESTRATION_BUDGET_POLICY)
+    this.getDefaultPolicyFn = options.getDefaultPolicy
     this.onEscalation = options.onEscalation
     this.onStateChanged = options.onStateChanged
+  }
+
+  private resolveEffectiveBasePolicy(): OrchestrationBudgetPolicy {
+    if (!this.getDefaultPolicyFn) return { ...this.basePolicy }
+    try {
+      const dynamic = this.getDefaultPolicyFn()
+      if (!dynamic) return { ...this.basePolicy }
+      return clampBudgetPolicy(dynamic, this.basePolicy)
+    } catch {
+      return { ...this.basePolicy }
+    }
   }
 
   setEscalationHandler(
@@ -155,7 +170,7 @@ export class OrchestrationBudgetGuard {
     const existing = this.runGroups.get(runGroupId)
     if (existing) return existing
     const created: RunGroupBudgetState = {
-      policy: { ...this.basePolicy },
+      policy: this.resolveEffectiveBasePolicy(),
       autoTurnsWithoutHuman: 0,
       pairExchanges: new Map()
     }
@@ -164,9 +179,9 @@ export class OrchestrationBudgetGuard {
   }
 
   getPolicy(runGroupId?: string): OrchestrationBudgetPolicy {
-    if (!runGroupId) return { ...this.basePolicy }
+    if (!runGroupId) return this.resolveEffectiveBasePolicy()
     const existing = this.runGroups.get(runGroupId)
-    return existing ? { ...existing.policy } : { ...this.basePolicy }
+    return existing ? { ...existing.policy } : this.resolveEffectiveBasePolicy()
   }
 
   getUsage(runGroupId: string): {
@@ -176,7 +191,7 @@ export class OrchestrationBudgetGuard {
     const state = this.runGroups.get(runGroupId)
     return {
       autoTurnsWithoutHuman: state?.autoTurnsWithoutHuman ?? 0,
-      policy: state ? { ...state.policy } : { ...this.basePolicy }
+      policy: state ? { ...state.policy } : this.resolveEffectiveBasePolicy()
     }
   }
 

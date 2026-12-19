@@ -582,10 +582,76 @@ export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP
   (spec) => spec.name
 )
 
+/**
+ * T3-aligned minimal default orchestration surface exposed to models on `tools/list`.
+ * Secondary tools (`tuff_session_submit_output`, `tuff_question_answer`,
+ * `tuff_question_withdraw`, artifacts, advanced peer tools) are surfaced contextually
+ * when relevant instead of dumping all 18 schemas into every turn.
+ */
+export const ORCHESTRATION_CORE_TOOL_NAMES = [
+  'tuff_orch_capabilities',
+  'tuff_task_delegate',
+  'tuff_task_status',
+  'tuff_task_cancel',
+  'tuff_session_send',
+  'tuff_worker_ask'
+] as const
+
+export interface OrchestrationToolExposureContext {
+  /** Expose `tuff_session_submit_output` when active task declares `outputSchema`. */
+  hasOutputSchema?: boolean
+  /** Expose `tuff_question_answer` when caller has pending child questions. */
+  hasPendingChildQuestions?: boolean
+  /** Expose `tuff_question_withdraw` when caller has pending outgoing questions. */
+  hasPendingOutgoingQuestions?: boolean
+  /** Expose `tuff_artifact_put` & `tuff_artifact_get` for artifact-heavy tasks. */
+  includeArtifacts?: boolean
+  /** Expose advanced peer/worktree tools (`spawn`, `list`, `read`, `transfer`, `worktree_handoff`). */
+  includeAdvancedSessionTools?: boolean
+  /** Expose whiteboard tools (`tuff_board_read`, `tuff_board_update`) — hidden by default. */
+  includeBoardTools?: boolean
+  /** Expose all 18 registered orchestration tool schemas. */
+  includeAll?: boolean
+}
+
 const ORCHESTRATION_TOOL_NAME_SET: ReadonlySet<string> = new Set(ORCHESTRATION_MCP_TOOL_NAMES)
 
 export function isOrchestrationMcpTool(name: string): boolean {
   return ORCHESTRATION_TOOL_NAME_SET.has(name)
+}
+
+export function selectOrchestrationMcpToolSpecs(
+  context?: OrchestrationToolExposureContext | null
+): McpToolDescriptor[] {
+  if (context?.includeAll === true) {
+    return [...ORCHESTRATION_MCP_TOOL_SPECS]
+  }
+  const allowed = new Set<string>(ORCHESTRATION_CORE_TOOL_NAMES)
+  if (context?.hasOutputSchema) {
+    allowed.add('tuff_session_submit_output')
+  }
+  if (context?.hasPendingChildQuestions) {
+    allowed.add('tuff_question_answer')
+  }
+  if (context?.hasPendingOutgoingQuestions) {
+    allowed.add('tuff_question_withdraw')
+  }
+  if (context?.includeArtifacts) {
+    allowed.add('tuff_artifact_put')
+    allowed.add('tuff_artifact_get')
+  }
+  if (context?.includeAdvancedSessionTools) {
+    allowed.add('tuff_session_spawn')
+    allowed.add('tuff_session_list')
+    allowed.add('tuff_session_read')
+    allowed.add('tuff_session_transfer')
+    allowed.add('tuff_worktree_handoff')
+  }
+  if (context?.includeBoardTools) {
+    allowed.add('tuff_board_read')
+    allowed.add('tuff_board_update')
+  }
+  return ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
 }
 
 export const ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR: McpResourceDescriptor = {
@@ -729,6 +795,14 @@ export interface OrchestrationMcpDispatcher {
     input: OrchestrationScheduleCreateRequest,
     signal: AbortSignal
   ) => Promise<OrchestrationScheduleCreateResult>
+
+  /**
+   * Optional contextual filter deciding which optional orchestration tools beyond the
+   * 6 core T3 actions should be advertised on `tools/list` for `caller`.
+   */
+  resolveToolExposureContext?: (
+    caller: SessionTokenScope
+  ) => Promise<OrchestrationToolExposureContext> | OrchestrationToolExposureContext
 
   /**
    * Optional provider for the versioned `tuff://orchestration/guide` SKILL.md document.

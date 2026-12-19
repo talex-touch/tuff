@@ -55,6 +55,7 @@ const emit = defineEmits<{
   (event: 'refresh'): void
   (event: 'open-inbox'): void
   (event: 'open-session', sessionId: string): void
+  (event: 'view-diff', sessionId: string): void
   (event: 'steer', payload: { sessionId: string; message: string }): void
   (event: 'handoff-terminal', session: OrchestrationSessionSummary): void
   (event: 'cancel-task', payload: { taskId: string; sessionId: string }): void
@@ -119,6 +120,12 @@ function sessionStateMeta(state: OrchestrationSessionState): {
         label: t('home.orchestration.states.waiting_human'),
         tone: 'warning',
         icon: 'i-ri-time-line'
+      }
+    case 'handed_off':
+      return {
+        label: t('home.orchestration.states.handed_off'),
+        tone: 'info',
+        icon: 'i-ri-terminal-box-line'
       }
     case 'completed':
       return {
@@ -215,10 +222,27 @@ function canHandoffSession(session: OrchestrationSessionSummary): boolean {
   )
 }
 
+function resolveCancelTaskId(session: OrchestrationSessionSummary): string | null {
+  if (session.activeTaskId) return session.activeTaskId
+  const relatedTasks = tasksBySessionId.value.get(session.sessionId) ?? []
+  const active = relatedTasks.find(
+    (task) =>
+      task.status === 'dispatched' ||
+      task.status === 'waiting_human' ||
+      task.status === 'ready' ||
+      task.status === 'pending'
+  )
+  return active?.id ?? null
+}
+
 function canCancelSession(session: OrchestrationSessionSummary): boolean {
+  const cancelTaskId = resolveCancelTaskId(session)
   return (
-    Boolean(session.activeTaskId) &&
-    (session.state === 'working' || session.state === 'waiting_human' || session.state === 'idle')
+    Boolean(cancelTaskId) &&
+    (session.state === 'working' ||
+      session.state === 'waiting_human' ||
+      session.state === 'handed_off' ||
+      session.state === 'idle')
   )
 }
 
@@ -365,6 +389,7 @@ function formatByteSize(bytes: number): string {
         <span class="HomeOrchestrationRail-TabCount">{{ sessions.length }}</span>
       </button>
       <button
+        v-if="boardItems.length > 0"
         class="HomeOrchestrationRail-Tab"
         :class="{ 'is-active': activeTab === 'board' }"
         type="button"
@@ -506,14 +531,25 @@ function formatByteSize(bytes: number): string {
               </TxButton>
 
               <TxButton
-                v-if="canCancelSession(session) && session.activeTaskId"
+                v-if="session.worktreeId"
+                size="sm"
+                variant="ghost"
+                icon="i-ri-file-diff-line"
+                :data-testid="`rail-diff-btn-${session.sessionId}`"
+                @click="emit('view-diff', session.sessionId)"
+              >
+                {{ t('home.orchestration.delegationCard.viewDiff') }}
+              </TxButton>
+
+              <TxButton
+                v-if="canCancelSession(session) && resolveCancelTaskId(session)"
                 size="sm"
                 variant="danger"
                 icon="i-ri-stop-circle-line"
                 :data-testid="`rail-cancel-btn-${session.sessionId}`"
                 @click="
                   emit('cancel-task', {
-                    taskId: session.activeTaskId,
+                    taskId: resolveCancelTaskId(session)!,
                     sessionId: session.sessionId
                   })
                 "

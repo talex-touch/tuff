@@ -415,11 +415,11 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     expect(moduleInstance.getGuideDoc()).toBe(doc)
   })
 
-  it('initializes synchronously with ZERO startup await, enforces assertHostOwned on ALL 14 transport events, and broadcasts push events', async () => {
+  it('initializes synchronously with ZERO startup await, enforces assertHostOwned on ALL 15 transport events, and broadcasts push events', async () => {
     // onInit must return synchronously (undefined, not a blocking Promise).
     const initReturn = moduleInstance.onInit({} as ModuleInitContext<TalexEvents>)
     expect(initReturn).toBeUndefined()
-    expect(mockTransport.handlers.size).toBe(14)
+    expect(mockTransport.handlers.size).toBe(15)
 
     const pluginCtx = { plugin: { name: 'rogue-plugin' } } as unknown as HandlerContext
     const hostCtx = {} as HandlerContext
@@ -428,7 +428,7 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     expect(() => assertHostOwned(pluginCtx)).toThrowError(/HOST_ONLY_CAPABILITY/)
     expect(() => assertHostOwned(hostCtx)).not.toThrow()
 
-    // Every single one of the 14 SessionOrchestrationEvents MUST reject plugin callers!
+    // Every single one of the 15 SessionOrchestrationEvents MUST reject plugin callers!
     const allEvents = [
       SessionOrchestrationEvents.getCapabilities,
       SessionOrchestrationEvents.listSessions,
@@ -439,6 +439,7 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
       SessionOrchestrationEvents.listBoard,
       SessionOrchestrationEvents.updateBoard,
       SessionOrchestrationEvents.readArtifact,
+      SessionOrchestrationEvents.getWorktreeDiff,
       SessionOrchestrationEvents.listInbox,
       SessionOrchestrationEvents.answerInboxQuestion,
       SessionOrchestrationEvents.withdrawInboxQuestion,
@@ -790,6 +791,94 @@ describe('SessionBusService & SessionOrchestrationModule', () => {
     expect(
       moduleInstance.budgetGuard.getUsage(rgCrash).autoTurnsWithoutHuman
     ).toBeGreaterThanOrEqual(4)
+  })
+
+  it('supports real Worktree diff inspection with secret redaction, enriched merge_back summaries, and Herdr handed_off session state', async () => {
+    const human = createHostHumanCaller()
+    const baseAdapter = moduleInstance.sessionBus.getAdapter()
+    const secretValue = 'sk-secret-worktree-token-9999'
+    moduleInstance.setSecretProvider(() => [secretValue])
+    moduleInstance.setExecutionAdapter({
+      ...baseAdapter,
+      async getWorktreeDiff(worktreeId) {
+        return {
+          worktreeId,
+          branch: 'tuff/cache-diff',
+          dirty: true,
+          changedFiles: [{ path: 'src/cache.ts', status: 'M', untracked: false }],
+          patch: `diff --git a/src/cache.ts b/src/cache.ts\n+const key = "${secretValue}"\n`,
+          truncated: false,
+          byteLength: 80
+        }
+      }
+    })
+
+    const lead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Lead Thread',
+      executorProfileId: 'default-pi',
+      role: 'lead'
+    })
+    const worker = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Cache Worker',
+      executorProfileId: 'profile:cli:claude',
+      role: 'worker',
+      parentSessionId: lead.sessionId,
+      worktree: { slug: 'cache-diff' },
+      cwd: tmpDir
+    })
+    await moduleInstance.store.appendConversationMessage(worker.sessionId, {
+      role: 'assistant',
+      content: 'Refactored LRU cache eviction and verified all unit tests pass.',
+      status: 'complete'
+    })
+
+    // 1. Direct Worktree diff inspection redacts secrets cleanly.
+    const diff = await moduleInstance.sessionBus.getWorktreeDiff(human, {
+      sessionId: worker.sessionId
+    })
+    expect(diff.branch).toBe('tuff/cache-diff')
+    expect(diff.changedFiles).toEqual([{ path: 'src/cache.ts', status: 'M', untracked: false }])
+    expect(diff.patch).not.toContain(secretValue)
+    expect(diff.patch).toContain('[REDACTED]')
+
+    // 2. Enriched merge_back pulls real assistant summary + real worktree diff + stores redacted diff artifact!
+    const merged = await moduleInstance.sessionBus.transferSession(human, {
+      action: 'merge_back',
+      sourceSessionId: worker.sessionId,
+      targetSessionId: lead.sessionId
+    })
+    expect(merged.summary).toContain('Refactored LRU cache eviction')
+    expect(merged.worktreeDiff).toMatchObject({
+      branch: 'tuff/cache-diff',
+      dirty: true,
+      changedFileCount: 1
+    })
+    expect(merged.artifactIds?.length).toBe(1)
+
+    const parentRead = await moduleInstance.sessionBus.readSession(human, {
+      sessionId: lead.sessionId
+    })
+    expect(parentRead.content).toContain('Refactored LRU cache eviction')
+    expect(parentRead.content).toContain('1 changed file(s)')
+    expect(parentRead.content).toContain('src/cache.ts')
+
+    // 3. Herdr terminal takeover marks session `handed_off` without corrupting workspace status,
+    //    and clears cleanly when restored or transitioned.
+    await moduleInstance.markSessionHandedOff(worker.sessionId, {
+      address: 't42',
+      mode: 'herdr'
+    })
+    expect(moduleInstance.isSessionHandedOff(worker.sessionId)).toBe(true)
+    const listedAfterHandoff = await moduleInstance.sessionBus.listSessions(human, {
+      parentSessionId: lead.sessionId
+    })
+    const handedOffSummary = listedAfterHandoff.sessions.find(
+      (entry) => entry.sessionId === worker.sessionId
+    )
+    expect(handedOffSummary?.state).toBe('handed_off')
+
+    await moduleInstance.clearSessionHandedOff(worker.sessionId)
+    expect(moduleInstance.isSessionHandedOff(worker.sessionId)).toBe(false)
   })
 
   it('paginates projected session states accurately and keeps transfer/withdraw available when runtime wiring fails', async () => {

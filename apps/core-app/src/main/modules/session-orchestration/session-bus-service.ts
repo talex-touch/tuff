@@ -1,5 +1,6 @@
 import type { IntelligenceInvokeOptions } from '@talex-touch/tuff-intelligence'
 import type { AiRuntimeProviderId } from '@talex-touch/utils/types/ai-orchestrator'
+import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import {
   clampPermissionCeiling,
@@ -13,6 +14,8 @@ import {
   type OrchestrationCapabilitiesSnapshot,
   type OrchestrationExecutorCapability,
   type OrchestrationGetCapabilitiesRequest,
+  type OrchestrationGetWorktreeDiffRequest,
+  type OrchestrationGetWorktreeDiffResult,
   type OrchestrationListBoardRequest,
   type OrchestrationListBoardResult,
   type OrchestrationListSessionsRequest,
@@ -37,6 +40,8 @@ import {
   type OrchestrationUpdateBoardRequest,
   type OrchestrationUpdateBoardResult,
   type OrchestrationUpstreamTaskResult,
+  type OrchestrationWorktreeChangedFile,
+  type OrchestrationWorktreeDiffSummary,
   type OrchestrationWorktreeHandoffRequest,
   type OrchestrationWorktreeHandoffResult,
   type OrchestrationWorktreeSpec,
@@ -143,6 +148,18 @@ export interface SessionExecutionAdapter {
   getWorktreeInfo?: (
     worktreeId: string
   ) => Promise<{ branch: string | null; path: string | null } | null>
+  getWorktreeDiff?: (
+    worktreeId: string,
+    options?: { maxBytes?: number }
+  ) => Promise<{
+    worktreeId: string
+    branch: string
+    dirty: boolean
+    changedFiles: OrchestrationWorktreeChangedFile[]
+    patch: string
+    truncated: boolean
+    byteLength: number
+  }>
   revokeSessionToken?: (sessionId: string) => Promise<void> | void
   createSchedule?: (
     request: OrchestrationScheduleCreateRequest
@@ -160,6 +177,14 @@ export interface SessionBusServiceOptions {
   humanInbox: HumanInboxService
   adapter?: SessionExecutionAdapter
   isEnabled?: () => boolean
+  getDefaultLeadExecutorProfileId?: () => string
+  storeArtifact?: (input: {
+    sessionId: string
+    taskId?: string | null
+    kind: 'diff' | 'report' | 'log' | 'json' | 'markdown' | 'text'
+    title: string
+    content: string
+  }) => Promise<{ artifact: { id: string } }>
   clock?: OrchestrationClock
   getSecrets?: () => readonly string[]
   hooks?: SessionBusHooks
@@ -528,6 +553,8 @@ export class SessionBusService {
   private readonly humanInbox: HumanInboxService
   private adapter: SessionExecutionAdapter
   private isEnabledFn: () => boolean
+  private readonly getDefaultLeadExecutorProfileIdFn: () => string
+  private readonly storeArtifactFn?: SessionBusServiceOptions['storeArtifact']
   private readonly clock: OrchestrationClock
   private getSecrets: () => readonly string[]
   private hooks: SessionBusHooks
@@ -540,6 +567,10 @@ export class SessionBusService {
     { branch: string | null; path: string | null }
   >()
   private readonly sessionCwdCache = new Map<string, string>()
+  private readonly handedOffSessions = new Map<
+    string,
+    { address?: string; mode?: string; handedOffAt: number }
+  >()
 
   constructor(options: SessionBusServiceOptions) {
     this.store = options.store
@@ -547,6 +578,9 @@ export class SessionBusService {
     this.humanInbox = options.humanInbox
     this.adapter = options.adapter ?? createDefaultSessionExecutionAdapter(options.store)
     this.isEnabledFn = options.isEnabled ?? (() => true)
+    this.getDefaultLeadExecutorProfileIdFn =
+      options.getDefaultLeadExecutorProfileId ?? (() => DEFAULT_PI_EXECUTOR_PROFILE_ID)
+    this.storeArtifactFn = options.storeArtifact
     this.clock = options.clock ?? systemOrchestrationClock
     this.getSecrets = options.getSecrets ?? (() => [])
     this.hooks = options.hooks ?? {}
@@ -663,6 +697,13 @@ export class SessionBusService {
     const latestTask = latestChildTasks[0] ?? null
     let projectedState: OrchestrationSessionState = record.state
     if (
+      this.handedOffSessions.has(record.sessionId) &&
+      projectedState !== 'failed' &&
+      projectedState !== 'cancelled' &&
+      projectedState !== 'completed'
+    ) {
+      projectedState = 'handed_off'
+    } else if (
       (pendingInboxCount > 0 || activeTask?.status === 'waiting_human') &&
       projectedState !== 'failed' &&
       projectedState !== 'cancelled'
@@ -707,6 +748,11 @@ export class SessionBusService {
     patch: { state: OrchestrationSessionState; activeRunId?: string | null },
     reason: OrchestrationSessionUpdatedPayload['reason'] = 'state_changed'
   ): Promise<StoredOrchestrationSession | null> {
+    if (patch.state === 'handed_off') {
+      this.handedOffSessions.set(sessionId, { handedOffAt: this.clock.now() })
+    } else {
+      this.handedOffSessions.delete(sessionId)
+    }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (updated) {
       const summary = await this.buildSessionSummary(updated)
@@ -717,6 +763,40 @@ export class SessionBusService {
       this.emitSessionUpdated(effectiveSummary, reason)
     }
     return updated
+  }
+
+  isSessionHandedOff(sessionId: string): boolean {
+    return this.handedOffSessions.has(sessionId)
+  }
+
+  async markSessionHandedOff(
+    sessionId: string,
+    meta?: { address?: string; mode?: string }
+  ): Promise<StoredOrchestrationSession | null> {
+    this.handedOffSessions.set(sessionId, {
+      ...(meta?.address ? { address: meta.address } : {}),
+      ...(meta?.mode ? { mode: meta.mode } : {}),
+      handedOffAt: this.clock.now()
+    })
+    const existing = await this.store.getSessionRecord(sessionId)
+    if (!existing) return null
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      state: 'handed_off',
+      activeRunId: null
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+    return updated
+  }
+
+  async clearSessionHandedOff(sessionId: string): Promise<void> {
+    const existed = this.handedOffSessions.delete(sessionId)
+    if (!existed) return
+    const existing = await this.store.getSessionRecord(sessionId)
+    if (existing) {
+      this.emitSessionUpdated(await this.buildSessionSummary(existing), 'state_changed')
+    }
   }
 
   private async resolveWorktreeMeta(
@@ -751,6 +831,7 @@ export class SessionBusService {
       guideSummary: ORCHESTRATION_GUIDE_SUMMARY,
       enabled: this.isEnabledFn(),
       environmentId,
+      defaultLeadExecutorProfileId: this.getDefaultLeadExecutorProfileIdFn(),
       callerPermissionCeiling: caller.permissionCeiling,
       budgetPolicy: this.budgetGuard.getPolicy(caller.runGroupId),
       executors,
@@ -1227,7 +1308,8 @@ export class SessionBusService {
     const needsProjectedStatusFilter =
       requestedStatus === 'working' ||
       requestedStatus === 'waiting_human' ||
-      requestedStatus === 'completed'
+      requestedStatus === 'completed' ||
+      requestedStatus === 'handed_off'
 
     if (!needsProjectedStatusFilter) {
       const [sessionRecords, tasks] = await Promise.all([
@@ -1713,20 +1795,80 @@ export class SessionBusService {
         `target session '${targetSessionId}'`
       )
 
-      const summaryText = redactOrchestrationText(
-        request.summary?.trim() || `Merged context from session ${source.sessionId}`,
-        this.getSecrets()
-      ).text
       const artifactIds = Array.isArray(request.artifactIds)
         ? request.artifactIds.filter(
             (id): id is string => typeof id === 'string' && id.trim().length > 0
           )
         : []
 
-      const mergeMessage =
-        artifactIds.length > 0
-          ? `[Merge from ${source.sessionId}] ${summaryText}\nArtifacts: ${artifactIds.join(', ')}`
-          : `[Merge from ${source.sessionId}] ${summaryText}`
+      // 1. Derive a real summary from explicit input -> latest child task summary -> latest assistant output.
+      let rawSummary = request.summary?.trim() || ''
+      const sourceTasks = await this.store.listTasks({ childSessionId: source.sessionId, limit: 1 })
+      const latestTask = sourceTasks[0] ?? null
+      if (!rawSummary && latestTask?.summary?.trim()) {
+        rawSummary = latestTask.summary.trim()
+      }
+      if (!rawSummary) {
+        const recentMessages = await this.store.listConversationMessages(source.sessionId, 20)
+        for (let idx = recentMessages.length - 1; idx >= 0; idx -= 1) {
+          const msg = recentMessages[idx]
+          if (msg?.role === 'assistant' && msg.content.trim()) {
+            rawSummary = msg.content.trim().slice(0, 1200)
+            break
+          }
+        }
+      }
+      if (!rawSummary) {
+        rawSummary = `Summary from "${source.title || source.sessionId}"`
+      }
+      const summaryText = redactOrchestrationText(rawSummary, this.getSecrets()).text
+
+      // 2. Inspect real Git worktree diff when the source session owns an isolated worktree.
+      let worktreeDiffSummary: OrchestrationWorktreeDiffSummary | null = null
+      if (source.worktreeId && this.adapter.getWorktreeDiff) {
+        try {
+          const diff = await this.adapter.getWorktreeDiff(source.worktreeId)
+          worktreeDiffSummary = {
+            worktreeId: diff.worktreeId,
+            branch: diff.branch,
+            dirty: diff.dirty,
+            changedFileCount: diff.changedFiles.length,
+            changedFiles: diff.changedFiles.slice(0, 50)
+          }
+          if (diff.patch.trim() && this.storeArtifactFn) {
+            const redactedPatch = redactOrchestrationText(diff.patch, this.getSecrets()).text
+            const stored = await this.storeArtifactFn({
+              sessionId: source.sessionId,
+              taskId: latestTask?.id ?? null,
+              kind: 'diff',
+              title: `Worktree diff (${diff.branch})`,
+              content: redactedPatch
+            })
+            if (stored?.artifact?.id && !artifactIds.includes(stored.artifact.id)) {
+              artifactIds.push(stored.artifact.id)
+            }
+          }
+        } catch {
+          // Worktree may already have been released or removed; keep summary transfer honest.
+        }
+      }
+
+      const lines: string[] = [`[Summary from ${source.title || source.sessionId}]`, summaryText]
+      if (worktreeDiffSummary) {
+        const fileList = worktreeDiffSummary.changedFiles
+          .slice(0, 10)
+          .map((file) => `${file.status} ${file.path}`)
+          .join(', ')
+        lines.push(
+          worktreeDiffSummary.changedFileCount > 0
+            ? `Worktree (${worktreeDiffSummary.branch}): ${worktreeDiffSummary.changedFileCount} changed file(s)${fileList ? ` — ${fileList}` : ''}`
+            : `Worktree (${worktreeDiffSummary.branch}): clean working tree (no file changes)`
+        )
+      }
+      if (artifactIds.length > 0) {
+        lines.push(`Attachments: ${artifactIds.join(', ')}`)
+      }
+      const mergeMessage = lines.join('\n')
 
       await this.store.appendConversationMessage(target.sessionId, {
         role: 'assistant',
@@ -1735,7 +1877,8 @@ export class SessionBusService {
         meta: {
           orchestrationTransfer: 'merge_back',
           sourceSessionId: source.sessionId,
-          artifactIds
+          artifactIds,
+          ...(worktreeDiffSummary ? { worktreeDiff: worktreeDiffSummary } : {})
         }
       })
 
@@ -1746,7 +1889,10 @@ export class SessionBusService {
         action: 'merge_back',
         sourceSessionId: source.sessionId,
         targetSessionId: target.sessionId,
-        transferredMessageCount: 1
+        transferredMessageCount: 1,
+        summary: summaryText,
+        artifactIds,
+        worktreeDiff: worktreeDiffSummary
       }
     }
 
@@ -1754,6 +1900,63 @@ export class SessionBusService {
       SessionOrchestrationErrorCode.InvalidInput,
       `Unsupported transfer action '${String(request.action)}'`
     )
+  }
+
+  async getWorktreeDiff(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationGetWorktreeDiffRequest
+  ): Promise<OrchestrationGetWorktreeDiffResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required to inspect a worktree diff'
+      )
+    }
+
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+
+    assertMonotonicPermissionCeiling(
+      session.permissionCeiling,
+      caller.permissionCeiling,
+      `session '${sessionId}'`
+    )
+
+    if (!session.worktreeId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        `Session '${sessionId}' does not have an attached isolated worktree`
+      )
+    }
+    if (!this.adapter.getWorktreeDiff) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree diff inspection is not configured on the execution adapter'
+      )
+    }
+
+    const maxBytes =
+      typeof request.maxBytes === 'number' && Number.isFinite(request.maxBytes)
+        ? Math.min(256 * 1024, Math.max(1024, Math.floor(request.maxBytes)))
+        : 128 * 1024
+    const diff = await this.adapter.getWorktreeDiff(session.worktreeId, { maxBytes })
+    const redactedPatch = redactOrchestrationText(diff.patch, this.getSecrets()).text
+    return {
+      sessionId,
+      worktreeId: diff.worktreeId,
+      branch: diff.branch,
+      dirty: diff.dirty,
+      changedFiles: diff.changedFiles,
+      patch: redactedPatch,
+      truncated: diff.truncated,
+      byteLength: Buffer.byteLength(redactedPatch, 'utf8')
+    }
   }
 
   async worktreeHandoff(
