@@ -675,6 +675,40 @@ export class SessionBusService {
     return []
   }
 
+  private resolveCallerEnvironmentId(caller?: OrchestrationCallerContext): string | undefined {
+    const envId = caller?.environmentId?.trim()
+    return envId || undefined
+  }
+
+  private canAccessSession(
+    session: Pick<StoredOrchestrationSession, 'permissionCeiling' | 'environmentId'>,
+    caller: OrchestrationCallerContext
+  ): boolean {
+    if (comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) > 0) {
+      return false
+    }
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    if (callerEnv && session.environmentId !== callerEnv) {
+      return false
+    }
+    return true
+  }
+
+  private assertSessionAccessible(
+    session: Pick<StoredOrchestrationSession, 'permissionCeiling' | 'environmentId'>,
+    caller: OrchestrationCallerContext,
+    subject: string
+  ): void {
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    if (callerEnv && session.environmentId !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot access ${subject} in environment '${session.environmentId}'`
+      )
+    }
+    assertMonotonicPermissionCeiling(session.permissionCeiling, caller.permissionCeiling, subject)
+  }
+
   private emitSessionUpdated(
     session: OrchestrationSessionSummary,
     reason: OrchestrationSessionUpdatedPayload['reason']
@@ -942,7 +976,15 @@ export class SessionBusService {
     caller: OrchestrationCallerContext,
     request?: OrchestrationGetCapabilitiesRequest
   ): Promise<OrchestrationCapabilitiesSnapshot> {
-    const environmentId = request?.environmentId?.trim() || 'local'
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request?.environmentId?.trim()
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot query capabilities for environment '${requestedEnv}'`
+      )
+    }
+    const environmentId = callerEnv || requestedEnv || 'local'
     const executors = await this.adapter.listExecutors(environmentId)
     return {
       protocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
@@ -971,7 +1013,15 @@ export class SessionBusService {
       }
     }
 
-    const environmentId = request.environmentId?.trim() || 'local'
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request.environmentId?.trim()
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot spawn a session in environment '${requestedEnv}'`
+      )
+    }
+    const environmentId = requestedEnv || callerEnv || 'local'
     const resolved = await this.resolveExplicitExecutor(request.executorProfileId, environmentId)
 
     if (request.permissionMode !== undefined) {
@@ -1419,30 +1469,49 @@ export class SessionBusService {
     const callerSession = caller.sessionId
       ? await this.store.getSessionRecord(caller.sessionId)
       : null
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request?.environmentId?.trim()
+    // Environment isolation boundary: `allProjects: true` widens project scope ONLY and MUST NEVER
+    // widen `environmentId`. Fail closed if a scoped caller asks for a foreign environment.
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      return { sessions: [], tasks: [], nextCursor: null }
+    }
     const scopedRequest: OrchestrationListSessionsRequest = {
-      ...(request ?? {})
+      ...(request ?? {}),
+      ...(callerEnv ? { environmentId: callerEnv } : {})
     }
     if (request?.allProjects === true) {
       delete scopedRequest.projectId
     } else if (request?.projectId === undefined && caller.kind === 'session') {
       scopedRequest.projectId = callerSession?.projectId ?? null
     }
+    const normalizedTitleNeedle = scopedRequest.titleContains?.trim().toLocaleLowerCase() || ''
+    delete scopedRequest.titleContains
     const offset =
       typeof scopedRequest.cursor === 'string' && /^\d+$/.test(scopedRequest.cursor)
         ? Number(scopedRequest.cursor)
         : 0
+    const secrets = this.getSecrets()
     const redactSessions = (
       sessions: OrchestrationSessionSummary[]
     ): OrchestrationSessionSummary[] =>
       sessions.map((session) => ({
         ...session,
-        title: redactOrchestrationText(session.title, this.getSecrets()).text,
+        title: redactOrchestrationText(session.title, secrets).text,
         worktreeBranch: session.worktreeBranch
-          ? redactOrchestrationText(session.worktreeBranch, this.getSecrets()).text
+          ? redactOrchestrationText(session.worktreeBranch, secrets).text
           : null
       }))
     const canSee = (session: StoredOrchestrationSession): boolean =>
-      comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) <= 0
+      this.canAccessSession(session, caller)
+    // Filter `titleContains` in-memory AFTER redaction so probing raw secret substrings in
+    // titles never acts as a secret oracle (and Unicode case-folding stays consistent).
+    const matchesTitle = (session: StoredOrchestrationSession): boolean => {
+      if (!normalizedTitleNeedle) return true
+      return redactOrchestrationText(session.title, secrets)
+        .text.toLocaleLowerCase()
+        .includes(normalizedTitleNeedle)
+    }
 
     const requestedLimit =
       typeof scopedRequest.limit === 'number' &&
@@ -1454,7 +1523,7 @@ export class SessionBusService {
     const hasSessionNarrowingFilter =
       scopedRequest.role !== undefined ||
       scopedRequest.includeSubagents === false ||
-      Boolean(scopedRequest.titleContains?.trim()) ||
+      Boolean(normalizedTitleNeedle) ||
       scopedRequest.status !== undefined ||
       Boolean(scopedRequest.rootRunGroupId) ||
       Boolean(scopedRequest.parentSessionId)
@@ -1514,7 +1583,9 @@ export class SessionBusService {
         offset: undefined,
         unbounded: true
       })
-      const visibleRecords = sessionRecords.filter(canSee)
+      const visibleRecords = sessionRecords.filter(
+        (record) => canSee(record) && matchesTitle(record)
+      )
       const [tasks, allSessions] = await Promise.all([
         fetchTasks(visibleRecords),
         this.buildSessionSummariesBatch(visibleRecords)
@@ -1533,22 +1604,22 @@ export class SessionBusService {
 
     // Projected states (`working` from active task, `waiting_human` from pending inbox,
     // `completed` from terminal child task on an idle workspace, `handed_off` from live
-    // handoff state) cannot be pre-filtered in SQL or paged via mutable `updated_at` OFFSETs
-    // without risking skip drift. Capture a single consistent SQLite snapshot in stable order
-    // and batch-project chunks until `limit` is satisfied while reusing the same snapshot for
-    // task scoping (zero duplicate DB scan).
+    // handoff state) cannot be pre-filtered in SQL. Capture a single consistent SQLite snapshot,
+    // filter by ceiling/environment/redacted title, batch-project chunks until `offset + limit + 1`
+    // matches are collected, and emit `nextCursor` consistently with the non-projected branch.
     const snapshot = await this.store.listSessionRecords({
       ...scopedRequest,
       status: undefined,
       unbounded: true
     })
-    const visibleSnapshot = snapshot.filter(canSee)
+    const visibleSnapshot = snapshot.filter((record) => canSee(record) && matchesTitle(record))
+    const targetMatchCount = offset + requestedLimit + 1
     const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
       const matched: OrchestrationSessionSummary[] = []
       const chunkSize = 50
       for (
         let i = 0;
-        i < visibleSnapshot.length && matched.length < requestedLimit;
+        i < visibleSnapshot.length && matched.length < targetMatchCount;
         i += chunkSize
       ) {
         const chunk = visibleSnapshot.slice(i, i + chunkSize)
@@ -1556,22 +1627,69 @@ export class SessionBusService {
         for (const summary of summaries) {
           if (summary.state === requestedStatus) {
             matched.push(summary)
-            if (matched.length >= requestedLimit) break
+            if (matched.length >= targetMatchCount) break
           }
         }
       }
       return matched
     }
 
-    const [sessions, tasks] = await Promise.all([
+    const [matchedSessions, tasks] = await Promise.all([
       scanProjectedSessions(),
       fetchTasks(visibleSnapshot)
     ])
-    return { sessions: redactSessions(sessions), tasks, nextCursor: null }
+    const page = matchedSessions.slice(offset, offset + requestedLimit)
+    const hasMore = matchedSessions.length > offset + page.length
+    return {
+      sessions: redactSessions(page),
+      tasks,
+      nextCursor: hasMore ? String(offset + page.length) : null
+    }
   }
 
-  async listProjects(): Promise<OrchestrationListProjectsResult> {
-    return { projects: await this.store.listProjects() }
+  async listProjects(
+    caller?: OrchestrationCallerContext
+  ): Promise<OrchestrationListProjectsResult> {
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const secrets = this.getSecrets()
+    const [rawProjects, sessionRecords] = await Promise.all([
+      this.store.listProjects(),
+      this.store.listSessionRecords({
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
+        includeSubagents: true,
+        unbounded: true
+      })
+    ])
+    const visibleRecords = caller
+      ? sessionRecords.filter((record) => this.canAccessSession(record, caller))
+      : sessionRecords
+    const summaries = await this.buildSessionSummariesBatch(visibleRecords)
+    const activeCountByProjectId = new Map<string, number>()
+    const visibleProjectIds = new Set<string>()
+    for (const summary of summaries) {
+      if (!summary.projectId) continue
+      visibleProjectIds.add(summary.projectId)
+      if (summary.state === 'working' || summary.state === 'waiting_human') {
+        activeCountByProjectId.set(
+          summary.projectId,
+          (activeCountByProjectId.get(summary.projectId) ?? 0) + 1
+        )
+      }
+    }
+    // Non-local environments only see projects that have visible sessions in that environment so
+    // remote tokens never enumerate unrelated local host project paths.
+    const scopedProjects =
+      callerEnv && callerEnv !== 'local'
+        ? rawProjects.filter((project) => visibleProjectIds.has(project.id))
+        : rawProjects
+    return {
+      projects: scopedProjects.map((project) => ({
+        id: project.id,
+        name: redactOrchestrationText(project.name, secrets).text,
+        rootPath: redactOrchestrationText(project.rootPath, secrets).text,
+        activeSessionCount: activeCountByProjectId.get(project.id) ?? 0
+      }))
+    }
   }
 
   async searchSessions(
@@ -1581,6 +1699,7 @@ export class SessionBusService {
     const callerSession = caller.sessionId
       ? await this.store.getSessionRecord(caller.sessionId)
       : null
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
     const projectId =
       request.allProjects === true
         ? undefined
@@ -1592,15 +1711,17 @@ export class SessionBusService {
     const includeSubagents = request.includeSubagents === true
     const targetLimit = Math.min(50, Math.max(1, Math.floor(request.limit ?? 50)))
     const canSee = (record: StoredOrchestrationSession): boolean =>
-      comparePermissionLevel(record.permissionCeiling, caller.permissionCeiling) <= 0
+      this.canAccessSession(record, caller)
     const [rawRecords, rawBranchCandidates, allProjects] = await Promise.all([
       this.store.searchSessionRecords(request.query, {
         projectId,
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
         includeSubagents,
         limit: targetLimit
       }),
       this.store.listSessionRecords({
         projectId,
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
         includeSubagents,
         limit: 500,
         statuses: ['idle', 'running', 'pending_approval', 'working', 'waiting_human']
@@ -1650,9 +1771,8 @@ export class SessionBusService {
       }
     })
 
-    // Scan remaining non-metadata candidates in small bounded chunks with early exit once
-    // `targetLimit` total matches are found so message-body search never fires 500 concurrent
-    // full-history queries at once.
+    // Scan remaining non-metadata candidates in small bounded chunks (and bound per-session reads
+    // to the 200 most recent messages) with early exit once `targetLimit` total matches are found.
     const matchedIds = new Set(
       entries.filter((entry) => entry.matched).map((entry) => entry.session.sessionId)
     )
@@ -1667,7 +1787,9 @@ export class SessionBusService {
         const batch = pendingMessageCandidates.slice(i, i + batchSize)
         const batchResults = await Promise.all(
           batch.map(async (entry) => {
-            const messages = await this.store.listConversationMessages(entry.session.sessionId)
+            const messages = await this.store.listConversationMessages(entry.session.sessionId, {
+              limitRecent: 200
+            })
             return {
               sessionId: entry.session.sessionId,
               matched: messages.some((message) =>
@@ -1713,11 +1835,7 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}' read`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' read`)
 
     const view: 'messages' | 'activity' = request.view === 'activity' ? 'activity' : 'messages'
     let rawContent: string
@@ -1760,10 +1878,6 @@ export class SessionBusService {
     }
 
     const redacted = redactOrchestrationText(rawContent, this.getSecrets()).text
-    const parsedCursor =
-      typeof request.cursor === 'string' && request.cursor.trim()
-        ? Number.parseInt(request.cursor.trim(), 10)
-        : (request.afterPosition ?? 0)
     const requestedMaxChars =
       typeof request.maxChars === 'number' &&
       Number.isFinite(request.maxChars) &&
@@ -1774,49 +1888,107 @@ export class SessionBusService {
       requestedMaxChars,
       ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
     )
+    const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+    const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+    const alignEndBoundary = (pos: number): number => {
+      const clamped = Math.max(0, Math.min(redacted.length, Math.floor(pos)))
+      if (
+        clamped > 0 &&
+        clamped < redacted.length &&
+        isLowSurrogate(redacted.charCodeAt(clamped)) &&
+        isHighSurrogate(redacted.charCodeAt(clamped - 1))
+      ) {
+        return clamped - 1
+      }
+      return clamped
+    }
+    const alignStartBoundary = (pos: number, maxEnd: number): number => {
+      const clamped = Math.max(0, Math.min(maxEnd, Math.floor(pos)))
+      if (
+        clamped > 0 &&
+        clamped < maxEnd &&
+        isLowSurrogate(redacted.charCodeAt(clamped)) &&
+        isHighSurrogate(redacted.charCodeAt(clamped - 1))
+      ) {
+        return clamped + 1 < maxEnd ? clamped + 1 : clamped - 1
+      }
+      return clamped
+    }
 
-    const beforePosition =
-      request.beforePosition !== undefined &&
-      request.cursor === undefined &&
-      request.afterPosition === undefined
-        ? Math.max(0, Math.min(redacted.length, Math.floor(request.beforePosition)))
-        : null
-    const slice =
-      beforePosition === null
-        ? sliceBoundedUtf16(
-            redacted,
-            Number.isFinite(parsedCursor) ? parsedCursor : 0,
-            boundedMaxChars,
-            ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
-          )
-        : (() => {
-            let start = Math.max(0, beforePosition - boundedMaxChars)
-            if (start > 0 && start < beforePosition) {
-              const code = redacted.charCodeAt(start)
-              const prev = redacted.charCodeAt(start - 1)
-              if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
-                start += 1
-              }
-            }
-            while (start < beforePosition) {
-              const candidate = redacted.slice(start, beforePosition)
-              if (
-                Buffer.byteLength(candidate, 'utf8') <=
-                ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
-              ) {
-                break
-              }
-              const code = redacted.charCodeAt(start)
-              start += code >= 0xd800 && code <= 0xdbff && start + 1 < beforePosition ? 2 : 1
-            }
-            return {
-              content: redacted.slice(start, beforePosition),
-              offset: start,
-              nextOffset: start > 0 ? start : null,
-              totalChars: redacted.length,
-              truncated: start > 0 || beforePosition < redacted.length
-            }
-          })()
+    const rawCursor = typeof request.cursor === 'string' ? request.cursor.trim() : ''
+    const beforeCursorMatch = /^before:(\d+)$/.exec(rawCursor)
+    const windowCursorMatch = /^window:(\d+):(\d+)$/.exec(rawCursor)
+    const isBackwardMode =
+      Boolean(beforeCursorMatch) ||
+      (!rawCursor && request.beforePosition !== undefined && request.afterPosition === undefined)
+    const isBoundedWindowMode =
+      Boolean(windowCursorMatch) ||
+      (!beforeCursorMatch &&
+        request.beforePosition !== undefined &&
+        (request.afterPosition !== undefined || rawCursor.length > 0))
+
+    if (isBackwardMode) {
+      const rawEnd = beforeCursorMatch
+        ? Number.parseInt(beforeCursorMatch[1]!, 10)
+        : request.beforePosition!
+      const end = alignEndBoundary(rawEnd)
+      let start = alignStartBoundary(Math.max(0, end - boundedMaxChars), end)
+      while (start < end) {
+        const candidate = redacted.slice(start, end)
+        if (
+          Buffer.byteLength(candidate, 'utf8') <= ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+        ) {
+          break
+        }
+        const code = redacted.charCodeAt(start)
+        start += isHighSurrogate(code) && start + 1 < end ? 2 : 1
+      }
+      return {
+        sessionId,
+        view,
+        content: redacted.slice(start, end),
+        nextCursor: start > 0 ? `before:${start}` : null,
+        truncated: start > 0 || end < redacted.length,
+        totalChars: redacted.length
+      }
+    }
+
+    if (isBoundedWindowMode) {
+      const rawWinEnd = windowCursorMatch
+        ? Number.parseInt(windowCursorMatch[2]!, 10)
+        : request.beforePosition!
+      const rawWinStart = windowCursorMatch
+        ? Number.parseInt(windowCursorMatch[1]!, 10)
+        : rawCursor
+          ? Number.parseInt(rawCursor, 10)
+          : request.afterPosition!
+      const winEnd = alignEndBoundary(rawWinEnd)
+      const winStart = alignStartBoundary(Number.isFinite(rawWinStart) ? rawWinStart : 0, winEnd)
+      const windowSlice = redacted.slice(winStart, winEnd)
+      const bounded = sliceBoundedUtf16(
+        windowSlice,
+        0,
+        boundedMaxChars,
+        ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+      )
+      return {
+        sessionId,
+        view,
+        content: bounded.content,
+        nextCursor:
+          bounded.nextOffset !== null ? `window:${winStart + bounded.nextOffset}:${winEnd}` : null,
+        truncated: winStart > 0 || winEnd < redacted.length || bounded.truncated,
+        totalChars: redacted.length
+      }
+    }
+
+    const parsedCursor = rawCursor ? Number.parseInt(rawCursor, 10) : (request.afterPosition ?? 0)
+    const slice = sliceBoundedUtf16(
+      redacted,
+      Number.isFinite(parsedCursor) ? parsedCursor : 0,
+      boundedMaxChars,
+      ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+    )
 
     return {
       sessionId,
@@ -1841,12 +2013,9 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}' wait`
-    )
-    const runId = request.runId?.trim() || session.activeRunId
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' wait`)
+    const explicitRunId = request.runId?.trim() || null
+    let observedRunId: string | null = explicitRunId ?? session.activeRunId
     const timeoutMs = Math.min(30000, Math.max(0, Math.floor(request.timeoutMs ?? 30000)))
     const startedAt = this.clock.now()
     const isQueued = async (): Promise<boolean> => {
@@ -1870,10 +2039,17 @@ export class SessionBusService {
       if (request.untilOutput && this.getSubmittedOutputForSession(sessionId)?.accepted)
         return false
       const latest = await this.store.getSessionRecord(sessionId)
+      if (!explicitRunId && latest?.activeRunId) {
+        observedRunId = latest.activeRunId
+      }
       if (await isProjectedWaitingHuman(latest)) return false
-      if (runId && this.adapter.isRunActive?.(runId)) return true
+      const liveRunId = explicitRunId ?? latest?.activeRunId ?? null
+      if (liveRunId && this.adapter.isRunActive?.(liveRunId)) return true
       if (await isQueued()) return true
-      return Boolean(latest?.state === 'working' && latest.activeRunId === runId)
+      if (explicitRunId) {
+        return Boolean(latest?.state === 'working' && latest.activeRunId === explicitRunId)
+      }
+      return Boolean(latest?.state === 'working')
     }
     if (signal?.aborted) {
       throw new DOMException('The wait was aborted', 'AbortError')
@@ -1910,6 +2086,7 @@ export class SessionBusService {
     const waitingHuman = effectiveState === 'waiting_human'
     const output = this.getSubmittedOutputForSession(sessionId)
     const settled = !waitingHuman && (!active || Boolean(request.untilOutput && output?.accepted))
+    const reportedRunId = explicitRunId ?? latest.activeRunId ?? observedRunId
     const summaryRaw =
       (await this.adapter.getLatestAssistantSummary?.(sessionId)) ??
       (await this.store.listConversationMessages(sessionId))
@@ -1930,14 +2107,14 @@ export class SessionBusService {
     return {
       settled,
       state: effectiveState,
-      runId,
+      runId: reportedRunId,
       latestAssistantSummary,
       structuredOutput,
       next: waitingHuman
         ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
         : settled
           ? null
-          : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${runId ?? ''}'.`
+          : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${reportedRunId ?? ''}'.`
     }
   }
 
@@ -1959,11 +2136,21 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}' configure`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' configure`)
+    const hasUpdates =
+      request.executorProfileId !== undefined ||
+      request.model !== undefined ||
+      request.reasoningEffort !== undefined
+    if (!hasUpdates) {
+      const summary = await this.buildSessionSummary(session)
+      return {
+        session: summary,
+        executorProfileId: session.executorProfileId,
+        model: session.model,
+        reasoningEffort: session.reasoningEffort,
+        permissionCeiling: session.permissionCeiling
+      }
+    }
     const executorProfileId = request.executorProfileId?.trim() || session.executorProfileId
     const resolved = await this.resolveExplicitExecutor(executorProfileId, session.environmentId)
     const updated = await this.store.updateSessionMetadata(sessionId, {
@@ -2028,12 +2215,8 @@ export class SessionBusService {
       )
     }
 
-    // Strict monotonic permission ceiling: target session ceiling MUST NOT exceed caller ceiling.
-    assertMonotonicPermissionCeiling(
-      target.permissionCeiling,
-      caller.permissionCeiling,
-      `target session '${sessionId}'`
-    )
+    // Strict environment isolation + monotonic permission ceiling.
+    this.assertSessionAccessible(target, caller, `target session '${sessionId}'`)
 
     const runGroupId = target.rootRunGroupId ?? caller.runGroupId ?? `rg_${target.sessionId}`
 
@@ -2277,11 +2460,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      source.permissionCeiling,
-      caller.permissionCeiling,
-      `source session '${sourceSessionId}'`
-    )
+    this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
 
     if (request.action === 'fork') {
       const newSessionId = `sess_${randomUUID()}`
@@ -2339,11 +2518,7 @@ export class SessionBusService {
         )
       }
 
-      assertMonotonicPermissionCeiling(
-        target.permissionCeiling,
-        caller.permissionCeiling,
-        `target session '${targetSessionId}'`
-      )
+      this.assertSessionAccessible(target, caller, `target session '${targetSessionId}'`)
 
       const artifactIds = Array.isArray(request.artifactIds)
         ? request.artifactIds.filter(
@@ -2472,11 +2647,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}'`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
     if (!session.worktreeId) {
       throw new SessionOrchestrationError(
@@ -2540,11 +2711,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}'`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
     if (!this.adapter.acquireWorktree) {
       throw new SessionOrchestrationError(
@@ -2656,11 +2823,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      target.permissionCeiling,
-      caller.permissionCeiling,
-      `target session '${targetSessionId}'`
-    )
+    this.assertSessionAccessible(target, caller, `target session '${targetSessionId}'`)
 
     const now = this.clock.now()
     if (!hasRunAt) {

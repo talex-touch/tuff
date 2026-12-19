@@ -52,6 +52,7 @@ import {
   type SessionExecutionAdapter,
   type SessionOrchestrationTransport
 } from './index'
+import { toSessionCallerContext } from './orchestration-wiring'
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 })
 
@@ -75,41 +76,36 @@ function createMockTransport() {
   return { transport, broadcasts }
 }
 
-function toCallerContext(scope: SessionTokenScope): OrchestrationCallerContext {
-  return {
-    kind: 'session',
-    sessionId: scope.callerSessionId,
-    permissionCeiling: scope.permissionCeiling,
-    hopDepth: scope.hopDepth
-  }
-}
-
 function createMcpDispatcherForBus(mod: SessionOrchestrationModule): OrchestrationMcpDispatcher {
   const unsupported = async () => {
     throw new Error('UNSUPPORTED_IN_TEST')
   }
   return {
-    getCapabilities: unsupported as OrchestrationMcpDispatcher['getCapabilities'],
-    delegateTask: unsupported as OrchestrationMcpDispatcher['delegateTask'],
+    getCapabilities: async (caller, input) =>
+      await mod.sessionBus.getCapabilities(toSessionCallerContext(caller), input),
+    delegateTask: async (caller, input) =>
+      await mod.taskDag.delegateTask(toSessionCallerContext(caller), input),
     getTaskStatus: unsupported as OrchestrationMcpDispatcher['getTaskStatus'],
-    cancelTask: unsupported as OrchestrationMcpDispatcher['cancelTask'],
-    listProjects: async () => await mod.sessionBus.listProjects(),
+    cancelTask: async (caller, input) =>
+      await mod.taskDag.cancelTask(toSessionCallerContext(caller), input),
+    listProjects: async (caller) =>
+      await mod.sessionBus.listProjects(toSessionCallerContext(caller)),
     spawnSession: async (caller, input) =>
-      await mod.sessionBus.spawnSession(toCallerContext(caller), input),
+      await mod.sessionBus.spawnSession(toSessionCallerContext(caller), input),
     listSessions: async (caller, input) =>
-      await mod.sessionBus.listSessions(toCallerContext(caller), input),
+      await mod.sessionBus.listSessions(toSessionCallerContext(caller), input),
     searchSessions: async (caller, input) =>
-      await mod.sessionBus.searchSessions(toCallerContext(caller), input),
+      await mod.sessionBus.searchSessions(toSessionCallerContext(caller), input),
     readSession: async (caller, input) =>
-      await mod.sessionBus.readSession(toCallerContext(caller), input),
+      await mod.sessionBus.readSession(toSessionCallerContext(caller), input),
     sendSession: async (caller, input) =>
-      await mod.sessionBus.sendSession(toCallerContext(caller), input),
+      await mod.sessionBus.sendSession(toSessionCallerContext(caller), input),
     waitSession: async (caller, input, signal) =>
-      await mod.sessionBus.waitSession(toCallerContext(caller), input, signal),
+      await mod.sessionBus.waitSession(toSessionCallerContext(caller), input, signal),
     configureSession: async (caller, input) =>
-      await mod.sessionBus.configureSession(toCallerContext(caller), input),
+      await mod.sessionBus.configureSession(toSessionCallerContext(caller), input),
     submitOutput: async (caller, input) =>
-      await mod.sessionBus.submitOutput(toCallerContext(caller), input),
+      await mod.sessionBus.submitOutput(toSessionCallerContext(caller), input),
     transferSession: unsupported as OrchestrationMcpDispatcher['transferSession'],
     workerAsk: unsupported as OrchestrationMcpDispatcher['workerAsk'],
     withdrawQuestion: unsupported as OrchestrationMcpDispatcher['withdrawQuestion'],
@@ -826,7 +822,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       ).output
     ) as { content: string; nextCursor: string | null }
     expect(readBefore.content).toBe(readFull.content.slice(Math.max(0, mid - 30), mid))
-    expect(readBefore.nextCursor).toBe(String(Math.max(0, mid - 30)))
+    expect(readBefore.nextCursor).toBe(`before:${Math.max(0, mid - 30)}`)
 
     // Reading a higher-ceiling ('full') session from a 'review' caller is rejected.
     const forbiddenRead = await executeOrchestrationMcpTool(
@@ -847,7 +843,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       { role: 'assistant', content: '🚀中'.repeat(12_000) }
     ])
     const readLargeBefore = await moduleInstance.sessionBus.readSession(
-      toCallerContext(callerScope),
+      toSessionCallerContext(callerScope),
       {
         sessionId: betaPeer.session.sessionId,
         view: 'messages',
@@ -862,7 +858,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
 
     // Non-zero start landing on an emoji surrogate pair with >64 KiB UTF-8 must terminate cleanly without oscillating.
     const readMidEmojiBefore = await moduleInstance.sessionBus.readSession(
-      toCallerContext(callerScope),
+      toSessionCallerContext(callerScope),
       {
         sessionId: betaPeer.session.sessionId,
         view: 'messages',
@@ -975,17 +971,20 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
     expect(escalateRes.output).toContain(SessionOrchestrationErrorCode.InvalidInput)
 
     // 2. tuff_session_wait: reactive settle wakes immediately when run finishes (no 250ms poll delay).
-    const sent = await moduleInstance.sessionBus.sendSession(toCallerContext(callerScope), {
+    const sent = await moduleInstance.sessionBus.sendSession(toSessionCallerContext(callerScope), {
       sessionId: worker.session.sessionId,
       message: 'Compute digest'
     })
     activeRuns.add(sent.runId!)
     const reactiveStart = Date.now()
-    const waitReactive = moduleInstance.sessionBus.waitSession(toCallerContext(callerScope), {
-      sessionId: worker.session.sessionId,
-      runId: sent.runId!,
-      timeoutMs: 5_000
-    })
+    const waitReactive = moduleInstance.sessionBus.waitSession(
+      toSessionCallerContext(callerScope),
+      {
+        sessionId: worker.session.sessionId,
+        runId: sent.runId!,
+        timeoutMs: 5_000
+      }
+    )
     setTimeout(async () => {
       activeRuns.delete(sent.runId!)
       await appendMessages(worker.session.sessionId, [
@@ -1003,17 +1002,20 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
     expect(reactiveResult.latestAssistantSummary).toContain('[REDACTED]')
 
     // 3. tuff_session_wait with untilOutput: wakes on submitSessionOutput & redacts structuredOutput.
-    const sentOut = await moduleInstance.sessionBus.sendSession(toCallerContext(callerScope), {
-      sessionId: worker.session.sessionId,
-      message: 'Return JSON',
-      outputSchema: {
-        type: 'object',
-        required: ['token'],
-        properties: { token: { type: 'string' } }
+    const sentOut = await moduleInstance.sessionBus.sendSession(
+      toSessionCallerContext(callerScope),
+      {
+        sessionId: worker.session.sessionId,
+        message: 'Return JSON',
+        outputSchema: {
+          type: 'object',
+          required: ['token'],
+          properties: { token: { type: 'string' } }
+        }
       }
-    })
+    )
     activeRuns.add(sentOut.runId!)
-    const waitOut = moduleInstance.sessionBus.waitSession(toCallerContext(callerScope), {
+    const waitOut = moduleInstance.sessionBus.waitSession(toSessionCallerContext(callerScope), {
       sessionId: worker.session.sessionId,
       runId: sentOut.runId!,
       untilOutput: true,
@@ -1041,14 +1043,17 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
     })
 
     // 4. tuff_session_wait with AbortSignal rejects cleanly with AbortError.
-    const sentAbort = await moduleInstance.sessionBus.sendSession(toCallerContext(callerScope), {
-      sessionId: worker.session.sessionId,
-      message: 'Long task'
-    })
+    const sentAbort = await moduleInstance.sessionBus.sendSession(
+      toSessionCallerContext(callerScope),
+      {
+        sessionId: worker.session.sessionId,
+        message: 'Long task'
+      }
+    )
     activeRuns.add(sentAbort.runId!)
     const ac = new AbortController()
     const waitAbort = moduleInstance.sessionBus.waitSession(
-      toCallerContext(callerScope),
+      toSessionCallerContext(callerScope),
       { sessionId: worker.session.sessionId, runId: sentAbort.runId!, timeoutMs: 5_000 },
       ac.signal
     )
@@ -1076,10 +1081,13 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       createdAt: now,
       updatedAt: now
     })
-    const waitQueued = await moduleInstance.sessionBus.waitSession(toCallerContext(callerScope), {
-      sessionId: worker.session.sessionId,
-      timeoutMs: 40
-    })
+    const waitQueued = await moduleInstance.sessionBus.waitSession(
+      toSessionCallerContext(callerScope),
+      {
+        sessionId: worker.session.sessionId,
+        timeoutMs: 40
+      }
+    )
     expect(waitQueued.settled).toBe(false)
     expect(waitQueued.next).toContain('Timed out')
   })
@@ -1330,5 +1338,525 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       await cliHost.stop()
       await e2eModule.onDestroy()
     }
+  })
+
+  it('enforces environmentId isolation, titleContains secret-oracle rejection, and scoped/redacted listProjects (Final Review P1 #1, P1 #2, P2 #5)', async () => {
+    const human = createHostHumanCaller()
+    const dispatcher = createMcpDispatcherForBus(moduleInstance)
+    const signal = new AbortController().signal
+    const now = Date.now()
+
+    await db.insert(schema.projects).values({
+      id: 'proj-secret',
+      rootPath: join(tmpDir, `secret-${LIVE_SECRET}`),
+      name: `Secret Space ${LIVE_SECRET}`,
+      pinned: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: now
+    })
+
+    // Spawn sessions across environments ('env-a', 'env-b', 'local') and ceilings.
+    const envASession = await moduleInstance.sessionBus.spawnSession(human, {
+      title: `EnvA Lead ${LIVE_SECRET}`,
+      projectId: 'proj-alpha',
+      environmentId: 'env-a',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'review'
+    })
+    const envBSession = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'EnvB Foreign Peer shared_env_needle',
+      projectId: 'proj-beta',
+      environmentId: 'env-b',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await appendMessages(envBSession.session.sessionId, [
+      { role: 'assistant', content: 'EnvB private payload shared_env_needle' }
+    ])
+
+    // Seed sessions in proj-secret for P2 #5 (active count = working + projected waiting_human within env+ceiling).
+    const secretWorking = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Local Working Secret Peer',
+      projectId: 'proj-secret',
+      environmentId: 'local',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await moduleInstance.sessionBus.updateSessionState(secretWorking.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-secret-working'
+    })
+    const secretWaitingProjected = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Local Projected Waiting Peer',
+      projectId: 'proj-secret',
+      environmentId: 'local',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await moduleInstance.store.createInboxItem({
+      id: 'inbox-secret-waiting',
+      kind: 'human_question',
+      sessionId: secretWaitingProjected.session.sessionId,
+      payload: { question: 'Need human approval' }
+    })
+    await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Local Idle Peer',
+      projectId: 'proj-secret',
+      environmentId: 'local',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const secretPrivileged = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Local Privileged Working Peer',
+      projectId: 'proj-secret',
+      environmentId: 'local',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'full'
+    })
+    await moduleInstance.sessionBus.updateSessionState(secretPrivileged.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-secret-priv'
+    })
+    const secretRemote = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Remote Env Working Peer',
+      projectId: 'proj-secret',
+      environmentId: 'env-remote',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await moduleInstance.sessionBus.updateSessionState(secretRemote.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-secret-remote'
+    })
+
+    // P1 #1: toSessionCallerContext preserves environmentId.
+    const envAScope: SessionTokenScope = {
+      callerSessionId: envASession.session.sessionId,
+      callerRunId: 'run-env-a',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'grp-env-a',
+      environmentId: 'env-a'
+    }
+    expect(toSessionCallerContext(envAScope).environmentId).toBe('env-a')
+
+    // listSessions with allProjects: true MUST NOT widen environmentId, and foreign env filter fails closed.
+    const envAList = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { allProjects: true, includeSubagents: true },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(envAList.sessions.map((s) => s.sessionId)).toEqual([envASession.session.sessionId])
+
+    const foreignEnvList = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { allProjects: true, environmentId: 'env-b' },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(foreignEnvList.sessions).toEqual([])
+
+    // searchSessions with allProjects: true never surfaces env-b sessions.
+    const envASearch = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_search',
+          { query: 'shared_env_needle', allProjects: true, includeSubagents: true },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(envASearch.sessions).toEqual([])
+
+    // Direct cross-environment read/wait/send/configure/spawn/capabilities/delegate MUST reject with UNAUTHORIZED_CALLER.
+    for (const [tool, args] of [
+      ['tuff_session_read', { sessionId: envBSession.session.sessionId }],
+      ['tuff_session_wait', { sessionId: envBSession.session.sessionId, timeoutMs: 10 }],
+      ['tuff_session_send', { sessionId: envBSession.session.sessionId, message: 'ping' }],
+      [
+        'tuff_session_configure',
+        { sessionId: envBSession.session.sessionId, reasoningEffort: 'high' }
+      ],
+      [
+        'tuff_session_spawn',
+        {
+          title: 'Escape',
+          projectId: 'proj-beta',
+          environmentId: 'env-b',
+          executorProfileId: CLAUDE_CLI_PROFILE_ID
+        }
+      ],
+      ['tuff_orch_capabilities', { environmentId: 'env-b' }],
+      [
+        'tuff_task_delegate',
+        {
+          objective: 'Escape task',
+          executorProfileId: CLAUDE_CLI_PROFILE_ID,
+          environmentId: 'env-b'
+        }
+      ]
+    ] as const) {
+      const res = await executeOrchestrationMcpTool(tool, args, envAScope, dispatcher, signal)
+      expect(res.isError, `${tool} should fail closed across environments`).toBe(true)
+      expect(res.output).toContain(SessionOrchestrationErrorCode.UnauthorizedCaller)
+    }
+
+    // P1 #2: titleContains filters AFTER redaction — raw secret probe returns [], non-secret case-insensitive matches!
+    const secretProbeRaw = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { titleContains: LIVE_SECRET.slice(0, 12), allProjects: true },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(secretProbeRaw.sessions).toEqual([])
+
+    const titleNonSecret = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { titleContains: 'enva lead', allProjects: true },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string; title: string }> }
+    expect(titleNonSecret.sessions.map((s) => s.sessionId)).toEqual([envASession.session.sessionId])
+    expect(titleNonSecret.sessions[0]?.title).not.toContain(LIVE_SECRET)
+
+    // Also verify projected-status branch rejects title secret oracle.
+    await moduleInstance.sessionBus.updateSessionState(envASession.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-env-a-live'
+    })
+    const secretProbeProjected = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { titleContains: LIVE_SECRET.slice(0, 12), status: 'working', allProjects: true },
+          envAScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(secretProbeProjected.sessions).toEqual([])
+
+    // P2 #5: listProjects scopes by environmentId & permissionCeiling, counts working+waiting_human, redacts name/rootPath.
+    const localScope: SessionTokenScope = {
+      callerSessionId: secretWorking.session.sessionId,
+      callerRunId: 'run-local-proj',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'grp-local-proj',
+      environmentId: 'local'
+    }
+    const localProjects = JSON.parse(
+      (await executeOrchestrationMcpTool('tuff_project_list', {}, localScope, dispatcher, signal))
+        .output
+    ) as {
+      projects: Array<{ id: string; name: string; rootPath: string; activeSessionCount: number }>
+    }
+    const secretProject = localProjects.projects.find((p) => p.id === 'proj-secret')
+    expect(secretProject).toBeDefined()
+    expect(secretProject!.name).not.toContain(LIVE_SECRET)
+    expect(secretProject!.name).toContain('[REDACTED]')
+    expect(secretProject!.rootPath).not.toContain(LIVE_SECRET)
+    expect(secretProject!.rootPath).toContain('[REDACTED]')
+    // Counts only local + <= review working (secretWorking) & projected waiting_human (secretWaitingProjected).
+    expect(secretProject!.activeSessionCount).toBe(2)
+
+    // Remote environment caller sees ONLY projects containing visible sessions in that environment.
+    const remoteScope: SessionTokenScope = {
+      callerSessionId: secretRemote.session.sessionId,
+      callerRunId: 'run-remote-proj',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'grp-remote-proj',
+      environmentId: 'env-remote'
+    }
+    const remoteProjects = JSON.parse(
+      (await executeOrchestrationMcpTool('tuff_project_list', {}, remoteScope, dispatcher, signal))
+        .output
+    ) as {
+      projects: Array<{ id: string; activeSessionCount: number }>
+    }
+    expect(remoteProjects.projects.map((p) => p.id)).toEqual(['proj-secret'])
+    expect(remoteProjects.projects[0]?.activeSessionCount).toBe(1)
+
+    const envAProjects = JSON.parse(
+      (await executeOrchestrationMcpTool('tuff_project_list', {}, envAScope, dispatcher, signal))
+        .output
+    ) as {
+      projects: Array<{ id: string; activeSessionCount: number }>
+    }
+    expect(envAProjects.projects.map((p) => p.id)).toEqual(['proj-alpha'])
+    expect(envAProjects.projects[0]?.activeSessionCount).toBe(1)
+  })
+
+  it('hardens queued->active waitSession runId, backward/window readSession cursors, projected listSessions pagination, pure-read configureSession, and 200-msg searchSessions bound (Final Review P1 #3, P1 #4, P2 #6-#8)', async () => {
+    const human = createHostHumanCaller()
+
+    // --- P1 #3: waitSession without explicit runId tracks queued -> active new runId until completion ---
+    const waitTarget = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Queued Transition Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    let hasQueued = true
+    executionAdapter.hasQueuedSessionInput = () => hasQueued
+    let settledEarly = false
+    const waitPromise = moduleInstance.sessionBus
+      .waitSession(human, {
+        sessionId: waitTarget.session.sessionId,
+        timeoutMs: 5_000
+      })
+      .then((res) => {
+        settledEarly = true
+        return res
+      })
+
+    await new Promise((r) => setTimeout(r, 25))
+    expect(settledEarly).toBe(false)
+
+    // Queue drains and spawns a brand new run ('run-queued-next').
+    hasQueued = false
+    activeRuns.add('run-queued-next')
+    await moduleInstance.sessionBus.updateSessionState(waitTarget.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-queued-next'
+    })
+    await new Promise((r) => setTimeout(r, 30))
+    expect(settledEarly).toBe(false)
+
+    // New run finishes and writes assistant output.
+    activeRuns.delete('run-queued-next')
+    await appendMessages(waitTarget.session.sessionId, [
+      { role: 'assistant', content: 'Queued turn 2 completed cleanly' }
+    ])
+    await moduleInstance.sessionBus.updateSessionState(waitTarget.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    const waitResult = await waitPromise
+    expect(waitResult.settled).toBe(true)
+    expect(waitResult.state).toBe('idle')
+    expect(waitResult.runId).toBe('run-queued-next')
+    expect(waitResult.latestAssistantSummary).toBe('Queued turn 2 completed cleanly')
+    executionAdapter.hasQueuedSessionInput = undefined
+
+    // --- P1 #4: readSession(beforePosition) surrogate alignment, directional backward cursor, and bounded window ---
+    const emojiSession = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Emoji Pagination Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await appendMessages(emojiSession.session.sessionId, [{ role: 'user', content: 'A🚀B🚀C🚀D' }])
+    const fullEmoji = await moduleInstance.sessionBus.readSession(human, {
+      sessionId: emojiSession.session.sessionId,
+      view: 'messages'
+    })
+    const rocketIdx = fullEmoji.content.indexOf('🚀')
+    expect(rocketIdx).toBeGreaterThan(0)
+    // Point beforePosition directly at the LOW surrogate (rocketIdx + 1).
+    const alignedBefore = await moduleInstance.sessionBus.readSession(human, {
+      sessionId: emojiSession.session.sessionId,
+      view: 'messages',
+      beforePosition: rocketIdx + 1,
+      maxChars: 8
+    })
+    expect(alignedBefore.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+    expect(alignedBefore.content).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+    expect(alignedBefore.content.endsWith('A')).toBe(true)
+
+    // Walk strictly backward from end -> start via nextCursor (`before:<pos>`) with maxChars=3 and maxChars=1.
+    for (const stepChars of [3, 1]) {
+      const backwardChunks: string[] = []
+      let cursor: string | null = null
+      let first = true
+      let iterations = 0
+      while (first || cursor !== null) {
+        iterations += 1
+        expect(iterations).toBeLessThan(100)
+        const page = await moduleInstance.sessionBus.readSession(
+          human,
+          first
+            ? {
+                sessionId: emojiSession.session.sessionId,
+                view: 'messages',
+                beforePosition: fullEmoji.totalChars,
+                maxChars: stepChars
+              }
+            : {
+                sessionId: emojiSession.session.sessionId,
+                view: 'messages',
+                cursor: cursor!,
+                maxChars: stepChars
+              }
+        )
+        first = false
+        expect(page.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+        expect(page.content).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+        if (page.nextCursor !== null) {
+          expect(page.nextCursor).toMatch(/^before:\d+$/)
+        }
+        backwardChunks.unshift(page.content)
+        cursor = page.nextCursor
+      }
+      expect(backwardChunks.join('')).toBe(fullEmoji.content)
+    }
+
+    // Bounded window mode: BOTH afterPosition and beforePosition supplied (and paginated via window cursor).
+    const winStart = rocketIdx - 1
+    const winEnd = fullEmoji.totalChars - 1
+    const winChunks: string[] = []
+    let winCursor: string | null = null
+    let winFirst = true
+    while (winFirst || winCursor !== null) {
+      const page = await moduleInstance.sessionBus.readSession(
+        human,
+        winFirst
+          ? {
+              sessionId: emojiSession.session.sessionId,
+              view: 'messages',
+              afterPosition: winStart,
+              beforePosition: winEnd,
+              maxChars: 3
+            }
+          : {
+              sessionId: emojiSession.session.sessionId,
+              view: 'messages',
+              cursor: winCursor!,
+              maxChars: 3
+            }
+      )
+      winFirst = false
+      expect(page.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+      expect(page.content).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+      winChunks.push(page.content)
+      winCursor = page.nextCursor
+    }
+    expect(winChunks.join('')).toBe(fullEmoji.content.slice(winStart, winEnd))
+
+    // --- P2 #6: listSessions projected status pagination emits accurate nextCursor ---
+    const workingIds: string[] = []
+    for (let i = 0; i < 3; i += 1) {
+      const s = await moduleInstance.sessionBus.spawnSession(human, {
+        title: `Projected Working ${i}`,
+        projectId: 'proj-beta',
+        executorProfileId: CODEX_CLI_PROFILE_ID,
+        role: 'peer',
+        permissionMode: 'review'
+      })
+      await moduleInstance.sessionBus.updateSessionState(s.session.sessionId, {
+        state: 'working',
+        activeRunId: `run-proj-page-${i}`
+      })
+      workingIds.push(s.session.sessionId)
+    }
+    const collectedWorking: string[] = []
+    let pageCursor: string | undefined
+    const seenCursors: Array<string | null> = []
+    for (let step = 0; step < 5; step += 1) {
+      const res = await moduleInstance.sessionBus.listSessions(human, {
+        projectId: 'proj-beta',
+        status: 'working',
+        limit: 1,
+        ...(pageCursor ? { cursor: pageCursor } : {})
+      })
+      collectedWorking.push(...res.sessions.map((s) => s.sessionId))
+      seenCursors.push(res.nextCursor ?? null)
+      if (!res.nextCursor) break
+      pageCursor = res.nextCursor
+    }
+    expect(seenCursors).toEqual(['1', '2', null])
+    expect(new Set(collectedWorking)).toEqual(new Set(workingIds))
+
+    // --- P2 #7: configureSession pure read does NOT write SQLite, emit broadcasts, or validate executor availability ---
+    const origListExecutors = executionAdapter.listExecutors
+    executionAdapter.listExecutors = async (envId = 'local') =>
+      buildBuiltinExecutorDescriptors(envId).map((d) => ({
+        ...d,
+        available: false,
+        readinessStage: 'unavailable' as const,
+        unavailableReason: 'Simulated offline CLI'
+      }))
+    const updateMetaSpy = vi.spyOn(moduleInstance.store, 'updateSessionMetadata')
+    const broadcastsBeforeRead = mockTransport.broadcasts.length
+    const pureConfig = await moduleInstance.sessionBus.configureSession(human, {
+      sessionId: waitTarget.session.sessionId
+    })
+    expect(pureConfig.executorProfileId).toBe(CODEX_CLI_PROFILE_ID)
+    expect(pureConfig.permissionCeiling).toBe('review')
+    expect(updateMetaSpy).not.toHaveBeenCalled()
+    expect(mockTransport.broadcasts.length).toBe(broadcastsBeforeRead)
+    updateMetaSpy.mockRestore()
+    executionAdapter.listExecutors = origListExecutors
+
+    // --- P2 #8: searchSessions bounds per-session message reads to the 200 most recent messages ---
+    const chattySession = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Bounded Scan Peer',
+      projectId: 'proj-beta',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await appendMessages(
+      chattySession.session.sessionId,
+      Array.from({ length: 230 }, (_, idx) => ({
+        role: idx % 2 === 0 ? ('user' as const) : ('assistant' as const),
+        content:
+          idx === 0
+            ? 'ancient_needle_seq_0_outside_window'
+            : idx === 229
+              ? 'recent_needle_seq_229_inside_window'
+              : `filler message #${idx}`
+      }))
+    )
+    const listMsgSpy = vi.spyOn(moduleInstance.store, 'listConversationMessages')
+    const ancientSearch = await moduleInstance.sessionBus.searchSessions(human, {
+      query: 'ancient_needle_seq_0_outside_window',
+      projectId: 'proj-beta'
+    })
+    expect(ancientSearch.sessions).toEqual([])
+    expect(listMsgSpy).toHaveBeenCalledWith(chattySession.session.sessionId, { limitRecent: 200 })
+
+    const recentSearch = await moduleInstance.sessionBus.searchSessions(human, {
+      query: 'recent_needle_seq_229_inside_window',
+      projectId: 'proj-beta'
+    })
+    expect(recentSearch.sessions.map((s) => s.sessionId)).toEqual([chattySession.session.sessionId])
+    listMsgSpy.mockRestore()
   })
 })

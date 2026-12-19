@@ -375,7 +375,15 @@ export class TaskDagEngine {
       )
     }
 
-    const environmentId = request.environmentId?.trim() || 'local'
+    const callerEnv = caller.environmentId?.trim() || undefined
+    const requestedEnv = request.environmentId?.trim()
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot delegate a task in environment '${requestedEnv}'`
+      )
+    }
+    const environmentId = requestedEnv || callerEnv || 'local'
     const resolvedExecutor = await this.sessionBus.resolveExplicitExecutor(
       request.executorProfileId,
       environmentId
@@ -1564,14 +1572,25 @@ export class TaskDagEngine {
       )
     }
 
-    if (caller.kind === 'session' && rootTask.childSessionId) {
-      const childSession = await this.store.getSessionRecord(rootTask.childSessionId)
-      if (childSession) {
-        assertMonotonicPermissionCeiling(
-          childSession.permissionCeiling,
-          caller.permissionCeiling,
-          `task '${taskId}'`
-        )
+    const callerEnv = caller.environmentId?.trim() || undefined
+    if (caller.kind === 'session' || callerEnv) {
+      const targetSession = rootTask.childSessionId
+        ? await this.store.getSessionRecord(rootTask.childSessionId)
+        : await this.store.getSessionRecord(rootTask.parentSessionId)
+      if (targetSession) {
+        if (callerEnv && targetSession.environmentId !== callerEnv) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.UnauthorizedCaller,
+            `Caller environment '${callerEnv}' cannot cancel task '${taskId}' in environment '${targetSession.environmentId}'`
+          )
+        }
+        if (caller.kind === 'session' && rootTask.childSessionId) {
+          assertMonotonicPermissionCeiling(
+            targetSession.permissionCeiling,
+            caller.permissionCeiling,
+            `task '${taskId}'`
+          )
+        }
       }
     }
 

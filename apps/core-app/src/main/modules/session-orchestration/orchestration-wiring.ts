@@ -154,11 +154,13 @@ export interface WiredSessionOrchestrationRuntime {
  * L2 control-plane {@link OrchestrationCallerContext}. Never reads untrusted model input.
  */
 export function toSessionCallerContext(scope: SessionTokenScope): OrchestrationCallerContext {
+  const environmentId = scope.environmentId?.trim()
   return {
     kind: 'session',
     sessionId: scope.callerSessionId,
     runId: scope.callerRunId,
     runGroupId: scope.runGroupId,
+    ...(environmentId ? { environmentId } : {}),
     permissionCeiling: scope.permissionCeiling,
     hopDepth: scope.hopDepth
   }
@@ -1042,8 +1044,8 @@ export function wireSessionOrchestrationRuntime(
       )
     },
 
-    listProjects: async () => {
-      return await sessionOrchestration.sessionBus.listProjects()
+    listProjects: async (caller) => {
+      return await sessionOrchestration.sessionBus.listProjects(toSessionCallerContext(caller))
     },
 
     searchSessions: async (caller, input) => {

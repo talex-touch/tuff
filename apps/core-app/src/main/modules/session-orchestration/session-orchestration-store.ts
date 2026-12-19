@@ -183,6 +183,7 @@ export interface StoredSessionMessage {
 
 export interface SessionSearchFilter {
   projectId?: string | null
+  environmentId?: string
   includeSubagents?: boolean
   limit?: number
 }
@@ -1824,10 +1825,6 @@ export class SessionOrchestrationStore {
     if (filter.environmentId) {
       conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
     }
-    if (filter.titleContains?.trim()) {
-      const pattern = `%${escapeLikePattern(filter.titleContains.trim())}%`
-      conditions.push(sql`${conversations.title} LIKE ${pattern} ESCAPE '\\'`)
-    }
     if (filter.includeSubagents === false) {
       conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
     }
@@ -1951,6 +1948,9 @@ export class SessionOrchestrationStore {
           : eq(conversations.projectId, filter.projectId)
       )
     }
+    if (filter.environmentId) {
+      conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
+    }
     if (filter.includeSubagents !== true) {
       conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
     }
@@ -1970,9 +1970,21 @@ export class SessionOrchestrationStore {
 
   async listConversationMessages(
     sessionId: string,
-    checkpointSeq?: number
+    checkpointSeqOrOptions?: number | { checkpointSeq?: number; limitRecent?: number }
   ): Promise<StoredSessionMessage[]> {
     const db = this.requireDb()
+    const checkpointSeq =
+      typeof checkpointSeqOrOptions === 'number'
+        ? checkpointSeqOrOptions
+        : checkpointSeqOrOptions?.checkpointSeq
+    const limitRecent =
+      typeof checkpointSeqOrOptions === 'object' &&
+      checkpointSeqOrOptions !== null &&
+      typeof checkpointSeqOrOptions.limitRecent === 'number' &&
+      Number.isFinite(checkpointSeqOrOptions.limitRecent) &&
+      checkpointSeqOrOptions.limitRecent > 0
+        ? Math.min(500, Math.floor(checkpointSeqOrOptions.limitRecent))
+        : undefined
     const condition =
       typeof checkpointSeq === 'number' && Number.isFinite(checkpointSeq)
         ? and(
@@ -1981,11 +1993,21 @@ export class SessionOrchestrationStore {
           )
         : eq(conversationMessages.conversationId, sessionId)
 
-    const rows = await db
-      .select()
-      .from(conversationMessages)
-      .where(condition)
-      .orderBy(asc(conversationMessages.seq))
+    const rows =
+      limitRecent !== undefined
+        ? (
+            await db
+              .select()
+              .from(conversationMessages)
+              .where(condition)
+              .orderBy(desc(conversationMessages.seq))
+              .limit(limitRecent)
+          ).reverse()
+        : await db
+            .select()
+            .from(conversationMessages)
+            .where(condition)
+            .orderBy(asc(conversationMessages.seq))
 
     return rows.map((row) => ({
       id: row.id,
