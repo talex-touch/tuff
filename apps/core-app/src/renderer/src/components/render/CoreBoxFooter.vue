@@ -356,7 +356,12 @@ function handleFeedbackAction(): void {
         @mousedown.prevent
         @click="handleFeedbackAction"
       >
-        <i v-if="shownFeedback.action.icon" :class="shownFeedback.action.icon" aria-hidden="true" />
+        <TuffIcon
+          v-if="shownFeedback.action.icon"
+          :name="shownFeedback.action.icon"
+          :size="12"
+          aria-hidden="true"
+        />
         <span>{{ shownFeedback.action.label }}</span>
       </button>
       <button

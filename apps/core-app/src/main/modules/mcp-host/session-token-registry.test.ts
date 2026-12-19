@@ -239,9 +239,32 @@ describe('SessionTokenRegistry', () => {
     expect(turn2Verified?.signal.aborted).toBe(false)
     expect(registry.hasActiveTokens()).toBe(true)
 
+    // Overlapping resume while the token is ALREADY active MUST fail closed without aborting
+    // the active turn's AbortSignal or rebinding callerRunId.
+    expect(
+      registry.resumeTokenForRun(
+        issued.tokenId,
+        makeScope({
+          callerSessionId: 'sess-codex-pool',
+          callerRunId: 'run-turn-overlap',
+          permissionCeiling: 'workspace-write',
+          hopDepth: 1,
+          runGroupId: 'grp-pool',
+          environmentId: 'local'
+        })
+      )
+    ).toBeNull()
+    expect(turn2Verified?.signal.aborted).toBe(false)
+    expect(registry.verifyDetailed(issued.token)?.scope.callerRunId).toBe('run-turn-2')
+
+    // Ownership-checked suspend rejects a mismatched runId and accepts the owning runId.
+    expect(registry.suspendToken(issued.tokenId, 'run-turn-overlap')).toBe(false)
+    expect(turn2Verified?.signal.aborted).toBe(false)
+    expect(registry.suspendToken(issued.tokenId, 'run-turn-2')).toBe(true)
+    expect(turn2Verified?.signal.aborted).toBe(true)
+
     // Hard revoke permanently wipes digest and prevents future resume.
     issued.revoke()
-    expect(turn2Verified?.signal.aborted).toBe(true)
     expect(registry.hasRegisteredTokens()).toBe(false)
     expect(
       registry.resumeTokenForRun(

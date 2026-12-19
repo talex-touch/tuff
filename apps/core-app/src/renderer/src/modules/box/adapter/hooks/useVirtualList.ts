@@ -1,6 +1,16 @@
 import type { TuffItem } from '@talex-touch/utils'
 import type { TuffItemSection } from '@talex-touch/utils/core-box'
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  toValue,
+  watch,
+  type ComputedRef,
+  type MaybeRefOrGetter,
+  type Ref
+} from 'vue'
 
 export interface VirtualListEntry {
   item: TuffItem
@@ -22,7 +32,7 @@ export interface UseVirtualListOptions {
   /** Minimum visible rows rendered when viewport height has not been measured yet (e.g. initial frame or jsdom). */
   minVisibleCount?: number
   /** Threshold below which all items render directly without slicing. */
-  virtualizeThreshold?: number
+  virtualizeThreshold?: MaybeRefOrGetter<number>
 }
 
 export interface UseVirtualListReturn {
@@ -57,7 +67,7 @@ export function useVirtualList(options: UseVirtualListOptions): UseVirtualListRe
   const sectionHeaderHeight = options.sectionHeaderHeight ?? DEFAULT_SECTION_HEADER_HEIGHT
   const overscan = options.overscan ?? DEFAULT_OVERSCAN
   const minVisibleCount = options.minVisibleCount ?? DEFAULT_MIN_VISIBLE
-  const virtualizeThreshold = options.virtualizeThreshold ?? DEFAULT_VIRTUALIZE_THRESHOLD
+  const virtualizeThresholdOption = options.virtualizeThreshold ?? DEFAULT_VIRTUALIZE_THRESHOLD
 
   const scrollTop = ref(0)
   const viewportHeight = ref(0)
@@ -107,7 +117,9 @@ export function useVirtualList(options: UseVirtualListOptions): UseVirtualListRe
     return { offsets, heights, totalHeight: cursor }
   })
 
-  const isVirtualized = computed(() => options.items.value.length > virtualizeThreshold)
+  const isVirtualized = computed(
+    () => options.items.value.length > toValue(virtualizeThresholdOption)
+  )
 
   const range = computed(() => {
     const len = options.items.value.length

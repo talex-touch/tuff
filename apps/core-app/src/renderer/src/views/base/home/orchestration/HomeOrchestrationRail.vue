@@ -270,7 +270,7 @@ async function submitSteer(sessionId: string): Promise<void> {
     steerSubmitting.value = true
     try {
       const ok = await props.submitSteer({ sessionId, message })
-      if (ok) {
+      if (ok && steeringSessionId.value === sessionId && steerDraft.value.trim() === message) {
         steeringSessionId.value = null
         steerDraft.value = ''
       }

@@ -1,5 +1,5 @@
 <script setup lang="ts" name="LanguageSetup">
-import type { Component } from 'vue'
+import type { Component, Ref } from 'vue'
 import type { SupportedLanguage } from '~/modules/lang'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxCard } from '@talex-touch/tuffex/card'
@@ -20,6 +20,7 @@ import AccountDo from './AccountDo.vue'
 type StepFunction = (call: { comp: Component; rect?: { width: number; height: number } }) => void
 
 const step = inject<StepFunction>('step')!
+const beginnerLanguagePicked = inject<Ref<boolean>>('beginnerLanguagePicked', ref(false))
 const { t } = useI18n()
 const { currentLanguage, switchLanguage, setFollowSystemLanguage, getSystemLanguage } =
   useLanguage()
@@ -34,7 +35,7 @@ const isLanguageListVisible = ref(false)
  * 「首启是否已经走完」这个持久标志：设置里区分不出「没选过」和「选了跟随系统」（两者逐字相同），
  * 所以这里只能靠它分支。
  */
-const hasStoredChoice = appSetting?.beginner?.init === true
+const hasStoredChoice = appSetting?.beginner?.init === true || beginnerLanguagePicked.value
 const initialPreference = hasStoredChoice ? readLanguagePreference() : BOOT_LANGUAGE_PREFERENCE
 const followSystem = ref(initialPreference.followSystem)
 const selectedLanguage = ref<SupportedLanguage>(initialPreference.locale)
@@ -68,6 +69,7 @@ function handleCloseLanguageList(): void {
 
 async function handleSelectLanguage(lang: (typeof SUPPORTED_LANGUAGES)[number]): Promise<void> {
   selectedLanguage.value = lang.key
+  beginnerLanguagePicked.value = true
   const shouldFollowSystem = lang.key === systemLanguage.value
   followSystem.value = shouldFollowSystem
 
@@ -97,6 +99,7 @@ async function previewPendingLanguage(): Promise<void> {
 }
 
 async function handleNext(): Promise<void> {
+  beginnerLanguagePicked.value = true
   await setFollowSystemLanguage(followSystem.value)
 
   if (selectedLanguage.value !== currentLanguage.value) {
@@ -177,6 +180,7 @@ onUnmounted(() => {
         shadow="none"
         :radius="18"
         :padding="0"
+        style="--tx-border-color-light: var(--tx-color-primary)"
       >
         <div class="LanguageSetup-CurrentMain w-full flex items-center gap-2 pr-4">
           <span class="LanguageSetup-LangAvatar">{{ selectedLanguageIcon }}</span>
@@ -212,8 +216,8 @@ onUnmounted(() => {
             role="button"
             tabindex="0"
             @click="handleSelectLanguage(lang)"
-            @keydown.enter.prevent="handleSelectLanguage(lang)"
-            @keydown.space.prevent="handleSelectLanguage(lang)"
+            @keydown.enter.stop.prevent="handleSelectLanguage(lang)"
+            @keydown.space.stop.prevent="handleSelectLanguage(lang)"
           >
             <div class="LanguageSetup-OptionMain w-full">
               <span class="LanguageSetup-LangAvatar LanguageSetup-LangAvatar--small">
@@ -253,7 +257,17 @@ onUnmounted(() => {
 <style scoped lang="scss">
 .LanguageSetup-CurrentMain {
   border-radius: 16px;
-  border: 1px solid var(--tx-color-primary);
+}
+
+.LanguageSetup-CurrentCheck,
+.LanguageSetup-OptionCheck {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 0.82rem;
 }
 
 .LanguageSetup {
@@ -390,7 +404,6 @@ onUnmounted(() => {
   }
 
   &-OptionCheck {
-    font-size: 0.82rem;
     color: var(--tx-color-primary);
   }
 

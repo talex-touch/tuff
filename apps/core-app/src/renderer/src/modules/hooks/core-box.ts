@@ -4,6 +4,10 @@ import { useTuffTransport } from '@talex-touch/utils/transport'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { reactive } from 'vue'
 import { devLog } from '~/utils/dev-log'
+import {
+  resetCompositorFreezeOverride,
+  setCompositorFrozen
+} from '~/modules/platform/compositor-freeze'
 import { coreBoxSummonEvent } from '~/modules/box/adapter/hooks/summon-event'
 import { useStartupInfo } from './useStartupInfo'
 
@@ -84,6 +88,7 @@ try {
         }
       }
       document.body.classList.add('core-box', 'division-box')
+      resetCompositorFreezeOverride()
       return
     }
 
@@ -107,6 +112,8 @@ try {
     }
 
     if (show === true) {
+      // Unfreeze compositor BEFORE dispatching corebox:shown so reveal/entrance animations run on Frame 0.
+      setCompositorFrozen(false)
       // CoreBox.vue owns the input ref and performs the focus after its next render.
       window.dispatchEvent(new CustomEvent('corebox:shown'))
     }
@@ -126,6 +133,8 @@ try {
       document.body.classList.add('core-box')
     }
     if (payload.show === true) {
+      // Unfreeze compositor BEFORE dispatching corebox:shown so reveal/entrance animations run on Frame 0.
+      setCompositorFrozen(false)
       window.dispatchEvent(new CustomEvent('corebox:shown'))
     }
   })

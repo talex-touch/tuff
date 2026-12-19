@@ -11,15 +11,13 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import type { UserConfig } from 'electron-vite'
 import { build as esbuildBuild } from 'esbuild'
 import { build as viteBuild, type Alias, type Plugin } from 'vite'
-import type { IconifyJSON } from '@iconify/types'
-import { presetIcons, presetUno } from 'unocss'
 import Unocss from 'unocss/vite'
 import AutoImport from 'unplugin-auto-import/vite'
 import Components from 'unplugin-vue-components/vite'
 import VueSetupExtend from 'vite-plugin-vue-setup-extend'
 import generatorInformation from './generator-information'
-import { APP_DESTINATION_ICON_CLASSES } from './src/shared/app-destinations'
-import { BUILTIN_FLOW_TARGET_ICON_CLASSES } from './src/shared/flow-target-icons'
+import { buildIconAtlas } from './scripts/build-icon-atlas.mjs'
+import { createCoreBoxUnoConfig } from './uno.config'
 import { tuffexOnDemandStylePlugin } from '../../packages/tuffex/packages/script/build/on-demand-style-plugin'
 import type * as PiDesktopReuseLegal from './scripts/legal/pi-desktop-reuse-legal.cjs'
 
@@ -390,75 +388,87 @@ const piDesktopReuseLegal = (
   ) as typeof PiDesktopReuseLegal
 ).createPiDesktopReuseLegalCollector({ appRoot: __dirname })
 
-const COREBOX_UNO_BASE_SAFELIST = ['i-ri-apps-line']
-
-const COREBOX_EXTRA_ICON_CLASSES = Array.from(
-  new Set([
-    'i-carbon-app',
-    'i-carbon-folders',
-    'i-carbon-ibm-watsonx-code-assistant-for-z-validation-assistant',
-    'i-carbon-package-node',
-    'i-carbon-application',
-    'i-carbon-folder',
-    'i-ri-archive-line',
-    'i-ri-book-3-line',
-    'i-ri-close-line',
-    'i-ri-code-line',
-    'i-ri-cpu-line',
-    'i-ri-database-2-line',
-    'i-ri-english-input',
-    'i-ri-file-3-line',
-    'i-ri-file-line',
-    'i-ri-file-list-3-line',
-    'i-ri-file-text-line',
-    'i-ri-folder-line',
-    'i-ri-folder-warning-line',
-    'i-ri-global-line',
-    'i-ri-hashtag',
-    'i-ri-image-2-line',
-    'i-ri-information-line',
-    'i-ri-more-2-line',
-    'i-ri-music-2-line',
-    'i-ri-palette-line',
-    'i-ri-puzzle-line',
-    'i-ri-search-eye-line',
-    'i-ri-settings-3-line',
-    'i-ri-slideshow-line',
-    'i-ri-star-line',
-    'i-ri-table-line',
-    'i-ri-terminal-line',
-    'i-ri-video-line',
-    ...APP_DESTINATION_ICON_CLASSES,
-    ...BUILTIN_FLOW_TARGET_ICON_CLASSES
-  ])
-)
-
-function renderIconifyExtraCss(
-  iconClasses: readonly string[],
-  collections: Record<string, IconifyJSON>
-): string {
-  const rules: string[] = []
-  for (const cls of iconClasses) {
-    const match = /^i-(ri|carbon|simple-icons)-(.+)$/.exec(cls)
-    if (!match) continue
-    const [, prefix, name] = match
-    const set = collections[prefix]
-    const icon = set?.icons?.[name]
-    if (!icon?.body) continue
-    const width = icon.width ?? set.width ?? 24
-    const height = icon.height ?? set.height ?? 24
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${icon.body}</svg>`
-    const encoded = encodeURIComponent(svg)
-      .replace(/%20/g, ' ')
-      .replace(/%3D/g, '=')
-      .replace(/%3A/g, ':')
-      .replace(/%2F/g, '/')
-    const uri = `url("data:image/svg+xml;utf8,${encoded}")`
-    rules.push(
-      `.${cls}{--un-icon:${uri};-webkit-mask:var(--un-icon) no-repeat;mask:var(--un-icon) no-repeat;-webkit-mask-size:100% 100%;mask-size:100% 100%;background-color:currentColor;color:inherit;display:inline-block;width:1.2em;height:1.2em}`
-    )
+function buildIconAtlasPlugin(): Plugin {
+  return {
+    name: 'tuff:build-icon-atlas',
+    apply: 'build',
+    writeBundle() {
+      buildIconAtlas(path.join(__dirname, 'out', 'main', 'icon-atlas'))
+    }
   }
-  return rules.join('\n')
+}
+
+const COMPILED_ICON_GLOBAL_KEY = '__TUFF_COMPILED_ICON_CLASSES__'
+const COMPILED_ICON_BLOCK_RE = /([^{};@]+)\{([^}]*)\}/g
+const COMPILED_ICON_SELECTOR_RE = /^\.(i-(?:ri|carbon|simple-icons)-[a-z0-9-]+)$/
+const COMPILED_ICON_SVG_URI_RE = /--un-icon|data:image\/svg\+xml/i
+
+function appendLineBeforeSourceMap(source: string, statement: string): string {
+  const sourceMapIdx = source.lastIndexOf('\n//# sourceMappingURL=')
+  if (sourceMapIdx !== -1) {
+    return `${source.slice(0, sourceMapIdx)}\n${statement}${source.slice(sourceMapIdx)}`
+  }
+  const trailingNewline = source.endsWith('\n') ? '' : '\n'
+  return `${source}${trailingNewline}${statement}\n`
+}
+
+/**
+ * Extracts every global `.i-(ri|carbon|simple-icons)-*` glyph class actually emitted into this
+ * build's CSS assets by UnoCSS and appends a trailing `globalThis.__TUFF_COMPILED_ICON_CLASSES__`
+ * assignment on a new line before `//# sourceMappingURL=` in entry chunks (preserving all existing
+ * source-map line/column offsets).
+ *
+ * Packaged Electron windows load `file://` HTML with `webSecurity: true`, giving them an opaque
+ * origin where `document.styleSheets[i].cssRules` throws `SecurityError`. Without this manifest,
+ * `resolveCoreAppClassGlyph` would think zero CSS icons exist and push every built-in icon through
+ * IPC + Brotli decompression.
+ */
+function injectCompiledIconClassesPlugin(): Plugin {
+  return {
+    name: 'tuff:inject-compiled-icon-classes',
+    apply: 'build',
+    async writeBundle(options, bundle) {
+      if (!options.dir) return
+
+      const compiledClasses = new Set<string>()
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'asset' || !output.fileName.endsWith('.css')) continue
+        const cssPath = path.resolve(options.dir, output.fileName)
+        if (!existsSync(cssPath)) continue
+        const css = readFileSync(cssPath, 'utf8')
+        COMPILED_ICON_BLOCK_RE.lastIndex = 0
+        let blockMatch: RegExpExecArray | null
+        while ((blockMatch = COMPILED_ICON_BLOCK_RE.exec(css)) !== null) {
+          const selectorGroup = blockMatch[1]
+          const body = blockMatch[2]
+          if (!selectorGroup || !body || !selectorGroup.includes('.i-')) continue
+          if (!COMPILED_ICON_SVG_URI_RE.test(body)) continue
+          for (const rawSelector of selectorGroup.split(',')) {
+            const selectorMatch = COMPILED_ICON_SELECTOR_RE.exec(rawSelector.trim())
+            if (selectorMatch?.[1]) {
+              compiledClasses.add(selectorMatch[1])
+            }
+          }
+        }
+      }
+
+      const manifest = [...compiledClasses].sort().join(' ')
+      const assignment = `globalThis.${COMPILED_ICON_GLOBAL_KEY}=${JSON.stringify(manifest)};`
+
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk' || !output.isEntry) continue
+        const chunkPath = path.resolve(options.dir, output.fileName)
+        if (!existsSync(chunkPath)) continue
+        const source = readFileSync(chunkPath, 'utf8')
+        if (compiledClasses.size === 0) {
+          throw new Error(
+            `[tuff:inject-compiled-icon-classes] Extracted 0 compiled UnoCSS icon classes for entry ${output.fileName}.`
+          )
+        }
+        await writeFile(chunkPath, appendLineBeforeSourceMap(source, assignment), 'utf8')
+      }
+    }
+  }
 }
 
 function buildCoreBoxEntryPlugin(options: {
@@ -479,14 +489,8 @@ function buildCoreBoxEntryPlugin(options: {
     // out/renderer BEFORE piDesktopReuseLegal.plugin('renderer').closeBundle() hashes out/renderer
     // and seals the LGPL corresponding-source archive.
     async writeBundle() {
-      const localRequire = createRequire(import.meta.url)
-      const riIcons = localRequire('@iconify-json/ri/icons.json') as IconifyJSON
-      const simpleIcons = localRequire('@iconify-json/simple-icons/icons.json') as IconifyJSON
-      const carbonIcons = localRequire('@iconify-json/carbon/icons.json') as IconifyJSON
-
       const coreboxEntryDir = path.join(rendererPath, 'entries', 'corebox')
       const coreboxShimsDir = path.join(coreboxEntryDir, 'shims')
-      const coreboxUiDir = path.join(coreboxEntryDir, 'ui')
       const coreboxI18nShimPath = path.join(coreboxEntryDir, 'vue-i18n-shim.ts')
       const eventsShimPath = path.join(coreboxShimsDir, 'events-shim.ts')
       const transportShimPath = path.join(coreboxShimsDir, 'transport-shim.ts')
@@ -508,7 +512,6 @@ function buildCoreBoxEntryPlugin(options: {
         coreboxShimsDir,
         'corebox-result-list-loader-shim.ts'
       )
-      const flipLayoutLoaderShimPath = path.join(coreboxShimsDir, 'flip-layout-loader-shim.ts')
       const keyboardGridNavLoaderShimPath = path.join(
         coreboxShimsDir,
         'keyboard-grid-nav-loader-shim.ts'
@@ -520,10 +523,8 @@ function buildCoreBoxEntryPlugin(options: {
       const themeStyleShimPath = path.join(coreboxShimsDir, 'theme-style-shim.ts')
       const fileIndexMonitorShimPath = path.join(coreboxShimsDir, 'file-index-monitor-shim.ts')
       const batteryOptimizerShimPath = path.join(coreboxShimsDir, 'battery-optimizer-shim.ts')
-      const extraIconsLoaderShimPath = path.join(coreboxShimsDir, 'extra-icons-loader.ts')
       const boxItemsShimPath = path.join(coreboxShimsDir, 'box-items-shim.ts')
       const networkShimPath = path.join(coreboxShimsDir, 'network-shim.ts')
-      const emptyPlaceholderSvgPath = path.join(coreboxUiDir, 'empty-app-placeholder.svg')
 
       const pathRedirects = new Map<string, string>([
         [path.join(utilsRoot, 'transport', 'events', 'index.ts'), eventsShimPath],
@@ -570,10 +571,6 @@ function buildCoreBoxEntryPlugin(options: {
           visibilityClipboardLoaderShimPath
         ],
         [
-          path.join(rendererPath, 'modules', 'box', 'adapter', 'hooks', 'flip-layout-loader.ts'),
-          flipLayoutLoaderShimPath
-        ],
-        [
           path.join(
             rendererPath,
             'modules',
@@ -602,29 +599,24 @@ function buildCoreBoxEntryPlugin(options: {
           batteryOptimizerShimPath
         ],
         [
-          path.join(rendererPath, 'views', 'box', 'extra-icons-loader.ts'),
-          extraIconsLoaderShimPath
-        ],
-        [
           path.join(rendererPath, 'views', 'box', 'corebox-result-list-loader.ts'),
           resultListLoaderShimPath
         ],
-        [path.join(rendererPath, 'modules', 'box', 'item-sdk', 'index.ts'), boxItemsShimPath],
-        [
-          path.join(rendererPath, 'assets', 'svg', 'EmptyAppPlaceholder.svg'),
-          emptyPlaceholderSvgPath
-        ]
+        [path.join(rendererPath, 'modules', 'box', 'item-sdk', 'index.ts'), boxItemsShimPath]
       ])
-
-      const EXTRA_ICONS_VIRTUAL_ID = 'virtual:corebox-extra-icons.css'
-      const RESOLVED_EXTRA_ICONS_ID = `\0${EXTRA_ICONS_VIRTUAL_ID}`
 
       const coreboxSlimResolverPlugin: Plugin = {
         name: 'tuff-corebox-slim-resolver',
         enforce: 'pre',
         async resolveId(source, importer, resolveOptions) {
-          if (source === EXTRA_ICONS_VIRTUAL_ID) {
-            return RESOLVED_EXTRA_ICONS_ID
+          // Never pre-resolve UnoCSS virtual entries here, otherwise Vite invokes UnoCSS's
+          // `resolveId` twice and warns that `uno.css` was imported multiple times.
+          if (
+            source === 'uno.css' ||
+            source.startsWith('virtual:uno') ||
+            source.startsWith('uno:')
+          ) {
+            return null
           }
           const normalizedImporter = importer ? path.normalize(importer) : ''
           if (
@@ -649,16 +641,6 @@ function buildCoreBoxEntryPlugin(options: {
           const redirect = pathRedirects.get(path.normalize(cleanPath))
           if (redirect && path.normalize(importer ?? '') !== path.normalize(redirect)) {
             return redirect
-          }
-          return null
-        },
-        load(id) {
-          if (id === RESOLVED_EXTRA_ICONS_ID) {
-            return renderIconifyExtraCss(COREBOX_EXTRA_ICON_CLASSES, {
-              ri: riIcons,
-              carbon: carbonIcons,
-              'simple-icons': simpleIcons
-            })
           }
           return null
         }
@@ -699,30 +681,6 @@ function buildCoreBoxEntryPlugin(options: {
               find: /^@talex-touch\/utils$/,
               replacement: path.join(coreboxShimsDir, 'utils-core-shim.ts')
             },
-            {
-              find: /^@talex-touch\/tuffex\/icon$/,
-              replacement: path.join(coreboxUiDir, 'icon-entry.ts')
-            },
-            {
-              find: /^@talex-touch\/tuffex\/scroll$/,
-              replacement: path.join(coreboxUiDir, 'scroll-entry.ts')
-            },
-            {
-              find: /^@talex-touch\/tuffex\/divider$/,
-              replacement: path.join(coreboxUiDir, 'divider-entry.ts')
-            },
-            {
-              find: /^@talex-touch\/tuffex\/kbd$/,
-              replacement: path.join(coreboxUiDir, 'kbd-entry.ts')
-            },
-            {
-              find: /^@talex-touch\/tuffex\/status-hint$/,
-              replacement: path.join(coreboxUiDir, 'status-hint-entry.ts')
-            },
-            {
-              find: /^@talex-touch\/tuffex-fx\/prism-glow$/,
-              replacement: path.join(coreboxUiDir, 'prism-glow-entry.ts')
-            },
             { find: /^~\/modules\/storage\/app-storage$/, replacement: appStorageShimPath },
             { find: /^~\/modules\/storage\/theme-style$/, replacement: themeStyleShimPath },
             {
@@ -733,12 +691,7 @@ function buildCoreBoxEntryPlugin(options: {
               find: /^~\/modules\/hooks\/useBatteryOptimizer$/,
               replacement: batteryOptimizerShimPath
             },
-            { find: /^~\/views\/box\/extra-icons-loader$/, replacement: extraIconsLoaderShimPath },
             { find: /^~\/modules\/box\/item-sdk$/, replacement: boxItemsShimPath },
-            {
-              find: /^~\/assets\/svg\/EmptyAppPlaceholder\.svg$/,
-              replacement: emptyPlaceholderSvgPath
-            },
             ...options.aliases
           ]
         },
@@ -776,7 +729,13 @@ function buildCoreBoxEntryPlugin(options: {
                 'ev'
               ],
               moduleSideEffects(id) {
-                if (id.endsWith('.css') || id.endsWith('.scss') || id.endsWith('.sass')) {
+                const cleanId = id.split('?', 1)[0]
+                if (
+                  cleanId.endsWith('.css') ||
+                  cleanId.endsWith('.scss') ||
+                  cleanId.endsWith('.sass') ||
+                  id.includes('type=style')
+                ) {
                   return true
                 }
                 if (
@@ -801,44 +760,16 @@ function buildCoreBoxEntryPlugin(options: {
         plugins: [
           coreboxSlimResolverPlugin,
           ...options.tuffexDevPlugins,
+          tuffexOnDemandStylePlugin({ enabled: options.useTuffexDist }),
           vue(),
-          Unocss({
-            configFile: false,
-            safelist: COREBOX_UNO_BASE_SAFELIST,
-            content: {
-              pipeline: {
-                include: [
-                  /entries\/corebox\/.*\.(vue|ts|tsx)$/,
-                  /views\/box\/(CoreBox|CoreBoxShell|CoreBoxHeader|BoxInput|PrefixPart|PrefixIcon)\.(vue|ts|tsx)$/,
-                  /components\/render\/CoreBoxActionFeedback\.vue$/
-                ],
-                exclude: [/CoreBoxMetaDrawer\.vue/]
-              }
-            },
-            theme: {
-              colors: {
-                brand: {
-                  primary: '#409eff'
-                }
-              }
-            },
-            presets: [
-              presetUno({ dark: { dark: '.dark' }, preflight: 'on-demand' }),
-              presetIcons({
-                collections: {
-                  ri: () => riIcons,
-                  'simple-icons': () => simpleIcons,
-                  carbon: () => carbonIcons
-                }
-              })
-            ]
-          }),
+          Unocss(createCoreBoxUnoConfig()),
           vueJsx(),
           AutoImport({
             imports: ['vue'],
             dts: false
           }),
           filteredVueSetupExtend,
+          injectCompiledIconClassesPlugin(),
           piDesktopReuseLegal.supplementaryPlugin('renderer', {
             html: path.join(basePath, 'renderer', 'corebox.html')
           }),
@@ -939,6 +870,7 @@ export default defineConfig(({ command, mode }) => {
             'yaml'
           ]
         }),
+        buildIconAtlasPlugin(),
         piDesktopReuseLegal.plugin('main')
       ],
       resolve: {
@@ -1114,6 +1046,7 @@ export default defineConfig(({ command, mode }) => {
           runtimeOnly: false
         }),
         ...sentryRendererPlugins,
+        injectCompiledIconClassesPlugin(),
         piDesktopReuseLegal.plugin('renderer'),
         buildCoreBoxEntryPlugin({
           enabled: command === 'build',

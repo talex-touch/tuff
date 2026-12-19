@@ -5,6 +5,7 @@ import type {
   TuffDeclarativeSplitItem,
   TuffDeclarativeTabOption
 } from '@talex-touch/utils/core-box'
+import { TxIcon } from '@talex-touch/tuffex/icon'
 import {
   sanitizeDeclarativeIcon,
   sanitizeSplitDetail,
@@ -260,7 +261,7 @@ function handleListKeydown(event: KeyboardEvent): void {
               class="DeclarativeSplitDetail-RowIcon"
               aria-hidden="true"
             >
-              <i :class="item.icon.value" />
+              <TxIcon :icon="{ type: 'class', value: item.icon.value }" />
             </span>
             <span
               v-else-if="item.icon?.type === 'emoji'"

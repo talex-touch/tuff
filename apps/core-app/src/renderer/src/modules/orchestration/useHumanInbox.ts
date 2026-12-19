@@ -200,6 +200,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     return Math.max(serverPendingCount.value, localPending)
   })
 
+  let authoritativeCountSeq = 0
   let disposed = false
   let disposePush: (() => void) | null = null
 
@@ -250,8 +251,16 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     for (const incoming of snapshotItems) {
       const current = mergedById.get(incoming.id)
       const pushedAt = pushedAtSeqById.get(incoming.id) ?? 0
-      if (current && pushedAt > startedAtPushSeq && !shouldAcceptInboxItem(current, incoming)) {
-        continue
+      if (current && pushedAt > startedAtPushSeq) {
+        // Keep the live push unless the snapshot is strictly newer (e.g. settled a pending item or
+        // carries a strictly greater timestamp — protects same-ms push transitions).
+        const strictlyNewer =
+          (current.status === 'pending' && incoming.status !== 'pending') ||
+          (current.status === incoming.status &&
+            (incoming.resolvedAt ?? incoming.createdAt) > (current.resolvedAt ?? current.createdAt))
+        if (!strictlyNewer) {
+          continue
+        }
       }
       if (!current || shouldAcceptInboxItem(current, incoming)) {
         mergedById.set(incoming.id, incoming)
@@ -272,6 +281,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       Number.isFinite(payload.pendingCount)
     ) {
       serverPendingCount.value = Math.max(0, Math.floor(payload.pendingCount))
+      authoritativeCountSeq += 1
     }
   }
 
@@ -289,6 +299,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     if (disposed || !isEnabled.value) return
     const generation = ++refreshGeneration
     const startedAtPushSeq = pushSeq
+    loadingMore.value = false
     const isInitial = !hasLoadedOnce.value
     if (isInitial) {
       loading.value = true
@@ -326,6 +337,9 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
           : typeof result.pendingCount === 'number' && Number.isFinite(result.pendingCount)
             ? Math.max(0, Math.floor(result.pendingCount))
             : items.value.filter((item) => item.status === 'pending').length
+        if (!sessionId) {
+          authoritativeCountSeq += 1
+        }
       }
       hasLoadedOnce.value = true
     } catch (err) {
@@ -378,7 +392,9 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       error.value = message
       inboxLog.warn('Failed to load more human inbox items', message)
     } finally {
-      loadingMore.value = false
+      if (generation === refreshGeneration) {
+        loadingMore.value = false
+      }
     }
   }
 
@@ -399,12 +415,17 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       throw new Error('HUMAN_APPROVAL_REQUIRED')
     }
     const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().answerInboxQuestion(request)
       if (!disposed && result.item) {
         upsertItem(result.item)
-        if (wasPending && result.item.status !== 'pending') {
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
           decrementPendingCount(1)
         }
       }
@@ -422,12 +443,17 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       throw new Error('HUMAN_APPROVAL_REQUIRED')
     }
     const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.inboxItemId, true)
     try {
       const result = await getSdk().withdrawInboxQuestion(request)
       if (!disposed && result.item) {
         upsertItem(result.item)
-        if (wasPending && result.item.status !== 'pending') {
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
           decrementPendingCount(1)
         }
       }
@@ -442,6 +468,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   ): Promise<OrchestrationResolvePermissionApprovalResult> {
     const existing = items.value.find((entry) => entry.id === request.inboxItemId)
     const wasPending = existing?.status === 'pending'
+    const countSeqBefore = authoritativeCountSeq
     const sdk = getSdk()
     if (typeof sdk.resolvePermissionApproval !== 'function') {
       throw new Error('PERMISSION_APPROVAL_CHANNEL_UNAVAILABLE')
@@ -451,7 +478,11 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
       const result = await sdk.resolvePermissionApproval(request)
       if (!disposed && result.item) {
         upsertItem(result.item)
-        if (wasPending && result.item.status !== 'pending') {
+        if (
+          wasPending &&
+          result.item.status !== 'pending' &&
+          authoritativeCountSeq === countSeqBefore
+        ) {
           decrementPendingCount(1)
         }
       }
@@ -468,6 +499,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
     const wasPending = request.inboxItemId
       ? items.value.some((item) => item.id === request.inboxItemId && item.status === 'pending')
       : false
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(trackingId, true)
     try {
       const result = await getSdk().extendBudget(request)
@@ -480,7 +512,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
               : item
           )
         )
-        if (wasPending) {
+        if (wasPending && authoritativeCountSeq === countSeqBefore) {
           decrementPendingCount(1)
         }
       }
@@ -493,6 +525,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
   async function cancelTask(
     request: OrchestrationCancelTaskRequest
   ): Promise<OrchestrationCancelTaskResult> {
+    const countSeqBefore = authoritativeCountSeq
     setSubmitting(request.taskId, true)
     try {
       const result = await getSdk().cancelTask(request)
@@ -509,7 +542,7 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
             return item
           })
         )
-        if (transitioned > 0) {
+        if (transitioned > 0 && authoritativeCountSeq === countSeqBefore) {
           decrementPendingCount(transitioned)
         }
       }
@@ -521,6 +554,8 @@ export function useHumanInbox(options: UseHumanInboxOptions = {}): UseHumanInbox
 
   function resetState(): void {
     refreshGeneration += 1
+    pushSeq += 1
+    authoritativeCountSeq += 1
     pushedAtSeqById.clear()
     items.value = []
     serverPendingCount.value = null

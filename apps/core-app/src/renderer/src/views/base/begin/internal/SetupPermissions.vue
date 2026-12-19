@@ -3,7 +3,7 @@ import { TxButton } from '@talex-touch/tuffex/button'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
 import { appSettingOriginData } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { AppEvents, StorageEvents } from '@talex-touch/utils/transport/events'
+import { AppEvents } from '@talex-touch/utils/transport/events'
 import type { Component } from 'vue'
 import { computed, inject, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,7 +19,7 @@ import Done from './Done.vue'
 type StepFunction = (
   call: { comp: Component; rect?: { width: number; height: number } },
   dataAction?: () => void
-) => void
+) => void | Promise<void>
 
 const { t } = useI18n()
 const step: StepFunction = inject('step')!
@@ -131,11 +131,6 @@ async function updateAutoStart(value: boolean): Promise<void> {
   settings.value.autoStart = value
   appSetting.setup.autoStart = value
   try {
-    await transport.send(StorageEvents.app.save, {
-      key: 'app.autoStart',
-      content: JSON.stringify(value),
-      clear: false
-    })
     await transport.send(AppEvents.system.autoStartUpdate, value)
   } catch (error) {
     setupPermissionsLog.error('Failed to update autoStart', error)
@@ -147,11 +142,6 @@ async function updateShowTray(value: boolean): Promise<void> {
   settings.value.showTray = value
   appSetting.setup.showTray = value
   try {
-    await transport.send(StorageEvents.app.save, {
-      key: 'app.setup.showTray',
-      content: JSON.stringify(value),
-      clear: false
-    })
     await transport.send(AppEvents.system.traySettingsUpdate, { showTray: value })
   } catch (error) {
     setupPermissionsLog.error('Failed to update showTray', error)
@@ -165,12 +155,12 @@ async function updateShowTray(value: boolean): Promise<void> {
  * would strand the user on this screen forever, and `beginner.init` (which admits CoreBox and
  * search) is written one step later in Done. Skipping is therefore a first-class outcome.
  */
-function advance(): void {
+async function advance(): Promise<void> {
   if (isContinuing.value) return
   isContinuing.value = true
 
   try {
-    step(
+    await step(
       {
         comp: Done
       },
@@ -202,7 +192,7 @@ function advance(): void {
 /** One primary action per screen: it resolves the permission while blocked, then advances. */
 async function handlePrimaryAction(): Promise<void> {
   if (isGranted.value) {
-    advance()
+    await advance()
     return
   }
 

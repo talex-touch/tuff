@@ -134,7 +134,11 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
   private mode: AgentToolPermissionMode = 'review'
   private pending = new Map<
     string,
-    (decision: ConfirmationDecision, reason?: AgentToolConfirmSettlementReason) => void
+    (
+      decision: ConfirmationDecision,
+      reason?: AgentToolConfirmSettlementReason,
+      broadcastReason?: AgentToolConfirmSettlementReason
+    ) => void
   >()
   private readonly confirmationObservers = new Set<ToolConfirmationObserver>()
   /**
@@ -202,11 +206,19 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
    * and the Human Inbox drawer passthrough. Returns `false` if the request already timed out,
    * cancelled, or was answered elsewhere.
    */
-  resolveConfirmation(requestId: string, decision: ConfirmationDecision): boolean {
+  resolveConfirmation(
+    requestId: string,
+    decision: ConfirmationDecision,
+    options?: { notifyRenderer?: boolean }
+  ): boolean {
     const settle = this.pending.get(requestId)
     if (!settle) return false
     this.pending.delete(requestId)
-    settle({ approved: decision.approved === true, remember: decision.remember === true })
+    settle(
+      { approved: decision.approved === true, remember: decision.remember === true },
+      undefined,
+      options?.notifyRenderer ? 'answered' : undefined
+    )
     return true
   }
 
@@ -235,8 +247,10 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
    */
   requestConfirmation(
     request: Omit<ConfirmationRequest, 'callId'>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    options?: { requireExplicitConfirmation?: boolean }
   ): Promise<ConfirmationDecision> {
+    const requireExplicitConfirmation = options?.requireExplicitConfirmation === true
     if (!this.runtimeTransport) {
       this.notifyConfirmationObservers((observer) =>
         observer.onConfirmationSurfaceUnavailable?.({
@@ -252,7 +266,7 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
     // This path is for callers from outside the app, which cannot know whether
     // the prompt is on screen — the local agent starts its calls from the
     // conversation that renders it, so only this caller needs the check.
-    if (this.mode !== 'full' && !this.confirmationSurfaceMounted) {
+    if ((this.mode !== 'full' || requireExplicitConfirmation) && !this.confirmationSurfaceMounted) {
       this.notifyConfirmationObservers((observer) =>
         observer.onConfirmationSurfaceUnavailable?.({
           tool: request.tool,
@@ -266,7 +280,7 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         'The confirmation prompt is not on screen; open the Tuff home conversation and try again'
       )
     }
-    return this.askConfirmation(this.runtimeTransport, request, signal)
+    return this.askConfirmation(this.runtimeTransport, request, signal, requireExplicitConfirmation)
   }
 
   private runtimeTransport: {
@@ -291,13 +305,16 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
   private async askConfirmation(
     runtimeTransport: { broadcast: (event: unknown, payload: unknown) => unknown },
     request: Omit<ConfirmationRequest, 'callId'>,
-    signal: AbortSignal
+    signal: AbortSignal,
+    requireExplicitConfirmation = false
   ): Promise<ConfirmationDecision> {
     if (signal.aborted) return { approved: false, remember: false }
     // Read per call, so a mode change lands on the next call only: requests
     // already waiting in `this.pending` still need the user's answer rather
     // than being settled retroactively by the switch.
-    if (this.mode === 'full') {
+    // A stricter per-run policy (`requireExplicitConfirmation`) always bypasses
+    // the global `full` standing grant so narrower session ceilings stay enforced.
+    if (this.mode === 'full' && !requireExplicitConfirmation) {
       // Never remembered: the standing grant lives in the mode, so switching
       // back to review restores the prompt for every tool.
       return { approved: true, remember: false }
@@ -324,7 +341,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
       }
       const settle = (
         decision: ConfirmationDecision,
-        reason?: AgentToolConfirmSettlementReason
+        reason?: AgentToolConfirmSettlementReason,
+        broadcastReason?: AgentToolConfirmSettlementReason
       ): void => {
         if (settled) return
         settled = true
@@ -334,7 +352,8 @@ export class ToolGatewayModule extends BaseModule<TalexEvents> {
         this.notifyConfirmationObservers((observer) =>
           observer.onConfirmationSettled?.({ requestId, decision, reason })
         )
-        if (reason) notifySettlement(reason)
+        const terminalBroadcast = broadcastReason ?? reason
+        if (terminalBroadcast) notifySettlement(terminalBroadcast)
         resolveDecision(decision)
       }
       const onAbort = (): void => {

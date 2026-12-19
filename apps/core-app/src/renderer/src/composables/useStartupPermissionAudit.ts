@@ -1,11 +1,8 @@
 import { useTuffTransport } from '@talex-touch/utils/transport'
-import { StorageEvents } from '@talex-touch/utils/transport/events'
 import { appSettings } from '@talex-touch/utils/renderer/storage'
-import { StorageList } from '@talex-touch/utils'
 import { toast } from 'vue-sonner'
 import { useI18n } from 'vue-i18n'
-import { toRaw } from 'vue'
-import { appSetting } from '~/modules/storage/app-storage'
+import { appSetting, appSettingStore } from '~/modules/storage/app-storage'
 import {
   createRequiredFileAccessRootKey,
   resolveRequiredFileAccessStatus,
@@ -34,7 +31,11 @@ export function useStartupPermissionAudit() {
     auditStarted = true
 
     await appSettings.whenHydrated()
+    // Do not run the startup audit while first-run onboarding is active: writing APP_SETTING from
+    // the background during onboarding races with the wizard and can bump server storage versions.
+    if (!appSetting?.beginner?.init) return
     await delay(STARTUP_PERMISSION_AUDIT_DELAY_MS)
+    if (!appSetting?.beginner?.init) return
     const auditStartupInfo = await ensureStartupInfo().catch(() => startupInfo.value)
 
     const missing: string[] = []
@@ -74,11 +75,9 @@ export function useStartupPermissionAudit() {
         }
       }
 
-      await transport.send(StorageEvents.app.save, {
-        key: StorageList.APP_SETTING,
-        value: toRaw(appSetting),
-        clear: false
-      })
+      if (typeof appSettingStore?.saveToRemote === 'function') {
+        await appSettingStore.saveToRemote({ force: true })
+      }
 
       if (missing.length > 0 && appSetting?.beginner?.init) {
         toast.warning(

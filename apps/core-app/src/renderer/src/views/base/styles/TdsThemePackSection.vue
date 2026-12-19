@@ -82,6 +82,45 @@ function getPatternLabel(pattern: TdsThemeCanvasPattern | undefined): string {
   }
 }
 
+function getCanvasPatternClass(pattern: TdsThemeCanvasPattern | undefined): string {
+  switch (pattern) {
+    case 'none':
+      return 'TdsThemePack-Preview--none'
+    case 'grid':
+      return 'TdsThemePack-Preview--grid'
+    case 'paper-grain':
+      return 'TdsThemePack-Preview--paper-grain'
+    case 'dots':
+    default:
+      return 'TdsThemePack-Preview--dots'
+  }
+}
+
+function getPreviewStyle(pack: TdsThemePack): Record<string, string> {
+  const light = pack.tokens.light
+  const dark = pack.tokens.dark
+  const fallbackLight = TDS_DEFAULT_THEME_PACK.tokens.light
+  const fallbackDark = TDS_DEFAULT_THEME_PACK.tokens.dark
+  return {
+    '--tp-l-bg': light.bg ?? fallbackLight.bg!,
+    '--tp-l-surface': light.surface ?? fallbackLight.surface!,
+    '--tp-l-surface-2': light.surface2 ?? fallbackLight.surface2!,
+    '--tp-l-border': light.border ?? fallbackLight.border!,
+    '--tp-l-text': light.textPrimary ?? fallbackLight.textPrimary!,
+    '--tp-l-subtext': light.textSecondary ?? fallbackLight.textSecondary!,
+    '--tp-l-primary': light.primary ?? fallbackLight.primary!,
+    '--tp-l-on-primary': light.onPrimary ?? fallbackLight.onPrimary!,
+    '--tp-d-bg': dark.bg ?? fallbackDark.bg!,
+    '--tp-d-surface': dark.surface ?? fallbackDark.surface!,
+    '--tp-d-surface-2': dark.surface2 ?? fallbackDark.surface2!,
+    '--tp-d-border': dark.border ?? fallbackDark.border!,
+    '--tp-d-text': dark.textPrimary ?? fallbackDark.textPrimary!,
+    '--tp-d-subtext': dark.textSecondary ?? fallbackDark.textSecondary!,
+    '--tp-d-primary': dark.primary ?? fallbackDark.primary!,
+    '--tp-d-on-primary': dark.onPrimary ?? fallbackDark.onPrimary!
+  }
+}
+
 function getLightSwatches(pack: TdsThemePack): string[] {
   const light = pack.tokens.light
   const fallback = TDS_DEFAULT_THEME_PACK.tokens.light
@@ -218,24 +257,91 @@ function handleRemoveCustom(id: string): void {
             :data-testid="`tds-theme-pack-card-${pack.meta.id}`"
             @click="handleSelectPack(pack)"
           >
-            <div class="TdsThemePack-CardTop">
-              <div class="TdsThemePack-SwatchRow" aria-hidden="true">
-                <span
-                  v-for="(color, index) in getLightSwatches(pack)"
-                  :key="`light-${index}`"
-                  class="TdsThemePack-SwatchDot"
-                  :style="{ backgroundColor: color }"
-                />
-                <span class="TdsThemePack-SwatchDivider" />
-                <span
-                  v-for="(color, index) in getDarkSwatches(pack)"
-                  :key="`dark-${index}`"
-                  class="TdsThemePack-SwatchDot TdsThemePack-SwatchDot--dark"
-                  :style="{ backgroundColor: color }"
-                />
+            <!-- Miniature live split Light / Dark preview stage driven by the pack's own tokens -->
+            <div
+              class="TdsThemePack-Preview"
+              :class="getCanvasPatternClass(pack.surface?.canvasPattern)"
+              :style="getPreviewStyle(pack)"
+              aria-hidden="true"
+            >
+              <div class="TdsThemePack-PreviewHalf TdsThemePack-PreviewHalf--light">
+                <div class="TdsThemePack-MiniWindow TdsThemePack-MiniWindow--light">
+                  <div class="TdsThemePack-MiniBar">
+                    <span class="TdsThemePack-MiniAccentDot" />
+                    <span class="TdsThemePack-MiniQuery" />
+                  </div>
+                  <div class="TdsThemePack-MiniRow TdsThemePack-MiniRow--selected">
+                    <span class="TdsThemePack-MiniIcon" />
+                    <span class="TdsThemePack-MiniLine" />
+                  </div>
+                  <div class="TdsThemePack-MiniRow">
+                    <span class="TdsThemePack-MiniIcon TdsThemePack-MiniIcon--subtle" />
+                    <span class="TdsThemePack-MiniLine TdsThemePack-MiniLine--short" />
+                  </div>
+                </div>
               </div>
 
-              <div class="TdsThemePack-Badges">
+              <div class="TdsThemePack-PreviewHalf TdsThemePack-PreviewHalf--dark">
+                <div class="TdsThemePack-MiniWindow TdsThemePack-MiniWindow--dark">
+                  <div class="TdsThemePack-MiniBar">
+                    <span class="TdsThemePack-MiniAccentDot" />
+                    <span class="TdsThemePack-MiniQuery" />
+                  </div>
+                  <div class="TdsThemePack-MiniRow TdsThemePack-MiniRow--selected">
+                    <span class="TdsThemePack-MiniIcon" />
+                    <span class="TdsThemePack-MiniLine" />
+                  </div>
+                  <div class="TdsThemePack-MiniRow">
+                    <span class="TdsThemePack-MiniIcon TdsThemePack-MiniIcon--subtle" />
+                    <span class="TdsThemePack-MiniLine TdsThemePack-MiniLine--short" />
+                  </div>
+                </div>
+              </div>
+
+              <span
+                v-if="isPackActive(pack)"
+                class="TdsThemePack-ActiveMark"
+                :aria-label="t('themeStyle.tdsPack.active', 'Active')"
+              >
+                <span class="i-ri-check-line" aria-hidden="true" />
+              </span>
+            </div>
+
+            <div class="TdsThemePack-CardBody">
+              <div class="TdsThemePack-CardHead">
+                <span class="TdsThemePack-CardTitle">{{ getPackName(pack) }}</span>
+                <span class="TdsThemePack-MetaTag">
+                  {{ getPatternLabel(pack.surface?.canvasPattern) }}
+                  <span aria-hidden="true">·</span>
+                  {{
+                    pack.meta.builtIn
+                      ? t('themeStyle.tdsPack.builtIn', 'Built-in')
+                      : t('themeStyle.tdsPack.custom', 'Custom')
+                  }}
+                </span>
+              </div>
+
+              <p v-if="getPackDescription(pack)" class="TdsThemePack-CardDesc">
+                {{ getPackDescription(pack) }}
+              </p>
+
+              <div class="TdsThemePack-CardFoot">
+                <div class="TdsThemePack-SwatchRow" aria-hidden="true">
+                  <span
+                    v-for="(color, index) in getLightSwatches(pack)"
+                    :key="`light-${index}`"
+                    class="TdsThemePack-SwatchDot"
+                    :style="{ backgroundColor: color }"
+                  />
+                  <span class="TdsThemePack-SwatchDivider" />
+                  <span
+                    v-for="(color, index) in getDarkSwatches(pack)"
+                    :key="`dark-${index}`"
+                    class="TdsThemePack-SwatchDot TdsThemePack-SwatchDot--dark"
+                    :style="{ backgroundColor: color }"
+                  />
+                </div>
+
                 <span
                   class="TdsThemePack-AaBadge"
                   :title="t('themeStyle.tdsPack.wcagTooltip', 'WCAG 2.1 AA contrast verified')"
@@ -243,35 +349,7 @@ function handleRemoveCustom(id: string): void {
                   <span class="i-ri-shield-check-line" aria-hidden="true" />
                   <span>{{ t('themeStyle.tdsPack.wcagBadge', 'AA') }}</span>
                 </span>
-                <span
-                  v-if="isPackActive(pack)"
-                  class="TdsThemePack-ActiveMark"
-                  :aria-label="t('themeStyle.tdsPack.active', 'Active')"
-                >
-                  <span class="i-ri-check-line" aria-hidden="true" />
-                </span>
               </div>
-            </div>
-
-            <div class="TdsThemePack-CardMeta">
-              <div class="TdsThemePack-CardTitle">{{ getPackName(pack) }}</div>
-              <p v-if="getPackDescription(pack)" class="TdsThemePack-CardDesc">
-                {{ getPackDescription(pack) }}
-              </p>
-            </div>
-
-            <div class="TdsThemePack-CardFoot">
-              <span class="TdsThemePack-FootItem">
-                {{ getPatternLabel(pack.surface?.canvasPattern) }}
-              </span>
-              <span class="TdsThemePack-FootDot" aria-hidden="true">·</span>
-              <span class="TdsThemePack-FootItem">
-                {{
-                  pack.meta.builtIn
-                    ? t('themeStyle.tdsPack.builtIn', 'Built-in')
-                    : t('themeStyle.tdsPack.custom', 'Custom')
-                }}
-              </span>
             </div>
           </button>
 
@@ -289,33 +367,37 @@ function handleRemoveCustom(id: string): void {
         </div>
       </div>
 
-      <div class="TdsThemePack-Actions">
-        <TxButton
-          variant="bare"
-          native-type="button"
-          class="TdsThemePack-ActionBtn"
-          data-testid="tds-theme-pack-import-toggle"
-          @click="toggleImportPanel"
-        >
-          <span class="i-ri-upload-2-line" aria-hidden="true" />
-          <span>{{ t('themeStyle.tdsPack.importJson', 'Import JSON') }}</span>
-        </TxButton>
+      <div class="TdsThemePack-Toolbar">
+        <div class="TdsThemePack-Actions">
+          <TxButton
+            variant="bare"
+            native-type="button"
+            class="TdsThemePack-ActionBtn"
+            :class="{ 'is-open': importPanelOpen }"
+            data-testid="tds-theme-pack-import-toggle"
+            @click="toggleImportPanel"
+          >
+            <span class="i-ri-upload-2-line" aria-hidden="true" />
+            <span>{{ t('themeStyle.tdsPack.importJson', 'Import JSON') }}</span>
+          </TxButton>
+
+          <TxButton
+            variant="bare"
+            native-type="button"
+            class="TdsThemePack-ActionBtn"
+            :class="{ 'is-open': Boolean(exportedJson) }"
+            data-testid="tds-theme-pack-export-btn"
+            @click="handleExportJson"
+          >
+            <span class="i-ri-download-2-line" aria-hidden="true" />
+            <span>{{ t('themeStyle.tdsPack.exportJson', 'Export JSON') }}</span>
+          </TxButton>
+        </div>
 
         <TxButton
           variant="bare"
           native-type="button"
-          class="TdsThemePack-ActionBtn"
-          data-testid="tds-theme-pack-export-btn"
-          @click="handleExportJson"
-        >
-          <span class="i-ri-download-2-line" aria-hidden="true" />
-          <span>{{ t('themeStyle.tdsPack.exportJson', 'Export JSON') }}</span>
-        </TxButton>
-
-        <TxButton
-          variant="bare"
-          native-type="button"
-          class="TdsThemePack-ActionBtn"
+          class="TdsThemePack-ActionBtn TdsThemePack-ResetBtn"
           :disabled="isDefaultActive"
           data-testid="tds-theme-pack-reset-btn"
           @click="handleResetPack"
@@ -449,22 +531,30 @@ function handleRemoveCustom(id: string): void {
 
 .TdsThemePack-Grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--shell-space-3);
+}
+
+@media (max-width: 540px) {
+  .TdsThemePack-Grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .TdsThemePack-CardSlot {
   position: relative;
   display: flex;
+  min-width: 0;
 }
 
 .TdsThemePack-Card {
   appearance: none;
   display: flex;
   flex-direction: column;
-  gap: var(--shell-space-2);
   width: 100%;
-  padding: 12px 14px;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
   border: 1px solid var(--shell-border);
   border-radius: var(--shell-radius-md);
   background: var(--shell-surface);
@@ -511,10 +601,310 @@ function handleRemoveCustom(id: string): void {
   }
 }
 
+.TdsThemePack-Preview {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  height: 82px;
+  border-bottom: 1px solid var(--shell-border);
+  overflow: hidden;
+}
+
+.TdsThemePack-PreviewHalf {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 10px 8px;
+  overflow: hidden;
+}
+
+.TdsThemePack-PreviewHalf--light {
+  background-color: var(--tp-l-bg);
+  border-right: 1px solid var(--tp-l-border);
+}
+
+.TdsThemePack-PreviewHalf--dark {
+  background-color: var(--tp-d-bg);
+}
+
+.TdsThemePack-Preview--dots .TdsThemePack-PreviewHalf--light {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tp-l-border) 80%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 9px 9px;
+}
+
+.TdsThemePack-Preview--dots .TdsThemePack-PreviewHalf--dark {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tp-d-border) 75%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 9px 9px;
+}
+
+.TdsThemePack-Preview--grid .TdsThemePack-PreviewHalf--light {
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--tp-l-border) 65%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--tp-l-border) 65%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 12px 12px;
+}
+
+.TdsThemePack-Preview--grid .TdsThemePack-PreviewHalf--dark {
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--tp-d-border) 65%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--tp-d-border) 65%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 12px 12px;
+}
+
+.TdsThemePack-Preview--paper-grain .TdsThemePack-PreviewHalf--light {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--tp-l-border) 28%, transparent) 0 1px,
+    transparent 1px 6px
+  );
+}
+
+.TdsThemePack-Preview--paper-grain .TdsThemePack-PreviewHalf--dark {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--tp-d-border) 28%, transparent) 0 1px,
+    transparent 1px 6px
+  );
+}
+
+.TdsThemePack-MiniWindow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  max-width: 124px;
+  padding: 6px;
+  border-radius: 7px;
+  box-sizing: border-box;
+}
+
+.TdsThemePack-MiniWindow--light {
+  background: var(--tp-l-surface);
+  border: 1px solid var(--tp-l-border);
+  --tp-win-surface-2: var(--tp-l-surface-2);
+  --tp-win-text: var(--tp-l-text);
+  --tp-win-subtext: var(--tp-l-subtext);
+  --tp-win-primary: var(--tp-l-primary);
+  --tp-win-on-primary: var(--tp-l-on-primary);
+}
+
+.TdsThemePack-MiniWindow--dark {
+  background: var(--tp-d-surface);
+  border: 1px solid var(--tp-d-border);
+  --tp-win-surface-2: var(--tp-d-surface-2);
+  --tp-win-text: var(--tp-d-text);
+  --tp-win-subtext: var(--tp-d-subtext);
+  --tp-win-primary: var(--tp-d-primary);
+  --tp-win-on-primary: var(--tp-d-on-primary);
+}
+
+.TdsThemePack-MiniBar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: var(--tp-win-surface-2);
+}
+
+.TdsThemePack-MiniAccentDot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--shell-radius-full);
+  background: var(--tp-win-primary);
+  flex-shrink: 0;
+}
+
+.TdsThemePack-MiniQuery {
+  width: 58%;
+  height: 4px;
+  border-radius: var(--shell-radius-full);
+  background: color-mix(in srgb, var(--tp-win-subtext) 48%, transparent);
+}
+
+.TdsThemePack-MiniRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+
+.TdsThemePack-MiniRow--selected {
+  background: color-mix(in srgb, var(--tp-win-primary) 16%, transparent);
+}
+
+.TdsThemePack-MiniIcon {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--tp-win-primary);
+  flex-shrink: 0;
+}
+
+.TdsThemePack-MiniIcon--subtle {
+  background: color-mix(in srgb, var(--tp-win-subtext) 55%, transparent);
+}
+
+.TdsThemePack-MiniLine {
+  width: 72%;
+  height: 4px;
+  border-radius: var(--shell-radius-full);
+  background: color-mix(in srgb, var(--tp-win-text) 78%, transparent);
+}
+
+.TdsThemePack-MiniLine--short {
+  width: 48%;
+  background: color-mix(in srgb, var(--tp-win-subtext) 58%, transparent);
+}
+
+.TdsThemePack-ActiveMark {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-primary);
+  color: var(--shell-on-primary);
+  box-shadow: 0 1px 4px var(--shell-shadow);
+  font-size: var(--shell-fs-sm);
+}
+
+.TdsThemePack-CardBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 6px;
+  padding: 11px 13px 12px;
+}
+
+.TdsThemePack-CardHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.TdsThemePack-CardTitle {
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-body);
+  font-weight: var(--shell-font-weight-semibold);
+  line-height: 1.3;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.TdsThemePack-MetaTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.2;
+}
+
+.TdsThemePack-CardDesc {
+  margin: 0;
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-sm);
+  line-height: 1.45;
+  text-wrap: pretty;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.TdsThemePack-CardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.TdsThemePack-SwatchRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.TdsThemePack-SwatchDot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--shell-radius-full);
+  box-shadow: inset 0 0 0 1px var(--shell-border-strong);
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.TdsThemePack-SwatchDot--dark {
+  width: 10px;
+  height: 10px;
+}
+
+.TdsThemePack-SwatchDivider {
+  width: 1px;
+  height: 10px;
+  margin: 0 2px;
+  background: var(--shell-border-strong);
+}
+
+.TdsThemePack-AaBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-full);
+  background: var(--shell-bg);
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-medium);
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+
+  > .i-ri-shield-check-line {
+    color: var(--shell-success);
+  }
+}
+
 .TdsThemePack-RemoveBtn {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
+  top: 8px;
+  left: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -540,115 +930,18 @@ function handleRemoveCustom(id: string): void {
   }
 }
 
-.TdsThemePack-CardTop {
+.TdsThemePack-Toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--shell-space-2);
-}
-
-.TdsThemePack-SwatchRow {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  border: 1px solid var(--shell-border);
-  border-radius: var(--shell-radius-full);
-  background: var(--shell-bg);
-}
-
-.TdsThemePack-SwatchDot {
-  width: 13px;
-  height: 13px;
-  border-radius: var(--shell-radius-full);
-  box-shadow: inset 0 0 0 1px var(--shell-border-strong);
-  box-sizing: border-box;
-  flex-shrink: 0;
-}
-
-.TdsThemePack-SwatchDot--dark {
-  width: 11px;
-  height: 11px;
-}
-
-.TdsThemePack-SwatchDivider {
-  width: 1px;
-  height: 12px;
-  margin: 0 2px;
-  background: var(--shell-border);
-}
-
-.TdsThemePack-Badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.TdsThemePack-AaBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border: 1px solid var(--shell-success-border);
-  border-radius: var(--shell-radius-sm);
-  background: var(--shell-success-soft);
-  color: var(--shell-success);
-  font-size: var(--shell-fs-caption);
-  font-weight: var(--shell-font-weight-semibold);
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-}
-
-.TdsThemePack-ActiveMark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--shell-radius-full);
-  background: var(--shell-primary);
-  color: var(--shell-on-primary);
-  font-size: var(--shell-fs-sm);
-}
-
-.TdsThemePack-CardMeta {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.TdsThemePack-CardTitle {
-  color: var(--shell-text-primary);
-  font-size: var(--shell-fs-body);
-  font-weight: var(--shell-font-weight-semibold);
-  line-height: 1.35;
-}
-
-.TdsThemePack-CardDesc {
-  margin: 0;
-  color: var(--shell-text-secondary);
-  font-size: var(--shell-fs-sm);
-  line-height: 1.45;
-  text-wrap: pretty;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.TdsThemePack-CardFoot {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: auto;
-  padding-top: 2px;
-  color: var(--shell-text-secondary);
-  font-size: var(--shell-fs-caption);
-  line-height: 1.2;
+  padding-top: var(--shell-space-2);
+  border-top: 1px solid var(--shell-border);
 }
 
 .TdsThemePack-Actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--shell-space-2);
@@ -658,19 +951,25 @@ function handleRemoveCustom(id: string): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border: 1px solid var(--shell-border-strong);
+  padding: 5px 11px;
+  border: 1px solid var(--shell-border);
   border-radius: var(--shell-radius-sm);
-  background: var(--shell-bg);
+  background: var(--shell-surface);
   color: var(--shell-text-regular);
   font-size: var(--shell-fs-sm);
   font-weight: var(--shell-font-weight-medium);
   cursor: pointer;
 
   &:hover:not(:disabled) {
-    border-color: var(--shell-text-secondary);
+    border-color: var(--shell-border-strong);
     color: var(--shell-text-primary);
-    background: var(--shell-surface);
+    background: var(--shell-surface-2);
+  }
+
+  &.is-open {
+    border-color: var(--shell-primary-border);
+    background: var(--shell-primary-soft);
+    color: var(--shell-primary);
   }
 
   &:focus-visible {
@@ -682,6 +981,10 @@ function handleRemoveCustom(id: string): void {
     opacity: 0.45;
     cursor: not-allowed;
   }
+}
+
+.TdsThemePack-ResetBtn {
+  background: transparent;
 }
 
 .TdsThemePack-ActionBtn--primary {

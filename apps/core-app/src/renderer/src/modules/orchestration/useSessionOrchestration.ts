@@ -195,8 +195,8 @@ export function useSessionOrchestration(
     if (disposed || !isEnabled.value) return
     const next = payload.session
     if (!next?.sessionId) return
-    pushSeq += 1
     if (payload.reason === 'removed' || !matchesSessionScope(next)) {
+      pushSeq += 1
       removedSessionSeq.set(next.sessionId, pushSeq)
       sessionPushSeq.set(next.sessionId, pushSeq)
       sessions.value = sessions.value.filter((entry) => entry.sessionId !== next.sessionId)
@@ -207,6 +207,7 @@ export function useSessionOrchestration(
     if (existing && next.updatedAt < existing.updatedAt) {
       return
     }
+    pushSeq += 1
     removedSessionSeq.delete(next.sessionId)
     sessionPushSeq.set(next.sessionId, pushSeq)
     if (existingIndex >= 0) {
@@ -282,7 +283,9 @@ export function useSessionOrchestration(
         continue
       }
       const existing = merged.get(id)
-      if (existing && existing.updatedAt > item.updatedAt) {
+      // Every entry already in `merged` arrived via live push after `startedAtPushSeq`, so keep it
+      // unless the snapshot carries a strictly newer timestamp (protects same-ms transitions).
+      if (existing && existing.updatedAt >= item.updatedAt) {
         continue
       }
       merged.set(id, item)

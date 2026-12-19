@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(),
+  saveDurable: vi.fn(),
   toastError: vi.fn(),
   loggerWarn: vi.fn(),
   loggerError: vi.fn(),
@@ -29,7 +30,8 @@ vi.mock('vue-sonner', () => ({
 }))
 
 vi.mock('~/modules/storage/app-storage', () => ({
-  appSetting: mocks.appSetting
+  appSetting: mocks.appSetting,
+  appSettingStore: { saveDurable: mocks.saveDurable }
 }))
 
 vi.mock('~/utils/renderer-log', () => ({
@@ -62,5 +64,29 @@ describe('useFileAccessPermission openSettings', () => {
 
     expect(mocks.loggerWarn).not.toHaveBeenCalled()
     expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('persists requested file access through appSettingStore instead of raw storage IPC', async () => {
+    mocks.send.mockResolvedValueOnce([
+      {
+        id: 'desktop',
+        label: 'Desktop',
+        path: '/Users/tester/Desktop',
+        required: true,
+        purpose: 'file-index',
+        status: 'granted',
+        canRequest: true
+      }
+    ])
+    mocks.saveDurable.mockResolvedValueOnce({ success: true, version: 1 })
+
+    await useFileAccessPermission().request()
+
+    expect(mocks.saveDurable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        setup: expect.objectContaining({ fileAccess: true })
+      })
+    )
+    expect(mocks.send).toHaveBeenCalledTimes(1)
   })
 })

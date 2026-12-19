@@ -1,8 +1,11 @@
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import carbonIcons from '@iconify-json/carbon/icons.json'
-import ri from '@iconify-json/ri/icons.json'
-import simpleIcons from '@iconify-json/simple-icons/icons.json'
 import type { IconifyJSON } from '@iconify/types'
+
+const nodeRequire = createRequire(import.meta.url)
+const carbonIcons = nodeRequire('@iconify-json/carbon/icons.json') as IconifyJSON
+const ri = nodeRequire('@iconify-json/ri/icons.json') as IconifyJSON
+const simpleIcons = nodeRequire('@iconify-json/simple-icons/icons.json') as IconifyJSON
 import {
   defineConfig,
   presetAttributify,
@@ -39,6 +42,43 @@ const COREBOX_ACTION_ICONS = [
   'i-carbon-app',
   'i-carbon-folders',
   'i-ri-apps-line'
+]
+
+/**
+ * Source-badge icon classes returned by `renderer/src/components/render/sourceMeta.ts`
+ * and rendered via raw `<i :class="sourceMeta.icon" />` in `BoxItem.vue` and `CoreBoxFooter.vue`.
+ * Dynamic plugin/destination/flow icons rendered through `<TxIcon>` resolve via the runtime
+ * Brotli Icon Atlas (`app:icon:resolve-glyph`) and do not need build-time CSS safelisting.
+ */
+const COREBOX_SOURCE_BADGE_ICONS = [
+  'i-ri-apps-line',
+  'i-ri-puzzle-line',
+  'i-ri-file-3-line',
+  'i-ri-terminal-line',
+  'i-ri-global-line',
+  'i-ri-database-2-line',
+  'i-ri-cpu-line',
+  'i-ri-star-line',
+  'i-ri-settings-3-line',
+  'i-ri-hashtag'
+]
+
+/**
+ * Recommendation badge icon classes generated in main (`recommendation-presentation.ts`)
+ * and rendered inside `BoxGridItem.vue` and `ItemSubtitle.vue`. Safelisted so empty-state
+ * recommendations paint at Frame 0 with zero IPC.
+ */
+const COREBOX_RECOMMENDATION_BADGE_ICONS = [
+  'i-ri-lightbulb-line',
+  'i-ri-fire-line',
+  'i-ri-time-line',
+  'i-ri-history-line',
+  'i-ri-apps-2-line',
+  'i-ri-line-chart-line',
+  'i-ri-sparkling-line',
+  'i-ri-download-2-line',
+  'i-ri-file-add-line',
+  'i-ri-pushpin-line'
 ]
 
 /** Sidebar icons from `renderer/src/modules/settings/categories.ts`. */
@@ -98,6 +138,61 @@ const MARKDOWN_EDITOR_ICONS_MODULE = fileURLToPath(
   new URL('../../packages/tuffex-editors/src/markdown-editor/src/toolbar-icons.ts', import.meta.url)
 )
 
+const SHARED_THEME = {
+  colors: {
+    brand: {
+      primary: '#409eff'
+    }
+  }
+}
+
+const SHARED_ICON_COLLECTIONS = {
+  ri: () => ri as IconifyJSON,
+  'simple-icons': () => simpleIcons as IconifyJSON,
+  carbon: () => carbonIcons as IconifyJSON
+}
+
+function createSharedPresets() {
+  return [
+    presetUno({
+      dark: {
+        dark: '.dark'
+      }
+    }),
+    presetAttributify(),
+    presetIcons({
+      collections: SHARED_ICON_COLLECTIONS
+    })
+  ]
+}
+
+const SHARED_TRANSFORMERS = [transformerAttributifyJsx()]
+
+/**
+ * Single-source-of-truth UnoCSS config for the dedicated `corebox.html` build.
+ *
+ * Shares the exact same theme, presets (`presetUno`, `presetAttributify`, `presetIcons`), icon
+ * collections, and transformers as the default MainWindow config, and relies on Rollup's real
+ * transitive module graph (no brittle `content.pipeline.include` allowlist). Only `safelist` is
+ * scoped so CoreBox avoids MainWindow-only settings/store/markdown/AI-provider CSS icon bloat
+ * while dynamic `<TxIcon>` classes resolve universally via the runtime Icon Atlas.
+ */
+export function createCoreBoxUnoConfig() {
+  return defineConfig({
+    configFile: false,
+    safelist: Array.from(
+      new Set([
+        ...COREBOX_ACTION_ICONS,
+        ...COREBOX_SOURCE_BADGE_ICONS,
+        ...COREBOX_RECOMMENDATION_BADGE_ICONS
+      ])
+    ),
+    theme: SHARED_THEME,
+    presets: createSharedPresets(),
+    transformers: SHARED_TRANSFORMERS
+  })
+}
+
 export default defineConfig({
   // The dev server watches only the config file itself. Without this, a new icon in the table
   // would stay an empty box until the next restart, which is the same defect one step removed.
@@ -116,6 +211,8 @@ export default defineConfig({
   ],
   safelist: [
     ...COREBOX_ACTION_ICONS,
+    ...COREBOX_SOURCE_BADGE_ICONS,
+    ...COREBOX_RECOMMENDATION_BADGE_ICONS,
     ...SETTINGS_CATEGORY_ICONS,
     // AI provider icons: the same trap, in `renderer/src/modules/intelligence/provider-icons.ts`.
     // Imported rather than copied so the list cannot drift; that module has only type-level
@@ -160,27 +257,7 @@ export default defineConfig({
     // TxMarkdownEditor slash-menu, callout, and prompt icons (Carbon).
     ...MARKDOWN_EDITOR_ICON_CLASSES
   ],
-  theme: {
-    colors: {
-      brand: {
-        primary: '#409eff'
-      }
-    }
-  },
-  presets: [
-    presetUno({
-      dark: {
-        dark: '.dark'
-      }
-    }),
-    presetAttributify(),
-    presetIcons({
-      collections: {
-        ri: () => ri as IconifyJSON,
-        'simple-icons': () => simpleIcons as IconifyJSON,
-        carbon: () => carbonIcons as IconifyJSON
-      }
-    })
-  ],
-  transformers: [transformerAttributifyJsx()]
+  theme: SHARED_THEME,
+  presets: createSharedPresets(),
+  transformers: SHARED_TRANSFORMERS
 })

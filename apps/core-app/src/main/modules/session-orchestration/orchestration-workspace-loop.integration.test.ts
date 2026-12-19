@@ -44,6 +44,7 @@ let tmpDir: string
 let repoDir: string
 let scheduledWrites: Promise<void> = Promise.resolve()
 let executeWorkspaceHandler: (call: CapturedWorkspaceCall) => Promise<AiOrchestratorRunRecord>
+let cancelRunHandler: ((runId: string) => void) | null = null
 
 vi.mock('../database', () => ({ databaseModule: { getDb: () => db, getClient: () => client } }))
 vi.mock('../../db/db-write', () => ({
@@ -165,8 +166,14 @@ vi.mock('../ai/ai-cli-orchestrator', () => ({
     ) => executeWorkspaceHandler({ request, workspace, options }),
     syncRunSteers: () => false,
     appendRunSteer: () => false,
-    cancel: () => true,
-    cancelPersistedRun: async () => true,
+    cancel: (runId: string) => {
+      cancelRunHandler?.(runId)
+      return true
+    },
+    cancelPersistedRun: async (runId: string) => {
+      cancelRunHandler?.(runId)
+      return true
+    },
     getRun: async () => null,
     subscribeExternalCliState: () => () => undefined,
     getExternalCliState: () => null,
@@ -198,9 +205,10 @@ async function initTempGitRepo(baseDir: string): Promise<string> {
   await execFileAsync('git', ['init', '-b', 'main', dir])
   await execFileAsync('git', ['-C', dir, 'config', 'user.email', 'test@tuff.local'])
   await execFileAsync('git', ['-C', dir, 'config', 'user.name', 'Tuff Test'])
+  await execFileAsync('git', ['-C', dir, 'config', 'commit.gpgsign', 'false'])
   await writeFile(join(dir, 'README.md'), '# test repo\n', 'utf8')
   await execFileAsync('git', ['-C', dir, 'add', '.'])
-  await execFileAsync('git', ['-C', dir, 'commit', '-m', 'init'])
+  await execFileAsync('git', ['-C', dir, 'commit', '--no-gpg-sign', '-m', 'init'])
   return await realpath(dir)
 }
 
@@ -280,10 +288,14 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
   })
 
   afterEach(async () => {
-    wired?.dispose()
-    wired = null
-    await runner?.close()
-    runner = null
+    try {
+      wired?.dispose()
+      wired = null
+      await runner?.close()
+      runner = null
+    } finally {
+      cancelRunHandler = null
+    }
     await sessionOrchestration?.onDestroy()
     sessionOrchestration = null
     await mcpHost?.onDestroy()
@@ -396,6 +408,7 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
     let delegatedTaskIds: string[] = []
     let workerBWorktreePath: string | null = null
     let workerBLeaseRunId: string | null = null
+    const leadDelegated = Promise.withResolvers<void>()
     const parentWakeupCompleted = Promise.withResolvers<void>()
 
     executeWorkspaceHandler = async (call) => {
@@ -458,6 +471,7 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
         const leaseB = sessionB?.worktreeId ? worktreeManager!.getLease(sessionB.worktreeId) : null
         workerBWorktreePath = leaseB?.worktreePath ? await realpath(leaseB.worktreePath) : null
         workerBLeaseRunId = leaseB?.runId ?? null
+        leadDelegated.resolve()
         output = 'Delegated two worker tasks; waiting for completion.'
       } else if (
         call.workspace.conversationId === parentSessionId &&
@@ -465,8 +479,10 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
       ) {
         output = 'Synthesized final answer: API audit clean and Codex worktree refactor passed.'
       } else if (call.request.profileId === 'profile:cli:codex') {
+        await leadDelegated.promise
         output = 'Codex worker finished refactor in worktree.'
       } else {
+        await leadDelegated.promise
         output = 'Pi worker finished API audit.'
       }
 
@@ -579,5 +595,250 @@ describe('SessionOrchestration + ConversationWorkspaceRunner unified product loo
       expect(CANONICAL_WORKSPACE_STATUSES.has(row.status)).toBe(true)
       expect(row.activeTurnId).toBeNull()
     }
+  })
+
+  it('cancels dispatched DAG task on workspace stop, prefers explicit cwd, and discards orphaned orchestrated queue entries on restart', async () => {
+    const customCwd = await realpath(tmpDir)
+    const workerStarted = Promise.withResolvers<string>()
+    const capturedCwds: Array<{ conversationId: string; cwd?: string }> = []
+
+    runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined,
+      autoResumeOnStartup: false
+    })
+    sessionOrchestration = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-cancel'),
+      isEnabled: () => true,
+      autoWire: false
+    })
+    mcpHost = new McpHostModule({
+      internalPort: 0,
+      isSessionOrchestrationEnabled: () => true
+    })
+    worktreeManager = new GitWorktreeManager({
+      baseDir: join(tmpDir, 'worktrees-cancel')
+    })
+
+    const profilesList: AiAgentProfile[] = [
+      {
+        id: 'default-pi',
+        name: 'Default Pi',
+        runtimeProvider: 'pi-core',
+        description: 'Built-in Pi',
+        allowedToolIds: ['file.read'],
+        enabledSkillIds: [],
+        modelPreference: [],
+        permissionPolicy: { mode: 'preauthorized', allowedPermissions: ['read', 'write'] },
+        timeoutMs: 60_000,
+        enabled: true,
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ]
+
+    wired = wireSessionOrchestrationRuntime({
+      sessionOrchestration,
+      mcpHost,
+      aiOrchestrator: {
+        executeOrchestrated: async () => {
+          throw new Error('Legacy executeOrchestrated should not run')
+        },
+        syncRunSteers: () => false,
+        appendRunSteer: () => false,
+        cancelRun: async () => true,
+        listProfiles: async () => profilesList,
+        setOrchestrationBridge: () => undefined
+      },
+      toolGateway: {
+        registerConfirmationObserver: () => () => undefined,
+        getRuntimeConfig: () =>
+          ({ token: 'gw-test-token', enabled: true, port: 0, url: '' }) as never
+      },
+      worktreeManager,
+      workspaceRunner: runner,
+      requireWorkspaceRunner: true,
+      getDb: () => db
+    })
+
+    const parentSessionId = 'conv-lead-cancel'
+    const runGroupId = `rg_${parentSessionId}`
+    await sessionOrchestration.store.ensureSessionRecord({
+      sessionId: parentSessionId,
+      title: 'Lead Cancel Test',
+      projectId: null,
+      role: 'lead',
+      rootRunGroupId: runGroupId,
+      executorProfileId: 'default-pi',
+      executorKind: 'pi-core',
+      permissionCeiling: 'workspace-write',
+      state: 'idle'
+    })
+
+    const cancelledRunResolvers = new Map<string, () => void>()
+    const alreadyCancelledRunIds = new Set<string>()
+    cancelRunHandler = (runId) => {
+      alreadyCancelledRunIds.add(runId)
+      cancelledRunResolvers.get(runId)?.()
+    }
+
+    executeWorkspaceHandler = async (call) => {
+      capturedCwds.push({
+        conversationId: call.workspace.conversationId,
+        cwd: call.request.cwd
+      })
+      const runId = call.options?.runId ?? 'run-cancel'
+      await call.workspace.onRunCreated?.({
+        id: runId,
+        profileId: call.request.profileId,
+        updatedAt: Date.now()
+      } as never)
+      if (call.workspace.conversationId !== parentSessionId) {
+        workerStarted.resolve(call.workspace.conversationId)
+        if (!alreadyCancelledRunIds.has(runId)) {
+          await new Promise<void>((resolveWait) => {
+            cancelledRunResolvers.set(runId, resolveWait)
+          })
+        }
+        const cancelledRecord: AiOrchestratorRunRecord = {
+          id: runId,
+          sessionId: call.workspace.conversationId,
+          objective: call.request.objective,
+          profileId: call.request.profileId ?? 'default-pi',
+          runtimeProvider: 'pi-core',
+          cwd: call.request.cwd ?? customCwd,
+          status: 'cancelled',
+          output: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          completedAt: Date.now()
+        }
+        await call.workspace.onRunResult?.(cancelledRecord)
+        return cancelledRecord
+      }
+      const record: AiOrchestratorRunRecord = {
+        id: runId,
+        sessionId: call.workspace.conversationId,
+        objective: call.request.objective,
+        profileId: call.request.profileId ?? 'default-pi',
+        runtimeProvider: 'pi-core',
+        cwd: call.request.cwd ?? customCwd,
+        status: 'completed',
+        output: 'Parent woken after worker cancellation.',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        completedAt: Date.now()
+      }
+      await call.workspace.onRunResult?.(record)
+      return record
+    }
+
+    // 1. Delegate a projectless worker with an explicit cwd outside the default workspace root.
+    const delegated = await sessionOrchestration.taskDag.delegateTask(
+      {
+        kind: 'session',
+        sessionId: parentSessionId,
+        runGroupId,
+        permissionCeiling: 'workspace-write',
+        hopDepth: 0
+      },
+      {
+        objective: 'Long-running worker to be stopped from workspace UI',
+        executorProfileId: 'default-pi',
+        cwd: customCwd,
+        projectId: null
+      }
+    )
+
+    const workerSessionId = await workerStarted.promise
+    // Verify explicit cwd took precedence over default workspace root (repoDir).
+    expect(capturedCwds.find((entry) => entry.conversationId === workerSessionId)?.cwd).toBe(
+      customCwd
+    )
+
+    // Pause/stop the worker directly via workspace runner (as the user clicking Stop in UI).
+    await runner.pause(workerSessionId)
+    await wired.waitForIdle()
+
+    // The dispatched DAG task must settle as cancelled (not stay stuck in dispatched).
+    const settledTask = await sessionOrchestration.store.getTask(delegated.taskId)
+    expect(settledTask?.status).toBe('cancelled')
+
+    // 2. Verify startup auto-resume drops orphaned orchestrated queue entries instead of running them.
+    const queuedConvId = 'conv-orphaned-orch'
+    await runner.submitOrchestratedTurn({
+      conversationId: queuedConvId,
+      title: 'Orphaned Orchestrated Turn',
+      projectId: null,
+      prompt: 'Should never auto-resume as ordinary turn',
+      profileId: 'default-pi',
+      cwd: customCwd,
+      mode: 'queue',
+      runId: 'orch-orphan-1',
+      orchestrationScope: {
+        callerSessionId: queuedConvId,
+        permissionCeiling: 'read-only',
+        hopDepth: 1,
+        runGroupId,
+        environmentId: 'local'
+      }
+    })
+    // Wait briefly so the initial workspace row exists, then shut down runner cleanly while cancelRunHandler is still active.
+    const wsRows = await db.select().from(schema.conversationWorkspaces)
+    const orphanRow = wsRows.find((r) => r.conversationId === queuedConvId)
+    expect(orphanRow).toBeDefined()
+    await runner.close()
+    runner = null
+    cancelRunHandler = null
+    const { eq } = await import('drizzle-orm')
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({
+        status: 'idle',
+        activeTurnId: null
+      })
+      .where(eq(schema.conversationWorkspaces.conversationId, queuedConvId))
+    await db.insert(schema.conversationQueuedInputs).values({
+      id: 'crash-orphaned-orch-turn',
+      conversationId: queuedConvId,
+      inputJson: JSON.stringify({
+        id: 'crash-orphaned-orch-turn',
+        conversationId: queuedConvId,
+        text: 'Crash-orphaned orchestrated turn',
+        projectId: null,
+        settings: { mode: 'agent', profileId: 'default-pi' },
+        createdAt: Date.now(),
+        orchestrated: true
+      }),
+      inputHash: 'hash-crash-orphaned-orch',
+      priority: null,
+      position: 0,
+      createdAt: Date.now()
+    })
+
+    let restartedExecutions = 0
+    executeWorkspaceHandler = async () => {
+      restartedExecutions += 1
+      throw new Error('Orphaned orchestrated turn must not auto-resume on startup')
+    }
+
+    const restartedRunner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined,
+      autoResumeOnStartup: true
+    })
+    runner = restartedRunner
+    const recovery = await restartedRunner.recoverOnStartup()
+    expect(recovery.resumedQueues).not.toContain(queuedConvId)
+    expect(restartedExecutions).toBe(0)
+    const remainingQueued = await db
+      .select()
+      .from(schema.conversationQueuedInputs)
+      .where(eq(schema.conversationQueuedInputs.conversationId, queuedConvId))
+    expect(remainingQueued).toHaveLength(0)
   })
 })

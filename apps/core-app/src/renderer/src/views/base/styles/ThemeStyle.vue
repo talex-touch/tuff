@@ -280,6 +280,50 @@ watchEffect(() => {
  */
 const THEME_MODE_MAP: ThemeMode[] = ['light', 'dark', 'auto'] as ThemeMode[]
 
+const colorStyleOptions = computed(() => [
+  { value: 0, label: t('themeStyle.lightStyle'), icon: 'i-ri-sun-line' },
+  { value: 1, label: t('themeStyle.darkStyle'), icon: 'i-ri-moon-line' },
+  { value: 2, label: t('themeStyle.followSystem'), icon: 'i-ri-computer-line' }
+])
+
+const colorStyleButtonRefs = ref<Array<HTMLButtonElement | null>>([])
+
+function setColorStyleButtonRef(el: unknown, index: number): void {
+  colorStyleButtonRefs.value[index] = el instanceof HTMLButtonElement ? el : null
+}
+
+function handleColorStyleKeydown(event: KeyboardEvent, currentIndex: number): void {
+  const options = colorStyleOptions.value
+  const total = options.length
+  if (total === 0) return
+
+  let nextIndex: number | null = null
+  switch (event.key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+      nextIndex = (currentIndex + 1) % total
+      break
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      nextIndex = (currentIndex - 1 + total) % total
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = total - 1
+      break
+    default:
+      return
+  }
+
+  event.preventDefault()
+  const targetOption = options[nextIndex]
+  if (!targetOption) return
+  colorStyleButtonRefs.value[nextIndex]?.focus()
+  handleThemeChange(targetOption.value, event)
+}
+
 function handleThemeChange(value: string | number, event?: Event): void {
   const mode = typeof value === 'number' ? (THEME_MODE_MAP[value] ?? value) : value
   if (event instanceof MouseEvent) {
@@ -535,22 +579,34 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
         :name="t('themeStyle.personalized')"
         :description="t('themeStyle.personalizedDesc')"
       >
-        <TuffBlockSelect
-          v-model="styleValue"
+        <TuffBlockSlot
           :title="t('themeStyle.colorStyle')"
           :description="t('themeStyle.colorStyleDesc')"
-          @change="handleThemeChange"
         >
-          <TxSelectItem :value="0">
-            {{ t('themeStyle.lightStyle') }}
-          </TxSelectItem>
-          <TxSelectItem :value="1">
-            {{ t('themeStyle.darkStyle') }}
-          </TxSelectItem>
-          <TxSelectItem :value="2">
-            {{ t('themeStyle.followSystem') }}
-          </TxSelectItem>
-        </TuffBlockSelect>
+          <div
+            class="ThemeStyle-Segment"
+            role="radiogroup"
+            :aria-label="t('themeStyle.colorStyle')"
+            data-testid="theme-style-color-segment"
+          >
+            <button
+              v-for="(opt, index) in colorStyleOptions"
+              :key="opt.value"
+              :ref="(el) => setColorStyleButtonRef(el, index)"
+              type="button"
+              role="radio"
+              class="ThemeStyle-SegmentItem"
+              :class="{ 'is-active': styleValue === opt.value }"
+              :aria-checked="styleValue === opt.value"
+              :tabindex="styleValue === opt.value ? 0 : -1"
+              @click="handleThemeChange(opt.value, $event)"
+              @keydown="handleColorStyleKeydown($event, index)"
+            >
+              <span :class="opt.icon" aria-hidden="true" />
+              <span>{{ opt.label }}</span>
+            </button>
+          </div>
+        </TuffBlockSlot>
 
         <TuffBlockSelect
           v-model="bgSourceValue"
@@ -913,9 +969,54 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
   color: var(--shell-text-muted);
 }
 
+.ThemeStyle-Segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-md);
+  background: var(--shell-surface-2);
+}
+
+.ThemeStyle-SegmentItem {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--shell-radius-md) - 3px);
+  background: transparent;
+  color: var(--shell-text-regular);
+  font-size: var(--shell-fs-sm);
+  font-weight: var(--shell-font-weight-medium);
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+
+  &:hover:not(.is-active) {
+    color: var(--shell-text-primary);
+    background: var(--shell-surface);
+  }
+
+  &.is-active {
+    border-color: var(--shell-border);
+    background: var(--shell-bg);
+    color: var(--shell-text-primary);
+    font-weight: var(--shell-font-weight-semibold);
+    box-shadow: 0 1px 2px var(--shell-shadow);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-primary);
+    outline-offset: 1px;
+  }
+}
+
 /**
- * Artboard `E0C1Zz` · 窗口模糊 / 窗口透明度: a fixed-width track with the current value pinned
- * to its right, so a column of slider rows reads as one aligned stack.
+ * Artboard `E0C1Zz` · 窗口模糊 / 窗口透明度: a fixed-width track with a recessed tabular readout
+ * pinned to its right, so a column of slider rows reads as one aligned stack.
  */
 .ThemeStyle-Slider {
   display: flex;
@@ -924,17 +1025,22 @@ const bgSaving = computed(() => appSettings.savingState?.value ?? false)
 }
 
 .ThemeStyle-SliderTrack {
-  width: 160px;
+  width: 176px;
 }
 
 .ThemeStyle-SliderValue {
-  /* 46 is the artboard's column; a `30 min` reading is allowed to widen it rather than clip. */
-  min-width: 46px;
+  min-width: 50px;
+  padding: 2px 8px;
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-radius-sm);
+  background: var(--shell-surface-2);
   white-space: nowrap;
-  text-align: right;
-  color: var(--shell-text-secondary);
-  font-size: var(--shell-fs-body);
+  text-align: center;
+  color: var(--shell-text-primary);
+  font-size: var(--shell-fs-caption);
+  font-weight: var(--shell-font-weight-medium);
   font-variant-numeric: tabular-nums;
+  line-height: 1.4;
 }
 
 /** Rows whose description is a filesystem path: one line, clipped, never a three-line wrap. */

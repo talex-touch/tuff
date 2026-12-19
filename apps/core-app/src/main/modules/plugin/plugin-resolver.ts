@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fse from 'fs-extra'
 import { isSafePathSegment } from '@talex-touch/utils/common/utils/safe-path'
+import { invalidateLocalFilePolicyCache } from '../../utils/local-file-policy'
 import { createLogger } from '../../utils/logger'
 import { extractTgzSafely } from './npm-tarball-inspector'
 import { pluginModule } from './plugin-module'
@@ -323,9 +324,11 @@ export class PluginResolver {
         }
       }
 
-      // Phase 3: Atomic rename from staging -> target, then load (and re-enable if previously enabled).
+      // Phase 3: Atomic rename from staging -> target, invalidate cached plugin resource roots,
+      // then load (and re-enable if previously enabled).
       await fse.move(stagingDir, _target)
       swappedTarget = true
+      invalidateLocalFilePolicyCache()
 
       const manager = pluginModule.pluginManager!
       const loaded = await manager.loadPlugin(manifest.name)

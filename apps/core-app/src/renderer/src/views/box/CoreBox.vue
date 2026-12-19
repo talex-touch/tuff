@@ -26,8 +26,11 @@ import {
   watch
 } from 'vue'
 import { TxScroll } from '@talex-touch/tuffex/scroll'
+import { TxBaseSurface } from '@talex-touch/tuffex-fx/base-surface'
 
 import { useRendererPlatform } from '~/modules/platform/renderer-platform'
+import { isCompositorFrozen } from '~/modules/platform/compositor-freeze'
+import BoxGrid from '~/components/render/BoxGrid.vue'
 import type { TuffContainerLayout } from '@talex-touch/utils'
 import type { CoreBoxPluginUiStatePayload } from '~/modules/plugin/plugin-declarative-ui-events'
 import { coreBoxPluginUiStateEvent } from '~/modules/plugin/plugin-declarative-ui-events'
@@ -50,7 +53,6 @@ import { useMetaPanelState } from '../../modules/box/meta-actions/meta-panel-fil
 import CoreBoxHeader from './CoreBoxHeader.vue'
 import { CoreBoxResultList, TuffItemAddon } from './corebox-result-list-loader'
 import { resolveCoreBoxCompletionDisplay } from './completion-display'
-import { ensureCoreBoxExtraIcons } from './extra-icons-loader'
 import { devLog } from '~/utils/dev-log'
 import { useI18n } from 'vue-i18n'
 import type { PluginEntityActionId } from '../../../../shared/plugin-entity'
@@ -129,9 +131,6 @@ const CoreBoxRender = defineAsyncComponent(() =>
 )
 const CoreBoxMetaDrawer = defineAsyncComponent(() =>
   import('./CoreBoxMetaDrawer.vue').then((m) => m.default)
-)
-const BoxGrid = defineAsyncComponent(() =>
-  import('~/components/render/BoxGrid.vue').then((m) => m.default)
 )
 const PluginEmptyState = defineAsyncComponent(() =>
   import('~/components/render/PluginEmptyState.vue').then((m) => m.default)
@@ -660,6 +659,15 @@ watch(res, (newRes) => {
     resWatchTimerId = null
   }
 
+  // Do not start entrance stagger timers while the hidden window compositor is frozen (e.g. cold
+  // boot warm-up recommendations), otherwise animations stay paused while the clear timer expires.
+  if (isCompositorFrozen.value) {
+    renderedItemIds.value = new Set(currentIds)
+    newItemIds.value = new Set()
+    lastResultIds = currentIds
+    return
+  }
+
   if (isFullRefresh && currentIds.size > 0) {
     renderedItemIds.value = new Set(currentIds)
     newItemIds.value = new Set(currentIds)
@@ -893,7 +901,6 @@ const inlineMetaRequest = shallowRef<MetaShowRequest | null>(null)
 
 const unregInlineMetaShow = transport.on(MetaOverlayEvents.ui.show, (data: MetaShowRequest) => {
   if (!data?.item) return { accepted: false }
-  ensureCoreBoxExtraIcons()
   inlineMetaRequest.value = data
   inlineMetaVisible.value = true
   return { accepted: true }
@@ -934,13 +941,6 @@ function handleInlineMetaExecute(payload: {
     .catch(() => {})
   focusCoreBoxInput()
 }
-
-watch(
-  () => res.value.length,
-  (len) => {
-    if (len > 0) ensureCoreBoxExtraIcons()
-  }
-)
 
 // The ⌘K panel grew the window for itself: paint the space it added instead of the desktop. And
 // while the card shows a Flow page, everything of CoreBox under it goes out of focus.
@@ -989,18 +989,21 @@ onMounted(() => {
   window.addEventListener('corebox:flow-item', handleLazyFlowEvent)
   window.addEventListener('corebox:meta-action', handleLazyMetaActionEvent)
   focusCoreBoxInput()
-  // Warm result list, footer, clipboard & telemetry chunks right after frame-1 paint.
+  // Warm footer, clipboard & telemetry chunks right after frame-1 paint.
   if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
       void ensureClipboardRuntime().catch(() => {})
       void startResultExposure().catch(() => {})
-      void import('./CoreBoxResultList.vue').catch(() => {})
       void import('~/components/render/CoreBoxFooter.vue').catch(() => {})
     })
   }
 })
 
 onBeforeUnmount(() => {
+  if (resWatchTimerId !== null) {
+    clearTimeout(resWatchTimerId)
+    resWatchTimerId = null
+  }
   cleanupClipboard()
   resultExposureDisposed = true
   resultExposureScope?.stop()
@@ -1526,7 +1529,14 @@ const getWrapperEl = (): HTMLElement | null => wrapperRef.value
 
 <template>
   <teleport to="body">
-    <div class="CoreBox-Mask CoreBox-Mask--surface" aria-hidden="true" />
+    <TxBaseSurface
+      class="CoreBox-Mask"
+      mode="refraction"
+      system-backdrop
+      fake
+      color="var(--tx-fill-color)"
+      :opacity="0.75"
+    />
   </teleport>
 
   <div
@@ -1920,6 +1930,35 @@ div.CoreBoxRes {
   }
 }
 
+div.CoreBoxRes.CoreBoxRes--widget {
+  overflow: hidden;
+
+  .CoreBoxRes-Main {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .CoreBoxRes-Widget {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    display: flex;
+  }
+
+  .CoreBoxRender-Widget {
+    width: 100%;
+    height: 100%;
+  }
+
+  .CoreBoxRender-Custom {
+    margin: 0;
+    height: 100%;
+    border-radius: 0;
+    border-color: transparent;
+  }
+}
+
 .CoreBoxFooter-Sticky {
   z-index: 10;
   position: absolute;
@@ -1952,6 +1991,32 @@ div.CoreBoxRes {
 
 .CoreBoxRes-Main > .scroll-area .item-list.item-list--flip {
   overflow-anchor: none;
+}
+
+// Shared layout entrance for both BoxGrid and CoreBoxResultList (when stagger is off).
+// Lives in eager CoreBox.vue so BoxGrid always has the keyframes on Frame 0 before list mode mounts.
+.result-layout-motion {
+  animation: result-layout-in 0.14s var(--tx-ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+  animation-fill-mode: both;
+}
+
+@keyframes result-layout-in {
+  0% {
+    transform: translateY(8px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .result-layout-motion {
+    animation: none;
+  }
+}
+
+html[data-low-battery-motion='1'] .result-layout-motion {
+  animation: none;
 }
 
 .CoreBoxRes-ScrollContent.has-footer {
@@ -2013,11 +2078,6 @@ div.CoreBox {
   // every `no-drag` box regardless of z-index, so a full-bleed `no-drag` mask cancels the
   // DivisionBox header's drag region and leaves the detached window unmovable.
   -webkit-app-region: none;
-}
-
-.core-box .CoreBox-Mask--surface {
-  background: var(--tx-fill-color);
-  opacity: 0.75;
 }
 
 // The ⌘K panel grew the window (`useMetaPanelState`). The results have no surface of their own,

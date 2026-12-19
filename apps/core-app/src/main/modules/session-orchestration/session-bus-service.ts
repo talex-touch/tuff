@@ -1112,6 +1112,8 @@ export class SessionBusService {
     upstreamTasks?: OrchestrationUpstreamTaskResult[]
     outputSchema?: Record<string, unknown> | null
     hopDepth: number
+    /** Re-checks that the caller's atomic task claim is still active before persisting/admitting. */
+    assertClaimValid?: () => Promise<boolean>
   }): Promise<{
     childSessionId: string
     runId: string | null
@@ -1125,8 +1127,17 @@ export class SessionBusService {
     const effectiveRunId = params.runId?.trim() || `orch_run_${randomUUID()}`
     let childSessionId = params.existingChildSessionId?.trim() || ''
     let worktreeId: string | null = null
+    let newlyAcquiredWorktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
+
+    const releaseAcquiredWorktree = async (): Promise<void> => {
+      if (!newlyAcquiredWorktreeId) return
+      const targetId = newlyAcquiredWorktreeId
+      newlyAcquiredWorktreeId = null
+      this.worktreeMetaCache.delete(targetId)
+      await this.adapter.releaseWorktreeIfClean?.(targetId).catch(() => undefined)
+    }
 
     const existingSession = childSessionId
       ? await this.store.getSessionRecord(childSessionId)
@@ -1153,9 +1164,20 @@ export class SessionBusService {
           slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
         })
         worktreeId = acquired.worktreeId
+        newlyAcquiredWorktreeId = acquired.worktreeId
         worktreePath = acquired.worktreePath
         worktreeBranch = acquired.branch
         this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      }
+
+      // If the task claim was cancelled/superseded while worktree setup ran, clean up the
+      // newly acquired worktree and abort BEFORE creating the worker record or admitting a turn.
+      if (params.assertClaimValid && !(await params.assertClaimValid())) {
+        await releaseAcquiredWorktree()
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Task '${params.taskId}' dispatch claim lost ownership before session creation`
+        )
       }
 
       const created = await this.store.ensureSessionRecord({
@@ -1179,6 +1201,20 @@ export class SessionBusService {
       const meta = await this.resolveWorktreeMeta(worktreeId)
       worktreePath = meta?.path ?? null
       worktreeBranch = meta?.branch ?? null
+    }
+
+    if (params.assertClaimValid && !(await params.assertClaimValid())) {
+      await releaseAcquiredWorktree()
+      if (!existingSession && childSessionId) {
+        await this.updateSessionState(childSessionId, {
+          state: 'cancelled',
+          activeRunId: null
+        }).catch(() => undefined)
+      }
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Task '${params.taskId}' dispatch claim lost ownership before workspace admission`
+      )
     }
 
     if (params.outputSchema) {
@@ -1318,24 +1354,64 @@ export class SessionBusService {
     _caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const storeFilter: OrchestrationListSessionsRequest | undefined =
-      request?.status === 'waiting_human' || request?.status === 'completed'
-        ? { ...request, status: undefined }
-        : request
-    const [sessionRecords, tasks] = await Promise.all([
-      this.store.listSessionRecords(storeFilter),
+    const fetchTasks = () =>
       this.store.listTasks({
         ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
         ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
         limit: request?.limit
       })
-    ])
 
-    const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
-    const sessions = request?.status
-      ? allSessions.filter((session) => session.state === request.status)
-      : allSessions
+    const requestedStatus = request?.status
+    const needsProjectedStatusFilter =
+      requestedStatus === 'working' ||
+      requestedStatus === 'waiting_human' ||
+      requestedStatus === 'completed' ||
+      requestedStatus === 'handed_off'
 
+    if (!needsProjectedStatusFilter) {
+      const [sessionRecords, tasks] = await Promise.all([
+        this.store.listSessionRecords(request),
+        fetchTasks()
+      ])
+      const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
+      const sessions = requestedStatus
+        ? allSessions.filter((session) => session.state === requestedStatus)
+        : allSessions
+      return { sessions, tasks }
+    }
+
+    // Projected states (`working` from active task, `waiting_human` from pending inbox,
+    // `completed` from terminal child task on an idle workspace, `handed_off` from live
+    // handoff state) cannot be pre-filtered in SQL or paged via mutable `updated_at` OFFSETs
+    // without risking skip drift. Capture a single consistent SQLite snapshot in stable order
+    // and batch-project chunks until `limit` is satisfied, observing both the session scan and
+    // task query together in `Promise.all`.
+    const requestedLimit =
+      typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
+        ? Math.min(500, Math.floor(request.limit))
+        : 100
+    const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
+      const snapshot = await this.store.listSessionRecords({
+        ...request,
+        status: undefined,
+        unbounded: true
+      })
+      const matched: OrchestrationSessionSummary[] = []
+      const chunkSize = 50
+      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
+        const chunk = snapshot.slice(i, i + chunkSize)
+        const summaries = await this.buildSessionSummariesBatch(chunk)
+        for (const summary of summaries) {
+          if (summary.state === requestedStatus) {
+            matched.push(summary)
+            if (matched.length >= requestedLimit) break
+          }
+        }
+      }
+      return matched
+    }
+
+    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
     return { sessions, tasks }
   }
 

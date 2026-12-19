@@ -28,7 +28,7 @@ import {
   type OrchestrationCallerContext,
   type OrchestrationClock
 } from './errors'
-import type { HumanInboxService } from './human-inbox-service'
+import { isBlockingInboxItem, type HumanInboxService } from './human-inbox-service'
 import { assertMonotonicPermissionCeiling, type SessionBusService } from './session-bus-service'
 import type { SessionOrchestrationStore } from './session-orchestration-store'
 
@@ -95,6 +95,7 @@ export interface TaskDagEngineOptions {
    * - `each_terminal`: wake parent immediately on each terminal awaited task.
    */
   wakeupPolicy?: 'all_settled' | 'each_terminal'
+  isEnabled?: () => boolean
   hooks?: TaskDagEngineHooks
 }
 
@@ -209,10 +210,14 @@ export class TaskDagEngine {
   private readonly sessionBus: SessionBusService
   private readonly clock: OrchestrationClock
   private readonly wakeupPolicy: 'all_settled' | 'each_terminal'
+  private readonly isEnabledFn: () => boolean
   private hooks: TaskDagEngineHooks
 
   private readonly launchSpecs = new Map<string, PendingTaskLaunchSpec>()
   private readonly parkedWakeups = new Map<string, ParkedWakeupEntry[]>()
+  private readonly dispatchingTaskIds = new Set<string>()
+  private readonly inflightDispatchesByParent = new Map<string, number>()
+  private readonly inProcessRunIds = new Set<string>()
 
   constructor(options: TaskDagEngineOptions) {
     this.store = options.store
@@ -221,7 +226,16 @@ export class TaskDagEngine {
     this.sessionBus = options.sessionBus
     this.clock = options.clock ?? systemOrchestrationClock
     this.wakeupPolicy = options.wakeupPolicy ?? 'all_settled'
+    this.isEnabledFn = options.isEnabled ?? (() => true)
     this.hooks = options.hooks ?? {}
+  }
+
+  isDispatchingTask(taskId: string): boolean {
+    return this.dispatchingTaskIds.has(taskId)
+  }
+
+  isInProcessRun(runId: string | null | undefined): boolean {
+    return Boolean(runId && this.inProcessRunIds.has(runId))
   }
 
   setHooks(hooks: TaskDagEngineHooks): void {
@@ -585,142 +599,224 @@ export class TaskDagEngine {
     })
     if (readyTasks.length === 0) return []
 
-    let activeCount = await this.store.countTasksByParentAndStatus(parentSessionId, ['dispatched'])
     const dispatchedIds: string[] = []
 
     for (const task of readyTasks) {
-      const concurrencyCheck = this.budgetGuard.checkConcurrentChildren(runGroupId, activeCount)
+      if (this.dispatchingTaskIds.has(task.id)) {
+        continue
+      }
+
+      const [latestTask, dbActiveCount] = await Promise.all([
+        this.store.getTask(task.id),
+        this.store.countTasksByParentAndStatus(parentSessionId, ['dispatched'])
+      ])
+      if (!latestTask || latestTask.status !== 'ready' || this.dispatchingTaskIds.has(task.id)) {
+        continue
+      }
+
+      const inflightCount = this.inflightDispatchesByParent.get(parentSessionId) ?? 0
+      const concurrencyCheck = this.budgetGuard.checkConcurrentChildren(
+        runGroupId,
+        dbActiveCount + inflightCount
+      )
       if (!concurrencyCheck.allowed) {
         break
       }
 
-      const usageBeforeClaim = this.budgetGuard.getUsage(runGroupId)
-      if (
-        usageBeforeClaim.autoTurnsWithoutHuman >= usageBeforeClaim.policy.maxAutoTurnsWithoutHuman
-      ) {
-        const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
-          sessionId: parentSessionId,
-          taskId: task.id
-        })
-        await this.humanInbox.createBudgetEscalation({
-          sessionId: parentSessionId,
-          taskId: task.id,
-          payload: {
-            runGroupId,
-            reason: 'auto_turns',
-            currentCount: turnCheck.currentCount,
-            limit: turnCheck.limit,
-            summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
-          }
-        })
-        break
+      // Synchronously claim this task and its concurrency slot before any further awaits
+      // so concurrent `tryDispatchReadyTasks` calls can never double-dispatch or overshoot
+      // `maxConcurrentChildren`.
+      this.dispatchingTaskIds.add(task.id)
+      this.inflightDispatchesByParent.set(parentSessionId, inflightCount + 1)
+      let slotReleased = false
+      const releaseInflightSlot = (): void => {
+        if (slotReleased) return
+        slotReleased = true
+        const remaining = (this.inflightDispatchesByParent.get(parentSessionId) ?? 1) - 1
+        if (remaining <= 0) {
+          this.inflightDispatchesByParent.delete(parentSessionId)
+        } else {
+          this.inflightDispatchesByParent.set(parentSessionId, remaining)
+        }
       }
 
-      const preallocatedChildSessionId = task.childSessionId?.trim() || `sess_${randomUUID()}`
-      const preallocatedRunId = `orch_run_${randomUUID()}`
-      const nextAttemptCount = task.attemptCount + 1
-
-      const claim = await this.store.transitionTaskAtomic(
-        task.id,
-        ['ready'],
-        {
-          status: 'dispatched',
-          childSessionId: preallocatedChildSessionId,
-          latestRunId: preallocatedRunId,
-          attemptCount: nextAttemptCount
-        },
-        { expectedAttemptCount: task.attemptCount }
-      )
-      if (!claim.updated || !claim.task) {
-        // Another concurrent caller already claimed, cancelled, or failed this task.
-        continue
-      }
-
-      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
-        sessionId: parentSessionId,
-        taskId: task.id
-      })
-      if (!turnCheck.allowed) {
-        // Roll back claim to ready if a concurrent sibling exhausted budget in the narrow window.
-        await this.store.updateTask(task.id, {
-          status: 'ready',
-          latestRunId: task.latestRunId,
-          attemptCount: task.attemptCount,
-          childSessionId: task.childSessionId
-        })
-        await this.humanInbox.createBudgetEscalation({
-          sessionId: parentSessionId,
-          taskId: task.id,
-          payload: {
-            runGroupId,
-            reason: 'auto_turns',
-            currentCount: turnCheck.currentCount,
-            limit: turnCheck.limit,
-            summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
-          }
-        })
-        break
-      }
-
-      const claimedTask = claim.task
-      this.emitTaskUpdated(claimedTask, 'status_changed')
-
-      const upstreamTasks = await this.collectUpstreamResults(task.dependsOn)
-      const spec = this.launchSpecs.get(task.id)
-      const parentSession = await this.store.getSessionRecord(parentSessionId)
-      const permissionCeiling: SessionPermissionLevel =
-        spec?.permissionCeiling ?? parentSession?.permissionCeiling ?? 'review'
-
-      const prompt = buildUpstreamContextPrompt(task.objective, upstreamTasks, task.outputSchema)
-
+      let budgetExhausted = false
+      let claimedTask: OrchestrationTaskRecord | null = null
       try {
-        const dispatch = await this.sessionBus.dispatchTaskExecution({
-          taskId: task.id,
-          runGroupId: task.runGroupId,
-          parentSessionId: task.parentSessionId,
-          existingChildSessionId: preallocatedChildSessionId,
-          runId: preallocatedRunId,
-          title: task.objective.slice(0, 72),
-          objective: task.objective,
-          prompt,
-          executorProfileId: task.executorProfileId,
-          model: task.modelPreference,
-          permissionCeiling,
-          cwd: spec?.cwd ?? null,
-          projectId: spec?.projectId ?? parentSession?.projectId ?? null,
-          worktree: spec?.worktree,
-          environmentId: spec?.environmentId ?? 'local',
-          upstreamTasks,
-          outputSchema: task.outputSchema,
-          hopDepth: task.hopDepth
-        })
-
-        const resolvedRunId = dispatch.runId ?? preallocatedRunId
+        const usageBeforeClaim = this.budgetGuard.getUsage(runGroupId)
         if (
-          dispatch.childSessionId !== preallocatedChildSessionId ||
-          resolvedRunId !== preallocatedRunId
+          usageBeforeClaim.autoTurnsWithoutHuman >= usageBeforeClaim.policy.maxAutoTurnsWithoutHuman
         ) {
-          const synced = await this.store.transitionTaskAtomic(
-            task.id,
-            ['dispatched'],
+          const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+            sessionId: parentSessionId,
+            taskId: latestTask.id
+          })
+          await this.humanInbox.createBudgetEscalation({
+            sessionId: parentSessionId,
+            taskId: latestTask.id,
+            payload: {
+              runGroupId,
+              reason: 'auto_turns',
+              currentCount: turnCheck.currentCount,
+              limit: turnCheck.limit,
+              summary: turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
+            }
+          })
+          budgetExhausted = true
+        } else {
+          const preallocatedChildSessionId =
+            latestTask.childSessionId?.trim() || `sess_${randomUUID()}`
+          const preallocatedRunId = `orch_run_${randomUUID()}`
+          const nextAttemptCount = latestTask.attemptCount + 1
+
+          this.inProcessRunIds.add(preallocatedRunId)
+          const claim = await this.store.transitionTaskAtomic(
+            latestTask.id,
+            ['ready'],
             {
               status: 'dispatched',
-              childSessionId: dispatch.childSessionId,
-              latestRunId: resolvedRunId
+              childSessionId: preallocatedChildSessionId,
+              latestRunId: preallocatedRunId,
+              attemptCount: nextAttemptCount
             },
-            { expectedAttemptCount: claimedTask.attemptCount }
+            { expectedAttemptCount: latestTask.attemptCount }
           )
-          if (synced.updated && synced.task) {
-            this.emitTaskUpdated(synced.task, 'status_changed')
+          if (!claim.updated || !claim.task) {
+            this.inProcessRunIds.delete(preallocatedRunId)
+          } else {
+            // Persisted `dispatched` row now accounts for the concurrency slot.
+            releaseInflightSlot()
+            const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+              sessionId: parentSessionId,
+              taskId: latestTask.id
+            })
+            if (!turnCheck.allowed) {
+              this.inProcessRunIds.delete(preallocatedRunId)
+              // Roll back claim to ready ONLY if this exact attempt still owns the dispatched row
+              // (never requeue a task that was cancelled concurrently).
+              const rollback = await this.store.transitionTaskAtomic(
+                latestTask.id,
+                ['dispatched'],
+                {
+                  status: 'ready',
+                  latestRunId: latestTask.latestRunId,
+                  attemptCount: latestTask.attemptCount,
+                  childSessionId: latestTask.childSessionId
+                },
+                {
+                  expectedLatestRunId: preallocatedRunId,
+                  expectedAttemptCount: nextAttemptCount
+                }
+              )
+              if (rollback.updated) {
+                await this.humanInbox.createBudgetEscalation({
+                  sessionId: parentSessionId,
+                  taskId: latestTask.id,
+                  payload: {
+                    runGroupId,
+                    reason: 'auto_turns',
+                    currentCount: turnCheck.currentCount,
+                    limit: turnCheck.limit,
+                    summary:
+                      turnCheck.message ?? 'Automated turn budget exceeded before dispatching task'
+                  }
+                })
+              }
+              budgetExhausted = true
+            } else {
+              claimedTask = claim.task
+              this.emitTaskUpdated(claimedTask, 'status_changed')
+
+              const upstreamTasks = await this.collectUpstreamResults(latestTask.dependsOn)
+              const spec = this.launchSpecs.get(latestTask.id)
+              const parentSession = await this.store.getSessionRecord(parentSessionId)
+              const permissionCeiling: SessionPermissionLevel =
+                spec?.permissionCeiling ?? parentSession?.permissionCeiling ?? 'review'
+
+              const prompt = buildUpstreamContextPrompt(
+                latestTask.objective,
+                upstreamTasks,
+                latestTask.outputSchema
+              )
+
+              const claimedAttempt = claimedTask.attemptCount
+              const dispatch = await this.sessionBus.dispatchTaskExecution({
+                taskId: latestTask.id,
+                runGroupId: latestTask.runGroupId,
+                parentSessionId: latestTask.parentSessionId,
+                existingChildSessionId: preallocatedChildSessionId,
+                runId: preallocatedRunId,
+                title: latestTask.objective.slice(0, 72),
+                objective: latestTask.objective,
+                prompt,
+                executorProfileId: latestTask.executorProfileId,
+                model: latestTask.modelPreference,
+                permissionCeiling,
+                cwd: spec?.cwd ?? null,
+                projectId: spec?.projectId ?? parentSession?.projectId ?? null,
+                worktree: spec?.worktree,
+                environmentId: spec?.environmentId ?? 'local',
+                upstreamTasks,
+                outputSchema: latestTask.outputSchema,
+                hopDepth: latestTask.hopDepth,
+                assertClaimValid: async () => {
+                  const latest = await this.store.getTask(latestTask.id)
+                  return Boolean(
+                    latest &&
+                    latest.status === 'dispatched' &&
+                    latest.latestRunId === preallocatedRunId &&
+                    latest.attemptCount === claimedAttempt
+                  )
+                }
+              })
+
+              const resolvedRunId = dispatch.runId ?? preallocatedRunId
+              if (resolvedRunId !== preallocatedRunId) {
+                this.inProcessRunIds.add(resolvedRunId)
+              }
+              if (
+                dispatch.childSessionId !== preallocatedChildSessionId ||
+                resolvedRunId !== preallocatedRunId
+              ) {
+                const synced = await this.store.transitionTaskAtomic(
+                  latestTask.id,
+                  ['dispatched'],
+                  {
+                    status: 'dispatched',
+                    childSessionId: dispatch.childSessionId,
+                    latestRunId: resolvedRunId
+                  },
+                  { expectedAttemptCount: claimedTask.attemptCount }
+                )
+                if (synced.updated && synced.task) {
+                  this.emitTaskUpdated(synced.task, 'status_changed')
+                }
+              }
+              dispatchedIds.push(latestTask.id)
+            }
           }
         }
-        activeCount += 1
-        dispatchedIds.push(task.id)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        await this.failTask(task.id, `Dispatch failed: ${message}`, undefined, {
-          expectedAttemptCount: claimedTask.attemptCount
-        })
+        // Release the inflight capacity slot BEFORE failTask drains waiting ready siblings,
+        // while keeping `dispatchingTaskIds` held until failure cleanup completes.
+        releaseInflightSlot()
+        const current = await this.store.getTask(latestTask.id)
+        if (current && !isTerminalOrchestrationTaskStatus(current.status)) {
+          const message = error instanceof Error ? error.message : String(error)
+          await this.failTask(
+            latestTask.id,
+            `Dispatch failed: ${message}`,
+            undefined,
+            claimedTask ? { expectedAttemptCount: claimedTask.attemptCount } : undefined
+          )
+        }
+      } finally {
+        releaseInflightSlot()
+        this.dispatchingTaskIds.delete(task.id)
+      }
+
+      if (budgetExhausted) {
+        break
       }
     }
 
@@ -742,6 +838,9 @@ export class TaskDagEngine {
     }
   ): Promise<void> {
     this.launchSpecs.delete(settledTask.id)
+    if (settledTask.latestRunId) {
+      this.inProcessRunIds.delete(settledTask.latestRunId)
+    }
 
     if (options.promoteDependents) {
       await this.promoteReadyDependents(settledTask)
@@ -1080,13 +1179,21 @@ export class TaskDagEngine {
     taskId: string,
     answeredItem: OrchestrationInboxItem
   ): Promise<OrchestrationTaskRecord | null> {
+    if (!isBlockingInboxItem(answeredItem)) {
+      return null
+    }
     const existing = await this.store.getTask(taskId)
     if (!existing || existing.status !== 'waiting_human') {
+      return null
+    }
+    // Keep the task parked while another blocking inbox item remains pending.
+    if (await this.humanInbox.isTaskWaitingHuman(taskId, answeredItem.id)) {
       return null
     }
 
     const resumeRunId = `orch_run_${randomUUID()}`
     const nextAttemptCount = existing.attemptCount + 1
+    this.inProcessRunIds.add(resumeRunId)
     const transition = await this.store.transitionTaskAtomic(
       taskId,
       ['waiting_human'],
@@ -1098,6 +1205,7 @@ export class TaskDagEngine {
       { expectedAttemptCount: existing.attemptCount }
     )
     if (!transition.updated || !transition.task) {
+      this.inProcessRunIds.delete(resumeRunId)
       return null
     }
 
@@ -1105,50 +1213,98 @@ export class TaskDagEngine {
     this.emitTaskUpdated(resumed, 'status_changed')
 
     if (resumed.childSessionId) {
-      const answerPrompt = [
+      const answeredItems = await this.store.listInboxItems({
+        taskId,
+        status: 'answered',
+        unbounded: true
+      })
+      const supplementalGuidance = answeredItems.items.filter(
+        (item) => item.id !== answeredItem.id && !isBlockingInboxItem(item) && item.answer
+      )
+      const promptParts = [
         `[Inbox Answer for ${answeredItem.id}]`,
         JSON.stringify(answeredItem.answer ?? {}, null, 2)
-      ].join('\n')
-      const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
-        targetSessionId: resumed.childSessionId,
-        runGroupId: resumed.runGroupId,
-        taskId: resumed.id,
-        runId: resumeRunId,
-        prompt: answerPrompt,
-        dispatchKind: 'human_answer'
-      })
-      if (dispatch.runId && dispatch.runId !== resumeRunId) {
-        await this.store.transitionTaskAtomic(
-          resumed.id,
-          ['dispatched'],
-          { status: 'dispatched', latestRunId: dispatch.runId },
-          { expectedAttemptCount: resumed.attemptCount }
+      ]
+      for (const extra of supplementalGuidance) {
+        promptParts.push(
+          `\n[Supplemental Guidance for ${extra.id}]`,
+          JSON.stringify(extra.answer ?? {}, null, 2)
         )
+      }
+      const answerPrompt = promptParts.join('\n')
+      try {
+        const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
+          targetSessionId: resumed.childSessionId,
+          runGroupId: resumed.runGroupId,
+          taskId: resumed.id,
+          runId: resumeRunId,
+          prompt: answerPrompt,
+          dispatchKind: 'human_answer'
+        })
+        if (dispatch.runId && dispatch.runId !== resumeRunId) {
+          this.inProcessRunIds.add(dispatch.runId)
+          await this.store.transitionTaskAtomic(
+            resumed.id,
+            ['dispatched'],
+            { status: 'dispatched', latestRunId: dispatch.runId },
+            { expectedAttemptCount: resumed.attemptCount }
+          )
+        }
+      } catch (error) {
+        this.inProcessRunIds.delete(resumeRunId)
+        // Roll back ONLY if this exact resume attempt still owns the dispatched row
+        // (never overwrite a concurrent cancellation with waiting_human).
+        const rollback = await this.store
+          .transitionTaskAtomic(
+            taskId,
+            ['dispatched'],
+            {
+              status: 'waiting_human',
+              latestRunId: existing.latestRunId,
+              attemptCount: existing.attemptCount
+            },
+            {
+              expectedLatestRunId: resumeRunId,
+              expectedAttemptCount: resumed.attemptCount
+            }
+          )
+          .catch(() => ({ updated: false, task: null }))
+        if (rollback.updated && rollback.task) {
+          this.emitTaskUpdated(rollback.task, 'status_changed')
+          await this.sessionBus
+            .updateSessionState(resumed.childSessionId, { state: 'waiting_human' })
+            .catch(() => undefined)
+        }
+        throw error
       }
     }
     return (await this.store.getTask(taskId)) ?? resumed
   }
 
   /**
-   * Resumes a `waiting_human` task if its blocking question is withdrawn and no other pending
-   * inbox items remain for that task.
+   * Resumes a `waiting_human` task if its blocking question is withdrawn and no other blocking
+   * pending inbox items remain for that task.
    */
   async resumeTaskFromWithdrawal(
     taskId: string,
     withdrawnItem: OrchestrationInboxItem
   ): Promise<OrchestrationTaskRecord | null> {
+    if (!isBlockingInboxItem(withdrawnItem)) {
+      return null
+    }
     const existing = await this.store.getTask(taskId)
     if (!existing || existing.status !== 'waiting_human') {
       return null
     }
 
-    const stillPending = await this.humanInbox.isTaskWaitingHuman(taskId)
+    const stillPending = await this.humanInbox.isTaskWaitingHuman(taskId, withdrawnItem.id)
     if (stillPending) {
       return null
     }
 
     const resumeRunId = `orch_run_${randomUUID()}`
     const nextAttemptCount = existing.attemptCount + 1
+    this.inProcessRunIds.add(resumeRunId)
     const transition = await this.store.transitionTaskAtomic(
       taskId,
       ['waiting_human'],
@@ -1160,6 +1316,7 @@ export class TaskDagEngine {
       { expectedAttemptCount: existing.attemptCount }
     )
     if (!transition.updated || !transition.task) {
+      this.inProcessRunIds.delete(resumeRunId)
       return null
     }
 
@@ -1167,30 +1324,72 @@ export class TaskDagEngine {
     this.emitTaskUpdated(resumed, 'status_changed')
 
     if (resumed.childSessionId) {
+      const answeredItems = await this.store.listInboxItems({
+        taskId,
+        status: 'answered',
+        unbounded: true
+      })
+      const supplementalGuidance = answeredItems.items.filter(
+        (item) => !isBlockingInboxItem(item) && item.answer
+      )
       const reason =
         withdrawnItem.answer && typeof withdrawnItem.answer.text === 'string'
           ? withdrawnItem.answer.text
           : 'Question withdrawn'
-      const withdrawPrompt = [
+      const promptParts = [
         `[Inbox Question Withdrawn for ${withdrawnItem.id}]`,
         `Reason: ${reason}`,
         'Proceed with your assigned objective without waiting for this question.'
-      ].join('\n')
-      const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
-        targetSessionId: resumed.childSessionId,
-        runGroupId: resumed.runGroupId,
-        taskId: resumed.id,
-        runId: resumeRunId,
-        prompt: withdrawPrompt,
-        dispatchKind: 'human_answer'
-      })
-      if (dispatch.runId && dispatch.runId !== resumeRunId) {
-        await this.store.transitionTaskAtomic(
-          resumed.id,
-          ['dispatched'],
-          { status: 'dispatched', latestRunId: dispatch.runId },
-          { expectedAttemptCount: resumed.attemptCount }
+      ]
+      for (const extra of supplementalGuidance) {
+        promptParts.push(
+          `\n[Supplemental Guidance for ${extra.id}]`,
+          JSON.stringify(extra.answer ?? {}, null, 2)
         )
+      }
+      const withdrawPrompt = promptParts.join('\n')
+      try {
+        const dispatch = await this.sessionBus.dispatchControlPlaneContinuation({
+          targetSessionId: resumed.childSessionId,
+          runGroupId: resumed.runGroupId,
+          taskId: resumed.id,
+          runId: resumeRunId,
+          prompt: withdrawPrompt,
+          dispatchKind: 'human_answer'
+        })
+        if (dispatch.runId && dispatch.runId !== resumeRunId) {
+          this.inProcessRunIds.add(dispatch.runId)
+          await this.store.transitionTaskAtomic(
+            resumed.id,
+            ['dispatched'],
+            { status: 'dispatched', latestRunId: dispatch.runId },
+            { expectedAttemptCount: resumed.attemptCount }
+          )
+        }
+      } catch (error) {
+        this.inProcessRunIds.delete(resumeRunId)
+        const rollback = await this.store
+          .transitionTaskAtomic(
+            taskId,
+            ['dispatched'],
+            {
+              status: 'waiting_human',
+              latestRunId: existing.latestRunId,
+              attemptCount: existing.attemptCount
+            },
+            {
+              expectedLatestRunId: resumeRunId,
+              expectedAttemptCount: resumed.attemptCount
+            }
+          )
+          .catch(() => ({ updated: false, task: null }))
+        if (rollback.updated && rollback.task) {
+          this.emitTaskUpdated(rollback.task, 'status_changed')
+          await this.sessionBus
+            .updateSessionState(resumed.childSessionId, { state: 'waiting_human' })
+            .catch(() => undefined)
+        }
+        throw error
       }
     }
     return (await this.store.getTask(taskId)) ?? resumed
@@ -1229,6 +1428,9 @@ export class TaskDagEngine {
   private async maybeTriggerParentWakeup(settledTask: OrchestrationTaskRecord): Promise<void> {
     const parentSessionId = settledTask.awaitsParentSessionId
     if (!parentSessionId) return
+    // Do not claim or deliver parent continuations while session orchestration is disabled;
+    // leave `awaitsParentSessionId` intact so delivery remains eligible once re-enabled.
+    if (!this.isEnabledFn()) return
 
     const claimedWave = await this.store.claimAwaitedTasksForWakeup({
       runGroupId: settledTask.runGroupId,
@@ -1238,12 +1440,51 @@ export class TaskDagEngine {
     })
     if (claimedWave.length === 0) return
 
-    await this.triggerParentWakeup({
-      reason: 'tasks_settled',
-      parentSessionId,
-      runGroupId: settledTask.runGroupId,
-      settledTasks: claimedWave.map(toUpstreamResult)
-    })
+    try {
+      await this.triggerParentWakeup({
+        reason: 'tasks_settled',
+        parentSessionId,
+        runGroupId: settledTask.runGroupId,
+        settledTasks: claimedWave.map(toUpstreamResult)
+      })
+    } catch (error) {
+      // Restore the wait markers so a transient parent admission failure (e.g. WORKSPACE_QUEUE_FULL)
+      // leaves the settled wave durably retryable instead of silently lost.
+      await this.store
+        .restoreAwaitedTasksForWakeup(
+          claimedWave.map((task) => task.id),
+          parentSessionId
+        )
+        .catch(() => undefined)
+      throw error
+    }
+  }
+
+  /**
+   * Replays any terminal awaited task waves whose parent wakeup was deferred (e.g. while
+   * disabled or after a transient queue-full rejection).
+   */
+  async replayPendingWakeups(): Promise<number> {
+    if (!this.isEnabledFn()) return 0
+    const pending = await this.store.listPendingAwaitedTerminalTasks()
+    let delivered = 0
+    const seenAllSettled = new Set<string>()
+    for (const task of pending) {
+      const parentId = task.awaitsParentSessionId
+      if (!parentId) continue
+      if (this.wakeupPolicy === 'all_settled') {
+        const key = `${task.runGroupId}\0${parentId}`
+        if (seenAllSettled.has(key)) continue
+        seenAllSettled.add(key)
+      }
+      try {
+        await this.maybeTriggerParentWakeup(task)
+        delivered += 1
+      } catch {
+        // Wait markers remain restored in SQLite for future retry.
+      }
+    }
+    return delivered
   }
 
   private async triggerParentWakeup(event: ReactiveWakeupEvent): Promise<void> {
@@ -1301,7 +1542,11 @@ export class TaskDagEngine {
    */
   async cancelTask(
     caller: OrchestrationCallerContext,
-    request: OrchestrationCancelTaskRequest
+    request: OrchestrationCancelTaskRequest,
+    options?: {
+      expectedRunId?: string
+      expectedAttemptCount?: number
+    }
   ): Promise<OrchestrationCancelTaskResult> {
     const taskId = request.taskId?.trim()
     if (!taskId) {
@@ -1365,6 +1610,17 @@ export class TaskDagEngine {
     for (const task of cascadeMap.values()) {
       if (isTerminalOrchestrationTaskStatus(task.status)) continue
 
+      const isRoot = task.id === rootTask.id
+      const rootGuards =
+        isRoot && (options?.expectedRunId || typeof options?.expectedAttemptCount === 'number')
+          ? {
+              ...(options.expectedRunId ? { expectedLatestRunId: options.expectedRunId } : {}),
+              ...(typeof options.expectedAttemptCount === 'number'
+                ? { expectedAttemptCount: options.expectedAttemptCount }
+                : {})
+            }
+          : undefined
+
       const transition = await this.store.transitionTaskAtomic(
         task.id,
         ['pending', 'ready', 'dispatched', 'waiting_human'],
@@ -1372,22 +1628,37 @@ export class TaskDagEngine {
           status: 'cancelled',
           summary: reason,
           completedAt: this.clock.now()
-        }
+        },
+        rootGuards
       )
-      if (!transition.updated || !transition.task) continue
+      if (!transition.updated || !transition.task) {
+        // If a run-guarded root cancellation lost ownership to a newer attempt/status,
+        // stop immediately and never cascade into replacement work or dependents.
+        if (isRoot && rootGuards) {
+          return {
+            taskId: rootTask.id,
+            cancelledTaskIds: [],
+            cancelledRunIds: []
+          }
+        }
+        continue
+      }
 
       const cancelled = transition.task
+      if (cancelled.latestRunId) {
+        this.inProcessRunIds.delete(cancelled.latestRunId)
+      }
       this.emitTaskUpdated(cancelled, 'cancelled')
       cancelledTaskIds.push(cancelled.id)
       cancelledTasks.push(cancelled)
       affectedParents.add(cancelled.parentSessionId)
       this.launchSpecs.delete(cancelled.id)
 
-      if (cancelled.latestRunId) {
-        if (adapter.cancelRun) {
-          await adapter.cancelRun(cancelled.latestRunId, reason).catch(() => false)
+      if (cancelled.latestRunId && adapter.cancelRun) {
+        const confirmed = await adapter.cancelRun(cancelled.latestRunId, reason).catch(() => false)
+        if (confirmed === true) {
+          cancelledRunIds.push(cancelled.latestRunId)
         }
-        cancelledRunIds.push(cancelled.latestRunId)
       }
 
       if (cancelled.childSessionId) {
@@ -1421,14 +1692,13 @@ export class TaskDagEngine {
     const notifiedParents = new Set<string>()
     for (const cancelled of cancelledTasks) {
       const awaitingParent = cancelled.awaitsParentSessionId
-      if (
-        !awaitingParent ||
-        cancelledChildSessionIds.has(awaitingParent) ||
-        notifiedParents.has(awaitingParent)
-      ) {
+      if (!awaitingParent || cancelledChildSessionIds.has(awaitingParent)) {
         continue
       }
-      notifiedParents.add(awaitingParent)
+      if (this.wakeupPolicy === 'all_settled') {
+        if (notifiedParents.has(awaitingParent)) continue
+        notifiedParents.add(awaitingParent)
+      }
       await this.maybeTriggerParentWakeup(cancelled)
     }
 

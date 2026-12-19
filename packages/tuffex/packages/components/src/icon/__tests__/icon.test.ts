@@ -79,6 +79,25 @@ describe('txIcon', () => {
 
     expect(unresolved.find('i').classes()).toContain('host-only-glyph')
     expect(unresolved.find('svg').exists()).toBe(false)
+
+    const maskDataUri = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%228%22/%3E%3C/svg%3E'
+    const maskResolved = mount(TxIcon, {
+      props: { icon: { type: 'class', value: 'i-carbon-circle-filled' } },
+      global: {
+        provide: {
+          [TX_ICON_CONFIG_KEY as symbol]: {
+            classGlyph: (className: string) => className === 'i-carbon-circle-filled'
+              ? { maskUrl: maskDataUri }
+              : null,
+          },
+        },
+      },
+    })
+
+    expect(maskResolved.find('.tuff-icon__svg-mask').exists()).toBe(true)
+    expect(maskResolved.find('.tuff-icon__svg-mask').attributes('style')).toContain('mask-image')
+    expect(maskResolved.find('svg').exists()).toBe(false)
+    expect(maskResolved.find('i').exists()).toBe(false)
   })
 
   it('hides decorative icons (no alt) from the a11y tree instead of exposing a nameless image', () => {
