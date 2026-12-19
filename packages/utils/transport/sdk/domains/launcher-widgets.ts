@@ -13,16 +13,27 @@ import type {
   LauncherWidgetCatalogItem,
   LauncherWidgetCategory,
   LauncherWidgetDeclarativeBody,
+  LauncherWidgetFlightLocalConfig,
   LauncherWidgetLayoutReasonCode,
+  LauncherWidgetLocalConfig,
   LauncherWidgetPrimaryAction,
   LauncherWidgetResizeDelta,
   LauncherWidgetSnapshot,
   LauncherWidgetSource,
   LauncherWidgetSpan,
   LauncherWidgetStatus,
+  LauncherWidgetWeatherCityOption,
+  LauncherWidgetWeatherLocation,
 } from '../../../core-box/launcher-widgets'
 import type { ITuffTransport } from '../../types'
 import { defineEvent } from '../../event/builder'
+
+export {
+  normalizeFlightFeedUrl,
+  normalizeFlightNumber,
+  normalizeLauncherWidgetLocalConfig,
+  normalizeWeatherLocation,
+} from '../../../core-box/launcher-widgets'
 
 export type {
   BuiltinLauncherWidgetType,
@@ -37,8 +48,10 @@ export type {
   LauncherWidgetCategory,
   LauncherWidgetDeclarativeBody,
   LauncherWidgetDensityTier,
+  LauncherWidgetFlightLocalConfig,
   LauncherWidgetLayoutConstraints,
   LauncherWidgetLayoutReasonCode,
+  LauncherWidgetLocalConfig,
   LauncherWidgetPhase,
   LauncherWidgetPlatform,
   LauncherWidgetPrimaryAction,
@@ -48,6 +61,8 @@ export type {
   LauncherWidgetSpan,
   LauncherWidgetStatus,
   LauncherWidgetTone,
+  LauncherWidgetWeatherCityOption,
+  LauncherWidgetWeatherLocation,
 } from '../../../core-box/launcher-widgets'
 
 // ==================== Host Control Plane Payloads ====================
@@ -134,6 +149,33 @@ export interface LauncherWidgetUpdateLayoutResponse {
   ok: boolean
   layout: CoreBoxWidgetsSetting
   reasonCode?: LauncherWidgetLayoutReasonCode
+  messageKey?: string
+}
+
+export interface LauncherWidgetSetLocalConfigRequest {
+  /** Omit to preserve existing weather config; pass `null` to clear; pass location object to set. */
+  weather?: LauncherWidgetWeatherLocation | null
+  /** Omit to preserve existing flight config; pass `null` to clear; pass flight entry to set. */
+  flight?: LauncherWidgetFlightLocalConfig | null
+}
+
+export interface LauncherWidgetSetLocalConfigResponse {
+  ok: boolean
+  config: LauncherWidgetLocalConfig
+  code?: string
+  messageKey?: string
+}
+
+export interface LauncherWidgetSearchWeatherCitiesRequest {
+  query: string
+  limit?: number
+  locale?: string
+}
+
+export interface LauncherWidgetSearchWeatherCitiesResponse {
+  ok: boolean
+  items: LauncherWidgetWeatherCityOption[]
+  code?: string
   messageKey?: string
 }
 
@@ -232,6 +274,15 @@ export const LauncherWidgetEvents = {
   updateLayout: hostWidgetsApi
     .event('update-layout')
     .define<LauncherWidgetUpdateLayoutRequest, LauncherWidgetUpdateLayoutResponse>(),
+  getLocalConfig: hostWidgetsApi
+    .event('get-local-config')
+    .define<void, LauncherWidgetLocalConfig>(),
+  setLocalConfig: hostWidgetsApi
+    .event('set-local-config')
+    .define<LauncherWidgetSetLocalConfigRequest, LauncherWidgetSetLocalConfigResponse>(),
+  searchWeatherCities: hostWidgetsApi
+    .event('search-weather-cities')
+    .define<LauncherWidgetSearchWeatherCitiesRequest, LauncherWidgetSearchWeatherCitiesResponse>(),
 } as const
 
 const pluginWidgetsApi = defineEvent('plugin').module('launcher-widgets')
@@ -264,6 +315,11 @@ export interface LauncherWidgetsSdk {
   subscribe: (request: LauncherWidgetSubscribeRequest) => Promise<LauncherWidgetSubscribeResponse>
   invokeAction: (request: LauncherWidgetInvokeActionRequest) => Promise<LauncherWidgetActionResult>
   updateLayout: (request: LauncherWidgetUpdateLayoutRequest) => Promise<LauncherWidgetUpdateLayoutResponse>
+  getLocalConfig: () => Promise<LauncherWidgetLocalConfig>
+  setLocalConfig: (request: LauncherWidgetSetLocalConfigRequest) => Promise<LauncherWidgetSetLocalConfigResponse>
+  searchWeatherCities: (
+    request: LauncherWidgetSearchWeatherCitiesRequest,
+  ) => Promise<LauncherWidgetSearchWeatherCitiesResponse>
   onSnapshotPush: (listener: (payload: LauncherWidgetSnapshotPushPayload) => void) => () => void
   onLayoutChanged: (listener: (payload: LauncherWidgetLayoutChangedPayload) => void) => () => void
 }
@@ -276,6 +332,9 @@ export function createLauncherWidgetsSdk(
     subscribe: request => transport.send(LauncherWidgetEvents.subscribe, request),
     invokeAction: request => transport.send(LauncherWidgetEvents.invokeAction, request),
     updateLayout: request => transport.send(LauncherWidgetEvents.updateLayout, request),
+    getLocalConfig: () => transport.send(LauncherWidgetEvents.getLocalConfig),
+    setLocalConfig: request => transport.send(LauncherWidgetEvents.setLocalConfig, request),
+    searchWeatherCities: request => transport.send(LauncherWidgetEvents.searchWeatherCities, request),
     onSnapshotPush: listener => transport.on(LauncherWidgetEvents.snapshotPush, listener),
     onLayoutChanged: listener => transport.on(LauncherWidgetEvents.layoutChanged, listener),
   }

@@ -8,9 +8,12 @@ import type {
   CoreBoxWidgetsSetting,
   LauncherWidgetActionDescriptor,
   LauncherWidgetCardConfig,
+  LauncherWidgetFlightLocalConfig,
+  LauncherWidgetLocalConfig,
   LauncherWidgetPrimaryAction,
   LauncherWidgetSnapshot,
   LauncherWidgetSpan,
+  LauncherWidgetWeatherLocation,
 } from './types'
 import {
   LAUNCHER_WIDGET_SNAPSHOT_MAX_BYTES,
@@ -28,8 +31,15 @@ import {
 const MAX_ID_LENGTH = 96
 const MAX_WIDGET_TYPE_LENGTH = 96
 const MAX_CARD_SETTINGS_BYTES = 4 * 1024
+const MAX_WEATHER_CITY_LENGTH = 80
+const MAX_WEATHER_COUNTRY_LENGTH = 80
+const MAX_WEATHER_TIMEZONE_LENGTH = 80
+const MAX_FLIGHT_INPUT_LENGTH = 16
+const MAX_FLIGHT_FEED_URL_LENGTH = 512
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'prototype', 'constructor'])
 const SAFE_SLUG_RE = /^[a-z0-9][\w.:/-]{0,95}$/i
+const FLIGHT_ALLOWED_RAW_RE = /^[A-Z0-9\s-]+$/i
+const FLIGHT_COMPACT_RE = /^(?:[A-Z]{2}|[A-Z]\d|\d[A-Z]|[A-Z]{3})(\d{1,4})[A-Z]?$/
 
 export const DEFAULT_CORE_BOX_WIDGETS_SETTING: Readonly<CoreBoxWidgetsSetting> = Object.freeze({
   hidden: false,
@@ -209,6 +219,150 @@ export function normalizeCoreBoxWidgetsSetting(
     hidden,
     maskTitles,
     cards: normalizeWidgetLayout(cards, catalog),
+  }
+}
+
+// ==================== Device-Local Config Normalizers ====================
+
+function isValidIanaTimeZone(timeZone: string): boolean {
+  if (!timeZone || timeZone.length > MAX_WEATHER_TIMEZONE_LENGTH || hasControlChar(timeZone))
+    return false
+  try {
+    // eslint-disable-next-line no-new
+    new Intl.DateTimeFormat('en-US', { timeZone })
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+/**
+ * Validates and normalizes an IATA/ICAO flight number (e.g. `ba 282` -> `BA282`, `UA-934` -> `UA934`).
+ * Rejects control characters, non-alphanumeric punctuation, all-zero numbers, and invalid lengths.
+ */
+export function normalizeFlightNumber(raw: unknown): string | null {
+  if (typeof raw !== 'string')
+    return null
+  if (hasControlChar(raw))
+    return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_FLIGHT_INPUT_LENGTH || !FLIGHT_ALLOWED_RAW_RE.test(trimmed))
+    return null
+  const compact = trimmed.replace(/[\s-]+/g, '').toUpperCase()
+  const match = FLIGHT_COMPACT_RE.exec(compact)
+  if (!match)
+    return null
+  const digits = match[1] ?? ''
+  if (!digits || /^0+$/.test(digits))
+    return null
+  return compact
+}
+
+/**
+ * Validates an optional custom HTTPS flight feed URL.
+ * Returns `undefined` when empty/omitted, normalized URL string when valid HTTPS, or `null` when invalid.
+ */
+export function normalizeFlightFeedUrl(raw: unknown): string | undefined | null {
+  if (raw === undefined || raw === null)
+    return undefined
+  if (typeof raw !== 'string')
+    return null
+  if (hasControlChar(raw))
+    return null
+  const trimmed = raw.trim()
+  if (!trimmed)
+    return undefined
+  if (trimmed.length > MAX_FLIGHT_FEED_URL_LENGTH)
+    return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  }
+  catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:')
+    return null
+  if (!parsed.hostname || parsed.username || parsed.password)
+    return null
+  return parsed.toString()
+}
+
+/**
+ * Validates and normalizes a device-local weather city + coordinate entry.
+ */
+export function normalizeWeatherLocation(raw: unknown): LauncherWidgetWeatherLocation | null {
+  if (!isPlainRecord(raw))
+    return null
+  const city = readBoundedToken(raw.city, MAX_WEATHER_CITY_LENGTH)
+  if (!city)
+    return null
+  if (typeof raw.latitude !== 'number' || !Number.isFinite(raw.latitude) || raw.latitude < -90 || raw.latitude > 90)
+    return null
+  if (typeof raw.longitude !== 'number' || !Number.isFinite(raw.longitude) || raw.longitude < -180 || raw.longitude > 180)
+    return null
+
+  let country: string | undefined
+  if (raw.country !== undefined && raw.country !== null) {
+    if (typeof raw.country !== 'string' || hasControlChar(raw.country))
+      return null
+    const trimmedCountry = raw.country.trim()
+    if (trimmedCountry.length > MAX_WEATHER_COUNTRY_LENGTH)
+      return null
+    if (trimmedCountry)
+      country = trimmedCountry
+  }
+
+  let timeZone: string | undefined
+  if (raw.timeZone !== undefined && raw.timeZone !== null) {
+    if (typeof raw.timeZone !== 'string' || hasControlChar(raw.timeZone))
+      return null
+    const trimmedTz = raw.timeZone.trim()
+    if (trimmedTz) {
+      if (!isValidIanaTimeZone(trimmedTz))
+        return null
+      timeZone = trimmedTz
+    }
+  }
+
+  return {
+    city,
+    ...(country !== undefined ? { country } : {}),
+    latitude: Number(raw.latitude.toFixed(4)),
+    longitude: Number(raw.longitude.toFixed(4)),
+    ...(timeZone !== undefined ? { timeZone } : {}),
+  }
+}
+
+/**
+ * Normalizes the device-local non-sync `LauncherWidgetLocalConfig` document.
+ * Malformed or missing entries safely normalize to `null`.
+ */
+export function normalizeLauncherWidgetLocalConfig(raw: unknown): LauncherWidgetLocalConfig {
+  if (!isPlainRecord(raw)) {
+    return { weather: null, flight: null }
+  }
+
+  const weather = raw.weather !== undefined && raw.weather !== null
+    ? normalizeWeatherLocation(raw.weather)
+    : null
+
+  let flight: LauncherWidgetFlightLocalConfig | null = null
+  if (isPlainRecord(raw.flight)) {
+    const flightNumber = normalizeFlightNumber(raw.flight.flightNumber)
+    const feedUrl = normalizeFlightFeedUrl(raw.flight.feedUrl)
+    if (flightNumber && feedUrl !== null) {
+      flight = {
+        flightNumber,
+        ...(feedUrl !== undefined ? { feedUrl } : {}),
+      }
+    }
+  }
+
+  return {
+    weather,
+    flight,
   }
 }
 

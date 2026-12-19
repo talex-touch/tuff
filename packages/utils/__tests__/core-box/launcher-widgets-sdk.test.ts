@@ -11,6 +11,10 @@ import {
   defineLauncherWidget,
   LAUNCHER_WIDGET_BODY_KINDS,
   LAUNCHER_WIDGET_MIN_PLUGIN_REFRESH_MS,
+  normalizeFlightFeedUrl,
+  normalizeFlightNumber,
+  normalizeLauncherWidgetLocalConfig,
+  normalizeWeatherLocation,
   validateLauncherWidgetBody,
   validateLauncherWidgetSnapshot,
   validateStructuredCloneSafe,
@@ -354,6 +358,9 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
       expect(LauncherWidgetEvents.layoutChanged.toEventName()).toBe('corebox:widgets:layout-changed')
       expect(LauncherWidgetEvents.invokeAction.toEventName()).toBe('corebox:widgets:invoke-action')
       expect(LauncherWidgetEvents.updateLayout.toEventName()).toBe('corebox:widgets:update-layout')
+      expect(LauncherWidgetEvents.getLocalConfig.toEventName()).toBe('corebox:widgets:get-local-config')
+      expect(LauncherWidgetEvents.setLocalConfig.toEventName()).toBe('corebox:widgets:set-local-config')
+      expect(LauncherWidgetEvents.searchWeatherCities.toEventName()).toBe('corebox:widgets:search-weather-cities')
 
       expect(PluginLauncherWidgetEvents.register.toEventName()).toBe('plugin:launcher-widgets:register')
       expect(PluginLauncherWidgetEvents.unregister.toEventName()).toBe('plugin:launcher-widgets:unregister')
@@ -399,6 +406,23 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
         delta: 'widen',
       })
 
+      await sdk.getLocalConfig()
+      expect(send).toHaveBeenLastCalledWith(LauncherWidgetEvents.getLocalConfig)
+
+      await sdk.setLocalConfig({
+        weather: { city: 'Tokyo', country: 'Japan', latitude: 35.6762, longitude: 139.6503, timeZone: 'Asia/Tokyo' },
+      })
+      expect(send).toHaveBeenLastCalledWith(LauncherWidgetEvents.setLocalConfig, {
+        weather: { city: 'Tokyo', country: 'Japan', latitude: 35.6762, longitude: 139.6503, timeZone: 'Asia/Tokyo' },
+      })
+
+      await sdk.searchWeatherCities({ query: 'Tokyo', limit: 5, locale: 'en-US' })
+      expect(send).toHaveBeenLastCalledWith(LauncherWidgetEvents.searchWeatherCities, {
+        query: 'Tokyo',
+        limit: 5,
+        locale: 'en-US',
+      })
+
       const noop = () => {}
       sdk.onSnapshotPush(noop)
       expect(on).toHaveBeenLastCalledWith(LauncherWidgetEvents.snapshotPush, noop)
@@ -415,6 +439,87 @@ describe('core-box launcher widgets unified SDK & contracts', () => {
         widgetRowHeight: 92,
       }
       expect(layoutReq.widgetRowHeight).toBe(92)
+    })
+  })
+
+  describe('device-local config validators (weather & flight)', () => {
+    it('normalizes valid IATA/ICAO flight numbers and fails closed on malformed values', () => {
+      expect(normalizeFlightNumber('ba 282')).toBe('BA282')
+      expect(normalizeFlightNumber('UA-934')).toBe('UA934')
+      expect(normalizeFlightNumber('NH 8')).toBe('NH8')
+      expect(normalizeFlightNumber('9c8888')).toBe('9C8888')
+      expect(normalizeFlightNumber('U2841')).toBe('U2841')
+      expect(normalizeFlightNumber('SWA1234')).toBe('SWA1234')
+      expect(normalizeFlightNumber('CX880A')).toBe('CX880A')
+
+      expect(normalizeFlightNumber('')).toBeNull()
+      expect(normalizeFlightNumber('   ')).toBeNull()
+      expect(normalizeFlightNumber('BA000')).toBeNull()
+      expect(normalizeFlightNumber('12345')).toBeNull()
+      expect(normalizeFlightNumber('BA282\n')).toBeNull()
+      expect(normalizeFlightNumber('BA282/../../etc')).toBeNull()
+      expect(normalizeFlightNumber('A'.repeat(20))).toBeNull()
+      expect(normalizeFlightNumber(12345)).toBeNull()
+    })
+
+    it('validates HTTPS flight feed URLs fail-closed', () => {
+      expect(normalizeFlightFeedUrl(undefined)).toBeUndefined()
+      expect(normalizeFlightFeedUrl('')).toBeUndefined()
+      expect(normalizeFlightFeedUrl('https://flights.example.com/api/status')).toBe(
+        'https://flights.example.com/api/status',
+      )
+
+      expect(normalizeFlightFeedUrl('http://flights.example.com/api')).toBeNull()
+      expect(normalizeFlightFeedUrl('javascript:alert(1)')).toBeNull()
+      expect(normalizeFlightFeedUrl('file:///etc/passwd')).toBeNull()
+      expect(normalizeFlightFeedUrl('https://user:pass@flights.example.com/api')).toBeNull()
+      expect(normalizeFlightFeedUrl('https://flights.example.com/\nfoo')).toBeNull()
+      expect(normalizeFlightFeedUrl(123)).toBeNull()
+    })
+
+    it('validates weather locations and normalizes combined local config documents', () => {
+      expect(
+        normalizeWeatherLocation({
+          city: '  San Francisco ',
+          country: ' United States ',
+          latitude: 37.774929,
+          longitude: -122.419416,
+          timeZone: 'America/Los_Angeles',
+        }),
+      ).toEqual({
+        city: 'San Francisco',
+        country: 'United States',
+        latitude: 37.7749,
+        longitude: -122.4194,
+        timeZone: 'America/Los_Angeles',
+      })
+
+      expect(normalizeWeatherLocation({ city: '', latitude: 0, longitude: 0 })).toBeNull()
+      expect(normalizeWeatherLocation({ city: 'Nowhere', latitude: 91, longitude: 0 })).toBeNull()
+      expect(normalizeWeatherLocation({ city: 'Nowhere', latitude: 0, longitude: -181 })).toBeNull()
+      expect(normalizeWeatherLocation({ city: 'Bad\nCity', latitude: 10, longitude: 10 })).toBeNull()
+      expect(
+        normalizeWeatherLocation({ city: 'Mars', latitude: 10, longitude: 10, timeZone: 'Mars/Olympus' }),
+      ).toBeNull()
+
+      expect(normalizeLauncherWidgetLocalConfig(null)).toEqual({ weather: null, flight: null })
+      expect(
+        normalizeLauncherWidgetLocalConfig({
+          weather: { city: 'Tokyo', latitude: 35.6762, longitude: 139.6503, timeZone: 'Asia/Tokyo' },
+          flight: { flightNumber: 'ba 282', feedUrl: 'https://flights.example.com/v1/status' },
+        }),
+      ).toEqual({
+        weather: { city: 'Tokyo', latitude: 35.6762, longitude: 139.6503, timeZone: 'Asia/Tokyo' },
+        flight: { flightNumber: 'BA282', feedUrl: 'https://flights.example.com/v1/status' },
+      })
+
+      // Invalid feedUrl drops the malformed flight record cleanly
+      expect(
+        normalizeLauncherWidgetLocalConfig({
+          weather: { city: 'Invalid', latitude: Number.NaN, longitude: 0 },
+          flight: { flightNumber: 'BA282', feedUrl: 'http://insecure.example.com' },
+        }),
+      ).toEqual({ weather: null, flight: null })
     })
   })
 

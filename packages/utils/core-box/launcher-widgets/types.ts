@@ -176,6 +176,43 @@ export interface CoreBoxWidgetsSetting {
   cards: LauncherWidgetCardConfig[]
 }
 
+/**
+ * Device-local weather location saved ONLY in main-only `launcher-widgets-local` storage.
+ * Strictly excluded from cloud sync, generic renderer storage, and logs.
+ */
+export interface LauncherWidgetWeatherLocation {
+  city: string
+  country?: string
+  latitude: number
+  longitude: number
+  timeZone?: string
+}
+
+/**
+ * Geocoding search candidate returned by `LauncherWidgetEvents.searchWeatherCities`.
+ */
+export interface LauncherWidgetWeatherCityOption extends LauncherWidgetWeatherLocation {
+  id: string
+  region?: string
+}
+
+/**
+ * Device-local flight tracker configuration saved ONLY in main-only `launcher-widgets-local` storage.
+ * Strictly excluded from cloud sync, generic renderer storage, and logs.
+ */
+export interface LauncherWidgetFlightLocalConfig {
+  flightNumber: string
+  feedUrl?: string
+}
+
+/**
+ * Combined device-local non-sync configuration for privacy-sensitive Phase 2 launcher widgets.
+ */
+export interface LauncherWidgetLocalConfig {
+  weather?: LauncherWidgetWeatherLocation | null
+  flight?: LauncherWidgetFlightLocalConfig | null
+}
+
 export interface LauncherWidgetLayoutConstraints {
   minSpan: LauncherWidgetSpan
   defaultSpan: LauncherWidgetSpan
