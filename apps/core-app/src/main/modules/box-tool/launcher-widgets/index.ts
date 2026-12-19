@@ -52,6 +52,7 @@ export * from './host-navigation'
 export * from './local-widget-config-store'
 export * from './manage-widgets-provider'
 export * from './services/flight-service'
+export * from './services/media-control-service'
 export * from './services/weather-service'
 export * from './world-clocks-utils'
 

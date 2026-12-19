@@ -16,7 +16,7 @@ import {
   createMemoryUsageAdapter,
   createNetworkSpeedAdapter
 } from './hardware-metrics'
-import { createPhase2PlaceholderAdapters } from './phase2-placeholders'
+import { createNowPlayingAdapter, type NowPlayingAdapterDeps } from './now-playing'
 import {
   createQuickOpsSessionsAdapter,
   type QuickOpsSessionsAdapterDeps
@@ -34,7 +34,7 @@ export {
   createMemoryUsageAdapter,
   createNetworkSpeedAdapter
 } from './hardware-metrics'
-export { createPhase2PlaceholderAdapters } from './phase2-placeholders'
+export { createNowPlayingAdapter } from './now-playing'
 export { createQuickOpsSessionsAdapter } from './quick-ops-sessions'
 export { createWeatherAdapter } from './weather'
 export { createWorldClocksAdapter } from './world-clocks'
@@ -54,13 +54,13 @@ export interface BuiltinLauncherWidgetAdaptersDeps {
   aiSessions?: Omit<AiSessionsAdapterDeps, 'navigator'>
   aiUsage?: Omit<AiUsageAdapterDeps, 'navigator'>
   agenda?: AgendaAdapterDeps
+  nowPlaying?: NowPlayingAdapterDeps
   weather?: Partial<WeatherAdapterDeps>
   flightTracker?: Partial<FlightTrackerAdapterDeps>
 }
 
 /**
- * Instantiates all implemented host widget adapters + remaining Phase 2 placeholder(s)
- * (`now-playing` until merged from p2-media) in canonical catalog order.
+ * Instantiates all 12 built-in host widget adapters in canonical catalog order.
  */
 export function createBuiltinLauncherWidgetAdapters(
   deps: BuiltinLauncherWidgetAdaptersDeps
@@ -73,9 +73,6 @@ export function createBuiltinLauncherWidgetAdapters(
   const localConfigStore = deps.localConfigStore ?? createMainLocalWidgetConfigStore()
   const weatherService = deps.weatherService ?? new WeatherService()
   const flightService = deps.flightService ?? new FlightService()
-  const nowPlayingPlaceholders = createPhase2PlaceholderAdapters().filter(
-    (adapter) => adapter.widgetType === 'now-playing'
-  )
 
   return [
     createWorldClocksAdapter({
@@ -90,7 +87,7 @@ export function createBuiltinLauncherWidgetAdapters(
     createAiSessionsAdapter({ navigator: deps.navigator, ...deps.aiSessions }),
     createAiUsageAdapter({ navigator: deps.navigator, ...deps.aiUsage }),
     createAgendaAdapter(deps.agenda),
-    ...nowPlayingPlaceholders,
+    createNowPlayingAdapter(deps.nowPlaying),
     createWeatherAdapter({
       localConfigStore,
       weatherService,

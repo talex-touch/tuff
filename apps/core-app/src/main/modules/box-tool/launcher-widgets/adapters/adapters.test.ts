@@ -17,7 +17,7 @@ import {
   createMemoryUsageAdapter,
   createNetworkSpeedAdapter
 } from './hardware-metrics'
-import { createPhase2PlaceholderAdapters } from './phase2-placeholders'
+import { createBuiltinLauncherWidgetAdapters } from './index'
 import { createQuickOpsSessionsAdapter, type QuickOpsSessionsBackend } from './quick-ops-sessions'
 import { createWorldClocksAdapter } from './world-clocks'
 
@@ -520,27 +520,36 @@ describe('Built-in Launcher Widget Adapters', () => {
     expect(permSnap.primaryAction?.id).toBe('open-calendar-settings')
   })
 
-  it('Phase 2 placeholders return strictly honest unavailable status with zero fake success', async () => {
-    const placeholders = createPhase2PlaceholderAdapters()
-    expect(placeholders.map((a) => a.widgetType)).toEqual([
+  it('registers all 12 real built-in widget adapters with zero Phase 2 coming-soon placeholders', () => {
+    const sampler = new HostMetricsSampler({ platform: 'darwin' })
+    const adapters = createBuiltinLauncherWidgetAdapters({
+      sampler,
+      navigator: makeNavigator(),
+      writeClipboardText: vi.fn(),
+      openExternal: vi.fn(async () => undefined)
+    })
+
+    expect(adapters.map((a) => a.widgetType)).toEqual([
+      'world-clocks',
+      'cpu-usage',
+      'memory-usage',
+      'network-speed',
+      'quick-ops-sessions',
+      'floating-notes',
+      'ai-sessions',
+      'ai-usage',
+      'agenda',
       'now-playing',
       'weather',
       'flight-tracker'
     ])
 
-    for (const adapter of placeholders) {
-      expect(adapter.checkAvailability('darwin')).toEqual({
-        availability: 'unsupported',
-        reasonKey: 'corebox.widgets.unavailable.comingSoon'
-      })
-      const snap = await adapter.readSnapshot(makeCtx(adapter.widgetType))
-      expect(validateLauncherWidgetSnapshot(snap).ok).toBe(true)
-      expect(snap.status).toBe('unavailable')
-      expect(snap.reasonMessageKey).toBe('corebox.widgets.unavailable.comingSoon')
-
-      const act = await adapter.invokeAction(makeCtx(adapter.widgetType), 'any-action')
-      expect(act.ok).toBe(false)
+    for (const adapter of adapters) {
+      const report = adapter.checkAvailability('darwin')
+      expect(report.availability).toBe('available')
+      expect(report.reasonKey).not.toBe('corebox.widgets.unavailable.comingSoon')
     }
+    sampler.dispose()
   })
 
   it('emits unique per-item action IDs for world-clocks, floating-notes, and ai-sessions and invokes both prefixed and base IDs', async () => {

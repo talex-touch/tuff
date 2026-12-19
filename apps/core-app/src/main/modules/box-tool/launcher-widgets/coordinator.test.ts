@@ -717,4 +717,46 @@ describe('LauncherWidgetCoordinator', () => {
 
     await coordinator.dispose()
   })
+
+  it('invokes now-playing adapter dispose() on coordinator teardown and lists all 12 real built-in widgets', async () => {
+    const disposeMedia = vi.fn()
+    const sampler = createDeterministicSampler()
+    const coordinator = new LauncherWidgetCoordinator({
+      adapters: createBuiltinLauncherWidgetAdapters({
+        sampler,
+        navigator: createFakeNavigator(),
+        writeClipboardText: vi.fn(),
+        openExternal: vi.fn(async () => undefined),
+        nowPlaying: {
+          service: {
+            probe: vi.fn(async () => ({
+              status: 'empty' as const,
+              track: null,
+              updatedAt: 1_000
+            })),
+            executeCommand: vi.fn(async () => ({ ok: true })),
+            openPrivacySettings: vi.fn(async () => ({ ok: true })),
+            dispose: disposeMedia
+          }
+        }
+      }),
+      settingsStore: createMemorySettingsStore({ enabled: true }),
+      metricsSampler: sampler,
+      platform: 'darwin'
+    })
+
+    const catalog = coordinator.listCatalog()
+    expect(catalog).toHaveLength(12)
+    expect(catalog.find((item) => item.widgetType === 'now-playing')?.availability).toBe(
+      'available'
+    )
+    expect(catalog.find((item) => item.widgetType === 'weather')?.availability).toBe('available')
+    expect(catalog.find((item) => item.widgetType === 'flight-tracker')?.availability).toBe(
+      'available'
+    )
+
+    await coordinator.dispose()
+    expect(disposeMedia).toHaveBeenCalledTimes(1)
+    expect(coordinator.getActiveTimerCount()).toBe(0)
+  })
 })
