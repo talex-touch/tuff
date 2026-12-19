@@ -1,0 +1,299 @@
+import { hasNavigator, hasWindow } from '@talex-touch/utils/env'
+
+export type HapticImpactStyle = 'light' | 'medium' | 'heavy'
+export type HapticNotificationType = 'success' | 'warning' | 'error'
+
+interface CapacitorPluginHandle {
+  impact?: (options: { style: string }) => Promise<void>
+  notification?: (options: { type: string }) => Promise<void>
+  setStyle?: (options: { style: string }) => Promise<void>
+  setBackgroundColor?: (options: { color: string }) => Promise<void>
+  addListener?: (event: string, listener: (payload: Record<string, unknown>) => void) => Promise<{ remove: () => Promise<void> }> | { remove: () => void }
+  scan?: (options?: Record<string, unknown>) => Promise<{ barcodes?: Array<{ rawValue?: string }> }>
+  requestPermissions?: () => Promise<{ receive?: string }>
+  register?: () => Promise<void>
+  verifyIdentity?: (options?: Record<string, unknown>) => Promise<void>
+  get?: (options: { key: string }) => Promise<{ value: string | null }>
+  set?: (options: { key: string, value: string }) => Promise<void>
+  remove?: (options: { key: string }) => Promise<void>
+}
+
+interface CapacitorGlobal {
+  isNativePlatform?: () => boolean
+  getPlatform?: () => string
+  Plugins?: Record<string, CapacitorPluginHandle | undefined>
+}
+
+function getCapacitor(): CapacitorGlobal | null {
+  if (!hasWindow())
+    return null
+  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor
+  return cap ?? null
+}
+
+function getPlugin(name: string): CapacitorPluginHandle | null {
+  const plugins = getCapacitor()?.Plugins
+  if (!plugins)
+    return null
+  return plugins[name] ?? null
+}
+
+export function isNativeApp(): boolean {
+  try {
+    return Boolean(getCapacitor()?.isNativePlatform?.())
+  }
+  catch {
+    return false
+  }
+}
+
+export function detectMobilePlatform(): 'ios' | 'android' | 'web' {
+  const capPlatform = getCapacitor()?.getPlatform?.()
+  if (capPlatform === 'ios' || capPlatform === 'android')
+    return capPlatform
+  if (hasNavigator()) {
+    const ua = navigator.userAgent || ''
+    if (/iPhone|iPad|iPod/i.test(ua))
+      return 'ios'
+    if (/Android/i.test(ua))
+      return 'android'
+  }
+  return 'web'
+}
+
+export async function triggerHapticImpact(style: HapticImpactStyle = 'light', enabled = true): Promise<void> {
+  if (!enabled)
+    return
+  const haptics = getPlugin('Haptics')
+  if (haptics?.impact) {
+    try {
+      await haptics.impact({ style: style.toUpperCase() })
+      return
+    }
+    catch {
+      // Fall through to web vibration fallback.
+    }
+  }
+  if (hasNavigator() && typeof navigator.vibrate === 'function') {
+    const ms = style === 'heavy' ? 24 : style === 'medium' ? 14 : 8
+    try {
+      navigator.vibrate(ms)
+    }
+    catch {
+      // Ignore restricted vibration calls.
+    }
+  }
+}
+
+export async function triggerHapticNotification(type: HapticNotificationType, enabled = true): Promise<void> {
+  if (!enabled)
+    return
+  const haptics = getPlugin('Haptics')
+  if (haptics?.notification) {
+    try {
+      await haptics.notification({ type: type.toUpperCase() })
+      return
+    }
+    catch {
+      // Fall through to web vibration fallback.
+    }
+  }
+  if (hasNavigator() && typeof navigator.vibrate === 'function') {
+    const pattern = type === 'error' ? [18, 40, 24] : type === 'warning' ? [14, 30, 14] : [10]
+    try {
+      navigator.vibrate(pattern)
+    }
+    catch {
+      // Ignore restricted vibration calls.
+    }
+  }
+}
+
+export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
+  const statusBar = getPlugin('StatusBar')
+  if (!statusBar)
+    return
+  try {
+    await statusBar.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })
+    await statusBar.setBackgroundColor?.({ color: isDark ? '#0b0d11' : '#f8f9fb' })
+  }
+  catch {
+    // Ignore when running outside native container.
+  }
+}
+
+export function subscribeNativeKeyboard(onHeightChange: (heightPx: number) => void): () => void {
+  const keyboard = getPlugin('Keyboard')
+  if (!keyboard?.addListener)
+    return () => {}
+
+  const removers: Array<() => void> = []
+  const register = (event: string, handler: (payload: Record<string, unknown>) => void) => {
+    try {
+      const maybePromise = keyboard.addListener?.(event, handler)
+      if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
+        void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+          removers.push(() => { void handle.remove() })
+        }).catch(() => {})
+      }
+      else if (maybePromise && typeof (maybePromise as { remove: () => void }).remove === 'function') {
+        removers.push(() => (maybePromise as { remove: () => void }).remove())
+      }
+    }
+    catch {
+      // Ignore listener setup failure.
+    }
+  }
+
+  register('keyboardWillShow', (payload) => {
+    const h = Number(payload.keyboardHeight ?? 0)
+    if (Number.isFinite(h))
+      onHeightChange(Math.max(0, h))
+  })
+  register('keyboardDidShow', (payload) => {
+    const h = Number(payload.keyboardHeight ?? 0)
+    if (Number.isFinite(h))
+      onHeightChange(Math.max(0, h))
+  })
+  register('keyboardWillHide', () => onHeightChange(0))
+  register('keyboardDidHide', () => onHeightChange(0))
+
+  return () => {
+    for (const remove of removers)
+      remove()
+  }
+}
+
+export function subscribeNativeAppResume(onResume: () => void): () => void {
+  const app = getPlugin('App')
+  if (!app?.addListener)
+    return () => {}
+
+  let cleanup: (() => void) | null = null
+  try {
+    const maybePromise = app.addListener('appStateChange', (payload) => {
+      if (payload.isActive === true)
+        onResume()
+    })
+    if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
+      void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+        cleanup = () => { void handle.remove() }
+      }).catch(() => {})
+    }
+    else if (maybePromise && typeof (maybePromise as { remove: () => void }).remove === 'function') {
+      cleanup = () => (maybePromise as { remove: () => void }).remove()
+    }
+  }
+  catch {
+    // Ignore native App plugin failures.
+  }
+
+  return () => cleanup?.()
+}
+
+export async function scanNativeQrCode(): Promise<string | null> {
+  const scanner = getPlugin('BarcodeScanner')
+  if (!scanner?.scan)
+    return null
+  try {
+    const res = await scanner.scan({ formats: ['QR_CODE'] })
+    const raw = res?.barcodes?.[0]?.rawValue?.trim()
+    return raw || null
+  }
+  catch {
+    return null
+  }
+}
+
+export async function requestNativePushPermissions(): Promise<boolean> {
+  const push = getPlugin('PushNotifications')
+  if (!push?.requestPermissions)
+    return false
+  try {
+    const res = await push.requestPermissions()
+    if (res.receive === 'granted') {
+      await push.register?.()
+      return true
+    }
+    return false
+  }
+  catch {
+    return false
+  }
+}
+
+export async function verifyBiometricIdentity(reason: string): Promise<boolean> {
+  const bio = getPlugin('NativeBiometric')
+  if (!bio?.verifyIdentity)
+    return true
+  try {
+    await bio.verifyIdentity({ reason })
+    return true
+  }
+  catch {
+    return false
+  }
+}
+
+export async function secureStorageGet(key: string): Promise<string | null> {
+  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
+  if (secure?.get) {
+    try {
+      const res = await secure.get({ key })
+      return res?.value ?? null
+    }
+    catch {
+      // Fallback to localStorage below.
+    }
+  }
+  if (!hasWindow())
+    return null
+  try {
+    return window.localStorage.getItem(key)
+  }
+  catch {
+    return null
+  }
+}
+
+export async function secureStorageSet(key: string, value: string): Promise<void> {
+  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
+  if (secure?.set) {
+    try {
+      await secure.set({ key, value })
+      return
+    }
+    catch {
+      // Fallback to localStorage below.
+    }
+  }
+  if (!hasWindow())
+    return
+  try {
+    window.localStorage.setItem(key, value)
+  }
+  catch {
+    // Ignore quota or storage restrictions.
+  }
+}
+
+export async function secureStorageRemove(key: string): Promise<void> {
+  const secure = getPlugin('SecureStoragePlugin') ?? getPlugin('Preferences')
+  if (secure?.remove) {
+    try {
+      await secure.remove({ key })
+      return
+    }
+    catch {
+      // Fallback to localStorage below.
+    }
+  }
+  if (!hasWindow())
+    return
+  try {
+    window.localStorage.removeItem(key)
+  }
+  catch {
+    // Ignore storage errors.
+  }
+}
