@@ -30,6 +30,8 @@ import { redactProviderConfigDocument } from '../../shared/provider-credential-d
 // Browser history is local-only and accessible solely through the owner-authorized browser SDK.
 export const BROWSER_WORKSPACE_STORAGE_KEY = 'browser-workspace'
 export const BROWSER_CONNECTIONS_STORAGE_KEY = 'browser-connections'
+// Launcher widget weather location & flight config are strictly device-local, excluded from sync & generic storage.
+export const LAUNCHER_WIDGETS_LOCAL_STORAGE_KEY = 'launcher-widgets-local'
 
 export const AUTH_REAUTHENTICATION_REQUIRED_FIELD = 'requiresReauthenticationOnNextStartup'
 /**

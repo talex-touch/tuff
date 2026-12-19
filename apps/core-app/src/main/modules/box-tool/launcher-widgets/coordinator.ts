@@ -11,6 +11,11 @@ import type {
 import type {
   LauncherWidgetInvokeActionRequest,
   LauncherWidgetLayoutChangedPayload,
+  LauncherWidgetLocalConfig,
+  LauncherWidgetSearchWeatherCitiesRequest,
+  LauncherWidgetSearchWeatherCitiesResponse,
+  LauncherWidgetSetLocalConfigRequest,
+  LauncherWidgetSetLocalConfigResponse,
   LauncherWidgetSnapshotPushPayload,
   LauncherWidgetSubscribeRequest,
   LauncherWidgetSubscribeResponse,
@@ -18,6 +23,9 @@ import type {
   LauncherWidgetUpdateLayoutResponse
 } from '@talex-touch/utils/transport/sdk/domains/launcher-widgets'
 import type { HandlerContext } from '@talex-touch/utils/transport/main'
+import type { LauncherWidgetLocalConfigStore } from './local-widget-config-store'
+import type { FlightService } from './services/flight-service'
+import type { WeatherService } from './services/weather-service'
 import { randomBytes } from 'node:crypto'
 import process from 'node:process'
 import {
@@ -60,6 +68,9 @@ export interface LauncherWidgetPushSink {
 export interface LauncherWidgetCoordinatorDeps {
   adapters: readonly LauncherWidgetAdapter[]
   settingsStore: LauncherWidgetSettingsStore
+  localConfigStore?: LauncherWidgetLocalConfigStore
+  weatherService?: WeatherService
+  flightService?: FlightService
   metricsSampler?: HostMetricsSampler
   pushSink?: LauncherWidgetPushSink
   platform?: LauncherWidgetPlatform
@@ -118,6 +129,9 @@ export class LauncherWidgetCoordinator {
   private readonly adapters = new Map<string, LauncherWidgetAdapter>()
   private readonly adapterOrder: string[] = []
   private readonly settingsStore: LauncherWidgetSettingsStore
+  private readonly localConfigStore: LauncherWidgetLocalConfigStore | null
+  private readonly weatherService: WeatherService | null
+  private readonly flightService: FlightService | null
   private readonly metricsSampler: HostMetricsSampler
   private readonly ownsMetricsSampler: boolean
   private readonly platform: LauncherWidgetPlatform
@@ -142,6 +156,9 @@ export class LauncherWidgetCoordinator {
 
   constructor(deps: LauncherWidgetCoordinatorDeps) {
     this.settingsStore = deps.settingsStore
+    this.localConfigStore = deps.localConfigStore ?? null
+    this.weatherService = deps.weatherService ?? null
+    this.flightService = deps.flightService ?? null
     this.metricsSampler = deps.metricsSampler ?? new HostMetricsSampler()
     this.ownsMetricsSampler = !deps.metricsSampler
     this.pushSink = deps.pushSink ?? null
@@ -199,6 +216,87 @@ export class LauncherWidgetCoordinator {
       .map((widgetType) => this.adapters.get(widgetType))
       .filter((adapter): adapter is LauncherWidgetAdapter => Boolean(adapter))
       .map((adapter) => adapter.getCatalogItem(this.platform))
+  }
+
+  /**
+   * Reads device-local non-sync widget config (`weather` city/coords, `flight` number/feedUrl).
+   */
+  handleGetLocalConfig(): LauncherWidgetLocalConfig {
+    if (!this.localConfigStore) {
+      return { weather: null, flight: null }
+    }
+    return this.localConfigStore.read()
+  }
+
+  /**
+   * Updates device-local non-sync widget config, invalidates affected weather/flight caches,
+   * and triggers immediate snapshot refresh for active cards of the affected widget types.
+   */
+  async handleSetLocalConfig(
+    request: LauncherWidgetSetLocalConfigRequest
+  ): Promise<LauncherWidgetSetLocalConfigResponse> {
+    if (!this.localConfigStore) {
+      return {
+        ok: false,
+        config: { weather: null, flight: null },
+        code: 'LOCAL_CONFIG_UNAVAILABLE',
+        messageKey: 'corebox.widgets.feedback.actionFailed'
+      }
+    }
+
+    const result = await this.localConfigStore.applyPatch(request)
+    if (!result.ok) {
+      return result
+    }
+
+    const affectedTypes = new Set<string>()
+    if (request && typeof request === 'object') {
+      if (Object.hasOwn(request, 'weather') && request.weather !== undefined) {
+        this.weatherService?.invalidateCache()
+        affectedTypes.add('weather')
+      }
+      if (Object.hasOwn(request, 'flight') && request.flight !== undefined) {
+        this.flightService?.invalidateCache()
+        affectedTypes.add('flight-tracker')
+      }
+    }
+
+    if (affectedTypes.size > 0) {
+      const layout = this.readNormalizedLayout()
+      const affectedCardIds = new Set<string>()
+      for (const card of layout.cards) {
+        if (affectedTypes.has(card.widgetType)) {
+          this.lastSnapshots.delete(card.id)
+          affectedCardIds.add(card.id)
+        }
+      }
+      if (affectedCardIds.size > 0 && this.isEffectiveActive()) {
+        this.reconcilePolling(false, affectedCardIds)
+      }
+    }
+
+    return result
+  }
+
+  /**
+   * Searches cities via Open-Meteo geocoding (through WeatherService / NetworkService).
+   */
+  async handleSearchWeatherCities(
+    request: LauncherWidgetSearchWeatherCitiesRequest
+  ): Promise<LauncherWidgetSearchWeatherCitiesResponse> {
+    if (!this.weatherService) {
+      return {
+        ok: false,
+        items: [],
+        code: 'WEATHER_SERVICE_UNAVAILABLE',
+        messageKey: 'corebox.widgets.degraded.weatherSearchFailed'
+      }
+    }
+    const query = typeof request?.query === 'string' ? request.query : ''
+    return await this.weatherService.searchCities(query, {
+      limit: request?.limit,
+      locale: request?.locale || this.getLocaleFn()
+    })
   }
 
   /**

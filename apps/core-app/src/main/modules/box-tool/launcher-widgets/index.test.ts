@@ -41,8 +41,11 @@ const mocks = vi.hoisted(() => {
       betaFeatures: { coreBoxWidgets: true },
       coreBox: { widgets: { hidden: false, maskTitles: false, cards: [] } }
     } as Record<string, unknown>,
+    localConfig: {} as Record<string, unknown>,
     saveMainConfig: vi.fn(),
-    subscribeMainConfig: vi.fn(() => () => undefined)
+    subscribeMainConfig: vi.fn(() => () => undefined),
+    getConfig: vi.fn(() => ({})),
+    saveConfigDurable: vi.fn(async () => ({ success: true, version: 1 }))
   }
 })
 
@@ -81,7 +84,11 @@ vi.mock('../../storage', () => ({
   isMainStorageReady: vi.fn(() => true),
   getMainConfig: vi.fn(() => mocks.appSetting),
   saveMainConfig: mocks.saveMainConfig,
-  subscribeMainConfig: mocks.subscribeMainConfig
+  subscribeMainConfig: mocks.subscribeMainConfig,
+  useMainStorage: vi.fn(() => ({
+    getConfig: mocks.getConfig,
+    saveConfigDurable: mocks.saveConfigDurable
+  }))
 }))
 
 vi.mock('../core-box/manager', () => ({
@@ -127,7 +134,10 @@ describe('LauncherWidgetsModule', () => {
       LauncherWidgetEvents.listCatalog.toEventName(),
       LauncherWidgetEvents.subscribe.toEventName(),
       LauncherWidgetEvents.invokeAction.toEventName(),
-      LauncherWidgetEvents.updateLayout.toEventName()
+      LauncherWidgetEvents.updateLayout.toEventName(),
+      LauncherWidgetEvents.getLocalConfig.toEventName(),
+      LauncherWidgetEvents.setLocalConfig.toEventName(),
+      LauncherWidgetEvents.searchWeatherCities.toEventName()
     ]
 
     for (const name of eventNames) {

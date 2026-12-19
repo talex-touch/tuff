@@ -21,6 +21,13 @@ import {
 import { HostMetricsSampler } from './host-metrics-sampler'
 import { createBuiltinLauncherWidgetAdapters } from './adapters'
 import type { LauncherWidgetNavigator } from './host-navigation'
+import { LocalWidgetConfigStore } from './local-widget-config-store'
+import { FlightService } from './services/flight-service'
+import {
+  OPEN_METEO_FORECAST_URL,
+  OPEN_METEO_GEOCODING_URL,
+  WeatherService
+} from './services/weather-service'
 
 function createMemorySettingsStore(initial: {
   enabled?: boolean
@@ -563,5 +570,151 @@ describe('LauncherWidgetCoordinator', () => {
 
     await coordinator.dispose()
     expect(coordinator.getActiveTimerCount()).toBe(0)
+  })
+
+  it('wires getLocalConfig, setLocalConfig (invalidating weather/flight caches & refreshing active cards), and searchWeatherCities', async () => {
+    let rawLocalConfig: unknown = {}
+    const localConfigStore = new LocalWidgetConfigStore({
+      isReady: () => true,
+      readRaw: () => rawLocalConfig,
+      writeDurable: async (next) => {
+        rawLocalConfig = next
+        return true
+      }
+    })
+
+    const networkRequest = vi.fn(async (opts: { url: string }) => {
+      if (opts.url === OPEN_METEO_GEOCODING_URL) {
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {} as Record<string, string>,
+          url: opts.url,
+          ok: true,
+          data: {
+            results: [
+              {
+                id: 1,
+                name: 'Tokyo',
+                country: 'Japan',
+                admin1: 'Tokyo',
+                latitude: 35.6762,
+                longitude: 139.6503,
+                timezone: 'Asia/Tokyo'
+              }
+            ]
+          } as unknown
+        }
+      }
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: {} as Record<string, string>,
+        url: OPEN_METEO_FORECAST_URL,
+        ok: true,
+        data: {
+          timezone: 'Asia/Tokyo',
+          current: {
+            time: '2026-12-19T12:00',
+            temperature_2m: 16,
+            apparent_temperature: 15,
+            weather_code: 0,
+            is_day: 1
+          },
+          daily: { temperature_2m_max: [19], temperature_2m_min: [10] },
+          hourly: {
+            time: ['2026-12-19T12:00', '2026-12-19T13:00'],
+            temperature_2m: [16, 17],
+            weather_code: [0, 1],
+            is_day: [1, 1]
+          }
+        } as unknown
+      }
+    })
+
+    const weatherService = new WeatherService({ networkClient: { request: networkRequest } })
+    const flightService = new FlightService({
+      networkClient: { request: networkRequest },
+      getEnvFeedUrl: () => undefined
+    })
+    const invalidateWeatherSpy = vi.spyOn(weatherService, 'invalidateCache')
+    const invalidateFlightSpy = vi.spyOn(flightService, 'invalidateCache')
+
+    const store = createMemorySettingsStore({
+      enabled: true,
+      layout: {
+        hidden: false,
+        maskTitles: false,
+        cards: [
+          { id: 'c-weather', source: 'builtin', widgetType: 'weather', span: 6 },
+          { id: 'c-flight', source: 'builtin', widgetType: 'flight-tracker', span: 6 }
+        ]
+      }
+    })
+
+    const pushedByCard = new Map<string, LauncherWidgetSnapshot>()
+    const coordinator = new LauncherWidgetCoordinator({
+      adapters: createBuiltinLauncherWidgetAdapters({
+        sampler: createDeterministicSampler(),
+        navigator: createFakeNavigator(),
+        localConfigStore,
+        weatherService,
+        flightService,
+        writeClipboardText: vi.fn(),
+        openExternal: vi.fn(async () => undefined)
+      }),
+      settingsStore: store,
+      localConfigStore,
+      weatherService,
+      flightService,
+      platform: 'darwin',
+      pushSink: {
+        pushSnapshot: (p) => pushedByCard.set(p.cardId, p.snapshot),
+        pushLayoutChanged: vi.fn()
+      }
+    })
+
+    expect(coordinator.handleGetLocalConfig()).toEqual({ weather: null, flight: null })
+
+    const searchRes = await coordinator.handleSearchWeatherCities({ query: 'Tokyo', limit: 3 })
+    expect(searchRes.ok).toBe(true)
+    expect(searchRes.items).toHaveLength(1)
+    expect(searchRes.items[0]?.city).toBe('Tokyo')
+
+    // Activate cards before setting local config -> both start empty with 0 forecast/flight calls
+    coordinator.setNativeVisibility(true)
+    coordinator.handleSubscribe({ visible: true, activeCardIds: ['c-weather', 'c-flight'] })
+    await vi.advanceTimersByTimeAsync(10)
+    expect(pushedByCard.get('c-weather')?.status).toBe('empty')
+    expect(pushedByCard.get('c-flight')?.status).toBe('empty')
+
+    // Save weather city -> invalidates weather cache & refreshes c-weather immediately to ready
+    const saveWeather = await coordinator.handleSetLocalConfig({
+      weather: {
+        city: 'Tokyo',
+        country: 'Japan',
+        latitude: 35.6762,
+        longitude: 139.6503,
+        timeZone: 'Asia/Tokyo'
+      }
+    })
+    expect(saveWeather.ok).toBe(true)
+    expect(invalidateWeatherSpy).toHaveBeenCalledTimes(1)
+    expect(invalidateFlightSpy).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(pushedByCard.get('c-weather')?.status).toBe('ready')
+
+    // Save flight number -> invalidates flight cache & refreshes c-flight to honest unavailable
+    const saveFlight = await coordinator.handleSetLocalConfig({
+      flight: { flightNumber: 'ba 282' }
+    })
+    expect(saveFlight.ok).toBe(true)
+    expect(saveFlight.config.flight?.flightNumber).toBe('BA282')
+    expect(invalidateFlightSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(pushedByCard.get('c-flight')?.status).toBe('unavailable')
+    expect(pushedByCard.get('c-flight')?.reasonCode).toBe('FLIGHT_FEED_UNCONFIGURED')
+
+    await coordinator.dispose()
   })
 })

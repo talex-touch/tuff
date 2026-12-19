@@ -40,13 +40,19 @@ import {
 } from './coordinator'
 import { HostMetricsSampler } from './host-metrics-sampler'
 import { createHostWidgetNavigator } from './host-navigation'
+import { createMainLocalWidgetConfigStore } from './local-widget-config-store'
 import { ManageWidgetsSearchProvider } from './manage-widgets-provider'
+import { FlightService } from './services/flight-service'
+import { WeatherService, type WeatherTemperatureUnit } from './services/weather-service'
 
 export * from './adapters'
 export * from './coordinator'
 export * from './host-metrics-sampler'
 export * from './host-navigation'
+export * from './local-widget-config-store'
 export * from './manage-widgets-provider'
+export * from './services/flight-service'
+export * from './services/weather-service'
 export * from './world-clocks-utils'
 
 const moduleLog = createLogger('LauncherWidgets')
@@ -115,6 +121,9 @@ export class LauncherWidgetsModule extends BaseModule<TalexEvents> {
   private readonly metricsSampler = new HostMetricsSampler()
   private readonly navigator = createHostWidgetNavigator()
   private readonly settingsStore = createAppSettingWidgetsStore()
+  private readonly localConfigStore = createMainLocalWidgetConfigStore()
+  private readonly weatherService = new WeatherService()
+  private readonly flightService = new FlightService()
   private readonly coordinator: LauncherWidgetCoordinator
 
   private transport: ITuffTransportMain | null = null
@@ -128,11 +137,33 @@ export class LauncherWidgetsModule extends BaseModule<TalexEvents> {
     this.coordinator = new LauncherWidgetCoordinator({
       adapters: createBuiltinLauncherWidgetAdapters({
         sampler: this.metricsSampler,
-        navigator: this.navigator
+        navigator: this.navigator,
+        localConfigStore: this.localConfigStore,
+        weatherService: this.weatherService,
+        flightService: this.flightService,
+        updateWeatherCardUnit: (cardId, unit) => this.updateWeatherCardUnit(cardId, unit)
       }),
       settingsStore: this.settingsStore,
+      localConfigStore: this.localConfigStore,
+      weatherService: this.weatherService,
+      flightService: this.flightService,
       metricsSampler: this.metricsSampler
     })
+  }
+
+  private updateWeatherCardUnit(cardId: string, unit: WeatherTemperatureUnit): boolean {
+    const layout = this.settingsStore.readLayout()
+    const card = layout.cards.find((item) => item.id === cardId)
+    if (!card) return false
+    const response = this.coordinator.handleUpdateLayout({
+      op: 'update-card-settings',
+      cardId,
+      settings: {
+        ...(card.settings ?? {}),
+        unit
+      }
+    })
+    return response.ok
   }
 
   getCoordinator(): LauncherWidgetCoordinator {
@@ -192,6 +223,8 @@ export class LauncherWidgetsModule extends BaseModule<TalexEvents> {
     this.lastSubscriberSender = null
     this.transport = null
     await this.coordinator.dispose()
+    this.weatherService.invalidateCache()
+    this.flightService.invalidateCache()
     this.metricsSampler.dispose()
   }
 
@@ -218,6 +251,18 @@ export class LauncherWidgetsModule extends BaseModule<TalexEvents> {
       transport.on(LauncherWidgetEvents.updateLayout, (payload, context) => {
         assertHostOwnedLauncherWidgets(context)
         return this.coordinator.handleUpdateLayout(payload)
+      }),
+      transport.on(LauncherWidgetEvents.getLocalConfig, (_payload, context) => {
+        assertHostOwnedLauncherWidgets(context)
+        return this.coordinator.handleGetLocalConfig()
+      }),
+      transport.on(LauncherWidgetEvents.setLocalConfig, async (payload, context) => {
+        assertHostOwnedLauncherWidgets(context)
+        return await this.coordinator.handleSetLocalConfig(payload)
+      }),
+      transport.on(LauncherWidgetEvents.searchWeatherCities, async (payload, context) => {
+        assertHostOwnedLauncherWidgets(context)
+        return await this.coordinator.handleSearchWeatherCities(payload)
       })
     )
   }
