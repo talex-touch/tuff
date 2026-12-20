@@ -1,7 +1,7 @@
 import type { AppSetting } from '@talex-touch/utils'
 import type { AppSearchRankingSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
 import type { CatalogStatus } from '@talex-touch/utils/i18n'
-import type { AppPriorCatalogPackV1 } from '@talex-touch/utils/search'
+import type { AppPriorCatalogPackV1, UserRankingContext } from '@talex-touch/utils/search'
 import type {
   SearchRankingCatalogSource,
   SearchRankingProfileSnapshot,
@@ -186,5 +186,60 @@ export function registerSearchRankingProfileIpcHandlers(
         // Ignore handler cleanup errors during teardown.
       }
     }
+  }
+}
+
+export interface SearchRankingPriorRuntimeTarget {
+  transport: ITuffTransportMain
+  recommendationEngine?: {
+    setPriorContextResolver?: (resolver: (() => UserRankingContext) | null) => void
+    invalidateCache?: () => void
+  } | null
+  clearSearchCache: () => void
+  priorContextService?: AppPriorContextService
+  ipcOverrides?: Partial<SearchRankingProfileIpcDeps>
+}
+
+/**
+ * Wires AppPriorContextService, RecommendationEngine cold-start context/invalidation,
+ * and host-only `search:ranking-profile:*` IPC handlers in one teardown handle so
+ * `search-core.ts` stays below its module size ratchet ceiling (#343).
+ */
+export function attachSearchRankingPriorRuntime(
+  target: SearchRankingPriorRuntimeTarget
+): () => void {
+  const priorContextService = target.priorContextService ?? getAppPriorContextService()
+  target.recommendationEngine?.setPriorContextResolver?.(() => priorContextService.getContext())
+  const unsubscribePrior = priorContextService.subscribe(() => {
+    target.clearSearchCache()
+    target.recommendationEngine?.invalidateCache?.()
+  })
+  const disposeIpc = registerSearchRankingProfileIpcHandlers(target.transport, {
+    ...target.ipcOverrides,
+    priorContextService,
+    onRankingUpdated: (settings) => {
+      target.clearSearchCache()
+      target.ipcOverrides?.onRankingUpdated?.(settings)
+    }
+  })
+
+  return () => {
+    disposeIpc()
+    unsubscribePrior()
+    target.recommendationEngine?.setPriorContextResolver?.(null)
+  }
+}
+
+export class SearchRankingPriorRuntime {
+  private disposeActive: (() => void) | null = null
+
+  attach(target: SearchRankingPriorRuntimeTarget): void {
+    this.dispose()
+    this.disposeActive = attachSearchRankingPriorRuntime(target)
+  }
+
+  dispose(): void {
+    this.disposeActive?.()
+    this.disposeActive = null
   }
 }

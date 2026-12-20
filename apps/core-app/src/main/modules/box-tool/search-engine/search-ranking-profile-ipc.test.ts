@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppPriorContextService } from '../addon/apps/services/app-prior-context-service'
 import {
   assertHostOwnedSearchRanking,
+  attachSearchRankingPriorRuntime,
   registerSearchRankingProfileIpcHandlers,
   type SearchRankingCatalogLiveState
 } from './search-ranking-profile-ipc'
@@ -335,19 +336,48 @@ describe('SearchRankingEvents.rankingProfile IPC and live propagation', () => {
     dispose()
   })
 
-  it('wires SearchEngineCore to RecommendationEngine.setPriorContextResolver, priorContext subscription, and ranking-profile IPC', () => {
+  it('wires SearchEngineCore through attachSearchRankingPriorRuntime and cleans up on destroy', () => {
     const searchCoreSource = readFileSync(
       fileURLToPath(new URL('./search-core.ts', import.meta.url)),
       'utf8'
     )
 
-    expect(searchCoreSource).toContain('getAppPriorContextService()')
-    expect(searchCoreSource).toContain(
-      'instance.recommendationEngine.setPriorContextResolver?.(() => priorContextService.getContext())'
-    )
-    expect(searchCoreSource).toContain('priorContextService.subscribe(')
-    expect(searchCoreSource).toContain('registerSearchRankingProfileIpcHandlers(')
-    expect(searchCoreSource).toContain('this.rankingProfileIpcDispose?.()')
-    expect(searchCoreSource).toContain('this.priorContextUnsubscribe?.()')
+    expect(searchCoreSource).toContain('rankingPriorRuntime.attach(')
+    expect(searchCoreSource).toContain('this.rankingPriorRuntime.dispose()')
+
+    const { transport } = createTransportHarness()
+    let attachedResolver: (() => unknown) | null = null
+    const invalidateCache = vi.fn()
+    const clearSearchCache = vi.fn()
+
+    const dispose = attachSearchRankingPriorRuntime({
+      transport,
+      priorContextService: priorContext,
+      recommendationEngine: {
+        setPriorContextResolver: (resolver) => {
+          attachedResolver = resolver
+        },
+        invalidateCache
+      },
+      clearSearchCache,
+      ipcOverrides: {
+        getAppSetting: () => storedSetting,
+        saveAppSetting: (next) => {
+          storedSetting = next
+        },
+        getCatalogState: () => catalogState
+      }
+    })
+
+    expect(attachedResolver).not.toBeNull()
+    priorContext.setPreferences({ region: 'JP' })
+    expect(clearSearchCache).toHaveBeenCalledTimes(1)
+    expect(invalidateCache).toHaveBeenCalledTimes(1)
+
+    dispose()
+    expect(attachedResolver).toBeNull()
+    priorContext.setPreferences({ region: 'EU' })
+    expect(clearSearchCache).toHaveBeenCalledTimes(1)
+    expect(invalidateCache).toHaveBeenCalledTimes(1)
   })
 })

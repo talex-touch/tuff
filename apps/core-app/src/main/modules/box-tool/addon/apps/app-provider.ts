@@ -45,13 +45,12 @@ import {
   IndexedSourceResetReasons,
   IndexedSourceScanReasons,
   hasHanCharacter,
-  normalizeSearchText,
-  subscribeAppPriorCatalogChanges
+  normalizeSearchText
 } from '@talex-touch/utils/search'
 import chalk from 'chalk'
 import { eq, inArray } from 'drizzle-orm'
 
-import { app as electronApp, BrowserWindow } from 'electron'
+import { BrowserWindow } from 'electron'
 import type {
   DirectoryAddedEvent,
   DirectoryUnlinkedEvent,
@@ -139,7 +138,13 @@ import {
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
 import { searchAppCatalog, type AppSearchFinishOptions } from './app-search-pipeline'
 import { AppSearchCatalogService } from './services/app-search-catalog-service'
-import { getAppPriorContextService } from './services/app-prior-context-service'
+import { createAppPriorProviderBridge } from './services/app-prior-provider-bridge'
+import {
+  DEFAULT_APP_INDEX_SETTINGS,
+  normalizeAppIndexSettings,
+  type AppIndexSettings
+} from './services/app-index-settings'
+export type { AppIndexSettings }
 import { resolveAuthoritativeExecuteLaunch } from './services/app-execute-authority'
 import { AppIconHydrationService } from './services/app-icon-hydration-service'
 import { AppIndexStateStore } from './services/app-index-state-store'
@@ -189,19 +194,6 @@ function resolveScannedDisplayName(app: Pick<ScannedAppInfo, 'displayName' | 'na
   return resolveDisplayName(app.displayName, app.name)
 }
 
-export interface AppIndexSettings {
-  hideNoisySystemApps: boolean
-  startupBackfillEnabled: boolean
-  startupBackfillRetryMax: number
-  startupBackfillRetryBaseMs: number
-  startupBackfillRetryMaxMs: number
-  fullSyncEnabled: boolean
-  fullSyncIntervalMs: number
-  fullSyncCheckIntervalMs: number
-  fullSyncCooldownMs: number
-  fullSyncPersistRetry: number
-}
-
 export interface AppIndexRebuildResult {
   success: boolean
   message?: string
@@ -224,18 +216,6 @@ export interface AppIndexedSourceRuntimeDelegate {
   invalidateRecommendations(): void
 }
 
-const DEFAULT_APP_INDEX_SETTINGS: AppIndexSettings = {
-  hideNoisySystemApps: true,
-  startupBackfillEnabled: true,
-  startupBackfillRetryMax: 5,
-  startupBackfillRetryBaseMs: 5000,
-  startupBackfillRetryMaxMs: 5 * 60 * 1000,
-  fullSyncEnabled: true,
-  fullSyncIntervalMs: 24 * 60 * 60 * 1000,
-  fullSyncCheckIntervalMs: 10 * 60 * 1000,
-  fullSyncCooldownMs: 60 * 60 * 1000,
-  fullSyncPersistRetry: 3
-}
 const APP_PROVIDER_SHUTDOWN_DRAIN_TIMEOUT_MS = 30_000
 
 class AppProvider implements ISearchProvider<ProviderContext> {
@@ -271,8 +251,12 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private startupBackfillTask: Promise<void> | null = null
   private semanticAliasCatalogTimer: NodeJS.Timeout | null = null
   private semanticAliasCatalogTask: Promise<void> | null = null
-  private readonly priorContext = getAppPriorContextService()
-  private unsubscribePriorCatalogChanges: (() => void) | null = null
+  private readonly priorBridge = createAppPriorProviderBridge<DbAppWithExtensions>({
+    isShuttingDown: () => this.shuttingDown,
+    scheduleReload: (reason) => this.searchCatalog.scheduleReload(reason),
+    invalidateRecommendations: () => this.indexedSourceRuntimeDelegate?.invalidateRecommendations(),
+    mapDbAppToScannedInfo: (row) => this._mapDbAppToScannedInfo(row)
+  })
   private readonly startupProducerAbort = new AbortController()
   private readonly resolutionRetry = new AppResolutionRetryService({
     isShuttingDown: () => this.shuttingDown,
@@ -338,7 +322,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     generateKeywords: (info) => this._generateKeywordsForApp(info),
     subscribeCommits: (listener) =>
       searchIndexCommitHub.subscribe((payload) => listener(payload.providerIds)),
-    priorContextService: this.priorContext,
+    priorContextService: this.priorBridge.priorContext,
     // AppProvider subscribes with idle gating so hot-swaps never collide with busy startup work.
     subscribePriorCatalogChanges: false,
     // No provider id: naming this provider would schedule another reload of the same snapshot.
@@ -623,11 +607,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     this.maintenanceSearchIndex = context.maintenanceSearchIndex
 
     this.loadAppIndexSettings()
-    this.connectPriorContextSettings()
-    this.unsubscribePriorCatalogChanges?.()
-    this.unsubscribePriorCatalogChanges = subscribeAppPriorCatalogChanges(() => {
-      this.schedulePriorCatalogRefresh('prior-catalog-upgrade')
-    })
+    this.priorBridge.connect()
     // Before any scan publishes a projection: `resolveAliasesForApp` folds this map in, so an
     // empty map at scan time silently drops every user alias from the search index. Awaited
     // because `_scheduleFullSync` below is what publishes those projections.
@@ -655,91 +635,12 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     })
   }
 
-  private connectPriorContextSettings(): void {
-    this.priorContext.connectSystemSignals({
-      getCountryCode: () => {
-        try {
-          return typeof electronApp?.getLocaleCountryCode === 'function'
-            ? electronApp.getLocaleCountryCode()
-            : null
-        } catch {
-          return null
-        }
-      },
-      getSystemLocale: () => {
-        try {
-          return typeof electronApp?.getSystemLocale === 'function'
-            ? electronApp.getSystemLocale()
-            : null
-        } catch {
-          return null
-        }
-      },
-      getLocale: () => {
-        try {
-          return typeof electronApp?.getLocale === 'function' ? electronApp.getLocale() : null
-        } catch {
-          return null
-        }
-      }
-    })
-    const appSettingKey = (StorageList as unknown as Record<string, string | undefined>).APP_SETTING
-    if (!appSettingKey) return
-    this.priorContext.connectAppSettingStore({
-      read: () => mainStorage.getMainConfig(appSettingKey as StorageList.APP_SETTING),
-      subscribe:
-        typeof mainStorage.subscribeMainConfig === 'function'
-          ? (listener) =>
-              mainStorage.subscribeMainConfig(appSettingKey as StorageList.APP_SETTING, listener)
-          : undefined
-    })
-  }
-
-  private schedulePriorCatalogRefresh(reason: string): void {
-    if (this.shuttingDown) return
-    const triggerRefresh = (): void => {
-      if (this.shuttingDown) return
-      this.searchCatalog.scheduleReload(reason)
-      this.indexedSourceRuntimeDelegate?.invalidateRecommendations()
-    }
-    if (appTaskGate.isActive()) {
-      void appTaskGate
-        .waitForIdle()
-        .then(triggerRefresh)
-        .catch(() => undefined)
-      return
-    }
-    triggerRefresh()
-  }
-
-  private updatePriorContextFromRows(rows: readonly DbAppWithExtensions[]): void {
-    const matchInputs = rows
-      .filter((row) => isAppEntryEnabledExtensionMap(row.extensions))
-      .map((row) => {
-        const info = this._mapDbAppToScannedInfo(row)
-        return {
-          name: info.name,
-          displayName: info.displayName,
-          fileName: info.fileName,
-          alternateNames: info.alternateNames,
-          bundleId: info.bundleId || row.extensions.bundleId || undefined,
-          uniqueId: info.uniqueId,
-          stableId: info.stableId,
-          appIdentity: row.extensions.appIdentity || undefined,
-          path: row.path,
-          launchTarget: info.launchTarget || row.path,
-          displayPath: info.displayPath
-        }
-      })
-    this.priorContext.updateInstalledAppsSnapshot(matchInputs)
-  }
-
   private loadAppIndexSettings(): void {
     try {
       const raw = mainStorage.getMainConfig(StorageList.APP_INDEX_SETTINGS) as
         | Partial<AppIndexSettings>
         | undefined
-      this.appIndexSettings = this.normalizeAppIndexSettings(raw)
+      this.appIndexSettings = normalizeAppIndexSettings(raw)
       mainStorage.saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
     } catch (error) {
       this.appIndexSettings = { ...DEFAULT_APP_INDEX_SETTINGS }
@@ -749,72 +650,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  private normalizeAppIndexSettings(raw?: Partial<AppIndexSettings> | null): AppIndexSettings {
-    const data = raw && typeof raw === 'object' ? raw : {}
-    const clampMs = (value: unknown, fallback: number) => {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return fallback
-      }
-      return value
-    }
-    const clampCount = (value: unknown, fallback: number) => {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return fallback
-      }
-      return Math.floor(value)
-    }
-
-    const retryBaseMs = clampMs(
-      data.startupBackfillRetryBaseMs,
-      DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryBaseMs
-    )
-    const retryMaxMs = Math.max(
-      clampMs(data.startupBackfillRetryMaxMs, DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryMaxMs),
-      retryBaseMs
-    )
-
-    return {
-      hideNoisySystemApps:
-        typeof data.hideNoisySystemApps === 'boolean'
-          ? data.hideNoisySystemApps
-          : DEFAULT_APP_INDEX_SETTINGS.hideNoisySystemApps,
-      startupBackfillEnabled:
-        typeof data.startupBackfillEnabled === 'boolean'
-          ? data.startupBackfillEnabled
-          : DEFAULT_APP_INDEX_SETTINGS.startupBackfillEnabled,
-      startupBackfillRetryMax: clampCount(
-        data.startupBackfillRetryMax,
-        DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryMax
-      ),
-      startupBackfillRetryBaseMs: retryBaseMs,
-      startupBackfillRetryMaxMs: retryMaxMs,
-      fullSyncEnabled:
-        typeof data.fullSyncEnabled === 'boolean'
-          ? data.fullSyncEnabled
-          : DEFAULT_APP_INDEX_SETTINGS.fullSyncEnabled,
-      fullSyncIntervalMs: clampMs(
-        data.fullSyncIntervalMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncIntervalMs
-      ),
-      fullSyncCheckIntervalMs: clampMs(
-        data.fullSyncCheckIntervalMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncCheckIntervalMs
-      ),
-      fullSyncCooldownMs: clampMs(
-        data.fullSyncCooldownMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncCooldownMs
-      ),
-      fullSyncPersistRetry: Math.max(
-        1,
-        clampCount(data.fullSyncPersistRetry, DEFAULT_APP_INDEX_SETTINGS.fullSyncPersistRetry)
-      )
-    }
-  }
-
   async onDestroy(): Promise<void> {
     logApp('Unloading AppProvider service', LogStyle.process)
-    this.unsubscribePriorCatalogChanges?.()
-    this.unsubscribePriorCatalogChanges = null
+    this.priorBridge.dispose()
     this.searchCatalog.dispose()
     await this.prepareForSearchIndexShutdown()
     logApp('AppProvider service unloaded', LogStyle.success)
@@ -826,7 +664,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   public updateAppIndexSettings(input: Partial<AppIndexSettings>): AppIndexSettings {
     const previous = this.appIndexSettings
-    this.appIndexSettings = this.normalizeAppIndexSettings({
+    this.appIndexSettings = normalizeAppIndexSettings({
       ...this.appIndexSettings,
       ...input
     })
@@ -1497,7 +1335,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       `App Semantic Alias Catalog v${chalk.cyan(APP_SEMANTIC_ALIAS_CATALOG_VERSION)} detected; scheduling idle search catalog refresh`,
       LogStyle.info
     )
-    this.schedulePriorCatalogRefresh('semantic-alias-catalog-upgrade')
+    this.priorBridge.scheduleRefresh('semantic-alias-catalog-upgrade')
   }
 
   private _scheduleStartupBackfill(): void {
@@ -2541,7 +2379,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       .from(filesSchema)
       .where(eq(filesSchema.type, 'app'))
     const rows = await this.fetchExtensionsForFiles(files)
-    this.updatePriorContextFromRows(rows)
+    this.priorBridge.syncInstalledRows(rows)
     return rows
   }
 

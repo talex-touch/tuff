@@ -46,8 +46,7 @@ import {
 import { foregroundAppSnapshotStore } from '../../system/foreground-app-snapshot'
 import { resolveRecommendationContextSources } from './recommendation/context-provider'
 import { appProvider } from '../addon/apps/app-provider'
-import { getAppPriorContextService } from '../addon/apps/services/app-prior-context-service'
-import { registerSearchRankingProfileIpcHandlers } from './search-ranking-profile-ipc'
+import { SearchRankingPriorRuntime } from './search-ranking-profile-ipc'
 import { conversationProvider } from '../addon/conversations/conversation-provider'
 import { everythingProvider } from '../addon/files/everything-provider'
 import { fileProvider } from '../addon/files/file-provider'
@@ -277,8 +276,7 @@ export class SearchEngineCore
 
   private usageChangedUnsubscribe: (() => void) | null = null
   private appCatalogUnifiedSinkUnsubscribe: (() => void) | null = null
-  private priorContextUnsubscribe: (() => void) | null = null
-  private rankingProfileIpcDispose: (() => void) | null = null
+  private readonly rankingPriorRuntime = new SearchRankingPriorRuntime()
   private unifiedRustKernel = new UnifiedRustSearchKernel()
   private touchApp: TouchApp | null = null
   private transport: ReturnType<typeof getTuffTransportMain> | null = null
@@ -1807,13 +1805,6 @@ export class SearchEngineCore
       createDbUtils(db, auxDb),
       instance.foregroundActivity
     )
-    const priorContextService = getAppPriorContextService()
-    instance.recommendationEngine.setPriorContextResolver?.(() => priorContextService.getContext())
-    instance.priorContextUnsubscribe?.()
-    instance.priorContextUnsubscribe = priorContextService.subscribe(() => {
-      instance.searchCache.clear()
-      instance.recommendationEngine?.invalidateCache()
-    })
     instance.timeStatsAggregator = new TimeStatsAggregator(instance.dbUtils)
     instance.indexingRuntime = indexingRuntime
     registerCoreIndexedSources(instance.indexingRuntime)
@@ -1901,23 +1892,19 @@ export class SearchEngineCore
     // Do NOT register it here to avoid duplicate handlers causing race conditions
     const transport = this.getTransport()
 
-    instance.rankingProfileIpcDispose?.()
-    instance.rankingProfileIpcDispose = registerSearchRankingProfileIpcHandlers(transport, {
-      priorContextService,
-      onRankingUpdated: () => {
-        instance.searchCache.clear()
-      }
+    instance.rankingPriorRuntime.attach({
+      transport,
+      recommendationEngine: instance.recommendationEngine,
+      clearSearchCache: () => instance.searchCache.clear()
     })
 
-    transport.on(CoreBoxEvents.search.indexingDiagnostics, async () => {
-      return await instance.indexingRuntime!.getDiagnostics()
-    })
+    transport.on(CoreBoxEvents.search.indexingDiagnostics, () =>
+      instance.indexingRuntime!.getDiagnostics()
+    )
 
     // The counters had no reader at all: `getSearchCacheTelemetry` was referenced only by its own
     // declaration, so the measurement #346 asks for could not be taken from a real session.
-    transport.on(CoreBoxEvents.search.cacheTelemetry, async () => {
-      return instance.getSearchCacheTelemetry()
-    })
+    transport.on(CoreBoxEvents.search.cacheTelemetry, () => instance.getSearchCacheTelemetry())
 
     transport.on(CoreBoxEvents.item.execute, (payload) => {
       const {
@@ -2285,11 +2272,7 @@ export class SearchEngineCore
       this.usageChangedUnsubscribe = null
       this.appCatalogUnifiedSinkUnsubscribe?.()
       this.appCatalogUnifiedSinkUnsubscribe = null
-      this.rankingProfileIpcDispose?.()
-      this.rankingProfileIpcDispose = null
-      this.priorContextUnsubscribe?.()
-      this.priorContextUnsubscribe = null
-      this.recommendationEngine?.setPriorContextResolver?.(null)
+      this.rankingPriorRuntime.dispose()
       await this.unifiedRustKernel.dispose().catch((error) => {
         searchEngineLog.debug('Failed to dispose UnifiedRustSearchKernel on destroy', { error })
       })
