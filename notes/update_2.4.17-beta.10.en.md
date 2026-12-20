@@ -14,7 +14,7 @@
   - **Shared E2EE Contract (`@talex-touch/utils/remote-companion`)**: unifies transport envelopes, pairing payload schemas, and cross-runtime E2EE interop tests between Node and WebCrypto.
 - Desktop Pairing Bridge & Blind Relay (`#2499`):
   - **Desktop Remote Companion Module (`apps/core-app`)**: adds encrypted bridge management, vault guard enforcement, device revocation, bounded WebSocket replay, Settings pairing view with pure SVG QR codes, and DP8 architectural matrix registration.
-  - **Blind Relay (`apps/nexus-api`)**: implements ciphertext-only pairing and relay endpoints for cross-network desktop-to-mobile session handoff.
+  - **Blind Relay (`apps/nexus-api`)**: implements pairing handshake and blind relay endpoints that forward encrypted session payloads for cross-network desktop-to-mobile session handoff.
 - Mobile TuffEx Hardening & Release Automation (`#2499`):
   - **TuffEx Mobile Ergonomics**: improves WebKit backdrop fallback, touch scroll bounce handling, and 44px coarse-pointer hit targets across drawers, toasts, and stream pills.
   - **Mobile CI & Release Pipeline**: adds `.github/workflows/mobile-ci.yml` and `.github/workflows/mobile-release.yml` covering web/E2EE verification, native iOS/Android preparation, TestFlight distribution, Android APK/AAB packaging, and PWA deployment.
