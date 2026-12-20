@@ -82,6 +82,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run release quality gate
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: pnpm quality:release
 
   build-and-release:
@@ -101,6 +103,7 @@ jobs:
       ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
       ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
       BUILD_PUBLISH: never
+      NODE_OPTIONS: --max-old-space-size=8192
 
     strategy:
       fail-fast: false
