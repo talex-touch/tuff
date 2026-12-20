@@ -46,6 +46,7 @@ import {
 import { foregroundAppSnapshotStore } from '../../system/foreground-app-snapshot'
 import { resolveRecommendationContextSources } from './recommendation/context-provider'
 import { appProvider } from '../addon/apps/app-provider'
+import { SearchRankingPriorRuntime } from './search-ranking-profile-ipc'
 import { conversationProvider } from '../addon/conversations/conversation-provider'
 import { everythingProvider } from '../addon/files/everything-provider'
 import { fileProvider } from '../addon/files/file-provider'
@@ -275,6 +276,7 @@ export class SearchEngineCore
 
   private usageChangedUnsubscribe: (() => void) | null = null
   private appCatalogUnifiedSinkUnsubscribe: (() => void) | null = null
+  private readonly rankingPriorRuntime = new SearchRankingPriorRuntime()
   private unifiedRustKernel = new UnifiedRustSearchKernel()
   private touchApp: TouchApp | null = null
   private transport: ReturnType<typeof getTuffTransportMain> | null = null
@@ -1890,15 +1892,19 @@ export class SearchEngineCore
     // Do NOT register it here to avoid duplicate handlers causing race conditions
     const transport = this.getTransport()
 
-    transport.on(CoreBoxEvents.search.indexingDiagnostics, async () => {
-      return await instance.indexingRuntime!.getDiagnostics()
+    instance.rankingPriorRuntime.attach({
+      transport,
+      recommendationEngine: instance.recommendationEngine,
+      clearSearchCache: () => instance.searchCache.clear()
     })
+
+    transport.on(CoreBoxEvents.search.indexingDiagnostics, () =>
+      instance.indexingRuntime!.getDiagnostics()
+    )
 
     // The counters had no reader at all: `getSearchCacheTelemetry` was referenced only by its own
     // declaration, so the measurement #346 asks for could not be taken from a real session.
-    transport.on(CoreBoxEvents.search.cacheTelemetry, async () => {
-      return instance.getSearchCacheTelemetry()
-    })
+    transport.on(CoreBoxEvents.search.cacheTelemetry, () => instance.getSearchCacheTelemetry())
 
     transport.on(CoreBoxEvents.item.execute, (payload) => {
       const {
@@ -2266,6 +2272,7 @@ export class SearchEngineCore
       this.usageChangedUnsubscribe = null
       this.appCatalogUnifiedSinkUnsubscribe?.()
       this.appCatalogUnifiedSinkUnsubscribe = null
+      this.rankingPriorRuntime.dispose()
       await this.unifiedRustKernel.dispose().catch((error) => {
         searchEngineLog.debug('Failed to dispose UnifiedRustSearchKernel on destroy', { error })
       })

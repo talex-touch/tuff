@@ -1,6 +1,6 @@
 import type { TuffItem, TuffQuery } from '@talex-touch/utils'
 import { describe, expect, it } from 'vitest'
-import { calculateSortScore, tuffSorter } from './tuff-sorter'
+import { APP_PRIOR_SCORE_MAX, calculateSortScore, tuffSorter } from './tuff-sorter'
 
 type UsageStats = NonNullable<NonNullable<TuffItem['meta']>['usageStats']>
 
@@ -14,6 +14,9 @@ function createItem(input: {
   matchSource?: string
   usageStats?: UsageStats
   recency?: number
+  priorScore?: number
+  priorCategory?: string
+  pinned?: boolean
   pathAction?: { kind: string; ordinal: number; path: string }
 }): TuffItem {
   return {
@@ -35,8 +38,11 @@ function createItem(input: {
         searchTokens: input.searchTokens,
         matchResult: input.matchResult,
         source: input.matchSource,
-        pathAction: input.pathAction
+        pathAction: input.pathAction,
+        ...(input.priorScore !== undefined ? { priorScore: input.priorScore } : {}),
+        ...(input.priorCategory !== undefined ? { priorCategory: input.priorCategory } : {})
       },
+      ...(input.pinned ? { pinned: { isPinned: true } } : {}),
       usageStats: input.usageStats
     },
     scoring:
@@ -1367,5 +1373,347 @@ describe('file provider ranking signals (NativeFileArena pinyin/fuzzy/path & SQL
       .map((item) => item.id)
     // App substring still leads; pinyin file beats extension-only file.
     expect(ranked).toEqual(['app-monkey-tools', 'file-pinyin-key', 'file-ext-key'])
+  })
+})
+
+describe('Stage-1 app prior bonus & Stage-2 behavioral handoff (PRD §6.3)', () => {
+  const signal = new AbortController().signal
+
+  function singleExecutionUsage(): UsageStats {
+    return {
+      executeCount: 1,
+      executeCount30: 1,
+      executeCount7: 1,
+      activeDays30: 1,
+      decayedExecuteScore30: 1,
+      lastExecuted: new Date().toISOString(),
+      lastExecutedAt: Date.now(),
+      searchCount: 0,
+      cancelCount: 0,
+      lastSearched: null,
+      hourDistribution30: Array.from({ length: 24 }, () => 0),
+      dayOfWeekDistribution30: Array.from({ length: 7 }, () => 0),
+      timeSlotDistribution30: { morning: 1, afternoon: 0, evening: 0, night: 0 }
+    } as UsageStats
+  }
+
+  it('breaks cold-start same-tier ties cleanly for CN vs US_GLOBAL and Developer vs Designer', () => {
+    // CN region tie-break on shared alias query "im": WeChat (prior 91) > WhatsApp (prior 24)
+    const cnWeChat = createItem({
+      id: 'app-wechat',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 91,
+      priorCategory: 'im'
+    })
+    const cnWhatsApp = createItem({
+      id: 'app-whatsapp',
+      kind: 'app',
+      title: 'WhatsApp',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 24,
+      priorCategory: 'im'
+    })
+    expect(
+      tuffSorter.sort([cnWhatsApp, cnWeChat], { text: 'im' } as TuffQuery, signal).map((i) => i.id)
+    ).toEqual(['app-wechat', 'app-whatsapp'])
+
+    // US_GLOBAL tie-break on same query: Slack (prior 88) > WeChat (prior 26)
+    const usSlack = createItem({
+      id: 'app-slack',
+      kind: 'app',
+      title: 'Slack',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 88,
+      priorCategory: 'im'
+    })
+    const usWeChat = createItem({
+      id: 'app-wechat',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 26,
+      priorCategory: 'im'
+    })
+    expect(
+      tuffSorter.sort([usWeChat, usSlack], { text: 'im' } as TuffQuery, signal).map((i) => i.id)
+    ).toEqual(['app-slack', 'app-wechat'])
+
+    // Designer tie-break on prefix "f": Figma (prior 95) > Font Book (prior 28)
+    const figma = createItem({
+      id: 'app-figma',
+      kind: 'app',
+      title: 'Figma',
+      sourceId: 'app-provider',
+      matchSource: 'name',
+      priorScore: 95,
+      priorCategory: 'design.ui'
+    })
+    const fontBook = createItem({
+      id: 'app-fontbook',
+      kind: 'app',
+      title: 'Font Book',
+      sourceId: 'app-provider',
+      matchSource: 'name',
+      priorScore: 28,
+      priorCategory: 'system.core'
+    })
+    expect(
+      tuffSorter.sort([fontBook, figma], { text: 'f' } as TuffQuery, signal).map((i) => i.id)
+    ).toEqual(['app-figma', 'app-fontbook'])
+  })
+
+  it('hands control immediately to Stage-2 user behavior after a single real execution', () => {
+    const unlaunchedHighPrior = createItem({
+      id: 'app-wechat',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 100
+    })
+    const launchedOnceZeroPrior = createItem({
+      id: 'app-telegram',
+      kind: 'app',
+      title: 'Telegram',
+      sourceId: 'app-provider',
+      searchTokens: ['im', 'chat'],
+      matchSource: 'alias',
+      priorScore: 0,
+      usageStats: singleExecutionUsage()
+    })
+
+    const sorted = tuffSorter.sort(
+      [unlaunchedHighPrior, launchedOnceZeroPrior],
+      { text: 'im' } as TuffQuery,
+      signal
+    )
+    expect(sorted.map((item) => item.id)).toEqual(['app-telegram', 'app-wechat'])
+    expect(calculateSortScore(launchedOnceZeroPrior, 'im')).toBeGreaterThan(
+      calculateSortScore(unlaunchedHighPrior, 'im')
+    )
+  })
+
+  it('applies exact bounded decay formula as behavioral frequency rises and caps name-fuzzy at 0.25x', () => {
+    const baseItem = createItem({
+      id: 'app-base',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      matchSource: 'name'
+    })
+    const withPriorZeroFreq = createItem({
+      id: 'app-prior-0',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      matchSource: 'name',
+      priorScore: 100
+    })
+    const deltaAtZero =
+      calculateSortScore(withPriorZeroFreq, 'we') - calculateSortScore(baseItem, 'we')
+    expect(deltaAtZero).toBeCloseTo(APP_PRIOR_SCORE_MAX, 5)
+
+    // With frequency = 15, decay = 0.25 + 0.75 * exp(-1)
+    const baseFreq15 = createItem({
+      id: 'app-base-15',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      matchSource: 'name'
+    })
+    baseFreq15.scoring = { frequency: 15 }
+    const priorFreq15 = createItem({
+      id: 'app-prior-15',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      matchSource: 'name',
+      priorScore: 100
+    })
+    priorFreq15.scoring = { frequency: 15 }
+    const deltaAt15 = calculateSortScore(priorFreq15, 'we') - calculateSortScore(baseFreq15, 'we')
+    expect(deltaAt15).toBeCloseTo(APP_PRIOR_SCORE_MAX * (0.25 + 0.75 * Math.exp(-1)), 3)
+    expect(deltaAt15).toBeLessThan(deltaAtZero)
+    expect(deltaAt15).toBeGreaterThan(APP_PRIOR_SCORE_MAX * 0.25)
+
+    // Fuzzy matches scale prior bonus by 0.25 and still lose to plugin token matches.
+    const fuzzyBase = createItem({
+      id: 'app-fuzzy-base',
+      kind: 'app',
+      title: 'ManagedClient',
+      sourceId: 'app-provider',
+      matchResult: [{ start: 7, end: 10 }],
+      matchSource: 'name-fuzzy'
+    })
+    const fuzzyHighPrior = createItem({
+      id: 'app-fuzzy-prior',
+      kind: 'app',
+      title: 'ManagedClient',
+      sourceId: 'app-provider',
+      matchResult: [{ start: 7, end: 10 }],
+      matchSource: 'name-fuzzy',
+      priorScore: 100
+    })
+    const fuzzyDelta =
+      calculateSortScore(fuzzyHighPrior, 'clipb') - calculateSortScore(fuzzyBase, 'clipb')
+    expect(fuzzyDelta).toBeCloseTo(APP_PRIOR_SCORE_MAX * 0.25, 5)
+
+    const pluginToken = createItem({
+      id: 'feature-clipboard-history',
+      kind: 'feature',
+      title: '剪贴板历史记录',
+      sourceId: 'plugin-features',
+      searchTokens: ['clipboard', 'clipboard-history', 'clipb'],
+      matchResult: [{ start: 0, end: '剪贴板历史记录'.length }],
+      matchSource: 'token'
+    })
+    expect(
+      tuffSorter
+        .sort([fuzzyHighPrior, pluginToken], { text: 'clipb' } as TuffQuery, signal)
+        .map((i) => i.id)
+    ).toEqual(['feature-clipboard-history', 'app-fuzzy-prior'])
+  })
+
+  it('never breaks match tiers, pinned partition, pathAction band, destinations, or non-app items', () => {
+    // Prefix title match (prior 0) MUST still beat substring title match (prior 100).
+    const prefixTitleZeroPrior = createItem({
+      id: 'app-prefix',
+      kind: 'app',
+      title: 'Code Notes',
+      sourceId: 'app-provider',
+      priorScore: 0
+    })
+    const substringTitleMaxPrior = createItem({
+      id: 'app-substring',
+      kind: 'app',
+      title: 'MyCode Studio',
+      sourceId: 'app-provider',
+      priorScore: 100
+    })
+    expect(
+      tuffSorter
+        .sort([substringTitleMaxPrior, prefixTitleZeroPrior], { text: 'code' } as TuffQuery, signal)
+        .map((i) => i.id)
+    ).toEqual(['app-prefix', 'app-substring'])
+
+    // Pinned zero-prior app stays above unpinned max-prior app.
+    const pinnedLow = createItem({
+      id: 'app-pinned',
+      kind: 'app',
+      title: 'Alpha Notes',
+      sourceId: 'app-provider',
+      priorScore: 0,
+      pinned: true
+    })
+    const unpinnedHigh = createItem({
+      id: 'app-unpinned',
+      kind: 'app',
+      title: 'Alpha Chat',
+      sourceId: 'app-provider',
+      priorScore: 100
+    })
+    expect(
+      tuffSorter
+        .sort([unpinnedHigh, pinnedLow], { text: 'alpha' } as TuffQuery, signal)
+        .map((i) => i.id)
+    ).toEqual(['app-pinned', 'app-unpinned'])
+
+    // Path action band stays above max-prior exact app match.
+    const pathAction = createItem({
+      id: 'path-action-open',
+      kind: 'command',
+      title: 'Open in Terminal',
+      sourceId: 'system-actions-provider',
+      pathAction: { kind: 'terminal', ordinal: 0, path: '/Users/demo/Downloads' }
+    })
+    const exactMaxPrior = createItem({
+      id: 'app-downloads',
+      kind: 'app',
+      title: 'Downloads',
+      sourceId: 'app-provider',
+      priorScore: 100
+    })
+    expect(
+      tuffSorter
+        .sort([exactMaxPrior, pathAction], { text: 'downloads' } as TuffQuery, signal)
+        .map((i) => i.id)
+    ).toEqual(['path-action-open', 'app-downloads'])
+
+    // Non-app items ignore meta.extension.priorScore completely.
+    const featureWithoutPrior = createItem({
+      id: 'feature-plain',
+      kind: 'feature',
+      title: 'Clipboard Manager',
+      sourceId: 'plugin-features'
+    })
+    const featureWithForgedPrior = createItem({
+      id: 'feature-forged',
+      kind: 'feature',
+      title: 'Clipboard Manager',
+      sourceId: 'plugin-features',
+      priorScore: 100
+    })
+    expect(calculateSortScore(featureWithForgedPrior, 'clip')).toBe(
+      calculateSortScore(featureWithoutPrior, 'clip')
+    )
+
+    // Unmatched apps (matchScore === 0) and invalid/out-of-range priorScore stay bounded and finite.
+    const unmatchedApp = createItem({
+      id: 'app-unmatched',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      priorScore: 100
+    })
+    const unmatchedZero = createItem({
+      id: 'app-unmatched-zero',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      priorScore: 0
+    })
+    expect(calculateSortScore(unmatchedApp, 'zzzzz')).toBe(
+      calculateSortScore(unmatchedZero, 'zzzzz')
+    )
+
+    const overCap = createItem({
+      id: 'app-over-cap',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      priorScore: 9999
+    })
+    const atCap = createItem({
+      id: 'app-at-cap',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      priorScore: 100
+    })
+    const nanPrior = createItem({
+      id: 'app-nan',
+      kind: 'app',
+      title: 'WeChat',
+      sourceId: 'app-provider',
+      priorScore: Number.NaN
+    })
+    expect(calculateSortScore(overCap, 'we')).toBe(calculateSortScore(atCap, 'we'))
+    expect(calculateSortScore(nanPrior, 'we')).toBe(
+      calculateSortScore(
+        createItem({ id: 'app-zero', kind: 'app', title: 'WeChat', sourceId: 'app-provider' }),
+        'we'
+      )
+    )
   })
 })

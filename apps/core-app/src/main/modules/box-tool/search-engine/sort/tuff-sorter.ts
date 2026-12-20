@@ -29,6 +29,18 @@ const APP_PREFIX_TOKEN_INTENT_BONUS = 5_700_000
 // When query matches a host-owned destination alias, boost it to the top.
 const APP_DESTINATION_INTENT_BONUS = 6_500_000
 /**
+ * Upper bound for the Stage-1 app prior bonus (`PRD §6.3`).
+ *
+ * Strictly below the smallest app intent tier (`APP_TITLE_SUBSTRING_INTENT_BONUS = 180_000`) and
+ * below a single real execution (`~266_000`), so static priors break cold-start ties cleanly
+ * without ever overriding real user habits or stronger match tiers.
+ */
+export const APP_PRIOR_SCORE_MAX = 140_000
+const APP_PRIOR_DECAY_FLOOR = 0.25
+const APP_PRIOR_DECAY_SPAN = 0.75
+const APP_PRIOR_DECAY_SCALE = 15
+const APP_PRIOR_FUZZY_CONFIDENCE_FACTOR = 0.25
+/**
  * Ceiling for the plugin-supplied `feature.priority` from a manifest.
  *
  * The value was previously unbounded, so a feature declaring `"priority": 100000` scored
@@ -367,6 +379,32 @@ function getMatchSource(item: TuffItem): string | null {
   return typeof source === 'string' && source ? source : null
 }
 
+function getAppPriorScore(item: TuffItem): number {
+  if (item.kind !== 'app') return 0
+  const raw = item.meta?.extension?.priorScore
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0
+  return Math.min(raw, 100)
+}
+
+function calculateAppPriorBonus(
+  item: TuffItem,
+  matchScore: number,
+  frequency: number,
+  matchSource: string | null
+): number {
+  if (item.kind !== 'app' || matchScore <= 0) return 0
+  const priorScore = getAppPriorScore(item)
+  if (priorScore <= 0) return 0
+
+  const normalizedFrequency = Number.isFinite(frequency) ? Math.max(0, frequency) : 0
+  const decay =
+    APP_PRIOR_DECAY_FLOOR +
+    APP_PRIOR_DECAY_SPAN * Math.exp(-normalizedFrequency / APP_PRIOR_DECAY_SCALE)
+  const matchConfidenceFactor = matchSource === 'name-fuzzy' ? APP_PRIOR_FUZZY_CONFIDENCE_FACTOR : 1
+
+  return (priorScore / 100) * APP_PRIOR_SCORE_MAX * decay * matchConfidenceFactor
+}
+
 function scanSearchTokens(
   item: TuffItem,
   normalizedKey: string,
@@ -636,7 +674,9 @@ function calculateSortScoreWithContext(item: TuffItem, ctx: SortQueryContext): n
   // 3) kindBias 与 manifest priority 仅作为软偏置；
   // 4) feature/command 频次权重略高，提升常用功能的自学习效果；
   // 5) 频次使用 log 增长，避免超高历史次数压过明显更高的匹配分；
-  // 6) 补全学习（meta.completion）作为 match 项的有界乘子，让"该前缀历史执行过"的结果在同分时前置。
+  // 6) 补全学习（meta.completion）作为 match 项的有界乘子，让"该前缀历史执行过"的结果在同分时前置；
+  // 7) Stage-1 应用先验（appPriorBonus）严格有界且随行为分衰减，仅作冷启动与同档破冰。
+  const appPriorBonus = calculateAppPriorBonus(item, matchScore, frequency, matchSource)
   const completionBoost = getCompletionBoostFactor(item)
   const frequencyWeighted = Math.log1p(Math.max(0, frequency)) * getFrequencyWeightFactor(item)
   return (
@@ -646,7 +686,8 @@ function calculateSortScoreWithContext(item: TuffItem, ctx: SortQueryContext): n
     kindBias * KIND_SCORE_MULTIPLIER +
     appTitleIntentBonus +
     appAliasIntentBonus +
-    appDestinationIntentBonus
+    appDestinationIntentBonus +
+    appPriorBonus
   )
 }
 

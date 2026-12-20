@@ -38,9 +38,9 @@
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/apps/app-provider.ts",
-      "ceiling": 2413,
+      "ceiling": 2350,
       "issue": "#343",
-      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570. 2026-12-06: search-index health/watch-root cardinality/evidence moved to services/app-index-evidence-service.ts and retry/dead-letter sweep moved to services/app-resolution-retry-service.ts, 3,566 -> 3,117. 2026-12-15: Wave C SRP extraction moved icon hydration, index state store, mdls reconcile, and SQL fallback search into dedicated services, 3,117 -> 2,413."
+      "note": "~4,223 when #343 was filed, which is exactly the number that issue cites. +377 since. 2026-09-22: logging and stage timing moved to app-provider-log.ts, 3,985 -> 3,878. 2026-11-23: B1 item stability probe moved to app-provider-item-stability.ts and unstable paths routed into the retry ladder, 3,878 -> 3,868. 2026-12-01: R9 app catalog persistence moved into services/app-index-persistence-service.ts, 3,868 -> 3,570. 2026-12-06: search-index health/watch-root cardinality/evidence moved to services/app-index-evidence-service.ts and retry/dead-letter sweep moved to services/app-resolution-retry-service.ts, 3,566 -> 3,117. 2026-12-15: Wave C SRP extraction moved icon hydration, index state store, mdls reconcile, and SQL fallback search into dedicated services, 3,117 -> 2,413. 2026-12-20: app index settings normalization and app prior provider bridge extracted to services/app-index-settings.ts and services/app-prior-provider-bridge.ts, 2,413 -> 2,350."
     },
     {
       "file": "apps/core-app/src/main/modules/box-tool/addon/files/file-provider.ts",

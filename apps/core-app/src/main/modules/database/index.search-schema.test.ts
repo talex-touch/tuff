@@ -540,6 +540,7 @@ describe('initSearchDatabase size cap', () => {
         (entry) => entry.tag === '0055_search_keyword_postings'
       )
       // Every later journal row must be undone too, or the migrator skips 0055 on reopen.
+      await client.execute('DROP TABLE catalog_app_prior_packs')
       await client.execute('DROP TABLE ai_orchestrator_run_messages')
       await client.execute('DROP TABLE tds_canvas_sessions')
       await client.execute('DROP INDEX idx_intelligence_memory_items_scope_ref')

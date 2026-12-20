@@ -741,7 +741,7 @@ describe('CatalogModule', () => {
       const harness = createVoiceHarness()
       await harness.module.onInit(initContext)
 
-      expect(harness.handlers.size).toBe(4)
+      expect(harness.handlers.size).toBe(8)
       expect(harness.subscribeAuth).toHaveBeenCalledTimes(1)
 
       harness.module.onDestroy(destroyContext)

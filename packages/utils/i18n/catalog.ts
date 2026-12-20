@@ -90,7 +90,11 @@ export type CatalogRollbackReason = (typeof CATALOG_ROLLBACK_REASONS)[number];
  * Every added type still requires a client-shipped typed normalizer, persistence adapter, and
  * runtime consumer. This list must never become a registry of downloaded scripts or evaluators.
  */
-export const CATALOG_PACK_TYPES = ["domain-lexicon", "voice-provider"] as const;
+export const CATALOG_PACK_TYPES = [
+  "domain-lexicon",
+  "voice-provider",
+  "app-prior-catalog",
+] as const;
 
 export type CatalogPackType = (typeof CATALOG_PACK_TYPES)[number];
 export type CatalogPackSource = "builtin" | "remote";

@@ -3,8 +3,8 @@ import os from 'node:os'
 
 import path from 'node:path'
 import type { IExecuteArgs, TuffItem } from '@talex-touch/utils'
-import type { IndexedSourceRecordBatch } from '@talex-touch/utils/search'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppPriorCatalogPackV1, IndexedSourceRecordBatch } from '@talex-touch/utils/search'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_SEMANTIC_ALIAS_CATALOG_VERSION } from './app-semantic-catalog'
 import { APP_TOOL_SOURCE_CATALOG_VERSION } from './app-tool-source-catalog'
 import {
@@ -1411,25 +1411,25 @@ describe('appProvider rebuild maintenance', () => {
     privateProvider.fetchExtensionsForFiles = vi.fn(async () => [])
 
     const evidence = await appProvider.getIndexedSourceEvidence()
+    const toolSourceEvidence = evidence.find((entry) => entry.id === 'app-provider:tool-sources')
 
-    expect(evidence).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'app-provider:tool-sources',
-          label: 'Tool source aliases',
-          status: 'ready',
-          itemCount: 6,
-          metadata: expect.objectContaining({
-            catalogVersion: APP_TOOL_SOURCE_CATALOG_VERSION,
-            sources: expect.arrayContaining([
-              expect.objectContaining({ id: 'dev', appCount: 2 }),
-              expect.objectContaining({ id: 'im', appCount: 3 }),
-              expect.objectContaining({ id: 'design', appCount: 1 })
-            ])
-          })
-        })
-      ])
-    )
+    expect(toolSourceEvidence).toMatchObject({
+      id: 'app-provider:tool-sources',
+      label: 'Tool source aliases',
+      status: 'ready',
+      metadata: expect.objectContaining({
+        catalogVersion: APP_TOOL_SOURCE_CATALOG_VERSION,
+        semanticAliasCatalogVersion: APP_SEMANTIC_ALIAS_CATALOG_VERSION
+      })
+    })
+    expect(toolSourceEvidence?.itemCount).toBeGreaterThan(100)
+    const sources = (
+      toolSourceEvidence?.metadata as { sources?: Array<{ id: string; appCount: number }> }
+    )?.sources
+    const countsById = new Map((sources ?? []).map((entry) => [entry.id, entry.appCount]))
+    expect(countsById.get('dev')).toBeGreaterThan(50)
+    expect(countsById.get('im')).toBeGreaterThan(20)
+    expect(countsById.get('design')).toBeGreaterThan(20)
   })
 
   it('maps scanned high-frequency tools to indexed record aliases and tool source metadata', async () => {
@@ -2436,10 +2436,19 @@ describe('appProvider rebuild maintenance', () => {
       })
     }
     privateProvider.searchIndex = {}
+    const searchCatalog = (
+      appProvider as unknown as {
+        searchCatalog: { scheduleReload: (reason: string) => void }
+      }
+    ).searchCatalog
+    const scheduleReloadSpy = vi
+      .spyOn(searchCatalog, 'scheduleReload')
+      .mockImplementation(() => undefined)
 
     await privateProvider._syncSemanticAliasCatalogIfNeeded()
 
     expect(appRuntimeApplyDeltaMock).not.toHaveBeenCalled()
+    expect(scheduleReloadSpy).toHaveBeenCalledWith('semantic-alias-catalog-upgrade')
     expect(configStore.get('app_provider_semantic_alias_catalog_version')).toBe(
       String(APP_SEMANTIC_ALIAS_CATALOG_VERSION)
     )
@@ -4124,5 +4133,166 @@ describe('app reconcile mtime precision (2026-09-21)', () => {
 
     expect(stats).toMatchObject({ added: 0, changed: 0, deleted: 0, skipped: 0, errors: 0 })
     expect(updateMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('app prior catalog wiring & hot-swap reload', () => {
+  beforeEach(() => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    resetAppRuntimeDelegateMocks()
+    getWatchPathsMock.mockReturnValue([])
+    getMainConfigMock.mockReturnValue(undefined)
+  })
+
+  afterEach(async () => {
+    const { resetActiveAppPriorCatalogRegistry } = await import('@talex-touch/utils/search')
+    const { resetAppPriorContextServiceForTesting } =
+      await import('./services/app-prior-context-service')
+    resetActiveAppPriorCatalogRegistry()
+    resetAppPriorContextServiceForTesting()
+  })
+
+  it('updates AppPriorContextService from enabled app rows when loading search catalog rows', async () => {
+    const { appProvider } = await loadSubject()
+    const privateProvider = asPrivateProvider(appProvider)
+    const { getAppPriorContextService } = await import('./services/app-prior-context-service')
+    const contextService = getAppPriorContextService()
+
+    const rows = [
+      {
+        ...createAppSearchRow(1, '/Applications/Visual Studio Code.app', 'Visual Studio Code'),
+        extensions: {
+          appIdentity: '/Applications/Visual Studio Code.app',
+          bundleId: 'com.microsoft.VSCode',
+          launchKind: 'path',
+          launchTarget: '/Applications/Visual Studio Code.app'
+        }
+      },
+      {
+        ...createAppSearchRow(2, '/Applications/Cursor.app', 'Cursor'),
+        extensions: {
+          appIdentity: '/Applications/Cursor.app',
+          bundleId: 'com.todesktop.230313mzl4w4u92',
+          launchKind: 'path',
+          launchTarget: '/Applications/Cursor.app'
+        }
+      },
+      {
+        ...createAppSearchRow(3, '/Applications/iTerm.app', 'iTerm'),
+        extensions: {
+          appIdentity: '/Applications/iTerm.app',
+          bundleId: 'com.googlecode.iterm2',
+          launchKind: 'path',
+          launchTarget: '/Applications/iTerm.app'
+        }
+      },
+      {
+        ...createAppSearchRow(4, '/Applications/Figma.app', 'Figma'),
+        extensions: {
+          appIdentity: '/Applications/Figma.app',
+          bundleId: 'com.figma.Desktop',
+          entryEnabled: '0',
+          launchKind: 'path',
+          launchTarget: '/Applications/Figma.app'
+        }
+      }
+    ]
+    privateProvider.dbUtils = {
+      getDb: () => ({
+        select: vi.fn(() => ({
+          from: vi.fn(() => ({
+            where: vi.fn(async () => rows)
+          }))
+        }))
+      })
+    }
+    privateProvider.fetchExtensionsForFiles = vi.fn(async () => rows)
+
+    const loadRows = (
+      appProvider as unknown as { loadSearchCatalogRows: () => Promise<TestAppSearchRow[]> }
+    ).loadSearchCatalogRows.bind(appProvider)
+    const loaded = await loadRows()
+    expect(loaded).toHaveLength(4)
+    // Disabled Figma row is excluded; 3 enabled dev apps drive developer persona inference.
+    const snapshot = contextService.getSnapshot()
+    expect(snapshot.totalAppCount).toBe(3)
+    expect(snapshot.matchedAppCount).toBe(3)
+    expect(snapshot.personaProfile.primaryPersona).toBe('developer')
+  })
+
+  it('schedules idle-safe catalog reload on hot-swap without disk rescan and unsubscribes onDestroy', async () => {
+    const { appProvider } = await loadSubject()
+    const {
+      createBuiltinAppPriorCatalogPack,
+      replaceActiveAppPriorCatalogRegistry,
+      resetActiveAppPriorCatalogRegistry
+    } = await import('@talex-touch/utils/search')
+    const { appTaskGate } = await import('../../../../service/app-task-gate')
+    const searchCatalog = (
+      appProvider as unknown as {
+        searchCatalog: {
+          scheduleReload: (reason: string) => void
+          reload: (reason: string) => Promise<void>
+        }
+      }
+    ).searchCatalog
+    const scheduleReloadSpy = vi
+      .spyOn(searchCatalog, 'scheduleReload')
+      .mockImplementation(() => undefined)
+    vi.spyOn(searchCatalog, 'reload').mockResolvedValue(undefined)
+
+    await appProvider.onLoad({
+      databaseManager: {
+        getDb: vi.fn(),
+        getSearchDb: vi.fn(),
+        isSearchSplitEnabled: vi.fn(() => false)
+      },
+      searchIndex: {},
+      maintenanceSearchIndex: {}
+    } as unknown as Parameters<typeof appProvider.onLoad>[0])
+
+    scheduleReloadSpy.mockClear()
+    appRuntimeInvalidateRecommendationsMock.mockClear()
+    getAppsMock.mockClear()
+
+    // Immediate idle hot-swap schedules reload and invalidates recommendations without disk scan.
+    const builtinPack = createBuiltinAppPriorCatalogPack()
+    const hotPackV2: AppPriorCatalogPackV1 = {
+      ...builtinPack,
+      packId: 'app-provider-hotswap-v2',
+      version: '2026-12.2',
+      catalogVersion: builtinPack.catalogVersion + 1
+    }
+    replaceActiveAppPriorCatalogRegistry(hotPackV2, 'remote')
+
+    expect(scheduleReloadSpy).toHaveBeenCalledWith('prior-catalog-upgrade')
+    expect(appRuntimeInvalidateRecommendationsMock).toHaveBeenCalledTimes(1)
+    expect(getAppsMock).not.toHaveBeenCalled()
+
+    // When appTaskGate is active, refresh defers until waitForIdle resolves.
+    scheduleReloadSpy.mockClear()
+    const idleDeferred = createDeferred<boolean>()
+    vi.mocked(appTaskGate.isActive).mockReturnValueOnce(true)
+    vi.mocked(appTaskGate.waitForIdle).mockReturnValueOnce(idleDeferred.promise)
+
+    const hotPackV3: AppPriorCatalogPackV1 = {
+      ...builtinPack,
+      packId: 'app-provider-hotswap-v3',
+      version: '2026-12.3',
+      catalogVersion: builtinPack.catalogVersion + 2
+    }
+    replaceActiveAppPriorCatalogRegistry(hotPackV3, 'remote')
+    expect(scheduleReloadSpy).not.toHaveBeenCalled()
+
+    idleDeferred.resolve(true)
+    await flushPromises()
+    expect(scheduleReloadSpy).toHaveBeenCalledWith('prior-catalog-upgrade')
+
+    // After onDestroy, further catalog changes do not schedule reloads.
+    scheduleReloadSpy.mockClear()
+    await appProvider.onDestroy()
+    resetActiveAppPriorCatalogRegistry()
+    expect(scheduleReloadSpy).not.toHaveBeenCalled()
   })
 })

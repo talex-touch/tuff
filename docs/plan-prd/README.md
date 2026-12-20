@@ -33,6 +33,8 @@ P0 稳定化三项均已关闭：
 - [Search & Cross-Platform Audit](../engineering/reports/search-crossplatform-audit.md)：搜索/跨平台 backlog（活审计）。
 - [`03-features/window-switcher-plugin-todo.md`](./03-features/window-switcher-plugin-todo.md)：窗口切换插件的宿主契约、跨平台边界与实施 TODO。
 - [`03-features/corebox-launcher-widgets-prd.md`](./03-features/corebox-launcher-widgets-prd.md)：CoreBox 启动器顶栏小组件行、Unified Launcher Widgets SDK 与跨平台契约 PRD。
+- [`03-features/search/app-prior-catalog-ranking-prd.md`](./03-features/search/app-prior-catalog-ranking-prd.md)：跨平台内置软件索引目录、区域/画像先验权重、两阶段排序与多镜像签名 CDN 热更新 PRD（方案 A 已锁定）。
+- [`../engineering/specs/main-process/app-prior-catalog-maintenance.md`](../engineering/specs/main-process/app-prior-catalog-maintenance.md)：App Prior & Semantic Catalog 月度（30 天）AI 刷新维护手册、防冲突检查与 CDN/基线同步 SOP。
 
 ## Evidence 入口
 

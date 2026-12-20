@@ -1,0 +1,44 @@
+name: monthly-catalog-refresh-reminder
+on:
+  schedule:
+    - cron: '0 9 1 * *'
+  workflow_dispatch:
+permissions:
+  issues: write
+jobs:
+  reminder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo
+            const label = 'catalog-review'
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label })
+            } catch {
+              await github.rest.issues.createLabel({
+                owner,
+                repo,
+                name: label,
+                color: '0e8a16',
+                description: 'Scheduled monthly app prior catalog review'
+              })
+            }
+            const title = 'Monthly app prior catalog review'
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: 'open',
+              labels: label
+            })
+            if (!issues.some((issue) => issue.title === title)) {
+              await github.rest.issues.create({
+                owner,
+                repo,
+                title,
+                labels: [label],
+                body: 'Review catalog shards across macOS/Windows/Linux and regions, then update `lastReviewedAt`, `revision`, and `nextReviewDueAt` in `catalog-meta.json`.'
+              })
+            }

@@ -4,6 +4,7 @@ import type {
   LauncherWidgetCardConfig,
 } from '../../../core-box/launcher-widgets'
 import type { ReasoningEffortSetting } from '../../../intelligence/reasoning-effort'
+import type { AppRegionBucket, UserPersonaId } from '../../../search/app-catalog/types'
 import type { LocalAiCliProviderId } from '../../../transport/events/local-ai-cli'
 import type { LayoutAtomConfig, LayoutCanvasConfig } from './layout-atom-types'
 import {
@@ -11,6 +12,7 @@ import {
   normalizeCoreBoxWidgetsSetting,
 } from '../../../core-box/launcher-widgets'
 import { DEFAULT_REASONING_EFFORT_SETTING } from '../../../intelligence/reasoning-effort'
+import { APP_REGION_BUCKETS, USER_PERSONA_IDS } from '../../../search/app-catalog/types'
 
 export type {
   BuiltinLauncherWidgetType,
@@ -451,6 +453,80 @@ export function normalizeAutoResumeOnStartup(value: unknown): boolean {
   return value !== false
 }
 
+export const MAX_APP_SEARCH_RANKING_PERSONAS = 2
+
+export type AppSearchRankingRegion = 'auto' | AppRegionBucket
+
+export interface AppSearchRankingSettings {
+  priorEnabled: boolean
+  region: AppSearchRankingRegion
+  personas: UserPersonaId[]
+  catalogAutoUpdate: boolean
+}
+
+export interface AppSearchSettings {
+  ranking: AppSearchRankingSettings
+}
+
+export const DEFAULT_APP_SEARCH_RANKING_SETTINGS: Readonly<{
+  priorEnabled: boolean
+  region: AppSearchRankingRegion
+  personas: readonly UserPersonaId[]
+  catalogAutoUpdate: boolean
+}> = Object.freeze({
+  priorEnabled: true,
+  region: 'auto',
+  personas: Object.freeze([] as UserPersonaId[]),
+  catalogAutoUpdate: true,
+})
+
+const VALID_APP_SEARCH_REGION_SET: ReadonlySet<string> = new Set(APP_REGION_BUCKETS)
+const VALID_APP_SEARCH_PERSONA_SET: ReadonlySet<string> = new Set(USER_PERSONA_IDS)
+
+export function normalizeAppSearchRankingRegion(value: unknown): AppSearchRankingRegion {
+  if (value === 'auto')
+    return 'auto'
+  if (typeof value === 'string' && VALID_APP_SEARCH_REGION_SET.has(value))
+    return value as AppRegionBucket
+  return DEFAULT_APP_SEARCH_RANKING_SETTINGS.region
+}
+
+export function normalizeAppSearchRankingPersonas(
+  value: unknown,
+  maxPersonas: number = MAX_APP_SEARCH_RANKING_PERSONAS,
+): UserPersonaId[] {
+  if (!Array.isArray(value) || maxPersonas <= 0)
+    return []
+  const seen = new Set<UserPersonaId>()
+  const result: UserPersonaId[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !VALID_APP_SEARCH_PERSONA_SET.has(item))
+      continue
+    const persona = item as UserPersonaId
+    if (seen.has(persona))
+      continue
+    seen.add(persona)
+    result.push(persona)
+    if (result.length >= maxPersonas)
+      break
+  }
+  return result
+}
+
+export function normalizeAppSearchRankingSettings(value: unknown): AppSearchRankingSettings {
+  const source = isSettingRecord(value) ? value : {}
+  return {
+    priorEnabled: typeof source.priorEnabled === 'boolean'
+      ? source.priorEnabled
+      : DEFAULT_APP_SEARCH_RANKING_SETTINGS.priorEnabled,
+    region: normalizeAppSearchRankingRegion(source.region),
+    personas: normalizeAppSearchRankingPersonas(source.personas),
+    catalogAutoUpdate: typeof source.catalogAutoUpdate === 'boolean'
+      ? source.catalogAutoUpdate
+      : DEFAULT_APP_SEARCH_RANKING_SETTINGS.catalogAutoUpdate,
+  }
+}
+
 /** Default layout atom for 'simple' preset */
 const defaultLayoutAtomSimple: LayoutAtomConfig = {
   preset: 'simple',
@@ -836,6 +912,14 @@ const _appSettingOriginData = {
   },
   dashboard: {
     enable: false,
+  },
+  search: {
+    ranking: {
+      priorEnabled: DEFAULT_APP_SEARCH_RANKING_SETTINGS.priorEnabled,
+      region: DEFAULT_APP_SEARCH_RANKING_SETTINGS.region as AppSearchRankingRegion,
+      personas: [] as UserPersonaId[],
+      catalogAutoUpdate: DEFAULT_APP_SEARCH_RANKING_SETTINGS.catalogAutoUpdate,
+    } as AppSearchRankingSettings,
   },
   searchEngine: {
     logsEnabled: false,

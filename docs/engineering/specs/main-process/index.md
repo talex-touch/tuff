@@ -82,6 +82,12 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   automatic English pluralization + skip-table discipline, match-needle token
   semantics (bare generic tokens leak), version bump ≠ instant refresh, lift-to-utils
   constraints.
+- [app-prior-catalog-maintenance.md](app-prior-catalog-maintenance.md) — monthly
+  (30-day) AI refresh SOP, machine-parsed status board (`catalogVersion`,
+  `lastReviewedAt`, `nextReviewDueAt`, `reviewCycleDays`, `hotUpdateRepo`),
+  negative-control collision checklist, zero-vocabulary-loss commands, signed
+  multi-mirror CDN publish (`talex-touch/tuff-app-catalog`) and offline baseline
+  sync runbook, and revision log.
 - [recommendation-freshness-contracts.md](recommendation-freshness-contracts.md) —
   `installedAt` extension (write-once via conflict-do-nothing, watch-now fallback),
   double-gate freshness predicate, novelty→frecency handoff, the single

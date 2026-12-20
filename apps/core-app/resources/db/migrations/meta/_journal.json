@@ -435,6 +435,13 @@
       "when": 1787702400000,
       "tag": "0061_local_cli_handoff_watermark",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1787788800000,
+      "tag": "0062_app_prior_catalog_packs",
+      "breakpoints": true
     }
   ]
 }
