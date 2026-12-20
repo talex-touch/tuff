@@ -10,6 +10,7 @@
  * The composable keeps module-scope state, so each test drives it through a fresh sign-in and
  * asserts the state a consumer would render.
  */
+import { effectScope } from 'vue'
 import type * as VueModule from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useCreditsSummary } from './credits-summary'
@@ -222,5 +223,46 @@ describe('useCreditsSummary', () => {
 
     // 只应该增加 1 次网络请求
     expect(requestCount - baseCount).toBe(1)
+  })
+
+  it('keeps the auth watcher alive across consumer unmount, sign-out, and re-sign-in', async () => {
+    vi.resetModules()
+    const { useCreditsSummary: useFreshCreditsSummary } = await import('./credits-summary')
+
+    const accountASummary = {
+      month: '2026-09',
+      user: { quota: 1000, used: 100 },
+      team: { quota: 0, used: 0 },
+      teamContext: null
+    }
+    const accountBSummary = {
+      month: '2026-09',
+      user: { quota: 500, used: 50 },
+      team: { quota: 0, used: 0 },
+      teamContext: null
+    }
+
+    let currentSummary = accountASummary
+    serve({ '/api/credits/summary': () => nexusResponse(200, currentSummary) })
+
+    const firstScope = effectScope()
+    const firstCredits = firstScope.run(() => useFreshCreditsSummary())!
+    authState.isLoggedIn.value = true
+    await vi.waitFor(() => expect(firstCredits.summary.value?.user.remaining).toBe(900))
+
+    // Simulate CreditsSummaryBlock unmounting on sign-out.
+    firstScope.stop()
+    authState.isLoggedIn.value = false
+    await vi.waitFor(() => expect(firstCredits.summary.value).toBeNull())
+
+    // Signing in as a different account must trigger a fresh fetch rather than showing stale data.
+    currentSummary = accountBSummary
+    const secondScope = effectScope()
+    const secondCredits = secondScope.run(() => useFreshCreditsSummary())!
+    authState.isLoggedIn.value = true
+    await vi.waitFor(() => expect(secondCredits.summary.value?.user.remaining).toBe(450))
+    expect(secondCredits.personalQuota.value).toBe(500)
+
+    secondScope.stop()
   })
 })

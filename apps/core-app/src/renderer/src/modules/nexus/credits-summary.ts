@@ -1,4 +1,12 @@
-import { computed, ref, shallowRef, watch, type ComputedRef } from 'vue'
+import {
+  computed,
+  effectScope,
+  ref,
+  shallowRef,
+  watch,
+  type ComputedRef,
+  type EffectScope
+} from 'vue'
 import { isTimeoutLikeError, isTransportFailureError } from '@talex-touch/utils/network'
 import { useAppSdk } from '@talex-touch/utils/renderer'
 import { getAuthBaseUrl } from '~/modules/auth/auth-env'
@@ -82,7 +90,7 @@ const error = shallowRef<CreditsError | null>(null)
 let activeRequestId = 0
 let lastFetchedAt = 0
 let inFlightPromise: Promise<void> | null = null
-let authWatchInitialized = false
+let authWatchScope: EffectScope | null = null
 
 const CREDITS_SUMMARY_CACHE_TTL_MS = 15_000
 export function useCreditsSummary(): CreditSummaryState {
@@ -168,21 +176,27 @@ export function useCreditsSummary(): CreditSummaryState {
     void appSdk.openExternal(`${baseUrl}/dashboard/credits`)
   }
 
-  if (!authWatchInitialized) {
-    authWatchInitialized = true
-    watch(
-      isLoggedIn,
-      (signedIn) => {
-        if (signedIn) {
-          void refresh({ force: false })
-          return
-        }
-        rawSummary.value = null
-        error.value = null
-        lastFetchedAt = 0
-      },
-      { immediate: true }
-    )
+  if (!authWatchScope) {
+    // Run the module-level auth watcher in a detached scope so unmounting the first consumer
+    // component (e.g. hiding CreditsSummaryBlock on sign-out or leaving settings) never stops it.
+    authWatchScope = effectScope(true)
+    authWatchScope.run(() => {
+      watch(
+        isLoggedIn,
+        (signedIn) => {
+          if (signedIn) {
+            void refresh({ force: false })
+            return
+          }
+          activeRequestId += 1
+          loading.value = false
+          rawSummary.value = null
+          error.value = null
+          lastFetchedAt = 0
+        },
+        { immediate: true }
+      )
+    })
   }
 
   return {
