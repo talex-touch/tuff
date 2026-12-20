@@ -291,14 +291,17 @@ const itemTicker = computed(() => {
         <span v-if="matchAlias" class="BoxItemMatchAlias" v-html="highlightedAliasHtml" />
       </h5>
       <!-- eslint-enable vue/no-v-html -->
-      <div v-if="isNoticeItem" class="BoxItemNoticeMeta">
+      <div
+        v-if="isNoticeItem && (noticeAccessory || shouldShowNoticeReason)"
+        class="BoxItemNoticeMeta"
+      >
         <span v-if="noticeAccessory" class="BoxItemNoticeMeta__source">{{ noticeAccessory }}</span>
         <span v-if="noticeAccessory && shouldShowNoticeReason" class="BoxItemNoticeMeta__dot" />
         <span v-if="shouldShowNoticeReason" class="BoxItemNoticeMeta__reason">
           {{ noticeDescription }}
         </span>
       </div>
-      <ItemSubtitle v-else :item="item" :render="render" />
+      <ItemSubtitle v-else-if="!isNoticeItem" :item="item" :render="render" />
     </div>
 
     <div class="BoxItemSignals ml-auto flex items-center gap-2">
@@ -387,10 +390,14 @@ const itemTicker = computed(() => {
 }
 
 .BoxItem__content {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   min-width: 0;
 }
 
 .BoxItemTitle {
+  margin: 0;
   display: flex;
   align-items: center;
   gap: 6px;

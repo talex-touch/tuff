@@ -232,6 +232,9 @@ const recommendationBadgeText = computed(() =>
 )
 
 const resolvedSubtitle = computed(() => resolveI18nText(props.render.basic?.subtitle || '', t))
+const hasSubtitleContent = computed(() =>
+  Boolean(recommendationBadge.value || fileInfo.value || resolvedSubtitle.value.trim())
+)
 
 const badgeStyle = computed(() => {
   const variant = recommendationBadge.value?.variant
@@ -255,7 +258,7 @@ const badgeStyle = computed(() => {
 </script>
 
 <template>
-  <div class="text-xs opacity-60 truncate max-w-[90%]">
+  <div v-if="hasSubtitleContent" class="text-xs opacity-60 truncate max-w-[90%]">
     <!--
       The badge answers "why am I being shown this", which is the whole point of the proposed tier.
       It sits outside the file/non-file split because a recommended file needs it just as much as a
