@@ -236,7 +236,7 @@ function mountSettingUser() {
         $t: (key: string) => key
       },
       stubs: {
-        CreditsSummaryBlock: { template: '<div />' },
+        CreditsSummaryBlock: { template: '<div data-testid="credits-summary-stub" />' },
         UserProfileEditor: { template: '<div />' },
         TuffBlockSlot: {
           template:
@@ -655,5 +655,21 @@ describe('SettingUser nexus base url', () => {
 
     expect(block.warns).toBe(false)
     expect(block.ruleLine).toContain('TUFF_NEXUS_BASE_URL')
+  })
+})
+
+describe('SettingUser AI credits visibility', () => {
+  it('hides CreditsSummaryBlock while signed out and shows it when signed in', async () => {
+    authStateMock.isLoggedIn.value = false
+    const wrapper = mountSettingUser()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="credits-summary-stub"]').exists()).toBe(false)
+
+    authStateMock.isLoggedIn.value = true
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="credits-summary-stub"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

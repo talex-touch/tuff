@@ -1,4 +1,12 @@
-import { computed, ref, shallowRef, watch, type ComputedRef } from 'vue'
+import {
+  computed,
+  effectScope,
+  ref,
+  shallowRef,
+  watch,
+  type ComputedRef,
+  type EffectScope
+} from 'vue'
 import { isTimeoutLikeError, isTransportFailureError } from '@talex-touch/utils/network'
 import { useAppSdk } from '@talex-touch/utils/renderer'
 import { getAuthBaseUrl } from '~/modules/auth/auth-env'
@@ -82,13 +90,41 @@ const error = shallowRef<CreditsError | null>(null)
 let activeRequestId = 0
 let lastFetchedAt = 0
 let inFlightPromise: Promise<void> | null = null
-let authWatchInitialized = false
+let inFlightRequestId = 0
+let authWatchScope: EffectScope | null = null
+
+export function resetCreditsSummaryStateForTest(): void {
+  authWatchScope?.stop()
+  authWatchScope = null
+  activeRequestId += 1
+  inFlightPromise = null
+  inFlightRequestId = 0
+  loading.value = false
+  rawSummary.value = null
+  error.value = null
+  lastFetchedAt = 0
+}
 
 const CREDITS_SUMMARY_CACHE_TTL_MS = 15_000
 export function useCreditsSummary(): CreditSummaryState {
-  const { isLoggedIn } = useAuth()
+  const auth = useAuth()
+  const { isLoggedIn } = auth
   const appSdk = useAppSdk()
   const { t } = useI18nText()
+  const accountIdentity = computed(() => {
+    const account = auth.currentUser?.value ?? auth.user?.value
+    return account?.id || account?.email || ''
+  })
+
+  function invalidateCreditsState(): void {
+    activeRequestId += 1
+    inFlightPromise = null
+    inFlightRequestId = 0
+    loading.value = false
+    rawSummary.value = null
+    error.value = null
+    lastFetchedAt = 0
+  }
 
   const summary = computed(() => rawSummary.value)
   const personalRemaining = computed(() => summary.value?.user.remaining ?? 0)
@@ -107,9 +143,7 @@ export function useCreditsSummary(): CreditSummaryState {
 
   async function refresh(options: RefreshCreditsOptions = { force: true }): Promise<void> {
     if (!isLoggedIn.value) {
-      rawSummary.value = null
-      error.value = null
-      lastFetchedAt = 0
+      invalidateCreditsState()
       return
     }
 
@@ -129,10 +163,11 @@ export function useCreditsSummary(): CreditSummaryState {
     }
 
     const requestId = ++activeRequestId
+    inFlightRequestId = requestId
     loading.value = true
     error.value = null
 
-    inFlightPromise = (async () => {
+    const requestPromise = (async () => {
       try {
         const response = await fetchNexusWithAuth('/api/credits/summary', {}, 'credits-summary')
         if (requestId !== activeRequestId) return
@@ -146,7 +181,9 @@ export function useCreditsSummary(): CreditSummaryState {
           error.value = resolveCreditsError(response.status, response.statusText)
           return
         }
-        rawSummary.value = normalizeCreditSummary(await response.json())
+        const body = await response.json()
+        if (requestId !== activeRequestId) return
+        rawSummary.value = normalizeCreditSummary(body)
         lastFetchedAt = Date.now()
       } catch (err) {
         if (requestId !== activeRequestId) return
@@ -156,11 +193,17 @@ export function useCreditsSummary(): CreditSummaryState {
         if (requestId === activeRequestId) {
           loading.value = false
         }
-        inFlightPromise = null
+        if (inFlightRequestId === requestId) {
+          inFlightPromise = null
+          inFlightRequestId = 0
+        }
       }
     })()
 
-    return inFlightPromise
+    if (inFlightRequestId === requestId) {
+      inFlightPromise = requestPromise
+    }
+    return requestPromise
   }
 
   function openCreditsDashboard() {
@@ -168,21 +211,33 @@ export function useCreditsSummary(): CreditSummaryState {
     void appSdk.openExternal(`${baseUrl}/dashboard/credits`)
   }
 
-  if (!authWatchInitialized) {
-    authWatchInitialized = true
-    watch(
-      isLoggedIn,
-      (signedIn) => {
-        if (signedIn) {
+  if (!authWatchScope) {
+    // Run the module-level auth watcher in a detached scope so unmounting the first consumer
+    // component (e.g. hiding CreditsSummaryBlock on sign-out or leaving settings) never stops it.
+    authWatchScope = effectScope(true)
+    authWatchScope.run(() => {
+      watch(
+        [isLoggedIn, accountIdentity],
+        ([signedIn, nextAccount], [prevSignedIn, prevAccount]) => {
+          if (!signedIn) {
+            invalidateCreditsState()
+            return
+          }
+          const accountChanged =
+            Boolean(prevSignedIn) &&
+            Boolean(prevAccount) &&
+            Boolean(nextAccount) &&
+            nextAccount !== prevAccount
+          if (accountChanged) {
+            invalidateCreditsState()
+            void refresh({ force: true })
+            return
+          }
           void refresh({ force: false })
-          return
-        }
-        rawSummary.value = null
-        error.value = null
-        lastFetchedAt = 0
-      },
-      { immediate: true }
-    )
+        },
+        { immediate: true }
+      )
+    })
   }
 
   return {

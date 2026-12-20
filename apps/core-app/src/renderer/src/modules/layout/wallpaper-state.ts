@@ -34,7 +34,7 @@ export interface WallpaperBackgroundState {
 
 export function normalizeWallpaperSource(value: unknown): WallpaperSource {
   if (value === undefined || value === null || value === '') {
-    return 'auto'
+    return 'none'
   }
   return WALLPAPER_SOURCES.includes(value as WallpaperSource) ? (value as WallpaperSource) : 'none'
 }

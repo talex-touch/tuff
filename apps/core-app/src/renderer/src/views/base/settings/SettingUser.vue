@@ -420,7 +420,7 @@ function openProfileEditor() {
     </TuffBlockSlot>
   </TuffGroupBlock>
 
-  <CreditsSummaryBlock context="settings" />
+  <CreditsSummaryBlock v-if="isLoggedIn" context="settings" />
 
   <TModal v-model="loginDialogVisible" :title="loginDialogTitle" :close-label="t('common.close')">
     <div class="login-dialog" data-testid="login-recovery-dialog">

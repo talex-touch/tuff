@@ -98,24 +98,15 @@ onUnmounted(() => {
 
 <template>
   <TuffGroupBlock
+    v-if="credits.isLoggedIn.value"
     :name="title"
     :description="description"
     default-icon="i-carbon-currency-dollar"
     active-icon="i-carbon-currency-dollar"
     memory-name="credits-summary"
   >
-    <div v-if="!credits.isLoggedIn.value" class="credits-state">
-      <div class="credits-state__icon" aria-hidden="true">
-        <span class="i-carbon-login" />
-      </div>
-      <div class="credits-state__body">
-        <p class="credits-state__title">{{ t('creditsSummary.loginTitle') }}</p>
-        <p class="credits-state__desc">{{ t('creditsSummary.errorSignInRequired') }}</p>
-      </div>
-    </div>
-
     <div
-      v-else-if="credits.error.value && !credits.summary.value"
+      v-if="credits.error.value && !credits.summary.value"
       class="credits-state credits-state--error"
       role="alert"
     >
