@@ -12,8 +12,12 @@
     "build:only": "vite build",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "lint": "eslint --max-warnings=0 --no-warn-ignored \"src/**/*.{ts,vue,js}\"",
-    "preview": "vite preview --host 127.0.0.1 --port 3431"
+    "lint": "eslint --max-warnings=0 --no-warn-ignored \"src/**/*.{ts,vue,js}\" \"scripts/**/*.{mjs,ts}\"",
+    "preview": "vite preview --host 127.0.0.1 --port 3431",
+    "verify:bundle": "node scripts/mobile-release-preflight.mjs --check-bundle",
+    "version:resolve": "node scripts/sync-mobile-version.mjs",
+    "native:prepare:ios": "node scripts/prepare-native.mjs --platform ios",
+    "native:prepare:android": "node scripts/prepare-native.mjs --platform android"
   },
   "dependencies": {
     "@talex-touch/tuffex": "workspace:*",

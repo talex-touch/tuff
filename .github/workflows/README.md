@@ -35,6 +35,17 @@ This directory contains GitHub Actions workflows for CI/CD automation.
   - Nexus `create / patch / get / link-github / publish` 成功响应会额外校验最小 JSON 结构，避免 HTML 错页或错误代理页被误判为成功
   - Gate D remote manifest check validates `tuff-release-manifest.json` on the GitHub Release; Nexus assets remain the downloadable platform matrix and should not use fake platform/arch slots for metadata
 
+- **`mobile-ci.yml`** - Tuff Mobile Companion CI (`apps/tuff-mobile`)
+  - Runs on `pull_request` and `push` to `master` / `stage` when `apps/tuff-mobile`, `packages/tuffex*`, or `remote-companion` protocol/bridge/relay files change
+  - Runs shared protocol/bridge/relay tests, `apps/tuff-mobile` lint, typecheck, unit & real LAN/Blind-Relay E2EE interop tests, production bundle build, bundle hygiene check (zero desktop heavy peers), and `macos-26` iOS overlay/plist lint
+
+- **`mobile-release.yml`** - Tuff Mobile Automated Release (iOS TestFlight · Android APK/AAB · PWA)
+  - Automatically triggers on official `v*.*.*` release tags (compliant with `branch-policy.yml`) and supports one-click manual `workflow_dispatch` (`testflight-beta`, `testflight-release`, `dry-run`)
+  - Derives Apple-compliant 3-part `MARKETING_VERSION` and strictly monotonic `CURRENT_PROJECT_VERSION` / Android `versionCode` via `apps/tuff-mobile/scripts/sync-mobile-version.mjs`
+  - Builds signed iOS `.ipa` on `macos-26`, uploads to TestFlight reusing existing `APPLE_API_KEY_*` secrets, and publishes bilingual What's New notes + beta group assignment via `apps/tuff-mobile/scripts/asc-testflight-distribute.mjs` (or runs unsigned iOS Simulator build verification on `dry-run` / before signing secrets are added)
+  - Builds Android `.apk` + `.aab` on `ubuntu-24.04`, deploys PWA to Cloudflare Pages when configured, and attaches Android/PWA artifacts + `SHA256SUMS.txt` to the matching GitHub Release tag
+  - See `docs/engineering/specs/guides/mobile-release-and-testflight.md` for full setup and secret checklist
+
 - **`sync-nexus-release-notes.yml`** - Push corrected release notes of a shipped tag to Nexus
   - Manual `workflow_dispatch` with `tag` (e.g. `v2.4.15-beta.9`); reads `notes/update_<version>.{zh,en}.md` from the dispatched branch, so notes fixed after the tag shipped are what Nexus gets
   - Same generator and arguments as `sync-nexus-release`, so the strict bilingual contract still applies; HTML comes from the GitHub Markdown API and a failed render fails the run

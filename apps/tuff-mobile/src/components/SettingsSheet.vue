@@ -47,6 +47,13 @@ const transportOptions = computed<Array<{ value: CompanionTransportPreference, l
   { value: 'relay', label: t('transport.relayOnly') },
 ])
 
+const appBuildMeta = computed(() => {
+  const version = typeof __TUFF_MOBILE_VERSION__ !== 'undefined' ? __TUFF_MOBILE_VERSION__ : '1.0.0'
+  const build = typeof __TUFF_MOBILE_BUILD__ !== 'undefined' ? __TUFF_MOBILE_BUILD__ : '1'
+  const channel = typeof __TUFF_MOBILE_CHANNEL__ !== 'undefined' ? __TUFF_MOBILE_CHANNEL__ : 'pwa'
+  return { version, build, channel }
+})
+
 async function chooseTheme(next: ThemePreference): Promise<void> {
   await triggerHapticImpact('light', store.hapticsEnabled)
   setTheme(next)
@@ -220,6 +227,15 @@ async function unpair(): Promise<void> {
           {{ t('settings.unpairHost') }}
         </TxButton>
       </section>
+
+      <!-- Minimalist Build & Release Metadata Footer -->
+      <footer
+        class="pt-3 border-t border-tx-subtle flex items-center justify-between gap-2 text-[11px] text-tx-muted tm-tabular"
+        data-testid="settings-build-meta"
+      >
+        <span>{{ t('settings.versionLabel', { version: appBuildMeta.version, build: appBuildMeta.build }) }}</span>
+        <span class="uppercase tracking-wider">{{ appBuildMeta.channel }}</span>
+      </footer>
     </div>
   </TxDrawer>
 </template>

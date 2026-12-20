@@ -134,7 +134,7 @@
     "customPlaceholder": "输入你的决策或补充说明…",
     "vaultBadge": "仅限桌面端 · 零明文传输",
     "vaultTitle": "桌面端密钥保险库安全保护",
-    "vaultDesc": "敏感凭证绝不离开桌面端系统钥匙串 / DPAPI，移动端禁止解锁、审批或读取任何明文密钥。",
+    "vaultDesc": "敏感凭证绝不离开桌面端本地加密保险库，移动端禁止解锁、审批或读取任何明文密钥。",
     "vaultActionNote": "请在你的桌面端 Tuff 中完成此项确认",
     "resolvedApprove": "已允许",
     "resolvedDeny": "已拒绝",
@@ -207,6 +207,7 @@
     "pairNewHost": "配对新的桌面主机",
     "switchDemo": "切换到交互式实时演示",
     "unpairHost": "断开并取消配对",
+    "versionLabel": "Tuff Mobile v{version} ({build})",
     "toastThemeChanged": "已切换主题",
     "toastLangChanged": "界面语言已更新",
     "toastUnpaired": "已断开当前主机连接"

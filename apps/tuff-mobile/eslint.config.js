@@ -4,6 +4,8 @@ export default antfu(
   {
     ignores: [
       'dist/**',
+      'ios/**',
+      'android/**',
       'public/sw.js',
     ],
     vue: true,

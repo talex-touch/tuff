@@ -1,8 +1,17 @@
+import { readFileSync } from 'node:fs'
+import process from 'node:process'
 import { fileURLToPath, URL } from 'node:url'
 import { tuffexOnDemandStylePlugin } from '@talex-touch/tuffex/vite'
 import vue from '@vitejs/plugin-vue'
 import UnoCSS from 'unocss/vite'
 import { defineConfig, type Plugin } from 'vite'
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+  version?: string
+}
+const mobileVersion = process.env.TUFF_MOBILE_VERSION?.trim() || pkg.version || '1.0.0'
+const mobileBuildNumber = process.env.TUFF_MOBILE_BUILD_NUMBER?.trim() || '1'
+const mobileChannel = process.env.TUFF_MOBILE_CHANNEL?.trim() || 'pwa'
 
 const HEAVY_OPTIONAL_PEERS = new Set([
   'three',
@@ -40,6 +49,11 @@ function excludeHeavyOptionalPeersPlugin(): Plugin {
 
 export default defineConfig({
   base: '/',
+  define: {
+    __TUFF_MOBILE_VERSION__: JSON.stringify(mobileVersion),
+    __TUFF_MOBILE_BUILD__: JSON.stringify(mobileBuildNumber),
+    __TUFF_MOBILE_CHANNEL__: JSON.stringify(mobileChannel),
+  },
   plugins: [
     excludeHeavyOptionalPeersPlugin(),
     vue(),

@@ -1,0 +1,8 @@
+/dist/
+/ios/
+/android/
+/.capacitor/
+*.ipa
+*.apk
+*.aab
+*.xcarchive

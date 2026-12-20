@@ -89,7 +89,11 @@ onMounted(async () => {
   <div class="tm-shell">
     <TxToastHost position="top-center" :offset="14" />
 
-    <RouterView />
+    <RouterView v-slot="{ Component }">
+      <Transition name="tm-view" mode="out-in">
+        <component :is="Component" />
+      </Transition>
+    </RouterView>
 
     <TxTabBar
       v-if="showTabBar"

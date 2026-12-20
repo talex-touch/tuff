@@ -134,7 +134,7 @@
     "customPlaceholder": "Type your decision or guidance…",
     "vaultBadge": "Desktop Only · Zero Plaintext",
     "vaultTitle": "Desktop Secret Vault Guard",
-    "vaultDesc": "Secret credentials never leave desktop Keychain / DPAPI and cannot be approved or decrypted on mobile.",
+    "vaultDesc": "Secret credentials never leave Tuff Desktop's local encrypted vault and cannot be approved or decrypted on mobile.",
     "vaultActionNote": "Complete this handoff directly in desktop Tuff",
     "resolvedApprove": "Approved",
     "resolvedDeny": "Denied",
@@ -207,6 +207,7 @@
     "pairNewHost": "Pair New Desktop Host",
     "switchDemo": "Switch to Interactive Live Demo",
     "unpairHost": "Disconnect & Unpair",
+    "versionLabel": "Tuff Mobile v{version} ({build})",
     "toastThemeChanged": "Appearance updated",
     "toastLangChanged": "Language updated",
     "toastUnpaired": "Disconnected from host"
