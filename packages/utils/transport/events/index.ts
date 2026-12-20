@@ -606,6 +606,7 @@ import { OpenerEvents } from './opener'
 
 import { PluginBroadcastEvents } from './plugin-broadcast'
 import { PrivacyEvents } from './privacy'
+import { SearchRankingEvents } from './search-ranking'
 
 // ============================================================================
 // File Index Events
@@ -2811,6 +2812,7 @@ export const TuffEvents = {
   privacy: PrivacyEvents,
   platform: PlatformEvents,
   quickOps: QuickOpsEvents,
+  searchRanking: SearchRankingEvents,
   agents: AgentsEvents,
   catalog: CatalogEvents,
   auth: AuthEvents,
@@ -2840,6 +2842,7 @@ export {
   OpenerEvents,
   PluginBroadcastEvents,
   PrivacyEvents,
+  SearchRankingEvents,
   SyncEvents,
   TerminalEvents,
 }

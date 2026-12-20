@@ -868,4 +868,81 @@ describe('conversation deletion cascades to tds_canvas_sessions and fences late 
     expect(dirtyIds).not.toContain('worker-local-only')
     expect(dirtyIds).toContain('lead-sync-home')
   })
+
+  it('strips cliSwitch and providerHandoff boundary metadata from outbound cloud sync while preserving them locally across inbound sync', async () => {
+    const {
+      applyConversationSyncSnapshot,
+      getConversation,
+      saveConversation,
+      toConversationSyncSnapshot
+    } = await loadStore()
+
+    const boundaryMeta = {
+      provider: 'codex-cli',
+      model: 'gpt-5.3-codex',
+      providerHandoff: {
+        fromProfileId: 'profile:cli:claude',
+        toProfileId: 'profile:cli:codex',
+        fromProvider: 'claude-cli',
+        toProvider: 'codex-cli',
+        fromLabel: 'Claude',
+        toLabel: 'Codex',
+        kind: 'cli_switch',
+        mode: 'portable',
+        summary: 'Switched from Claude -> Codex',
+        at: 1700000001000
+      },
+      cliSwitch: {
+        from: 'Claude',
+        to: 'Codex',
+        fromKind: 'claude',
+        toKind: 'codex',
+        mode: 'portable',
+        at: 1700000001000
+      }
+    }
+
+    await saveConversation({
+      id: 'cli-switch-sync-thread',
+      projectId: null,
+      title: 'CLI Switch Thread',
+      messages: [
+        { id: 'u1', role: 'user', content: 'Switch to Codex', status: 'complete' },
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Picked up cleanly on Codex.',
+          status: 'complete',
+          meta: boundaryMeta
+        }
+      ]
+    })
+
+    // Local read retains full timeline boundary metadata for UI & replays.
+    const localBeforeSync = (await getConversation('cli-switch-sync-thread'))!
+    expect(localBeforeSync.messages[1]?.meta?.providerHandoff).toEqual(boundaryMeta.providerHandoff)
+    expect(localBeforeSync.messages[1]?.meta?.cliSwitch).toEqual(boundaryMeta.cliSwitch)
+
+    // Outbound cloud sync snapshot MUST exclude cliSwitch & providerHandoff.
+    const outbound = toConversationSyncSnapshot(localBeforeSync)
+    expect(outbound.messages[1]?.meta).toEqual({
+      provider: 'codex-cli',
+      model: 'gpt-5.3-codex'
+    })
+    expect(outbound.messages[1]?.meta).not.toHaveProperty('cliSwitch')
+    expect(outbound.messages[1]?.meta).not.toHaveProperty('providerHandoff')
+
+    // Inbound cloud sync merge preserves local cliSwitch & providerHandoff on matching message IDs.
+    await applyConversationSyncSnapshot({
+      ...outbound,
+      updatedAt: localBeforeSync.updatedAt + 500
+    })
+
+    const localAfterInboundSync = (await getConversation('cli-switch-sync-thread'))!
+    expect(localAfterInboundSync.messages[1]?.meta?.providerHandoff).toEqual(
+      boundaryMeta.providerHandoff
+    )
+    expect(localAfterInboundSync.messages[1]?.meta?.cliSwitch).toEqual(boundaryMeta.cliSwitch)
+    expect(localAfterInboundSync.messages[1]?.meta?.provider).toBe('codex-cli')
+  })
 })

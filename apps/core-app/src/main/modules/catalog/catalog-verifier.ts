@@ -1,4 +1,7 @@
 import {
+  APP_PRIOR_CATALOG_MAX_ENTRIES,
+  APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES,
+  APP_PRIOR_CATALOG_MAX_PACK_BYTES,
   CATALOG_ERROR_CODES,
   CATALOG_MAX_PACK_BYTES,
   CatalogContractError,
@@ -8,6 +11,7 @@ import {
   DomainLexiconRegistry,
   normalizeCatalogManifest,
   parseCatalogManifestBytes,
+  parseAppPriorCatalogPackBytes,
   parseDomainLexiconCatalogPackBytes,
   parseCatalogEncryptedPayloadEnvelopeBytes,
   parseVoiceProviderCatalogPackBytes,
@@ -19,6 +23,10 @@ import {
   type VoiceProviderDescriptorV1,
   type VoiceProviderPackV1
 } from '@talex-touch/utils/i18n'
+import {
+  normalizeAppPriorCatalogPack as normalizeSearchAppPriorCatalogPack,
+  type AppPriorCatalogPackV1
+} from '@talex-touch/utils/search'
 import { Buffer } from 'node:buffer'
 import {
   createDecipheriv,
@@ -31,6 +39,7 @@ import {
 
 const verifiedPackBrand: unique symbol = Symbol('VerifiedDomainLexiconPack')
 const verifiedVoiceProviderBrand: unique symbol = Symbol('VerifiedVoiceProviderPack')
+const verifiedAppPriorBrand: unique symbol = Symbol('VerifiedAppPriorCatalogPack')
 
 export type VerifiedCatalogManifest = Omit<CatalogManifestV1, 'signature'>
 
@@ -54,6 +63,15 @@ export interface VerifiedVoiceProviderPack {
   readonly registry: VoiceProviderRegistry
 }
 
+export interface VerifiedAppPriorCatalogPack {
+  readonly [verifiedAppPriorBrand]: true
+  readonly type: 'app-prior-catalog'
+  readonly manifest: VerifiedCatalogManifest
+  readonly source: 'remote'
+  readonly signatureStatus: 'verified'
+  readonly pack: AppPriorCatalogPackV1
+}
+
 export type VerifiedCatalogPack = VerifiedDomainLexiconPack | VerifiedVoiceProviderPack
 
 export interface CatalogVerifierDependencies {
@@ -73,7 +91,16 @@ export interface VoiceProviderCatalogVerifier {
   ): VerifiedVoiceProviderPack
 }
 
-export class PinnedCatalogVerifier implements CatalogVerifier, VoiceProviderCatalogVerifier {
+export interface AppPriorCatalogVerifier {
+  verifyAppPriorCatalogPack(
+    manifest: CatalogManifestV1,
+    payloadBytes: Uint8Array
+  ): VerifiedAppPriorCatalogPack
+}
+
+export class PinnedCatalogVerifier
+  implements CatalogVerifier, VoiceProviderCatalogVerifier, AppPriorCatalogVerifier
+{
   private readonly publicKey: KeyObject
 
   constructor(dependencies: CatalogVerifierDependencies) {
@@ -92,6 +119,26 @@ export class PinnedCatalogVerifier implements CatalogVerifier, VoiceProviderCata
 
   verifyManifest(manifestBytes: Uint8Array): CatalogManifestV1 {
     const manifest = parseCatalogManifestBytes(manifestBytes)
+    if (manifest.type === 'app-prior-catalog') {
+      if (manifestBytes.byteLength > APP_PRIOR_CATALOG_MAX_MANIFEST_BYTES) {
+        throw new CatalogContractError(
+          CATALOG_ERROR_CODES.manifestTooLarge,
+          'App prior catalog manifest exceeds the supported byte limit'
+        )
+      }
+      if (manifest.payloadBytes > APP_PRIOR_CATALOG_MAX_PACK_BYTES) {
+        throw new CatalogContractError(
+          CATALOG_ERROR_CODES.payloadTooLarge,
+          'App prior catalog payload exceeds the supported byte limit'
+        )
+      }
+      if (manifest.entryCount > APP_PRIOR_CATALOG_MAX_ENTRIES) {
+        throw new CatalogContractError(
+          CATALOG_ERROR_CODES.entryLimitExceeded,
+          'App prior catalog entry count exceeds the supported limit'
+        )
+      }
+    }
     this.verifyNormalizedManifestSignature(manifest)
     return manifest
   }
@@ -249,6 +296,70 @@ export class PinnedCatalogVerifier implements CatalogVerifier, VoiceProviderCata
       ciphertext.fill(0)
       plaintext?.fill(0)
     }
+  }
+
+  verifyAppPriorCatalogPack(
+    manifest: CatalogManifestV1,
+    payloadBytes: Uint8Array
+  ): VerifiedAppPriorCatalogPack {
+    if (
+      payloadBytes.byteLength > APP_PRIOR_CATALOG_MAX_PACK_BYTES ||
+      manifest.payloadBytes > APP_PRIOR_CATALOG_MAX_PACK_BYTES
+    ) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.payloadTooLarge,
+        'App prior catalog payload exceeds the supported byte limit'
+      )
+    }
+    const normalizedManifest = this.verifySignedPayload(manifest, payloadBytes)
+    if (normalizedManifest.type !== 'app-prior-catalog') {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.typeUnsupported,
+        'Catalog manifest is not an app prior catalog pack'
+      )
+    }
+    if (normalizedManifest.payloadEncryption !== undefined) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.payloadEncryptionRequired,
+        'App prior catalog payload must be public'
+      )
+    }
+    if (normalizedManifest.entryCount > APP_PRIOR_CATALOG_MAX_ENTRIES) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.entryLimitExceeded,
+        'App prior catalog entry count exceeds the supported limit'
+      )
+    }
+    const wirePack = parseAppPriorCatalogPackBytes(payloadBytes)
+    if (
+      wirePack.contractVersion !== normalizedManifest.contractVersion ||
+      wirePack.type !== normalizedManifest.type ||
+      wirePack.packId !== normalizedManifest.packId ||
+      wirePack.version !== normalizedManifest.version ||
+      wirePack.schemaVersion !== normalizedManifest.schemaVersion ||
+      wirePack.createdAt !== normalizedManifest.createdAt ||
+      wirePack.entries.length !== normalizedManifest.entryCount
+    ) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.packInvalid,
+        'App prior catalog pack does not match its signed manifest'
+      )
+    }
+    const pack = normalizeSearchAppPriorCatalogPack(wirePack)
+    if (!pack || pack.entries.length !== wirePack.entries.length) {
+      throw new CatalogContractError(
+        CATALOG_ERROR_CODES.packInvalid,
+        'App prior catalog pack failed domain validation'
+      )
+    }
+    return Object.freeze({
+      [verifiedAppPriorBrand]: true as const,
+      type: 'app-prior-catalog' as const,
+      manifest: toVerifiedManifest(normalizedManifest),
+      source: 'remote' as const,
+      signatureStatus: 'verified' as const,
+      pack
+    })
   }
 
   private verifySignedPayload(

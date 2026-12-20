@@ -16,6 +16,7 @@ import {
   type OrchestrationListBoardRequest,
   type OrchestrationListInboxRequest,
   type OrchestrationListSessionsRequest,
+  type OrchestrationProjectSummary,
   type OrchestrationSessionRole,
   type OrchestrationSessionState,
   type OrchestrationTaskRecord,
@@ -48,7 +49,8 @@ import {
   orchestrationArtifacts,
   orchestrationBoardItems,
   orchestrationInboxItems,
-  orchestrationTasks
+  orchestrationTasks,
+  projects
 } from '../../db/schema'
 import { databaseModule } from '../database'
 import {
@@ -124,6 +126,7 @@ export interface StoredOrchestrationSession {
   executorProfileId: string
   executorKind: string
   model: string | null
+  reasoningEffort: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
   permissionCeiling: SessionPermissionLevel
   worktreeId: string | null
   environmentId: string
@@ -131,6 +134,7 @@ export interface StoredOrchestrationSession {
   activeRunId: string | null
   createdAt: number
   updatedAt: number
+  projectName?: string | null
 }
 
 export interface EnsureOrchestrationSessionInput {
@@ -158,6 +162,7 @@ export interface UpdateOrchestrationSessionPatch {
   executorProfileId?: string
   executorKind?: string
   model?: string | null
+  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
   permissionCeiling?: SessionPermissionLevel
   worktreeId?: string | null
   environmentId?: string
@@ -174,6 +179,19 @@ export interface StoredSessionMessage {
   meta: Record<string, unknown> | null
   seq: number
   createdAt: number
+}
+
+export interface SessionSearchFilter {
+  projectId?: string | null
+  environmentId?: string
+  includeSubagents?: boolean
+  allowedPermissionCeilings?: readonly SessionPermissionLevel[]
+  limit?: number
+  offset?: number
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`)
 }
 
 interface WorkspaceSettingsShape {
@@ -369,7 +387,11 @@ function normalizeSessionRole(raw: string | null | undefined): OrchestrationSess
  */
 function buildStrictWorkspaceSettingsJson(
   existingRaw: string | null | undefined,
-  overrides: { profileId?: string; model?: string | null }
+  overrides: {
+    profileId?: string
+    model?: string | null
+    reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max' | null
+  }
 ): string {
   const parsed = parseJsonSafe<Record<string, unknown>>(existingRaw, {})
   const next: WorkspaceSettingsShape = {
@@ -380,26 +402,30 @@ function buildStrictWorkspaceSettingsJson(
   if (profileId) {
     next.profileId = profileId
   }
-  if (typeof parsed.providerId === 'string' && parsed.providerId) {
+  const profileChanged =
+    overrides.profileId !== undefined && overrides.profileId !== (parsed.profileId ?? 'default-pi')
+  if (!profileChanged && typeof parsed.providerId === 'string' && parsed.providerId) {
     next.providerId = parsed.providerId
   }
   const model =
     overrides.model !== undefined
       ? (overrides.model ?? undefined)
-      : typeof parsed.model === 'string'
+      : !profileChanged && typeof parsed.model === 'string'
         ? parsed.model
         : undefined
   if (model) {
     next.model = model
   }
+  const reasoningEffort =
+    overrides.reasoningEffort !== undefined ? overrides.reasoningEffort : parsed.reasoningEffort
   if (
-    parsed.reasoningEffort === 'auto' ||
-    parsed.reasoningEffort === 'low' ||
-    parsed.reasoningEffort === 'medium' ||
-    parsed.reasoningEffort === 'high' ||
-    parsed.reasoningEffort === 'max'
+    reasoningEffort === 'auto' ||
+    reasoningEffort === 'low' ||
+    reasoningEffort === 'medium' ||
+    reasoningEffort === 'high' ||
+    reasoningEffort === 'max'
   ) {
-    next.reasoningEffort = parsed.reasoningEffort
+    next.reasoningEffort = reasoningEffort
   }
   if (typeof parsed.autoContext === 'boolean') {
     next.autoContext = parsed.autoContext
@@ -409,7 +435,8 @@ function buildStrictWorkspaceSettingsJson(
 
 function mapSessionRow(
   conv: typeof conversations.$inferSelect,
-  ws: typeof conversationWorkspaces.$inferSelect
+  ws: typeof conversationWorkspaces.$inferSelect,
+  projectName?: string | null
 ): StoredOrchestrationSession {
   const settings = parseJsonSafe<Record<string, unknown>>(ws.settingsJson, {})
   const executorProfileId =
@@ -431,13 +458,22 @@ function mapSessionRow(
       ws.executorKind?.trim() ||
       (executorProfileId === 'default-pi' ? 'pi-core' : executorProfileId),
     model,
+    reasoningEffort:
+      settings.reasoningEffort === 'auto' ||
+      settings.reasoningEffort === 'low' ||
+      settings.reasoningEffort === 'medium' ||
+      settings.reasoningEffort === 'high' ||
+      settings.reasoningEffort === 'max'
+        ? settings.reasoningEffort
+        : null,
     permissionCeiling: normalizeSessionPermissionLevel(ws.permissionCeiling, 'review'),
     worktreeId: ws.worktreeId ?? null,
     environmentId: ws.environmentId?.trim() || 'local',
     state: normalizeWorkspaceStatus(ws.status),
     activeRunId: ws.runId ?? null,
     createdAt: conv.createdAt,
-    updatedAt: Math.max(conv.updatedAt, ws.updatedAt)
+    updatedAt: Math.max(conv.updatedAt, ws.updatedAt),
+    projectName
   }
 }
 
@@ -456,6 +492,7 @@ export class SessionOrchestrationStore {
   private readonly clock: OrchestrationClock
   private getSecrets: () => readonly string[]
   private mutationRevision = 0
+  private writeTail: Promise<void> = Promise.resolve()
 
   constructor(options: SessionOrchestrationStoreOptions = {}) {
     this.getDb = options.getDb ?? (() => databaseModule.getDb())
@@ -463,14 +500,25 @@ export class SessionOrchestrationStore {
       options.scheduleWrite ??
       (<T>(label: string, op: () => Promise<T>) =>
         scheduleDbWrite(label, op, { priority: 'interactive' }))
-    this.scheduleWrite = async <T>(label: string, op: () => Promise<T>): Promise<T> =>
-      await baseScheduleWrite(label, async () => {
-        try {
-          return await op()
-        } finally {
-          this.mutationRevision += 1
-        }
+    this.scheduleWrite = async <T>(label: string, op: () => Promise<T>): Promise<T> => {
+      const previous = this.writeTail
+      let release!: () => void
+      this.writeTail = new Promise<void>((resolve) => {
+        release = resolve
       })
+      await previous
+      try {
+        return await baseScheduleWrite(label, async () => {
+          try {
+            return await op()
+          } finally {
+            this.mutationRevision += 1
+          }
+        })
+      } finally {
+        release()
+      }
+    }
     this.clock = options.clock ?? systemOrchestrationClock
     this.getSecrets = options.getSecrets ?? (() => [])
   }
@@ -650,6 +698,95 @@ export class SessionOrchestrationStore {
             .limit(limit)
 
     return rows.map(mapTaskRow)
+  }
+
+  /**
+   * Lists tasks visible to `visibleSessionIds` applying visibility BEFORE the SQL limit
+   * (or via keyset-paginated scanning when `visibleSessionIds` exceeds SQLite parameter safety
+   * bounds) so arbitrarily many out-of-scope older tasks can never starve visible tasks.
+   */
+  async listVisibleTasks(filter: {
+    runGroupId?: string
+    parentSessionId?: string
+    visibleSessionIds: ReadonlySet<string>
+    limit?: number
+  }): Promise<OrchestrationTaskRecord[]> {
+    if (filter.visibleSessionIds.size === 0) return []
+    if (filter.parentSessionId && !filter.visibleSessionIds.has(filter.parentSessionId)) {
+      return []
+    }
+    const db = this.requireDb()
+    const limit = normalizeLimit(filter.limit, 100, 500)
+    const baseConditions: SQL[] = []
+    if (filter.runGroupId) {
+      baseConditions.push(eq(orchestrationTasks.runGroupId, filter.runGroupId))
+    }
+    if (filter.parentSessionId) {
+      baseConditions.push(eq(orchestrationTasks.parentSessionId, filter.parentSessionId))
+    }
+
+    const visibleIds = Array.from(filter.visibleSessionIds)
+    if (visibleIds.length <= 300) {
+      const conditions: SQL[] = [
+        ...baseConditions,
+        ...(filter.parentSessionId
+          ? []
+          : [inArray(orchestrationTasks.parentSessionId, visibleIds)]),
+        or(
+          isNull(orchestrationTasks.childSessionId),
+          inArray(orchestrationTasks.childSessionId, visibleIds)
+        )!
+      ]
+      const rows = await db
+        .select()
+        .from(orchestrationTasks)
+        .where(and(...conditions))
+        .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+        .limit(limit)
+      return rows.map(mapTaskRow)
+    }
+
+    const collected: OrchestrationTaskRecord[] = []
+    const chunkSize = 500
+    let lastCursor: { createdAt: number; id: string } | null = null
+    while (collected.length < limit) {
+      const conditions: SQL[] = [...baseConditions]
+      if (lastCursor) {
+        const after = or(
+          gt(orchestrationTasks.createdAt, lastCursor.createdAt),
+          and(
+            eq(orchestrationTasks.createdAt, lastCursor.createdAt),
+            gt(orchestrationTasks.id, lastCursor.id)
+          )
+        )
+        if (after) conditions.push(after)
+      }
+      const query = db.select().from(orchestrationTasks)
+      const rows =
+        conditions.length > 0
+          ? await query
+              .where(and(...conditions))
+              .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+              .limit(chunkSize)
+          : await query
+              .orderBy(asc(orchestrationTasks.createdAt), asc(orchestrationTasks.id))
+              .limit(chunkSize)
+      if (rows.length === 0) break
+      for (const row of rows) {
+        const task = mapTaskRow(row)
+        if (
+          filter.visibleSessionIds.has(task.parentSessionId) &&
+          (task.childSessionId === null || filter.visibleSessionIds.has(task.childSessionId))
+        ) {
+          collected.push(task)
+          if (collected.length >= limit) break
+        }
+      }
+      if (rows.length < chunkSize) break
+      const tail = rows[rows.length - 1]!
+      lastCursor = { createdAt: tail.createdAt, id: tail.id }
+    }
+    return collected
   }
 
   async updateTask(
@@ -1702,15 +1839,15 @@ export class SessionOrchestrationStore {
     const now = this.clock.now()
     return await this.scheduleWrite('session-orchestration:update-session', async () => {
       const db = this.requireDb()
-      const existingWsRows = await db
-        .select()
-        .from(conversationWorkspaces)
-        .where(eq(conversationWorkspaces.conversationId, sessionId))
-        .limit(1)
-      const existingWs = existingWsRows[0]
-      if (!existingWs) return null
+      return await db.transaction(async (tx) => {
+        const existingWsRows = await tx
+          .select()
+          .from(conversationWorkspaces)
+          .where(eq(conversationWorkspaces.conversationId, sessionId))
+          .limit(1)
+        const existingWs = existingWsRows[0]
+        if (!existingWs) return null
 
-      await db.transaction(async (tx) => {
         if (patch.title !== undefined) {
           await tx
             .update(conversations)
@@ -1721,10 +1858,15 @@ export class SessionOrchestrationStore {
         const wsUpdates: Partial<typeof conversationWorkspaces.$inferInsert> = {
           updatedAt: now
         }
-        if (patch.executorProfileId !== undefined || patch.model !== undefined) {
+        if (
+          patch.executorProfileId !== undefined ||
+          patch.model !== undefined ||
+          patch.reasoningEffort !== undefined
+        ) {
           wsUpdates.settingsJson = buildStrictWorkspaceSettingsJson(existingWs.settingsJson, {
             profileId: patch.executorProfileId,
-            model: patch.model
+            model: patch.model,
+            reasoningEffort: patch.reasoningEffort
           })
         }
         if (patch.role !== undefined) wsUpdates.sessionRole = patch.role
@@ -1752,19 +1894,44 @@ export class SessionOrchestrationStore {
           .update(conversationWorkspaces)
           .set(wsUpdates)
           .where(eq(conversationWorkspaces.conversationId, sessionId))
-      })
 
-      return await this.getSessionRecord(sessionId)
+        const refreshed = await tx
+          .select({
+            conv: conversations,
+            ws: conversationWorkspaces
+          })
+          .from(conversationWorkspaces)
+          .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+          .where(eq(conversationWorkspaces.conversationId, sessionId))
+          .limit(1)
+        const row = refreshed[0]
+        return row ? mapSessionRow(row.conv, row.ws) : null
+      })
     })
   }
 
   async listSessionRecords(
-    filter: OrchestrationListSessionsRequest & { offset?: number; unbounded?: boolean } = {}
+    filter: OrchestrationListSessionsRequest & {
+      offset?: number
+      unbounded?: boolean
+      statuses?: readonly string[]
+      allowedPermissionCeilings?: readonly SessionPermissionLevel[]
+    } = {}
   ): Promise<StoredOrchestrationSession[]> {
     const db = this.requireDb()
     const conditions: SQL[] = []
-    if (filter.projectId) {
-      conditions.push(eq(conversations.projectId, filter.projectId))
+    if (filter.allowedPermissionCeilings) {
+      if (filter.allowedPermissionCeilings.length === 0) return []
+      conditions.push(
+        inArray(conversationWorkspaces.permissionCeiling, [...filter.allowedPermissionCeilings])
+      )
+    }
+    if (filter.projectId !== undefined) {
+      conditions.push(
+        filter.projectId === null
+          ? isNull(conversations.projectId)
+          : eq(conversations.projectId, filter.projectId)
+      )
     }
     if (filter.rootRunGroupId) {
       conditions.push(eq(conversationWorkspaces.rootRunGroupId, filter.rootRunGroupId))
@@ -1777,6 +1944,9 @@ export class SessionOrchestrationStore {
     }
     if (filter.environmentId) {
       conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
+    }
+    if (filter.includeSubagents === false) {
+      conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
     }
     if (filter.status) {
       if (filter.status === 'working') {
@@ -1803,6 +1973,9 @@ export class SessionOrchestrationStore {
       } else {
         conditions.push(eq(conversationWorkspaces.status, filter.status))
       }
+    }
+    if (filter.statuses && filter.statuses.length > 0) {
+      conditions.push(inArray(conversationWorkspaces.status, [...filter.statuses]))
     }
 
     const baseQuery = db
@@ -1844,11 +2017,105 @@ export class SessionOrchestrationStore {
     return rows.map((row) => mapSessionRow(row.conv, row.ws))
   }
 
+  async listProjects(): Promise<OrchestrationProjectSummary[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select({
+        id: projects.id,
+        name: projects.name,
+        rootPath: projects.rootPath,
+        activeSessionCount: sql<number>`coalesce(sum(case when ${conversationWorkspaces.status} in ('running', 'pending_approval') then 1 else 0 end), 0)`
+      })
+      .from(projects)
+      .leftJoin(conversations, eq(conversations.projectId, projects.id))
+      .leftJoin(conversationWorkspaces, eq(conversationWorkspaces.conversationId, conversations.id))
+      .where(eq(projects.archived, false))
+      .groupBy(projects.id, projects.name, projects.rootPath)
+      .orderBy(asc(projects.name), asc(projects.id))
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      rootPath: row.rootPath,
+      activeSessionCount: Number(row.activeSessionCount ?? 0)
+    }))
+  }
+
+  async searchSessionRecords(
+    query: string,
+    filter: SessionSearchFilter = {}
+  ): Promise<StoredOrchestrationSession[]> {
+    const db = this.requireDb()
+    const needle = query.trim()
+    if (!needle) return []
+    const escapedNeedle = escapeLikePattern(needle)
+    const conditions: SQL[] = [
+      inArray(conversationWorkspaces.status, [
+        'idle',
+        'running',
+        'pending_approval',
+        'working',
+        'waiting_human'
+      ]),
+      or(
+        sql`${conversations.title} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`,
+        sql`${projects.name} LIKE ${`%${escapedNeedle}%`} ESCAPE '\\'`
+      )!
+    ]
+    if (filter.allowedPermissionCeilings) {
+      if (filter.allowedPermissionCeilings.length === 0) return []
+      conditions.push(
+        inArray(conversationWorkspaces.permissionCeiling, [...filter.allowedPermissionCeilings])
+      )
+    }
+    if (filter.projectId !== undefined) {
+      conditions.push(
+        filter.projectId === null
+          ? isNull(conversations.projectId)
+          : eq(conversations.projectId, filter.projectId)
+      )
+    }
+    if (filter.environmentId) {
+      conditions.push(eq(conversationWorkspaces.environmentId, filter.environmentId))
+    }
+    if (filter.includeSubagents !== true) {
+      conditions.push(inArray(conversationWorkspaces.sessionRole, ['lead', 'peer']))
+    }
+    const offset =
+      typeof filter.offset === 'number' && Number.isFinite(filter.offset) && filter.offset > 0
+        ? Math.floor(filter.offset)
+        : 0
+    const rows = await db
+      .select({ conv: conversations, ws: conversationWorkspaces, projectName: projects.name })
+      .from(conversationWorkspaces)
+      .innerJoin(conversations, eq(conversations.id, conversationWorkspaces.conversationId))
+      .leftJoin(projects, eq(projects.id, conversations.projectId))
+      .where(and(...conditions))
+      .orderBy(desc(conversationWorkspaces.updatedAt), asc(conversations.id))
+      .limit(normalizeLimit(filter.limit, 50, 200))
+      .offset(offset)
+    const seen = new Set<string>()
+    return rows
+      .map((row) => mapSessionRow(row.conv, row.ws, row.projectName))
+      .filter((session) => !seen.has(session.sessionId) && seen.add(session.sessionId))
+  }
+
   async listConversationMessages(
     sessionId: string,
-    checkpointSeq?: number
+    checkpointSeqOrOptions?: number | { checkpointSeq?: number; limitRecent?: number }
   ): Promise<StoredSessionMessage[]> {
     const db = this.requireDb()
+    const checkpointSeq =
+      typeof checkpointSeqOrOptions === 'number'
+        ? checkpointSeqOrOptions
+        : checkpointSeqOrOptions?.checkpointSeq
+    const limitRecent =
+      typeof checkpointSeqOrOptions === 'object' &&
+      checkpointSeqOrOptions !== null &&
+      typeof checkpointSeqOrOptions.limitRecent === 'number' &&
+      Number.isFinite(checkpointSeqOrOptions.limitRecent) &&
+      checkpointSeqOrOptions.limitRecent > 0
+        ? Math.min(500, Math.floor(checkpointSeqOrOptions.limitRecent))
+        : undefined
     const condition =
       typeof checkpointSeq === 'number' && Number.isFinite(checkpointSeq)
         ? and(
@@ -1857,11 +2124,21 @@ export class SessionOrchestrationStore {
           )
         : eq(conversationMessages.conversationId, sessionId)
 
-    const rows = await db
-      .select()
-      .from(conversationMessages)
-      .where(condition)
-      .orderBy(asc(conversationMessages.seq))
+    const rows =
+      limitRecent !== undefined
+        ? (
+            await db
+              .select()
+              .from(conversationMessages)
+              .where(condition)
+              .orderBy(desc(conversationMessages.seq))
+              .limit(limitRecent)
+          ).reverse()
+        : await db
+            .select()
+            .from(conversationMessages)
+            .where(condition)
+            .orderBy(asc(conversationMessages.seq))
 
     return rows.map((row) => ({
       id: row.id,

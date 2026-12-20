@@ -105,6 +105,7 @@ export interface OrchestrationWorkspaceRunnerTarget {
   ) => Promise<WorkspaceOrchestratedTurnSubmission>
   getActiveRunId?: (conversationId: string) => string | null
   pauseByRunId?: (runId: string) => Promise<boolean>
+  hasQueuedSessionInput?: (conversationId: string) => boolean | Promise<boolean>
 }
 
 export interface OrchestrationMcpHostTarget extends Pick<
@@ -153,11 +154,13 @@ export interface WiredSessionOrchestrationRuntime {
  * L2 control-plane {@link OrchestrationCallerContext}. Never reads untrusted model input.
  */
 export function toSessionCallerContext(scope: SessionTokenScope): OrchestrationCallerContext {
+  const environmentId = scope.environmentId?.trim()
   return {
     kind: 'session',
     sessionId: scope.callerSessionId,
     runId: scope.callerRunId,
     runGroupId: scope.runGroupId,
+    ...(environmentId ? { environmentId } : {}),
     permissionCeiling: scope.permissionCeiling,
     hopDepth: scope.hopDepth
   }
@@ -210,7 +213,7 @@ interface QueuedSessionDispatch {
 
 /**
  * Wires all Phase 2C cross-module main-process boundaries synchronously (zero startup `await`):
- * 1. `sessionOrchestrationModule` <-> `mcpHostModule` (all 18 Orchestrator MCP tools + guide doc + beta gate)
+ * 1. `sessionOrchestrationModule` <-> `mcpHostModule` (all Orchestrator MCP tools + guide doc + beta gate)
  * 2. `sessionOrchestrationModule.setSecretProvider(...)` (safe in-memory runtime secret redaction)
  * 3. `sessionOrchestrationModule.setExecutionAdapter(...)` <-> `aiCliOrchestrator` + `gitWorktreeManager`
  * 4. `aiCliOrchestrator.setOrchestrationBridge(...)` (scoped token auto-injection for CLI & Pi + `agent.delegate` DAG bridge)
@@ -493,7 +496,8 @@ export function wireSessionOrchestrationRuntime(
           ...(request.taskId ? { taskId: request.taskId } : {}),
           ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
           ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
-          ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
+          ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+          ...(request.freshContext ? { freshContext: true } : {})
         },
         dispatchKind: request.dispatchKind,
         taskId: request.taskId ?? null,
@@ -577,7 +581,8 @@ export function wireSessionOrchestrationRuntime(
               ...(request.taskId ? { taskId: request.taskId } : {}),
               ...(request.dispatchKind ? { dispatchKind: request.dispatchKind } : {}),
               ...(request.upstreamTasks ? { upstreamTasks: request.upstreamTasks } : {}),
-              ...(request.outputSchema ? { outputSchema: request.outputSchema } : {})
+              ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
+              ...(request.freshContext ? { freshContext: true } : {})
             }
           },
           {
@@ -850,13 +855,27 @@ export function wireSessionOrchestrationRuntime(
       }
     },
 
-    isRunActive(runId: string): boolean {
+    isRunActive(runId: string, sessionId?: string): boolean {
       const target = runId.trim()
       if (!target) return false
+      if (sessionId) {
+        return activeRunBySession.get(sessionId) === target
+      }
       for (const activeId of activeRunBySession.values()) {
         if (activeId === target) return true
       }
       return false
+    },
+
+    async hasQueuedSessionInput(sessionId: string): Promise<boolean> {
+      if ((queuedDispatchesBySession.get(sessionId)?.length ?? 0) > 0) return true
+      return (await resolveWorkspaceRunner()?.hasQueuedSessionInput?.(sessionId)) ?? false
+    },
+
+    async getLatestAssistantSummary(sessionId: string): Promise<string | null> {
+      const messages = await sessionOrchestration.store.listConversationMessages(sessionId)
+      const latest = [...messages].reverse().find((message) => message.role === 'assistant')
+      return latest ? latest.content : null
     },
 
     async cancelRun(runId: string): Promise<boolean> {
@@ -1028,6 +1047,17 @@ export function wireSessionOrchestrationRuntime(
       )
     },
 
+    listProjects: async (caller) => {
+      return await sessionOrchestration.sessionBus.listProjects(toSessionCallerContext(caller))
+    },
+
+    searchSessions: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.searchSessions(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
     readSession: async (caller, input) => {
       return await sessionOrchestration.sessionBus.readSession(
         toSessionCallerContext(caller),
@@ -1037,6 +1067,21 @@ export function wireSessionOrchestrationRuntime(
 
     sendSession: async (caller, input) => {
       return await sessionOrchestration.sessionBus.sendSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+
+    waitSession: async (caller, input, signal) => {
+      return await sessionOrchestration.sessionBus.waitSession(
+        toSessionCallerContext(caller),
+        input,
+        signal
+      )
+    },
+
+    configureSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.configureSession(
         toSessionCallerContext(caller),
         input
       )
@@ -1163,12 +1208,15 @@ export function wireSessionOrchestrationRuntime(
         const includeArtifacts = Boolean(
           activeTask && (activeTask.artifactIds.length > 0 || activeTask.dependsOn.length > 0)
         )
+        const session = await sessionOrchestration.store.getSessionRecord(caller.callerSessionId)
+        const includeCrossSessionTools = session?.role === 'lead' || session?.role === 'peer'
         return {
           hasOutputSchema: Boolean(activeTask?.outputSchema),
           hasPendingChildQuestions,
           hasPendingOutgoingQuestions: pendingOwnQuestions.items.length > 0,
           includeArtifacts,
-          includeAdvancedSessionTools: false,
+          includeAdvancedSessionTools: session?.role === 'lead' || session?.role === 'peer',
+          includeCrossSessionTools,
           includeBoardTools: false
         }
       } catch {
@@ -1218,6 +1266,7 @@ export function wireSessionOrchestrationRuntime(
   // 4. AI Orchestrator Bridge (auto-inject scoped Orchestrator MCP + async `agent.delegate`)
   const aiBridge: AiOrchestrationBridge = {
     isEnabled: () => sessionOrchestration.isEnabled(),
+    collectActiveSecrets,
 
     resolveSessionScope: async ({ sessionId, runId, fallbackPermissionCeiling }) => {
       const existing = await sessionOrchestration.store.getSessionRecord(sessionId)

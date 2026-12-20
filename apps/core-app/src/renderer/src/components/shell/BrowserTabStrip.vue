@@ -72,7 +72,8 @@ import BrowserPluginToolbar from '~/views/base/browser/BrowserPluginToolbar.vue'
 import type { BrowserTabMenuAction } from '~/views/base/browser/tab-actions'
 import { describeBrowserError } from '~/views/base/browser/browser-errors'
 import { runBrowserTabAction } from '~/views/base/browser/tab-actions'
-import HomeTurnInfoMenu from '~/views/base/home/HomeTurnInfoMenu.vue'
+import HomeSessionMetricsMenu from '~/views/base/home/HomeSessionMetricsMenu.vue'
+import HomeWorkspaceContextMenu from '~/views/base/home/HomeWorkspaceContextMenu.vue'
 import MetaHintBadge from './MetaHintBadge.vue'
 import { SHELL_MENU_CARD } from './shell-menu-panel'
 import ShellAccountAvatar from './ShellAccountAvatar.vue'
@@ -181,9 +182,9 @@ const activeStageActions = computed(() => {
 })
 const hasTrailingActions = computed(() => onBrowserRoute.value || Boolean(activeStageActions.value))
 const stagePanelOpen = computed(() => Boolean(activeStageActions.value?.isPanelOpen()))
-const stageShowTurnInfo = computed(() => Boolean(activeStageActions.value?.showTurnInfo?.()))
-const stageTurn = computed(() => activeStageActions.value?.getTurn?.())
-const stageMessageCount = computed(() => activeStageActions.value?.getMessageCount?.() ?? 0)
+const stageShowHeaderMenus = computed(() => Boolean(activeStageActions.value?.showHeaderMenus?.()))
+const stageWorkspaceContext = computed(() => activeStageActions.value?.getWorkspaceContext?.())
+const stageSessionMetrics = computed(() => activeStageActions.value?.getSessionMetrics?.())
 const stageCanBranch = computed(() => Boolean(activeStageActions.value?.canBranch?.()))
 const stageBranching = computed(() => Boolean(activeStageActions.value?.isBranching?.()))
 
@@ -1676,23 +1677,61 @@ onBeforeUnmount(() => {
             "
           />
         </button>
-        <div v-if="stageShowTurnInfo" class="BrowserTabStrip-MenuSlot">
-          <HomeTurnInfoMenu :turn="stageTurn" :message-count="stageMessageCount">
-            <template #trigger="{ open }">
-              <button
-                class="BrowserTabStrip-ActionBtn"
-                type="button"
-                aria-haspopup="menu"
-                :aria-expanded="open"
-                :aria-label="t('home.moreActions')"
-                :title="t('home.moreActions')"
-                data-testid="tabstrip-more-btn"
-              >
-                <span class="i-ri-more-line" />
-              </button>
-            </template>
-          </HomeTurnInfoMenu>
-        </div>
+        <template v-if="stageShowHeaderMenus">
+          <div class="BrowserTabStrip-MenuSlot">
+            <HomeWorkspaceContextMenu
+              :cwd="stageWorkspaceContext?.cwd"
+              :conversation-id="stageWorkspaceContext?.conversationId"
+              :project-name="stageWorkspaceContext?.projectName"
+              :is-remote="stageWorkspaceContext?.isRemote"
+              :remote-host-label="stageWorkspaceContext?.remoteHostLabel"
+              :context-occupancy-tokens="stageWorkspaceContext?.contextOccupancyTokens"
+              :context-window-tokens="stageWorkspaceContext?.contextWindowTokens"
+              :context-share="stageWorkspaceContext?.contextShare"
+              :runtime-label="stageWorkspaceContext?.runtimeLabel"
+              :model-label="stageWorkspaceContext?.modelLabel"
+            >
+              <template #trigger="{ open }">
+                <button
+                  class="BrowserTabStrip-ActionBtn"
+                  :class="{ 'is-active': open }"
+                  type="button"
+                  aria-haspopup="menu"
+                  :aria-expanded="open"
+                  :aria-label="t('home.header.workspaceContext.trigger')"
+                  :title="t('home.header.workspaceContext.trigger')"
+                  data-testid="tabstrip-workspace-context-btn"
+                >
+                  <span class="i-ri-article-line" aria-hidden="true" />
+                </button>
+              </template>
+            </HomeWorkspaceContextMenu>
+          </div>
+          <div class="BrowserTabStrip-MenuSlot">
+            <HomeSessionMetricsMenu
+              :session-metrics="stageSessionMetrics?.sessionMetrics"
+              :last-turn-metrics="stageSessionMetrics?.lastTurnMetrics"
+              :message-count="stageSessionMetrics?.messageCount ?? 0"
+              :runtime-label="stageSessionMetrics?.runtimeLabel"
+              :model-label="stageSessionMetrics?.modelLabel"
+            >
+              <template #trigger="{ open }">
+                <button
+                  class="BrowserTabStrip-ActionBtn"
+                  :class="{ 'is-active': open }"
+                  type="button"
+                  aria-haspopup="menu"
+                  :aria-expanded="open"
+                  :aria-label="t('home.header.sessionMetrics.trigger')"
+                  :title="t('home.header.sessionMetrics.trigger')"
+                  data-testid="tabstrip-session-metrics-btn"
+                >
+                  <span class="i-ri-bar-chart-box-line" aria-hidden="true" />
+                </button>
+              </template>
+            </HomeSessionMetricsMenu>
+          </div>
+        </template>
         <ShellAccountAvatar v-if="onHomeRoute" key="home-avatar" />
         <button
           class="BrowserTabStrip-ActionBtn"

@@ -496,4 +496,65 @@ describe('file recommendation source NativeFileArena bridge fallback', () => {
       '/Users/x/Documents/sqlite-safe.txt'
     ])
   })
+
+  it('warms and serves ephemeral thumbnails for NativeFileArena-only recommended images', async () => {
+    const now = new Date('2026-12-19T13:12:56.000Z')
+    const shotPath = '/Users/x/Pictures/PixPinAutoSave/pixpin_2026-12-19_21-12-56.png'
+    const db = makeDb([])
+    disposeBridge = registerFileRecommendationBridge({
+      lookupFilesByPaths: async () =>
+        new Map([
+          [
+            shotPath,
+            {
+              path: shotPath,
+              name: 'pixpin_2026-12-19_21-12-56.png',
+              extension: 'png',
+              size: 102_859,
+              mtime: now,
+              ctime: now,
+              isDir: false
+            }
+          ]
+        ]),
+      listRecentFiles: async () => [],
+      recallSemanticFiles: async () => []
+    })
+
+    let cachedThumb: Record<string, string> | null = null
+    const ensurePathThumbnail = vi.fn(async () => {
+      cachedThumb = {
+        thumbnail: '/tmp/tuff/file/thumbnails/pixpin-thumb.png',
+        thumbnailStatus: JSON.stringify({ status: 'generated', v: 2, at: now.getTime() })
+      }
+      return cachedThumb
+    })
+    const disposeAssetBridge = registerFileAssetBridge({
+      lookupIndexedFiles: async () => new Map(),
+      ensureThumbnail: vi.fn(async () => undefined),
+      getCachedPathThumbnail: () => cachedThumb,
+      ensurePathThumbnail
+    })
+
+    try {
+      mapFileToTuffItemMock.mockImplementation((file: { path: string }) => ({ id: file.path }))
+      normalizeTuffItemLocalAssetsMock.mockImplementation((item: unknown) => ({ item }))
+
+      const source = createFileRecommendationSource(db as never)
+      await source.rebuild([shotPath])
+
+      expect(ensurePathThumbnail).toHaveBeenCalledTimes(1)
+      expect(mapFileToTuffItemMock.mock.calls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          thumbnail: '/tmp/tuff/file/thumbnails/pixpin-thumb.png'
+        })
+      )
+
+      // Subsequent rebuild reuses the cached path thumbnail without re-invoking the worker.
+      await source.rebuild([shotPath])
+      expect(ensurePathThumbnail).toHaveBeenCalledTimes(1)
+    } finally {
+      disposeAssetBridge()
+    }
+  })
 })

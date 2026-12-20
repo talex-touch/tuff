@@ -65,7 +65,7 @@ import { createDbUtils, type DbUtils } from '../../../../db/utils'
 import { appTaskGate } from '../../../../service/app-task-gate'
 import { deviceIdleService } from '../../../../service/device-idle-service'
 import { iconService } from '../../../../service/icon-service'
-import { getMainConfig, saveMainConfig } from '../../../storage'
+import * as mainStorage from '../../../storage'
 import { operationalErrorService } from '../../../observability'
 import FileSystemWatcher from '../../file-system-watcher'
 import { resolvePreviousAppContext } from '../../search-engine/app-launch-recorder'
@@ -138,6 +138,13 @@ import {
 import { resolveAppToolSourceIds } from './app-tool-source-catalog'
 import { searchAppCatalog, type AppSearchFinishOptions } from './app-search-pipeline'
 import { AppSearchCatalogService } from './services/app-search-catalog-service'
+import { createAppPriorProviderBridge } from './services/app-prior-provider-bridge'
+import {
+  DEFAULT_APP_INDEX_SETTINGS,
+  normalizeAppIndexSettings,
+  type AppIndexSettings
+} from './services/app-index-settings'
+export type { AppIndexSettings }
 import { resolveAuthoritativeExecuteLaunch } from './services/app-execute-authority'
 import { AppIconHydrationService } from './services/app-icon-hydration-service'
 import { AppIndexStateStore } from './services/app-index-state-store'
@@ -187,19 +194,6 @@ function resolveScannedDisplayName(app: Pick<ScannedAppInfo, 'displayName' | 'na
   return resolveDisplayName(app.displayName, app.name)
 }
 
-export interface AppIndexSettings {
-  hideNoisySystemApps: boolean
-  startupBackfillEnabled: boolean
-  startupBackfillRetryMax: number
-  startupBackfillRetryBaseMs: number
-  startupBackfillRetryMaxMs: number
-  fullSyncEnabled: boolean
-  fullSyncIntervalMs: number
-  fullSyncCheckIntervalMs: number
-  fullSyncCooldownMs: number
-  fullSyncPersistRetry: number
-}
-
 export interface AppIndexRebuildResult {
   success: boolean
   message?: string
@@ -222,18 +216,6 @@ export interface AppIndexedSourceRuntimeDelegate {
   invalidateRecommendations(): void
 }
 
-const DEFAULT_APP_INDEX_SETTINGS: AppIndexSettings = {
-  hideNoisySystemApps: true,
-  startupBackfillEnabled: true,
-  startupBackfillRetryMax: 5,
-  startupBackfillRetryBaseMs: 5000,
-  startupBackfillRetryMaxMs: 5 * 60 * 1000,
-  fullSyncEnabled: true,
-  fullSyncIntervalMs: 24 * 60 * 60 * 1000,
-  fullSyncCheckIntervalMs: 10 * 60 * 1000,
-  fullSyncCooldownMs: 60 * 60 * 1000,
-  fullSyncPersistRetry: 3
-}
 const APP_PROVIDER_SHUTDOWN_DRAIN_TIMEOUT_MS = 30_000
 
 class AppProvider implements ISearchProvider<ProviderContext> {
@@ -269,6 +251,12 @@ class AppProvider implements ISearchProvider<ProviderContext> {
   private startupBackfillTask: Promise<void> | null = null
   private semanticAliasCatalogTimer: NodeJS.Timeout | null = null
   private semanticAliasCatalogTask: Promise<void> | null = null
+  private readonly priorBridge = createAppPriorProviderBridge<DbAppWithExtensions>({
+    isShuttingDown: () => this.shuttingDown,
+    scheduleReload: (reason) => this.searchCatalog.scheduleReload(reason),
+    invalidateRecommendations: () => this.indexedSourceRuntimeDelegate?.invalidateRecommendations(),
+    mapDbAppToScannedInfo: (row) => this._mapDbAppToScannedInfo(row)
+  })
   private readonly startupProducerAbort = new AbortController()
   private readonly resolutionRetry = new AppResolutionRetryService({
     isShuttingDown: () => this.shuttingDown,
@@ -334,6 +322,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     generateKeywords: (info) => this._generateKeywordsForApp(info),
     subscribeCommits: (listener) =>
       searchIndexCommitHub.subscribe((payload) => listener(payload.providerIds)),
+    priorContextService: this.priorBridge.priorContext,
+    // AppProvider subscribes with idle gating so hot-swaps never collide with busy startup work.
+    subscribePriorCatalogChanges: false,
     // No provider id: naming this provider would schedule another reload of the same snapshot.
     onSnapshotReplaced: () => searchIndexCommitHub.markCommitted()
   })
@@ -616,6 +607,7 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     this.maintenanceSearchIndex = context.maintenanceSearchIndex
 
     this.loadAppIndexSettings()
+    this.priorBridge.connect()
     // Before any scan publishes a projection: `resolveAliasesForApp` folds this map in, so an
     // empty map at scan time silently drops every user alias from the search index. Awaited
     // because `_scheduleFullSync` below is what publishes those projections.
@@ -645,11 +637,11 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   private loadAppIndexSettings(): void {
     try {
-      const raw = getMainConfig(StorageList.APP_INDEX_SETTINGS) as
+      const raw = mainStorage.getMainConfig(StorageList.APP_INDEX_SETTINGS) as
         | Partial<AppIndexSettings>
         | undefined
-      this.appIndexSettings = this.normalizeAppIndexSettings(raw)
-      saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
+      this.appIndexSettings = normalizeAppIndexSettings(raw)
+      mainStorage.saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
     } catch (error) {
       this.appIndexSettings = { ...DEFAULT_APP_INDEX_SETTINGS }
       logApp('Failed to load app index settings, using defaults', LogStyle.warning, {
@@ -658,70 +650,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
     }
   }
 
-  private normalizeAppIndexSettings(raw?: Partial<AppIndexSettings> | null): AppIndexSettings {
-    const data = raw && typeof raw === 'object' ? raw : {}
-    const clampMs = (value: unknown, fallback: number) => {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return fallback
-      }
-      return value
-    }
-    const clampCount = (value: unknown, fallback: number) => {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-        return fallback
-      }
-      return Math.floor(value)
-    }
-
-    const retryBaseMs = clampMs(
-      data.startupBackfillRetryBaseMs,
-      DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryBaseMs
-    )
-    const retryMaxMs = Math.max(
-      clampMs(data.startupBackfillRetryMaxMs, DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryMaxMs),
-      retryBaseMs
-    )
-
-    return {
-      hideNoisySystemApps:
-        typeof data.hideNoisySystemApps === 'boolean'
-          ? data.hideNoisySystemApps
-          : DEFAULT_APP_INDEX_SETTINGS.hideNoisySystemApps,
-      startupBackfillEnabled:
-        typeof data.startupBackfillEnabled === 'boolean'
-          ? data.startupBackfillEnabled
-          : DEFAULT_APP_INDEX_SETTINGS.startupBackfillEnabled,
-      startupBackfillRetryMax: clampCount(
-        data.startupBackfillRetryMax,
-        DEFAULT_APP_INDEX_SETTINGS.startupBackfillRetryMax
-      ),
-      startupBackfillRetryBaseMs: retryBaseMs,
-      startupBackfillRetryMaxMs: retryMaxMs,
-      fullSyncEnabled:
-        typeof data.fullSyncEnabled === 'boolean'
-          ? data.fullSyncEnabled
-          : DEFAULT_APP_INDEX_SETTINGS.fullSyncEnabled,
-      fullSyncIntervalMs: clampMs(
-        data.fullSyncIntervalMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncIntervalMs
-      ),
-      fullSyncCheckIntervalMs: clampMs(
-        data.fullSyncCheckIntervalMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncCheckIntervalMs
-      ),
-      fullSyncCooldownMs: clampMs(
-        data.fullSyncCooldownMs,
-        DEFAULT_APP_INDEX_SETTINGS.fullSyncCooldownMs
-      ),
-      fullSyncPersistRetry: Math.max(
-        1,
-        clampCount(data.fullSyncPersistRetry, DEFAULT_APP_INDEX_SETTINGS.fullSyncPersistRetry)
-      )
-    }
-  }
-
   async onDestroy(): Promise<void> {
     logApp('Unloading AppProvider service', LogStyle.process)
+    this.priorBridge.dispose()
     this.searchCatalog.dispose()
     await this.prepareForSearchIndexShutdown()
     logApp('AppProvider service unloaded', LogStyle.success)
@@ -733,13 +664,13 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   public updateAppIndexSettings(input: Partial<AppIndexSettings>): AppIndexSettings {
     const previous = this.appIndexSettings
-    this.appIndexSettings = this.normalizeAppIndexSettings({
+    this.appIndexSettings = normalizeAppIndexSettings({
       ...this.appIndexSettings,
       ...input
     })
 
     try {
-      saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
+      mainStorage.saveMainConfig(StorageList.APP_INDEX_SETTINGS, this.appIndexSettings)
     } catch (error) {
       logApp('Failed to persist app index settings', LogStyle.warning, {
         error: error instanceof Error ? error.message : String(error)
@@ -1401,9 +1332,10 @@ class AppProvider implements ISearchProvider<ProviderContext> {
 
   private async syncExistingAppKeywordsForSemanticAliasCatalog(): Promise<void> {
     logApp(
-      `App Semantic Alias Catalog v${chalk.cyan(APP_SEMANTIC_ALIAS_CATALOG_VERSION)} will apply on the next runtime scan`,
+      `App Semantic Alias Catalog v${chalk.cyan(APP_SEMANTIC_ALIAS_CATALOG_VERSION)} detected; scheduling idle search catalog refresh`,
       LogStyle.info
     )
+    this.priorBridge.scheduleRefresh('semantic-alias-catalog-upgrade')
   }
 
   private _scheduleStartupBackfill(): void {
@@ -2446,7 +2378,9 @@ class AppProvider implements ISearchProvider<ProviderContext> {
       .select()
       .from(filesSchema)
       .where(eq(filesSchema.type, 'app'))
-    return await this.fetchExtensionsForFiles(files)
+    const rows = await this.fetchExtensionsForFiles(files)
+    this.priorBridge.syncInstalledRows(rows)
+    return rows
   }
 
   async onExecute(args: IExecuteArgs): Promise<IProviderActivate | null> {

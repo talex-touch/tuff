@@ -15,9 +15,9 @@ import { computed, inject, nextTick, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
-import { describeTurnReasoning, shortTurnReasoning } from '~/modules/conversation/turn-info-rows'
 import { isAwaitingFirstToken } from './composer/send-state'
 import { homeMessageContextKey } from './composables/home-message-context'
+import { toTurnMetrics } from './composables/turn-metrics-labels'
 import {
   addPassageAnnotation,
   formatAnnotationBatchContext,
@@ -31,6 +31,7 @@ import {
   isMcpFailureToolPart,
   type McpToolFailurePresentation
 } from './composables/mcp-tool-failure'
+import { describeProviderHandoffChip } from './composables/provider-handoff-chip'
 import { useTurnError } from './composables/useTurnError'
 import { parseQuotedUserMessage } from './user-message-quote'
 
@@ -260,17 +261,7 @@ const codePreviewLabels = computed(() => ({
 }))
 
 const { errorDisplay, activateErrorAction } = useTurnError()
-const turnFooterMetrics = computed(() => {
-  const meta = props.message.meta
-  if (!meta) return undefined
-  const reasoning = shortTurnReasoning(meta, t) ?? undefined
-  const reasoningTitle = describeTurnReasoning(meta, t) ?? undefined
-  return {
-    ...meta,
-    ...(reasoning ? { reasoning } : {}),
-    ...(reasoningTitle ? { reasoningTitle } : {})
-  }
-})
+const turnFooterMetrics = computed(() => toTurnMetrics(props.message.meta, t))
 const turnFooter = computed(() =>
   props.message.status === 'complete'
     ? {
@@ -321,6 +312,10 @@ const userQuoteChunk = computed<ContextChunk | null>(() => {
       : {})
   }
 })
+
+const handoffBoundary = computed(() =>
+  props.message.role === 'assistant' ? describeProviderHandoffChip(props.message.meta, t) : null
+)
 
 function copyReply(text: string): void {
   void navigator.clipboard.writeText(text).catch(() => {})
@@ -405,6 +400,38 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
     </template>
 
     <template v-else>
+      <div
+        v-if="handoffBoundary"
+        class="HomeMessageRow-HandoffBoundary"
+        role="separator"
+        :aria-label="handoffBoundary.label"
+        :title="handoffBoundary.title"
+        :data-handoff-mode="handoffBoundary.mode"
+        :data-handoff-kind="handoffBoundary.kind"
+        data-testid="home-message-handoff-boundary"
+      >
+        <span class="HomeMessageRow-HandoffRule" aria-hidden="true" />
+        <span class="HomeMessageRow-HandoffChip">
+          <span
+            :class="
+              handoffBoundary.kind === 'cli_recovery'
+                ? 'i-ri-refresh-line'
+                : 'i-ri-arrow-left-right-line'
+            "
+            class="HomeMessageRow-HandoffIcon"
+            aria-hidden="true"
+          />
+          <span class="HomeMessageRow-HandoffText">{{ handoffBoundary.label }}</span>
+          <span
+            v-if="handoffBoundary.modeBadge"
+            class="HomeMessageRow-HandoffBadge"
+            data-testid="home-message-handoff-mode"
+          >
+            {{ handoffBoundary.modeBadge }}
+          </span>
+        </span>
+        <span class="HomeMessageRow-HandoffRule" aria-hidden="true" />
+      </div>
       <!-- The host supplies domain data, localized labels and effect handlers only. -->
       <TxAiAssistantTurn
         :segments="segmentsOf(message)"
@@ -708,6 +735,60 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
 
 .HomePage-MsgVoice {
   max-width: 78%;
+}
+
+.HomeMessageRow-HandoffBoundary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-bottom: 4px;
+  color: var(--shell-text-muted);
+}
+
+.HomeMessageRow-HandoffRule {
+  flex: 1;
+  height: 1px;
+  background: var(--shell-border);
+}
+
+.HomeMessageRow-HandoffChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: var(--shell-radius-pill, 999px);
+  background: var(--shell-surface);
+  box-shadow: inset 0 0 0 1px var(--shell-border);
+  color: var(--shell-text-secondary);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.4;
+}
+
+.HomeMessageRow-HandoffIcon {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--shell-text-muted);
+}
+
+.HomeMessageRow-HandoffText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.HomeMessageRow-HandoffBadge {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--shell-radius-pill, 999px);
+  background: var(--shell-surface-2);
+  color: var(--shell-text-muted);
+  font-size: var(--shell-fs-caption);
+  line-height: 1.35;
 }
 
 :deep(.HomePage-Tool),

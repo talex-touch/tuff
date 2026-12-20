@@ -52,7 +52,8 @@ describe('FileRecommendationBridge registry', () => {
 // We use a mock of fs/promises to avoid real filesystem access.
 vi.mock('node:fs/promises', () => ({
   default: {
-    lstat: vi.fn()
+    lstat: vi.fn(),
+    realpath: vi.fn(async (p: string) => p)
   }
 }))
 
@@ -145,6 +146,32 @@ describe('FileRecommendationBridgeImpl.lookupFilesByPaths', () => {
     const impl = new FileRecommendationBridgeImpl(makeDeps())
     const result = await impl.lookupFilesByPaths(['/does/not/exist.ts'])
     expect(result.size).toBe(0)
+  })
+
+  it('preserves real casing under case-folding normalizePath and heals legacy lowercased lookup paths via realpath', async () => {
+    const realPath = '/Users/DevUser/Pictures/PixPinAutoSave/PixPin_2026.png'
+    const lowerPath = realPath.toLowerCase()
+    vi.mocked(fs.lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 102_859,
+      mtime: new Date('2026-12-19T13:12:56.000Z'),
+      birthtime: new Date('2026-12-19T13:12:56.000Z'),
+      ctime: new Date('2026-12-19T13:12:56.000Z')
+    } as unknown as Stats)
+    vi.mocked(fs.realpath).mockResolvedValue(realPath)
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase()
+      })
+    )
+
+    const result = await impl.lookupFilesByPaths([lowerPath])
+    expect(result.get(lowerPath)?.path).toBe(realPath)
+    expect(result.get(realPath)?.path).toBe(realPath)
+    expect(result.get(lowerPath)?.name).toBe('PixPin_2026.png')
   })
 })
 
@@ -437,6 +464,121 @@ describe('FileRecommendationBridgeImpl.listRecentFiles', () => {
 
     expect(result).toHaveLength(2)
     expect(result[0]?.path).toBe(freshShotPath)
+  })
+
+  it('surfaces live FSEvents-observed downloads with old server mtime even under modifiedAfterMs while gating static old-mtime arena files', async () => {
+    const baseMs = 1_765_000_000_000
+    const oldServerMtime = new Date(baseMs - 90 * 24 * 60 * 60 * 1000)
+    const freshDownloadPath = '/Users/DevUser/Downloads/Archive_2026.zip'
+    const staticOldCorpusPath = '/Users/DevUser/Documents/Historical_Plan.xlsx'
+
+    vi.mocked(fs.lstat).mockResolvedValue({
+      isSymbolicLink: () => false,
+      isDirectory: () => false,
+      isFile: () => true,
+      size: 8_192,
+      mtime: oldServerMtime,
+      birthtime: new Date(baseMs - 2_000),
+      ctime: new Date(baseMs - 2_000)
+    } as unknown as Stats)
+    vi.mocked(fs.realpath).mockImplementation(async (p) => String(p))
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase(),
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            getRecentObservedFiles: () => [
+              {
+                path: freshDownloadPath,
+                name: 'Archive_2026.zip',
+                extension: 'zip',
+                size: 8_192,
+                mtimeMs: oldServerMtime.getTime(),
+                ctimeMs: baseMs - 2_000,
+                observedAtMs: baseMs - 1_000
+              }
+            ],
+            listRecentArenaFiles: async () => [
+              {
+                path: staticOldCorpusPath,
+                mtimeSec: Math.floor(oldServerMtime.getTime() / 1000),
+                isDir: false
+              }
+            ]
+          }) as never
+      })
+    )
+
+    const cutoffMs = baseMs - 7 * 24 * 60 * 60 * 1000
+    const result = await impl.listRecentFiles({
+      limit: 4,
+      createdAfterMs: cutoffMs,
+      modifiedAfterMs: cutoffMs
+    })
+
+    expect(result).toHaveLength(1)
+    expect(result[0]?.path).toBe(freshDownloadPath)
+    expect(result[0]?.name).toBe('Archive_2026.zip')
+  })
+
+  it('reserves bounded stat-pool capacity for Arena candidates even when 64 observed files are present', async () => {
+    const baseMs = 1_765_000_000_000
+    const cutoffMs = baseMs - 7 * 24 * 60 * 60 * 1000
+    const arenaScreenshot = '/Users/DevUser/Pictures/SubtreeReconciledShot.png'
+
+    const observedFiles = Array.from({ length: 64 }, (_, idx) => ({
+      path: `/Users/DevUser/Downloads/batch-${idx}.pdf`,
+      name: `batch-${idx}.pdf`,
+      extension: 'pdf',
+      size: 1024,
+      mtimeMs: baseMs - (idx + 10) * 60_000,
+      ctimeMs: baseMs - (idx + 10) * 60_000,
+      observedAtMs: baseMs - (idx + 10) * 60_000
+    }))
+
+    vi.mocked(fs.lstat).mockImplementation(async (p) => {
+      const target = String(p)
+      const createdAt =
+        target === arenaScreenshot ? new Date(baseMs - 1_000) : new Date(baseMs - 600_000)
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        isFile: () => true,
+        size: 4096,
+        mtime: createdAt,
+        birthtime: createdAt,
+        ctime: createdAt
+      } as unknown as Stats
+    })
+    vi.mocked(fs.realpath).mockImplementation(async (p) => String(p))
+
+    const impl = new FileRecommendationBridgeImpl(
+      makeDeps({
+        normalizePath: (p) => p.toLowerCase(),
+        getNativeIndexService: () =>
+          ({
+            isReady: () => true,
+            getRecentObservedFiles: () => observedFiles,
+            listRecentArenaFiles: async () => [
+              {
+                path: arenaScreenshot,
+                mtimeSec: Math.floor((baseMs - 1_000) / 1000),
+                isDir: false
+              }
+            ]
+          }) as never
+      })
+    )
+
+    const result = await impl.listRecentFiles({
+      limit: 10,
+      createdAfterMs: cutoffMs,
+      modifiedAfterMs: cutoffMs
+    })
+
+    expect(result[0]?.path).toBe(arenaScreenshot)
   })
 })
 

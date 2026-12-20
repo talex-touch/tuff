@@ -1728,7 +1728,9 @@ export const flowAuditLogs = sqliteTable(
 export const catalogPacks = sqliteTable(
   'catalog_packs',
   {
-    type: text('type', { enum: ['domain-lexicon', 'voice-provider'] }).notNull(),
+    type: text('type', {
+      enum: ['domain-lexicon', 'voice-provider', 'app-prior-catalog']
+    }).notNull(),
     packId: text('pack_id').notNull(),
     version: text('version').notNull(),
     schemaVersion: integer('schema_version').notNull(),
@@ -1782,7 +1784,9 @@ export const catalogDomainLexiconEntries = sqliteTable(
 )
 
 export const catalogState = sqliteTable('catalog_state', {
-  type: text('type', { enum: ['domain-lexicon', 'voice-provider'] }).primaryKey(),
+  type: text('type', {
+    enum: ['domain-lexicon', 'voice-provider', 'app-prior-catalog']
+  }).primaryKey(),
   activePackId: text('active_pack_id').notNull(),
   activePackVersion: text('active_pack_version').notNull(),
   previousPackId: text('previous_pack_id'),
@@ -1835,6 +1839,37 @@ export const voiceProviderEntries = sqliteTable(
       table.packId,
       table.packVersion
     )
+  })
+)
+
+/**
+ * Verified normalized `app-prior-catalog` pack snapshots stored per version so activation and
+ * rollback always reconstruct the active registry strictly from SQLite without reusing in-memory
+ * verified packs.
+ */
+export const appPriorCatalogPacks = sqliteTable(
+  'catalog_app_prior_packs',
+  {
+    packType: text('pack_type', { enum: ['app-prior-catalog'] }).notNull(),
+    packId: text('pack_id').notNull(),
+    packVersion: text('pack_version').notNull(),
+    catalogVersion: integer('catalog_version').notNull(),
+    revision: text('revision').notNull(),
+    lastReviewedAt: text('last_reviewed_at').notNull(),
+    reviewCycleDays: integer('review_cycle_days').notNull(),
+    nextReviewedDueAt: text('next_reviewed_due_at').notNull(),
+    etag: text('etag'),
+    payloadJson: text('payload_json').notNull()
+  },
+  (table) => ({
+    pk: primaryKey({
+      columns: [table.packType, table.packId, table.packVersion]
+    }),
+    packFk: foreignKey({
+      columns: [table.packType, table.packId, table.packVersion],
+      foreignColumns: [catalogPacks.type, catalogPacks.packId, catalogPacks.version]
+    }).onDelete('cascade'),
+    catalogVersionIdx: index('idx_catalog_app_prior_packs_version').on(table.catalogVersion)
   })
 )
 // 15. AI CLI Orchestration Runtime
@@ -2193,6 +2228,7 @@ export const localAiCliSessions = sqliteTable(
     state: text('state').notNull().default('available'),
     origin: text('origin').notNull().default('tuff'),
     expectedHeadId: text('expected_head_id'),
+    syncedThroughMessageSeq: integer('synced_through_message_seq'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
     lastSeenAt: integer('last_seen_at').notNull()

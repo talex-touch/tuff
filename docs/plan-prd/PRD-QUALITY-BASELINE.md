@@ -149,6 +149,9 @@
 - 加密 pack 的公共 artifact 不得含明文 endpoint/model/header 或 DEK；固定客户端对称 key 禁止。每包 key identity 必须绑定 `type/packId/version/keyId`，轮换必须递增 pack version；删除 payload 时同步删除 key-map entry。
 - Catalog 云控的共享层只负责 manifest/signature/content address/可选 envelope/key identity/登录态 delivery/SQLite lifecycle；每个新 pack type 必须有客户端随包发布的 typed normalizer、持久化 adapter 与 runtime consumer。禁止通用脚本解释器、任意 JSON 执行或让远端新增客户端尚未实现的语义。
 - 远程 catalog check/download/key/activate 必须在已加载且已登录的账户下执行；未登录返回稳定 `CATALOG_AUTH_REQUIRED`，并在 network/verifier/persistence 前停止。只读 status 与本地 rollback 应保留，避免退出登录后失去恢复入口。
+- **Catalog 分发双层安全边界（2026-12-19）**：明确区分两类远端 Catalog Pack，互不混用、互不降级——
+  - **Authenticated / Encrypted Cloud Packs**（如 `voice-provider`）：完整保留上条全部鉴权与加密保障——远程 check/download/key/activate 必须处于已登录态（未登录在 network/verifier/persistence 前返回稳定 `CATALOG_AUTH_REQUIRED`）、每包独立 A256GCM 密钥分发、禁止明文 endpoint/model/header 或固定客户端对称 key。
+  - **Public Read-Only Signed Catalog Packs**（如 `app-prior-catalog`）：仅适用于公开开源只读知识目录；允许免登录经客户端硬编码白名单的多镜像静态 CDN（通过 `@talex-touch/utils/network` 纯只读 GET，零 Cookie/Token/用户凭证、零 `deviceId` 或设备/应用指纹外发）拉取，强制执行内置固定 RSA 信任根（`release-signing-public.pem`）验签 + SHA-256 内容寻址 + 硬体积与 typed schema 边界（fail-closed，校验失败静默保留当前版本）；随包内置离线基线始终完整可用（防降级 + 一键 rollback），且绝不得开启任何 OS 权限/可选开关或伪造真实使用数据（`executeCount` / `lastExecutedAt`）。
 - 云控内容不得开启本机可选能力或权限。语音输入 fresh default 必须为 off，只有用户手动切换才能开启；UI 同时显示“默认关闭”/“已手动开启”的可见状态，路由包与登录状态都不能改写该偏好。新增实质性云控类别或用途前必须更新用户协议或给出独立通知。
 
 ## 5. PRD 验收模板

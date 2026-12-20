@@ -80,6 +80,9 @@ export function buildTerminalInput(options: BuildTerminalInputOptions): BuiltTer
 
   const needsCd = Boolean(targetCwd && targetCwd !== currentCwd)
   const cdCommand = needsCd && targetCwd ? formatCdCommand(targetCwd, platform) : null
+  if (needsCd && !cdCommand) {
+    return null
+  }
   const ptyCommand = normalized.replace(/\n/g, '\r')
 
   let input: string

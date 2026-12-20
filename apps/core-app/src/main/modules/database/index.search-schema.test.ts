@@ -540,6 +540,7 @@ describe('initSearchDatabase size cap', () => {
         (entry) => entry.tag === '0055_search_keyword_postings'
       )
       // Every later journal row must be undone too, or the migrator skips 0055 on reopen.
+      await client.execute('DROP TABLE catalog_app_prior_packs')
       await client.execute('DROP TABLE ai_orchestrator_run_messages')
       await client.execute('DROP TABLE tds_canvas_sessions')
       await client.execute('DROP INDEX idx_intelligence_memory_items_scope_ref')
@@ -559,6 +560,9 @@ describe('initSearchDatabase size cap', () => {
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN root_run_group_id')
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN parent_session_id')
       await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN session_role')
+      await client.execute(
+        'ALTER TABLE local_ai_cli_sessions DROP COLUMN synced_through_message_seq'
+      )
       await client.execute('DROP INDEX uniq_local_ai_cli_sessions_conv_provider')
       await client.execute(
         'CREATE UNIQUE INDEX uniq_local_ai_cli_sessions_conversation ON local_ai_cli_sessions (conversation_id)'

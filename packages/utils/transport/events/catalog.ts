@@ -4,6 +4,11 @@ import type {
   CatalogVoiceProviderRollbackResponse,
   CatalogVoiceProviderStatusResponse,
   CatalogVoiceProviderSyncResponse,
+  CatalogAppPriorCheckResponse,
+  CatalogAppPriorRollbackRequest,
+  CatalogAppPriorRollbackResponse,
+  CatalogAppPriorStatusResponse,
+  CatalogAppPriorSyncResponse,
 } from './types/catalog'
 import { defineEvent } from '../event/builder'
 
@@ -31,5 +36,11 @@ export const CatalogEvents = {
       .module('voice-provider')
       .event('status-changed')
       .define<CatalogVoiceProviderStatusResponse, void>(),
+  },
+  appPrior: {
+    status: defineEvent('catalog').module('app-prior').event('status').define<void, CatalogAppPriorStatusResponse>(),
+    check: defineEvent('catalog').module('app-prior').event('check').define<void, CatalogAppPriorCheckResponse>(),
+    sync: defineEvent('catalog').module('app-prior').event('sync').define<void, CatalogAppPriorSyncResponse>(),
+    rollback: defineEvent('catalog').module('app-prior').event('rollback').define<CatalogAppPriorRollbackRequest, CatalogAppPriorRollbackResponse>(),
   },
 } as const

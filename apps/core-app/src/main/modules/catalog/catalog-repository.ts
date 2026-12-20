@@ -1,12 +1,17 @@
 import {
+  CATALOG_CLIENT_SDKAPI,
   CATALOG_CONTRACT_VERSION,
   CATALOG_ERROR_CODES,
   CATALOG_ROLLBACK_REASONS,
   CatalogContractError,
   DomainLexiconRegistry,
+  normalizeAppPriorCatalogWirePack,
   normalizeCatalogManifest,
   normalizeDomainLexiconCatalogPack,
   normalizeVoiceProviderPack,
+  parseAppPriorCatalogPackBytes,
+  selectEffectiveAppPriorPack,
+  serializeAppPriorCatalogPack,
   VoiceProviderRegistry,
   type AppLocale,
   type CatalogPackRef,
@@ -20,10 +25,17 @@ import {
   type VoiceProviderDescriptorV1,
   type VoiceProviderPackV1
 } from '@talex-touch/utils/i18n'
-import { and, asc, eq } from 'drizzle-orm'
+import {
+  AppPriorCatalogRegistry,
+  normalizeAppPriorCatalogPack as normalizeSearchAppPriorCatalogPack,
+  type AppPriorCatalogPackV1 as SearchAppPriorCatalogPackV1
+} from '@talex-touch/utils/search'
+import { and, asc, desc, eq } from 'drizzle-orm'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
+import { createHash } from 'node:crypto'
 import { scheduleDbWrite } from '../../db/db-write'
 import {
+  appPriorCatalogPacks,
   catalogDomainLexiconEntries,
   catalogPacks,
   catalogState,
@@ -31,9 +43,14 @@ import {
 } from '../../db/schema'
 import * as schema from '../../db/schema'
 import { withSqliteRetry } from '../../db/sqlite-retry'
-import type { VerifiedDomainLexiconPack, VerifiedVoiceProviderPack } from './catalog-verifier'
+import type {
+  VerifiedAppPriorCatalogPack,
+  VerifiedDomainLexiconPack,
+  VerifiedVoiceProviderPack
+} from './catalog-verifier'
 
 const ENTRY_INSERT_BATCH_SIZE = 200
+type DomainLexiconPersistedType = Exclude<CatalogPackType, 'app-prior-catalog'>
 
 export type CatalogDatabase = LibSQLDatabase<typeof schema>
 type CatalogPackRow = typeof catalogPacks.$inferSelect
@@ -122,6 +139,31 @@ export interface VoiceProviderCatalogRepository {
   loadVoiceProviderSnapshot(): Promise<VoiceProviderCatalogSnapshot | null>
 }
 
+export interface AppPriorCatalogSnapshot extends CatalogRepositoryStatus {
+  active: CatalogStoredPack
+  pack: SearchAppPriorCatalogPackV1
+  registry: AppPriorCatalogRegistry
+  etag: string | null
+}
+
+/**
+ * Typed persistence for `app-prior-catalog` packs. Every activation, startup load, and rollback
+ * rebuilds the active pack and registry strictly from SQLite (`catalog_app_prior_packs`).
+ */
+export interface AppPriorCatalogRepository {
+  initializeAppPriorBaseline(
+    baselinePack: SearchAppPriorCatalogPackV1
+  ): Promise<AppPriorCatalogSnapshot>
+  importVerifiedAppPriorPack(
+    verifiedPack: VerifiedAppPriorCatalogPack,
+    etag?: string | null
+  ): Promise<CatalogStoredPack>
+  activateAppPriorPack(ref: CatalogPackRef): Promise<AppPriorCatalogSnapshot>
+  rollbackAppPriorPack(reason: CatalogRollbackReason): Promise<AppPriorCatalogSnapshot>
+  getAppPriorSnapshot(): Promise<AppPriorCatalogSnapshot | null>
+  updateAppPriorCheckMeta(checkedAt: number, etag?: string | null): Promise<void>
+}
+
 interface PackInsertSource {
   metadata: CatalogPackMetadata
   source: CatalogPackSource
@@ -139,7 +181,21 @@ interface VoiceProviderCandidate {
   registry: VoiceProviderRegistry
 }
 
-export class SqliteCatalogRepository implements CatalogRepository, VoiceProviderCatalogRepository {
+interface PreparedAppPriorCatalogPack extends PackInsertSource {
+  pack: SearchAppPriorCatalogPackV1
+  appPriorRow: typeof appPriorCatalogPacks.$inferInsert
+}
+
+interface AppPriorCatalogCandidate {
+  stored: CatalogStoredPack
+  pack: SearchAppPriorCatalogPackV1
+  registry: AppPriorCatalogRegistry
+  etag: string | null
+}
+
+export class SqliteCatalogRepository
+  implements CatalogRepository, VoiceProviderCatalogRepository, AppPriorCatalogRepository
+{
   private readonly now: () => number
 
   constructor(
@@ -170,7 +226,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           const [existingState] = await tx
             .select()
             .from(catalogState)
-            .where(eq(catalogState.type, prepared.metadata.type))
+            .where(eq(catalogState.type, requirePersistedType(prepared.metadata.type)))
             .limit(1)
 
           if (!existingPack) {
@@ -193,7 +249,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
               .set({ status: 'active', activatedAt: now })
               .where(packIdentity(prepared.metadata))
             await tx.insert(catalogState).values({
-              type: prepared.metadata.type,
+              type: requirePersistedType(prepared.metadata.type),
               activePackId: prepared.metadata.packId,
               activePackVersion: prepared.metadata.version,
               previousPackId: null,
@@ -252,8 +308,9 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
   async activatePack(ref: CatalogPackRef): Promise<CatalogRepositorySnapshot> {
     try {
       return await scheduleDbWrite('catalog.activate', async () => {
-        const candidate = await this.loadCandidate(ref)
-        const current = await this.getStatusInternal(ref.type)
+        const persistedRef = toPersistedRef(ref)
+        const candidate = await this.loadCandidate(persistedRef)
+        const current = await this.getStatusInternal(persistedRef.type)
         if (samePack(current.active, ref)) {
           return { ...current, active: candidate.stored, registry: candidate.registry }
         }
@@ -275,26 +332,26 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           await tx
             .update(catalogPacks)
             .set({ status: 'active', activatedAt: now })
-            .where(packIdentity(ref))
+            .where(packIdentity(persistedRef))
 
           if (current.active) {
             await tx
               .update(catalogState)
               .set({
-                activePackId: ref.packId,
-                activePackVersion: ref.version,
+                activePackId: persistedRef.packId,
+                activePackVersion: persistedRef.version,
                 previousPackId: current.active.packId,
                 previousPackVersion: current.active.version,
                 lastUpdatedAt: now,
                 rollbackReason: null,
                 updatedAt: now
               })
-              .where(eq(catalogState.type, ref.type))
+              .where(eq(catalogState.type, requirePersistedType(ref.type)))
           } else {
             await tx.insert(catalogState).values({
-              type: ref.type,
-              activePackId: ref.packId,
-              activePackVersion: ref.version,
+              type: persistedRef.type,
+              activePackId: persistedRef.packId,
+              activePackVersion: persistedRef.version,
               previousPackId: null,
               previousPackVersion: null,
               lastCheckedAt: null,
@@ -333,7 +390,8 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
 
     try {
       return await scheduleDbWrite('catalog.rollback', async () => {
-        const current = await this.getStatusInternal(type)
+        const persistedType = requirePersistedType(type)
+        const current = await this.getStatusInternal(persistedType)
         if (!current.active || !current.previous) {
           throw catalogError(CATALOG_ERROR_CODES.noPrevious, 'Catalog has no previous pack')
         }
@@ -360,7 +418,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
               rollbackReason: reason,
               updatedAt: now
             })
-            .where(eq(catalogState.type, type))
+            .where(eq(catalogState.type, persistedType))
         })
 
         return {
@@ -420,7 +478,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
     try {
       return await scheduleDbWrite('catalog.activate.voice-provider', async () => {
         const candidate = await this.loadVoiceProviderCandidate(ref)
-        const current = await this.getStatusInternal(ref.type)
+        const current = await this.getStatusInternal(requirePersistedType(ref.type))
         if (samePack(current.active, ref)) {
           return {
             ...current,
@@ -457,7 +515,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
           await tx
             .update(catalogPacks)
             .set({ status: 'active', activatedAt: now })
-            .where(packIdentity(ref))
+            .where(packIdentity(toPersistedRef(ref)))
 
           if (current.active) {
             await tx
@@ -471,10 +529,10 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
                 rollbackReason: null,
                 updatedAt: now
               })
-              .where(eq(catalogState.type, ref.type))
+              .where(eq(catalogState.type, requirePersistedType(ref.type)))
           } else {
             await tx.insert(catalogState).values({
-              type: ref.type,
+              type: requirePersistedType(ref.type),
               activePackId: ref.packId,
               activePackVersion: ref.version,
               previousPackId: null,
@@ -614,8 +672,517 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
     }
   }
 
+  async initializeAppPriorBaseline(
+    baselinePack: SearchAppPriorCatalogPackV1
+  ): Promise<AppPriorCatalogSnapshot> {
+    const prepared = prepareBuiltinAppPriorPack(baselinePack)
+    try {
+      await scheduleDbWrite('catalog.initialize.app-prior', async () => {
+        const now = this.now()
+        await this.db.transaction(async (tx) => {
+          const [existingPack] = await tx
+            .select()
+            .from(catalogPacks)
+            .where(packIdentity(prepared.metadata))
+            .limit(1)
+          if (existingPack && existingPack.payloadSha256 !== prepared.metadata.payloadSha256) {
+            throw catalogError(
+              CATALOG_ERROR_CODES.versionConflict,
+              'Catalog pack version conflicts with stored content'
+            )
+          }
+
+          const [existingState] = await tx
+            .select()
+            .from(catalogState)
+            .where(eq(catalogState.type, 'app-prior-catalog'))
+            .limit(1)
+
+          if (!existingPack) {
+            await tx
+              .insert(catalogPacks)
+              .values(
+                packInsertValues(
+                  prepared,
+                  existingState ? 'ready' : 'active',
+                  now,
+                  existingState ? null : now
+                )
+              )
+            await tx.insert(appPriorCatalogPacks).values(prepared.appPriorRow)
+          } else {
+            const [existingPayload] = await tx
+              .select({ packId: appPriorCatalogPacks.packId })
+              .from(appPriorCatalogPacks)
+              .where(appPriorPackIdentity(prepared.metadata))
+              .limit(1)
+            if (!existingPayload) {
+              await tx.insert(appPriorCatalogPacks).values(prepared.appPriorRow)
+            }
+          }
+
+          if (!existingState) {
+            await tx
+              .update(catalogPacks)
+              .set({ status: 'active', activatedAt: now })
+              .where(packIdentity(prepared.metadata))
+            await tx.insert(catalogState).values({
+              type: 'app-prior-catalog',
+              activePackId: prepared.metadata.packId,
+              activePackVersion: prepared.metadata.version,
+              previousPackId: null,
+              previousPackVersion: null,
+              lastCheckedAt: null,
+              lastUpdatedAt: now,
+              rollbackReason: null,
+              updatedAt: now
+            })
+            return
+          }
+
+          if (
+            existingState.activePackId === prepared.metadata.packId &&
+            existingState.activePackVersion === prepared.metadata.version
+          ) {
+            return
+          }
+
+          const activeRef: CatalogPackRef = {
+            type: 'app-prior-catalog',
+            packId: existingState.activePackId,
+            version: existingState.activePackVersion
+          }
+          const [activePackRow] = await tx
+            .select()
+            .from(catalogPacks)
+            .where(packIdentity(activeRef))
+            .limit(1)
+          const [activeAppPriorRow] = await tx
+            .select()
+            .from(appPriorCatalogPacks)
+            .where(appPriorPackIdentity(activeRef))
+            .limit(1)
+
+          const storedCandidate =
+            activePackRow && activeAppPriorRow && activePackRow.status === 'active'
+              ? {
+                  catalogVersion: activeAppPriorRow.catalogVersion,
+                  schemaVersion: activePackRow.schemaVersion as 1
+                }
+              : null
+          const baselineCandidate = {
+            catalogVersion: prepared.pack.catalogVersion,
+            schemaVersion: prepared.pack.schemaVersion
+          }
+          const effective = selectEffectiveAppPriorPack(baselineCandidate, storedCandidate)
+
+          // Preserve stored remote pack only when schema matches and its catalogVersion is newer.
+          if (storedCandidate !== null && effective === storedCandidate) {
+            return
+          }
+
+          // Anti-downgrade guard: built-in baseline supersedes older or schema-mismatched active pack.
+          if (existingState.previousPackId && existingState.previousPackVersion) {
+            await tx
+              .update(catalogPacks)
+              .set({ status: 'ready' })
+              .where(
+                packIdentity({
+                  type: 'app-prior-catalog',
+                  packId: existingState.previousPackId,
+                  version: existingState.previousPackVersion
+                })
+              )
+          }
+          if (activePackRow) {
+            await tx.update(catalogPacks).set({ status: 'ready' }).where(packIdentity(activeRef))
+          }
+          await tx
+            .update(catalogPacks)
+            .set({ status: 'active', activatedAt: now })
+            .where(packIdentity(prepared.metadata))
+          await tx
+            .update(catalogState)
+            .set({
+              activePackId: prepared.metadata.packId,
+              activePackVersion: prepared.metadata.version,
+              previousPackId: null,
+              previousPackVersion: null,
+              lastUpdatedAt: now,
+              rollbackReason: null,
+              updatedAt: now
+            })
+            .where(eq(catalogState.type, 'app-prior-catalog'))
+        })
+      })
+
+      const snapshot = await this.loadAppPriorSnapshotInternal()
+      if (!snapshot) {
+        throw catalogError(
+          CATALOG_ERROR_CODES.activePackInvalid,
+          'App prior catalog active pack is unavailable'
+        )
+      }
+      return snapshot
+    } catch (error) {
+      rethrowRepositoryError(
+        error,
+        CATALOG_ERROR_CODES.databaseUnavailable,
+        'App prior catalog initialization failed'
+      )
+    }
+  }
+
+  async importVerifiedAppPriorPack(
+    verifiedPack: VerifiedAppPriorCatalogPack,
+    etag?: string | null
+  ): Promise<CatalogStoredPack> {
+    const prepared = prepareVerifiedAppPriorPack(verifiedPack, etag)
+    try {
+      return await scheduleDbWrite('catalog.import.app-prior', async () => {
+        const now = this.now()
+        const row = await this.db.transaction(async (tx) => {
+          const [existing] = await tx
+            .select()
+            .from(catalogPacks)
+            .where(packIdentity(prepared.metadata))
+            .limit(1)
+          if (existing) {
+            if (existing.payloadSha256 !== prepared.metadata.payloadSha256) {
+              throw catalogError(
+                CATALOG_ERROR_CODES.versionConflict,
+                'Catalog pack version conflicts with stored content'
+              )
+            }
+            if (etag !== undefined) {
+              await tx
+                .update(appPriorCatalogPacks)
+                .set({ etag: etag ?? null })
+                .where(appPriorPackIdentity(prepared.metadata))
+            }
+            return existing
+          }
+
+          const values = packInsertValues(prepared, 'ready', now, null)
+          await tx.insert(catalogPacks).values(values)
+          await tx.insert(appPriorCatalogPacks).values(prepared.appPriorRow)
+          return values as CatalogPackRow
+        })
+        return toStoredPack(row)
+      })
+    } catch (error) {
+      rethrowRepositoryError(error, CATALOG_ERROR_CODES.importFailed, 'Catalog import failed')
+    }
+  }
+
+  async activateAppPriorPack(ref: CatalogPackRef): Promise<AppPriorCatalogSnapshot> {
+    if (ref.type !== 'app-prior-catalog') {
+      throw catalogError(
+        CATALOG_ERROR_CODES.typeUnsupported,
+        'Catalog pack is not an app prior catalog pack'
+      )
+    }
+    try {
+      return await scheduleDbWrite('catalog.activate.app-prior', async () => {
+        const candidate = await this.loadAppPriorCandidate(ref)
+        const current = await this.getStatusInternal('app-prior-catalog')
+        if (samePack(current.active, ref)) {
+          return {
+            ...current,
+            active: candidate.stored,
+            pack: candidate.pack,
+            registry: candidate.registry,
+            etag: candidate.etag
+          }
+        }
+        if (current.active) {
+          const [activeRow] = await this.db
+            .select({ catalogVersion: appPriorCatalogPacks.catalogVersion })
+            .from(appPriorCatalogPacks)
+            .where(appPriorPackIdentity(current.active))
+            .limit(1)
+          if (
+            activeRow &&
+            candidate.stored.source === 'remote' &&
+            candidate.stored.schemaVersion === current.active.schemaVersion &&
+            candidate.pack.catalogVersion <= activeRow.catalogVersion
+          ) {
+            throw catalogError(
+              CATALOG_ERROR_CODES.versionConflict,
+              'Catalog app prior version is not newer than the active pack'
+            )
+          }
+        }
+
+        const now = this.now()
+        await this.db.transaction(async (tx) => {
+          if (current.previous) {
+            await tx
+              .update(catalogPacks)
+              .set({ status: 'ready' })
+              .where(packIdentity(current.previous))
+          }
+          if (current.active) {
+            await tx
+              .update(catalogPacks)
+              .set({ status: 'previous' })
+              .where(packIdentity(current.active))
+          }
+          await tx
+            .update(catalogPacks)
+            .set({ status: 'active', activatedAt: now })
+            .where(packIdentity(ref))
+
+          if (current.active) {
+            await tx
+              .update(catalogState)
+              .set({
+                activePackId: ref.packId,
+                activePackVersion: ref.version,
+                previousPackId: current.active.packId,
+                previousPackVersion: current.active.version,
+                lastUpdatedAt: now,
+                rollbackReason: null,
+                updatedAt: now
+              })
+              .where(eq(catalogState.type, 'app-prior-catalog'))
+          } else {
+            await tx.insert(catalogState).values({
+              type: 'app-prior-catalog',
+              activePackId: ref.packId,
+              activePackVersion: ref.version,
+              previousPackId: null,
+              previousPackVersion: null,
+              lastCheckedAt: null,
+              lastUpdatedAt: now,
+              rollbackReason: null,
+              updatedAt: now
+            })
+          }
+        })
+
+        return {
+          active: { ...candidate.stored, status: 'active', activatedAt: now },
+          previous: current.active ? { ...current.active, status: 'previous' } : null,
+          lastCheckedAt: current.lastCheckedAt,
+          lastUpdatedAt: now,
+          rollbackReason: null,
+          pack: candidate.pack,
+          registry: candidate.registry,
+          etag: candidate.etag
+        }
+      })
+    } catch (error) {
+      rethrowRepositoryError(
+        error,
+        CATALOG_ERROR_CODES.activationFailed,
+        'Catalog activation failed'
+      )
+    }
+  }
+
+  async rollbackAppPriorPack(reason: CatalogRollbackReason): Promise<AppPriorCatalogSnapshot> {
+    if (!(CATALOG_ROLLBACK_REASONS as readonly string[]).includes(reason)) {
+      throw catalogError(CATALOG_ERROR_CODES.rollbackFailed, 'Catalog rollback reason is invalid')
+    }
+
+    try {
+      return await scheduleDbWrite('catalog.rollback.app-prior', async () => {
+        const current = await this.getStatusInternal('app-prior-catalog')
+        if (!current.active) {
+          throw catalogError(CATALOG_ERROR_CODES.noPrevious, 'Catalog has no previous pack')
+        }
+
+        let target: CatalogStoredPack | null = current.previous
+        if (!target && current.active.source === 'remote') {
+          const [builtinRow] = await this.db
+            .select({ pack: catalogPacks })
+            .from(catalogPacks)
+            .innerJoin(
+              appPriorCatalogPacks,
+              and(
+                eq(appPriorCatalogPacks.packType, catalogPacks.type),
+                eq(appPriorCatalogPacks.packId, catalogPacks.packId),
+                eq(appPriorCatalogPacks.packVersion, catalogPacks.version)
+              )
+            )
+            .where(
+              and(eq(catalogPacks.type, 'app-prior-catalog'), eq(catalogPacks.source, 'builtin'))
+            )
+            .orderBy(desc(appPriorCatalogPacks.catalogVersion))
+            .limit(1)
+          if (builtinRow) {
+            target = toStoredPack(builtinRow.pack)
+          }
+        }
+
+        if (!target || samePack(current.active, target)) {
+          throw catalogError(CATALOG_ERROR_CODES.noPrevious, 'Catalog has no previous pack')
+        }
+
+        const candidate = await this.loadAppPriorCandidate(target)
+        const now = this.now()
+
+        await this.db.transaction(async (tx) => {
+          if (current.previous && !samePack(current.previous, target)) {
+            await tx
+              .update(catalogPacks)
+              .set({ status: 'ready' })
+              .where(packIdentity(current.previous))
+          }
+          await tx
+            .update(catalogPacks)
+            .set({ status: 'previous' })
+            .where(packIdentity(current.active!))
+          await tx
+            .update(catalogPacks)
+            .set({ status: 'active', activatedAt: now })
+            .where(packIdentity(target))
+          await tx
+            .update(catalogState)
+            .set({
+              activePackId: target.packId,
+              activePackVersion: target.version,
+              previousPackId: current.active!.packId,
+              previousPackVersion: current.active!.version,
+              lastUpdatedAt: now,
+              rollbackReason: reason,
+              updatedAt: now
+            })
+            .where(eq(catalogState.type, 'app-prior-catalog'))
+        })
+
+        return {
+          active: { ...candidate.stored, status: 'active', activatedAt: now },
+          previous: { ...current.active, status: 'previous' },
+          lastCheckedAt: current.lastCheckedAt,
+          lastUpdatedAt: now,
+          rollbackReason: reason,
+          pack: candidate.pack,
+          registry: candidate.registry,
+          etag: candidate.etag
+        }
+      })
+    } catch (error) {
+      rethrowRepositoryError(error, CATALOG_ERROR_CODES.rollbackFailed, 'Catalog rollback failed')
+    }
+  }
+
+  async getAppPriorSnapshot(): Promise<AppPriorCatalogSnapshot | null> {
+    try {
+      return await withSqliteRetry(() => this.loadAppPriorSnapshotInternal(), {
+        label: 'catalog.snapshot.app-prior'
+      })
+    } catch (error) {
+      rethrowRepositoryError(
+        error,
+        CATALOG_ERROR_CODES.databaseUnavailable,
+        'App prior catalog snapshot is unavailable'
+      )
+    }
+  }
+
+  async updateAppPriorCheckMeta(checkedAt: number, etag?: string | null): Promise<void> {
+    try {
+      await scheduleDbWrite('catalog.check-meta.app-prior', async () => {
+        const normalizedCheckedAt = normalizeInteger(checkedAt)
+        await this.db.transaction(async (tx) => {
+          const [state] = await tx
+            .select()
+            .from(catalogState)
+            .where(eq(catalogState.type, 'app-prior-catalog'))
+            .limit(1)
+          if (!state) return
+          await tx
+            .update(catalogState)
+            .set({
+              lastCheckedAt: normalizedCheckedAt,
+              updatedAt: normalizedCheckedAt
+            })
+            .where(eq(catalogState.type, 'app-prior-catalog'))
+          if (etag !== undefined) {
+            await tx
+              .update(appPriorCatalogPacks)
+              .set({ etag: etag ?? null })
+              .where(
+                appPriorPackIdentity({
+                  type: 'app-prior-catalog',
+                  packId: state.activePackId,
+                  version: state.activePackVersion
+                })
+              )
+          }
+        })
+      })
+    } catch (error) {
+      rethrowRepositoryError(
+        error,
+        CATALOG_ERROR_CODES.databaseUnavailable,
+        'App prior catalog check metadata update failed'
+      )
+    }
+  }
+
+  private async loadAppPriorSnapshotInternal(): Promise<AppPriorCatalogSnapshot | null> {
+    const status = await this.getStatusInternal('app-prior-catalog')
+    if (!status.active) return null
+    const candidate = await this.loadAppPriorCandidate(status.active)
+    return {
+      ...status,
+      active: candidate.stored,
+      pack: candidate.pack,
+      registry: candidate.registry,
+      etag: candidate.etag
+    }
+  }
+
+  private async loadAppPriorCandidate(ref: CatalogPackRef): Promise<AppPriorCatalogCandidate> {
+    const stored = await this.loadStoredPack(ref)
+    if (!stored) {
+      throw catalogError(CATALOG_ERROR_CODES.packNotFound, 'Catalog pack is unavailable')
+    }
+
+    try {
+      const [row] = await this.db
+        .select()
+        .from(appPriorCatalogPacks)
+        .where(appPriorPackIdentity(ref))
+        .limit(1)
+      if (!row) {
+        throw new Error('Catalog app prior payload row is missing')
+      }
+
+      const wirePack = parseAppPriorCatalogPackBytes(new TextEncoder().encode(row.payloadJson))
+      const pack = normalizeSearchAppPriorCatalogPack(wirePack)
+      if (!pack || pack.entries.length !== wirePack.entries.length) {
+        throw new Error('Catalog app prior payload failed domain validation')
+      }
+      if (
+        pack.packId !== stored.packId ||
+        pack.version !== stored.version ||
+        pack.schemaVersion !== stored.schemaVersion ||
+        pack.catalogVersion !== row.catalogVersion ||
+        pack.entries.length !== stored.entryCount
+      ) {
+        throw new Error('Catalog app prior payload metadata mismatch')
+      }
+
+      return {
+        stored,
+        pack,
+        registry: new AppPriorCatalogRegistry(pack),
+        etag: row.etag ?? null
+      }
+    } catch {
+      throw catalogError(
+        CATALOG_ERROR_CODES.activePackInvalid,
+        'Catalog stored app prior pack is invalid'
+      )
+    }
+  }
+
   private async loadSnapshot(type: CatalogPackType): Promise<CatalogRepositorySnapshot> {
-    const status = await this.getStatusInternal(type)
+    const status = await this.getStatusInternal(requirePersistedType(type))
     if (!status.active) {
       throw catalogError(
         CATALOG_ERROR_CODES.activePackInvalid,
@@ -689,7 +1256,8 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
   }
 
   private async loadCandidate(ref: CatalogPackRef): Promise<StoredCandidate> {
-    const stored = await this.loadStoredPack(ref)
+    const persistedRef = toPersistedRef(ref)
+    const stored = await this.loadStoredPack(persistedRef)
     if (!stored) {
       throw catalogError(CATALOG_ERROR_CODES.packNotFound, 'Catalog pack is unavailable')
     }
@@ -700,7 +1268,7 @@ export class SqliteCatalogRepository implements CatalogRepository, VoiceProvider
         .from(catalogDomainLexiconEntries)
         .where(
           and(
-            eq(catalogDomainLexiconEntries.packType, ref.type),
+            eq(catalogDomainLexiconEntries.packType, persistedRef.type),
             eq(catalogDomainLexiconEntries.packId, ref.packId),
             eq(catalogDomainLexiconEntries.packVersion, ref.version)
           )
@@ -829,7 +1397,7 @@ function preparePack(pack: BuiltinCatalogPack | VerifiedDomainLexiconPack): Prep
       signatureStatus: pack.signatureStatus,
       entries,
       entryRows: entries.map((entry) => ({
-        packType: metadata.type,
+        packType: requirePersistedType(metadata.type),
         packId: metadata.packId,
         packVersion: metadata.version,
         entryId: entry.id,
@@ -1083,12 +1651,132 @@ function compareVoiceProviderVersion(left: string, right: string): number {
   return Number(left) - Number(right)
 }
 
+function prepareBuiltinAppPriorPack(
+  baselinePack: SearchAppPriorCatalogPackV1
+): PreparedAppPriorCatalogPack {
+  try {
+    const wirePack = normalizeAppPriorCatalogWirePack(baselinePack)
+    const pack = normalizeSearchAppPriorCatalogPack(wirePack)
+    if (!pack || pack.entries.length !== wirePack.entries.length) {
+      throw new Error('Built-in app prior catalog pack failed domain validation')
+    }
+    const payloadBytes = serializeAppPriorCatalogPack(wirePack)
+    const payloadJson = new TextDecoder().decode(payloadBytes)
+    const metadata = normalizePackMetadata({
+      type: 'app-prior-catalog',
+      packId: pack.packId,
+      version: pack.version,
+      schemaVersion: pack.schemaVersion,
+      createdAt: pack.createdAt,
+      minSdkapi: CATALOG_CLIENT_SDKAPI,
+      locales: ['zh-CN', 'en-US'],
+      entryCount: pack.entries.length,
+      payloadBytes: payloadBytes.byteLength,
+      payloadSha256: createHash('sha256').update(payloadBytes).digest('hex')
+    })
+
+    return {
+      metadata,
+      source: 'builtin',
+      signatureStatus: 'builtin',
+      pack,
+      appPriorRow: {
+        packType: 'app-prior-catalog',
+        packId: metadata.packId,
+        packVersion: metadata.version,
+        catalogVersion: pack.catalogVersion,
+        revision: pack.revision,
+        lastReviewedAt: pack.lastReviewedAt,
+        reviewCycleDays: pack.reviewCycleDays,
+        nextReviewedDueAt: pack.nextReviewDueAt,
+        etag: null,
+        payloadJson
+      }
+    }
+  } catch (error) {
+    if (error instanceof CatalogContractError) throw error
+    throw catalogError(CATALOG_ERROR_CODES.packInvalid, 'App prior catalog pack input is invalid')
+  }
+}
+
+function prepareVerifiedAppPriorPack(
+  verifiedPack: VerifiedAppPriorCatalogPack,
+  etag?: string | null
+): PreparedAppPriorCatalogPack {
+  try {
+    if (verifiedPack.manifest.type !== 'app-prior-catalog') {
+      throw new Error('Catalog pack is not an app prior catalog pack')
+    }
+    const metadata = normalizePackMetadata(verifiedPack.manifest)
+    const wirePack = normalizeAppPriorCatalogWirePack(verifiedPack.pack)
+    const pack = normalizeSearchAppPriorCatalogPack(wirePack)
+    if (!pack || pack.entries.length !== wirePack.entries.length) {
+      throw new Error('App prior catalog pack failed domain validation')
+    }
+    if (
+      pack.packId !== metadata.packId ||
+      pack.version !== metadata.version ||
+      pack.schemaVersion !== metadata.schemaVersion ||
+      pack.entries.length !== metadata.entryCount
+    ) {
+      throw new Error('App prior catalog pack provenance mismatch')
+    }
+    const payloadJson = new TextDecoder().decode(serializeAppPriorCatalogPack(wirePack))
+
+    return {
+      metadata,
+      source: verifiedPack.source,
+      signatureStatus: verifiedPack.signatureStatus,
+      pack,
+      appPriorRow: {
+        packType: 'app-prior-catalog',
+        packId: metadata.packId,
+        packVersion: metadata.version,
+        catalogVersion: pack.catalogVersion,
+        revision: pack.revision,
+        lastReviewedAt: pack.lastReviewedAt,
+        reviewCycleDays: pack.reviewCycleDays,
+        nextReviewedDueAt: pack.nextReviewDueAt,
+        etag: etag ?? null,
+        payloadJson
+      }
+    }
+  } catch (error) {
+    if (error instanceof CatalogContractError) throw error
+    throw catalogError(CATALOG_ERROR_CODES.packInvalid, 'App prior catalog pack input is invalid')
+  }
+}
+
+function appPriorPackIdentity(ref: CatalogPackRef) {
+  return and(
+    eq(appPriorCatalogPacks.packType, 'app-prior-catalog'),
+    eq(appPriorCatalogPacks.packId, ref.packId),
+    eq(appPriorCatalogPacks.packVersion, ref.version)
+  )
+}
+
 function packIdentity(ref: CatalogPackRef) {
   return and(
     eq(catalogPacks.type, ref.type),
     eq(catalogPacks.packId, ref.packId),
     eq(catalogPacks.version, ref.version)
   )
+}
+
+function requirePersistedType(type: CatalogPackType): DomainLexiconPersistedType {
+  if (type === 'app-prior-catalog') {
+    throw catalogError(
+      CATALOG_ERROR_CODES.typeUnsupported,
+      'App prior catalog uses its dedicated repository path'
+    )
+  }
+  return type
+}
+
+function toPersistedRef(
+  ref: CatalogPackRef
+): CatalogPackRef & { type: DomainLexiconPersistedType } {
+  return { ...ref, type: requirePersistedType(ref.type) }
 }
 
 function samePack(stored: CatalogStoredPack | null, ref: CatalogPackRef): boolean {

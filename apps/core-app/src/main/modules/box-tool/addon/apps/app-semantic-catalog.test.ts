@@ -1,12 +1,27 @@
-import { describe, expect, it } from 'vitest'
+import type { AppPriorCatalogPackV1 } from '@talex-touch/utils/search'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  APP_PRIOR_CATALOG_VERSION,
+  createBuiltinAppPriorCatalogPack,
+  replaceActiveAppPriorCatalogRegistry,
+  resetActiveAppPriorCatalogRegistry
+} from '@talex-touch/utils/search'
 import {
   APP_SEMANTIC_ALIAS_CATALOG_VERSION,
   expandEnglishPlural,
   resolveAppSemanticAliases
 } from './app-semantic-catalog'
-import { getAppToolSourceCatalogSummary, resolveAppToolSourceIds } from './app-tool-source-catalog'
+import {
+  getAppToolSourceCatalogSummary,
+  resolveAppToolSourceAliases,
+  resolveAppToolSourceIds,
+  resolveAppToolSourceMatches
+} from './app-tool-source-catalog'
 
 describe('app semantic alias catalog', () => {
+  afterEach(() => {
+    resetActiveAppPriorCatalogRegistry()
+  })
   it('resolves AI and local LLM app aliases', () => {
     expect(
       resolveAppSemanticAliases({
@@ -296,13 +311,31 @@ describe('app semantic alias catalog', () => {
       expect(resolveAppSemanticAliases(entry.app)).toEqual(expect.arrayContaining(entry.aliases))
     }
 
-    expect(getAppToolSourceCatalogSummary()).toEqual(
+    const summary = getAppToolSourceCatalogSummary()
+    const summaryById = new Map(summary.map((entry) => [entry.sourceId, entry]))
+    expect(summaryById.get('dev')?.appCount).toBeGreaterThan(50)
+    expect(summaryById.get('im')?.appCount).toBeGreaterThan(20)
+    expect(summaryById.get('design')?.appCount).toBeGreaterThan(20)
+    // Tool source catalog now delegates to the full 500+ entry catalog-core registry.
+    expect(resolveAppToolSourceIds({ name: 'Figma', bundleId: 'com.figma.Desktop' })).toEqual([
+      'design'
+    ])
+    expect(
+      resolveAppToolSourceIds({ name: 'Cursor', bundleId: 'com.todesktop.230313mzl4w4u92' })
+    ).toEqual(['dev'])
+    expect(
+      resolveAppToolSourceMatches({ name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' })
+    ).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ sourceId: 'dev', appCount: 2 }),
-        expect.objectContaining({ sourceId: 'im', appCount: 3 }),
-        expect.objectContaining({ sourceId: 'design', appCount: 1 })
+        expect.objectContaining({
+          sourceId: 'im',
+          label: 'Messaging tools'
+        })
       ])
     )
+    expect(
+      resolveAppToolSourceAliases({ name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' })
+    ).toEqual(expect.arrayContaining(['im', 'chat', 'slack']))
   })
 
   it('requires token boundaries so short needles cannot attach through substrings', () => {
@@ -424,7 +457,61 @@ describe('app semantic alias catalog', () => {
   })
 
   it('pins the catalog version so stored keywords refresh on the next scan', () => {
-    expect(APP_SEMANTIC_ALIAS_CATALOG_VERSION).toBe(6)
+    expect(APP_SEMANTIC_ALIAS_CATALOG_VERSION).toBe(6 + APP_PRIOR_CATALOG_VERSION)
+    expect(APP_SEMANTIC_ALIAS_CATALOG_VERSION).toBeGreaterThanOrEqual(7)
+  })
+
+  it('reflects hot-swapped active catalog packs immediately', () => {
+    const builtinPack = createBuiltinAppPriorCatalogPack()
+    const customPack: AppPriorCatalogPackV1 = {
+      ...builtinPack,
+      packId: 'test-hot-swap-v2',
+      version: '2026-12.2',
+      catalogVersion: builtinPack.catalogVersion + 1,
+      entries: [
+        ...builtinPack.entries,
+        {
+          id: 'app.dev.synthetic_hotswap',
+          canonicalName: 'Synthetic HotSwap IDE',
+          categories: ['dev.ide'],
+          identifiers: {
+            darwin: { bundleIds: ['com.example.synthetic.hotswap'] },
+            commonNeedles: ['synthetic hotswap ide']
+          },
+          aliases: {
+            common: ['hotswapide', 'magic-ide']
+          },
+          weights: {
+            globalBase: 70,
+            platforms: { darwin: 80, win32: 80, linux: 80 },
+            regions: { GLOBAL: 70 },
+            personas: { developer: 90, general: 30 }
+          }
+        }
+      ]
+    }
+
+    expect(
+      resolveAppSemanticAliases({
+        name: 'Synthetic HotSwap IDE',
+        bundleId: 'com.example.synthetic.hotswap'
+      })
+    ).toEqual([])
+
+    replaceActiveAppPriorCatalogRegistry(customPack, 'remote')
+
+    expect(
+      resolveAppSemanticAliases({
+        name: 'Synthetic HotSwap IDE',
+        bundleId: 'com.example.synthetic.hotswap'
+      })
+    ).toEqual(expect.arrayContaining(['dev', 'ide', 'hotswapide', 'magic-ide']))
+    expect(
+      resolveAppToolSourceIds({
+        name: 'Synthetic HotSwap IDE',
+        bundleId: 'com.example.synthetic.hotswap'
+      })
+    ).toEqual(['dev'])
   })
 
   it('keeps ambiguous Illustrator away from the AI alias', () => {

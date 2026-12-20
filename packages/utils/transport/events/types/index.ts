@@ -78,6 +78,9 @@ export * from './privacy'
 // QuickOps domain types
 export * from './quick-ops'
 
+// Search ranking domain types
+export * from './search-ranking'
+
 // Sentry domain types
 export * from './sentry'
 

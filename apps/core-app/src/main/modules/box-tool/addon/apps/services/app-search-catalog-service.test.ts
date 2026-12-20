@@ -1,7 +1,18 @@
+import type { AppPriorCatalogPackV1 } from '@talex-touch/utils/search'
 import type { ScannedAppInfo } from '../app-types'
 import type { AppCatalogEntry, AppCatalogRow } from './app-search-catalog-service'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { normalizeSearchText } from '@talex-touch/utils/search'
+import {
+  createBuiltinAppPriorCatalogPack,
+  normalizeSearchText,
+  replaceActiveAppPriorCatalogRegistry,
+  resetActiveAppPriorCatalogRegistry
+} from '@talex-touch/utils/search'
+import {
+  APP_PRIOR_RANKING_ENV_KEY,
+  AppPriorContextService,
+  resetAppPriorContextServiceForTesting
+} from './app-prior-context-service'
 import {
   AppSearchCatalogService,
   buildAppCatalogEntry,
@@ -676,5 +687,124 @@ describe('AppSearchCatalogService lifecycle', () => {
     // Transposition typo of the path segment still must NOT recall Zebra (below-the-line path pieces are never typo/n-gram sources).
     const typo = service.recall({ text: 'suond' } as never)
     expect(names(typo.rows)).not.toContain('Zebra')
+  })
+})
+
+describe('AppSearchCatalogService Stage-1 prior precomputation & live refresh', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    delete process.env[APP_PRIOR_RANKING_ENV_KEY]
+    resetActiveAppPriorCatalogRegistry()
+    resetAppPriorContextServiceForTesting()
+  })
+
+  it('precomputes priorScore and primaryCategory per context and recomputes in memory without reloading DB rows', async () => {
+    const priorContext = new AppPriorContextService({
+      getPlatform: () => 'darwin',
+      getCountryCode: () => 'CN',
+      getTimeZone: () => 'Asia/Shanghai',
+      getLocale: () => 'zh-CN',
+      getEnv: () => undefined
+    })
+    priorContext.setPreferences({ priorEnabled: true, region: 'CN', personas: ['general'] })
+
+    const rows = [
+      createRow({ id: 1, name: 'WeChat', bundleId: 'com.tencent.xinWeChat' }),
+      createRow({ id: 2, name: 'Slack', bundleId: 'com.tinyspeck.slackmacgap' }),
+      createRow({ id: 3, name: 'Visual Studio Code', bundleId: 'com.microsoft.VSCode' }),
+      createRow({ id: 4, name: 'Figma', bundleId: 'com.figma.Desktop' })
+    ]
+    const loadRows = vi.fn(async () => rows)
+    const onSnapshotReplaced = vi.fn()
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows,
+      ...deps,
+      priorContextService: priorContext,
+      onSnapshotReplaced,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => null,
+      debounceMs: 25
+    })
+
+    try {
+      await service.reload('initial-prior')
+      expect(loadRows).toHaveBeenCalledTimes(1)
+      expect(onSnapshotReplaced).toHaveBeenCalledTimes(1)
+
+      const cnByName = new Map(service.getCurrentEntries().map((e) => [e.row.name, e]))
+      expect(cnByName.get('WeChat')?.primaryCategory).toBe('im')
+      expect(cnByName.get('Visual Studio Code')?.primaryCategory).toBe('dev.ide')
+      expect(cnByName.get('Figma')?.primaryCategory).toBe('design.ui')
+      expect(cnByName.get('WeChat')!.priorScore).toBeGreaterThan(cnByName.get('Slack')!.priorScore)
+
+      // Switching region/persona to US_GLOBAL + designer updates priorScore in memory (0 DB reload!)
+      // and fires onSnapshotReplaced immediately to invalidate downstream search caches.
+      priorContext.setPreferences({ region: 'US_GLOBAL', personas: ['designer'] })
+      expect(loadRows).toHaveBeenCalledTimes(1)
+      expect(onSnapshotReplaced).toHaveBeenCalledTimes(2)
+
+      const usDesignerByName = new Map(service.getCurrentEntries().map((e) => [e.row.name, e]))
+      expect(usDesignerByName.get('Slack')!.priorScore).toBeGreaterThan(
+        usDesignerByName.get('WeChat')!.priorScore
+      )
+      expect(usDesignerByName.get('Figma')!.priorScore).toBeGreaterThan(
+        usDesignerByName.get('Visual Studio Code')!.priorScore
+      )
+
+      // Disabling prior zeroes all precomputed priorScores in memory.
+      priorContext.setPreferences({ priorEnabled: false })
+      expect(loadRows).toHaveBeenCalledTimes(1)
+      expect(onSnapshotReplaced).toHaveBeenCalledTimes(3)
+      for (const entry of service.getCurrentEntries()) {
+        expect(entry.priorScore).toBe(0)
+      }
+    } finally {
+      service.dispose()
+    }
+  })
+
+  it('schedules a debounced catalog reload on active catalog hot-swap and unsubscribes on dispose', async () => {
+    vi.useFakeTimers()
+    const priorContext = new AppPriorContextService({
+      getPlatform: () => 'darwin',
+      getCountryCode: () => 'CN',
+      getEnv: () => undefined
+    })
+    const loadRows = vi.fn(async () => [
+      createRow({ id: 1, name: 'WeChat', bundleId: 'com.tencent.xinWeChat' })
+    ])
+    const onSnapshotReplaced = vi.fn()
+    const service = new AppSearchCatalogService({
+      providerId: 'app-provider',
+      loadRows,
+      ...deps,
+      priorContextService: priorContext,
+      onSnapshotReplaced,
+      subscribeCommits: () => () => undefined,
+      createNativeCatalog: () => null,
+      debounceMs: 40
+    })
+
+    await service.reload('load')
+    expect(loadRows).toHaveBeenCalledTimes(1)
+
+    const builtinPack = createBuiltinAppPriorCatalogPack()
+    const hotPack: AppPriorCatalogPackV1 = {
+      ...builtinPack,
+      packId: 'hot-swap-catalog-service-v2',
+      version: '2026-12.2',
+      catalogVersion: builtinPack.catalogVersion + 1
+    }
+    replaceActiveAppPriorCatalogRegistry(hotPack, 'remote')
+
+    await vi.advanceTimersByTimeAsync(100)
+    expect(loadRows).toHaveBeenCalledTimes(2)
+    expect(onSnapshotReplaced).toHaveBeenCalledTimes(2)
+
+    service.dispose()
+    resetActiveAppPriorCatalogRegistry()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(loadRows).toHaveBeenCalledTimes(2)
   })
 })

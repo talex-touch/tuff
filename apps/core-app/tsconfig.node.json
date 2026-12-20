@@ -73,5 +73,10 @@
     "../../packages/utils/**/*.ts",
     "../../packages/utils/**/*.json",
     "../../packages/tuff-intelligence/src/**/*.ts"
+  ],
+  "exclude": [
+    "../../packages/utils/__tests__/**",
+    "../../packages/utils/dist/**",
+    "../../packages/tuff-intelligence/src/**/__tests__/**"
   ]
 }

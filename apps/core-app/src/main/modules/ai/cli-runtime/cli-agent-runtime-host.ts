@@ -93,6 +93,15 @@ import {
   resolveCliPermissionRisk,
   resolveCliProfileKind
 } from './driver-resolver'
+import {
+  buildCliHandoffPrompt,
+  collectWorkspaceGitStateDigest,
+  findPreviousExecutorLabel,
+  formatExecutorDisplayLabel,
+  getLatestHistorySeq,
+  resolveCliHandoffWindow,
+  UNSYNCED_HANDOFF_WATERMARK_SEQ
+} from './portable-handoff'
 
 const cliHostLog = createLogger('Intelligence').child('CliAgentRuntimeHost')
 
@@ -100,6 +109,7 @@ const DATA_URL_IMAGE_PATTERN = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-
 const MAX_CLI_TOOL_OUTPUT_CHARS = 64 * 1024
 const MAX_TRACKED_RUN_PROTOCOLS = 256
 const MAX_TRACKED_CONVERSATION_STATES = 256
+const MAX_TRACKED_SYNC_WATERMARKS = 1024
 const DEFAULT_SESSION_IDLE_TTL_MS = 15 * 60 * 1000
 const DEFAULT_MAX_PERSISTENT_CODEX_CLIENTS = 6
 const PROVIDER_MODEL_SENTINELS = new Set<string>([
@@ -222,6 +232,7 @@ interface PooledCliSession {
   ownsClient: boolean
   session: ExtendedCliRuntimeSession
   nativeSessionId: string
+  syncedThroughMessageSeq?: number
   inUse: boolean
   lastUsedAt: number
   idleTimer?: NodeJS.Timeout
@@ -408,27 +419,19 @@ function buildCliPromptContent(
   payload: PiRuntimeStartPayload,
   workspace: PiWorkspaceAuthority | undefined,
   options: {
-    hasNativeSession: boolean
+    handoffBlock?: string
     resumedFromInterruption: boolean
   }
 ): string | AcpPromptContent[] {
   const objective = payload.run.objective || payload.request.objective || ''
   const objectiveWithInput = buildObjectivePrompt(objective, payload.request.input)
-  // Eliminate `Conversation history:` plain-text flattening whenever running on a live or
-  // natively resumed CLI session; only fall back to history on cold/unresumed sessions.
-  const historyBlock =
-    !options.hasNativeSession && payload.history.length > 0
-      ? [
-          'Conversation history:',
-          ...payload.history.map((entry) => `${entry.role}: ${entry.text}`)
-        ].join('\n')
-      : ''
+  const handoffBlock = options.handoffBlock?.trim() || ''
   const recoveryBlock = options.resumedFromInterruption
     ? '[Recovery Notice] A previous attempt of this task was interrupted before completion. Before making changes, inspect the current working directory state (including any partial edits or files already on disk) and continue from where the previous attempt left off without duplicating already-completed work.'
     : ''
 
   // Zero-Interference: never inject Tuff/Pi `profile.systemPrompt` into external CLI prompts.
-  const promptText = [historyBlock, recoveryBlock, objectiveWithInput].filter(Boolean).join('\n\n')
+  const promptText = [handoffBlock, recoveryBlock, objectiveWithInput].filter(Boolean).join('\n\n')
 
   const attachments = workspace?.modelAttachments ?? []
   if (attachments.length === 0) return promptText
@@ -606,6 +609,7 @@ function createDefaultNativeSessionStore(): CliNativeSessionStore {
       provider: LocalAiCliProviderId
       projectRoot: string
       nativeSessionId: string
+      syncedThroughMessageSeq?: number | null
     } | null>
     upsertConversationExternalCliSession?: (input: {
       conversationId: string
@@ -614,6 +618,7 @@ function createDefaultNativeSessionStore(): CliNativeSessionStore {
       projectRoot: string
       nativeSessionId: string
       title?: string
+      syncedThroughMessageSeq?: number | null
     }) => Promise<unknown>
   }
 
@@ -644,7 +649,9 @@ function createDefaultNativeSessionStore(): CliNativeSessionStore {
           conversationId,
           provider: row.provider,
           projectRoot: row.projectRoot,
-          nativeSessionId: row.nativeSessionId
+          nativeSessionId: row.nativeSessionId,
+          syncedThroughMessageSeq:
+            typeof row.syncedThroughMessageSeq === 'number' ? row.syncedThroughMessageSeq : null
         }
       } catch {
         return null
@@ -661,7 +668,10 @@ function createDefaultNativeSessionStore(): CliNativeSessionStore {
             provider: input.provider,
             projectRoot: input.projectRoot,
             nativeSessionId: input.nativeSessionId,
-            title: input.prompt
+            title: input.prompt,
+            ...(input.syncedThroughMessageSeq !== undefined
+              ? { syncedThroughMessageSeq: input.syncedThroughMessageSeq }
+              : {})
           })
           return
         }
@@ -671,7 +681,10 @@ function createDefaultNativeSessionStore(): CliNativeSessionStore {
           provider: input.provider,
           projectRoot: input.projectRoot,
           nativeSessionId: input.nativeSessionId,
-          prompt: input.prompt
+          prompt: input.prompt,
+          ...(input.syncedThroughMessageSeq !== undefined
+            ? { syncedThroughMessageSeq: input.syncedThroughMessageSeq }
+            : {})
         })
       } catch {
         // Non-intrusive: persistence errors never break CLI execution.
@@ -727,6 +740,10 @@ export class CliAgentRuntimeHost {
   private readonly pooledSessions = new Map<string, PooledCliSession>()
   private readonly conversationStates = new Map<string, WorkspaceExternalCliState>()
   private readonly lastConversationMeta = new Map<string, LastConversationMeta>()
+  private readonly syncedWatermarkByKey = new Map<
+    string,
+    { nativeSessionId: string; seq: number }
+  >()
 
   private readonly onEvent?: CliAgentRuntimeHostOptions['onEvent']
   private readonly onRecord?: CliAgentRuntimeHostOptions['onRecord']
@@ -746,6 +763,8 @@ export class CliAgentRuntimeHost {
   private readonly sanitizeToolOutput: (value: unknown) => unknown
   private readonly worktreeManager: GitWorktreeManager
   private readonly resolveDriver: (kind: CliRuntimeKind) => Promise<CliDriverResolution>
+  private readonly collectDynamicSecrets?: () => readonly string[]
+  private readonly collectGitStateDigest: (cwd: string) => Promise<string | null>
 
   constructor(options: CliAgentRuntimeHostOptions = {}) {
     this.onEvent = options.onEvent
@@ -775,6 +794,87 @@ export class CliAgentRuntimeHost {
     this.sanitizeToolOutput = options.sanitizeToolOutput ?? defaultSanitizeValue
     this.worktreeManager = options.worktreeManager ?? gitWorktreeManager
     this.resolveDriver = options.resolveDriver ?? resolveCliDriver
+    this.collectDynamicSecrets = options.collectDynamicSecrets
+    this.collectGitStateDigest = options.collectGitStateDigest ?? collectWorkspaceGitStateDigest
+  }
+
+  private watermarkKey(conversationId: string, provider: LocalAiCliProviderId): string {
+    return `${conversationId}:${provider}`
+  }
+
+  private getSyncedWatermark(
+    conversationId: string,
+    provider: LocalAiCliProviderId,
+    nativeSessionId?: string
+  ): number | undefined {
+    if (!conversationId || !nativeSessionId) return undefined
+    const entry = this.syncedWatermarkByKey.get(this.watermarkKey(conversationId, provider))
+    if (!entry || entry.nativeSessionId !== nativeSessionId) return undefined
+    return entry.seq
+  }
+
+  private recordSyncedWatermark(
+    conversationId: string,
+    provider: LocalAiCliProviderId,
+    nativeSessionId: string,
+    seq: number
+  ): void {
+    if (
+      !conversationId ||
+      !nativeSessionId ||
+      !Number.isInteger(seq) ||
+      seq < UNSYNCED_HANDOFF_WATERMARK_SEQ
+    ) {
+      return
+    }
+    const key = this.watermarkKey(conversationId, provider)
+    const prev = this.syncedWatermarkByKey.get(key)
+    const nextSeq = prev && prev.nativeSessionId === nativeSessionId ? Math.max(prev.seq, seq) : seq
+    this.syncedWatermarkByKey.delete(key)
+    this.syncedWatermarkByKey.set(key, { nativeSessionId, seq: nextSeq })
+    while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
+      const oldest = this.syncedWatermarkByKey.keys().next().value
+      if (oldest === undefined) break
+      this.syncedWatermarkByKey.delete(oldest)
+    }
+  }
+
+  private setSyncedWatermarkExact(
+    conversationId: string,
+    provider: LocalAiCliProviderId,
+    nativeSessionId: string,
+    seq: number
+  ): void {
+    if (
+      !conversationId ||
+      !nativeSessionId ||
+      !Number.isInteger(seq) ||
+      seq < UNSYNCED_HANDOFF_WATERMARK_SEQ
+    ) {
+      return
+    }
+    const key = this.watermarkKey(conversationId, provider)
+    this.syncedWatermarkByKey.delete(key)
+    this.syncedWatermarkByKey.set(key, { nativeSessionId, seq })
+    while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
+      const oldest = this.syncedWatermarkByKey.keys().next().value
+      if (oldest === undefined) break
+      this.syncedWatermarkByKey.delete(oldest)
+    }
+  }
+
+  private clearSyncedWatermark(conversationId: string, provider?: LocalAiCliProviderId): void {
+    if (!conversationId) return
+    if (provider) {
+      this.syncedWatermarkByKey.delete(this.watermarkKey(conversationId, provider))
+      return
+    }
+    const prefix = `${conversationId}:`
+    for (const key of Array.from(this.syncedWatermarkByKey.keys())) {
+      if (key.startsWith(prefix)) {
+        this.syncedWatermarkByKey.delete(key)
+      }
+    }
   }
 
   private poolKey(conversationId: string, kind: CliRuntimeKind): string {
@@ -1425,6 +1525,12 @@ export class CliAgentRuntimeHost {
       })
     }
 
+    if (kind) {
+      this.clearSyncedWatermark(conversationId, localAiCliProviderForKind(kind))
+    } else {
+      this.clearSyncedWatermark(conversationId)
+    }
+
     return closedInfo
   }
 
@@ -1670,6 +1776,7 @@ export class CliAgentRuntimeHost {
 
     const pooledEntries = Array.from(this.pooledSessions.values())
     this.pooledSessions.clear()
+    this.syncedWatermarkByKey.clear()
     const clientsToClose = new Set<CliRuntimeClient>()
 
     for (const entry of pooledEntries) {
@@ -2035,6 +2142,8 @@ export class CliAgentRuntimeHost {
       totalTokens: 0
     }
     let runSucceeded = false
+    let hasNativeSession = false
+    let deltaHandoffDroppedContent = false
     let runError: unknown = null
     let auditErrorCode: string | undefined
 
@@ -2160,15 +2269,29 @@ export class CliAgentRuntimeHost {
       const poolKey = conversationId ? this.poolKey(conversationId, kind) : ''
 
       const controller = new AbortController()
-      let hasNativeSession = false
       let activeSessionClient: CliRuntimeClient | null = null
+      const freshContext =
+        runtimeOptions?.freshContext === true || requestMetadata.freshContext === true
+      const readDynamicSecrets = (): readonly string[] => {
+        try {
+          return this.collectDynamicSecrets?.() ?? []
+        } catch {
+          return []
+        }
+      }
+      let syncedBaselineSeq: number | null = null
+      let promotedFromDeltaOverflow = false
 
       // 1. Try reusing an already-live pooled session for (conversationId, kind).
-      const existingPooled = poolKey ? this.pooledSessions.get(poolKey) : undefined
+      // Disposable/ephemeral worktree runs (`!shouldPoolSession`) never touch or evict the main
+      // conversation's pooled session or watermark.
+      const existingPooled =
+        shouldPoolSession && poolKey ? this.pooledSessions.get(poolKey) : undefined
       if (existingPooled) {
         const clientClosed =
           typeof existingPooled.client.isClosed === 'function' && existingPooled.client.isClosed()
         const canReuse =
+          !freshContext &&
           shouldPoolSession &&
           !existingPooled.inUse &&
           !clientClosed &&
@@ -2178,7 +2301,58 @@ export class CliAgentRuntimeHost {
           existingPooled.mcpFingerprint === mcpFingerprint &&
           existingPooled.permissionMode === effectivePermissionMode
 
+        let shouldRotateForDeltaOverflow = false
+        let candidateBaseline: number | null = null
         if (canReuse) {
+          const pooledNativeId =
+            existingPooled.nativeSessionId || getSessionNativeId(existingPooled.session)
+          const inMemorySeq =
+            existingPooled.syncedThroughMessageSeq ??
+            this.getSyncedWatermark(conversationId, providerForLease, pooledNativeId)
+          if (
+            typeof inMemorySeq === 'number' &&
+            Number.isInteger(inMemorySeq) &&
+            inMemorySeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
+          ) {
+            candidateBaseline = inMemorySeq
+          } else if (this.sessionStore && conversationId && pooledNativeId) {
+            const storedMeta = await this.sessionStore
+              .getForConversation(conversationId, providerForLease)
+              .catch(() => null)
+            if (this.generation !== runGen) throw createRunInterruptedError()
+            if (
+              storedMeta?.nativeSessionId === pooledNativeId &&
+              typeof storedMeta.syncedThroughMessageSeq === 'number' &&
+              Number.isInteger(storedMeta.syncedThroughMessageSeq) &&
+              storedMeta.syncedThroughMessageSeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
+            ) {
+              candidateBaseline = storedMeta.syncedThroughMessageSeq
+            }
+          }
+          const deltaPreCheck = resolveCliHandoffWindow({
+            history: payload.history,
+            hasNativeSession: true,
+            targetKind: kind,
+            syncedThroughMessageSeq: candidateBaseline,
+            freshContext: false,
+            dynamicSecrets: readDynamicSecrets()
+          })
+          if (deltaPreCheck.deltaExceedsBudget) {
+            shouldRotateForDeltaOverflow = true
+            promotedFromDeltaOverflow = true
+          }
+        }
+
+        const stillPooledAndReusable =
+          canReuse &&
+          !shouldRotateForDeltaOverflow &&
+          this.pooledSessions.get(poolKey) === existingPooled &&
+          !existingPooled.inUse &&
+          !(
+            typeof existingPooled.client.isClosed === 'function' && existingPooled.client.isClosed()
+          )
+
+        if (stillPooledAndReusable) {
           acquireNativeLease(
             existingPooled.nativeSessionId || getSessionNativeId(existingPooled.session)
           )
@@ -2190,6 +2364,7 @@ export class CliAgentRuntimeHost {
           activeSessionClient = existingPooled.client
           attachClientHealthWatch(existingPooled.client)
           hasNativeSession = true
+          syncedBaselineSeq = candidateBaseline
           if (!existingPooled.ownsClient) {
             retainedPersistentClient = existingPooled.client
             this.retainClientForRun(existingPooled.client, runId)
@@ -2215,25 +2390,81 @@ export class CliAgentRuntimeHost {
             }
           }
         } else {
-          // Stale or mismatched pooled session: close & evict cleanly before opening a replacement.
-          await this.evictPooledEntry(existingPooled, 'stale_or_changed')
+          // Stale, mismatched, fresh-context, or delta-overflow pooled session: evict cleanly if still pooled.
+          await this.evictPooledEntry(
+            existingPooled,
+            freshContext
+              ? 'fresh_context'
+              : shouldRotateForDeltaOverflow
+                ? 'delta_overflow_promote'
+                : 'stale_or_changed'
+          )
+          if (freshContext) {
+            this.clearSyncedWatermark(conversationId, providerForLease)
+          }
         }
+      } else if (shouldPoolSession && freshContext && conversationId) {
+        this.clearSyncedWatermark(conversationId, providerForLease)
       }
 
       // 2. No live pooled session -> check persisted native session store for resume, else create fresh.
       if (!session) {
         let sessionClient: CliRuntimeClient
         let persistedNativeId: string | undefined
-        if (shouldPoolSession && !reattachWorktreeId && this.sessionStore && conversationId) {
+        let persistedWatermark: number | null = null
+        if (
+          shouldPoolSession &&
+          !reattachWorktreeId &&
+          !freshContext &&
+          !promotedFromDeltaOverflow &&
+          this.sessionStore &&
+          conversationId
+        ) {
           const stored = await this.sessionStore.getForConversation(
             conversationId,
-            localAiCliProviderForKind(kind)
+            providerForLease
           )
           if (
             stored?.nativeSessionId &&
             (await pathsEquivalent(stored.projectRoot, effectiveCwd))
           ) {
-            persistedNativeId = stored.nativeSessionId
+            const memWatermark = this.getSyncedWatermark(
+              conversationId,
+              providerForLease,
+              stored.nativeSessionId
+            )
+            const dbWatermark =
+              typeof stored.syncedThroughMessageSeq === 'number' &&
+              Number.isInteger(stored.syncedThroughMessageSeq) &&
+              stored.syncedThroughMessageSeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
+                ? stored.syncedThroughMessageSeq
+                : null
+            if (
+              memWatermark === UNSYNCED_HANDOFF_WATERMARK_SEQ ||
+              dbWatermark === UNSYNCED_HANDOFF_WATERMARK_SEQ
+            ) {
+              persistedWatermark = UNSYNCED_HANDOFF_WATERMARK_SEQ
+            } else if (memWatermark !== undefined && dbWatermark !== null) {
+              persistedWatermark = Math.max(memWatermark, dbWatermark)
+            } else if (memWatermark !== undefined) {
+              persistedWatermark = memWatermark
+            } else {
+              persistedWatermark = dbWatermark
+            }
+
+            const deltaPreCheck = resolveCliHandoffWindow({
+              history: payload.history,
+              hasNativeSession: true,
+              targetKind: kind,
+              syncedThroughMessageSeq: persistedWatermark,
+              freshContext: false,
+              dynamicSecrets: readDynamicSecrets()
+            })
+            if (deltaPreCheck.deltaExceedsBudget) {
+              promotedFromDeltaOverflow = true
+            } else {
+              persistedNativeId = stored.nativeSessionId
+            }
           }
         }
 
@@ -2283,12 +2514,14 @@ export class CliAgentRuntimeHost {
             try {
               claudeResult = await spawnClaude(persistedNativeId)
               hasNativeSession = true
+              syncedBaselineSeq = persistedWatermark
             } catch (resumeError) {
               releaseCurrentNativeLease()
               if (this.generation !== runGen) throw resumeError
               cliHostLog.warn('Claude native session resume failed; starting fresh session', {
                 meta: { conversationId, reason: projectRunFailureDetail(resumeError) }
               })
+              syncedBaselineSeq = null
               claudeResult = await spawnClaude(undefined)
             }
           } else {
@@ -2346,12 +2579,14 @@ export class CliAgentRuntimeHost {
             try {
               session = await createProtocolSession(persistedNativeId)
               hasNativeSession = true
+              syncedBaselineSeq = persistedWatermark
             } catch (resumeError) {
               releaseCurrentNativeLease()
               if (this.generation !== runGen) throw resumeError
               cliHostLog.warn(`${kind} native session resume failed; starting fresh session`, {
                 meta: { conversationId, reason: projectRunFailureDetail(resumeError) }
               })
+              syncedBaselineSeq = null
               session = await createProtocolSession(undefined)
             }
           } else {
@@ -2373,6 +2608,9 @@ export class CliAgentRuntimeHost {
             ownsClient: Boolean(runOwnedClient),
             session,
             nativeSessionId: getSessionNativeId(session),
+            ...(hasNativeSession && syncedBaselineSeq !== null
+              ? { syncedThroughMessageSeq: syncedBaselineSeq }
+              : {}),
             inUse: true,
             lastUsedAt: Date.now(),
             configOptions: readSessionConfigOptions(session),
@@ -2498,8 +2736,84 @@ export class CliAgentRuntimeHost {
       const startedToolCalls = new Map<string, string>()
       const endedToolCalls = new Set<string>()
 
-      const promptContent = buildCliPromptContent(payload, workspace, {
+      const dynamicSecrets = readDynamicSecrets()
+      const handoffWindow = resolveCliHandoffWindow({
+        history: payload.history,
         hasNativeSession,
+        targetKind: kind,
+        syncedThroughMessageSeq: syncedBaselineSeq,
+        freshContext,
+        dynamicSecrets
+      })
+      let handoffBlock = ''
+      if (handoffWindow.mode !== 'none') {
+        const gitStateDigest = await this.collectGitStateDigest(effectiveCwd).catch(() => null)
+        const targetLabel = formatExecutorDisplayLabel({ kind })
+        const previousLabel = findPreviousExecutorLabel(
+          handoffWindow.entries.length > 0 ? handoffWindow.entries : payload.history,
+          workspace?.previousTurnMeta
+        )
+        const prevProfileId = workspace?.previousTurnMeta?.profileId
+        const prevKind = resolveCliProfileKind(prevProfileId)
+        const isSameRuntimeRecovery =
+          handoffWindow.mode === 'portable' &&
+          (prevKind === kind ||
+            (Boolean(prevProfileId) && prevProfileId === payload.profile.id) ||
+            (!prevProfileId &&
+              !workspace?.previousTurnMeta?.provider &&
+              previousLabel === targetLabel))
+        const handoff = buildCliHandoffPrompt({
+          mode: handoffWindow.mode,
+          allHistory: payload.history,
+          entries: handoffWindow.entries,
+          targetKind: kind,
+          targetLabel,
+          previousLabel,
+          isSameRuntimeRecovery,
+          gitStateDigest,
+          dynamicSecrets
+        })
+        handoffBlock = handoff.text
+        if (handoffWindow.mode === 'delta' && handoff.contentTruncated) {
+          deltaHandoffDroppedContent = true
+        }
+        await this.onEvent?.({
+          runId,
+          type: 'provider_handoff',
+          level: 'info',
+          payload: {
+            mode: handoffWindow.mode,
+            fromLabel: previousLabel,
+            toLabel: targetLabel,
+            ...(prevProfileId ? { fromProfileId: prevProfileId } : {}),
+            toProfileId: payload.profile.id,
+            ...(workspace?.previousTurnMeta?.provider
+              ? { fromProvider: workspace.previousTurnMeta.provider }
+              : {}),
+            toProvider: providerId,
+            ...(workspace?.previousTurnMeta?.model
+              ? { fromModel: workspace.previousTurnMeta.model }
+              : {}),
+            ...(preferredModel ? { toModel: preferredModel } : {}),
+            toKind: kind,
+            isSameRuntimeRecovery,
+            ...(handoffWindow.baselineSeq !== null
+              ? { syncedFromSeq: handoffWindow.baselineSeq }
+              : {}),
+            ...(handoffWindow.latestHistorySeq !== null && !deltaHandoffDroppedContent
+              ? { syncedThroughSeq: handoffWindow.latestHistorySeq }
+              : {}),
+            unsyncedCount: handoffWindow.unsyncedCount,
+            promotedFromDeltaOverflow,
+            redacted: handoff.redacted,
+            truncated: handoff.truncated,
+            at: Date.now()
+          }
+        })
+      }
+
+      const promptContent = buildCliPromptContent(payload, workspace, {
+        handoffBlock,
         resumedFromInterruption
       })
 
@@ -2751,8 +3065,68 @@ export class CliAgentRuntimeHost {
         this.sessionToRunId.delete(session.sessionId)
       }
 
-      // Persist native session ID whenever known (even on cancel/error, so resume/handoff works).
+      // Advance per-(conversationId, provider, nativeSessionId) sync watermark ONLY for poolable
+      // sessions on clean run completion (and never when a rolling un-sequenced history lacks
+      // genuine monotonic `seq` IDs or when a bounded delta dropped unsynced content). Disposable
+      // ephemeral worktree runs (`!shouldPoolSession`) never alter another native session's
+      // watermark. If a brand-new/rotated poolable session (`!hasNativeSession`) fails/cancels
+      // before completing its first turn, persist explicit `-1` ("0 synced", distinct from legacy
+      // NULL) so retries deliver a full Portable Handoff instead of triggering legacy NULL inference.
+      const providerForStore = localAiCliProviderForKind(kind)
       const persistNativeId = getSessionNativeId(session)
+      let completedWatermarkSeq: number | undefined
+      if (shouldPoolSession && persistNativeId) {
+        if (runSucceeded && !deltaHandoffDroppedContent) {
+          if (
+            typeof workspace?.turnAssistantSeq === 'number' &&
+            Number.isInteger(workspace.turnAssistantSeq) &&
+            workspace.turnAssistantSeq >= 0
+          ) {
+            completedWatermarkSeq = workspace.turnAssistantSeq
+          } else if (
+            typeof workspace?.turnUserSeq === 'number' &&
+            Number.isInteger(workspace.turnUserSeq) &&
+            workspace.turnUserSeq >= 0
+          ) {
+            completedWatermarkSeq = workspace.turnUserSeq + 1
+          } else {
+            const latestHistory = getLatestHistorySeq(payload.history)
+            if (latestHistory !== null) {
+              completedWatermarkSeq = latestHistory + 2
+            }
+          }
+          if (conversationId && completedWatermarkSeq !== undefined) {
+            this.recordSyncedWatermark(
+              conversationId,
+              providerForStore,
+              persistNativeId,
+              completedWatermarkSeq
+            )
+            if (pooledEntry) {
+              pooledEntry.syncedThroughMessageSeq =
+                pooledEntry.syncedThroughMessageSeq !== undefined &&
+                pooledEntry.nativeSessionId === persistNativeId
+                  ? Math.max(pooledEntry.syncedThroughMessageSeq, completedWatermarkSeq)
+                  : completedWatermarkSeq
+            }
+          }
+        } else if (!runSucceeded && !hasNativeSession && session) {
+          completedWatermarkSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+          if (conversationId) {
+            this.setSyncedWatermarkExact(
+              conversationId,
+              providerForStore,
+              persistNativeId,
+              UNSYNCED_HANDOFF_WATERMARK_SEQ
+            )
+          }
+          if (pooledEntry) {
+            pooledEntry.syncedThroughMessageSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+          }
+        }
+      }
+
+      // Persist native session ID whenever known (even on cancel/error, so resume/handoff works).
       if (
         shouldPoolSession &&
         conversationId &&
@@ -2764,10 +3138,13 @@ export class CliAgentRuntimeHost {
           .upsertForConversation({
             conversationId,
             projectId: workspace?.projectId ?? null,
-            provider: localAiCliProviderForKind(kind),
+            provider: providerForStore,
             projectRoot: effectiveCwd,
             nativeSessionId: persistNativeId,
-            prompt: payload.run.objective || payload.request.objective || ''
+            prompt: payload.run.objective || payload.request.objective || '',
+            ...(completedWatermarkSeq !== undefined
+              ? { syncedThroughMessageSeq: completedWatermarkSeq }
+              : {})
           })
           .catch(() => undefined)
       }

@@ -158,6 +158,7 @@ export interface CliNativeSessionRecord {
   provider: LocalAiCliProviderId
   projectRoot: string
   nativeSessionId: string
+  syncedThroughMessageSeq?: number | null
 }
 
 export interface CliNativeSessionStore {
@@ -172,6 +173,7 @@ export interface CliNativeSessionStore {
     projectRoot: string
     nativeSessionId: string
     prompt: string
+    syncedThroughMessageSeq?: number | null
   }) => Promise<void>
 }
 
@@ -240,6 +242,8 @@ export interface CliWorktreeRequestOptions {
 export interface CliExecuteRuntimeOptions {
   reattachWorktreeId?: string
   resumedFromInterruption?: boolean
+  /** When true, bypass warm pooled & persisted native CLI sessions and start a fresh context. */
+  freshContext?: boolean
 }
 
 export interface CliPermissionRequestContext {
@@ -294,4 +298,8 @@ export interface CliAgentRuntimeHostOptions {
   sanitizeToolOutput?: (value: unknown) => unknown
   worktreeManager?: GitWorktreeManager
   resolveDriver?: (kind: CliRuntimeKind) => Promise<CliDriverResolution>
+  /** Active in-memory secret tokens for redact-before-truncate Portable/Delta Handoff scrubbing. */
+  collectDynamicSecrets?: () => readonly string[]
+  /** Injectable git state collector for Portable/Delta Handoff (defaults to read-only `git` probe). */
+  collectGitStateDigest?: (cwd: string) => Promise<string | null>
 }

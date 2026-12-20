@@ -525,4 +525,61 @@ describe('local AI CLI session pointer store', () => {
     expect(await listLocalAiCliSessionsForConversation('conv-multi-cli')).toEqual([])
     expect(await clearExternalCliSessionForConversation('conv-multi-cli')).toBe(false)
   })
+
+  it('persists syncedThroughMessageSeq independently per provider, preserves when omitted, and resets on native rotation', async () => {
+    const claude = await upsertConversationExternalCliSession({
+      conversationId: 'conv-watermark',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-wm-1',
+      title: 'Claude turn 1',
+      syncedThroughMessageSeq: 1
+    })
+    expect(claude.syncedThroughMessageSeq).toBe(1)
+
+    const codex = await upsertConversationExternalCliSession({
+      conversationId: 'conv-watermark',
+      provider: 'codex',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'codex-wm-1',
+      title: 'Codex turn 2',
+      syncedThroughMessageSeq: 3
+    })
+    expect(codex.syncedThroughMessageSeq).toBe(3)
+
+    // Omitting syncedThroughMessageSeq on same native session preserves prior watermark (e.g. failed/cancelled turn).
+    const untouchedClaude = await upsertConversationExternalCliSession({
+      conversationId: 'conv-watermark',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-wm-1',
+      title: 'Cancelled turn'
+    })
+    expect(untouchedClaude.syncedThroughMessageSeq).toBe(1)
+
+    // Explicit update advances Claude watermark without touching Codex.
+    const advancedClaude = await upsertConversationExternalCliSession({
+      conversationId: 'conv-watermark',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-wm-1',
+      title: 'Claude turn 3',
+      syncedThroughMessageSeq: 5
+    })
+    expect(advancedClaude.syncedThroughMessageSeq).toBe(5)
+    expect(
+      (await getExternalCliSessionForConversation('conv-watermark', 'codex'))
+        ?.syncedThroughMessageSeq
+    ).toBe(3)
+
+    // Rotating to a brand-new nativeSessionId without a new watermark resets it to null.
+    const rotated = await upsertConversationExternalCliSession({
+      conversationId: 'conv-watermark',
+      provider: 'claude',
+      projectRoot: '/projects/repo',
+      nativeSessionId: 'claude-wm-fresh-2',
+      title: 'Fresh context'
+    })
+    expect(rotated.syncedThroughMessageSeq).toBeNull()
+  })
 })

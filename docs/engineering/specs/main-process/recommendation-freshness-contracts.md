@@ -86,9 +86,12 @@ touching recommendation cache invalidation. Introduced by 08-06-reco-item-freshn
   advance without invalidating recommendations or burning either throttle. See
   [index-commit-refresh-contracts.md](index-commit-refresh-contracts.md).
 - **Candidate-shape cache versions.** Persisted keys begin with `reco-v<schemaVersion>` (currently
-  4), followed by local date/hour/minute, time-source availability, source-app identity, semantic
-  settings and pin signature. A different app or clock window must not reuse learned-scene recall.
-  Clipboard, selection and transient system-state effects remain per-request and idempotent.
+  5), followed by local date/hour/minute, time-source availability, source-app identity, semantic
+  settings, pin signature, and app-prior signature (`catalogVersion`, region mix, persona vector,
+  `priorEnabled`). A different app, clock window, catalog version, or ranking profile must not reuse
+  cached recommendations, and `subscribeAppPriorCatalogChanges` invalidates cache immediately on
+  catalog hot-updates. Clipboard, selection and transient system-state effects remain per-request
+  and idempotent.
 - **Evidence must be verifiable or absent.** `meta.recommendation.evidence` carries only
   facts the DB actually holds (`executeCount`, `lastExecutedAt`, `lastActiveAt`, `installedAt`,
   `peakHourRange`, `yesterday`, `sourceApp`). Counts and dates are validated and omitted when
@@ -183,11 +186,23 @@ touching recommendation cache invalidation. Introduced by 08-06-reco-item-freshn
   dimensions arrive first, so dedupe keeps an existing destination's evidence rather than replacing
   it with an empty row. Their final position follows the same ranking as every other candidate;
   a suggested setting in the first five remains a suggestion, never a fabricated habit.
-- **The default priority is small and bounded.** Only unused host-nominated destinations receive
-  the 5e3 term, above the 1e3 cold-start catalogue band and below established dated behaviour and
-  pin priority. Volatile context and novelty retain their own precedence; do not promise an absolute
-  ordering against every old aggregate. Execution uses the existing destination provider and
-  navigation service, including accepted-execution recording, not a new recommendation-only route.
+- **The default priority is small and bounded.** Cold-start ordering uses an experience-first prior
+  band (`COLD_START_BASE_SCORE = 1,000`, `COLD_START_PRIOR_SPAN = 7,500`, plus a `0..100`
+  monotonic `installedAt` tie-break) with `RECOMMENDATION_CACHE_SCHEMA_VERSION = 5`: high-prior
+  installed staples (`priorScore >= 55`) score in `[5,125..8,600]` and lead the 5-tile `habitual`
+  hero grid with a top-5 category diversity cap (at most 1 `browser` and at most 2 items per any
+  other primary category; overflow stays ranked right after slot 5); unused host-nominated
+  destinations keep `BUILTIN_DESTINATION_SCORE_MAX = 5,000` (`5e3`), sitting right behind high-prior
+  installed staples and above low-prior/unranked cold-start apps (`[1,000..4,999]`, with unranked
+  apps in `[1,000..1,100]` ordered by `installedAt`). All cold-start bands (`[1,000..8,600]`) stay
+  strictly below any real dated behaviour (`>= 82,000` on first execution) and the pinned partition,
+  and strictly preserve zero fabricated evidence (`source: 'cold-start'`, `usageStats:
+  EMPTY_USAGE_STATS`, never fake `executeCount`/`lastExecutedAt`/`frequent`). Setting
+  `TUFF_APP_PRIOR_RANKING_ENABLED=0` (or `priorEnabled: false`) degrades cold-start cleanly to pure
+  `installedAt` descending (`1,000 - index`) below `5,000`. Volatile context and novelty retain
+  their own precedence; do not promise an absolute ordering against every old aggregate. Execution
+  uses the existing destination provider and navigation service, including accepted-execution
+  recording, not a new recommendation-only route.
 - **A post-notification consumer read must not regress to an older aggregate.** The
   `usageChanged` payload's `executeCount` is the committed epoch fact. A consumer that
   re-reads the richer aggregate right after that notification passes it as a floor

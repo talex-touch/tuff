@@ -129,8 +129,21 @@ vi.mock('./item-rebuilder', () => ({
 }))
 
 import {
+  createBuiltinAppPriorCatalogPack,
+  replaceActiveAppPriorCatalogRegistry,
+  resetActiveAppPriorCatalogRegistry,
+  type UserRankingContext
+} from '@talex-touch/utils/search'
+import { APP_DESTINATION_PROVIDER_ID } from '../../../../../shared/app-destinations'
+import {
+  BUILTIN_DESTINATION_SCORE_MAX,
+  collectColdStartRecommendations,
+  EMPTY_USAGE_STATS
+} from './recommendation-catalog-candidates'
+import {
   calculateNoveltyFactor,
   COLD_START_BASE_SCORE,
+  COLD_START_PRIOR_SPAN,
   RecommendationEngine
 } from './recommendation-engine'
 import type { UsageBehaviorRow } from '../usage-utils'
@@ -4592,5 +4605,744 @@ describe('RecommendationEngine newly added files', () => {
         4
       )
     ).resolves.toEqual([])
+  })
+})
+
+describe('RecommendationEngine experience-first cold-start prior grid', () => {
+  const originalPriorEnv = process.env.TUFF_APP_PRIOR_RANKING_ENABLED
+
+  const realisticApps = [
+    {
+      id: 1,
+      path: '/Applications/WeChat.app',
+      name: 'WeChat',
+      bundleId: 'com.tencent.xinWeChat',
+      installedAgoMs: 120 * DAY_MS
+    },
+    {
+      id: 2,
+      path: '/Applications/QQ.app',
+      name: 'QQ',
+      bundleId: 'com.tencent.qq',
+      installedAgoMs: 118 * DAY_MS
+    },
+    {
+      id: 3,
+      path: '/Applications/Lark.app',
+      name: 'Feishu',
+      bundleId: 'com.electron.lark',
+      installedAgoMs: 115 * DAY_MS
+    },
+    {
+      id: 4,
+      path: '/Applications/wpsoffice.app',
+      name: 'WPS Office',
+      bundleId: 'com.kingsoft.wpsoffice.mac',
+      installedAgoMs: 112 * DAY_MS
+    },
+    {
+      id: 5,
+      path: '/Applications/Google Chrome.app',
+      name: 'Google Chrome',
+      bundleId: 'com.google.Chrome',
+      installedAgoMs: 110 * DAY_MS
+    },
+    {
+      id: 6,
+      path: '/Applications/Visual Studio Code.app',
+      name: 'Visual Studio Code',
+      bundleId: 'com.microsoft.VSCode',
+      installedAgoMs: 108 * DAY_MS
+    },
+    {
+      id: 7,
+      path: '/Applications/Cursor.app',
+      name: 'Cursor',
+      bundleId: 'com.todesktop.230313mzl4w4u92',
+      installedAgoMs: 105 * DAY_MS
+    },
+    {
+      id: 8,
+      path: '/Applications/iTerm.app',
+      name: 'iTerm',
+      bundleId: 'com.googlecode.iterm2',
+      installedAgoMs: 103 * DAY_MS
+    },
+    {
+      id: 9,
+      path: '/Applications/Slack.app',
+      name: 'Slack',
+      bundleId: 'com.tinyspeck.slackmacgap',
+      installedAgoMs: 100 * DAY_MS
+    },
+    {
+      id: 10,
+      path: '/Applications/Figma.app',
+      name: 'Figma',
+      bundleId: 'com.figma.Desktop',
+      installedAgoMs: 98 * DAY_MS
+    },
+    {
+      id: 11,
+      path: '/Applications/Adobe Photoshop 2026.app',
+      name: 'Adobe Photoshop',
+      bundleId: 'com.adobe.Photoshop',
+      installedAgoMs: 96 * DAY_MS
+    },
+    {
+      id: 12,
+      path: '/Applications/Notion.app',
+      name: 'Notion',
+      bundleId: 'notion.id',
+      installedAgoMs: 94 * DAY_MS
+    }
+  ]
+
+  function buildRealisticCatalog(
+    entries: Array<{
+      id: number
+      path: string
+      name?: string
+      bundleId?: string
+      indexedAgoMs?: number
+      installedAgoMs: number
+    }>
+  ) {
+    const apps = entries.map((entry) => ({
+      ...createCatalogApp(entry.path, entry.indexedAgoMs ?? 60 * DAY_MS, entry.id),
+      ...(entry.name ? { name: entry.name, displayName: entry.name } : {})
+    }))
+    const installedAgoById: Record<number, number> = {}
+    const identityById: Record<number, { bundleId?: string }> = {}
+    for (const entry of entries) {
+      installedAgoById[entry.id] = entry.installedAgoMs
+      if (entry.bundleId) {
+        identityById[entry.id] = { bundleId: entry.bundleId }
+      }
+    }
+    return createCatalogDbUtils(apps, installedAgoById, identityById)
+  }
+
+  afterEach(() => {
+    resetActiveAppPriorCatalogRegistry()
+    if (originalPriorEnv === undefined) {
+      delete process.env.TUFF_APP_PRIOR_RANKING_ENABLED
+    } else {
+      process.env.TUFF_APP_PRIOR_RANKING_ENABLED = originalPriorEnv
+    }
+    vi.clearAllMocks()
+  })
+
+  it('produces distinct intuitive 5-tile cold-start grids for CN+general, US+developer, and US+designer', async () => {
+    const catalog = buildRealisticCatalog(realisticApps)
+    const createEngineForProfile = (profile: UserRankingContext) => {
+      const engine = new RecommendationEngine(createDbUtils() as never, catalog as never)
+      stubDimensions(engine, {
+        getCandidates: vi.fn(async () => ({ items: [], perf: candidatePerf(0, 0) }))
+      })
+      engine.setPriorContextResolver(() => profile)
+      return engine
+    }
+
+    const cnGeneral = createEngineForProfile({
+      platform: 'darwin',
+      regions: { CN: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    })
+    const usDeveloper = createEngineForProfile({
+      platform: 'darwin',
+      regions: { US_GLOBAL: 1 },
+      personas: { developer: 0.85, general: 0.15 },
+      priorEnabled: true
+    })
+    const usDesigner = createEngineForProfile({
+      platform: 'darwin',
+      regions: { US_GLOBAL: 1 },
+      personas: { designer: 0.85, general: 0.15 },
+      priorEnabled: true
+    })
+
+    const [cnResult, devResult, designResult] = await Promise.all([
+      cnGeneral.recommend({ limit: 5 }),
+      usDeveloper.recommend({ limit: 5 }),
+      usDesigner.recommend({ limit: 5 })
+    ])
+
+    const cnTop5 = cnResult.items.map((item) => item.id)
+    const devTop5 = devResult.items.map((item) => item.id)
+    const designTop5 = designResult.items.map((item) => item.id)
+
+    expect(cnTop5).toHaveLength(5)
+    expect(devTop5).toHaveLength(5)
+    expect(designTop5).toHaveLength(5)
+
+    // CN + general surfaces WeChat, WPS Office, QQ, and Chrome in the hero grid.
+    expect(cnTop5).toContain('/Applications/WeChat.app')
+    expect(cnTop5).toContain('/Applications/wpsoffice.app')
+    expect(cnTop5).toContain('/Applications/Google Chrome.app')
+    expect(cnTop5).not.toContain('/Applications/Cursor.app')
+
+    // US + developer surfaces VS Code, Cursor, Slack, and Chrome in the hero grid.
+    expect(devTop5).toContain('/Applications/Visual Studio Code.app')
+    expect(devTop5).toContain('/Applications/Cursor.app')
+    expect(devTop5).toContain('/Applications/Slack.app')
+    expect(devTop5).not.toContain('/Applications/WeChat.app')
+
+    // US + designer surfaces Photoshop and Figma in the hero grid.
+    expect(designTop5).toContain('/Applications/Adobe Photoshop 2026.app')
+    expect(designTop5).toContain('/Applications/Figma.app')
+    expect(designTop5).not.toContain('/Applications/WeChat.app')
+
+    // All three profiles produce distinct grids with scores bounded inside [5_125 .. 8_600].
+    expect(cnTop5).not.toEqual(devTop5)
+    expect(devTop5).not.toEqual(designTop5)
+    expect(cnTop5).not.toEqual(designTop5)
+    expect(COLD_START_PRIOR_SPAN).toBe(7_500)
+    for (const item of [...cnResult.items, ...devResult.items, ...designResult.items]) {
+      expect(item.scoring?.final).toBeGreaterThanOrEqual(5_125)
+      expect(item.scoring?.final).toBeLessThanOrEqual(8_600)
+      expect(item.meta?.recommendation?.source).toBe('cold-start')
+    }
+
+    cnGeneral.stopBackgroundRefresh()
+    usDeveloper.stopBackgroundRefresh()
+    usDesigner.stopBackgroundRefresh()
+  })
+
+  it('caps top-5 cold-start slots to at most 1 browser and 2 per category while retaining overflow after slot 5', async () => {
+    const browserPaths = new Set([
+      '/Applications/Google Chrome.app',
+      '/Applications/Safari.app',
+      '/Applications/Microsoft Edge.app',
+      '/Applications/Firefox.app',
+      '/Applications/Arc.app'
+    ])
+    const imPaths = new Set([
+      '/Applications/WeChat.app',
+      '/Applications/QQ.app',
+      '/Applications/Lark.app',
+      '/Applications/DingTalk.app'
+    ])
+
+    const catalog = buildRealisticCatalog([
+      {
+        id: 1,
+        path: '/Applications/Google Chrome.app',
+        name: 'Google Chrome',
+        bundleId: 'com.google.Chrome',
+        installedAgoMs: 90 * DAY_MS
+      },
+      {
+        id: 2,
+        path: '/Applications/Safari.app',
+        name: 'Safari',
+        bundleId: 'com.apple.Safari',
+        installedAgoMs: 89 * DAY_MS
+      },
+      {
+        id: 3,
+        path: '/Applications/Microsoft Edge.app',
+        name: 'Microsoft Edge',
+        bundleId: 'com.microsoft.edgemac',
+        installedAgoMs: 88 * DAY_MS
+      },
+      {
+        id: 4,
+        path: '/Applications/Firefox.app',
+        name: 'Firefox',
+        bundleId: 'org.mozilla.firefox',
+        installedAgoMs: 87 * DAY_MS
+      },
+      {
+        id: 5,
+        path: '/Applications/Arc.app',
+        name: 'Arc',
+        bundleId: 'company.thebrowser.Browser',
+        installedAgoMs: 86 * DAY_MS
+      },
+      {
+        id: 6,
+        path: '/Applications/WeChat.app',
+        name: 'WeChat',
+        bundleId: 'com.tencent.xinWeChat',
+        installedAgoMs: 85 * DAY_MS
+      },
+      {
+        id: 7,
+        path: '/Applications/QQ.app',
+        name: 'QQ',
+        bundleId: 'com.tencent.qq',
+        installedAgoMs: 84 * DAY_MS
+      },
+      {
+        id: 8,
+        path: '/Applications/Lark.app',
+        name: 'Feishu',
+        bundleId: 'com.electron.lark',
+        installedAgoMs: 83 * DAY_MS
+      },
+      {
+        id: 9,
+        path: '/Applications/DingTalk.app',
+        name: 'DingTalk',
+        bundleId: 'com.alibaba.DingTalkMac',
+        installedAgoMs: 82 * DAY_MS
+      },
+      {
+        id: 10,
+        path: '/Applications/Visual Studio Code.app',
+        name: 'Visual Studio Code',
+        bundleId: 'com.microsoft.VSCode',
+        installedAgoMs: 81 * DAY_MS
+      },
+      {
+        id: 11,
+        path: '/Applications/Figma.app',
+        name: 'Figma',
+        bundleId: 'com.figma.Desktop',
+        installedAgoMs: 80 * DAY_MS
+      }
+    ])
+
+    const engine = new RecommendationEngine(createDbUtils() as never, catalog as never)
+    stubDimensions(engine, {
+      getCandidates: vi.fn(async () => ({ items: [], perf: candidatePerf(0, 0) }))
+    })
+    engine.setPriorContextResolver(() => ({
+      platform: 'darwin',
+      regions: { CN: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    }))
+
+    const result = await engine.recommend({ limit: 11 })
+    const top5Ids = result.items.slice(0, 5).map((item) => item.id)
+    const overflowIds = result.items.slice(5).map((item) => item.id)
+
+    expect(top5Ids.filter((id) => browserPaths.has(id))).toHaveLength(1)
+    expect(top5Ids.filter((id) => imPaths.has(id)).length).toBeLessThanOrEqual(2)
+    // Overflow browsers are never dropped — they sit cleanly after slot 5.
+    expect(overflowIds.filter((id) => browserPaths.has(id))).toHaveLength(4)
+    expect(result.items).toHaveLength(11)
+
+    engine.stopBackgroundRefresh()
+  })
+
+  it('places high-prior installed apps above default settings (5000) while keeping unranked apps below default settings in installedAt order', async () => {
+    const catalog = buildRealisticCatalog([
+      {
+        id: 1,
+        path: '/Applications/WeChat.app',
+        name: 'WeChat',
+        bundleId: 'com.tencent.xinWeChat',
+        indexedAgoMs: 60 * DAY_MS,
+        installedAgoMs: 200 * DAY_MS
+      },
+      {
+        id: 2,
+        path: '/Applications/Google Chrome.app',
+        name: 'Google Chrome',
+        bundleId: 'com.google.Chrome',
+        indexedAgoMs: 60 * DAY_MS,
+        installedAgoMs: 180 * DAY_MS
+      },
+      {
+        id: 3,
+        path: '/Applications/Visual Studio Code.app',
+        name: 'Visual Studio Code',
+        bundleId: 'com.microsoft.VSCode',
+        indexedAgoMs: 60 * DAY_MS,
+        installedAgoMs: 150 * DAY_MS
+      },
+      // Discriminating unranked pair: ctime and installedAt point opposite ways.
+      {
+        id: 4,
+        path: '/Applications/UnrankedOlderInstall.app',
+        name: 'UnrankedOlderInstall',
+        indexedAgoMs: 30 * DAY_MS,
+        installedAgoMs: 400 * DAY_MS
+      },
+      {
+        id: 5,
+        path: '/Applications/UnrankedNewerInstall.app',
+        name: 'UnrankedNewerInstall',
+        indexedAgoMs: 30 * DAY_MS + 1,
+        installedAgoMs: 20 * DAY_MS
+      }
+    ])
+
+    const engine = new RecommendationEngine(createDbUtils() as never, catalog as never)
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      contextProvider: {
+        getCurrentContext: vi.fn(async () => morningContext),
+        generateCacheKey: () => 'cold-start-settings-key'
+      },
+      scheduleTrendBackfill: vi.fn(),
+      getPinnedItems: vi.fn(async () => []),
+      getFrequentItems: vi.fn(async () => []),
+      getRecentItems: vi.fn(async () => []),
+      getTimeBasedTopItems: vi.fn(async () => []),
+      getTrendingItems: vi.fn(async () => ({
+        items: [],
+        perf: { durationMs: 0, rowCount: 0, ready: true }
+      })),
+      getPluginCandidates: vi.fn(async () => []),
+      getNewlyInstalledItems: vi.fn(async () => []),
+      getNewlyAddedFileItems: vi.fn(async () => [])
+    })
+    engine.setPriorContextResolver(() => ({
+      platform: 'darwin',
+      regions: { CN: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    }))
+
+    const result = await engine.recommend({ limit: 10 })
+    const ids = result.items.map((item) => item.id)
+
+    const highPriorIndices = [
+      ids.indexOf('/Applications/WeChat.app'),
+      ids.indexOf('/Applications/Google Chrome.app'),
+      ids.indexOf('/Applications/Visual Studio Code.app')
+    ]
+    const settingItems = result.items.filter(
+      (item) => item.source.id === APP_DESTINATION_PROVIDER_ID
+    )
+    const settingIndices = settingItems.map((item) => ids.indexOf(item.id))
+    const newerUnrankedIdx = ids.indexOf('/Applications/UnrankedNewerInstall.app')
+    const olderUnrankedIdx = ids.indexOf('/Applications/UnrankedOlderInstall.app')
+
+    expect(settingItems).toHaveLength(3)
+    expect(Math.max(...highPriorIndices)).toBeLessThan(Math.min(...settingIndices))
+    expect(Math.max(...settingIndices)).toBeLessThan(newerUnrankedIdx)
+    expect(newerUnrankedIdx).toBeLessThan(olderUnrankedIdx)
+
+    for (const idx of highPriorIndices) {
+      expect(result.items[idx]!.scoring?.final).toBeGreaterThan(BUILTIN_DESTINATION_SCORE_MAX)
+    }
+    for (const idx of [newerUnrankedIdx, olderUnrankedIdx]) {
+      expect(result.items[idx]!.scoring?.final).toBeGreaterThanOrEqual(COLD_START_BASE_SCORE)
+      expect(result.items[idx]!.scoring?.final).toBeLessThan(BUILTIN_DESTINATION_SCORE_MAX)
+    }
+
+    // With 12 high-prior apps and limit=10, hero slots 0..4 are all high-prior apps while all 3
+    // default host settings remain reachable in the proposed list (never displaced off the bottom).
+    const fullCatalog = buildRealisticCatalog(realisticApps)
+    const fullEngine = new RecommendationEngine(createDbUtils() as never, fullCatalog as never)
+    Object.assign(fullEngine as unknown as Record<string, unknown>, {
+      contextProvider: {
+        getCurrentContext: vi.fn(async () => morningContext),
+        generateCacheKey: () => 'cold-start-full-settings-key'
+      },
+      scheduleTrendBackfill: vi.fn(),
+      getPinnedItems: vi.fn(async () => []),
+      getFrequentItems: vi.fn(async () => []),
+      getRecentItems: vi.fn(async () => []),
+      getTimeBasedTopItems: vi.fn(async () => []),
+      getTrendingItems: vi.fn(async () => ({
+        items: [],
+        perf: { durationMs: 0, rowCount: 0, ready: true }
+      })),
+      getPluginCandidates: vi.fn(async () => []),
+      getNewlyInstalledItems: vi.fn(async () => []),
+      getNewlyAddedFileItems: vi.fn(async () => [])
+    })
+    fullEngine.setPriorContextResolver(() => ({
+      platform: 'darwin',
+      regions: { CN: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    }))
+
+    const fullResult10 = await fullEngine.recommend({ limit: 10 })
+    expect(fullResult10.items).toHaveLength(10)
+    expect(fullResult10.items.slice(0, 5).every((item) => item.source.id === 'app-provider')).toBe(
+      true
+    )
+    expect(
+      fullResult10.items.slice(5).filter((item) => item.source.id === APP_DESTINATION_PROVIDER_ID)
+    ).toHaveLength(3)
+
+    const fullResult5 = await fullEngine.recommend({ limit: 5, forceRefresh: true })
+    expect(fullResult5.items).toHaveLength(5)
+    expect(fullResult5.items.every((item) => item.source.id === 'app-provider')).toBe(true)
+
+    fullEngine.stopBackgroundRefresh()
+    engine.stopBackgroundRefresh()
+  })
+
+  it('lets a single real execution (>= 82000) immediately overtake all cold-start prior apps', async () => {
+    const dbUtils = createDbUtils()
+    const telegramPath = '/Applications/Telegram.app'
+    const now = Date.now()
+    const telegramUsage = createUsageStats(telegramPath, {
+      executeCount: 1,
+      lastExecuted: new Date(now - 5 * 60 * 1000)
+    })
+    dbUtils.getUsageBehaviorBatch = vi.fn(
+      async (keys: Array<{ sourceId: string; itemId: string }>) =>
+        keys.map((key) =>
+          key.itemId === telegramPath
+            ? {
+                ...createBehaviorRow(telegramPath, {
+                  executeCount: 1,
+                  executeCount30: 1,
+                  executeCount7: 1,
+                  activeDays30: 1,
+                  decayedExecuteScore30: 1,
+                  lastExecutedAt: now - 5 * 60 * 1000
+                }),
+                sourceId: key.sourceId
+              }
+            : { ...createBehaviorRow(key.itemId), sourceId: key.sourceId }
+        )
+    )
+
+    const catalog = buildRealisticCatalog([
+      ...realisticApps,
+      {
+        id: 99,
+        path: telegramPath,
+        name: 'Telegram',
+        bundleId: 'ru.keepcoder.Telegram',
+        installedAgoMs: 120 * DAY_MS
+      }
+    ])
+
+    const engine = new RecommendationEngine(dbUtils as never, catalog as never)
+    Object.assign(engine as unknown as Record<string, unknown>, {
+      contextProvider: {
+        getCurrentContext: vi.fn(async () => morningContext),
+        generateCacheKey: () => 'single-exec-overtake-key'
+      },
+      scheduleTrendBackfill: vi.fn(),
+      getPinnedItems: vi.fn(async () => []),
+      getFrequentItems: vi.fn(async () => [
+        {
+          sourceId: 'app-provider',
+          itemId: telegramPath,
+          sourceType: 'application',
+          usageStats: telegramUsage
+        }
+      ]),
+      getRecentItems: vi.fn(async () => [
+        {
+          sourceId: 'app-provider',
+          itemId: telegramPath,
+          sourceType: 'application',
+          usageStats: telegramUsage
+        }
+      ]),
+      getTimeBasedTopItems: vi.fn(async () => []),
+      getTrendingItems: vi.fn(async () => ({
+        items: [],
+        perf: { durationMs: 0, rowCount: 0, ready: true }
+      })),
+      getPluginCandidates: vi.fn(async () => []),
+      getNewlyInstalledItems: vi.fn(async () => []),
+      getNewlyAddedFileItems: vi.fn(async () => [])
+    })
+    engine.setPriorContextResolver(() => ({
+      platform: 'darwin',
+      regions: { CN: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    }))
+
+    const result = await engine.recommend({ limit: 8 })
+
+    expect(result.items[0]?.id).toBe(telegramPath)
+    expect(result.items[0]?.scoring?.final).toBeGreaterThanOrEqual(82_000)
+
+    const coldStartApps = result.items.filter(
+      (item) =>
+        item.source.id === 'app-provider' && item.meta?.recommendation?.source === 'cold-start'
+    )
+    expect(coldStartApps.length).toBeGreaterThanOrEqual(4)
+    for (const app of coldStartApps) {
+      expect(app.scoring?.final).toBeLessThan(result.items[0]!.scoring!.final!)
+      expect(app.scoring?.final).toBeLessThanOrEqual(8_600)
+    }
+
+    engine.stopBackgroundRefresh()
+  })
+
+  it('strictly preserves zero fabricated evidence on cold-start prior candidates', async () => {
+    const catalog = buildRealisticCatalog(realisticApps.slice(0, 6))
+    const capturedScored: ScoredItem[] = []
+    const fakeRebuilder = {
+      rebuildItems: vi.fn(async (items: ScoredItem[]) => {
+        capturedScored.push(...items)
+        return items.map((item) => ({
+          id: item.itemId,
+          source: { id: item.sourceId, type: 'application', name: item.sourceId },
+          kind: 'app' as const,
+          render: { mode: 'default' as const, basic: { title: item.itemId } },
+          scoring: { final: item.score },
+          meta: { recommendation: { source: item.source, score: item.score } }
+        }))
+      })
+    }
+
+    const items = await collectColdStartRecommendations(
+      catalog as never,
+      fakeRebuilder as never,
+      5,
+      { debug: vi.fn(), warn: vi.fn() },
+      undefined,
+      {
+        rankingContext: {
+          platform: 'darwin',
+          regions: { CN: 1 },
+          personas: { general: 1 },
+          priorEnabled: true
+        }
+      }
+    )
+
+    expect(items).toHaveLength(5)
+    expect(capturedScored.length).toBeGreaterThanOrEqual(5)
+    for (const candidate of capturedScored) {
+      expect(candidate.source).toBe('cold-start')
+      expect(candidate.usageStats).toBe(EMPTY_USAGE_STATS)
+      expect(candidate.usageStats.executeCount).toBe(0)
+      expect(candidate.usageStats.lastExecuted).toBeNull()
+      expect(candidate.behavior).toBeUndefined()
+      expect(candidate.firstSeenAt).toBeUndefined()
+      expect(candidate.lastActiveAt).toBeUndefined()
+    }
+    for (const item of items) {
+      expect(item.meta?.recommendation?.source).toBe('cold-start')
+      expect(item.meta?.recommendation?.evidence).toBeUndefined()
+    }
+  })
+
+  it('respects TUFF_APP_PRIOR_RANKING_ENABLED=0 kill switch and falls back to installedAt descending below settings', async () => {
+    process.env.TUFF_APP_PRIOR_RANKING_ENABLED = '0'
+
+    const catalog = buildRealisticCatalog([
+      {
+        id: 1,
+        path: '/Applications/Google Chrome.app',
+        name: 'Google Chrome',
+        bundleId: 'com.google.Chrome',
+        installedAgoMs: 300 * DAY_MS
+      },
+      {
+        id: 2,
+        path: '/Applications/UnrankedFresh.app',
+        name: 'UnrankedFresh',
+        installedAgoMs: 15 * DAY_MS
+      }
+    ])
+
+    const engine = new RecommendationEngine(createDbUtils() as never, catalog as never)
+    stubDimensions(engine, {
+      getCandidates: vi.fn(async () => ({ items: [], perf: candidatePerf(0, 0) }))
+    })
+
+    const result = await engine.recommend({ limit: 5 })
+
+    expect(result.items.map((item) => item.id)).toEqual([
+      '/Applications/UnrankedFresh.app',
+      '/Applications/Google Chrome.app'
+    ])
+    expect(result.items[0]?.scoring?.final).toBe(COLD_START_BASE_SCORE)
+    expect(result.items[1]?.scoring?.final).toBe(COLD_START_BASE_SCORE - 1)
+
+    engine.stopBackgroundRefresh()
+  })
+
+  it('uses schema v5 prior-aware cache keys and refreshes immediately on catalog hot-updates', async () => {
+    const { dbUtils, store } = createKeyedCacheStore()
+    const customBundle = 'com.example.hotupdate-hero'
+    const catalog = buildRealisticCatalog([
+      {
+        id: 1,
+        path: '/Applications/CustomHero.app',
+        name: 'CustomHero',
+        bundleId: customBundle,
+        installedAgoMs: 200 * DAY_MS
+      },
+      {
+        id: 2,
+        path: '/Applications/Notion.app',
+        name: 'Notion',
+        bundleId: 'notion.id',
+        installedAgoMs: 100 * DAY_MS
+      }
+    ])
+
+    const engine = new RecommendationEngine(dbUtils as never, catalog as never)
+    stubDimensions(engine, {
+      getCandidates: vi.fn(async () => ({ items: [], perf: candidatePerf(0, 0) }))
+    })
+    engine.setPriorContextResolver(() => ({
+      platform: 'darwin',
+      regions: { US_GLOBAL: 1 },
+      personas: { general: 1 },
+      priorEnabled: true
+    }))
+
+    const beforeHotSwap = await engine.recommend({ limit: 5 })
+    expect(beforeHotSwap.items[0]?.id).toBe('/Applications/Notion.app')
+
+    // Cache key uses schema v5 and encodes the prior signature.
+    const cacheKey = (
+      engine as unknown as {
+        buildRecommendationCacheKey: (
+          context: ContextSignal,
+          settings: {
+            localVectorEnabled: boolean
+            aiEmbeddingEnabled: boolean
+            aiRerankEnabled: boolean
+          },
+          pinSig: string
+        ) => string
+      }
+    ).buildRecommendationCacheKey(
+      morningContext,
+      { localVectorEnabled: true, aiEmbeddingEnabled: false, aiRerankEnabled: false },
+      ''
+    )
+    expect(cacheKey.startsWith('reco-v5|')).toBe(true)
+    expect(cacheKey).toContain('|prior:v')
+    expect(store.size).toBe(0) // fallback-only path caches in memory
+
+    // Hot-swap catalog to elevate CustomHero above Notion — subscription invalidates cache automatically.
+    const builtin = createBuiltinAppPriorCatalogPack()
+    replaceActiveAppPriorCatalogRegistry(
+      {
+        ...builtin,
+        catalogVersion: builtin.catalogVersion + 1,
+        entries: [
+          ...builtin.entries,
+          {
+            id: 'app.office.custom_hero',
+            canonicalName: 'CustomHero',
+            categories: ['office.notes'],
+            identifiers: {
+              darwin: { bundleIds: [customBundle], appNames: ['CustomHero.app'] },
+              commonNeedles: ['customhero']
+            },
+            aliases: { common: ['customhero'] },
+            weights: {
+              globalBase: 99,
+              platforms: { darwin: 99 },
+              regions: { US_GLOBAL: 99, GLOBAL: 99 },
+              personas: { general: 99 }
+            }
+          }
+        ]
+      },
+      'remote'
+    )
+
+    const afterHotSwap = await engine.recommend({ limit: 5 })
+    expect(afterHotSwap.fromCache).toBe(false)
+    expect(afterHotSwap.items[0]?.id).toBe('/Applications/CustomHero.app')
+
+    engine.stopBackgroundRefresh()
   })
 })

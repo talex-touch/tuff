@@ -4,6 +4,7 @@ import type HomeConversationStream from '../HomeConversationStream.vue'
 import type HomeEmptyHead from '../HomeEmptyHead.vue'
 import type HomeSendLiftOverlay from '../HomeSendLiftOverlay.vue'
 import type HomePet from '../pet/HomePet.vue'
+import { aggregateTurnMetrics } from '@talex-touch/intelligence-uikit/utils'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import { computed, nextTick, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,6 +20,7 @@ import { useShellRightSidebar } from '~/modules/layout/useShellRightSidebar'
 import { appSetting } from '~/modules/storage/app-storage'
 import { petEnabled } from '../pet/pet-settings'
 import { homeMessageContextKey } from './home-message-context'
+import { toTurnMetrics } from './turn-metrics-labels'
 import { useConversationRestore } from './useConversationRestore'
 import { useConversationTitle } from './useConversationTitle'
 import { useHomeAttachments } from './useHomeAttachments'
@@ -61,7 +63,7 @@ export interface UseHomePageControllerOptions {
  * orchestration bindings.
  */
 export function useHomePageController(options: UseHomePageControllerOptions) {
-  const { locale } = useI18n()
+  const { t, locale } = useI18n()
   const router = useRouter()
 
   const browserMode = ref<'browse' | 'ask'>('browse')
@@ -357,6 +359,21 @@ export function useHomePageController(options: UseHomePageControllerOptions) {
     }
   })
 
+  const telemetry = useHomeRunTelemetry({
+    messages,
+    isStreaming,
+    resolvedChoice: modelScope.resolvedChoice,
+    locale
+  })
+
+  const sessionMetrics = computed(() => aggregateTurnMetrics(messages.value))
+  const lastTurnMetrics = computed(() => toTurnMetrics(lastTurn.value, t))
+  const headerProjectName = computed(() => panels.currentProject.value?.name)
+  const headerRuntimeLabel = computed(() => externalCli.activeSchedulerName.value || undefined)
+  const headerModelLabel = computed(
+    () => lastTurn.value?.model || externalCli.composerPill.value?.label || undefined
+  )
+
   const pageActions = useHomePageActions({
     browserLanding: options.browserLanding,
     isHomeRoute,
@@ -374,18 +391,18 @@ export function useHomePageController(options: UseHomePageControllerOptions) {
     workspace,
     reportSubmitError,
     panelOpen: panels.panelOpen,
-    lastTurn,
+    projectName: headerProjectName,
+    sessionMetrics,
+    lastTurnMetrics,
+    contextOccupancyTokens: telemetry.contextOccupancyTokens,
+    contextWindowTokens: telemetry.contextWindowTokens,
+    contextShare: telemetry.contextShare,
+    runtimeLabel: headerRuntimeLabel,
+    modelLabel: headerModelLabel,
     messages,
     hasHistory: controls.hasHistory,
     branching: controls.branching,
     branchTo: controls.branchTo
-  })
-
-  const telemetry = useHomeRunTelemetry({
-    messages,
-    isStreaming,
-    resolvedChoice: modelScope.resolvedChoice,
-    locale
   })
 
   provide(homeMessageContextKey, {
@@ -496,6 +513,10 @@ export function useHomePageController(options: UseHomePageControllerOptions) {
     controls,
     pageActions,
     telemetry,
+    sessionMetrics,
+    lastTurnMetrics,
+    headerRuntimeLabel,
+    headerModelLabel,
     showTurnMetrics,
     isTurnFooterResting,
     sessionOrchestrationEnabled,

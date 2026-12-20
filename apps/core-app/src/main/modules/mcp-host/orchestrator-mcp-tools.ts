@@ -3,7 +3,7 @@
  * dispatcher contract, and `tuff://orchestration/guide` resource provider.
  *
  * Security invariants (see `session-orchestration-contracts.md` §4–§7):
- * - All 18 schemas are hand-written with `additionalProperties: false`.
+ * - All registered schemas are hand-written with `additionalProperties: false`.
  * - Caller identity (`callerSessionId`, `callerRunId`, `permissionCeiling`,
  *   `hopDepth`, `runGroupId`, `environmentId`) is derived EXCLUSIVELY from
  *   the verified per-session memory token; spoofed identity arguments are
@@ -22,6 +22,8 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationConfigureSessionRequest,
+  OrchestrationConfigureSessionResult,
   OrchestrationDelegateTaskRequest,
   OrchestrationDelegateTaskResult,
   OrchestrationGetCapabilitiesRequest,
@@ -29,12 +31,15 @@ import type {
   OrchestrationListBoardResult,
   OrchestrationListSessionsRequest,
   OrchestrationListSessionsResult,
+  OrchestrationListProjectsResult,
   OrchestrationPutArtifactRequest,
   OrchestrationPutArtifactResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
   OrchestrationReadSessionRequest,
   OrchestrationReadSessionResult,
+  OrchestrationSearchSessionsRequest,
+  OrchestrationSearchSessionsResult,
   OrchestrationScheduleCreateRequest,
   OrchestrationScheduleCreateResult,
   OrchestrationSendMode,
@@ -51,6 +56,8 @@ import type {
   OrchestrationTransferAction,
   OrchestrationTransferSessionRequest,
   OrchestrationTransferSessionResult,
+  OrchestrationWaitSessionRequest,
+  OrchestrationWaitSessionResult,
   OrchestrationUpdateBoardRequest,
   OrchestrationUpdateBoardResult,
   OrchestrationWithdrawInboxQuestionRequest,
@@ -91,6 +98,7 @@ const STABLE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
 const SPAWNABLE_ROLES = ['worker', 'peer'] as const
 const WORKER_ASK_TARGETS = ['parent', 'human'] as const
 const SESSION_READ_VIEWS = ['messages', 'activity'] as const
+const REASONING_EFFORTS = ['auto', 'low', 'medium', 'high', 'max'] as const
 
 const WORKTREE_SCHEMA: Record<string, unknown> = {
   oneOf: [
@@ -251,13 +259,29 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
     }
   },
   {
+    name: 'tuff_project_list',
+    description: 'List non-archived projects with their active managed session counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false
+    }
+  },
+  {
     name: 'tuff_session_list',
     description:
       'List visible managed sessions and tasks with state, bound executor, worktree branch, and pending inbox count.',
     inputSchema: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', description: 'Optional project id filter' },
+        projectId: {
+          type: ['string', 'null'],
+          description: 'Optional project id filter (pass null for unassigned sessions)'
+        },
+        allProjects: { type: 'boolean', description: 'Include sessions from every project' },
+        titleContains: { type: 'string', description: 'Case-insensitive title filter' },
+        includeSubagents: { type: 'boolean', description: 'Include worker and subagent sessions' },
+        cursor: { type: 'string', description: 'Opaque pagination cursor' },
         status: {
           type: 'string',
           enum: [...ORCHESTRATION_SESSION_STATES],
@@ -280,6 +304,26 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
     }
   },
   {
+    name: 'tuff_session_search',
+    description:
+      'Search active managed sessions by title, project, branch, and recent message text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query' },
+        projectId: {
+          type: ['string', 'null'],
+          description: 'Optional project id filter (pass null for unassigned sessions)'
+        },
+        allProjects: { type: 'boolean', description: 'Search every project' },
+        includeSubagents: { type: 'boolean', description: 'Include worker and subagent sessions' },
+        limit: { type: 'integer', minimum: 1, maximum: 50 }
+      },
+      required: ['query'],
+      additionalProperties: false
+    }
+  },
+  {
     name: 'tuff_session_read',
     description:
       'Read paginated messages or activity stream from a visible session, bounded to 64 KiB per chunk with cursor continuation.',
@@ -293,6 +337,9 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           description: 'Stream view to read ("messages" or "activity", default "messages")'
         },
         cursor: { type: 'string', description: 'Optional pagination cursor from a previous read' },
+        newestFirst: { type: 'boolean' },
+        beforePosition: { type: 'integer', minimum: 0 },
+        afterPosition: { type: 'integer', minimum: 0 },
         maxChars: {
           type: 'integer',
           minimum: 1,
@@ -322,12 +369,46 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           type: 'object',
           description: 'Optional JSON Schema requiring structured output on this turn'
         },
+        freshContext: {
+          type: 'boolean',
+          description: 'Start a fresh provider session for this turn'
+        },
         clientRequestId: {
           type: 'string',
           description: 'Optional idempotency key scoped to your session'
         }
       },
       required: ['sessionId', 'message'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_wait',
+    description: 'Wait for a target session run to settle without busy-polling from the caller.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        runId: { type: 'string' },
+        timeoutMs: { type: 'integer', minimum: 0, maximum: 30000 },
+        untilOutput: { type: 'boolean' }
+      },
+      required: ['sessionId'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'tuff_session_configure',
+    description:
+      'Read or update a session executor, model, and reasoning effort without changing its permission ceiling.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sessionId: { type: 'string' },
+        executorProfileId: { type: 'string' },
+        model: { type: ['string', 'null'] },
+        reasoningEffort: { type: 'string', enum: [...REASONING_EFFORTS] }
+      },
       additionalProperties: false
     }
   },
@@ -586,7 +667,7 @@ export const ORCHESTRATION_MCP_TOOL_NAMES: readonly string[] = ORCHESTRATION_MCP
  * T3-aligned minimal default orchestration surface exposed to models on `tools/list`.
  * Secondary tools (`tuff_session_submit_output`, `tuff_question_answer`,
  * `tuff_question_withdraw`, artifacts, advanced peer tools) are surfaced contextually
- * when relevant instead of dumping all 18 schemas into every turn.
+ * when relevant instead of dumping every schema into every turn.
  */
 export const ORCHESTRATION_CORE_TOOL_NAMES = [
   'tuff_orch_capabilities',
@@ -596,6 +677,34 @@ export const ORCHESTRATION_CORE_TOOL_NAMES = [
   'tuff_session_send',
   'tuff_worker_ask'
 ] as const
+
+export const ORCHESTRATION_CROSS_SESSION_TOOL_NAMES = [
+  'tuff_project_list',
+  'tuff_session_list',
+  'tuff_session_search',
+  'tuff_session_read',
+  'tuff_session_wait',
+  'tuff_session_configure'
+] as const
+
+export const ORCHESTRATION_ADVANCED_SESSION_TOOL_NAMES = [
+  'tuff_session_spawn',
+  'tuff_session_list',
+  'tuff_session_read',
+  'tuff_session_transfer',
+  'tuff_worktree_handoff'
+] as const
+
+const CROSS_SESSION_TOOL_NAME_SET: ReadonlySet<string> = new Set(
+  ORCHESTRATION_CROSS_SESSION_TOOL_NAMES
+)
+const ADVANCED_SESSION_TOOL_NAME_SET: ReadonlySet<string> = new Set(
+  ORCHESTRATION_ADVANCED_SESSION_TOOL_NAMES
+)
+const ROLE_RESTRICTED_TOOL_NAME_SET: ReadonlySet<string> = new Set([
+  ...ORCHESTRATION_CROSS_SESSION_TOOL_NAMES,
+  ...ORCHESTRATION_ADVANCED_SESSION_TOOL_NAMES
+])
 
 export interface OrchestrationToolExposureContext {
   /** Expose `tuff_session_submit_output` when active task declares `outputSchema`. */
@@ -608,9 +717,11 @@ export interface OrchestrationToolExposureContext {
   includeArtifacts?: boolean
   /** Expose advanced peer/worktree tools (`spawn`, `list`, `read`, `transfer`, `worktree_handoff`). */
   includeAdvancedSessionTools?: boolean
+  /** Expose cross-session discovery and control tools to leads, peers, or active orchestration. */
+  includeCrossSessionTools?: boolean
   /** Expose whiteboard tools (`tuff_board_read`, `tuff_board_update`) — hidden by default. */
   includeBoardTools?: boolean
-  /** Expose all 18 registered orchestration tool schemas. */
+  /** Expose all registered orchestration tool schemas. */
   includeAll?: boolean
 }
 
@@ -618,6 +729,26 @@ const ORCHESTRATION_TOOL_NAME_SET: ReadonlySet<string> = new Set(ORCHESTRATION_M
 
 export function isOrchestrationMcpTool(name: string): boolean {
   return ORCHESTRATION_TOOL_NAME_SET.has(name)
+}
+
+/**
+ * Enforces the same role-based exposure policy used by {@link selectOrchestrationMcpToolSpecs}
+ * on actual `tools/call` execution so `worker` tokens cannot bypass `tools/list` filtering and
+ * directly invoke lead/peer-only coordination tools.
+ */
+export function isOrchestrationToolAuthorizedForContext(
+  name: string,
+  context?: OrchestrationToolExposureContext | null
+): boolean {
+  if (!isOrchestrationMcpTool(name)) return false
+  if (context?.includeAll === true) return true
+  if (CROSS_SESSION_TOOL_NAME_SET.has(name)) {
+    return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+  }
+  if (ADVANCED_SESSION_TOOL_NAME_SET.has(name)) {
+    return Boolean(context?.includeAdvancedSessionTools)
+  }
+  return true
 }
 
 export function selectOrchestrationMcpToolSpecs(
@@ -641,11 +772,14 @@ export function selectOrchestrationMcpToolSpecs(
     allowed.add('tuff_artifact_get')
   }
   if (context?.includeAdvancedSessionTools) {
-    allowed.add('tuff_session_spawn')
-    allowed.add('tuff_session_list')
-    allowed.add('tuff_session_read')
-    allowed.add('tuff_session_transfer')
-    allowed.add('tuff_worktree_handoff')
+    for (const toolName of ORCHESTRATION_ADVANCED_SESSION_TOOL_NAMES) {
+      allowed.add(toolName)
+    }
+  }
+  if (context?.includeCrossSessionTools || context?.includeAdvancedSessionTools) {
+    for (const toolName of ORCHESTRATION_CROSS_SESSION_TOOL_NAMES) {
+      allowed.add(toolName)
+    }
   }
   if (context?.includeBoardTools) {
     allowed.add('tuff_board_read')
@@ -672,6 +806,7 @@ Resource URI: \`${ORCHESTRATION_GUIDE_RESOURCE_URI}\`
 4. **Human Inbox Separation**: Use \`tuff_worker_ask\` only for clarifying decisions (\`target: "human" | "parent"\`) and \`tuff_question_withdraw\` if no longer needed. High-risk \`permission_approval\` and \`budget_escalation\` items are strictly human-only via host UI.
 5. **Artifacts & Whiteboard Discipline**: Store large diffs, logs, or reports with \`tuff_artifact_put\` (<= 2 MiB, automatically redacted) and share \`artifactId\` references. Coordinate parallel branches with \`tuff_board_update\` (\`claimRepoBranch\` enforces exclusive write leases).
 6. **Structured Outputs**: When a task or turn specifies \`outputSchema\`, deliver the result via \`tuff_session_submit_output({ json })\` and resolve any field validation errors before finishing.
+7. **Cross-Space Coordination**: Lead and peer sessions may use \`tuff_project_list\`, \`tuff_session_list\`, \`tuff_session_search\`, \`tuff_session_read\`, \`tuff_session_wait\`, and \`tuff_session_configure\`. Set \`allProjects: true\` to search every project. Search omits workers by default, and \`freshContext: true\` starts the next send with a fresh provider context.
 `
 
 /**
@@ -706,6 +841,11 @@ export interface OrchestrationMcpDispatcher {
     signal: AbortSignal
   ) => Promise<OrchestrationCancelTaskResult>
 
+  listProjects?: (
+    caller: SessionTokenScope,
+    signal: AbortSignal
+  ) => Promise<OrchestrationListProjectsResult>
+
   spawnSession: (
     caller: SessionTokenScope,
     input: OrchestrationSpawnSessionRequest,
@@ -718,6 +858,12 @@ export interface OrchestrationMcpDispatcher {
     signal: AbortSignal
   ) => Promise<OrchestrationListSessionsResult>
 
+  searchSessions?: (
+    caller: SessionTokenScope,
+    input: OrchestrationSearchSessionsRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationSearchSessionsResult>
+
   readSession: (
     caller: SessionTokenScope,
     input: OrchestrationReadSessionRequest,
@@ -729,6 +875,18 @@ export interface OrchestrationMcpDispatcher {
     input: OrchestrationSendSessionRequest,
     signal: AbortSignal
   ) => Promise<OrchestrationSendSessionResult>
+
+  waitSession?: (
+    caller: SessionTokenScope,
+    input: OrchestrationWaitSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationWaitSessionResult>
+
+  configureSession?: (
+    caller: SessionTokenScope,
+    input: OrchestrationConfigureSessionRequest,
+    signal: AbortSignal
+  ) => Promise<OrchestrationConfigureSessionResult>
 
   submitOutput: (
     caller: SessionTokenScope,
@@ -1052,6 +1210,301 @@ function serializeOutcome(value: unknown, isError = false): McpCallOutcome {
   return { output: truncateOrchestratorOutput(text), isError }
 }
 
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+
+function alignPrefixLength(text: string, len: number): number {
+  let end = Math.max(0, Math.min(text.length, len))
+  if (
+    end > 0 &&
+    end < text.length &&
+    isHighSurrogate(text.charCodeAt(end - 1)) &&
+    isLowSurrogate(text.charCodeAt(end))
+  ) {
+    end -= 1
+  }
+  return end
+}
+
+function alignSuffixCut(text: string, cut: number): number {
+  let start = Math.max(0, Math.min(text.length, cut))
+  if (
+    start > 0 &&
+    start < text.length &&
+    isLowSurrogate(text.charCodeAt(start)) &&
+    isHighSurrogate(text.charCodeAt(start - 1))
+  ) {
+    start += 1
+  }
+  return start
+}
+
+/**
+ * Budgets a paginated `tuff_session_read` JSON response under `maxBytes` (default 64 KiB)
+ * BEFORE returning so the wire payload stays valid JSON with an accurate `nextCursor`
+ * derived from the actual delivered slice without splitting UTF-16 surrogate pairs.
+ */
+function serializeReadSessionOutcome(
+  result: OrchestrationReadSessionResult,
+  request: OrchestrationReadSessionRequest,
+  maxBytes: number = ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+): McpCallOutcome {
+  const initial = JSON.stringify(result, null, 2)
+  if (Buffer.byteLength(initial, 'utf8') <= maxBytes) {
+    return { output: initial, isError: false }
+  }
+
+  const content = result.content
+  const rawCursor = typeof request.cursor === 'string' ? request.cursor.trim() : ''
+  const reqBeforeMatch = /^before:(\d+)$/.exec(rawCursor)
+  const reqWindowMatch = /^window:(\d+):(\d+)$/.exec(rawCursor)
+  const resBeforeMatch =
+    typeof result.nextCursor === 'string' ? /^before:(\d+)$/.exec(result.nextCursor) : null
+  const resWindowMatch =
+    typeof result.nextCursor === 'string' ? /^window:(\d+):(\d+)$/.exec(result.nextCursor) : null
+
+  const isBackwardMode =
+    Boolean(resBeforeMatch) ||
+    Boolean(reqBeforeMatch) ||
+    (!rawCursor && request.beforePosition !== undefined && request.afterPosition === undefined)
+  const isBoundedWindowMode =
+    !isBackwardMode &&
+    (Boolean(resWindowMatch) ||
+      Boolean(reqWindowMatch) ||
+      (request.beforePosition !== undefined &&
+        (request.afterPosition !== undefined || rawCursor.length > 0)))
+
+  const buildCandidate = (keepLen: number): { json: string; bytes: number } => {
+    let trimmedContent: string
+    let nextCursor: string | null
+
+    if (isBackwardMode) {
+      const cut = alignSuffixCut(content, content.length - keepLen)
+      trimmedContent = content.slice(cut)
+      const originalStart = resBeforeMatch
+        ? Number.parseInt(resBeforeMatch[1]!, 10)
+        : Math.max(
+            0,
+            Math.min(
+              reqBeforeMatch
+                ? Number.parseInt(reqBeforeMatch[1]!, 10)
+                : (request.beforePosition ?? result.totalChars),
+              result.totalChars
+            ) - content.length
+          )
+      const adjustedStart = originalStart + cut
+      nextCursor = adjustedStart > 0 ? `before:${adjustedStart}` : null
+    } else if (isBoundedWindowMode) {
+      const alignedLen = alignPrefixLength(content, keepLen)
+      trimmedContent = content.slice(0, alignedLen)
+      const winEnd = resWindowMatch
+        ? Number.parseInt(resWindowMatch[2]!, 10)
+        : reqWindowMatch
+          ? Number.parseInt(reqWindowMatch[2]!, 10)
+          : Math.min(result.totalChars, request.beforePosition ?? result.totalChars)
+      const winStart = resWindowMatch
+        ? Math.max(0, Number.parseInt(resWindowMatch[1]!, 10) - content.length)
+        : Math.max(0, winEnd - content.length)
+      nextCursor = `window:${winStart + alignedLen}:${winEnd}`
+    } else {
+      const alignedLen = alignPrefixLength(content, keepLen)
+      trimmedContent = content.slice(0, alignedLen)
+      const resNumericCursor =
+        typeof result.nextCursor === 'string' && /^\d+$/.test(result.nextCursor)
+          ? Number.parseInt(result.nextCursor, 10)
+          : null
+      const reqNumericCursor = /^\d+$/.test(rawCursor) ? Number.parseInt(rawCursor, 10) : null
+      const startOffset =
+        resNumericCursor !== null
+          ? Math.max(0, resNumericCursor - content.length)
+          : reqNumericCursor !== null
+            ? Math.max(0, Math.min(result.totalChars, reqNumericCursor))
+            : request.afterPosition !== undefined
+              ? Math.max(0, Math.min(result.totalChars, request.afterPosition))
+              : 0
+      nextCursor = String(startOffset + alignedLen)
+    }
+
+    const candidate: OrchestrationReadSessionResult = {
+      ...result,
+      content: trimmedContent,
+      nextCursor,
+      truncated: true
+    }
+    const json = JSON.stringify(candidate, null, 2)
+    return { json, bytes: Buffer.byteLength(json, 'utf8') }
+  }
+
+  let low = 0
+  let high = content.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (buildCandidate(mid).bytes <= maxBytes) {
+      low = mid
+    } else {
+      high = mid - 1
+    }
+  }
+
+  let best = buildCandidate(low)
+  while (best.bytes > maxBytes && low > 0) {
+    low -= 1
+    best = buildCandidate(low)
+  }
+
+  return {
+    output: best.bytes <= maxBytes ? best.json : truncateOrchestratorOutput(best.json, maxBytes),
+    isError: false
+  }
+}
+
+function recomputeListNextCursor(
+  result: OrchestrationListSessionsResult,
+  keptCount: number,
+  requestCursor: string | undefined
+): string | null {
+  const originalCount = result.sessions.length
+  if (keptCount >= originalCount) {
+    return result.nextCursor ?? null
+  }
+  const droppedCount = originalCount - keptCount
+  const rawNext = typeof result.nextCursor === 'string' ? result.nextCursor.trim() : ''
+
+  const snapshotMatch = /^sl1:([^:]+):(\d+)$/.exec(rawNext)
+  if (snapshotMatch) {
+    const snapshotId = snapshotMatch[1]!
+    const origNextIndex = Number.parseInt(snapshotMatch[2]!, 10)
+    const adjustedIndex = Math.max(0, origNextIndex - droppedCount)
+    return `sl1:${snapshotId}:${adjustedIndex}`
+  }
+
+  if (/^\d+$/.test(rawNext)) {
+    const origNextOffset = Number.parseInt(rawNext, 10)
+    return String(Math.max(0, origNextOffset - droppedCount))
+  }
+
+  if (keptCount > 0) {
+    const lastKept = result.sessions[keptCount - 1]!
+    return `sk1:${lastKept.updatedAt}:${lastKept.sessionId}`
+  }
+
+  return requestCursor ?? (rawNext || null)
+}
+
+/**
+ * Budgets `tuff_session_list` under `maxBytes` (default 64 KiB) while preserving valid JSON
+ * and recomputing `nextCursor` from the sessions actually delivered.
+ */
+function serializeListSessionsOutcome(
+  result: OrchestrationListSessionsResult,
+  requestCursor: string | undefined,
+  maxBytes: number = ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+): McpCallOutcome {
+  const initial = JSON.stringify(result, null, 2)
+  if (Buffer.byteLength(initial, 'utf8') <= maxBytes) {
+    return { output: initial, isError: false }
+  }
+
+  // First try keeping all sessions and trimming tasks only so session pagination stays intact.
+  const allSessionsOnly = JSON.stringify({ ...result, tasks: [] }, null, 2)
+  if (Buffer.byteLength(allSessionsOnly, 'utf8') <= maxBytes) {
+    let low = 0
+    let high = result.tasks.length
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      const json = JSON.stringify({ ...result, tasks: result.tasks.slice(0, mid) }, null, 2)
+      if (Buffer.byteLength(json, 'utf8') <= maxBytes) {
+        low = mid
+      } else {
+        high = mid - 1
+      }
+    }
+    return {
+      output: JSON.stringify({ ...result, tasks: result.tasks.slice(0, low) }, null, 2),
+      isError: false
+    }
+  }
+
+  const buildSessionCandidate = (keptCount: number): { json: string; bytes: number } => {
+    const candidate: OrchestrationListSessionsResult = {
+      ...result,
+      sessions: result.sessions.slice(0, keptCount),
+      tasks: [],
+      nextCursor: recomputeListNextCursor(result, keptCount, requestCursor)
+    }
+    const json = JSON.stringify(candidate, null, 2)
+    return { json, bytes: Buffer.byteLength(json, 'utf8') }
+  }
+
+  let low = 0
+  let high = result.sessions.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (buildSessionCandidate(mid).bytes <= maxBytes) {
+      low = mid
+    } else {
+      high = mid - 1
+    }
+  }
+
+  let best = buildSessionCandidate(low)
+  while (best.bytes > maxBytes && low > 0) {
+    low -= 1
+    best = buildSessionCandidate(low)
+  }
+
+  return {
+    output: best.bytes <= maxBytes ? best.json : truncateOrchestratorOutput(best.json, maxBytes),
+    isError: false
+  }
+}
+
+/**
+ * Budgets `tuff_session_search` under `maxBytes` (default 64 KiB) while preserving valid JSON
+ * and marking `truncated: true` when matches must be trimmed.
+ */
+function serializeSearchSessionsOutcome(
+  result: OrchestrationSearchSessionsResult,
+  maxBytes: number = ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+): McpCallOutcome {
+  const initial = JSON.stringify(result, null, 2)
+  if (Buffer.byteLength(initial, 'utf8') <= maxBytes) {
+    return { output: initial, isError: false }
+  }
+
+  const buildCandidate = (keptCount: number): { json: string; bytes: number } => {
+    const candidate: OrchestrationSearchSessionsResult = {
+      ...result,
+      sessions: result.sessions.slice(0, keptCount),
+      truncated: true
+    }
+    const json = JSON.stringify(candidate, null, 2)
+    return { json, bytes: Buffer.byteLength(json, 'utf8') }
+  }
+
+  let low = 0
+  let high = result.sessions.length
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2)
+    if (buildCandidate(mid).bytes <= maxBytes) {
+      low = mid
+    } else {
+      high = mid - 1
+    }
+  }
+
+  let best = buildCandidate(low)
+  while (best.bytes > maxBytes && low > 0) {
+    low -= 1
+    best = buildCandidate(low)
+  }
+
+  return {
+    output: best.bytes <= maxBytes ? best.json : truncateOrchestratorOutput(best.json, maxBytes),
+    isError: false
+  }
+}
+
 function formatDispatcherError(toolName: string, error: unknown): McpCallOutcome {
   if (error && typeof error === 'object') {
     const rawCode = (error as { code?: unknown }).code
@@ -1087,6 +1540,7 @@ const TASK_DELEGATE_KEYS = new Set([
 ])
 const TASK_STATUS_KEYS = new Set(['taskId'])
 const TASK_CANCEL_KEYS = new Set(['taskId', 'reason'])
+const PROJECT_LIST_KEYS = new Set<string>()
 const SESSION_SPAWN_KEYS = new Set([
   'title',
   'executorProfileId',
@@ -1100,14 +1554,47 @@ const SESSION_SPAWN_KEYS = new Set([
   'environmentId',
   'clientRequestId'
 ])
-const SESSION_LIST_KEYS = new Set(['projectId', 'status', 'role', 'environmentId', 'limit'])
-const SESSION_READ_KEYS = new Set(['sessionId', 'view', 'cursor', 'maxChars'])
+const SESSION_LIST_KEYS = new Set([
+  'projectId',
+  'allProjects',
+  'titleContains',
+  'includeSubagents',
+  'cursor',
+  'status',
+  'role',
+  'environmentId',
+  'limit'
+])
+const SESSION_SEARCH_KEYS = new Set([
+  'query',
+  'projectId',
+  'allProjects',
+  'includeSubagents',
+  'limit'
+])
+const SESSION_READ_KEYS = new Set([
+  'sessionId',
+  'view',
+  'cursor',
+  'newestFirst',
+  'beforePosition',
+  'afterPosition',
+  'maxChars'
+])
 const SESSION_SEND_KEYS = new Set([
   'sessionId',
   'message',
   'mode',
   'outputSchema',
+  'freshContext',
   'clientRequestId'
+])
+const SESSION_WAIT_KEYS = new Set(['sessionId', 'runId', 'timeoutMs', 'untilOutput'])
+const SESSION_CONFIGURE_KEYS = new Set([
+  'sessionId',
+  'executorProfileId',
+  'model',
+  'reasoningEffort'
 ])
 const SESSION_SUBMIT_OUTPUT_KEYS = new Set(['json'])
 const SESSION_TRANSFER_KEYS = new Set([
@@ -1150,6 +1637,25 @@ export async function executeOrchestrationMcpTool(
 ): Promise<McpCallOutcome> {
   if (!isOrchestrationMcpTool(name)) {
     return { output: `Unknown tool: ${name}`, isError: true }
+  }
+
+  // Enforce the exact same role-based exposure policy on `tools/call` as on `tools/list`
+  // so authenticated `worker` tokens cannot invoke lead/peer-only coordination tools directly.
+  if (ROLE_RESTRICTED_TOOL_NAME_SET.has(name)) {
+    let exposure: OrchestrationToolExposureContext | undefined
+    if (dispatcher.resolveToolExposureContext) {
+      try {
+        exposure = await dispatcher.resolveToolExposureContext(caller)
+      } catch {
+        exposure = undefined
+      }
+    }
+    if (!isOrchestrationToolAuthorizedForContext(name, exposure)) {
+      return {
+        output: `${SessionOrchestrationErrorCode.UnauthorizedCaller}: Tool "${name}" requires a lead or peer session role and is not authorized for this caller.`,
+        isError: true
+      }
+    }
   }
 
   try {
@@ -1302,11 +1808,26 @@ export async function executeOrchestrationMcpTool(
         return serializeOutcome(result)
       }
 
+      case 'tuff_project_list': {
+        const keyError = checkAllowedKeys(name, args, PROJECT_LIST_KEYS)
+        if (keyError) return invalidInput(keyError)
+        if (!dispatcher.listProjects) return invalidInput('tuff_project_list is unavailable')
+        return serializeOutcome(await dispatcher.listProjects(caller, signal))
+      }
+
       case 'tuff_session_list': {
         const keyError = checkAllowedKeys(name, args, SESSION_LIST_KEYS)
         if (keyError) return invalidInput(keyError)
-        const projectId = readOptionalString(args, 'projectId')
+        const projectId = readOptionalNullableString(args, 'projectId')
         if ('error' in projectId) return invalidInput(projectId.error)
+        const allProjects = readOptionalBoolean(args, 'allProjects')
+        if ('error' in allProjects) return invalidInput(allProjects.error)
+        const titleContains = readOptionalString(args, 'titleContains')
+        if ('error' in titleContains) return invalidInput(titleContains.error)
+        const includeSubagents = readOptionalBoolean(args, 'includeSubagents')
+        if ('error' in includeSubagents) return invalidInput(includeSubagents.error)
+        const cursor = readOptionalString(args, 'cursor')
+        if ('error' in cursor) return invalidInput(cursor.error)
         const status = readOptionalEnum<OrchestrationSessionState>(
           args,
           'status',
@@ -1328,6 +1849,12 @@ export async function executeOrchestrationMcpTool(
           caller,
           {
             ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+            ...(allProjects.value !== undefined ? { allProjects: allProjects.value } : {}),
+            ...(titleContains.value !== undefined ? { titleContains: titleContains.value } : {}),
+            ...(includeSubagents.value !== undefined
+              ? { includeSubagents: includeSubagents.value }
+              : {}),
+            ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
             ...(status.value !== undefined ? { status: status.value } : {}),
             ...(role.value !== undefined ? { role: role.value } : {}),
             ...(environmentId.value !== undefined ? { environmentId: environmentId.value } : {}),
@@ -1335,7 +1862,38 @@ export async function executeOrchestrationMcpTool(
           },
           signal
         )
-        return serializeOutcome(result)
+        return serializeListSessionsOutcome(result, cursor.value)
+      }
+
+      case 'tuff_session_search': {
+        const keyError = checkAllowedKeys(name, args, SESSION_SEARCH_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const query = readRequiredString(args, 'query')
+        if ('error' in query) return invalidInput(query.error)
+        const projectId = readOptionalNullableString(args, 'projectId')
+        if ('error' in projectId) return invalidInput(projectId.error)
+        const allProjects = readOptionalBoolean(args, 'allProjects')
+        if ('error' in allProjects) return invalidInput(allProjects.error)
+        const includeSubagents = readOptionalBoolean(args, 'includeSubagents')
+        if ('error' in includeSubagents) return invalidInput(includeSubagents.error)
+        const limit = readOptionalInteger(args, 'limit', 1, 50)
+        if ('error' in limit) return invalidInput(limit.error)
+        if (!dispatcher.searchSessions) return invalidInput('tuff_session_search is unavailable')
+        return serializeSearchSessionsOutcome(
+          await dispatcher.searchSessions(
+            caller,
+            {
+              query: query.value,
+              ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
+              ...(allProjects.value !== undefined ? { allProjects: allProjects.value } : {}),
+              ...(includeSubagents.value !== undefined
+                ? { includeSubagents: includeSubagents.value }
+                : {}),
+              ...(limit.value !== undefined ? { limit: limit.value } : {})
+            },
+            signal
+          )
+        )
       }
 
       case 'tuff_session_read': {
@@ -1351,6 +1909,12 @@ export async function executeOrchestrationMcpTool(
         if ('error' in view) return invalidInput(view.error)
         const cursor = readOptionalString(args, 'cursor')
         if ('error' in cursor) return invalidInput(cursor.error)
+        const newestFirst = readOptionalBoolean(args, 'newestFirst')
+        if ('error' in newestFirst) return invalidInput(newestFirst.error)
+        const beforePosition = readOptionalInteger(args, 'beforePosition', 0)
+        if ('error' in beforePosition) return invalidInput(beforePosition.error)
+        const afterPosition = readOptionalInteger(args, 'afterPosition', 0)
+        if ('error' in afterPosition) return invalidInput(afterPosition.error)
         const maxChars = readOptionalInteger(
           args,
           'maxChars',
@@ -1359,17 +1923,17 @@ export async function executeOrchestrationMcpTool(
         )
         if ('error' in maxChars) return invalidInput(maxChars.error)
 
-        const result = await dispatcher.readSession(
-          caller,
-          {
-            sessionId: sessionId.value,
-            ...(view.value !== undefined ? { view: view.value } : {}),
-            ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
-            ...(maxChars.value !== undefined ? { maxChars: maxChars.value } : {})
-          },
-          signal
-        )
-        return serializeOutcome(result)
+        const readRequest: OrchestrationReadSessionRequest = {
+          sessionId: sessionId.value,
+          ...(view.value !== undefined ? { view: view.value } : {}),
+          ...(cursor.value !== undefined ? { cursor: cursor.value } : {}),
+          ...(newestFirst.value !== undefined ? { newestFirst: newestFirst.value } : {}),
+          ...(beforePosition.value !== undefined ? { beforePosition: beforePosition.value } : {}),
+          ...(afterPosition.value !== undefined ? { afterPosition: afterPosition.value } : {}),
+          ...(maxChars.value !== undefined ? { maxChars: maxChars.value } : {})
+        }
+        const result = await dispatcher.readSession(caller, readRequest, signal)
+        return serializeReadSessionOutcome(result, readRequest)
       }
 
       case 'tuff_session_send': {
@@ -1383,6 +1947,8 @@ export async function executeOrchestrationMcpTool(
         if ('error' in mode) return invalidInput(mode.error)
         const outputSchema = readOptionalObject(args, 'outputSchema')
         if ('error' in outputSchema) return invalidInput(outputSchema.error)
+        const freshContext = readOptionalBoolean(args, 'freshContext')
+        if ('error' in freshContext) return invalidInput(freshContext.error)
         const clientRequestId = readOptionalString(args, 'clientRequestId')
         if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
 
@@ -1393,6 +1959,7 @@ export async function executeOrchestrationMcpTool(
             message: message.value,
             ...(mode.value !== undefined ? { mode: mode.value } : {}),
             ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
+            ...(freshContext.value !== undefined ? { freshContext: freshContext.value } : {}),
             ...(clientRequestId.value !== undefined
               ? { clientRequestId: clientRequestId.value }
               : {})
@@ -1400,6 +1967,63 @@ export async function executeOrchestrationMcpTool(
           signal
         )
         return serializeOutcome(result)
+      }
+
+      case 'tuff_session_wait': {
+        const keyError = checkAllowedKeys(name, args, SESSION_WAIT_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readRequiredString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const runId = readOptionalString(args, 'runId')
+        if ('error' in runId) return invalidInput(runId.error)
+        const timeoutMs = readOptionalInteger(args, 'timeoutMs', 0, 30000)
+        if ('error' in timeoutMs) return invalidInput(timeoutMs.error)
+        const untilOutput = readOptionalBoolean(args, 'untilOutput')
+        if ('error' in untilOutput) return invalidInput(untilOutput.error)
+        if (!dispatcher.waitSession) return invalidInput('tuff_session_wait is unavailable')
+        return serializeOutcome(
+          await dispatcher.waitSession(
+            caller,
+            {
+              sessionId: sessionId.value,
+              ...(runId.value !== undefined ? { runId: runId.value } : {}),
+              ...(timeoutMs.value !== undefined ? { timeoutMs: timeoutMs.value } : {}),
+              ...(untilOutput.value !== undefined ? { untilOutput: untilOutput.value } : {})
+            },
+            signal
+          )
+        )
+      }
+
+      case 'tuff_session_configure': {
+        const keyError = checkAllowedKeys(name, args, SESSION_CONFIGURE_KEYS)
+        if (keyError) return invalidInput(keyError)
+        const sessionId = readOptionalString(args, 'sessionId')
+        if ('error' in sessionId) return invalidInput(sessionId.error)
+        const executorProfileId = readOptionalString(args, 'executorProfileId')
+        if ('error' in executorProfileId) return invalidInput(executorProfileId.error)
+        const model = readOptionalNullableString(args, 'model')
+        if ('error' in model) return invalidInput(model.error)
+        const reasoningEffort = readOptionalEnum(args, 'reasoningEffort', REASONING_EFFORTS)
+        if ('error' in reasoningEffort) return invalidInput(reasoningEffort.error)
+        if (!dispatcher.configureSession)
+          return invalidInput('tuff_session_configure is unavailable')
+        return serializeOutcome(
+          await dispatcher.configureSession(
+            caller,
+            {
+              ...(sessionId.value !== undefined ? { sessionId: sessionId.value } : {}),
+              ...(executorProfileId.value !== undefined
+                ? { executorProfileId: executorProfileId.value }
+                : {}),
+              ...(model.value !== undefined ? { model: model.value } : {}),
+              ...(reasoningEffort.value !== undefined
+                ? { reasoningEffort: reasoningEffort.value }
+                : {})
+            },
+            signal
+          )
+        )
       }
 
       case 'tuff_session_submit_output': {

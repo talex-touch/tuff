@@ -4,7 +4,14 @@ import type {
   ModuleInitContext,
   ModuleKey
 } from '@talex-touch/utils'
+import { StorageList } from '@talex-touch/utils'
+import { normalizeAppSearchRankingSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
 import type {
+  CatalogAppPriorCheckResponse,
+  CatalogAppPriorRollbackRequest,
+  CatalogAppPriorRollbackResponse,
+  CatalogAppPriorStatusResponse,
+  CatalogAppPriorSyncResponse,
   CatalogVoiceProviderCheckResponse,
   CatalogVoiceProviderPackSummary,
   CatalogVoiceProviderRollbackRequest,
@@ -29,6 +36,12 @@ import {
   type DomainLexiconEntry,
   type VoiceProviderRegistry
 } from '@talex-touch/utils/i18n'
+import {
+  AppPriorCatalogRegistry,
+  createBuiltinAppPriorCatalogPack,
+  replaceActiveAppPriorCatalogRegistry,
+  type AppPriorCatalogPackV1 as SearchAppPriorCatalogPackV1
+} from '@talex-touch/utils/search'
 import { app } from 'electron'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -46,8 +59,10 @@ import { databaseModule } from '../database'
 import { getNetworkService } from '../network'
 import { getRuntimeNexusBaseUrl } from '../nexus/runtime-base'
 import { BaseModule } from '../abstract-base-module'
+import { registerSearchRankingCatalogStateProvider } from '../box-tool/search-engine/search-ranking-catalog-state-bridge'
 import {
   SqliteCatalogRepository,
+  type AppPriorCatalogRepository,
   type BuiltinCatalogPack,
   type CatalogDatabase,
   type CatalogRepository,
@@ -63,6 +78,11 @@ import {
   type VoiceProviderCatalogRemote
 } from './catalog-remote'
 import {
+  PublicCdnCatalogRemote,
+  type AppPriorCatalogRemote,
+  type PublicCdnManifestResult
+} from './public-cdn-catalog-remote'
+import {
   DefaultCatalogService,
   type CatalogLogContext,
   type CatalogService,
@@ -70,7 +90,9 @@ import {
 } from './catalog-service'
 import {
   PinnedCatalogVerifier,
+  type AppPriorCatalogVerifier,
   type CatalogVerifier,
+  type VerifiedAppPriorCatalogPack,
   type VerifiedDomainLexiconPack,
   type VerifiedVoiceProviderPack,
   type VoiceProviderCatalogVerifier
@@ -85,8 +107,18 @@ const catalogLog = createLogger('CatalogModule')
 const BUILTIN_CATALOG_PACK_ID = 'builtin.domain-lexicon'
 const BUILTIN_CATALOG_CREATED_AT = '1970-01-01T00:00:00.000Z'
 const TRUST_ROOT_FILE = path.join('resources', 'keys', 'release-signing-public.pem')
+const DEFAULT_APP_PRIOR_BACKGROUND_DELAY_MS = 60_000
+const DEFAULT_APP_PRIOR_BACKGROUND_COOLDOWN_MS = 24 * 60 * 60 * 1000
 const resolveKeyManager = (channel: unknown): unknown =>
   (channel as { keyManager?: unknown } | null | undefined)?.keyManager ?? channel
+
+export interface AppPriorCatalogChangedEvent {
+  readonly pack: SearchAppPriorCatalogPackV1
+  readonly registry: AppPriorCatalogRegistry
+  readonly source: 'builtin' | 'remote'
+}
+
+export type AppPriorCatalogChangedListener = (event: AppPriorCatalogChangedEvent) => void
 
 export interface CatalogTrustRootEnvironment {
   appPath: string
@@ -107,12 +139,24 @@ export interface CatalogModuleDependencies {
   voiceRepository?: VoiceProviderCatalogRepository
   voiceVerifier?: VoiceProviderCatalogVerifier
   voiceRemote?: VoiceProviderCatalogRemote
+  appPriorRepository?: AppPriorCatalogRepository
+  appPriorVerifier?: AppPriorCatalogVerifier
+  appPriorRemote?: AppPriorCatalogRemote
+  appPriorBaseline?: SearchAppPriorCatalogPackV1
   baseline?: BuiltinCatalogPack
   getDatabase?: () => CatalogDatabase
   getNetwork?: () => CatalogStreamClient
   resolveBaseUrl?: () => string
   loadTrustRoot?: () => Promise<string | Buffer>
   publishRegistry?: (registry: DomainLexiconRegistry) => void
+  publishAppPriorRegistry?: (
+    registry: AppPriorCatalogRegistry,
+    source: 'builtin' | 'remote'
+  ) => void
+  onAppPriorCatalogChanged?: AppPriorCatalogChangedListener
+  appPriorBackgroundDelayMs?: number
+  appPriorBackgroundCooldownMs?: number
+  isAppPriorAutoUpdateEnabled?: () => boolean
   clock?: () => number
   logger?: CatalogServiceLogger
   subscribeAuth?: (listener: (state: CatalogAuthState) => void) => () => void
@@ -123,12 +167,17 @@ export interface CatalogModuleDependencies {
 class PublishingCatalogService implements CatalogService {
   constructor(
     private readonly delegate: CatalogService,
-    private readonly publish: (registry: DomainLexiconRegistry) => void
+    private readonly publish: (registry: DomainLexiconRegistry) => void,
+    private readonly publishAppPrior: (
+      pack: SearchAppPriorCatalogPackV1,
+      source: 'builtin' | 'remote'
+    ) => void
   ) {}
 
   async initialize() {
     const status = await this.delegate.initialize()
     this.publish(this.delegate.getActiveRegistry())
+    this.publishAppPrior(this.delegate.getActiveAppPriorPack(), this.activeAppPriorSource())
     return status
   }
 
@@ -160,7 +209,11 @@ class PublishingCatalogService implements CatalogService {
 
   async rollback(type: CatalogPackType, reason: CatalogRollbackReason) {
     const status = await this.delegate.rollback(type, reason)
-    this.publish(this.delegate.getActiveRegistry())
+    if (type === 'app-prior-catalog') {
+      this.publishAppPrior(this.delegate.getActiveAppPriorPack(), this.activeAppPriorSource())
+    } else if (type === 'domain-lexicon') {
+      this.publish(this.delegate.getActiveRegistry())
+    }
     return status
   }
 
@@ -191,6 +244,46 @@ class PublishingCatalogService implements CatalogService {
   rollbackVoiceProvider(reason: CatalogRollbackReason) {
     return this.delegate.rollbackVoiceProvider(reason)
   }
+
+  getAppPriorStatus() {
+    return this.delegate.getAppPriorStatus()
+  }
+
+  getActiveAppPriorPack() {
+    return this.delegate.getActiveAppPriorPack()
+  }
+
+  getActiveAppPriorRegistry() {
+    return this.delegate.getActiveAppPriorRegistry()
+  }
+
+  checkAppPriorUpdates() {
+    return this.delegate.checkAppPriorUpdates()
+  }
+
+  downloadAppPriorPack(manifest: CatalogManifestV1) {
+    return this.delegate.downloadAppPriorPack(manifest)
+  }
+
+  importAppPriorPack(pack: VerifiedAppPriorCatalogPack, etag?: string | null) {
+    return this.delegate.importAppPriorPack(pack, etag)
+  }
+
+  async activateAppPriorPack(ref: CatalogPackRef) {
+    const status = await this.delegate.activateAppPriorPack(ref)
+    this.publishAppPrior(this.delegate.getActiveAppPriorPack(), this.activeAppPriorSource())
+    return status
+  }
+
+  async rollbackAppPrior(reason: CatalogRollbackReason) {
+    const status = await this.delegate.rollbackAppPrior(reason)
+    this.publishAppPrior(this.delegate.getActiveAppPriorPack(), this.activeAppPriorSource())
+    return status
+  }
+
+  private activeAppPriorSource(): 'builtin' | 'remote' {
+    return this.delegate.getAppPriorStatus().active?.source === 'remote' ? 'remote' : 'builtin'
+  }
 }
 
 export class CatalogModule extends BaseModule {
@@ -199,19 +292,40 @@ export class CatalogModule extends BaseModule {
 
   private readonly dependencies: CatalogModuleDependencies
   private readonly baseline: BuiltinCatalogPack
+  private readonly appPriorBaseline: SearchAppPriorCatalogPackV1
   private service: CatalogService | null = null
+  private appPriorRepository: AppPriorCatalogRepository | null = null
   private transport: ITuffTransportMain | null = null
   private readonly disposers: Array<() => void> = []
+  private readonly appPriorChangeListeners = new Set<AppPriorCatalogChangedListener>()
   private syncedAccountId: string | null = null
   private loginSyncInFlight: Promise<unknown> | null = null
   private pendingLoginSyncAccountId: string | null = null
   private voiceSyncInFlight: Promise<CatalogVoiceProviderSyncResponse> | null = null
   private voiceMutationQueue: Promise<void> = Promise.resolve()
+  private appPriorSyncInFlight: Promise<CatalogAppPriorSyncResponse> | null = null
+  private appPriorMutationQueue: Promise<void> = Promise.resolve()
+  private appPriorBackgroundTimer: ReturnType<typeof setTimeout> | null = null
+  private appSettingStorageReader: {
+    isMainStorageReady: () => boolean
+    getMainConfig: (key: StorageList.APP_SETTING) => { search?: { ranking?: unknown } } | undefined
+  } | null = null
 
   constructor(dependencies: CatalogModuleDependencies = {}) {
     super(CatalogModule.key)
     this.dependencies = dependencies
     this.baseline = dependencies.baseline ?? createBuiltinCatalogPack()
+    this.appPriorBaseline = dependencies.appPriorBaseline ?? createBuiltinAppPriorCatalogPack()
+    if (dependencies.onAppPriorCatalogChanged) {
+      this.appPriorChangeListeners.add(dependencies.onAppPriorCatalogChanged)
+    }
+  }
+
+  onAppPriorCatalogChanged(listener: AppPriorCatalogChangedListener): () => void {
+    this.appPriorChangeListeners.add(listener)
+    return () => {
+      this.appPriorChangeListeners.delete(listener)
+    }
   }
 
   async onInit(_ctx: ModuleInitContext<TalexEvents>): Promise<void> {
@@ -227,6 +341,14 @@ export class CatalogModule extends BaseModule {
       (verifier instanceof PinnedCatalogVerifier ? verifier : undefined)
     const voiceRemote =
       this.dependencies.voiceRemote ?? (remote instanceof NexusCatalogRemote ? remote : undefined)
+    const appPriorRepository =
+      this.dependencies.appPriorRepository ??
+      (repository instanceof SqliteCatalogRepository ? repository : undefined)
+    const appPriorVerifier =
+      this.dependencies.appPriorVerifier ??
+      (verifier instanceof PinnedCatalogVerifier ? verifier : undefined)
+    const appPriorRemote = this.resolveAppPriorRemote()
+    this.appPriorRepository = appPriorRepository ?? null
 
     const coreService = new DefaultCatalogService({
       repository,
@@ -236,11 +358,17 @@ export class CatalogModule extends BaseModule {
       voiceRepository,
       voiceVerifier,
       voiceRemote,
+      appPriorBaseline: this.appPriorBaseline,
+      appPriorRepository,
+      appPriorVerifier,
+      appPriorRemote,
       clock: this.dependencies.clock,
       logger
     })
-    const service = new PublishingCatalogService(coreService, (registry) =>
-      this.publishRegistry(registry)
+    const service = new PublishingCatalogService(
+      coreService,
+      (registry) => this.publishRegistry(registry),
+      (pack, source) => this.publishAppPriorRegistry(pack, source)
     )
     this.service = service
     this.transport = this.resolveTransport(_ctx)
@@ -250,13 +378,26 @@ export class CatalogModule extends BaseModule {
     } catch {
       // DefaultCatalogService already degrades initialization; this is a final lifecycle guard.
       this.publishRegistry(this.baseline.registry)
+      this.publishAppPriorRegistry(this.appPriorBaseline, 'builtin')
     }
 
     this.registerTransportHandlers()
+    this.disposers.push(
+      registerSearchRankingCatalogStateProvider(() => ({
+        status: service.getAppPriorStatus(),
+        pack: service.getActiveAppPriorPack()
+      }))
+    )
     this.registerLoginSync()
+    await this.hydrateAppSettingStorageReader()
+    this.scheduleAppPriorBackgroundCheck()
   }
 
   onDestroy(_ctx: ModuleDestroyContext<TalexEvents>): MaybePromise<void> {
+    if (this.appPriorBackgroundTimer !== null) {
+      clearTimeout(this.appPriorBackgroundTimer)
+      this.appPriorBackgroundTimer = null
+    }
     for (const dispose of this.disposers.splice(0)) {
       try {
         dispose()
@@ -268,9 +409,14 @@ export class CatalogModule extends BaseModule {
     this.loginSyncInFlight = null
     this.voiceSyncInFlight = null
     this.voiceMutationQueue = Promise.resolve()
+    this.appPriorSyncInFlight = null
+    this.appPriorMutationQueue = Promise.resolve()
     this.syncedAccountId = null
     this.pendingLoginSyncAccountId = null
+    this.appPriorRepository = null
+    this.appSettingStorageReader = null
     this.publishRegistry(this.baseline.registry)
+    this.publishAppPriorRegistry(this.appPriorBaseline, 'builtin')
     this.service = null
   }
 
@@ -314,6 +460,17 @@ export class CatalogModule extends BaseModule {
       })
     } catch {
       return new UnavailableCatalogRemote()
+    }
+  }
+
+  private resolveAppPriorRemote(): AppPriorCatalogRemote {
+    if (this.dependencies.appPriorRemote) return this.dependencies.appPriorRemote
+    try {
+      const network = (this.dependencies.getNetwork ?? getNetworkService)()
+      if (!network) return new UnavailableAppPriorCatalogRemote()
+      return new PublicCdnCatalogRemote({ network })
+    } catch {
+      return new UnavailableAppPriorCatalogRemote()
     }
   }
 
@@ -430,6 +587,22 @@ export class CatalogModule extends BaseModule {
       this.transport.on(CatalogEvents.voiceProvider.rollback, (payload, context) => {
         this.assertHostOnly(context, 'catalog.voice-provider.rollback')
         return this.rollbackVoiceProviderCatalog(payload)
+      }),
+      this.transport.on(CatalogEvents.appPrior.status, (_payload, context) => {
+        this.assertHostOnly(context, 'catalog.app-prior.status')
+        return this.appPriorSnapshot()
+      }),
+      this.transport.on(CatalogEvents.appPrior.check, (_payload, context) => {
+        this.assertHostOnly(context, 'catalog.app-prior.check')
+        return this.checkAppPriorUpdates()
+      }),
+      this.transport.on(CatalogEvents.appPrior.sync, (_payload, context) => {
+        this.assertHostOnly(context, 'catalog.app-prior.sync')
+        return this.syncAppPriorCatalog()
+      }),
+      this.transport.on(CatalogEvents.appPrior.rollback, (payload, context) => {
+        this.assertHostOnly(context, 'catalog.app-prior.rollback')
+        return this.rollbackAppPriorCatalog(payload ?? {})
       })
     )
   }
@@ -588,6 +761,230 @@ export class CatalogModule extends BaseModule {
     return task
   }
 
+  private async hydrateAppSettingStorageReader(): Promise<void> {
+    if (this.dependencies.isAppPriorAutoUpdateEnabled || this.appSettingStorageReader) return
+    try {
+      // Loaded lazily to keep CatalogModule's static import graph narrow and decoupled
+      // from storage -> app-task-gate -> perf-context during isolated module tests.
+      const storageMod = await import('../storage')
+      if (
+        typeof storageMod.isMainStorageReady === 'function' &&
+        typeof storageMod.getMainConfig === 'function'
+      ) {
+        this.appSettingStorageReader = {
+          isMainStorageReady: storageMod.isMainStorageReady,
+          getMainConfig: (key) =>
+            storageMod.getMainConfig(key) as { search?: { ranking?: unknown } } | undefined
+        }
+      }
+    } catch {
+      // Fall back to default-enabled auto-update if storage module is unavailable.
+    }
+  }
+
+  private isAppPriorAutoUpdateEnabled(): boolean {
+    if (this.dependencies.isAppPriorAutoUpdateEnabled) {
+      try {
+        return this.dependencies.isAppPriorAutoUpdateEnabled()
+      } catch {
+        return true
+      }
+    }
+    try {
+      const storageReader = this.appSettingStorageReader
+      if (!storageReader || !storageReader.isMainStorageReady()) {
+        return true
+      }
+      const appSetting = storageReader.getMainConfig(StorageList.APP_SETTING)
+      return normalizeAppSearchRankingSettings(appSetting?.search?.ranking).catalogAutoUpdate
+    } catch {
+      return true
+    }
+  }
+
+  private scheduleAppPriorBackgroundCheck(): void {
+    if (this.appPriorBackgroundTimer !== null) {
+      clearTimeout(this.appPriorBackgroundTimer)
+      this.appPriorBackgroundTimer = null
+    }
+    const delayMs =
+      this.dependencies.appPriorBackgroundDelayMs ?? DEFAULT_APP_PRIOR_BACKGROUND_DELAY_MS
+    if (delayMs < 0) return
+
+    this.appPriorBackgroundTimer = setTimeout(() => {
+      this.appPriorBackgroundTimer = null
+      void this.runSilentAppPriorBackgroundUpdate()
+    }, delayMs)
+    this.appPriorBackgroundTimer.unref?.()
+  }
+
+  private async runSilentAppPriorBackgroundUpdate(): Promise<void> {
+    if (!this.service) return
+    await this.hydrateAppSettingStorageReader()
+    if (!this.isAppPriorAutoUpdateEnabled()) return
+    const cooldownMs =
+      this.dependencies.appPriorBackgroundCooldownMs ?? DEFAULT_APP_PRIOR_BACKGROUND_COOLDOWN_MS
+    const lastCheckedAt = this.service.getAppPriorStatus().lastCheckedAt
+    const now = (this.dependencies.clock ?? Date.now)()
+    if (lastCheckedAt !== null && now - lastCheckedAt < cooldownMs) {
+      return
+    }
+    try {
+      const result = await this.syncAppPriorCatalog()
+      if (result.outcome === 'failed' && result.errorCode) {
+        catalogLog.warn('App prior catalog background sync failed', {
+          meta: { operation: 'app-prior-background-sync', code: result.errorCode }
+        })
+      }
+    } catch {
+      catalogLog.warn('App prior catalog background sync failed', {
+        meta: {
+          operation: 'app-prior-background-sync',
+          code: CATALOG_ERROR_CODES.remoteUnavailable
+        }
+      })
+    }
+  }
+
+  private appPriorSnapshot(): CatalogAppPriorStatusResponse {
+    const service = this.getService()
+    const activePack = service.getActiveAppPriorPack()
+    return {
+      status: service.getAppPriorStatus(),
+      activeCatalogVersion: activePack?.catalogVersion ?? null,
+      activeEntryCount: activePack?.entries.length ?? 0,
+      syncing: this.appPriorSyncInFlight !== null,
+      autoUpdateEnabled: this.isAppPriorAutoUpdateEnabled()
+    }
+  }
+
+  private async checkAppPriorUpdates(): Promise<CatalogAppPriorCheckResponse> {
+    const service = this.getService()
+    try {
+      const checked = await service.checkAppPriorUpdates()
+      if (checked.status === 'no-update') {
+        return {
+          outcome: checked.notModified ? 'not-modified' : 'no-update',
+          status: service.getAppPriorStatus(),
+          candidate: null,
+          errorCode: null
+        }
+      }
+      return {
+        outcome: 'update-available',
+        status: service.getAppPriorStatus(),
+        candidate: manifestDiagnostic(checked.manifest),
+        errorCode: null
+      }
+    } catch {
+      const status = service.getAppPriorStatus()
+      return { outcome: 'failed', status, candidate: null, errorCode: status.lastErrorCode }
+    }
+  }
+
+  private enqueueAppPriorMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const task = this.appPriorMutationQueue.then(operation, operation)
+    this.appPriorMutationQueue = task.then(
+      () => undefined,
+      () => undefined
+    )
+    return task
+  }
+
+  private syncAppPriorCatalog(): Promise<CatalogAppPriorSyncResponse> {
+    if (this.appPriorSyncInFlight) return this.appPriorSyncInFlight
+    const task = this.enqueueAppPriorMutation(() => this.performAppPriorCatalogSync())
+    this.appPriorSyncInFlight = task
+    const settle = (): void => {
+      if (this.appPriorSyncInFlight === task) this.appPriorSyncInFlight = null
+    }
+    void task.then(settle, settle)
+    return task
+  }
+
+  private async performAppPriorCatalogSync(): Promise<CatalogAppPriorSyncResponse> {
+    const service = this.getService()
+    try {
+      const checked = await service.checkAppPriorUpdates()
+      if (checked.status === 'no-update') {
+        return {
+          outcome: checked.notModified ? 'not-modified' : 'no-update',
+          status: service.getAppPriorStatus(),
+          activated: null,
+          errorCode: null
+        }
+      }
+      const verified = await service.downloadAppPriorPack(checked.manifest)
+      const activePack = service.getActiveAppPriorPack()
+      if (
+        verified.pack.schemaVersion === activePack.schemaVersion &&
+        verified.pack.catalogVersion <= activePack.catalogVersion
+      ) {
+        if (this.appPriorRepository) {
+          const checkedAt =
+            service.getAppPriorStatus().lastCheckedAt ?? (this.dependencies.clock ?? Date.now)()
+          await this.appPriorRepository
+            .updateAppPriorCheckMeta(checkedAt, checked.etag)
+            .catch(() => undefined)
+        }
+        return {
+          outcome: 'no-update',
+          status: service.getAppPriorStatus(),
+          activated: null,
+          errorCode: null
+        }
+      }
+      const stored = await service.importAppPriorPack(verified, checked.etag)
+      const status = await service.activateAppPriorPack(stored)
+      return { outcome: 'activated', status, activated: status.active, errorCode: null }
+    } catch {
+      const status = service.getAppPriorStatus()
+      return { outcome: 'failed', status, activated: null, errorCode: status.lastErrorCode }
+    }
+  }
+
+  private rollbackAppPriorCatalog(
+    request: CatalogAppPriorRollbackRequest
+  ): Promise<CatalogAppPriorRollbackResponse> {
+    return this.enqueueAppPriorMutation<CatalogAppPriorRollbackResponse>(async () => {
+      const service = this.getService()
+      try {
+        const status = await service.rollbackAppPrior(request.reason ?? 'manual')
+        return { outcome: 'rolled-back', status, errorCode: null }
+      } catch {
+        const status = service.getAppPriorStatus()
+        return { outcome: 'failed', status, errorCode: status.lastErrorCode }
+      }
+    })
+  }
+
+  private publishAppPriorRegistry(
+    pack: SearchAppPriorCatalogPackV1,
+    source: 'builtin' | 'remote'
+  ): void {
+    try {
+      const registry = new AppPriorCatalogRegistry(pack)
+      const publish =
+        this.dependencies.publishAppPriorRegistry ??
+        ((next: AppPriorCatalogRegistry, src: 'builtin' | 'remote') => {
+          replaceActiveAppPriorCatalogRegistry(next, src)
+        })
+      publish(registry, source)
+      const event: AppPriorCatalogChangedEvent = Object.freeze({ pack, registry, source })
+      for (const listener of [...this.appPriorChangeListeners]) {
+        try {
+          listener(event)
+        } catch {
+          // Isolate subscriber errors so hot-swap remains atomic across consumers.
+        }
+      }
+    } catch {
+      catalogLog.warn('App prior catalog registry publication failed', {
+        meta: { operation: 'publish-app-prior', code: CATALOG_ERROR_CODES.activationFailed }
+      })
+    }
+  }
+
   private publishRegistry(registry: DomainLexiconRegistry): void {
     try {
       const publish =
@@ -739,6 +1136,16 @@ class UnavailableCatalogRepository implements CatalogRepository {
 
 class UnavailableCatalogRemote implements CatalogRemote {
   async fetchLatestManifest(_type: CatalogPackType): Promise<Uint8Array | null> {
+    throw unavailable(CATALOG_ERROR_CODES.remoteUnavailable)
+  }
+
+  async fetchPack(_manifest: CatalogManifestV1): Promise<Uint8Array> {
+    throw unavailable(CATALOG_ERROR_CODES.remoteUnavailable)
+  }
+}
+
+class UnavailableAppPriorCatalogRemote implements AppPriorCatalogRemote {
+  async fetchLatestManifest(_etag?: string): Promise<PublicCdnManifestResult> {
     throw unavailable(CATALOG_ERROR_CODES.remoteUnavailable)
   }
 

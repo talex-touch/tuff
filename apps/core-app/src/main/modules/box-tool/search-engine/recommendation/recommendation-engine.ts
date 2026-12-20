@@ -6,6 +6,7 @@ import type {
   RecommendProvider,
   UsageBehaviorFacts
 } from '@talex-touch/utils/core-box'
+import type { UserPersonaVector, UserRankingContext } from '@talex-touch/utils/search'
 import type { ContextualSemanticFileHit } from '../../addon/files/file-recommendation-bridge'
 import type { DbUtils } from '../../../../db/utils'
 import type {
@@ -26,6 +27,12 @@ import type { VolatileCandidate } from './volatile-context-matcher'
 import { createHash } from 'node:crypto'
 import { PollingService } from '@talex-touch/utils/common/utils/polling'
 import { i18nMsg } from '@talex-touch/utils/i18n'
+import {
+  formatRegionMixSignature,
+  getActiveAppPriorCatalogRegistry,
+  inferRegionMix,
+  subscribeAppPriorCatalogChanges
+} from '@talex-touch/utils/search'
 import { desc, gt } from 'drizzle-orm'
 import { shell } from 'electron'
 import { APP_DESTINATION_PROVIDER_ID } from '../../../../../shared/app-destinations'
@@ -62,6 +69,8 @@ import {
   BUILTIN_DESTINATION_SCORE_MAX,
   calculateNoveltyFactor,
   COLD_START_BASE_SCORE,
+  COLD_START_MAX_SCORE,
+  COLD_START_PRIOR_SPAN,
   collectBuiltinDestinationCandidates,
   collectColdStartRecommendations,
   collectForegroundRecentCandidates,
@@ -72,9 +81,11 @@ import {
   deduplicateCandidates,
   EMPTY_USAGE_STATS,
   hasAnyUsageHistory,
+  isAppPriorRankingEnabled,
   NEWLY_ADDED_FILE_CANDIDATE_LIMIT,
   NEWLY_INSTALLED_CANDIDATE_LIMIT,
-  NOVELTY_WEIGHT
+  NOVELTY_WEIGHT,
+  readLocalRuntimeRegionSignals
 } from './recommendation-catalog-candidates'
 import {
   buildRecommendationContextCandidates,
@@ -121,8 +132,14 @@ import {
 } from './semantic-profile'
 import { calculateContextMatch, isSensitiveFilePath } from './volatile-context-matcher'
 
-export { calculateNoveltyFactor, COLD_START_BASE_SCORE }
+export { calculateNoveltyFactor, COLD_START_BASE_SCORE, COLD_START_PRIOR_SPAN }
 export type { ScoredItem }
+
+export type PriorContextResolver = () =>
+  | UserRankingContext
+  | null
+  | undefined
+  | Promise<UserRankingContext | null | undefined>
 
 const PLUGIN_PROVIDER_TIMEOUT_MS = 200
 /** Preset matches may nudge by at most ten behaviour-equivalent points. */
@@ -138,9 +155,23 @@ const PLUGIN_CANDIDATES_TOTAL_LIMIT = 15
 const GRID_TIER_COLUMNS = 5
 const NEWLY_INSTALLED_EXPOSURE_TAG = 'newly-installed'
 const RECOMMENDATION_APP_TASK_WAIT_MS = 300
-const RECOMMENDATION_CACHE_SCHEMA_VERSION = 4
+const RECOMMENDATION_CACHE_SCHEMA_VERSION = 5
 
 const recommendationLog = createLogger('RecommendationEngine')
+
+function formatPersonaVectorSignature(personas: UserPersonaVector | undefined): string {
+  if (!personas) return 'auto'
+  const entries = Object.entries(personas)
+    .filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] > 0
+    )
+    .sort(([left], [right]) => left.localeCompare(right))
+  if (entries.length === 0) return 'general=1.00'
+  const total = entries.reduce((sum, [, weight]) => sum + weight, 0)
+  if (total <= 0) return 'general=1.00'
+  return entries.map(([persona, weight]) => `${persona}=${(weight / total).toFixed(2)}`).join(',')
+}
 
 function toExposureKey(item: TuffItem): string {
   const meta = item.meta as Record<string, unknown> | undefined
@@ -195,6 +226,7 @@ export class RecommendationEngine {
 
   private pluginSnapshots = new Map<string, Map<string, PluginRecommendSnapshot>>()
   private builtinClipboardSnapshots = new Map<string, PluginRecommendSnapshot>()
+  private priorContextResolver: PriorContextResolver | null = null
 
   constructor(
     private dbUtils: DbUtils,
@@ -227,6 +259,11 @@ export class RecommendationEngine {
         }
       })
     )
+    this.disposeOwnedSources.push(
+      subscribeAppPriorCatalogChanges(() => {
+        this.invalidateCache()
+      })
+    )
 
     this.startBackgroundRefresh()
     this.startTelemetryReport()
@@ -243,6 +280,23 @@ export class RecommendationEngine {
 
   public isSemanticAiInCooldown(): boolean {
     return this.semanticScorer.isInCooldown()
+  }
+
+  public setPriorContextResolver(resolver: PriorContextResolver | null): void {
+    this.priorContextResolver = resolver
+    this.invalidateCache()
+  }
+
+  private async resolvePriorContext(): Promise<UserRankingContext | undefined> {
+    if (!this.priorContextResolver) return undefined
+    try {
+      return (await this.priorContextResolver()) ?? undefined
+    } catch (error) {
+      recommendationLog.debug('Failed to resolve prior ranking context', {
+        meta: toErrorMeta(error)
+      })
+      return undefined
+    }
   }
 
   private scheduleUsageIdentityMigration(): void {
@@ -550,10 +604,13 @@ export class RecommendationEngine {
     const pinnedItems = await this.getPinnedItems()
     const pinnedDuration = performance.now() - pinnedStartedAt
     const pinnedCacheSignature = this.buildPinnedCacheSignature(pinnedItems)
+    const priorContext = await this.resolvePriorContext()
+    const priorCacheSignature = this.buildPriorCacheSignature(priorContext)
     const contextCacheKey = this.buildRecommendationCacheKey(
       context,
       semanticSettings,
-      pinnedCacheSignature
+      pinnedCacheSignature,
+      priorCacheSignature
     )
 
     if (!options.forceRefresh && this.recommendationCache) {
@@ -586,7 +643,12 @@ export class RecommendationEngine {
 
     const cached = options.forceRefresh
       ? null
-      : await this.getCachedRecommendations(context, semanticSettings, pinnedCacheSignature)
+      : await this.getCachedRecommendations(
+          context,
+          semanticSettings,
+          pinnedCacheSignature,
+          priorCacheSignature
+        )
     if (cached) {
       const items = await this.applyVolatileContextRerank(
         cached.items,
@@ -619,16 +681,21 @@ export class RecommendationEngine {
 
     const candidatesStartedAt = performance.now()
     const passCache = this.createCandidatePassCache()
-    const { items: candidates, perf: candidatePerf } = await this.getCandidates(
-      context,
-      options,
-      passCache
-    )
+    const {
+      items: candidates,
+      excludedIdentityKeys,
+      perf: candidatePerf
+    } = await this.getCandidates(context, options, passCache)
     const candidatesDuration = performance.now() - candidatesStartedAt
     const limit = options.limit || 10
 
     if (candidates.length === 0) {
-      const cachedItems = await this.buildFallbackCachedItems(pinnedTuffItems, limit, passCache)
+      const cachedItems = await this.buildFallbackCachedItems(
+        pinnedTuffItems,
+        limit,
+        passCache,
+        priorContext
+      )
       this.storeMemoryCache(cacheGeneration, cachedItems, context, contextCacheKey)
       const finalItems = await this.applyVolatileContextRerank(cachedItems, context, limit)
       this.recordUncachedPerf(
@@ -647,7 +714,12 @@ export class RecommendationEngine {
     const items = await this.itemRebuilder.rebuildItems(diversified)
 
     if (items.length === 0 && diversified.length > 0) {
-      const cachedItems = await this.buildFallbackCachedItems(pinnedTuffItems, limit, passCache)
+      const cachedItems = await this.buildFallbackCachedItems(
+        pinnedTuffItems,
+        limit,
+        passCache,
+        priorContext
+      )
       this.storeMemoryCache(cacheGeneration, cachedItems, context, contextCacheKey)
       const finalItems = await this.applyVolatileContextRerank(cachedItems, context, limit)
       this.recordUncachedPerf(
@@ -687,7 +759,9 @@ export class RecommendationEngine {
       filteredItems,
       pinnedTuffItems,
       limit,
-      passCache
+      passCache,
+      priorContext,
+      excludedIdentityKeys
     )
     const combinedItems = this.combineRecommendedWithPinned(backfilledItems, pinnedTuffItems, limit)
 
@@ -697,7 +771,8 @@ export class RecommendationEngine {
         semanticSettings,
         pinnedCacheSignature,
         combinedItems,
-        cacheGeneration
+        cacheGeneration,
+        priorCacheSignature
       )
     }
 
@@ -722,9 +797,10 @@ export class RecommendationEngine {
   private async buildFallbackCachedItems(
     pinnedTuffItems: TuffItem[],
     limit: number,
-    passCache?: PassCandidateReadCache
+    passCache?: PassCandidateReadCache,
+    priorContext?: UserRankingContext
   ): Promise<TuffItem[]> {
-    const fallbackItems = await this.resolveFallbackItems(limit, passCache)
+    const fallbackItems = await this.resolveFallbackItems(limit, passCache, priorContext)
     const pinnedKeys = new Set(pinnedTuffItems.map((item) => this.getItemIdentity(item)))
     const filteredFallback = this.dedupeItems(fallbackItems).filter(
       (item) => !pinnedKeys.has(this.getItemIdentity(item))
@@ -862,35 +938,115 @@ export class RecommendationEngine {
       .map(({ item }) => item)
   }
 
+  private isColdStartDestinationSuggestion(item: TuffItem): boolean {
+    return (
+      item.source?.id === APP_DESTINATION_PROVIDER_ID &&
+      item.meta?.recommendation?.source === 'cold-start'
+    )
+  }
+
+  private isPriorScoredColdStartItem(item: TuffItem): boolean {
+    return (
+      item.meta?.recommendation?.source === 'cold-start' &&
+      typeof item.scoring?.final === 'number' &&
+      item.scoring.final > COLD_START_BASE_SCORE
+    )
+  }
+
   private async backfillShortfall(
     recommendItems: TuffItem[],
     pinnedItems: TuffItem[],
     limit: number,
-    passCache?: PassCandidateReadCache
+    passCache?: PassCandidateReadCache,
+    priorContext?: UserRankingContext,
+    excludedIdentityKeys?: ReadonlySet<string>
   ): Promise<TuffItem[]> {
     const budget = Math.max(0, limit - Math.min(pinnedItems.length, limit))
+    const realSurvivors = recommendItems.filter(
+      (item) => !this.isColdStartDestinationSuggestion(item)
+    )
+    const coldStartDestinationCount = recommendItems.length - realSurvivors.length
     const shortfall = budget - recommendItems.length
-    if (shortfall <= 0) return recommendItems
+    const effectiveShortfall = Math.max(shortfall, budget - realSurvivors.length)
+    if (effectiveShortfall <= 0) return recommendItems
 
     const taken = new Set(
       [...recommendItems, ...pinnedItems].map((item) => this.getItemIdentity(item))
     )
-    const backfill = this.dedupeItems(await this.resolveFallbackItems(budget, passCache))
-      .filter((item) => !taken.has(this.getItemIdentity(item)))
-      .slice(0, shortfall)
+    const isExcluded = (item: TuffItem): boolean => {
+      if (taken.has(this.getItemIdentity(item))) return true
+      if (!excludedIdentityKeys || excludedIdentityKeys.size === 0) return false
+      const meta = item.meta as Record<string, unknown> | undefined
+      const originalSourceId = meta?._originalSourceId
+      const originalItemId = meta?._originalItemId
+      const originalKey =
+        typeof originalSourceId === 'string' && typeof originalItemId === 'string'
+          ? `${originalSourceId}:${originalItemId}`
+          : `${item.source?.id ?? 'unknown'}:${item.id}`
+      return (
+        excludedIdentityKeys.has(originalKey) ||
+        excludedIdentityKeys.has(`${item.source?.id ?? 'unknown'}:${item.id}`) ||
+        excludedIdentityKeys.has(item.id)
+      )
+    }
+
+    const rawFallback = await this.resolveFallbackItems(budget, passCache, priorContext)
+    let backfill = this.dedupeItems(rawFallback).filter((item) => !isExcluded(item))
+
+    if (
+      backfill.length === 0 &&
+      rawFallback.length > 0 &&
+      !rawFallback.some((item) => item.meta?.recommendation?.source === 'cold-start')
+    ) {
+      backfill = this.dedupeItems(
+        await this.getColdStartRecommendations(budget, passCache, priorContext)
+      ).filter((item) => !isExcluded(item))
+    }
+
+    const hasPriorScoredColdStart = backfill.some((item) => this.isPriorScoredColdStartItem(item))
+    // Preserve default host settings in the proposed list whenever budget exceeds the 5-tile hero
+    // grid, while still ensuring high-prior installed staples can claim all 5 hero slots.
+    const heroAppsNeeded = Math.max(0, Math.min(budget, GRID_TIER_COLUMNS) - realSurvivors.length)
+    const targetCount =
+      coldStartDestinationCount > 0 && hasPriorScoredColdStart
+        ? Math.max(Math.max(0, shortfall), heroAppsNeeded)
+        : Math.max(0, shortfall)
+    backfill = backfill.slice(0, targetCount)
     if (backfill.length === 0) return recommendItems
 
-    const lowestSurviving = recommendItems.reduce(
-      (lowest, item) => Math.min(lowest, item.scoring?.final ?? 0),
-      Number.POSITIVE_INFINITY
-    )
-    const ceiling = Math.min(
-      Number.isFinite(lowestSurviving) ? lowestSurviving : 0,
-      COLD_START_BASE_SCORE
-    )
-    backfill.forEach((item, index) => {
-      item.scoring = { ...item.scoring, final: ceiling - 1 - index }
-    })
+    if (hasPriorScoredColdStart) {
+      const lowestRealSurvivor = realSurvivors.reduce(
+        (lowest, item) => Math.min(lowest, item.scoring?.final ?? 0),
+        Number.POSITIVE_INFINITY
+      )
+      const maxBackfillScore = backfill.reduce(
+        (highest, item) => Math.max(highest, item.scoring?.final ?? 0),
+        Number.NEGATIVE_INFINITY
+      )
+      if (Number.isFinite(lowestRealSurvivor) && maxBackfillScore >= lowestRealSurvivor) {
+        const ceiling = Math.min(lowestRealSurvivor, COLD_START_MAX_SCORE)
+        backfill.forEach((item, index) => {
+          item.scoring = { ...item.scoring, final: ceiling - 1 - index }
+        })
+      } else {
+        backfill.forEach((item) => {
+          const current = item.scoring?.final ?? COLD_START_BASE_SCORE
+          item.scoring = { ...item.scoring, final: Math.min(current, COLD_START_MAX_SCORE) }
+        })
+      }
+    } else {
+      const lowestSurviving = recommendItems.reduce(
+        (lowest, item) => Math.min(lowest, item.scoring?.final ?? 0),
+        Number.POSITIVE_INFINITY
+      )
+      const ceiling = Math.min(
+        Number.isFinite(lowestSurviving) ? lowestSurviving : 0,
+        COLD_START_BASE_SCORE
+      )
+      backfill.forEach((item, index) => {
+        item.scoring = { ...item.scoring, final: ceiling - 1 - index }
+      })
+    }
 
     recommendationLog.debug('Backfilled a partial recommendation rebuild', {
       meta: { rebuilt: recommendItems.length, backfilled: backfill.length, budget }
@@ -973,23 +1129,28 @@ export class RecommendationEngine {
 
   private async resolveFallbackItems(
     limit: number,
-    passCache?: PassCandidateReadCache
+    passCache?: PassCandidateReadCache,
+    priorContext?: UserRankingContext
   ): Promise<TuffItem[]> {
     const fallbackItems = await this.getFallbackRecommendations(limit)
     if (fallbackItems.length > 0) return fallbackItems
-    return await this.getColdStartRecommendations(limit, passCache)
+    return await this.getColdStartRecommendations(limit, passCache, priorContext)
   }
 
   private async getColdStartRecommendations(
     limit: number,
-    passCache?: PassCandidateReadCache
+    passCache?: PassCandidateReadCache,
+    priorContext?: UserRankingContext
   ): Promise<TuffItem[]> {
     return await collectColdStartRecommendations(
       this.appCatalogDbUtils,
       this.itemRebuilder,
       limit,
       recommendationLog,
-      passCache
+      passCache,
+      priorContext
+        ? { rankingContext: priorContext, priorEnabled: priorContext.priorEnabled }
+        : undefined
     )
   }
 
@@ -1131,6 +1292,17 @@ export class RecommendationEngine {
 
     const coldStart = !hasAnyUsageHistory(behaviorByKey)
     const filtered = coldStart ? deduplicated : admitExplorationWithinBudget(deduplicated)
+    const excludedIdentityKeys = new Set<string>()
+    if (!coldStart && filtered.length < deduplicated.length) {
+      const admittedSet = new Set(filtered.map((item) => `${item.sourceId}:${item.itemId}`))
+      for (const item of deduplicated) {
+        const key = `${item.sourceId}:${item.itemId}`
+        if (!admittedSet.has(key)) {
+          excludedIdentityKeys.add(key)
+          excludedIdentityKeys.add(item.itemId)
+        }
+      }
+    }
 
     const sourceDistribution = new Map<string, number>()
     for (const item of filtered) {
@@ -1146,6 +1318,7 @@ export class RecommendationEngine {
 
     return {
       items: filtered,
+      excludedIdentityKeys,
       perf: {
         totalCandidates,
         filteredCount: filtered.length,
@@ -1484,6 +1657,16 @@ export class RecommendationEngine {
       return (candidate.pluginCandidate.priority ?? 95) * HOST_CONTEXT_PRIORITY_WEIGHT
     }
 
+    if (
+      candidate.sourceId === APP_DESTINATION_PROVIDER_ID &&
+      candidate.source === 'cold-start' &&
+      (candidate.behavior?.executeCount ?? candidate.usageStats.executeCount) === 0 &&
+      candidate.lastActiveAt === undefined &&
+      (candidate.contextScore ?? 0) <= 0
+    ) {
+      return BUILTIN_DESTINATION_SCORE_MAX
+    }
+
     let score = 0
 
     if (candidate.source === 'plugin' && candidate.pluginCandidate) {
@@ -1542,16 +1725,31 @@ export class RecommendationEngine {
     return await loadRecommendationSemanticSettings(recommendationLog)
   }
 
+  private buildPriorCacheSignature(priorContext?: UserRankingContext): string {
+    const registry = getActiveAppPriorCatalogRegistry()
+    const priorEnabled =
+      isAppPriorRankingEnabled(priorContext?.priorEnabled) && priorContext?.priorEnabled !== false
+    const regionSignature = priorContext
+      ? formatRegionMixSignature(priorContext.regions)
+      : formatRegionMixSignature(inferRegionMix(readLocalRuntimeRegionSignals()))
+    const personaSignature = priorContext
+      ? formatPersonaVectorSignature(priorContext.personas)
+      : 'auto'
+    return `v${registry.meta.catalogVersion}:on${priorEnabled ? 1 : 0}:r[${regionSignature}]:p[${personaSignature}]`
+  }
+
   private buildRecommendationCacheKey(
     context: ContextSignal,
     semanticSettings: RecommendationSemanticSettings,
-    pinnedCacheSignature = ''
+    pinnedCacheSignature = '',
+    priorCacheSignature = this.buildPriorCacheSignature()
   ): string {
     const baseKey = this.contextProvider.generateCacheKey(context)
     const segments = [
       `reco-v${RECOMMENDATION_CACHE_SCHEMA_VERSION}`,
       baseKey,
-      `pin:${pinnedCacheSignature || 'none'}`
+      `pin:${pinnedCacheSignature || 'none'}`,
+      `prior:${priorCacheSignature}`
     ]
     if (!isDefaultRecommendationSemanticSettings(semanticSettings)) {
       segments.push(
@@ -1771,12 +1969,14 @@ export class RecommendationEngine {
   private async getCachedRecommendations(
     context: ContextSignal,
     semanticSettings: RecommendationSemanticSettings,
-    pinnedCacheSignature = ''
+    pinnedCacheSignature = '',
+    priorCacheSignature = this.buildPriorCacheSignature()
   ): Promise<{ items: TuffItem[] } | null> {
     const cacheKey = this.buildRecommendationCacheKey(
       context,
       semanticSettings,
-      pinnedCacheSignature
+      pinnedCacheSignature,
+      priorCacheSignature
     )
     const cached = await this.dbUtils.getRecommendationCache(cacheKey)
 
@@ -1809,12 +2009,14 @@ export class RecommendationEngine {
     semanticSettings: RecommendationSemanticSettings,
     pinnedCacheSignature: string,
     items: TuffItem[],
-    generation: number
+    generation: number,
+    priorCacheSignature = this.buildPriorCacheSignature()
   ): Promise<void> {
     const cacheKey = this.buildRecommendationCacheKey(
       context,
       semanticSettings,
-      pinnedCacheSignature
+      pinnedCacheSignature,
+      priorCacheSignature
     )
     const enqueuedAtMs = Date.now()
     const expiresAt = new Date(enqueuedAtMs + this.CACHE_DURATION_MS)
@@ -1855,6 +2057,7 @@ export interface RecommendationResult {
 
 interface CandidateResult {
   items: CandidateItem[]
+  excludedIdentityKeys?: ReadonlySet<string>
   perf: {
     totalCandidates: number
     filteredCount: number

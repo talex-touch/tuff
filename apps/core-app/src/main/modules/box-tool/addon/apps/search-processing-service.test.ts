@@ -1,15 +1,28 @@
 import type { TuffItem, TuffQuery } from '@talex-touch/utils/core-box'
+import type { AppPriorCatalogPackV1 } from '@talex-touch/utils/search'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  createBuiltinAppPriorCatalogPack,
+  replaceActiveAppPriorCatalogRegistry,
+  resetActiveAppPriorCatalogRegistry
+} from '@talex-touch/utils/search'
+import { tuffSorter } from '../../search-engine/sort/tuff-sorter'
 import {
   clearAppIconExistenceCache,
+  clearAppSearchDerivedCache,
   mapAppsToRecommendationItems,
   processSearchResults,
   warmAppIconExistenceCache
 } from './search-processing-service'
+import {
+  APP_PRIOR_RANKING_ENV_KEY,
+  getAppPriorContextService,
+  resetAppPriorContextServiceForTesting
+} from './services/app-prior-context-service'
 
 vi.mock('electron', () => ({
   app: {
@@ -71,7 +84,17 @@ function createAppSearchRow(
 describe('search-processing-service', () => {
   beforeEach(() => {
     clearAppIconExistenceCache()
+    clearAppSearchDerivedCache()
+    delete process.env[APP_PRIOR_RANKING_ENV_KEY]
+    resetActiveAppPriorCatalogRegistry()
+    resetAppPriorContextServiceForTesting()
     fs.rmSync(path.join(os.tmpdir(), 'app-search-cache-root'), { recursive: true, force: true })
+  })
+
+  afterEach(() => {
+    delete process.env[APP_PRIOR_RANKING_ENV_KEY]
+    resetActiveAppPriorCatalogRegistry()
+    resetAppPriorContextServiceForTesting()
   })
 
   it('falls back to clean app name when displayName contains replacement chars', async () => {
@@ -331,15 +354,27 @@ describe('search-processing-service', () => {
         }
       }
     ] as unknown as Parameters<typeof processSearchResults>[0]
-    const query = { text: '网易云', inputs: [] } as Parameters<typeof processSearchResults>[1]
-
-    const items = await processSearchResults(rows, query, false, () => [])
+    const alternateQuery = { text: '网易云音', inputs: [] } as Parameters<
+      typeof processSearchResults
+    >[1]
+    const items = await processSearchResults(rows, alternateQuery, false, () => [])
     const render = items[0]?.render as { basic?: { title?: string } } | undefined
     const meta = items[0]?.meta as { extension?: { source?: string } } | undefined
 
     expect(items).toHaveLength(1)
     expect(render?.basic?.title).toBe('NeteaseMusic 2')
     expect(meta?.extension?.source).toBe('alternate-name')
+
+    // Colloquial short alias from catalog-core ("网易云") also resolves NetEase Cloud Music.
+    const aliasItems = await processSearchResults(
+      rows,
+      { text: '网易云', inputs: [] } as Parameters<typeof processSearchResults>[1],
+      false,
+      () => []
+    )
+    expect(aliasItems).toHaveLength(1)
+    expect(aliasItems[0]?.render.basic?.title).toBe('NeteaseMusic 2')
+    expect(aliasItems[0]?.meta?.extension?.source).toBe('alias')
   })
 
   it('matches localized app titles through English app tokens', async () => {
@@ -713,5 +748,121 @@ describe('search-processing-service', () => {
       accessSpy.mockRestore()
       fs.rmSync(tempDir, { recursive: true, force: true })
     }
+  })
+
+  it('attaches priorScore & priorCategory, invalidates derived cache on profile/catalog change, and respects kill switch', async () => {
+    const signal = new AbortController().signal
+    const rows = [
+      createAppSearchRow({
+        id: 101,
+        name: 'WeChat',
+        displayName: 'WeChat',
+        path: '/Applications/WeChat.app',
+        extensions: {
+          appIdentity: '/Applications/WeChat.app',
+          bundleId: 'com.tencent.xinWeChat',
+          launchKind: 'path',
+          launchTarget: '/Applications/WeChat.app'
+        }
+      }),
+      createAppSearchRow({
+        id: 102,
+        name: 'Slack',
+        displayName: 'Slack',
+        path: '/Applications/Slack.app',
+        extensions: {
+          appIdentity: '/Applications/Slack.app',
+          bundleId: 'com.tinyspeck.slackmacgap',
+          launchKind: 'path',
+          launchTarget: '/Applications/Slack.app'
+        }
+      })
+    ] as unknown as Parameters<typeof processSearchResults>[0]
+
+    const contextService = getAppPriorContextService()
+
+    // CN + general: WeChat prior > Slack prior; end-to-end tuffSorter puts WeChat first on "im".
+    contextService.setPreferences({ priorEnabled: true, region: 'CN', personas: ['general'] })
+    const cnItems = await processSearchResults(
+      rows,
+      { text: 'im', inputs: [] } satisfies TuffQuery,
+      false,
+      () => []
+    )
+    const cnWeChat = cnItems.find((item) => item.render.basic?.title === 'WeChat')
+    const cnSlack = cnItems.find((item) => item.render.basic?.title === 'Slack')
+    expect(cnWeChat?.meta?.extension?.priorCategory).toBe('im')
+    expect(cnSlack?.meta?.extension?.priorCategory).toBe('im')
+    expect(Number(cnWeChat?.meta?.extension?.priorScore)).toBeGreaterThan(
+      Number(cnSlack?.meta?.extension?.priorScore)
+    )
+    const cnSorted = tuffSorter.sort(cnItems, { text: 'im' } as TuffQuery, signal)
+    expect(cnSorted[0]?.render.basic?.title).toBe('WeChat')
+
+    // Switching to US_GLOBAL + developer WITHOUT clearing cache must immediately invalidate derived key!
+    contextService.setPreferences({
+      priorEnabled: true,
+      region: 'US_GLOBAL',
+      personas: ['developer']
+    })
+    const usItems = await processSearchResults(
+      rows,
+      { text: 'im', inputs: [] } satisfies TuffQuery,
+      false,
+      () => []
+    )
+    const usWeChat = usItems.find((item) => item.render.basic?.title === 'WeChat')
+    const usSlack = usItems.find((item) => item.render.basic?.title === 'Slack')
+    expect(Number(usSlack?.meta?.extension?.priorScore)).toBeGreaterThan(
+      Number(usWeChat?.meta?.extension?.priorScore)
+    )
+    const usSorted = tuffSorter.sort(usItems, { text: 'im' } as TuffQuery, signal)
+    expect(usSorted[0]?.render.basic?.title).toBe('Slack')
+
+    // Env kill switch immediately omits priorScore & priorCategory without manual cache reset.
+    process.env[APP_PRIOR_RANKING_ENV_KEY] = '0'
+    const disabledItems = await processSearchResults(
+      rows,
+      { text: 'im', inputs: [] } satisfies TuffQuery,
+      false,
+      () => []
+    )
+    for (const item of disabledItems) {
+      expect(item.meta?.extension?.priorScore).toBeUndefined()
+      expect(item.meta?.extension?.priorCategory).toBeUndefined()
+    }
+    delete process.env[APP_PRIOR_RANKING_ENV_KEY]
+
+    // Hot-swapping the active catalog pack invalidates derived cache via catalogVersion / packId.
+    const builtinPack = createBuiltinAppPriorCatalogPack()
+    const boostedWeChatPack: AppPriorCatalogPackV1 = {
+      ...builtinPack,
+      packId: 'hot-swap-search-processing-v2',
+      version: '2026-12.2',
+      catalogVersion: builtinPack.catalogVersion + 1,
+      entries: builtinPack.entries.map((entry) =>
+        entry.id === 'app.im.wechat'
+          ? {
+              ...entry,
+              weights: {
+                globalBase: 100,
+                platforms: { darwin: 100, win32: 100, linux: 100 },
+                regions: { GLOBAL: 100, US_GLOBAL: 100, CN: 100 },
+                personas: { general: 100, developer: 100 }
+              }
+            }
+          : entry
+      )
+    }
+    replaceActiveAppPriorCatalogRegistry(boostedWeChatPack, 'remote')
+
+    const hotSwappedItems = await processSearchResults(
+      rows,
+      { text: 'im', inputs: [] } satisfies TuffQuery,
+      false,
+      () => []
+    )
+    const hotWeChat = hotSwappedItems.find((item) => item.render.basic?.title === 'WeChat')
+    expect(hotWeChat?.meta?.extension?.priorScore).toBe(100)
   })
 })

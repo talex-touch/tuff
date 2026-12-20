@@ -16,7 +16,8 @@ const mockNativeState = vi.hoisted(() => ({
   reconcileShouldFail: false,
   indexRootsCalls: 0,
   reconcileCalls: 0,
-  fileCount: 4210
+  fileCount: 4210,
+  indexedPaths: new Set<string>()
 }))
 
 function createMockStats(): NativeArenaIndexStats {
@@ -77,7 +78,7 @@ vi.mock('@talex-touch/tuff-native/file-index', () => ({
         persisted: true
       }
     },
-    hasPath: () => false,
+    hasPath: (fullPath: string) => mockNativeState.indexedPaths.has(fullPath),
     search: async () => ({
       items: [],
       totalIndexed: mockNativeState.fileCount,
@@ -136,6 +137,7 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
     mockNativeState.indexRootsCalls = 0
     mockNativeState.reconcileCalls = 0
     mockNativeState.fileCount = 4210
+    mockNativeState.indexedPaths.clear()
   })
 
   afterEach(async () => {
@@ -367,5 +369,50 @@ describe('FileProviderNativeBridge dual-index deduplication & lifecycle', () => 
     await expect(
       bridgeWithError.tryHandleReconcile({ sourceId: 'file-provider', reason: 'manual' })
     ).rejects.toThrow('simulated native reconcile failure')
+  })
+
+  it('resolves preview resources under macOS case-folding normalizePath for real-cased and legacy lowercased paths while still rejecting symlinks', async () => {
+    const picturesDir = path.join(watchDir, 'Pictures', 'PixPinAutoSave')
+    await fs.mkdir(picturesDir, { recursive: true })
+    const rawImage = path.join(picturesDir, 'PixPin_2026.png')
+    await fs.writeFile(rawImage, 'png-bytes')
+    const canonicalImage = normalizeFsPath(await fs.realpath(rawImage))
+    const symlinkImage = path.join(picturesDir, 'Link_2026.png')
+    await fs.symlink(canonicalImage, symlinkImage)
+
+    // Byte-exact Rust arena stores the real on-disk casing.
+    mockNativeState.indexedPaths.add(canonicalImage)
+
+    const caseFoldingNormalize = (rawPath: string) => normalizeFsPath(rawPath).toLowerCase()
+    const bridge = new FileProviderNativeBridge({
+      providerId: 'file-provider',
+      providerName: 'File Provider',
+      getWatchPaths: () => [watchDir],
+      getStorageDir: () => storageDir,
+      isContentIndexingEnabled: () => false,
+      isShuttingDown: () => false,
+      isPathAdmitted: (p) => caseFoldingNormalize(p).startsWith(caseFoldingNormalize(watchDir)),
+      normalizePath: caseFoldingNormalize,
+      extractFilters: () => ({ text: '', typeFilters: new Set(), extensionFilters: [] }),
+      logInfo: vi.fn(),
+      logDebug: vi.fn(),
+      logWarn: vi.fn()
+    })
+    activeBridge = bridge
+    await bridge.startIfSupported()
+
+    // Real-cased path succeeds even though normalizePath lowercases keys.
+    await expect(bridge.resolvePreviewResourcePath(canonicalImage)).resolves.toBe(canonicalImage)
+
+    // On case-insensitive filesystems (macOS/Windows), a legacy lowercased path heals to the
+    // canonical on-disk path instead of failing `realPath !== candidate`.
+    if (process.platform === 'darwin' || process.platform === 'win32') {
+      await expect(bridge.resolvePreviewResourcePath(canonicalImage.toLowerCase())).resolves.toBe(
+        canonicalImage
+      )
+    }
+
+    // Symlinks remain strictly rejected.
+    await expect(bridge.resolvePreviewResourcePath(symlinkImage)).resolves.toBeNull()
   })
 })

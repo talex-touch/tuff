@@ -247,4 +247,25 @@ describe('main storage app settings normalization', () => {
       }).localAiCli.defaultProvider
     ).toBeNull()
   })
+
+  it('normalizes workspace custom project scripts entries', () => {
+    expect(resolveMainStorageValue(StorageList.WORKSPACE_PROJECT_SCRIPTS, null)).toEqual({})
+    expect(
+      resolveMainStorageValue(StorageList.WORKSPACE_PROJECT_SCRIPTS, {
+        ' /workspace/demo ': [
+          { id: 's1', name: 'unit', command: ' pnpm test ' },
+          { id: '', name: '', command: 'pnpm lint' },
+          { id: 'blank', name: 'ignored', command: '   ' },
+          null
+        ],
+        '': [{ id: 'x', name: 'x', command: 'echo x' }],
+        bad: 'not-an-array'
+      })
+    ).toEqual({
+      '/workspace/demo': [
+        { id: 's1', name: 'unit', command: 'pnpm test' },
+        { id: '/workspace/demo-1', name: 'pnpm lint', command: 'pnpm lint' }
+      ]
+    })
+  })
 })

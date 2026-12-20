@@ -19,8 +19,10 @@ import {
   NativeIndexFsEventsController,
   type NativeFsDeltaPayload,
   type NativeFsDeltaSummary,
-  type NativeIndexFsEventsDeps
+  type NativeIndexFsEventsDeps,
+  type NativeObservedRecentFile
 } from './native-index-fsevents'
+import { isRecommendableNewFile } from '../../../../search-engine/recommendation/file-recommendation-admission'
 import { executeNativeArenaSearch } from './native-index-search'
 import {
   buildWatchRootsKey,
@@ -227,26 +229,34 @@ export class FileProviderNativeIndexService {
     return outcome.items
   }
 
+  public getRecentObservedFiles(limit?: number): NativeObservedRecentFile[] {
+    if (!this.isReady()) return []
+    return this.fsEvents.getRecentObservedFiles(limit)
+  }
+
   public async checkIndexedFile(candidatePath: string): Promise<boolean> {
     if (!this.isReady() || !this.arena) return false
-    const normalized = this.deps.normalizePath(candidatePath)
-    if (!normalized) return false
+    const fsPath = normalizeFsPath(candidatePath.trim())
+    const compareKey = fsPath ? this.deps.normalizePath(fsPath) : ''
+    if (!fsPath || !compareKey) return false
 
     const arenaWithHasPath = this.arena as NativeArenaWithHasPath
     if (typeof arenaWithHasPath.hasPath === 'function') {
-      return arenaWithHasPath.hasPath(normalized)
+      if (arenaWithHasPath.hasPath(fsPath)) return true
+      // Backward compatibility for legacy snapshots/WALs written while FSEvents stored lowercased paths.
+      return compareKey !== fsPath ? arenaWithHasPath.hasPath(compareKey) : false
     }
 
-    const name = path.basename(normalized)
+    const name = path.basename(fsPath)
     if (!name) return false
-    const parentTail = path.basename(path.dirname(normalized))
+    const parentTail = path.basename(path.dirname(fsPath))
     const query =
       parentTail && parentTail !== '/' && parentTail.length + 1 + name.length <= 200
         ? `${parentTail}/${name}`
         : name
     const outcome = await this.arena.search(query, { limit: 200, typeFilter: 'file' })
     return outcome.items.some(
-      (item) => !item.isDir && this.deps.normalizePath(item.path) === normalized
+      (item) => !item.isDir && this.deps.normalizePath(item.path) === compareKey
     )
   }
 
@@ -399,44 +409,60 @@ export class FileProviderNativeIndexService {
     if (this.stopping || !this.isReady() || !this.arena) {
       return false
     }
-    const normalized = this.deps.normalizePath(rawPath)
-    if (!normalized || !this.deps.isPathAdmitted(normalized)) return false
+    const fsPath = normalizeFsPath(rawPath.trim())
+    const compareKey = fsPath ? this.deps.normalizePath(fsPath) : ''
+    if (!fsPath || !compareKey || !this.deps.isPathAdmitted(fsPath)) return false
     try {
       const expectedFullScanEpoch = this.fullScanEpoch
-      const stat = await fs.lstat(normalized)
+      const stat = await fs.lstat(fsPath)
       if (stat.isSymbolicLink() || stat.isDirectory()) return false
-      const dir = path.dirname(normalized)
-      const name = path.basename(normalized)
-      if (await this.scanPolicy.hasExcludedAncestorDirectory(normalized, this.activeRoots, false)) {
+      const dir = path.dirname(fsPath)
+      const name = path.basename(fsPath)
+      if (await this.scanPolicy.hasExcludedAncestorDirectory(fsPath, this.activeRoots, false)) {
         return false
       }
+      const createdAtMs =
+        (stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs) || stat.mtimeMs
       const entry = {
         dir,
         name,
         isDir: false,
         mtimeSec: Math.max(0, Math.floor(stat.mtimeMs / 1000)),
         size: stat.size,
-        ctimeSec: Math.max(
-          0,
-          Math.floor(
-            ((stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.ctimeMs) ||
-              stat.mtimeMs) / 1000
-          )
-        )
+        ctimeSec: Math.max(0, Math.floor(createdAtMs / 1000))
       }
+      const arenaWithHasPath = this.arena as NativeArenaWithHasPath
+      const wasAlreadyIndexed =
+        typeof arenaWithHasPath.hasPath === 'function'
+          ? arenaWithHasPath.hasPath(fsPath) ||
+            (compareKey !== fsPath && arenaWithHasPath.hasPath(compareKey))
+          : false
+      const removedPaths =
+        compareKey !== fsPath &&
+        typeof arenaWithHasPath.hasPath === 'function' &&
+        arenaWithHasPath.hasPath(compareKey)
+          ? [compareKey]
+          : []
       const applied = await this.applyDeltaAndPersistWal(
         this.arena,
-        { upserts: [entry], removedPaths: [], removedPrefixes: [] },
+        { upserts: [entry], removedPaths, removedPrefixes: [] },
         expectedFullScanEpoch
       )
       if (!applied) return false
+      const now = Date.now()
+      this.fsEvents.recordObservedRecentFile(fsPath, stat, now)
+      const ageMs = now - createdAtMs
+      const hasFreshRecommendableFile =
+        ageMs <= 7 * 24 * 60 * 60 * 1000 &&
+        (!wasAlreadyIndexed || ageMs <= 60_000) &&
+        isRecommendableNewFile({ path: fsPath, size: stat.size, isDir: false })
       this.deps.onIndexMutated?.({
         kind: 'delta',
         summary: {
           upserts: 1,
-          removedPaths: 0,
+          removedPaths: removedPaths.length,
           removedPrefixes: 0,
-          hasFreshRecommendableFile: false,
+          hasFreshRecommendableFile,
           hasSubtreeRecommendableFile: false,
           stormCollapsed: false,
           mutated: true
@@ -493,10 +519,34 @@ export class FileProviderNativeIndexService {
     removedPrefixes: readonly string[] = []
   ): Promise<boolean> {
     if (this.stopping || !this.isReady() || !this.arena) return false
-    const normalizedPaths = rawPaths.map((raw) => this.deps.normalizePath(raw)).filter(Boolean)
-    const normalizedPrefixes = removedPrefixes
-      .map((raw) => this.deps.normalizePath(raw))
-      .filter(Boolean)
+    const arenaWithHasPath = this.arena as NativeArenaWithHasPath
+    const normalizedPaths: string[] = []
+    for (const raw of rawPaths) {
+      const fsPath = normalizeFsPath(raw.trim())
+      if (!fsPath) continue
+      normalizedPaths.push(fsPath)
+      this.fsEvents.evictObservedRecentPath(fsPath)
+      const legacyKey = this.deps.normalizePath(fsPath)
+      if (
+        legacyKey &&
+        legacyKey !== fsPath &&
+        typeof arenaWithHasPath.hasPath === 'function' &&
+        arenaWithHasPath.hasPath(legacyKey)
+      ) {
+        normalizedPaths.push(legacyKey)
+      }
+    }
+    const normalizedPrefixes: string[] = []
+    for (const raw of removedPrefixes) {
+      const fsPrefix = normalizeFsPath(raw.trim())
+      if (!fsPrefix) continue
+      normalizedPrefixes.push(fsPrefix)
+      this.fsEvents.evictObservedRecentPrefix(fsPrefix)
+      const legacyKey = this.deps.normalizePath(fsPrefix)
+      if (legacyKey && legacyKey !== fsPrefix) {
+        normalizedPrefixes.push(legacyKey)
+      }
+    }
     if (normalizedPaths.length === 0 && normalizedPrefixes.length === 0) return false
     const applied = await this.applyDeltaAndPersistWal(
       this.arena,

@@ -32,9 +32,12 @@ import {
   deleteWorkspaceGitBranch,
   discardWorkspaceGitFile,
   fetchWorkspaceGit,
+  initWorkspaceGitRepo,
   listWorkspaceGitBranches,
+  openWorkspaceInEditor,
   pullWorkspaceGit,
   pushWorkspaceGit,
+  readWorkspaceContextSnapshot,
   readWorkspaceGitCommitFiles,
   readWorkspaceGitDiff,
   readWorkspaceGitLog,
@@ -476,6 +479,18 @@ export class ConversationModule extends BaseModule<TalexEvents> {
       transport.on(WorkspaceGitEvents.revertTurnFile, (payload, context) => {
         assertHostOwned(context)
         return revertWorkspaceGitTurnFile(payload)
+      }),
+      transport.on(WorkspaceGitEvents.init, (payload, context) => {
+        assertHostOwned(context)
+        return initWorkspaceGitRepo(payload)
+      }),
+      transport.on(WorkspaceGitEvents.workspaceContext, (payload, context) => {
+        assertHostOwned(context)
+        return readWorkspaceContextSnapshot(payload)
+      }),
+      transport.on(WorkspaceGitEvents.openInEditor, (payload, context) => {
+        assertHostOwned(context)
+        return openWorkspaceInEditor(payload)
       }),
       transport.on(ConversationReviewEvents.list, (payload, context) => {
         assertHostOwned(context)

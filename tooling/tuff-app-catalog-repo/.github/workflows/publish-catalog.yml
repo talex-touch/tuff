@@ -1,0 +1,55 @@
+name: publish-catalog
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate catalog shards
+        run: node scripts/validate-catalog.mjs
+      - name: Check signing secret availability
+        id: signing-key
+        env:
+          TUFF_CATALOG_SIGNING_PRIVATE_KEY: ${{ secrets.TUFF_CATALOG_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "${TUFF_CATALOG_SIGNING_PRIVATE_KEY}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::TUFF_CATALOG_SIGNING_PRIVATE_KEY is not configured yet; skipping signed dist publication. Add the RSA private key matching release-signing-public.pem in repository secrets and re-run workflow_dispatch."
+          fi
+      - name: Build and sign catalog pack
+        if: steps.signing-key.outputs.available == 'true'
+        run: node scripts/build-and-sign.mjs
+        env:
+          TUFF_CATALOG_SIGNING_PRIVATE_KEY: ${{ secrets.TUFF_CATALOG_SIGNING_PRIVATE_KEY }}
+      - name: Upload signed dist artifact
+        if: steps.signing-key.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: catalog-dist
+          path: dist/v1
+      - name: Publish signed dist/v1 to dist branch for jsDelivr and GitHub Raw mirrors
+        if: steps.signing-key.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/v1"
+          cp -R dist/v1/. "$STAGE/v1/"
+          git -C "$STAGE" init -b dist
+          git -C "$STAGE" config user.name "github-actions[bot]"
+          git -C "$STAGE" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$STAGE" add v1
+          git -C "$STAGE" commit -m "chore(catalog): publish signed v1 dist from ${GITHUB_SHA::12}"
+          git -C "$STAGE" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$STAGE" push --force origin dist:dist
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

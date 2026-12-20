@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BrowserWorkspaceState } from '@talex-touch/utils/transport/sdk/domains/browser'
 import { BrowserEvents } from '@talex-touch/utils/transport/sdk/domains/browser'
+import { WorkspaceGitEvents } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import * as sass from 'sass'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -118,6 +119,27 @@ const sendMock = vi.fn(async (event: unknown, payload?: Record<string, unknown>)
           : workspaceState.activeTabId
     }
     return structuredClone(workspaceState)
+  }
+  if (event === WorkspaceGitEvents.workspaceContext) {
+    return {
+      ok: true,
+      hostLabel: 'MacBook Pro',
+      cwd: String(payload?.cwd ?? '/tmp/demo-repo'),
+      editors: [{ id: 'zed', label: 'Zed', installed: true }],
+      scripts: [{ name: 'dev', command: 'pnpm core:dev', source: 'package.json' }],
+      git: {
+        available: true,
+        isRepo: true,
+        repoRoot: '/tmp/demo-repo',
+        branch: 'main',
+        detached: false,
+        ahead: 0,
+        behind: 0,
+        dirtyCount: 0,
+        isWorktree: false,
+        recentCommits: []
+      }
+    }
   }
   return structuredClone(workspaceState)
 })
@@ -947,7 +969,7 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     __resetHerdrStageControlForTesting()
   })
 
-  it('renders moved Home stage actions (more, sidebar toggle, optional branch) in the top tab strip without a terminal toggle', async () => {
+  it('renders moved Home stage actions (dual workspace/metrics menus, sidebar toggle, optional branch) in the top tab strip without legacy more button', async () => {
     const panelOpen = ref(false)
     const canBranch = ref(false)
     const branch = vi.fn()
@@ -957,9 +979,33 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
       togglePanel: () => {
         panelOpen.value = !panelOpen.value
       },
-      showTurnInfo: () => true,
-      getTurn: () => undefined,
-      getMessageCount: () => 2,
+      showHeaderMenus: () => true,
+      getWorkspaceContext: () => ({
+        cwd: '/tmp/demo-repo',
+        projectName: 'demo-repo',
+        contextOccupancyTokens: 345_000,
+        contextWindowTokens: 1_000_000,
+        contextShare: 35,
+        runtimeLabel: 'Claude Code',
+        modelLabel: 'claude-opus-4-6'
+      }),
+      getSessionMetrics: () => ({
+        sessionMetrics: {
+          promptTokens: 18_700,
+          completionTokens: 106,
+          totalTokens: 18_806,
+          cacheReadTokens: 9_300,
+          modelCalls: 6
+        },
+        lastTurnMetrics: {
+          promptTokens: 4_100,
+          completionTokens: 118,
+          totalTokens: 4_218,
+          model: 'claude-opus-4-6',
+          provider: 'claude-config'
+        },
+        messageCount: 2
+      }),
       canBranch: () => canBranch.value,
       isBranching: () => false,
       branch
@@ -971,7 +1017,9 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
 
     const actions = wrapper.get('.BrowserTabStrip-Actions')
     expect(actions.classes()).toContain('BrowserTabStrip-NoDrag')
-    expect(actions.find('[data-testid="tabstrip-more-btn"]').exists()).toBe(true)
+    expect(actions.find('[data-testid="tabstrip-more-btn"]').exists()).toBe(false)
+    expect(actions.find('[data-testid="tabstrip-workspace-context-btn"]').exists()).toBe(true)
+    expect(actions.find('[data-testid="tabstrip-session-metrics-btn"]').exists()).toBe(true)
     expect(actions.find('[data-testid="tabstrip-panel-toggle"]').exists()).toBe(true)
     expect(actions.find('[data-testid="account-avatar"]').exists()).toBe(true)
     expect(actions.find('[data-testid="tabstrip-branch-btn"]').exists()).toBe(false)
@@ -986,10 +1034,15 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(panelToggle.attributes('aria-pressed')).toBe('true')
     expect(panelToggle.classes()).toContain('is-active')
 
-    // Three-dots menu opens HomeTurnInfoMenu.
-    await actions.get('[data-testid="tabstrip-more-btn"]').trigger('click')
+    // Icon 1 opens HomeWorkspaceContextMenu popover.
+    await actions.get('[data-testid="tabstrip-workspace-context-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-context-popover"]').exists()).toBe(true)
+
+    // Icon 2 opens HomeSessionMetricsMenu popover.
+    await actions.get('[data-testid="tabstrip-session-metrics-btn"]').trigger('click')
     await nextTick()
-    expect(wrapper.find('.HomeTurnInfoMenu').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="session-metrics-popover"]').exists()).toBe(true)
 
     // Branch button appears once conversation has settled history.
     canBranch.value = true
@@ -1002,23 +1055,24 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     await nextTick()
     expect(actions.classes()).not.toContain('BrowserTabStrip-NoDrag')
     expect(actions.find('[data-testid="tabstrip-panel-toggle"]').exists()).toBe(false)
-    expect(actions.find('[data-testid="tabstrip-more-btn"]').exists()).toBe(false)
+    expect(actions.find('[data-testid="tabstrip-workspace-context-btn"]').exists()).toBe(false)
+    expect(actions.find('[data-testid="tabstrip-session-metrics-btn"]').exists()).toBe(false)
 
     dispose()
   })
 
-  it('renders right-sidebar toggle for active Herdr stage and gates turn-info menu on showTurnInfo', async () => {
+  it('renders right-sidebar toggle for active Herdr stage and gates dual header menus on showHeaderMenus', async () => {
     const panelOpen = ref(false)
-    const showTurnInfo = ref(false)
+    const showHeaderMenus = ref(false)
     const dispose = useShellStageActions().register({
       surface: 'herdr',
       isPanelOpen: () => panelOpen.value,
       togglePanel: () => {
         panelOpen.value = !panelOpen.value
       },
-      showTurnInfo: () => showTurnInfo.value,
-      getTurn: () => undefined,
-      getMessageCount: () => 0
+      showHeaderMenus: () => showHeaderMenus.value,
+      getWorkspaceContext: () => ({ cwd: '/tmp/herdr-ws' }),
+      getSessionMetrics: () => ({ messageCount: 0 })
     })
 
     route.path = '/home/herdr/t7'
@@ -1030,11 +1084,14 @@ describe('BrowserTabStrip layout, drag regions & tab actions', () => {
     expect(actions.classes()).toContain('BrowserTabStrip-NoDrag')
     expect(actions.find('[data-testid="tabstrip-panel-toggle"]').exists()).toBe(true)
     expect(actions.find('[data-testid="tabstrip-more-btn"]').exists()).toBe(false)
+    expect(actions.find('[data-testid="tabstrip-workspace-context-btn"]').exists()).toBe(false)
+    expect(actions.find('[data-testid="tabstrip-session-metrics-btn"]').exists()).toBe(false)
     expect(actions.find('.i-ri-terminal-box-line').exists()).toBe(false)
 
-    showTurnInfo.value = true
+    showHeaderMenus.value = true
     await nextTick()
-    expect(actions.find('[data-testid="tabstrip-more-btn"]').exists()).toBe(true)
+    expect(actions.find('[data-testid="tabstrip-workspace-context-btn"]').exists()).toBe(true)
+    expect(actions.find('[data-testid="tabstrip-session-metrics-btn"]').exists()).toBe(true)
 
     await actions.get('[data-testid="tabstrip-panel-toggle"]').trigger('click')
     expect(panelOpen.value).toBe(true)

@@ -4,6 +4,20 @@ import type {
   TimePattern,
   UsageBehaviorFacts
 } from '@talex-touch/utils/core-box'
+import type {
+  AppCatalogCategoryId,
+  AppCatalogMatchInput,
+  AppCatalogPlatform,
+  AppPriorCatalogEntry,
+  UserRankingContext
+} from '@talex-touch/utils/search'
+import {
+  countRegionalSignatureApps,
+  getActiveAppPriorCatalogRegistry,
+  inferPersonaProfile,
+  inferRegionMix,
+  resolveEffectivePriorScore
+} from '@talex-touch/utils/search'
 import type * as schema from '../../../../db/schema'
 import type { DbUtils } from '../../../../db/utils'
 import type { ForegroundActivityView } from '../../../system/foreground-app-activity'
@@ -44,6 +58,15 @@ import { isSensitiveFilePath } from './volatile-context-matcher'
 
 /** Cold-start items rank below anything with real usage but above nothing at all. */
 export const COLD_START_BASE_SCORE = 1e3
+/** Prior-weighted cold-start span (PRD §6.4: high-prior staples score in [5_125 .. 8_600]). */
+export const COLD_START_PRIOR_SPAN = 7_500
+/** Normalized monotonic tie-break from `installedAt` preserving install recency among equal priors. */
+export const COLD_START_RECENCY_TIEBREAK_MAX = 100
+export const COLD_START_MAX_SCORE =
+  COLD_START_BASE_SCORE + COLD_START_PRIOR_SPAN + COLD_START_RECENCY_TIEBREAK_MAX
+export const COLD_START_HERO_SLOTS = 5
+export const COLD_START_HERO_MAX_BROWSERS = 1
+export const COLD_START_HERO_MAX_PER_CATEGORY = 2
 export const NOVELTY_WEIGHT = 9e5
 export const NOVELTY_FULL_WINDOW_MS = 48 * 60 * 60 * 1000
 export const NOVELTY_MAX_AGE_MS = 7 * DAY_MS
@@ -379,12 +402,102 @@ export async function attachForegroundActivity(
   }
 }
 
+export interface ColdStartRankingOptions {
+  rankingContext?: UserRankingContext
+  priorEnabled?: boolean
+}
+
+export function isAppPriorRankingEnabled(override?: boolean): boolean {
+  if (override === false) return false
+  if (process.env.TUFF_APP_PRIOR_RANKING_ENABLED === '0') return false
+  return true
+}
+
+export function resolveCurrentAppCatalogPlatform(): AppCatalogPlatform {
+  if (process.platform === 'win32') return 'win32'
+  if (process.platform === 'linux') return 'linux'
+  return 'darwin'
+}
+
+export function readLocalRuntimeRegionSignals(): { timeZone?: string; locale?: string } {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions()
+    return {
+      timeZone: resolved.timeZone || undefined,
+      locale: resolved.locale || undefined
+    }
+  } catch {
+    return {}
+  }
+}
+
+interface ColdStartScoredEntry {
+  app: AppCatalogFileRow
+  originalIndex: number
+  installTime: number
+  priorScore: number
+  primaryCategory: AppCatalogCategoryId | null
+  score: number
+}
+
+function applyColdStartHeroDiversityCap(
+  sorted: ColdStartScoredEntry[],
+  heroSlots = COLD_START_HERO_SLOTS
+): ColdStartScoredEntry[] {
+  const hero: ColdStartScoredEntry[] = []
+  const overflow: ColdStartScoredEntry[] = []
+  const remaining: ColdStartScoredEntry[] = []
+  const categoryCounts = new Map<AppCatalogCategoryId, number>()
+
+  for (const entry of sorted) {
+    if (hero.length >= heroSlots) {
+      remaining.push(entry)
+      continue
+    }
+
+    if (entry.primaryCategory !== null) {
+      const cap =
+        entry.primaryCategory === 'browser'
+          ? COLD_START_HERO_MAX_BROWSERS
+          : COLD_START_HERO_MAX_PER_CATEGORY
+      const count = categoryCounts.get(entry.primaryCategory) ?? 0
+      if (count >= cap) {
+        overflow.push(entry)
+        continue
+      }
+      categoryCounts.set(entry.primaryCategory, count + 1)
+    }
+
+    hero.push(entry)
+  }
+
+  while (hero.length < heroSlots && overflow.length > 0) {
+    hero.push(overflow.shift()!)
+  }
+
+  const ordered = [...hero, ...overflow, ...remaining]
+
+  // Keep scores monotonically non-increasing across `[hero, overflow, remaining]` so downstream
+  // `orderByFinalScore()` preserves the top-5 diversity cap while keeping overflow right after slot 5.
+  let prevScore = Number.POSITIVE_INFINITY
+  for (let i = 0; i < ordered.length; i += 1) {
+    const entry = ordered[i]!
+    if (entry.score > prevScore) {
+      entry.score = Math.max(COLD_START_BASE_SCORE, Number((prevScore - 0.01).toFixed(4)))
+    }
+    prevScore = entry.score
+  }
+
+  return ordered
+}
+
 export async function collectColdStartRecommendations(
   appCatalogDbUtils: DbUtils,
   itemRebuilder: ItemRebuilder,
   limit: number,
   log: CandidateLogger,
-  passCache?: PassCandidateReadCache
+  passCache?: PassCandidateReadCache,
+  options?: ColdStartRankingOptions
 ): Promise<TuffItem[]> {
   try {
     const apps = passCache
@@ -396,22 +509,166 @@ export async function collectColdStartRecommendations(
     }
 
     const installedAtByFileId = await loadInstalledAtByFileId(appCatalogDbUtils, apps, log)
-    const ranked = [...apps]
-      .sort(
-        (left, right) =>
-          resolveInstallTime(right, installedAtByFileId.get(right.id)) -
-          resolveInstallTime(left, installedAtByFileId.get(left.id))
+    const priorEnabled =
+      isAppPriorRankingEnabled(options?.priorEnabled) &&
+      options?.rankingContext?.priorEnabled !== false
+
+    if (!priorEnabled) {
+      const ranked = [...apps]
+        .sort(
+          (left, right) =>
+            resolveInstallTime(right, installedAtByFileId.get(right.id)) -
+            resolveInstallTime(left, installedAtByFileId.get(left.id))
+        )
+        .slice(0, limit * 2)
+
+      const items = await itemRebuilder.rebuildItems(
+        ranked.map((app, index) => ({
+          sourceId: APP_RECOMMENDATION_SOURCE_ID,
+          itemId: app.path,
+          sourceType: APP_RECOMMENDATION_SOURCE_TYPE,
+          usageStats: EMPTY_USAGE_STATS,
+          source: 'cold-start' as const,
+          score: COLD_START_BASE_SCORE - index
+        }))
       )
-      .slice(0, limit * 2)
+
+      return items.slice(0, limit)
+    }
+
+    let extensionsByFileId = new Map<number, Record<string, string>>()
+    try {
+      extensionsByFileId = passCache
+        ? await passCache.getIdentityExtensions(apps)
+        : await loadAppCatalogExtensionsByFileId(appCatalogDbUtils, apps)
+    } catch (error) {
+      log.debug('Failed to read app identity extensions for cold start', {
+        meta: toErrorMeta(error)
+      })
+    }
+
+    const eligibleApps = apps.filter((app) => {
+      const ext = extensionsByFileId.get(app.id)
+      const bundleId = ext?.['bundleId']?.trim() || undefined
+      return (
+        !isSelfAppIdentity({ executablePath: app.path, bundleId }) &&
+        !matchNoisySystemAppRule({
+          path: app.path,
+          bundleId,
+          name: app.displayName || app.name
+        })
+      )
+    })
+    if (eligibleApps.length === 0) {
+      return []
+    }
+
+    const registry = getActiveAppPriorCatalogRegistry()
+    const targetPlatform = options?.rankingContext?.platform ?? resolveCurrentAppCatalogPlatform()
+
+    const prepared = eligibleApps.map((app, originalIndex) => {
+      const ext = extensionsByFileId.get(app.id)
+      const matchInput: AppCatalogMatchInput = {
+        name: app.name,
+        displayName: app.displayName,
+        path: app.path,
+        bundleId: ext?.['bundleId']?.trim() || undefined,
+        appIdentity: ext?.[APP_IDENTITY_EXTENSION_KEY]?.trim() || undefined
+      }
+      const match = registry.resolveMatch(matchInput, targetPlatform)
+      const installTime = resolveInstallTime(app, installedAtByFileId.get(app.id))
+      return {
+        app,
+        originalIndex,
+        match,
+        installTime
+      }
+    })
+
+    let rankingContext: UserRankingContext
+    if (options?.rankingContext) {
+      rankingContext = {
+        ...options.rankingContext,
+        priorEnabled: true
+      }
+    } else {
+      const matchedEntries: AppPriorCatalogEntry[] = []
+      for (const item of prepared) {
+        if (item.match) matchedEntries.push(item.match.entry)
+      }
+      const runtimeSignals = readLocalRuntimeRegionSignals()
+      const regions = inferRegionMix({
+        ...runtimeSignals,
+        installedRegionalAppCounts: countRegionalSignatureApps(matchedEntries)
+      })
+      const personaProfile = inferPersonaProfile(matchedEntries)
+      rankingContext = {
+        platform: targetPlatform,
+        regions,
+        personas: personaProfile.weights,
+        priorEnabled: true
+      }
+    }
+
+    let minPositiveInstall = Number.POSITIVE_INFINITY
+    let maxPositiveInstall = Number.NEGATIVE_INFINITY
+    let hasNonPositiveInstall = false
+    for (const item of prepared) {
+      if (item.installTime > 0) {
+        if (item.installTime < minPositiveInstall) minPositiveInstall = item.installTime
+        if (item.installTime > maxPositiveInstall) maxPositiveInstall = item.installTime
+      } else {
+        hasNonPositiveInstall = true
+      }
+    }
+
+    const computeRecencyTieBreak = (installTime: number): number => {
+      if (installTime <= 0 || !Number.isFinite(minPositiveInstall)) return 0
+      if (maxPositiveInstall > minPositiveInstall) {
+        const ratio = (installTime - minPositiveInstall) / (maxPositiveInstall - minPositiveInstall)
+        return hasNonPositiveInstall
+          ? 1 + ratio * (COLD_START_RECENCY_TIEBREAK_MAX - 1)
+          : ratio * COLD_START_RECENCY_TIEBREAK_MAX
+      }
+      return hasNonPositiveInstall ? COLD_START_RECENCY_TIEBREAK_MAX : 0
+    }
+
+    const scoredCandidates: ColdStartScoredEntry[] = prepared.map((item) => {
+      const priorScore = item.match
+        ? resolveEffectivePriorScore(item.match.entry, rankingContext)
+        : 0
+      const primaryCategory: AppCatalogCategoryId | null = item.match?.entry.categories[0] ?? null
+      const installRecencyTieBreak = computeRecencyTieBreak(item.installTime)
+      const score =
+        COLD_START_BASE_SCORE + (priorScore / 100) * COLD_START_PRIOR_SPAN + installRecencyTieBreak
+      return {
+        app: item.app,
+        originalIndex: item.originalIndex,
+        installTime: item.installTime,
+        priorScore,
+        primaryCategory,
+        score
+      }
+    })
+
+    scoredCandidates.sort((left, right) => {
+      if (right.score !== left.score) return right.score - left.score
+      if (right.installTime !== left.installTime) return right.installTime - left.installTime
+      return left.originalIndex - right.originalIndex
+    })
+
+    const diversified = applyColdStartHeroDiversityCap(scoredCandidates, COLD_START_HERO_SLOTS)
+    const rebuildBudget = Math.max(limit * 2, COLD_START_HERO_SLOTS)
+    const ranked = diversified.slice(0, rebuildBudget)
 
     const items = await itemRebuilder.rebuildItems(
-      ranked.map((app, index) => ({
+      ranked.map((entry) => ({
         sourceId: APP_RECOMMENDATION_SOURCE_ID,
-        itemId: app.path,
+        itemId: entry.app.path,
         sourceType: APP_RECOMMENDATION_SOURCE_TYPE,
         usageStats: EMPTY_USAGE_STATS,
         source: 'cold-start' as const,
-        score: COLD_START_BASE_SCORE - index
+        score: entry.score
       }))
     )
 

@@ -1,5 +1,17 @@
 import type { ContextSignal } from '@talex-touch/utils/core-box'
-import { isTerminalApp } from './app-category-rules'
+import type { AppCatalogCategoryId } from '@talex-touch/utils/search'
+import { subscribeAppPriorCatalogChanges } from '@talex-touch/utils/search'
+import {
+  isApiClientApp,
+  isBrowserApp,
+  isEntertainmentOrSocialApp,
+  isFileManagerApp,
+  isIDE,
+  isImageApp,
+  isTerminalApp,
+  isTextEditor,
+  resolveCatalogMatchForIdentifier
+} from './app-category-rules'
 
 const VECTOR_DIMENSIONS = 64
 const VECTOR_DIMENSION_MASK = VECTOR_DIMENSIONS - 1
@@ -24,99 +36,7 @@ const STOP_TOKENS = new Set([
   'windows'
 ])
 
-const IDE_NEEDLES = [
-  'vscode',
-  'visual studio code',
-  'codium',
-  'jetbrains',
-  'intellij',
-  'pycharm',
-  'webstorm',
-  'goland',
-  'rider',
-  'xcode',
-  'android studio'
-] as const
-
-const TERMINAL_NEEDLES = [
-  'terminal',
-  '终端',
-  'iterm',
-  'wezterm',
-  'alacritty',
-  'net.kovidgoyal.kitty',
-  'kitty terminal',
-  'ghostty',
-  'tabby',
-  'cmux',
-  'waveterm',
-  'windterm',
-  'electerm',
-  'pwsh',
-  'powershell',
-  'git bash',
-  'git-bash',
-  'command prompt',
-  'dev.warp.warp',
-  'co.zeit.hyper',
-  'com.raphaelamorim.rio',
-  'rio terminal',
-  'rioterm',
-  'microsoft.windowsterminal',
-  'konsole',
-  'ptyxis',
-  'tilix'
-] as const
-
 const EXACT_TITLE_TERMINAL_NAMES = new Set(['cmd', 'wt', 'hyper'])
-
-const BROWSER_NEEDLES = [
-  'chrome',
-  'safari',
-  'firefox',
-  'edge',
-  'brave',
-  'opera',
-  'browser'
-] as const
-
-const DESIGN_NEEDLES = [
-  'figma',
-  'sketch',
-  'photoshop',
-  'illustrator',
-  'pixelmator',
-  'preview',
-  'gimp',
-  'krita',
-  'canva'
-] as const
-
-const EDITOR_NEEDLES = [
-  'textedit',
-  'sublime',
-  'bbedit',
-  'coteditor',
-  'typora',
-  'vim',
-  'neovim'
-] as const
-
-const FILE_MANAGER_NEEDLES = ['finder', 'explorer', 'files', 'file manager'] as const
-
-const SOCIAL_NEEDLES = [
-  'discord',
-  'telegram',
-  'wechat',
-  'spotify',
-  'music',
-  'netflix',
-  'youtube',
-  'twitter',
-  'x.com'
-] as const
-
-const API_CLIENT_NEEDLES = ['postman', 'insomnia'] as const
 
 export interface RecommendationSemanticProfile {
   tokens: string[]
@@ -139,6 +59,10 @@ export interface RecommendationSemanticCandidateInput {
 }
 
 const candidateProfileMemo = new Map<string, RecommendationSemanticProfile>()
+
+subscribeAppPriorCatalogChanges(() => {
+  candidateProfileMemo.clear()
+})
 
 export function clearCandidateSemanticProfileCache(): void {
   candidateProfileMemo.clear()
@@ -341,50 +265,55 @@ function splitIdentifier(value?: string): string[] {
   )
 }
 
-function isTerminalIdentity(
-  primaryId: string,
-  secondaryName: string | undefined,
-  loweredCombined: string
-): boolean {
-  if (isTerminalApp(primaryId)) return true
-  if (includesAny(loweredCombined, TERMINAL_NEEDLES)) return true
-  const normalizedTitle = secondaryName?.trim().toLowerCase()
-  return Boolean(normalizedTitle && EXACT_TITLE_TERMINAL_NAMES.has(normalizedTitle))
-}
-
 function inferAppCategoryTokens(primaryId: string, secondaryName?: string): string[] {
-  const value = `${primaryId} ${secondaryName ?? ''}`.toLowerCase()
   const tokens: string[] = []
+  const match = resolveCatalogMatchForIdentifier(primaryId, secondaryName)
+  const entry = match?.entry
+  const contextTags = new Set((entry?.contextTags ?? []).map((tag) => tag.trim().toLowerCase()))
+  const categories: readonly AppCatalogCategoryId[] = entry?.categories ?? []
 
-  if (includesAny(value, IDE_NEEDLES)) {
+  if (contextTags.has('ide') || isIDE(primaryId)) {
     tokens.push('app:ide', 'task:dev', 'code', 'editor', 'work')
   }
 
-  if (isTerminalIdentity(primaryId, secondaryName, value)) {
+  const normalizedTitle = secondaryName?.trim().toLowerCase()
+  if (
+    contextTags.has('terminal') ||
+    isTerminalApp(primaryId) ||
+    Boolean(normalizedTitle && EXACT_TITLE_TERMINAL_NAMES.has(normalizedTitle))
+  ) {
     tokens.push('app:terminal', 'task:dev', 'shell', 'work')
   }
 
-  if (includesAny(value, BROWSER_NEEDLES)) {
+  if (contextTags.has('browser') || categories.includes('browser') || isBrowserApp(primaryId)) {
     tokens.push('app:browser', 'task:web', 'research')
   }
 
-  if (includesAny(value, DESIGN_NEEDLES)) {
+  if (
+    contextTags.has('image') ||
+    categories.some((category) => category.startsWith('design.')) ||
+    isImageApp(primaryId)
+  ) {
     tokens.push('app:design', 'image', 'creative')
   }
 
-  if (includesAny(value, EDITOR_NEEDLES)) {
+  if (contextTags.has('texteditor') || isTextEditor(primaryId)) {
     tokens.push('editor', 'docs', 'work')
   }
 
-  if (includesAny(value, FILE_MANAGER_NEEDLES)) {
+  if (
+    contextTags.has('filemanager') ||
+    categories.includes('system.file_manager') ||
+    isFileManagerApp(primaryId)
+  ) {
     tokens.push('app:file-manager', 'local-first', 'docs')
   }
 
-  if (includesAny(value, SOCIAL_NEEDLES)) {
+  if (contextTags.has('entertainment') || isEntertainmentOrSocialApp(primaryId)) {
     tokens.push('app:social', 'entertainment')
   }
 
-  if (includesAny(value, API_CLIENT_NEEDLES)) {
+  if (contextTags.has('apiclient') || categories.includes('dev.api') || isApiClientApp(primaryId)) {
     tokens.push('developer-tool', 'task:dev', 'api', 'work')
   }
 
@@ -505,13 +434,6 @@ function calculateTokenOverlap(
   }
 
   return clamp01(overlap / Math.sqrt(leftTokens.length * rightTokens.length))
-}
-
-function includesAny(value: string, needles: readonly string[]): boolean {
-  for (let i = 0; i < needles.length; i += 1) {
-    if (value.includes(needles[i]!)) return true
-  }
-  return false
 }
 
 function clamp01(value: number): number {
