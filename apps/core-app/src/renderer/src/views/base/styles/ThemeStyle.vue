@@ -160,7 +160,7 @@ const bgSourceValue = computed({
   get: () => {
     const source = normalizeWallpaperBackground(appSetting.background).source
     const index = WALLPAPER_SOURCES.indexOf(source)
-    return index >= 0 ? index : 0
+    return index >= 0 ? index : WALLPAPER_SOURCES.indexOf('none')
   },
   set: (val: number) => {
     ensureBackground()
@@ -212,7 +212,7 @@ const folderIntervalMinutes = computed({
     if (appSetting.background) appSetting.background.folderIntervalMinutes = val
   }
 })
-const currentWallpaperSource = computed(() => WALLPAPER_SOURCES[bgSourceValue.value] ?? 'auto')
+const currentWallpaperSource = computed(() => WALLPAPER_SOURCES[bgSourceValue.value] ?? 'none')
 const isCustomSource = computed(() => currentWallpaperSource.value === 'custom')
 const isFolderSource = computed(() => currentWallpaperSource.value === 'folder')
 const isDesktopSource = computed(() => currentWallpaperSource.value === 'desktop')

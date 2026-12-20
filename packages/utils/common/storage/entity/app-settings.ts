@@ -1020,7 +1020,7 @@ const _appSettingOriginData = {
   },
   background: {
     /** 背景图来源: 'auto' | 'none' | 'bing' | 'custom' | 'folder' | 'desktop' */
-    source: 'auto' as 'auto' | 'none' | 'bing' | 'custom' | 'folder' | 'desktop',
+    source: 'none' as 'auto' | 'none' | 'bing' | 'custom' | 'folder' | 'desktop',
     /** 自定义背景图路径 */
     customPath: '',
     /** 文件夹路径 */

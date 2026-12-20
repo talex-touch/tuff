@@ -9,10 +9,10 @@ import {
 } from './wallpaper-state'
 
 describe('wallpaper state', () => {
-  it('normalizes absent wallpaper source to auto', () => {
-    expect(normalizeWallpaperSource(undefined)).toBe('auto')
-    expect(normalizeWallpaperSource(null)).toBe('auto')
-    expect(normalizeWallpaperSource('')).toBe('auto')
+  it('normalizes absent wallpaper source to none', () => {
+    expect(normalizeWallpaperSource(undefined)).toBe('none')
+    expect(normalizeWallpaperSource(null)).toBe('none')
+    expect(normalizeWallpaperSource('')).toBe('none')
   })
 
   it('normalizes unsupported wallpaper source to none', () => {

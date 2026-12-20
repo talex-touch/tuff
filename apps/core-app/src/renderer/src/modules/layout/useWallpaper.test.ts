@@ -183,6 +183,19 @@ describe('useWallpaper', () => {
     })
   })
 
+  it('defaults absent background source to none without loading desktop or Bing wallpaper', async () => {
+    const { api, stop } = await createHarness({})
+
+    expect(sentEventNames()).toEqual([])
+    expect(state.networkRequest).not.toHaveBeenCalled()
+    expect(state.pollingTasks.size).toBe(0)
+    expect(api.wallpaperActive.value).toBe(false)
+    expect(api.activeImagePath.value).toBe('')
+    expect(api.wallpaperStyle.value).toEqual({})
+
+    stop()
+  })
+
   it('auto source loads desktop wallpaper first without requesting Bing', async () => {
     state.desktopResult = { path: '/Users/me/Desktop/current.jpg', error: undefined }
 
