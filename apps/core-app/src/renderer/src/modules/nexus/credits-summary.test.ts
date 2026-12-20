@@ -12,12 +12,15 @@
  */
 import { effectScope } from 'vue'
 import type * as VueModule from 'vue'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useCreditsSummary } from './credits-summary'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetCreditsSummaryStateForTest, useCreditsSummary } from './credits-summary'
 
 const authState = vi.hoisted(() => {
   const { ref } = require('vue') as typeof VueModule
-  return { isLoggedIn: ref(false) }
+  return {
+    isLoggedIn: ref(false),
+    currentUser: ref<{ id?: string; email?: string } | null>(null)
+  }
 })
 
 const fetchNexusWithAuthMock = vi.hoisted(() => vi.fn())
@@ -31,7 +34,10 @@ vi.mock('~/modules/auth/auth-env', () => ({
 }))
 
 vi.mock('~/modules/auth/useAuth', () => ({
-  useAuth: () => ({ isLoggedIn: authState.isLoggedIn })
+  useAuth: () => ({
+    isLoggedIn: authState.isLoggedIn,
+    currentUser: authState.currentUser
+  })
 }))
 
 vi.mock('~/modules/store/nexus-auth-client', () => ({
@@ -86,6 +92,12 @@ const SUMMARY = {
 beforeEach(() => {
   fetchNexusWithAuthMock.mockReset()
   authState.isLoggedIn.value = false
+  authState.currentUser.value = null
+  resetCreditsSummaryStateForTest()
+})
+
+afterEach(() => {
+  resetCreditsSummaryStateForTest()
 })
 
 describe('useCreditsSummary', () => {
@@ -226,9 +238,6 @@ describe('useCreditsSummary', () => {
   })
 
   it('keeps the auth watcher alive across consumer unmount, sign-out, and re-sign-in', async () => {
-    vi.resetModules()
-    const { useCreditsSummary: useFreshCreditsSummary } = await import('./credits-summary')
-
     const accountASummary = {
       month: '2026-09',
       user: { quota: 1000, used: 100 },
@@ -246,7 +255,7 @@ describe('useCreditsSummary', () => {
     serve({ '/api/credits/summary': () => nexusResponse(200, currentSummary) })
 
     const firstScope = effectScope()
-    const firstCredits = firstScope.run(() => useFreshCreditsSummary())!
+    const firstCredits = firstScope.run(() => useCreditsSummary())!
     authState.isLoggedIn.value = true
     await vi.waitFor(() => expect(firstCredits.summary.value?.user.remaining).toBe(900))
 
@@ -258,11 +267,99 @@ describe('useCreditsSummary', () => {
     // Signing in as a different account must trigger a fresh fetch rather than showing stale data.
     currentSummary = accountBSummary
     const secondScope = effectScope()
-    const secondCredits = secondScope.run(() => useFreshCreditsSummary())!
+    const secondCredits = secondScope.run(() => useCreditsSummary())!
     authState.isLoggedIn.value = true
     await vi.waitFor(() => expect(secondCredits.summary.value?.user.remaining).toBe(450))
     expect(secondCredits.personalQuota.value).toBe(500)
 
     secondScope.stop()
+  })
+
+  it('refreshes immediately when the signed-in account changes without signing out', async () => {
+    const balances: Record<string, typeof SUMMARY> = {
+      'user-a': {
+        month: '2026-09',
+        user: { quota: 1000, used: 200 },
+        team: { quota: 0, used: 0 },
+        teamContext: null
+      },
+      'user-b': {
+        month: '2026-09',
+        user: { quota: 400, used: 100 },
+        team: { quota: 0, used: 0 },
+        teamContext: null
+      }
+    }
+
+    serve({
+      '/api/credits/summary': () =>
+        nexusResponse(200, balances[authState.currentUser.value?.id ?? 'user-a'])
+    })
+
+    authState.currentUser.value = { id: 'user-a' }
+    authState.isLoggedIn.value = true
+    const credits = useCreditsSummary()
+    await vi.waitFor(() => expect(credits.summary.value?.user.remaining).toBe(800))
+
+    authState.currentUser.value = { id: 'user-b' }
+    await vi.waitFor(() => expect(credits.summary.value?.user.remaining).toBe(300))
+    expect(credits.personalQuota.value).toBe(400)
+  })
+
+  it('releases obsolete in-flight requests on sign-out and ignores late response.json commits', async () => {
+    let resolveAccountAJson!: (value: unknown) => void
+    let callCount = 0
+    serve({
+      '/api/credits/summary': async () => {
+        callCount += 1
+        if (callCount === 1) {
+          return {
+            ok: true,
+            status: 200,
+            statusText: '',
+            headers: {},
+            url: '',
+            json: () =>
+              new Promise((resolve) => {
+                resolveAccountAJson = resolve
+              }),
+            text: async () => ''
+          }
+        }
+        return nexusResponse(200, {
+          month: '2026-09',
+          user: { quota: 600, used: 120 },
+          team: { quota: 0, used: 0 },
+          teamContext: null
+        })
+      }
+    })
+
+    const credits = useCreditsSummary()
+    authState.currentUser.value = { id: 'user-a' }
+    authState.isLoggedIn.value = true
+    await vi.waitFor(() => expect(callCount).toBe(1))
+
+    // Sign out while account A's response.json() is still pending, then sign in as account B.
+    authState.isLoggedIn.value = false
+    authState.currentUser.value = null
+    await vi.waitFor(() => expect(credits.summary.value).toBeNull())
+
+    authState.currentUser.value = { id: 'user-b' }
+    authState.isLoggedIn.value = true
+    await vi.waitFor(() => expect(credits.summary.value?.user.remaining).toBe(480))
+    expect(callCount).toBe(2)
+
+    // Resolving account A's obsolete json() must not overwrite account B's balance.
+    resolveAccountAJson({
+      month: '2026-09',
+      user: { quota: 9999, used: 0 },
+      team: { quota: 0, used: 0 },
+      teamContext: null
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(credits.summary.value?.user.remaining).toBe(480)
+    expect(credits.personalQuota.value).toBe(600)
   })
 })
