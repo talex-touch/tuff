@@ -1,0 +1,129 @@
+name: Tuff Mobile CI
+
+on:
+  pull_request:
+    paths:
+      - 'apps/tuff-mobile/**'
+      - 'packages/tuffex/**'
+      - 'packages/tuffex-core/**'
+      - 'packages/tuffex-ai/**'
+      - 'packages/tuffex-fx/**'
+      - 'packages/utils/remote-companion/**'
+      - 'packages/utils/transport/sdk/domains/remote-companion.ts'
+      - 'apps/core-app/src/main/modules/remote-companion/**'
+      - 'apps/nexus-api/server/api/v1/companion/**'
+      - 'apps/nexus-api/server/utils/companionRelay.ts'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/mobile-ci.yml'
+  push:
+    branches:
+      - master
+      - stage
+    paths:
+      - 'apps/tuff-mobile/**'
+      - 'packages/tuffex/**'
+      - 'packages/tuffex-core/**'
+      - 'packages/tuffex-ai/**'
+      - 'packages/tuffex-fx/**'
+      - 'packages/utils/remote-companion/**'
+      - 'packages/utils/transport/sdk/domains/remote-companion.ts'
+      - 'apps/core-app/src/main/modules/remote-companion/**'
+      - 'apps/nexus-api/server/api/v1/companion/**'
+      - 'apps/nexus-api/server/utils/companionRelay.ts'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.github/workflows/mobile-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mobile_web_and_e2ee:
+    name: Mobile Web, E2EE Interop & Release Scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared workspace dependencies
+        run: |
+          pnpm -F @talex-touch/utils run build
+          pnpm -F @talex-touch/tuffex-core run build
+          pnpm -F @talex-touch/tuffex run build
+          pnpm --filter @talex-touch/tuffex-fx --filter @talex-touch/tuffex-ai run build
+
+      - name: Run protocol, host bridge, and blind relay tests
+        run: |
+          pnpm -C packages/utils exec vitest run __tests__/remote-companion.test.ts
+          pnpm -C apps/core-app exec vitest run src/main/modules/remote-companion/remote-companion.test.ts src/renderer/src/views/base/settings/SettingRemoteCompanion.test.ts src/renderer/src/modules/remote-companion/qr-svg.test.ts
+          pnpm -C apps/nexus-api exec vitest run test/companion-relay.test.ts
+
+      - name: Lint Tuff Mobile
+        run: pnpm -C apps/tuff-mobile run lint
+
+      - name: Typecheck Tuff Mobile
+        run: pnpm -C apps/tuff-mobile run typecheck
+
+      - name: Run Tuff Mobile tests (incl. LAN & Blind Relay E2EE interop)
+        run: pnpm -C apps/tuff-mobile run test
+
+      - name: Build Tuff Mobile production bundle
+        env:
+          TUFF_MOBILE_CHANNEL: ci
+          TUFF_MOBILE_BUILD_NUMBER: ${{ github.run_number }}
+        run: pnpm -C apps/tuff-mobile run build
+
+      - name: Verify bundle hygiene and PWA contract
+        run: pnpm -C apps/tuff-mobile run verify:bundle
+
+      - name: Smoke test mobile version resolver
+        run: node apps/tuff-mobile/scripts/sync-mobile-version.mjs --version v2.4.18-beta.1
+
+      - name: Upload built mobile web bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: tuff-mobile-ci-dist
+          path: apps/tuff-mobile/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  ios_native_overlay_smoke:
+    name: iOS Native Overlay & Export Template Check
+    runs-on: macos-26
+    timeout-minutes: 20
+    needs: mobile_web_and_e2ee
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate iOS Info.plist overlay JSON and ExportOptions template
+        run: |
+          node -e "JSON.parse(require('node:fs').readFileSync('apps/tuff-mobile/native/ios/Info.plist.overlay.json','utf8'))"
+          plutil -lint apps/tuff-mobile/native/ios/ExportOptions.plist.template
+          xcodebuild -version

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" fill="none">
+  <defs>
+    <linearGradient id="tuff-bg-apple" x1="16" y1="12" x2="164" y2="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#151923" />
+      <stop offset="100%" stop-color="#0b0d11" />
+    </linearGradient>
+    <linearGradient id="tuff-accent-apple" x1="44" y1="40" x2="138" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="52%" stop-color="#60a5fa" />
+      <stop offset="100%" stop-color="#a855f7" />
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" fill="url(#tuff-bg-apple)" />
+  <path d="M46 54C46 49.5817 49.5817 46 54 46H126C130.418 46 134 49.5817 134 54V60C134 64.4183 130.418 68 126 68H101V126C101 130.418 97.4183 134 93 134H87C82.5817 134 79 130.418 79 126V68H54C49.5817 68 46 64.4183 46 60V54Z" fill="url(#tuff-accent-apple)" />
+  <circle cx="124" cy="120" r="9.5" fill="#4ade80" />
+</svg>

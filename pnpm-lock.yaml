@@ -819,6 +819,73 @@ importers:
         specifier: catalog:dev
         version: 3.3.7(typescript@5.9.3)
 
+  apps/tuff-mobile:
+    dependencies:
+      '@talex-touch/tuffex':
+        specifier: workspace:*
+        version: link:../../packages/tuffex
+      '@talex-touch/tuffex-ai':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-ai
+      '@talex-touch/tuffex-fx':
+        specifier: workspace:*
+        version: link:../../packages/tuffex-fx
+      '@talex-touch/utils':
+        specifier: workspace:*
+        version: link:../../packages/utils
+      '@vueuse/core':
+        specifier: catalog:frontend
+        version: 14.4.0(vue@3.5.45(typescript@5.9.3))
+      pinia:
+        specifier: catalog:frontend
+        version: 3.0.4(typescript@5.9.3)(vue@3.5.45(typescript@5.9.3))
+      vue:
+        specifier: catalog:frontend
+        version: 3.5.45(typescript@5.9.3)
+      vue-i18n:
+        specifier: 11.4.24
+        version: 11.4.24(vue@3.5.45(typescript@5.9.3))
+      vue-router:
+        specifier: ^5.5.0
+        version: 5.5.1(@vue/compiler-sfc@3.5.45)(esbuild@0.28.1)(pinia@3.0.4(typescript@5.9.3)(vue@3.5.45(typescript@5.9.3)))(rolldown@1.4.0)(vite@7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+    devDependencies:
+      '@antfu/eslint-config':
+        specifier: catalog:dev
+        version: 5.4.1(@unocss/eslint-plugin@66.10.2(eslint@9.39.4(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3))(@vue/compiler-sfc@3.5.45)(eslint-plugin-format@1.5.0(eslint@9.39.4(jiti@2.7.0)(supports-color@10.2.2)))(eslint@9.39.4(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@5.9.3)(vitest@4.1.12)
+      '@iconify-json/carbon':
+        specifier: catalog:icons
+        version: 1.2.27
+      '@vitejs/plugin-vue':
+        specifier: ^6.0.7
+        version: 6.0.11(vite@7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))(vue@3.5.45(typescript@5.9.3))
+      '@vue/test-utils':
+        specifier: ^2.4.11
+        version: 2.4.11(@vue/compiler-dom@3.5.45)(@vue/server-renderer@3.5.45)(vue@3.5.45(typescript@5.9.3))
+      eslint:
+        specifier: catalog:dev
+        version: 9.39.4(jiti@2.7.0)(supports-color@10.2.2)
+      jsdom:
+        specifier: ^26.1.0
+        version: 26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)
+      sass:
+        specifier: 'catalog:'
+        version: 1.101.0
+      typescript:
+        specifier: catalog:dev
+        version: 5.9.3
+      unocss:
+        specifier: catalog:build
+        version: 66.7.5(@unocss/webpack@66.7.5(esbuild@0.28.1)(vite@7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)))(vite@7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vite:
+        specifier: catalog:build
+        version: 7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0)
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.12)(jsdom@26.1.0(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6))(vite@7.3.8(@types/node@24.13.2)(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.101.0)(terser@5.51.4)(tsx@4.21.0)(yaml@2.9.0))
+      vue-tsc:
+        specifier: catalog:dev
+        version: 3.3.7(typescript@5.9.3)
+
   apps/tuff-web:
     dependencies:
       '@floating-ui/vue':

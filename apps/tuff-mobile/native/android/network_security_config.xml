@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Tuff Mobile Companion Android Network Security Configuration.
+  All companion RPC/stream payloads are encrypted at the application layer via
+  X25519/P-256 + HKDF-SHA256 + AES-256-GCM (E2EE v1). Local LAN pairing uses
+  private RFC1918 ws:// endpoints while cloud relay strictly requires wss://.
+-->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true">
+    <trust-anchors>
+      <certificates src="system" />
+    </trust-anchors>
+  </base-config>
+  <domain-config cleartextTrafficPermitted="false">
+    <domain includeSubdomains="true">tuff.tagzxia.com</domain>
+  </domain-config>
+</network-security-config>

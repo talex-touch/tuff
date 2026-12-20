@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { GlassSurfaceProps } from '../index'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { hasDocument, hasNavigator, hasWindow } from '@talex-touch/tuffex/utils'
+import { isCoarsePointerViewport, supportsBackdropFilter, supportsSVGFilters } from './lens/support'
 import { useGlassLens } from './lens/use-glass-lens'
 
 defineOptions({
@@ -27,6 +27,7 @@ const props = withDefaults(defineProps<GlassSurfaceProps>(), {
   xChannel: 'R',
   yChannel: 'G',
   mixBlendMode: 'difference',
+  mobileSafe: false,
 })
 
 const containerRef = ref<HTMLDivElement | null>(null)
@@ -49,29 +50,7 @@ let resizeObserver: ResizeObserver | null = null
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
 let isUnmounted = false
 
-function supportsSVGFilters() {
-  if (!hasWindow() || !hasNavigator() || !hasDocument())
-    return false
-
-  const isWebkit = /Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent)
-  const isFirefox = /Firefox/.test(navigator.userAgent)
-
-  if (isWebkit || isFirefox)
-    return false
-
-  const value = `url(#${filterId})`
-  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function')
-    return false
-  return CSS.supports('backdrop-filter', value) || CSS.supports('-webkit-backdrop-filter', value)
-}
-
-function supportsBackdropFilter() {
-  if (!hasWindow())
-    return false
-  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function')
-    return false
-  return CSS.supports('backdrop-filter', 'blur(10px)')
-}
+const isMobileSafe = computed(() => props.mobileSafe || isCoarsePointerViewport())
 
 /**
  * Longest side of the displacement map, in pixels. Chromium copies an feImage into every compositor
@@ -110,7 +89,7 @@ function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, wi
  */
 function drawDisplacementMap(width: number, height: number): string | null {
   const blend = canvasBlendOperation(props.mixBlendMode)
-  if (!blend || !supportsSVGFilters())
+  if (!blend || isMobileSafe.value || !supportsSVGFilters(filterId))
     return null
   const scale = Math.min(1, MAP_MAX_SIDE / Math.max(width, height))
   const canvas = document.createElement('canvas')
@@ -225,7 +204,7 @@ const containerStyles = computed(() => {
   }
 
   const fallbackBlur = Math.max(0, props.blur)
-  const svgSupported = supportsSVGFilters()
+  const svgSupported = !isMobileSafe.value && supportsSVGFilters(filterId)
   const backdropFilterSupported = supportsBackdropFilter()
 
   if (svgSupported) {
@@ -254,9 +233,10 @@ const containerStyles = computed(() => {
 })
 
 const isLens = computed(() => props.engine === 'lens')
+const lensEnabled = computed(() => isLens.value && !isMobileSafe.value)
 const lensId = `tx-glass-lens-${uniqueId}`
 
-const lens = useGlassLens(containerRef, () => isLens.value, () => ({
+const lens = useGlassLens(containerRef, () => lensEnabled.value, () => ({
   borderRadius: props.borderRadius,
   bezel: props.bezel,
   thickness: props.thickness,
@@ -273,7 +253,7 @@ const lens = useGlassLens(containerRef, () => isLens.value, () => ({
 const lensFilter = computed(() => {
   const field = lens.field.value
   const resolved = lens.params.value
-  if (!isLens.value || !field || !resolved)
+  if (!lensEnabled.value || !field || !resolved)
     return null
 
   const split = resolved.dispersion
@@ -322,12 +302,24 @@ const lensStyles = computed(() => {
 })
 
 const rootStyle = computed(() => (isLens.value ? lensStyles.value : containerStyles.value))
-const rootClass = computed(() => (isLens.value
-  ? ['tx-glass-surface--lens', { 'is-refracting': lensFilter.value !== null }]
-  : undefined))
+const rootClass = computed(() => {
+  if (isLens.value) {
+    return ['tx-glass-surface--lens', { 'is-refracting': lensFilter.value !== null, 'is-mobile-safe': isMobileSafe.value }]
+  }
+  return isMobileSafe.value ? ['is-mobile-safe'] : undefined
+})
+
+function stopClassic() {
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (resizeTimer) {
+    clearTimeout(resizeTimer)
+    resizeTimer = null
+  }
+}
 
 function startClassic() {
-  if (isUnmounted || isLens.value)
+  if (isUnmounted || isLens.value || isMobileSafe.value)
     return
 
   updateDisplacementMap()
@@ -353,17 +345,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   isUnmounted = true
-  resizeObserver?.disconnect()
-  resizeObserver = null
-  if (resizeTimer) {
-    clearTimeout(resizeTimer)
-    resizeTimer = null
-  }
+  stopClassic()
 })
 
-watch(isLens, (lensOn) => {
-  if (!lensOn)
-    nextTick(startClassic)
+watch([isLens, isMobileSafe], ([lensOn, mobileSafeOn]) => {
+  if (lensOn || mobileSafeOn) {
+    stopClassic()
+    return
+  }
+  nextTick(startClassic)
 })
 
 watch(
@@ -385,6 +375,8 @@ watch(
     () => props.mixBlendMode,
   ],
   () => {
+    if (isLens.value || isMobileSafe.value)
+      return
     updateDisplacementMap()
     updateFilterElements()
   },
@@ -535,7 +527,7 @@ watch(
       </defs>
     </svg>
 
-    <svg v-else-if="!isLens" class="tx-glass-surface__svg" xmlns="http://www.w3.org/2000/svg">
+    <svg v-else-if="!isLens && !isMobileSafe" class="tx-glass-surface__svg" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <filter :id="filterId" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">
           <feImage

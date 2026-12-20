@@ -504,3 +504,149 @@ describe('useStickToBottom tweenToBottom', () => {
     expect(stick.following.value).toBe(false)
   })
 })
+
+function touchEvent(clientY: number): TouchEvent {
+  return {
+    touches: [{ clientY }],
+    changedTouches: [{ clientY }],
+  } as unknown as TouchEvent
+}
+
+describe('useStickToBottom mobile touch & iOS rubber-band overscroll', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps following armed through iOS bottom rubber-band overscroll and elastic return', () => {
+    const { el, stick } = setup({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
+    stick.handleScroll()
+    expect(stick.following.value).toBe(true)
+
+    // User pulls finger UP at the bottom, stretching past target (600) into rubber-band.
+    stick.handleTouchStart(touchEvent(500))
+    stick.handleTouchMove(touchEvent(430))
+    el.scrollTop = 645
+    stick.handleScroll()
+    expect(stick.following.value).toBe(true)
+
+    // Release finger: iOS rubber-band snaps back down toward target (including a brief elastic dip).
+    stick.handleTouchEnd()
+    for (const nextTop of [625, 608, 596, 600]) {
+      el.scrollTop = nextTop
+      stick.handleScroll()
+      expect(stick.following.value).toBe(true)
+    }
+
+    // Subsequent stream growth still follows smoothly.
+    el.scrollHeight = 1400
+    stick.followIfSticking()
+    expect(el.scrollTop).toBe(1400)
+    expect(stick.following.value).toBe(true)
+  })
+
+  it('keeps following armed when streaming grows content during a bottom rubber-band bounce', () => {
+    const { el, stick } = setup({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
+    stick.handleScroll()
+
+    stick.handleTouchStart(touchEvent(500))
+    stick.handleTouchMove(touchEvent(440))
+    el.scrollTop = 640
+    stick.handleScroll()
+
+    // New streamed tokens arrive while the finger is holding the rubber-band.
+    el.scrollHeight = 1250
+    stick.followIfSticking()
+    // Held while finger is active so scroll never fights the user's touch.
+    expect(el.scrollTop).toBe(640)
+
+    // Rubber-band rebounds to the pre-growth anchor (600) before deferred follow catches up.
+    el.scrollTop = 600
+    stick.handleScroll()
+    expect(stick.following.value).toBe(true)
+
+    // Lifting the finger resumes deferred follow to the new bottom.
+    stick.handleTouchEnd()
+    expect(stick.following.value).toBe(true)
+    expect(el.scrollTop).toBe(1250)
+  })
+
+  it('keeps following armed on iOS negative rubber-band bounce for a short non-overflowing list', () => {
+    const { el, stick } = setup({ scrollHeight: 320, clientHeight: 400, scrollTop: 0 })
+    stick.handleScroll()
+    expect(stick.following.value).toBe(true)
+
+    stick.handleTouchStart(touchEvent(200))
+    stick.handleTouchMove(touchEvent(260))
+    for (const nextTop of [-20, -45, -18, 0]) {
+      el.scrollTop = nextTop
+      stick.handleScroll()
+      expect(stick.atBottom.value).toBe(true)
+      expect(stick.following.value).toBe(true)
+    }
+    stick.handleTouchEnd()
+    expect(stick.following.value).toBe(true)
+  })
+
+  it('disengages immediately on genuine upward finger drag without fighting the user', () => {
+    const { el, stick } = setup({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
+    stick.handleScroll()
+    expect(stick.following.value).toBe(true)
+
+    // Drag finger DOWN (increasing clientY) to scroll content UP away from bottom.
+    stick.handleTouchStart(touchEvent(300))
+    stick.handleTouchMove(touchEvent(324))
+    expect(stick.following.value).toBe(false)
+
+    // Even a small upward scroll landing inside `threshold` stays disengaged.
+    el.scrollTop = 576
+    stick.handleScroll()
+    expect(stick.atBottom.value).toBe(true)
+    expect(stick.following.value).toBe(false)
+
+    stick.handleTouchEnd()
+    el.scrollHeight = 1600
+    stick.followIfSticking()
+    expect(el.scrollTop).toBe(576)
+    expect(stick.following.value).toBe(false)
+  })
+
+  it('stops an active streaming spring when the user drags upward by touch', async () => {
+    let now = 0
+    const queue: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queue.push(cb)
+      return queue.length
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('performance', { now: () => now } as unknown as Performance)
+
+    const { el, stick } = setup({ scrollHeight: 1000, clientHeight: 400, scrollTop: 600 })
+    stick.handleScroll()
+    el.scrollHeight = 2000
+    stick.followIfSticking(220)
+
+    now += 16
+    queue.shift()?.(now)
+    now += 16
+    queue.shift()?.(now)
+    const beforeTouch = el.scrollTop
+    expect(beforeTouch).toBeGreaterThan(600)
+
+    // User touches and drags finger downward to read older content mid-stream.
+    stick.handleTouchStart(touchEvent(250))
+    stick.handleTouchMove(touchEvent(280))
+    expect(stick.following.value).toBe(false)
+
+    el.scrollTop = beforeTouch - 40
+    stick.handleScroll()
+    stick.handleTouchEnd()
+
+    // Remaining queued frames must not yank scrollTop back down.
+    while (queue.length > 0) {
+      now += 16
+      queue.shift()?.(now)
+    }
+    expect(el.scrollTop).toBe(beforeTouch - 40)
+    expect(stick.following.value).toBe(false)
+  })
+})

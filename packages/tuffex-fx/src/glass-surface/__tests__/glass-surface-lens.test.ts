@@ -230,4 +230,50 @@ describe('txGlassSurface lens engine', () => {
     expect(wrapper.classes()).not.toContain('tx-glass-surface--lens')
     expect(wrapper.findAll('feDisplacementMap')).toHaveLength(3)
   })
+
+  it('skips SVG lens refraction on iOS WKWebView without a Safari UA token', async () => {
+    stubChromium({ width: 225, height: 165 })
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+    )
+
+    const wrapper = mount(TxGlassSurface, { props: { engine: 'lens', frost: 6 } })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.classes()).toContain('tx-glass-surface--lens')
+    expect(wrapper.classes()).not.toContain('is-refracting')
+    expect(wrapper.find('filter').exists()).toBe(false)
+    expect(toDataURL).not.toHaveBeenCalled()
+  })
+
+  it('downgrades lens engine to frosted fallback when mobileSafe is enabled or pointer is coarse', async () => {
+    stubChromium({ width: 226, height: 166 })
+    const explicit = mount(TxGlassSurface, { props: { engine: 'lens', mobileSafe: true } })
+    await explicit.vm.$nextTick()
+
+    expect(explicit.classes()).toContain('tx-glass-surface--lens')
+    expect(explicit.classes()).toContain('is-mobile-safe')
+    expect(explicit.classes()).not.toContain('is-refracting')
+    expect(explicit.find('filter').exists()).toBe(false)
+    expect(toDataURL).not.toHaveBeenCalled()
+
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query.includes('pointer: coarse'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }))
+
+    const coarse = mount(TxGlassSurface, { props: { engine: 'lens', width: 227, height: 167 } })
+    await coarse.vm.$nextTick()
+
+    expect(coarse.classes()).toContain('is-mobile-safe')
+    expect(coarse.classes()).not.toContain('is-refracting')
+    expect(coarse.find('filter').exists()).toBe(false)
+    expect(toDataURL).not.toHaveBeenCalled()
+  })
 })

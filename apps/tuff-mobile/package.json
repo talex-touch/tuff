@@ -1,0 +1,47 @@
+{
+  "name": "@talex-touch/tuff-mobile",
+  "type": "module",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimalist iOS & Android Mobile Companion App for Tuff Desktop orchestration & Human Inbox approvals.",
+  "author": "TalexDreamSoul",
+  "license": "MPL-2.0",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3430",
+    "build": "vue-tsc --noEmit -p tsconfig.json && vite build",
+    "build:only": "vite build",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint": "eslint --max-warnings=0 --no-warn-ignored \"src/**/*.{ts,vue,js}\" \"scripts/**/*.{mjs,ts}\"",
+    "preview": "vite preview --host 127.0.0.1 --port 3431",
+    "verify:bundle": "node scripts/mobile-release-preflight.mjs --check-bundle",
+    "version:resolve": "node scripts/sync-mobile-version.mjs",
+    "native:prepare:ios": "node scripts/prepare-native.mjs --platform ios",
+    "native:prepare:android": "node scripts/prepare-native.mjs --platform android"
+  },
+  "dependencies": {
+    "@talex-touch/tuffex": "workspace:*",
+    "@talex-touch/tuffex-ai": "workspace:*",
+    "@talex-touch/tuffex-fx": "workspace:*",
+    "@talex-touch/utils": "workspace:*",
+    "@vueuse/core": "catalog:frontend",
+    "pinia": "catalog:frontend",
+    "vue": "catalog:frontend",
+    "vue-i18n": "11.4.24",
+    "vue-router": "catalog:"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "catalog:dev",
+    "@iconify-json/carbon": "catalog:icons",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "@vue/test-utils": "^2.4.11",
+    "eslint": "catalog:dev",
+    "jsdom": "^26.1.0",
+    "sass": "catalog:",
+    "typescript": "catalog:dev",
+    "unocss": "catalog:build",
+    "vite": "catalog:build",
+    "vitest": "catalog:",
+    "vue-tsc": "catalog:dev"
+  }
+}

@@ -374,6 +374,11 @@ const tier3LazyModuleSpecs: readonly LazyTier3ModuleSpec<any>[] = [
     optional: true
   },
   {
+    id: 'remote-companion',
+    loader: async () => (await import('./modules/remote-companion')).remoteCompanionModule,
+    optional: true
+  },
+  {
     id: 'session-orchestration',
     loader: async () =>
       (await import('./modules/session-orchestration')).sessionOrchestrationModule,

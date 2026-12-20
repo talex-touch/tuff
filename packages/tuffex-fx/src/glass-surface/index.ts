@@ -65,6 +65,12 @@ export interface GlassSurfaceProps {
   dispersion?: number
   /** `lens`: frosting of the backdrop, a blur in px. @default 0 */
   frost?: number
+  /**
+   * Forces lightweight CSS blur/solid fallback instead of SVG `feDisplacementMap` filters
+   * for both `classic` and `lens` engines. Coarse-pointer mobile viewports also auto-downgrade.
+   * @default false
+   */
+  mobileSafe?: boolean
 }
 
 const GlassSurface = withInstall(TxGlassSurface)

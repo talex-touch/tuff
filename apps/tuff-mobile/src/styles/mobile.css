@@ -1,0 +1,260 @@
+/* Tuff Mobile Companion — Semantic Design Tokens & Mobile Touch Hygiene */
+
+:root {
+  /* Crisp Light palette tuned for T3-inspired calm clarity */
+  --tx-bg-color-page: #f8f9fb;
+  --tx-bg-color: #ffffff;
+  --tx-bg-color-overlay: #ffffff;
+  --tx-surface-raised: #ffffff;
+  --tx-fill-color-lighter: #f1f3f7;
+  --tx-fill-color-light: #ebedf2;
+  --tx-border-color-light: rgba(15, 23, 42, 0.08);
+  --tx-border-color-lighter: rgba(15, 23, 42, 0.06);
+  --tx-border-color: rgba(15, 23, 42, 0.14);
+  --tx-text-color-primary: #0f172a;
+  --tx-text-color-regular: #334155;
+  --tx-text-color-secondary: #64748b;
+  --tx-text-color-placeholder: #94a3b8;
+
+  /* Floating chrome translucent fill (strictly limited to top/bottom bars) */
+  --tm-chrome-bg: rgba(248, 249, 251, 0.84);
+  --tm-chrome-border: rgba(15, 23, 42, 0.08);
+  --tm-diff-add-bg: rgba(22, 163, 74, 0.1);
+  --tm-diff-add-ink: #15803d;
+  --tm-diff-del-bg: rgba(220, 38, 38, 0.09);
+  --tm-diff-del-ink: #b91c1c;
+
+  /* Safe-area & dynamic visualViewport keyboard variables */
+  --tx-safe-top: env(safe-area-inset-top, 0px);
+  --tx-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --tx-kb-height: 0px;
+  --tm-nav-height: 52px;
+  --tm-tab-height: 58px;
+}
+
+.dark,
+[data-theme='dark'] {
+  /* Deep obsidian Dark palette tuned for OLED mobile calm */
+  --tx-bg-color-page: #0b0d11;
+  --tx-bg-color: #13161d;
+  --tx-bg-color-overlay: #181c26;
+  --tx-surface-raised: rgba(255, 255, 255, 0.08);
+  --tx-fill-color-lighter: #1a1f2b;
+  --tx-fill-color-light: #202634;
+  --tx-border-color-light: rgba(255, 255, 255, 0.08);
+  --tx-border-color-lighter: rgba(255, 255, 255, 0.06);
+  --tx-border-color: rgba(255, 255, 255, 0.14);
+  --tx-text-color-primary: #f1f5f9;
+  --tx-text-color-regular: #cbd5e1;
+  --tx-text-color-secondary: #8b95a7;
+  --tx-text-color-placeholder: #64748b;
+
+  --tm-chrome-bg: rgba(11, 13, 17, 0.84);
+  --tm-chrome-border: rgba(255, 255, 255, 0.08);
+  --tm-diff-add-bg: rgba(74, 222, 128, 0.12);
+  --tm-diff-add-ink: #4ade80;
+  --tm-diff-del-bg: rgba(248, 113, 113, 0.12);
+  --tm-diff-del-ink: #f87171;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 0;
+  background-color: var(--tx-bg-color-page);
+  color: var(--tx-text-color-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+a,
+[role='button'],
+input,
+textarea,
+select {
+  font-family: inherit;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Mobile shell root container */
+.tm-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100dvh;
+  max-width: 100vw;
+  overflow: hidden;
+  background-color: var(--tx-bg-color-page);
+  color: var(--tx-text-color-primary);
+}
+
+/* Restrained translucent frosted chrome ONLY for top & bottom floating bars */
+.tm-frosted-chrome {
+  background-color: var(--tm-chrome-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+
+/* Touch target minimum (44x44px) */
+.tm-touch-target {
+  min-width: 44px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Hairline card with solid default surface */
+.tm-surface-card {
+  background-color: var(--tx-bg-color);
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-light);
+  border-radius: 16px;
+}
+
+.tm-surface-recessed {
+  background-color: var(--tx-fill-color-lighter);
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
+  border-radius: 12px;
+}
+
+/* Tactile press feedback without sticky iOS hover */
+.tm-pressable {
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
+}
+
+.tm-pressable:active:not(:disabled) {
+  transform: scale(0.98);
+  opacity: 0.92;
+}
+
+/* Crisp tabular numerals for badges, latencies, diff counters, and build tags */
+.tm-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Minimalist crossfade + 6px glide between primary routes (GPU-composited only) */
+.tm-view-enter-active,
+.tm-view-leave-active {
+  transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tm-view-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
+}
+
+.tm-view-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-view-enter-active,
+  .tm-view-leave-active {
+    transition: none;
+  }
+  .tm-view-enter-from,
+  .tm-view-leave-to {
+    transform: none;
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tm-hover-surface:hover {
+    background-color: var(--tx-fill-color-light);
+  }
+}
+
+/* Pulsing status indicator for live streaming / running workers */
+@keyframes tm-pulse-dot {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+.tm-dot-pulse {
+  animation: tm-pulse-dot 1.8s ease-in-out infinite;
+}
+
+/* Override TxNavBar & TxTabBar surface tokens to align with crisp mobile chrome */
+.tm-shell .tx-nav-bar {
+  background: var(--tm-chrome-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-bottom: 1px solid var(--tm-chrome-border);
+}
+
+.tm-shell .tx-tab-bar {
+  background: var(--tm-chrome-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-top: 1px solid var(--tm-chrome-border);
+}
+
+.tm-shell .tx-tab-bar__badge {
+  top: -3px;
+  right: -11px;
+  box-shadow: 0 0 0 2px var(--tx-bg-color-page);
+}
+
+/* Edge-to-edge full-bleed sidebar body for left slide-in navigation drawer */
+.tx-drawer--left .tx-drawer__body {
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Keep top toasts cleanly below iOS Dynamic Island and above TxNavBar (2000) / TxDrawer (10000) */
+.tx-toast-host[data-position^='top-'] {
+  top: calc(var(--tx-safe-top, env(safe-area-inset-top, 0px)) + 10px) !important;
+  z-index: 12000 !important;
+}
+
+/* Inbox list exit/enter animation */
+.tm-inbox-enter-active,
+.tm-inbox-leave-active {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.tm-inbox-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.tm-inbox-leave-to {
+  opacity: 0;
+  transform: translateX(22px) scale(0.97);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-dot-pulse {
+    animation: none;
+  }
+
+  .tm-pressable,
+  .tm-inbox-enter-active,
+  .tm-inbox-leave-active {
+    transition: none;
+  }
+}

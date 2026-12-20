@@ -1,9 +1,15 @@
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mount } from '@vue/test-utils'
+import * as sass from 'sass'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { clearToasts, toast, toastsPaused, toastStore } from '../../../../utils/toast'
 import { resetToastHostClaims } from '../src/host-registry'
 import TxToastHost from '../src/TxToastHost.vue'
+import toastHostSource from '../src/TxToastHost.vue?raw'
+
+const TOAST_HOST_SFC = resolve(dirname(fileURLToPath(import.meta.url)), '../src/TxToastHost.vue')
 
 /**
  * jsdom has no PointerEvent, and the properties the host reads off one
@@ -337,5 +343,16 @@ describe('toast host', () => {
     wrapper?.unmount()
     wrapper = null
     expect(toastsPaused()).toBe(false)
+  })
+
+  it('enforces a 44x44px coarse-pointer hit target and isolated hover on the dismiss button', () => {
+    const css = [...toastHostSource.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)]
+      .map(([, block = '']) => sass.compileString(block, { url: pathToFileURL(TOAST_HOST_SFC), syntax: 'scss' }).css)
+      .join('\n')
+
+    expect(css).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*\.tx-toast__close[\s\S]*min-width:\s*44px[\s\S]*min-height:\s*44px/)
+    expect(css).toContain('touch-action: manipulation')
+    expect(css).toContain('-webkit-tap-highlight-color: transparent')
+    expect(css).toMatch(/@media\s*\(hover:\s*hover\)\s*\{[\s\S]*\.tx-toast__close:hover/)
   })
 })

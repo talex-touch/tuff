@@ -102,6 +102,9 @@
     "apps/tuffex-docs/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
       "pnpm -C \"apps/tuffex-docs\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
     ],
+    "apps/tuff-mobile/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
+      "pnpm -C \"apps/tuff-mobile\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
+    ],
     "apps/tuff-analyse/**/*.{js,jsx,ts,tsx,vue,mjs,cjs,cts,mts}": [
       "pnpm -C \"apps/tuff-analyse\" exec eslint --cache --fix --max-warnings=0 --no-warn-ignored"
     ],

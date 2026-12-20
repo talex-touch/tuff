@@ -1,0 +1,645 @@
+name: Tuff Mobile Release (TestFlight · Android · PWA)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel mode
+        required: true
+        default: testflight-beta
+        type: choice
+        options:
+          - testflight-beta
+          - testflight-release
+          - dry-run
+      targets:
+        description: Target mobile platforms to build/publish
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - ios-testflight
+          - android
+          - pwa
+      version_override:
+        description: Optional semver override (e.g. 2.4.18-beta.1 or 2.4.18). Defaults to tag or core-app version.
+        required: false
+        type: string
+      testflight_group:
+        description: Optional TestFlight beta group name (e.g. Internal Testers)
+        required: false
+        default: Internal Testers
+        type: string
+      upload_testflight:
+        description: Upload signed IPA to App Store Connect / TestFlight (ignored in dry-run)
+        required: false
+        default: true
+        type: boolean
+      attach_github_release:
+        description: Attach Android APK/AAB and PWA bundle to matching GitHub Release tag
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight_and_web:
+    name: Mobile Preflight & Web Bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      raw_version: ${{ steps.version.outputs.raw_version }}
+      marketing_version: ${{ steps.version.outputs.marketing_version }}
+      android_version_name: ${{ steps.version.outputs.android_version_name }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      android_version_code: ${{ steps.version.outputs.android_version_code }}
+      channel: ${{ steps.version.outputs.channel }}
+      is_dry_run: ${{ steps.mode.outputs.is_dry_run }}
+      run_ios: ${{ steps.mode.outputs.run_ios }}
+      run_android: ${{ steps.mode.outputs.run_android }}
+      run_pwa: ${{ steps.mode.outputs.run_pwa }}
+      release_tag: ${{ steps.mode.outputs.release_tag }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release mode and targets
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel || '' }}
+          INPUT_TARGETS: ${{ github.event.inputs.targets || 'all' }}
+        run: |
+          is_dry_run="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_CHANNEL" = "dry-run" ]; then
+            is_dry_run="true"
+          fi
+
+          run_ios="false"
+          run_android="false"
+          run_pwa="false"
+          case "$INPUT_TARGETS" in
+            all)
+              run_ios="true"
+              run_android="true"
+              run_pwa="true"
+              ;;
+            ios-testflight)
+              run_ios="true"
+              ;;
+            android)
+              run_android="true"
+              ;;
+            pwa)
+              run_pwa="true"
+              ;;
+          esac
+
+          release_tag=""
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF_NAME" == v* ]]; then
+            release_tag="$REF_NAME"
+          fi
+
+          {
+            echo "is_dry_run=$is_dry_run"
+            echo "run_ios=$run_ios"
+            echo "run_android=$run_android"
+            echo "run_pwa=$run_pwa"
+            echo "release_tag=$release_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Enforce branch and tag policy on release tags
+        if: ${{ steps.mode.outputs.release_tag != '' }}
+        env:
+          RELEASE_TAG: ${{ steps.mode.outputs.release_tag }}
+        run: node scripts/check-branch-policy.mjs --tag "$RELEASE_TAG"
+
+      - name: Resolve canonical mobile version and monotonic build number
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version_override || '' }}
+          RELEASE_TAG: ${{ steps.mode.outputs.release_tag }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          target_version="${INPUT_VERSION:-$RELEASE_TAG}"
+          if [ -n "$target_version" ]; then
+            node apps/tuff-mobile/scripts/sync-mobile-version.mjs --version "$target_version" --github-output
+          else
+            node apps/tuff-mobile/scripts/sync-mobile-version.mjs --github-output
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared workspace packages
+        run: |
+          pnpm -F @talex-touch/utils run build
+          pnpm -F @talex-touch/tuffex-core run build
+          pnpm -F @talex-touch/tuffex run build
+          pnpm --filter @talex-touch/tuffex-fx --filter @talex-touch/tuffex-ai run build
+
+      - name: Run Tuff Mobile quality gate (lint, typecheck, tests)
+        run: |
+          pnpm -C apps/tuff-mobile run lint
+          pnpm -C apps/tuff-mobile run typecheck
+          pnpm -C apps/tuff-mobile run test
+
+      - name: Build Tuff Mobile production bundle
+        env:
+          TUFF_MOBILE_VERSION: ${{ steps.version.outputs.android_version_name }}
+          TUFF_MOBILE_BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          TUFF_MOBILE_CHANNEL: ${{ steps.version.outputs.channel }}
+        run: pnpm -C apps/tuff-mobile run build
+
+      - name: Verify mobile bundle hygiene
+        run: pnpm -C apps/tuff-mobile run verify:bundle
+
+      - name: Package PWA release archive
+        env:
+          MOBILE_VERSION: ${{ steps.version.outputs.android_version_name }}
+        run: |
+          mkdir -p dist-mobile-release
+          tar -czf "dist-mobile-release/tuff-mobile-pwa-${MOBILE_VERSION}.tar.gz" -C apps/tuff-mobile/dist .
+
+      - name: Upload verified mobile web dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: tuff-mobile-dist
+          path: apps/tuff-mobile/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload PWA tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: tuff-mobile-pwa-archive
+          path: dist-mobile-release/tuff-mobile-pwa-*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  ios_testflight:
+    name: iOS Build & TestFlight Upload
+    needs: preflight_and_web
+    if: ${{ needs.preflight_and_web.outputs.run_ios == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Download verified mobile web dist
+        uses: actions/download-artifact@v8
+        with:
+          name: tuff-mobile-dist
+          path: apps/tuff-mobile/dist
+
+      - name: Check iOS signing and App Store Connect secret readiness
+        id: secrets_check
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          IS_DRY_RUN: ${{ needs.preflight_and_web.outputs.is_dry_run }}
+          UPLOAD_FLAG: ${{ github.event.inputs.upload_testflight || 'true' }}
+        run: |
+          summary=$(node apps/tuff-mobile/scripts/mobile-release-preflight.mjs --check-secrets)
+          echo "$summary"
+          ready=$(node -e "const d = JSON.parse(process.argv[1]); console.log(d.secrets.iosTestFlightReady ? 'true' : 'false')" "$summary")
+          can_sign="false"
+          if [ "$IS_DRY_RUN" != "true" ] && [ "$ready" = "true" ]; then
+            can_sign="true"
+          fi
+          should_upload="false"
+          if [ "$can_sign" = "true" ] && [ "$UPLOAD_FLAG" != "false" ]; then
+            should_upload="true"
+          fi
+          {
+            echo "ios_secrets_ready=$ready"
+            echo "can_sign=$can_sign"
+            echo "should_upload=$should_upload"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install Capacitor iOS container packages
+        working-directory: apps/tuff-mobile
+        run: |
+          npm install --no-save --no-audit --no-fund \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/ios@7 \
+            @capacitor/app@7 \
+            @capacitor/haptics@7 \
+            @capacitor/keyboard@7 \
+            @capacitor/push-notifications@7 \
+            @capacitor/status-bar@7
+
+      - name: Prepare Capacitor iOS project, privacy overlays, icons, and versions
+        env:
+          MOBILE_VERSION: ${{ needs.preflight_and_web.outputs.android_version_name }}
+          BUILD_NUMBER: ${{ needs.preflight_and_web.outputs.build_number }}
+        run: |
+          node apps/tuff-mobile/scripts/prepare-native.mjs \
+            --platform ios \
+            --version "$MOBILE_VERSION" \
+            --build-number "$BUILD_NUMBER"
+
+      - name: Install CocoaPods dependencies
+        working-directory: apps/tuff-mobile/ios/App
+        run: |
+          if [ -f Podfile ]; then
+            pod install --repo-update
+          fi
+
+      - name: Unsigned iOS Simulator verification build (dry-run or signing secrets pending)
+        if: ${{ steps.secrets_check.outputs.can_sign != 'true' }}
+        working-directory: apps/tuff-mobile/ios/App
+        run: |
+          if [ -d App.xcworkspace ]; then
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          fi
+
+      - name: Configure ephemeral Apple Distribution keychain and provisioning profile
+        if: ${{ steps.secrets_check.outputs.can_sign == 'true' }}
+        id: ios_sign
+        env:
+          IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_TEAM_ID_SECRET: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/tuff-ios-build.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          CERT_PATH="$RUNNER_TEMP/ios-dist.p12"
+          PROFILE_PATH="$RUNNER_TEMP/tuff-mobile.mobileprovision"
+          PROFILE_PLIST="$RUNNER_TEMP/profile.plist"
+
+          printf '%s' "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST")
+          TEAM_ID="${IOS_TEAM_ID_SECRET:-$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$PROFILE_PLIST")}"
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          node -e '
+            const fs = require("node:fs");
+            const tpl = fs.readFileSync("apps/tuff-mobile/native/ios/ExportOptions.plist.template", "utf8");
+            const rendered = tpl
+              .replaceAll("__IOS_TEAM_ID__", process.argv[1])
+              .replaceAll("__IOS_PROFILE_SPECIFIER__", process.argv[2]);
+            fs.writeFileSync(process.argv[3], rendered, "utf8");
+          ' "$TEAM_ID" "$PROFILE_NAME" "$RUNNER_TEMP/ExportOptions.plist"
+          plutil -lint "$RUNNER_TEMP/ExportOptions.plist"
+
+          {
+            echo "team_id=$TEAM_ID"
+            echo "profile_uuid=$PROFILE_UUID"
+            echo "profile_name=$PROFILE_NAME"
+            echo "keychain_path=$KEYCHAIN_PATH"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Archive and export signed iOS IPA
+        if: ${{ steps.secrets_check.outputs.can_sign == 'true' }}
+        working-directory: apps/tuff-mobile/ios/App
+        env:
+          TEAM_ID: ${{ steps.ios_sign.outputs.team_id }}
+          PROFILE_NAME: ${{ steps.ios_sign.outputs.profile_name }}
+          MARKETING_VERSION: ${{ needs.preflight_and_web.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.preflight_and_web.outputs.build_number }}
+        run: |
+          ARCHIVE_PATH="$RUNNER_TEMP/TuffMobile.xcarchive"
+          EXPORT_DIR="$RUNNER_TEMP/tuff-ios-export"
+          mkdir -p "$EXPORT_DIR"
+
+          if [ -d App.xcworkspace ]; then
+            xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath "$ARCHIVE_PATH" \
+              DEVELOPMENT_TEAM="$TEAM_ID" \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="Apple Distribution" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              MARKETING_VERSION="$MARKETING_VERSION" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              archive
+          else
+            xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+              -destination 'generic/platform=iOS' \
+              -archivePath "$ARCHIVE_PATH" \
+              DEVELOPMENT_TEAM="$TEAM_ID" \
+              CODE_SIGN_STYLE=Manual \
+              CODE_SIGN_IDENTITY="Apple Distribution" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              MARKETING_VERSION="$MARKETING_VERSION" \
+              CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+              archive
+          fi
+
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+
+          ls -lh "$EXPORT_DIR"
+
+      - name: Upload signed IPA to TestFlight via App Store Connect API Key
+        if: ${{ steps.secrets_check.outputs.should_upload == 'true' }}
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          MOBILE_VERSION: ${{ needs.preflight_and_web.outputs.android_version_name }}
+          BUILD_NUMBER: ${{ needs.preflight_and_web.outputs.build_number }}
+          TESTFLIGHT_GROUP: ${{ github.event.inputs.testflight_group || 'Internal Testers' }}
+        run: |
+          IPA_PATH=$(find "$RUNNER_TEMP/tuff-ios-export" -name '*.ipa' | head -n 1)
+          if [ -z "$IPA_PATH" ]; then
+            echo "No exported .ipa found in $RUNNER_TEMP/tuff-ios-export" >&2
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEY_FILE="$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY_ID}.p8"
+          if printf '%s' "$APPLE_API_KEY_CONTENT" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_CONTENT" > "$KEY_FILE"
+          else
+            printf '%s' "$APPLE_API_KEY_CONTENT" | base64 --decode > "$KEY_FILE"
+          fi
+          chmod 600 "$KEY_FILE"
+
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$IPA_PATH" \
+            --apiKey "$APPLE_API_KEY_ID" \
+            --apiIssuer "$APPLE_API_ISSUER"
+
+          node apps/tuff-mobile/scripts/asc-testflight-distribute.mjs \
+            --bundle-id com.talextouch.tuff.mobile \
+            --version "$MOBILE_VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --beta-group "$TESTFLIGHT_GROUP"
+
+      - name: Clean up ephemeral Apple signing credentials
+        if: always()
+        env:
+          KEYCHAIN_PATH: ${{ steps.ios_sign.outputs.keychain_path || '' }}
+          PROFILE_UUID: ${{ steps.ios_sign.outputs.profile_uuid || '' }}
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          if [ -n "$PROFILE_UUID" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi
+          rm -rf "$HOME/.appstoreconnect/private_keys" "$RUNNER_TEMP/ios-dist.p12" "$RUNNER_TEMP/tuff-mobile.mobileprovision" "$RUNNER_TEMP/profile.plist"
+
+  android_release:
+    name: Android APK & AAB Release
+    needs: preflight_and_web
+    if: ${{ needs.preflight_and_web.outputs.run_android == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download verified mobile web dist
+        uses: actions/download-artifact@v8
+        with:
+          name: tuff-mobile-dist
+          path: apps/tuff-mobile/dist
+
+      - name: Install Capacitor Android container packages
+        working-directory: apps/tuff-mobile
+        run: |
+          npm install --no-save --no-audit --no-fund \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            @capacitor/app@7 \
+            @capacitor/haptics@7 \
+            @capacitor/keyboard@7 \
+            @capacitor/push-notifications@7 \
+            @capacitor/status-bar@7
+
+      - name: Prepare Capacitor Android project, deep links, security config, and versions
+        env:
+          MOBILE_VERSION: ${{ needs.preflight_and_web.outputs.android_version_name }}
+          BUILD_NUMBER: ${{ needs.preflight_and_web.outputs.build_number }}
+        run: |
+          node apps/tuff-mobile/scripts/prepare-native.mjs \
+            --platform android \
+            --version "$MOBILE_VERSION" \
+            --build-number "$BUILD_NUMBER"
+
+      - name: Build Android Release APK and AAB
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MOBILE_VERSION: ${{ needs.preflight_and_web.outputs.android_version_name }}
+          IS_DRY_RUN: ${{ needs.preflight_and_web.outputs.is_dry_run }}
+        run: |
+          if [ "$IS_DRY_RUN" != "true" ] && [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/tuff-android-release.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          fi
+
+          cd apps/tuff-mobile/android
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+
+          OUT_DIR="$GITHUB_WORKSPACE/dist-android-release"
+          mkdir -p "$OUT_DIR"
+          APK_SRC=$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          AAB_SRC=$(find app/build/outputs/bundle/release -name '*.aab' | head -n 1)
+          if [ -n "$APK_SRC" ]; then
+            cp "$APK_SRC" "$OUT_DIR/tuff-mobile-${MOBILE_VERSION}.apk"
+          fi
+          if [ -n "$AAB_SRC" ]; then
+            cp "$AAB_SRC" "$OUT_DIR/tuff-mobile-${MOBILE_VERSION}.aab"
+          fi
+          (cd "$OUT_DIR" && sha256sum tuff-mobile-* > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+
+      - name: Clean up Android keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tuff-android-release.jks"
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: tuff-mobile-android-release
+          path: dist-android-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+  pwa_deploy:
+    name: PWA Deploy (Cloudflare Pages)
+    needs: preflight_and_web
+    if: ${{ needs.preflight_and_web.outputs.run_pwa == 'true' && needs.preflight_and_web.outputs.is_dry_run != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+
+      - name: Download verified mobile web dist
+        uses: actions/download-artifact@v8
+        with:
+          name: tuff-mobile-dist
+          path: apps/tuff-mobile/dist
+
+      - name: Deploy PWA to Cloudflare Pages when configured
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_PAGES_PROJECT: ${{ vars.TUFF_MOBILE_CF_PAGES_PROJECT || 'tuff-mobile' }}
+          BRANCH_CHANNEL: ${{ needs.preflight_and_web.outputs.channel == 'beta' && 'stage' || 'master' }}
+        run: |
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ] || [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "Skipping Cloudflare Pages deploy: CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN not configured."
+            exit 0
+          fi
+          npx --yes wrangler@4 pages deploy apps/tuff-mobile/dist \
+            --project-name "$CF_PAGES_PROJECT" \
+            --branch "$BRANCH_CHANNEL"
+
+  publish_release_assets:
+    name: Publish Mobile Release Summary & Assets
+    needs:
+      - preflight_and_web
+      - ios_testflight
+      - android_release
+      - pwa_deploy
+    if: ${{ always() && needs.preflight_and_web.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download Android artifacts if built
+        if: ${{ needs.android_release.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: tuff-mobile-android-release
+          path: release-assets
+
+      - name: Download PWA archive
+        uses: actions/download-artifact@v8
+        with:
+          name: tuff-mobile-pwa-archive
+          path: release-assets
+
+      - name: Attach mobile assets to matching GitHub Release tag
+        if: ${{ needs.preflight_and_web.outputs.release_tag != '' && needs.preflight_and_web.outputs.is_dry_run != 'true' && (github.event_name == 'push' || github.event.inputs.attach_github_release != 'false') }}
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.preflight_and_web.outputs.release_tag }}
+          prerelease: ${{ needs.preflight_and_web.outputs.channel == 'beta' }}
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write mobile release step summary
+        env:
+          VERSION: ${{ needs.preflight_and_web.outputs.android_version_name }}
+          MARKETING_VERSION: ${{ needs.preflight_and_web.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ needs.preflight_and_web.outputs.build_number }}
+          CHANNEL: ${{ needs.preflight_and_web.outputs.channel }}
+          DRY_RUN: ${{ needs.preflight_and_web.outputs.is_dry_run }}
+          IOS_RESULT: ${{ needs.ios_testflight.result }}
+          ANDROID_RESULT: ${{ needs.android_release.result }}
+          PWA_RESULT: ${{ needs.pwa_deploy.result }}
+        run: |
+          {
+            echo "## Tuff Mobile Release Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Version | \`$VERSION\` (iOS Marketing \`$MARKETING_VERSION\`, Build \`$BUILD_NUMBER\`) |"
+            echo "| Channel | \`$CHANNEL\` (dry-run: \`$DRY_RUN\`) |"
+            echo "| iOS TestFlight | \`$IOS_RESULT\` |"
+            echo "| Android APK/AAB | \`$ANDROID_RESULT\` |"
+            echo "| PWA Deploy | \`$PWA_RESULT\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

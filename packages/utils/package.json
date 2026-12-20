@@ -48,6 +48,7 @@
     "permission",
     "plugin",
     "preload",
+    "remote-companion",
     "renderer",
     "search",
     "service",
@@ -311,10 +312,20 @@
         "import": "./dist/transport/sdk/domains/launcher-widgets.mjs",
         "default": "./dist/transport/sdk/domains/launcher-widgets.mjs"
       },
+      "./transport/sdk/domains/remote-companion": {
+        "types": "./dist/transport/sdk/domains/remote-companion.d.mts",
+        "import": "./dist/transport/sdk/domains/remote-companion.mjs",
+        "default": "./dist/transport/sdk/domains/remote-companion.mjs"
+      },
       "./transport/sdk/domains/session-orchestration": {
         "types": "./dist/transport/sdk/domains/session-orchestration.d.mts",
         "import": "./dist/transport/sdk/domains/session-orchestration.mjs",
         "default": "./dist/transport/sdk/domains/session-orchestration.mjs"
+      },
+      "./remote-companion": {
+        "types": "./dist/remote-companion/index.d.mts",
+        "import": "./dist/remote-companion/index.mjs",
+        "default": "./dist/remote-companion/index.mjs"
       },
       "./types/intelligence": {
         "types": "./dist/types/intelligence.d.mts",

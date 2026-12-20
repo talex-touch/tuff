@@ -15583,6 +15583,13 @@
           "required": false,
           "default": "0",
           "description": "`lens`: frosting of the backdrop, a blur in px."
+        },
+        {
+          "name": "mobileSafe",
+          "type": "boolean",
+          "required": false,
+          "default": "false",
+          "description": "Forces lightweight CSS blur/solid fallback instead of SVG `feDisplacementMap` filters for both `classic` and `lens` engines. Coarse-pointer mobile viewports also auto-downgrade."
         }
       ],
       "slots": [

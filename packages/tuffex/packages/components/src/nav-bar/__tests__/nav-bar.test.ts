@@ -1,6 +1,12 @@
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mount } from '@vue/test-utils'
+import * as sass from 'sass'
 import { describe, expect, it } from 'vitest'
 import TxNavBar from '../src/TxNavBar.vue'
+import navBarSource from '../src/TxNavBar.vue?raw'
+
+const SFC = resolve(dirname(fileURLToPath(import.meta.url)), '../src/TxNavBar.vue')
 
 describe('txNavBar', () => {
   it('renders title, safe area, and z-index variable', () => {
@@ -128,5 +134,21 @@ describe('txNavBar', () => {
     })
     // No right slot, so the localized fallback names the button.
     expect(right.find('.tx-nav-bar__right').attributes('aria-label')).toBe('保存')
+  })
+
+  it('enforces mobile touch targets, hover isolation, tap hygiene, and safe-area overrides', () => {
+    const css = [...navBarSource.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)]
+      .map(([, block = '']) => sass.compileString(block, { url: pathToFileURL(SFC), syntax: 'scss' }).css)
+      .join('\n')
+
+    expect(css).toContain('touch-action: manipulation')
+    expect(css).toContain('-webkit-tap-highlight-color: transparent')
+    expect(css).toContain('height: var(--tx-safe-top, env(safe-area-inset-top, 0px))')
+    expect(css).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*min-width:\s*44px[\s\S]*min-height:\s*44px/)
+
+    // Every :hover rule must be isolated inside @media (hover: hover) to prevent iOS sticky hover.
+    const withoutHoverMedia = css.replace(/@media\s*\(hover:\s*hover\)\s*\{(?:[^{}]*|\{[^{}]*\})*\}/g, '')
+    expect(withoutHoverMedia).not.toMatch(/:hover\b/)
+    expect(css).toMatch(/@media\s*\(hover:\s*hover\)/)
   })
 })

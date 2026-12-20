@@ -522,6 +522,25 @@ function onWheel(event: WheelEvent): void {
     interactedSinceAutoLoad = true
 }
 
+function onTouchStart(event: TouchEvent): void {
+  stick.handleTouchStart(event)
+}
+
+function onTouchMove(event: TouchEvent): void {
+  const wasFollowing = stick.following.value
+  stick.handleTouchMove(event)
+  if (wasFollowing && !stick.following.value)
+    interactedSinceAutoLoad = true
+}
+
+function onTouchEnd(): void {
+  stick.handleTouchEnd()
+}
+
+function onTouchCancel(): void {
+  stick.handleTouchCancel()
+}
+
 let pointerHoldReleaseTimer: ReturnType<typeof setTimeout> | null = null
 let windowPointerCleanup: (() => void) | null = null
 
@@ -649,6 +668,7 @@ onBeforeUnmount(() => {
   windowPointerCleanup?.()
   windowPointerCleanup = null
   clearPointerHoldReleaseTimer()
+  stick.handleTouchCancel()
   stick.setInteractionHold(false)
   observer?.disconnect()
   observer = null
@@ -680,6 +700,10 @@ defineExpose({
       @scroll.passive="onScroll"
       @wheel.passive="onWheel"
       @pointerdown.passive="onPointerDown"
+      @touchstart.passive="onTouchStart"
+      @touchmove.passive="onTouchMove"
+      @touchend.passive="onTouchEnd"
+      @touchcancel.passive="onTouchCancel"
     >
       <div ref="headerRef" class="tx-conversation-stream__header">
         <slot name="header" />
@@ -797,6 +821,8 @@ defineExpose({
   padding-top: var(--tx-conversation-stream-pad-top, 0px);
   padding-bottom: var(--tx-conversation-stream-pad-bottom, 0px);
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
   // The component runs its own anchoring; the browser's would double-correct.
   overflow-anchor: none;
 }
@@ -911,13 +937,24 @@ defineExpose({
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
   transform: translateX(-50%);
   animation: tx-conversation-stream-pill-in 0.32s cubic-bezier(0.34, 1.56, 0.64, 1) both;
 
-  &:hover {
-    box-shadow:
-      inset 0 0 0 1px var(--tx-color-primary, #409eff),
-      1px 2px 12px color-mix(in srgb, var(--tx-color-black, #000) 14%, transparent);
+  @media (hover: hover) {
+    &:hover {
+      box-shadow:
+        inset 0 0 0 1px var(--tx-color-primary, #409eff),
+        1px 2px 12px color-mix(in srgb, var(--tx-color-black, #000) 14%, transparent);
+    }
+  }
+
+  @media (pointer: coarse) {
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 14px;
   }
 
   &:focus-visible {

@@ -85,7 +85,7 @@ This is a pnpm workspace monorepo with the main Electron application in `apps/co
 
 **Module Loading Order**
 
-The order is defined by `tier1CoreModules`, `tier2DeferredModules`, and `tier3LazyModuleSpecs` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 20 Tier-1 core, 17 Tier-2 deferred, and 22 Tier-3 lazy modules.
+The order is defined by `tier1CoreModules`, `tier2DeferredModules`, and `tier3LazyModuleSpecs` in [src/main/index.ts](apps/core-app/src/main/index.ts) — read those arrays rather than a list here, which goes stale as modules are added. Currently 20 Tier-1 core, 17 Tier-2 deferred, and 23 Tier-3 lazy modules.
 
 What the arrays alone don't tell you:
 
