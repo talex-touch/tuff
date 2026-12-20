@@ -11,6 +11,8 @@ import {
   collectWorkspaceGitStateDigest,
   DEFAULT_DELTA_HANDOFF_MAX_BYTES,
   DEFAULT_PORTABLE_HANDOFF_MAX_BYTES,
+  getLatestHistorySeq,
+  hasStableHistorySeqs,
   resolveCliHandoffWindow,
   sanitizeHandoffText,
   stripOpaqueVendorReasoningFields,
@@ -345,7 +347,10 @@ describe('portable-handoff', () => {
     await execFileAsync('git', ['config', 'user.name', 'Test'], { cwd: repoDir })
     await writeFile(join(repoDir, 'app.ts'), 'export const v = 1\n', 'utf8')
     await execFileAsync('git', ['add', 'app.ts'], { cwd: repoDir })
-    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir })
+    await execFileAsync('git', ['commit', '--no-gpg-sign', '-m', 'init'], { cwd: repoDir })
+    const cleanDigest = await collectWorkspaceGitStateDigest(repoDir)
+    expect(cleanDigest).toContain('Branch: feat/handoff-test')
+    expect(cleanDigest).toContain('Status: (clean working tree)')
     await writeFile(join(repoDir, 'app.ts'), 'export const v = 2\n', 'utf8')
     await writeFile(join(repoDir, 'notes.md'), '# hello\n', 'utf8')
 
@@ -429,5 +434,166 @@ describe('portable-handoff', () => {
     )
     expect(recovered.text).not.toContain('Switched from')
     expect(recovered.text).not.toContain(secretInModel)
+  })
+
+  it('strips opaque tags linearly (4000 incomplete tags fast) and strips unmatched trailing opaque openings fail-closed', () => {
+    const start = performance.now()
+    const manyOpenings = '<thought_signature>'.repeat(4_000)
+    const strippedOpenings = stripOpaqueVendorReasoningText(`Safe prefix ${manyOpenings}`)
+    const manyIncompleteAttrs = '<redacted_thinking '.repeat(4_000)
+    stripOpaqueVendorReasoningText(`Safe prefix ${manyIncompleteAttrs}`)
+    const elapsedMs = performance.now() - start
+
+    expect(elapsedMs).toBeLessThan(250)
+    expect(strippedOpenings).toBe('Safe prefix')
+
+    const unmatchedTail =
+      'Visible answer <thinking_signature id="1">LEAKED_UNCLOSED_SIG_PAYLOAD_123'
+    expect(stripOpaqueVendorReasoningText(unmatchedTail)).toBe('Visible answer')
+  })
+
+  it('strips serialized textSignature before byte budgeting and preserves commas in visible text such as "a,]"', () => {
+    const withTextSignature =
+      'Prefix {"note":"keep visible","textSignature":"ts_secret_value_ABCDEF"} and literal a,] plus [1, 2,]'
+    const stripped = stripOpaqueVendorReasoningText(withTextSignature)
+    expect(stripped).toBe('Prefix {"note":"keep visible"} and literal a,] plus [1, 2,]')
+    expect(stripped).not.toContain('textSignature')
+    expect(stripped).not.toContain('ts_secret_value_ABCDEF')
+
+    // Visible text containing "a,]" with no opaque properties is completely preserved.
+    expect(stripOpaqueVendorReasoningText('Keep "a,]" and {x: 1,} verbatim')).toBe(
+      'Keep "a,]" and {x: 1,} verbatim'
+    )
+
+    // textSignature placed before visible text is stripped before applying a tight byte budget.
+    const built = buildCliHandoffPrompt({
+      mode: 'delta',
+      allHistory: [
+        {
+          role: 'assistant',
+          text: `{"textSignature":"${'S'.repeat(600)}","visible":"KEEP_AFTER_TEXT_SIG"} and literal a,]`,
+          createdAt: 1,
+          seq: 2,
+          provider: 'codex-cli'
+        }
+      ],
+      entries: [
+        {
+          role: 'assistant',
+          text: `{"textSignature":"${'S'.repeat(600)}","visible":"KEEP_AFTER_TEXT_SIG"} and literal a,]`,
+          createdAt: 1,
+          seq: 2,
+          provider: 'codex-cli'
+        }
+      ],
+      targetKind: 'claude',
+      maxBytes: 600
+    })
+    expect(built.text).not.toContain('textSignature')
+    expect(built.text).not.toContain('SSSSSS')
+    expect(built.text).toContain('KEEP_AFTER_TEXT_SIG')
+    expect(built.text).toContain('a,]')
+  })
+
+  it('reports Status: (unavailable) when git status probe returns null vs clean working tree on empty output', async () => {
+    const unavailableDigest = await collectWorkspaceGitStateDigest('/fake/repo', {
+      runGit: async (_cwd, args) => {
+        if (args[0] === 'rev-parse') return 'main\n'
+        if (args[0] === 'status') return null
+        return ''
+      }
+    })
+    expect(unavailableDigest).toContain('Branch: main')
+    expect(unavailableDigest).toContain('Status: (unavailable)')
+    expect(unavailableDigest).not.toContain('(clean working tree)')
+
+    const cleanDigest = await collectWorkspaceGitStateDigest('/fake/repo', {
+      runGit: async (_cwd, args) => {
+        if (args[0] === 'rev-parse') return 'main\n'
+        if (args[0] === 'status') return ''
+        return ''
+      }
+    })
+    expect(cleanDigest).toContain('Branch: main')
+    expect(cleanDigest).toContain('Status: (clean working tree)')
+  })
+
+  it('flags deltaExceedsBudget when missed tool outcomes overflow the 3 KiB tool-section cap even under 16 KiB total', () => {
+    const tenTools = Array.from({ length: 10 }, (_, idx) => ({
+      name: `tool_${idx + 1}`,
+      status: 'done',
+      summary: `Outcome #${idx + 1}: ${'T'.repeat(295)}`
+    }))
+    const history: AiSessionHistoryMessage[] = [
+      { role: 'user', text: 'Initial goal', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant',
+        text: 'Claude step 1',
+        createdAt: 2,
+        seq: 1,
+        provider: 'claude-cli',
+        profileId: 'profile:cli:claude'
+      },
+      { role: 'user', text: 'Run 10 checks', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant',
+        text: 'Codex ran 10 tools.',
+        createdAt: 4,
+        seq: 3,
+        provider: 'codex-cli',
+        profileId: 'profile:cli:codex',
+        toolSummaries: tenTools
+      }
+    ]
+
+    const window = resolveCliHandoffWindow({
+      history,
+      hasNativeSession: true,
+      targetKind: 'claude',
+      syncedThroughMessageSeq: 1
+    })
+    expect(window.mode).toBe('delta')
+    expect(window.deltaExceedsBudget).toBe(true)
+  })
+
+  it('never treats rolling un-sequenced 50-message history indices as stable seq watermarks', () => {
+    const rolling50: AiSessionHistoryMessage[] = Array.from({ length: 50 }, (_, idx) =>
+      idx % 2 === 0
+        ? { role: 'user', text: `Prompt ${idx}`, createdAt: idx + 1 }
+        : {
+            role: 'assistant',
+            text: `Reply ${idx}`,
+            createdAt: idx + 1,
+            profileId: idx < 48 ? 'profile:cli:claude' : 'profile:cli:codex'
+          }
+    )
+
+    expect(hasStableHistorySeqs(rolling50)).toBe(false)
+    expect(getLatestHistorySeq(rolling50)).toBeNull()
+
+    // Even if a stale watermark >= 49 were passed, rolling un-sequenced history MUST NOT drop the new Codex turn!
+    const window = resolveCliHandoffWindow({
+      history: rolling50,
+      hasNativeSession: true,
+      targetKind: 'claude',
+      syncedThroughMessageSeq: 51
+    })
+    expect(window.mode).toBe('delta')
+    expect(window.latestHistorySeq).toBeNull()
+    expect(window.entries.map((e) => e.text)).toEqual(['Prompt 48', 'Reply 49'])
+
+    // When target runtime scrolled completely off the rolling window (no matching provenance), fall back safely to portable handoff.
+    const allForeignRolling: AiSessionHistoryMessage[] = rolling50.map((entry) =>
+      entry.role === 'assistant' ? { ...entry, profileId: 'profile:cli:codex' } : entry
+    )
+    const fallback = resolveCliHandoffWindow({
+      history: allForeignRolling,
+      hasNativeSession: true,
+      targetKind: 'claude',
+      syncedThroughMessageSeq: 51
+    })
+    expect(fallback.mode).toBe('portable')
+    expect(fallback.entries).toHaveLength(50)
+    expect(fallback.latestHistorySeq).toBeNull()
   })
 })

@@ -114,7 +114,15 @@ function createMcpDispatcherForBus(mod: SessionOrchestrationModule): Orchestrati
     updateBoard: unsupported as OrchestrationMcpDispatcher['updateBoard'],
     putArtifact: unsupported as OrchestrationMcpDispatcher['putArtifact'],
     getArtifact: unsupported as OrchestrationMcpDispatcher['getArtifact'],
-    worktreeHandoff: unsupported as OrchestrationMcpDispatcher['worktreeHandoff']
+    worktreeHandoff: unsupported as OrchestrationMcpDispatcher['worktreeHandoff'],
+    resolveToolExposureContext: async (caller) => {
+      const session = await mod.store.getSessionRecord(caller.callerSessionId)
+      const isCoordinator = session?.role === 'lead' || session?.role === 'peer'
+      return {
+        includeAdvancedSessionTools: isCoordinator,
+        includeCrossSessionTools: isCoordinator
+      }
+    }
   }
 }
 
@@ -657,7 +665,7 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       nextCursor: string | null
     }
     expect(page1.sessions).toHaveLength(2)
-    expect(page1.nextCursor).toBe('2')
+    expect(page1.nextCursor).toMatch(/^sl1:/)
 
     const page2Res = await executeOrchestrationMcpTool(
       'tuff_session_list',
@@ -1800,7 +1808,11 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
       if (!res.nextCursor) break
       pageCursor = res.nextCursor
     }
-    expect(seenCursors).toEqual(['1', '2', null])
+    expect(seenCursors).toHaveLength(3)
+    expect(seenCursors[0]).toMatch(/^sl1:/)
+    expect(seenCursors[1]).toMatch(/^sl1:/)
+    expect(seenCursors[1]).not.toBe(seenCursors[0])
+    expect(seenCursors[2]).toBeNull()
     expect(new Set(collectedWorking)).toEqual(new Set(workingIds))
 
     // --- P2 #7: configureSession pure read does NOT write SQLite, emit broadcasts, or validate executor availability ---
@@ -1858,5 +1870,708 @@ describe('Cross-space orchestration & CLI handoff seam integration (Round 2A + 2
     })
     expect(recentSearch.sessions.map((s) => s.sessionId)).toEqual([chattySession.session.sessionId])
     listMsgSpy.mockRestore()
+  })
+
+  it('hardens PR #2494 Cluster B: unassigned projectId:null, 64 KiB JSON-safe read, stable list cursor, task non-starvation, search visibility & budget, activity inbox ordering, O(n) backward CJK read, scoped waitSession, AbortSignal, and atomic configureSession (Threads 15-26)', async () => {
+    const human = createHostHumanCaller()
+    const dispatcher = createMcpDispatcherForBus(moduleInstance)
+    const signal = new AbortController().signal
+
+    const lead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'ClusterB Lead',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'review'
+    })
+    const leadScope: SessionTokenScope = {
+      callerSessionId: lead.session.sessionId,
+      callerRunId: 'run-cb-lead',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'rg-cb',
+      environmentId: 'local'
+    }
+    const reviewCaller = toSessionCallerContext(leadScope)
+
+    // --- Thread 18: projectId: null filters unassigned sessions distinctly from omission ---
+    const unassigned = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Unassigned Floating Peer needle_unassigned_42',
+      projectId: null,
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const listUnassigned = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_list',
+          { projectId: null },
+          leadScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(listUnassigned.sessions.map((s) => s.sessionId)).toEqual([unassigned.session.sessionId])
+
+    const searchUnassigned = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_search',
+          { query: 'needle_unassigned_42', projectId: null },
+          leadScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(searchUnassigned.sessions.map((s) => s.sessionId)).toEqual([
+      unassigned.session.sessionId
+    ])
+
+    // Omitting projectId defaults to caller's project (`proj-alpha`), so unassigned is NOT returned.
+    const searchDefaultProj = JSON.parse(
+      (
+        await executeOrchestrationMcpTool(
+          'tuff_session_search',
+          { query: 'needle_unassigned_42' },
+          leadScope,
+          dispatcher,
+          signal
+        )
+      ).output
+    ) as { sessions: Array<{ sessionId: string }> }
+    expect(searchDefaultProj.sessions).toEqual([])
+
+    // --- Thread 19: 65,536-byte tuff_session_read stays valid JSON and paginates seamlessly ---
+    const bigReadPeer = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Big Read Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const bigPayload = 'Line "quoted" \\ slash\n'.repeat(3_200) // > 65,536 bytes
+    await appendMessages(bigReadPeer.session.sessionId, [
+      { role: 'assistant', content: bigPayload }
+    ])
+    const fullExpected = (
+      await moduleInstance.sessionBus.readSession(reviewCaller, {
+        sessionId: bigReadPeer.session.sessionId,
+        maxChars: 65_536
+      })
+    ).content
+    expect(fullExpected.length).toBe(65_536)
+
+    const mcpRead1 = await executeOrchestrationMcpTool(
+      'tuff_session_read',
+      { sessionId: bigReadPeer.session.sessionId, maxChars: 65_536 },
+      leadScope,
+      dispatcher,
+      signal
+    )
+    expect(mcpRead1.isError).toBe(false)
+    expect(Buffer.byteLength(mcpRead1.output, 'utf8')).toBeLessThanOrEqual(65_536)
+    const readPage1 = JSON.parse(mcpRead1.output) as {
+      content: string
+      nextCursor: string | null
+      truncated: boolean
+      totalChars: number
+    }
+    expect(readPage1.truncated).toBe(true)
+    expect(readPage1.nextCursor).toBe(String(readPage1.content.length))
+
+    const mcpRead2 = await executeOrchestrationMcpTool(
+      'tuff_session_read',
+      {
+        sessionId: bigReadPeer.session.sessionId,
+        cursor: readPage1.nextCursor!,
+        maxChars: 65_536
+      },
+      leadScope,
+      dispatcher,
+      signal
+    )
+    expect(mcpRead2.isError).toBe(false)
+    expect(Buffer.byteLength(mcpRead2.output, 'utf8')).toBeLessThanOrEqual(65_536)
+    const readPage2 = JSON.parse(mcpRead2.output) as {
+      content: string
+      nextCursor: string | null
+    }
+    expect(`${readPage1.content}${readPage2.content}`.slice(0, 65_536)).toBe(fullExpected)
+
+    // --- Thread 15: Stable continuation cursor when session B moves ahead of A between pages ---
+    const pageA = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'CursorTest A',
+      projectId: 'proj-beta',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const pageB = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'CursorTest B',
+      projectId: 'proj-beta',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const pageC = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'CursorTest C',
+      projectId: 'proj-beta',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const baseTs = Date.now() + 10_000
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({ updatedAt: baseTs + 300 })
+      .where(eq(schema.conversationWorkspaces.conversationId, pageA.session.sessionId))
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({ updatedAt: baseTs + 200 })
+      .where(eq(schema.conversationWorkspaces.conversationId, pageB.session.sessionId))
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({ updatedAt: baseTs + 100 })
+      .where(eq(schema.conversationWorkspaces.conversationId, pageC.session.sessionId))
+
+    const stableP1 = await moduleInstance.sessionBus.listSessions(reviewCaller, {
+      projectId: 'proj-beta',
+      titleContains: 'CursorTest',
+      limit: 1
+    })
+    expect(stableP1.sessions.map((s) => s.sessionId)).toEqual([pageA.session.sessionId])
+    expect(stableP1.nextCursor).toMatch(/^sl1:/)
+
+    // Move B ahead of A between page 1 and page 2!
+    await db
+      .update(schema.conversationWorkspaces)
+      .set({ updatedAt: baseTs + 900 })
+      .where(eq(schema.conversationWorkspaces.conversationId, pageB.session.sessionId))
+
+    const stableP2 = await moduleInstance.sessionBus.listSessions(reviewCaller, {
+      projectId: 'proj-beta',
+      titleContains: 'CursorTest',
+      limit: 1,
+      cursor: stableP1.nextCursor!
+    })
+    expect(stableP2.sessions.map((s) => s.sessionId)).toEqual([pageB.session.sessionId])
+    expect(stableP2.nextCursor).toMatch(/^sl1:/)
+
+    const stableP3 = await moduleInstance.sessionBus.listSessions(reviewCaller, {
+      projectId: 'proj-beta',
+      titleContains: 'CursorTest',
+      limit: 1,
+      cursor: stableP2.nextCursor!
+    })
+    expect(stableP3.sessions.map((s) => s.sessionId)).toEqual([pageC.session.sessionId])
+    expect(stableP3.nextCursor).toBeNull()
+
+    // Reusing cursor under a different scope/filter MUST reject fail-closed!
+    await expect(
+      moduleInstance.sessionBus.listSessions(reviewCaller, {
+        projectId: 'proj-alpha',
+        titleContains: 'CursorTest',
+        limit: 1,
+        cursor: stableP1.nextCursor!
+      })
+    ).rejects.toMatchObject({ code: SessionOrchestrationErrorCode.InvalidInput })
+
+    // --- Thread 16: submitOutput publishes acceptance & wakes waiters ONLY AFTER store.updateTask succeeds ---
+    const persistWorker = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Output Persist Worker',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'worker',
+      permissionMode: 'review'
+    })
+    const persistTask = await moduleInstance.store.createTask({
+      id: 'task-persist-fail',
+      runGroupId: 'rg-cb',
+      parentSessionId: lead.session.sessionId,
+      childSessionId: persistWorker.session.sessionId,
+      objective: 'Produce JSON',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      outputSchema: {
+        type: 'object',
+        required: ['ok'],
+        properties: { ok: { type: 'boolean' } }
+      },
+      status: 'dispatched',
+      latestRunId: 'run-persist-1'
+    })
+    moduleInstance.sessionBus.registerExpectedOutputSchema(
+      persistWorker.session.sessionId,
+      persistTask.task.outputSchema!,
+      persistTask.task.id,
+      'run-persist-1'
+    )
+    await moduleInstance.sessionBus.updateSessionState(persistWorker.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-persist-1'
+    })
+    activeRuns.add('run-persist-1')
+
+    let wokeOnFailedPersist = false
+    const waitPersistPromise = moduleInstance.sessionBus
+      .waitSession(reviewCaller, {
+        sessionId: persistWorker.session.sessionId,
+        runId: 'run-persist-1',
+        untilOutput: true,
+        timeoutMs: 80
+      })
+      .then((res) => {
+        if (res.settled) wokeOnFailedPersist = true
+        return res
+      })
+
+    const updateTaskSpy = vi
+      .spyOn(moduleInstance.store, 'updateTask')
+      .mockRejectedValueOnce(new Error('SQLITE_IOERR simulated'))
+    await expect(
+      moduleInstance.sessionBus.submitOutput(
+        {
+          kind: 'session',
+          sessionId: persistWorker.session.sessionId,
+          runId: 'run-persist-1',
+          permissionCeiling: 'review',
+          hopDepth: 1
+        },
+        { json: { ok: true } }
+      )
+    ).rejects.toThrow('SQLITE_IOERR simulated')
+    updateTaskSpy.mockRestore()
+
+    expect(
+      moduleInstance.sessionBus.getSubmittedOutputForSession(
+        persistWorker.session.sessionId,
+        'run-persist-1'
+      )
+    ).toBeNull()
+    const failedPersistWait = await waitPersistPromise
+    expect(wokeOnFailedPersist).toBe(false)
+    expect(failedPersistWait.settled).toBe(false)
+    expect(failedPersistWait.structuredOutput).toBeNull()
+    activeRuns.delete('run-persist-1')
+    await moduleInstance.sessionBus.updateSessionState(persistWorker.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+
+    // --- Thread 20: 505 out-of-scope older tasks cannot hide visible tasks after them ---
+    const fullHiddenLead = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Full Hidden Task Owner',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'lead',
+      permissionMode: 'full'
+    })
+    const oldTaskBase = 1_000_000
+    await db.insert(schema.orchestrationTasks).values(
+      Array.from({ length: 505 }, (_, i) => ({
+        id: `task-hidden-starve-${String(i).padStart(4, '0')}`,
+        runGroupId: 'rg-starve',
+        parentSessionId: fullHiddenLead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        objective: `Hidden task ${i}`,
+        status: 'pending' as const,
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: oldTaskBase + i,
+        updatedAt: oldTaskBase + i
+      }))
+    )
+    await db.insert(schema.orchestrationTasks).values([
+      {
+        id: 'task-visible-after-505-a',
+        runGroupId: 'rg-cb',
+        parentSessionId: lead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CODEX_CLI_PROFILE_ID,
+        objective: 'Visible task A after 505 hidden',
+        status: 'pending',
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: oldTaskBase + 10_000,
+        updatedAt: oldTaskBase + 10_000
+      },
+      {
+        id: 'task-visible-after-505-b',
+        runGroupId: 'rg-cb',
+        parentSessionId: lead.session.sessionId,
+        childSessionId: null,
+        executorProfileId: CODEX_CLI_PROFILE_ID,
+        objective: 'Visible task B after 505 hidden',
+        status: 'pending',
+        hopDepth: 1,
+        dependsOnJson: '[]',
+        artifactIdsJson: '[]',
+        createdAt: oldTaskBase + 10_001,
+        updatedAt: oldTaskBase + 10_001
+      }
+    ])
+    const nonStarvedList = await moduleInstance.sessionBus.listSessions(reviewCaller, {
+      projectId: 'proj-alpha',
+      limit: 5
+    })
+    expect(nonStarvedList.tasks.map((t) => t.id)).toContain('task-visible-after-505-a')
+    expect(nonStarvedList.tasks.map((t) => t.id)).toContain('task-visible-after-505-b')
+    expect(nonStarvedList.tasks.every((t) => !t.id.startsWith('task-hidden-starve-'))).toBe(true)
+
+    // --- Thread 21: Visibility applied BEFORE limiting search candidates + bounded budget truncation ---
+    const olderVisibleMatch = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Older Visible Search Target needle_t21_vis',
+      projectId: 'proj-beta',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    for (let i = 0; i < 6; i += 1) {
+      await moduleInstance.sessionBus.spawnSession(human, {
+        title: `Newer Full Inaccessible ${i} needle_t21_vis`,
+        projectId: 'proj-beta',
+        executorProfileId: CLAUDE_CLI_PROFILE_ID,
+        role: 'peer',
+        permissionMode: 'full'
+      })
+    }
+    const visSearch = await moduleInstance.sessionBus.searchSessions(reviewCaller, {
+      query: 'needle_t21_vis',
+      allProjects: true,
+      limit: 1
+    })
+    expect(visSearch.sessions.map((s) => s.sessionId)).toEqual([
+      olderVisibleMatch.session.sessionId
+    ])
+
+    // Explicit `truncated: true` when bounded search candidate scan budget is exhausted.
+    const tinyBudgetBus = new SessionOrchestrationModule({
+      storeOptions: {
+        getDb: () => db,
+        scheduleWrite: async (_label, op) => await op()
+      },
+      artifactBaseDir: join(tmpDir, 'artifacts-budget'),
+      adapter: executionAdapter,
+      isEnabled: () => true,
+      isIdlePaused: () => true
+    })
+    // Construct a SessionBusService with tiny maxSearchCandidateScan = 2
+    const { SessionBusService } = await import('./session-bus-service')
+    const boundedBus = new SessionBusService({
+      store: tinyBudgetBus.store,
+      budgetGuard: tinyBudgetBus.budgetGuard,
+      humanInbox: tinyBudgetBus.humanInbox,
+      adapter: executionAdapter,
+      maxSearchCandidateScan: 2
+    })
+    const budgetExhausted = await boundedBus.searchSessions(reviewCaller, {
+      query: 'guaranteed_absent_needle_xyz_999',
+      allProjects: true,
+      limit: 5
+    })
+    expect(budgetExhausted.sessions).toEqual([])
+    expect(budgetExhausted.truncated).toBe(true)
+    await tinyBudgetBus.onDestroy()
+
+    // --- Thread 22: readSession({ view: 'activity', newestFirst: true }) puts newer inbox items first ---
+    const activityPeer = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Activity Order Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await db.insert(schema.orchestrationInboxItems).values([
+      {
+        id: 'inbox-older',
+        sessionId: activityPeer.session.sessionId,
+        taskId: null,
+        kind: 'human_question',
+        status: 'pending',
+        payloadJson: JSON.stringify({ question: 'Older?', target: 'human', blocking: true }),
+        answerJson: null,
+        createdAt: 1_700_000_001_000,
+        resolvedAt: null
+      },
+      {
+        id: 'inbox-newer',
+        sessionId: activityPeer.session.sessionId,
+        taskId: null,
+        kind: 'human_question',
+        status: 'pending',
+        payloadJson: JSON.stringify({ question: 'Newer?', target: 'human', blocking: true }),
+        answerJson: null,
+        createdAt: 1_700_000_009_000,
+        resolvedAt: null
+      }
+    ])
+    const activityNewest = JSON.parse(
+      (
+        await moduleInstance.sessionBus.readSession(reviewCaller, {
+          sessionId: activityPeer.session.sessionId,
+          view: 'activity',
+          newestFirst: true
+        })
+      ).content
+    ) as { inbox: Array<{ id: string }> }
+    expect(activityNewest.inbox.map((item) => item.id)).toEqual(['inbox-newer', 'inbox-older'])
+
+    const activityOldest = JSON.parse(
+      (
+        await moduleInstance.sessionBus.readSession(reviewCaller, {
+          sessionId: activityPeer.session.sessionId,
+          view: 'activity',
+          newestFirst: false
+        })
+      ).content
+    ) as { inbox: Array<{ id: string }> }
+    expect(activityOldest.inbox.map((item) => item.id)).toEqual(['inbox-older', 'inbox-newer'])
+
+    // --- Thread 23: O(n) backward read on 65,536 CJK chars + emoji completes fast without splitting surrogates ---
+    const cjkPeer = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'CJK Backward Read Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    await appendMessages(cjkPeer.session.sessionId, [
+      { role: 'assistant', content: `${'汉'.repeat(65_536)}🚀${'字'.repeat(1_000)}` }
+    ])
+    const cjkStart = Date.now()
+    const cjkBack = await moduleInstance.sessionBus.readSession(reviewCaller, {
+      sessionId: cjkPeer.session.sessionId,
+      beforePosition: 66_000,
+      maxChars: 65_536
+    })
+    expect(Date.now() - cjkStart).toBeLessThan(1_000)
+    expect(Buffer.byteLength(cjkBack.content, 'utf8')).toBeLessThanOrEqual(65_536)
+    expect(cjkBack.nextCursor).toMatch(/^before:\d+$/)
+    expect(cjkBack.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+    expect(cjkBack.content).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/)
+
+    // --- Thread 24 + Arch Finding #2: Scoped waitSession({ runId }) isolation ---
+    const waitPeerA = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Wait Isolation Peer A',
+      projectId: 'proj-alpha',
+      executorProfileId: CODEX_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+    const waitPeerOther = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Wait Isolation Other Full Session',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'full'
+    })
+    // 24a: Foreign active runId on another session MUST NOT keep waitSession on waitPeerA active.
+    await moduleInstance.sessionBus.updateSessionState(waitPeerOther.session.sessionId, {
+      state: 'working',
+      activeRunId: 'run-foreign-secret'
+    })
+    activeRuns.add('run-foreign-secret')
+    const crossSessionProbeStart = Date.now()
+    const crossSessionProbe = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      runId: 'run-foreign-secret',
+      timeoutMs: 5_000
+    })
+    expect(Date.now() - crossSessionProbeStart).toBeLessThan(500)
+    expect(crossSessionProbe.settled).toBe(true)
+    activeRuns.delete('run-foreign-secret')
+
+    // 24b: Run A submits output; successor Run B WITHOUT outputSchema MUST NOT inherit Run A's stale output.
+    const runA = await moduleInstance.sessionBus.sendSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      message: 'Run A with schema',
+      outputSchema: {
+        type: 'object',
+        required: ['tag'],
+        properties: { tag: { type: 'string' } }
+      }
+    })
+    await moduleInstance.sessionBus.submitOutput(
+      {
+        kind: 'session',
+        sessionId: waitPeerA.session.sessionId,
+        runId: runA.runId!,
+        permissionCeiling: 'review',
+        hopDepth: 0
+      },
+      { json: { tag: 'from-run-A' } }
+    )
+    await moduleInstance.sessionBus.updateSessionState(waitPeerA.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    // Run B starts WITHOUT outputSchema
+    const runB = await moduleInstance.sessionBus.sendSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      message: 'Run B without schema'
+    })
+    await moduleInstance.sessionBus.updateSessionState(waitPeerA.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    const waitRunB = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      runId: runB.runId!,
+      timeoutMs: 100
+    })
+    expect(waitRunB.structuredOutput).toBeNull()
+    const waitOmittedAfterB = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      timeoutMs: 100
+    })
+    expect(waitOmittedAfterB.structuredOutput).toBeNull()
+
+    // 24c: waitSession({ runId: C, untilOutput: true }) NEVER returns Run D's output under Run C's ID!
+    const runC = await moduleInstance.sessionBus.sendSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      message: 'Run C no output'
+    })
+    await moduleInstance.sessionBus.updateSessionState(waitPeerA.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    const runD = await moduleInstance.sessionBus.sendSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      message: 'Run D with output',
+      outputSchema: {
+        type: 'object',
+        required: ['tag'],
+        properties: { tag: { type: 'string' } }
+      }
+    })
+    await moduleInstance.sessionBus.submitOutput(
+      {
+        kind: 'session',
+        sessionId: waitPeerA.session.sessionId,
+        runId: runD.runId!,
+        permissionCeiling: 'review',
+        hopDepth: 0
+      },
+      { json: { tag: 'from-run-D' } }
+    )
+    await moduleInstance.sessionBus.updateSessionState(waitPeerA.session.sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    const waitRunC = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      runId: runC.runId!,
+      untilOutput: true,
+      timeoutMs: 100
+    })
+    expect(waitRunC.runId).toBe(runC.runId)
+    expect(waitRunC.structuredOutput).toBeNull()
+
+    // 24d: Queued successor input MUST NOT hold an explicit `runId: C` wait open after C completes!
+    executionAdapter.hasQueuedSessionInput = () => true
+    const queuedStart = Date.now()
+    const waitRunCWithQueue = await moduleInstance.sessionBus.waitSession(reviewCaller, {
+      sessionId: waitPeerA.session.sessionId,
+      runId: runC.runId!,
+      timeoutMs: 5_000
+    })
+    expect(Date.now() - queuedStart).toBeLessThan(500)
+    expect(waitRunCWithQueue.settled).toBe(true)
+    expect(waitRunCWithQueue.runId).toBe(runC.runId)
+    executionAdapter.hasQueuedSessionInput = undefined
+
+    // --- Thread 25: AbortSignal remains active through final summary fetch & rechecks before returning ---
+    const abortController = new AbortController()
+    const origGetSummary = executionAdapter.getLatestAssistantSummary
+    executionAdapter.getLatestAssistantSummary = async () => {
+      abortController.abort()
+      return 'Should never be returned after abort'
+    }
+    await expect(
+      moduleInstance.sessionBus.waitSession(
+        reviewCaller,
+        { sessionId: waitPeerA.session.sessionId, timeoutMs: 1_000 },
+        abortController.signal
+      )
+    ).rejects.toThrow(/abort/i)
+    executionAdapter.getLatestAssistantSummary = origGetSummary
+
+    // --- Thread 26 + Arch Finding #5: configureSession consistent version & no stale executor clobber ---
+    const cfgPeer = await moduleInstance.sessionBus.spawnSession(human, {
+      title: 'Concurrent Configure Peer',
+      projectId: 'proj-alpha',
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      role: 'peer',
+      permissionMode: 'review'
+    })
+
+    // 26a: Pure-read & write build nested summary from the EXACT record version (even if DB changes during projection).
+    const origCountPending = moduleInstance.store.countPendingInboxItems.bind(moduleInstance.store)
+    let flipped = false
+    const countSpy = vi
+      .spyOn(moduleInstance.store, 'countPendingInboxItems')
+      .mockImplementation(async (sid) => {
+        if (!flipped && sid === cfgPeer.session.sessionId) {
+          flipped = true
+          await moduleInstance.store.updateSessionMetadata(sid, {
+            executorProfileId: CODEX_CLI_PROFILE_ID,
+            executorKind: 'codex'
+          })
+        }
+        return await origCountPending(sid)
+      })
+    const pureReadCfg = await moduleInstance.sessionBus.configureSession(reviewCaller, {
+      sessionId: cfgPeer.session.sessionId
+    })
+    countSpy.mockRestore()
+    expect(pureReadCfg.session.executorProfileId).toBe(pureReadCfg.executorProfileId)
+    expect(pureReadCfg.executorProfileId).toBe(CLAUDE_CLI_PROFILE_ID)
+
+    // 26b: Updating ONLY `reasoningEffort` concurrently with an executor switch NEVER reverts the switch!
+    await moduleInstance.store.updateSessionMetadata(cfgPeer.session.sessionId, {
+      executorProfileId: CLAUDE_CLI_PROFILE_ID,
+      executorKind: 'claude'
+    })
+    const gate = Promise.withResolvers<void>()
+    const origGetSession = moduleInstance.store.getSessionRecord.bind(moduleInstance.store)
+    let interceptedFirstRead = false
+    const getSpy = vi
+      .spyOn(moduleInstance.store, 'getSessionRecord')
+      .mockImplementation(async (sid) => {
+        const rec = await origGetSession(sid)
+        if (!interceptedFirstRead && sid === cfgPeer.session.sessionId) {
+          interceptedFirstRead = true
+          await gate.promise
+        }
+        return rec
+      })
+
+    // Caller A starts reasoningEffort-only update (reads stale Claude record before gate releases).
+    const callerAPromise = moduleInstance.sessionBus.configureSession(reviewCaller, {
+      sessionId: cfgPeer.session.sessionId,
+      reasoningEffort: 'max'
+    })
+    // Caller B concurrently switches executor to Codex!
+    await moduleInstance.sessionBus.configureSession(reviewCaller, {
+      sessionId: cfgPeer.session.sessionId,
+      executorProfileId: CODEX_CLI_PROFILE_ID
+    })
+    gate.resolve()
+    const callerAResult = await callerAPromise
+    getSpy.mockRestore()
+
+    expect(callerAResult.executorProfileId).toBe(CODEX_CLI_PROFILE_ID)
+    expect(callerAResult.session.executorProfileId).toBe(CODEX_CLI_PROFILE_ID)
+    expect(callerAResult.reasoningEffort).toBe('max')
+    const persistedAfterRace = await moduleInstance.store.getSessionRecord(
+      cfgPeer.session.sessionId
+    )
+    expect(persistedAfterRace?.executorProfileId).toBe(CODEX_CLI_PROFILE_ID)
+    expect(persistedAfterRace?.reasoningEffort).toBe('max')
   })
 })

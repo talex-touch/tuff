@@ -426,6 +426,7 @@ export interface OrchestrationSearchSessionsRequest {
 
 export interface OrchestrationSearchSessionsResult {
   sessions: OrchestrationSessionSummary[];
+  truncated?: boolean;
 }
 
 export interface OrchestrationSpawnSessionRequest {

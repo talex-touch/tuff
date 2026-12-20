@@ -13,7 +13,7 @@
     "lint:fix": "eslint --cache --fix .",
     "test": "vitest run",
     "test:core-main": "vitest run \"src/main/core\" \"src/main/channel\" \"src/main/modules/tray\"",
-    "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
+    "typecheck:node": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "node scripts/ensure-tuffex-build.cjs && vue-tsc --noEmit -p tsconfig.web.json --composite false",
     "scan:memory:benchmark": "pnpm exec tsx scripts/file-scan-memory-benchmark.mjs",
     "reconcile:memory:benchmark": "pnpm exec tsx scripts/file-reconcile-memory-benchmark.mjs",

@@ -1574,23 +1574,49 @@ export class TaskDagEngine {
 
     const callerEnv = caller.environmentId?.trim() || undefined
     if (caller.kind === 'session' || callerEnv) {
-      const targetSession = rootTask.childSessionId
-        ? await this.store.getSessionRecord(rootTask.childSessionId)
-        : await this.store.getSessionRecord(rootTask.parentSessionId)
-      if (targetSession) {
-        if (callerEnv && targetSession.environmentId !== callerEnv) {
+      const [childSession, parentSession] = await Promise.all([
+        rootTask.childSessionId ? this.store.getSessionRecord(rootTask.childSessionId) : null,
+        this.store.getSessionRecord(rootTask.parentSessionId)
+      ])
+      const launchSpec = this.launchSpecs.get(rootTask.id)
+
+      const authoritativeEnv =
+        childSession?.environmentId?.trim() ||
+        launchSpec?.environmentId?.trim() ||
+        parentSession?.environmentId?.trim() ||
+        undefined
+
+      if (callerEnv) {
+        if (!authoritativeEnv) {
           throw new SessionOrchestrationError(
             SessionOrchestrationErrorCode.UnauthorizedCaller,
-            `Caller environment '${callerEnv}' cannot cancel task '${taskId}' in environment '${targetSession.environmentId}'`
+            `Cannot verify authoritative environment for task '${taskId}'; refusing cancellation`
           )
         }
-        if (caller.kind === 'session' && rootTask.childSessionId) {
-          assertMonotonicPermissionCeiling(
-            targetSession.permissionCeiling,
-            caller.permissionCeiling,
-            `task '${taskId}'`
+        if (authoritativeEnv !== callerEnv) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.UnauthorizedCaller,
+            `Caller environment '${callerEnv}' cannot cancel task '${taskId}' in environment '${authoritativeEnv}'`
           )
         }
+      }
+
+      if (caller.kind === 'session') {
+        const authoritativeCeiling =
+          childSession?.permissionCeiling ??
+          launchSpec?.permissionCeiling ??
+          parentSession?.permissionCeiling
+        if (!authoritativeCeiling) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.UnauthorizedCaller,
+            `Cannot verify authoritative permission ceiling for task '${taskId}'; refusing cancellation`
+          )
+        }
+        assertMonotonicPermissionCeiling(
+          authoritativeCeiling,
+          caller.permissionCeiling,
+          `task '${taskId}'`
+        )
       }
     }
 

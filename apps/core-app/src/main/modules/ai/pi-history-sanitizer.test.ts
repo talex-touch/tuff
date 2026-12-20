@@ -53,7 +53,10 @@ vi.mock('../sentry/sentry-service', () => ({
   setSentryServiceInstance: vi.fn()
 }))
 
-import { normalizeModelMessages } from './pi-agent-runtime-host'
+import {
+  normalizeModelMessages,
+  resolveReplayTargetProviderApiFamily
+} from './pi-agent-runtime-host'
 import {
   isSameProviderApiFamily,
   resolveProviderApiFamily,
@@ -431,5 +434,75 @@ describe('pi-history-sanitizer', () => {
     expect(JSON.stringify(result.messages)).not.toContain('toolu_aborted_01')
     expect(JSON.stringify(result.messages)).not.toContain('orphaned tool output')
     expect(JSON.stringify(result.messages)).not.toContain('opaque_only_block')
+  })
+
+  it('resolveReplayTargetProviderApiFamily fails closed to cross-family text preservation when allowedProviderIds span multiple families', () => {
+    // Explicit preferred provider pins the family unambiguously.
+    expect(
+      resolveReplayTargetProviderApiFamily({
+        preferredProviderId: 'anthropic',
+        allowedProviderIds: ['anthropic', 'openai'],
+        model: 'claude-sonnet-4-5'
+      })
+    ).toEqual({
+      provider: 'anthropic',
+      api: 'anthropic-messages'
+    })
+
+    // Single allowed provider or unanimous family preserves same-family identity.
+    expect(
+      resolveReplayTargetProviderApiFamily({
+        allowedProviderIds: ['anthropic', 'claude-config'],
+        model: 'claude-sonnet-4-5'
+      })
+    ).toEqual({
+      provider: 'anthropic',
+      api: 'anthropic-messages'
+    })
+
+    // Ambiguous multi-family allowedProviderIds MUST fall back to unknown so plain thinking text is preserved instead of hidden in piThinkingBlocks.
+    const ambiguousFamily = resolveReplayTargetProviderApiFamily({
+      allowedProviderIds: ['anthropic', 'openai'],
+      model: 'gpt-5.4'
+    })
+    expect(ambiguousFamily).toEqual({ provider: 'unknown', api: 'unknown' })
+
+    const normalized = normalizeModelMessages(
+      {
+        requestId: 'req-ambiguous',
+        runId: 'run-ambiguous',
+        step: 2,
+        systemPrompt: '',
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'Explain plan' }] },
+          {
+            role: 'assistant',
+            provider: 'anthropic',
+            api: 'anthropic-messages',
+            model: 'claude-sonnet-4-5',
+            stopReason: 'stop',
+            content: [
+              {
+                type: 'thinking',
+                thinking: 'Critical reasoning step that must not be silently lost.',
+                thinkingSignature: 'anth_sig_strip_when_ambiguous'
+              },
+              { type: 'text', text: 'Plan ready.' }
+            ]
+          },
+          { role: 'user', content: [{ type: 'text', text: 'Proceed' }] }
+        ],
+        tools: [],
+        modelPreference: ['gpt-5.4']
+      },
+      undefined,
+      undefined,
+      ambiguousFamily
+    )
+    const assistant = normalized.find((m) => m.role === 'assistant')!
+    expect(assistant.metadata).toBeUndefined()
+    expect(assistant.content).toContain('Critical reasoning step that must not be silently lost.')
+    expect(assistant.content).toContain('Plan ready.')
+    expect(JSON.stringify(normalized)).not.toContain('anth_sig_strip_when_ambiguous')
   })
 })

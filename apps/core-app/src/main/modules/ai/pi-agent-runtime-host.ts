@@ -39,7 +39,7 @@ import { AgentPermission, type McpFailureReason } from '@talex-touch/utils'
 import { readMcpFailureReason } from './intelligence-mcp-failure'
 import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
-import { tuffIntelligence } from './intelligence-sdk'
+import * as intelligenceSdk from './intelligence-sdk'
 import type {
   OrchestrationMcpDispatcher,
   OrchestrationToolExposureContext
@@ -743,16 +743,16 @@ function toChatTools(tools: PiRuntimeModelRequest['tools']): IntelligenceChatToo
   }))
 }
 
-async function resolveTargetProviderApiFamily(
+function resolveTargetProviderApiFamily(
   providerId: string | undefined,
   model: string | undefined
-): Promise<ProviderApiIdentity> {
+): ProviderApiIdentity {
   let providerType: string | undefined
   let transport: string | undefined
   let fallbackModel = model
   if (providerId) {
     try {
-      const sdk = (await import('./intelligence-sdk')) as {
+      const sdk = intelligenceSdk as {
         getIntelligenceProviderManager?: () => {
           get?: (id: string) =>
             | {
@@ -785,6 +785,49 @@ async function resolveTargetProviderApiFamily(
     model: fallbackModel,
     transport
   })
+}
+
+/**
+ * Resolves the replay target `(provider, api)` family for history sanitization before calling
+ * `tuffIntelligence.stream`.
+ *
+ * - When `preferredProviderId` is pinned, the SDK routes exclusively to that provider, so its
+ *   family is unambiguous.
+ * - When only `allowedProviderIds` is provided (e.g. `default-pi`), the SDK may select any
+ *   eligible provider by priority, model match, or fallback. Only preserve same-family thinking
+ *   metadata when EVERY allowed provider resolves to the exact same known `(provider, api)`
+ *   family; otherwise fail closed to `{ provider: 'unknown', api: 'unknown' }` so cross-family
+ *   sanitization preserves plain thinking text and never silently drops it.
+ */
+export function resolveReplayTargetProviderApiFamily(params: {
+  preferredProviderId?: string
+  allowedProviderIds?: readonly string[]
+  model?: string
+}): ProviderApiIdentity {
+  const preferred = params.preferredProviderId?.trim()
+  if (preferred) {
+    return resolveTargetProviderApiFamily(preferred, params.model)
+  }
+  const uniqueAllowed = Array.from(
+    new Set((params.allowedProviderIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0))
+  )
+  if (uniqueAllowed.length === 0) {
+    return { provider: 'unknown', api: 'unknown' }
+  }
+  const families = uniqueAllowed.map((providerId) =>
+    resolveTargetProviderApiFamily(providerId, params.model)
+  )
+  const first = families[0]!
+  if (first.provider === 'unknown' || first.api === 'unknown') {
+    return { provider: 'unknown', api: 'unknown' }
+  }
+  for (let i = 1; i < families.length; i += 1) {
+    const candidate = families[i]!
+    if (candidate.provider !== first.provider || candidate.api !== first.api) {
+      return { provider: 'unknown', api: 'unknown' }
+    }
+  }
+  return first
 }
 
 /**
@@ -1454,12 +1497,13 @@ export class PiAgentRuntimeHost {
           context.profile.id
         )
 
-        const targetFamily = await resolveTargetProviderApiFamily(
-          preferredProviderId ?? allowedProviderIds?.[0],
-          resolvedModelPreference?.[0]
-        )
+        const targetFamily = resolveReplayTargetProviderApiFamily({
+          preferredProviderId,
+          allowedProviderIds,
+          model: resolvedModelPreference?.[0]
+        })
 
-        for await (const event of tuffIntelligence.stream<string>(
+        for await (const event of intelligenceSdk.tuffIntelligence.stream<string>(
           'text.chat',
           {
             messages: normalizeModelMessages(
@@ -1574,7 +1618,7 @@ export class PiAgentRuntimeHost {
       }
       await context.pendingEvents
 
-      const resolvedResponseFamily = await resolveTargetProviderApiFamily(providerName, modelName)
+      const resolvedResponseFamily = resolveTargetProviderApiFamily(providerName, modelName)
       response = {
         requestId: request.requestId,
         runId: request.runId,

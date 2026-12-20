@@ -2446,7 +2446,7 @@
         "modePortable": "上下文交接",
         "resumed": "已恢复 {to} 上下文",
         "switched": "已从 {from} 切换至 {to}",
-        "unsyncedTurns": "已同步 {count} 条新增消息"
+        "unsyncedTurns": "交接窗口包含 {count} 条新消息"
       },
       "run": {
         "title": "Agent 运行等待你批准",

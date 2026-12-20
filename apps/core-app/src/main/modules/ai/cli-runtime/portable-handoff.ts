@@ -53,82 +53,247 @@ export const OPAQUE_VENDOR_REASONING_KEYS = new Set<string>([
   'reasoningSignature',
   'reasoning_details',
   'reasoningDetails',
-  'textSignature'
+  'textSignature',
+  'text_signature'
 ])
 
-/**
- * Patterns stripping serialized vendor-private encrypted reasoning & signature fragments if any
- * ever appeared inside raw message or tool-summary text.
- */
-const OPAQUE_TEXT_PATTERNS: readonly RegExp[] = [
-  /<redacted_thinking\b[^>]*>[\s\S]*?<\/redacted_thinking>/gi,
-  /<thinking_signature\b[^>]*>[\s\S]*?<\/thinking_signature>/gi,
-  /<thought_signature\b[^>]*>[\s\S]*?<\/thought_signature>/gi,
-  /"(?:encrypted_content|encryptedContent|thinkingSignature|thinking_signature|thoughtSignature|thought_signature|redacted_thinking|redactedThinking|reasoning_signature|reasoningSignature)"\s*:\s*"(?:\\.|[^"\\])*"\s*,?/g
-]
+const OPAQUE_TAG_NAMES = new Set<string>([
+  'redacted_thinking',
+  'thinking_signature',
+  'thought_signature'
+])
 
-const BALANCED_OPAQUE_JSON_PROP_PATTERN = /"(?:reasoning_details|reasoningDetails)"\s*:\s*/g
+const OPAQUE_JSON_PROP_PATTERN =
+  /"(?:encrypted_content|encryptedContent|thinkingSignature|thinking_signature|thoughtSignature|thought_signature|redacted_thinking|redactedThinking|reasoning_signature|reasoningSignature|reasoning_details|reasoningDetails|textSignature|text_signature)"\s*:\s*/g
+
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f'
+}
+
+function isTagNameChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 ||
+    code === 45
+  )
+}
+
+function findClosingOpaqueTagEnd(lowerText: string, tagName: string, fromIdx: number): number {
+  const needle = `</${tagName}`
+  let searchPos = fromIdx
+  while (searchPos < lowerText.length) {
+    const hit = lowerText.indexOf(needle, searchPos)
+    if (hit === -1) return -1
+    let afterName = hit + needle.length
+    while (afterName < lowerText.length && isAsciiWhitespace(lowerText[afterName]!)) {
+      afterName += 1
+    }
+    if (lowerText[afterName] === '>') {
+      return afterName + 1
+    }
+    searchPos = hit + needle.length
+  }
+  return -1
+}
 
 /**
- * Strips JSON properties whose values are arbitrarily nested objects/arrays (e.g.
- * `"reasoning_details": [{"type": "...", "nested": [1, 2]}]`) using a balanced scanner that
- * respects quoted strings and escapes.
+ * Single-pass linear O(n) scanner stripping opaque vendor reasoning/signature XML-like tags
+ * (`<redacted_thinking>`, `<thinking_signature>`, `<thought_signature>`). Strips complete blocks
+ * and fails closed on unmatched trailing openings without polynomial regex backtracking.
  */
-function stripBalancedOpaqueJsonProperties(text: string): string {
-  if (!text.includes('reasoning_details') && !text.includes('reasoningDetails')) return text
-  BALANCED_OPAQUE_JSON_PROP_PATTERN.lastIndex = 0
+function stripOpaqueVendorTags(text: string): string {
+  if (!text.includes('<')) return text
+  let lowerText: string | null = null
+  let result = ''
+  let cursor = 0
+  let i = 0
+
+  while (i < text.length) {
+    const openPos = text.indexOf('<', i)
+    if (openPos === -1) break
+
+    let nameEnd = openPos + 1
+    while (nameEnd < text.length && isTagNameChar(text.charCodeAt(nameEnd))) {
+      nameEnd += 1
+    }
+    if (nameEnd === openPos + 1) {
+      i = openPos + 1
+      continue
+    }
+
+    const boundaryCh = text[nameEnd]
+    if (
+      boundaryCh !== '>' &&
+      boundaryCh !== '/' &&
+      (boundaryCh === undefined || !isAsciiWhitespace(boundaryCh))
+    ) {
+      i = openPos + 1
+      continue
+    }
+
+    const tagName = text.slice(openPos + 1, nameEnd).toLowerCase()
+    if (!OPAQUE_TAG_NAMES.has(tagName)) {
+      i = nameEnd
+      continue
+    }
+
+    let openEnd = -1
+    let nextLt = -1
+    for (let j = nameEnd; j < text.length; j += 1) {
+      const ch = text[j]!
+      if (ch === '>') {
+        openEnd = j
+        break
+      }
+      if (ch === '<') {
+        nextLt = j
+        break
+      }
+    }
+
+    if (openEnd === -1) {
+      if (nextLt !== -1) {
+        i = nextLt
+        continue
+      }
+      // Unterminated trailing opaque opening `<tag ...` with no '>': strip fail-closed.
+      result += text.slice(cursor, openPos)
+      cursor = text.length
+      break
+    }
+
+    // Self-closing opaque tag `<tag .../>`.
+    let beforeGt = openEnd - 1
+    while (beforeGt >= nameEnd && isAsciiWhitespace(text[beforeGt]!)) beforeGt -= 1
+    if (text[beforeGt] === '/') {
+      result += text.slice(cursor, openPos)
+      cursor = openEnd + 1
+      i = cursor
+      continue
+    }
+
+    if (lowerText === null) {
+      lowerText = text.toLowerCase()
+    }
+    const closeEnd = findClosingOpaqueTagEnd(lowerText, tagName, openEnd + 1)
+    if (closeEnd === -1) {
+      // Unmatched trailing opaque opening: strip fail-closed through end of string in O(n).
+      result += text.slice(cursor, openPos)
+      cursor = text.length
+      break
+    }
+
+    result += text.slice(cursor, openPos)
+    cursor = closeEnd
+    i = closeEnd
+  }
+
+  if (cursor === 0) return text
+  result += text.slice(cursor)
+  return result
+}
+
+function trimPrecedingDanglingComma(before: string): string {
+  let idx = before.length - 1
+  while (idx >= 0 && isAsciiWhitespace(before[idx]!)) idx -= 1
+  if (idx >= 0 && before[idx] === ',') {
+    return before.slice(0, idx)
+  }
+  return before
+}
+
+/**
+ * Single-pass linear scanner stripping serialized JSON properties for vendor-private opaque
+ * reasoning/signature keys (string values and arbitrarily nested object/array values), removing
+ * dangling JSON separators ONLY at properties actually deleted so visible text like `"a,]"`
+ * elsewhere in the message is never altered.
+ */
+function stripOpaqueJsonProperties(text: string): string {
+  if (!text.includes('"')) return text
+  OPAQUE_JSON_PROP_PATTERN.lastIndex = 0
   let result = ''
   let cursor = 0
   let match: RegExpExecArray | null
-  while ((match = BALANCED_OPAQUE_JSON_PROP_PATTERN.exec(text)) !== null) {
+
+  while ((match = OPAQUE_JSON_PROP_PATTERN.exec(text)) !== null) {
     const start = match.index
     if (start < cursor) continue
-    let valueIdx = start + match[0].length
+    const valueIdx = start + match[0].length
     const openChar = text[valueIdx]
-    if (openChar !== '[' && openChar !== '{') {
-      continue
-    }
-    const closeChar = openChar === '[' ? ']' : '}'
-    let depth = 0
-    let inString = false
-    let escaped = false
     let endIdx = -1
-    for (let i = valueIdx; i < text.length; i += 1) {
-      const ch = text[i]!
-      if (inString) {
+
+    if (openChar === '"') {
+      let escaped = false
+      for (let i = valueIdx + 1; i < text.length; i += 1) {
+        const ch = text[i]!
         if (escaped) {
           escaped = false
         } else if (ch === '\\') {
           escaped = true
         } else if (ch === '"') {
-          inString = false
-        }
-        continue
-      }
-      if (ch === '"') {
-        inString = true
-      } else if (ch === openChar) {
-        depth += 1
-      } else if (ch === closeChar) {
-        depth -= 1
-        if (depth === 0) {
           endIdx = i + 1
           break
         }
       }
+    } else if (openChar === '[' || openChar === '{') {
+      const closeChar = openChar === '[' ? ']' : '}'
+      let depth = 0
+      let inString = false
+      let escaped = false
+      for (let i = valueIdx; i < text.length; i += 1) {
+        const ch = text[i]!
+        if (inString) {
+          if (escaped) {
+            escaped = false
+          } else if (ch === '\\') {
+            escaped = true
+          } else if (ch === '"') {
+            inString = false
+          }
+          continue
+        }
+        if (ch === '"') {
+          inString = true
+        } else if (ch === openChar) {
+          depth += 1
+        } else if (ch === closeChar) {
+          depth -= 1
+          if (depth === 0) {
+            endIdx = i + 1
+            break
+          }
+        }
+      }
+    } else {
+      continue
     }
+
     if (endIdx === -1) {
-      // Unterminated container: strip through end of string fail-closed so no opaque payload leaks.
-      result += text.slice(cursor, start)
+      // Unterminated opaque string/container: strip through end of string fail-closed.
+      result = trimPrecedingDanglingComma(result + text.slice(cursor, start))
       cursor = text.length
       break
     }
-    while (endIdx < text.length && /\s/.test(text[endIdx]!)) endIdx += 1
-    if (text[endIdx] === ',') endIdx += 1
-    result += text.slice(cursor, start)
-    cursor = endIdx
-    BALANCED_OPAQUE_JSON_PROP_PATTERN.lastIndex = cursor
+
+    let afterWs = endIdx
+    while (afterWs < text.length && isAsciiWhitespace(text[afterWs]!)) afterWs += 1
+    if (text[afterWs] === ',') {
+      result += text.slice(cursor, start)
+      cursor = afterWs + 1
+    } else {
+      let before = result + text.slice(cursor, start)
+      if (text[afterWs] === '}' || text[afterWs] === ']') {
+        before = trimPrecedingDanglingComma(before)
+      }
+      result = before
+      cursor = endIdx
+    }
+    OPAQUE_JSON_PROP_PATTERN.lastIndex = cursor
   }
+
+  if (cursor === 0) return text
   result += text.slice(cursor)
   return result
 }
@@ -170,6 +335,8 @@ export interface BuildCliHandoffPromptResult {
   includedToolSummaries: number
   redacted: boolean
   truncated: boolean
+  /** True when conversation messages or tool outcome summaries were omitted or clipped for budget. */
+  contentTruncated: boolean
 }
 
 export interface IndexedHistoryMessage {
@@ -238,13 +405,8 @@ export function boundedUtf8Tail(
  */
 export function stripOpaqueVendorReasoningText(text: string): string {
   if (!text) return ''
-  let cleaned = stripBalancedOpaqueJsonProperties(text)
-  for (const pattern of OPAQUE_TEXT_PATTERNS) {
-    pattern.lastIndex = 0
-    cleaned = cleaned.replace(pattern, '')
-  }
-  // Tidy trailing commas left if an inline JSON property was removed.
-  return cleaned.replace(/,\s*([}\]])/g, '$1').trim()
+  const withoutTags = stripOpaqueVendorTags(text)
+  return stripOpaqueJsonProperties(withoutTags).trim()
 }
 
 /**
@@ -324,49 +486,49 @@ async function execReadOnlyGit(
  */
 export async function collectWorkspaceGitStateDigest(
   cwd: string,
-  options?: { timeoutMs?: number; maxLines?: number }
+  options?: {
+    timeoutMs?: number
+    maxLines?: number
+    runGit?: (cwd: string, args: readonly string[], timeoutMs: number) => Promise<string | null>
+  }
 ): Promise<string | null> {
   const normalizedCwd = cwd.trim()
   if (!normalizedCwd) return null
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GIT_PROBE_TIMEOUT_MS
   const maxLines = options?.maxLines ?? DEFAULT_GIT_STATUS_MAX_LINES
+  const runGit = options?.runGit ?? execReadOnlyGit
 
-  const rawBranch = await execReadOnlyGit(
-    normalizedCwd,
-    ['rev-parse', '--abbrev-ref', 'HEAD'],
-    timeoutMs
-  )
+  const rawBranch = await runGit(normalizedCwd, ['rev-parse', '--abbrev-ref', 'HEAD'], timeoutMs)
   if (rawBranch === null) return null
 
   let branch = rawBranch.trim()
   if (!branch || branch === 'HEAD') {
-    const shortSha = await execReadOnlyGit(
-      normalizedCwd,
-      ['rev-parse', '--short', 'HEAD'],
-      timeoutMs
-    )
+    const shortSha = await runGit(normalizedCwd, ['rev-parse', '--short', 'HEAD'], timeoutMs)
     branch = shortSha?.trim() ? `detached@${shortSha.trim()}` : 'detached'
   }
 
   const [rawStatus, rawDiffStat] = await Promise.all([
-    execReadOnlyGit(normalizedCwd, ['status', '--short', '--untracked-files=normal'], timeoutMs),
-    execReadOnlyGit(normalizedCwd, ['diff', '--stat', '--no-color'], timeoutMs)
+    runGit(normalizedCwd, ['status', '--short', '--untracked-files=normal'], timeoutMs),
+    runGit(normalizedCwd, ['diff', '--stat', '--no-color'], timeoutMs)
   ])
 
-  const statusLines = (rawStatus ?? '')
-    .split(/\r?\n/u)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
-
   const lines: string[] = [`Branch: ${branch}`]
-  if (statusLines.length === 0) {
-    lines.push('Status: (clean working tree)')
+  if (rawStatus === null) {
+    lines.push('Status: (unavailable)')
   } else {
-    const shown = statusLines.slice(0, maxLines)
-    lines.push('Status:')
-    lines.push(...shown)
-    if (statusLines.length > maxLines) {
-      lines.push(`(+${statusLines.length - maxLines} more status entries)`)
+    const statusLines = rawStatus
+      .split(/\r?\n/u)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.length > 0)
+    if (statusLines.length === 0) {
+      lines.push('Status: (clean working tree)')
+    } else {
+      const shown = statusLines.slice(0, maxLines)
+      lines.push('Status:')
+      lines.push(...shown)
+      if (statusLines.length > maxLines) {
+        lines.push(`(+${statusLines.length - maxLines} more status entries)`)
+      }
     }
   }
 
@@ -443,6 +605,21 @@ export function formatExecutorDisplayLabel(params: {
   return 'Previous Runtime'
 }
 
+export function hasStableHistorySeqs(history: readonly AiSessionHistoryMessage[]): boolean {
+  if (history.length === 0) return false
+  let prev = -1
+  for (const entry of history) {
+    if (typeof entry.seq !== 'number' || !Number.isInteger(entry.seq) || entry.seq < 0) {
+      return false
+    }
+    if (entry.seq < prev) {
+      return false
+    }
+    prev = entry.seq
+  }
+  return true
+}
+
 export function indexHistoryWithSeq(
   history: readonly AiSessionHistoryMessage[]
 ): IndexedHistoryMessage[] {
@@ -458,160 +635,8 @@ export function indexHistoryWithSeq(
 }
 
 export function getLatestHistorySeq(history: readonly AiSessionHistoryMessage[]): number | null {
-  if (history.length === 0) return null
-  const indexed = indexHistoryWithSeq(history)
-  return indexed.at(-1)?.effectiveSeq ?? null
-}
-
-function estimateRawDeltaBytes(
-  entries: readonly AiSessionHistoryMessage[],
-  gitStateDigest: string | null | undefined,
-  dynamicSecrets: readonly string[]
-): number {
-  // When pre-checking before collecting git state (`gitStateDigest === undefined`), reserve
-  // ~4.5 KiB for the git digest cap (4 KiB) + envelope/headings so 12-15.5 KiB deltas promote
-  // cleanly to a fresh Portable Handoff instead of silently truncating.
-  let total =
-    gitStateDigest === undefined
-      ? DEFAULT_DELTA_OVERHEAD_RESERVE_BYTES
-      : (gitStateDigest
-          ? Buffer.byteLength(sanitizeHandoffText(gitStateDigest, dynamicSecrets).text, 'utf8')
-          : 0) + 512
-  for (const entry of entries) {
-    total += Buffer.byteLength(sanitizeHandoffText(entry.text, dynamicSecrets).text, 'utf8') + 24
-    for (const tool of entry.toolSummaries ?? []) {
-      total +=
-        Buffer.byteLength(tool.name, 'utf8') +
-        Buffer.byteLength(tool.status, 'utf8') +
-        (tool.summary
-          ? Buffer.byteLength(sanitizeHandoffText(tool.summary, dynamicSecrets).text, 'utf8')
-          : 0) +
-        16
-    }
-  }
-  return total
-}
-
-/**
- * Resolves whether an external CLI turn needs `'none'`, `'delta'`, or `'portable'` handoff,
- * eliminating `A -> B -> A` amnesia while keeping same-CLI consecutive turns zero-overhead.
- */
-export function resolveCliHandoffWindow(params: {
-  history: readonly AiSessionHistoryMessage[]
-  hasNativeSession: boolean
-  targetKind: CliRuntimeKind
-  syncedThroughMessageSeq?: number | null
-  freshContext?: boolean
-  deltaMaxBytes?: number
-  gitStateDigest?: string | null
-  dynamicSecrets?: readonly string[]
-}): CliHandoffWindow {
-  const indexed = indexHistoryWithSeq(params.history)
-  const latestHistorySeq = indexed.at(-1)?.effectiveSeq ?? null
-
-  if (params.freshContext === true || indexed.length === 0) {
-    return {
-      mode: 'none',
-      entries: [],
-      baselineSeq:
-        typeof params.syncedThroughMessageSeq === 'number' ? params.syncedThroughMessageSeq : null,
-      latestHistorySeq,
-      unsyncedCount: 0,
-      deltaExceedsBudget: false
-    }
-  }
-
-  if (
-    !params.hasNativeSession ||
-    params.syncedThroughMessageSeq === UNSYNCED_HANDOFF_WATERMARK_SEQ
-  ) {
-    return {
-      mode: 'portable',
-      entries: indexed.map((item) => item.entry),
-      baselineSeq: null,
-      latestHistorySeq,
-      unsyncedCount: indexed.length,
-      deltaExceedsBudget: false
-    }
-  }
-
-  const targetProviderId = cliProviderIdForKind(params.targetKind)
-  const targetProfileId = CLI_DRIVER_REGISTRY[params.targetKind].profileId
-
-  let effectiveBaseline: number
-  if (
-    typeof params.syncedThroughMessageSeq === 'number' &&
-    Number.isInteger(params.syncedThroughMessageSeq) &&
-    params.syncedThroughMessageSeq >= 0
-  ) {
-    effectiveBaseline = params.syncedThroughMessageSeq
-  } else {
-    // Upgrade-safe fallback for legacy pre-0061 rows with NULL watermark: infer from the latest
-    // assistant message produced by this same CLI provider so same-CLI threads don't re-inject
-    // history while switched A -> B -> A threads still recover foreign-provider turns.
-    let inferred = -1
-    for (const item of indexed) {
-      if (
-        item.entry.role === 'assistant' &&
-        (item.entry.provider === targetProviderId || item.entry.profileId === targetProfileId)
-      ) {
-        inferred = item.effectiveSeq
-      }
-    }
-    effectiveBaseline = inferred
-  }
-
-  const unsynced = indexed
-    .filter((item) => item.effectiveSeq > effectiveBaseline)
-    .map((item) => item.entry)
-
-  if (unsynced.length === 0) {
-    return {
-      mode: 'none',
-      entries: [],
-      baselineSeq: effectiveBaseline >= 0 ? effectiveBaseline : null,
-      latestHistorySeq,
-      unsyncedCount: 0,
-      deltaExceedsBudget: false
-    }
-  }
-
-  const deltaMaxBytes = params.deltaMaxBytes ?? DEFAULT_DELTA_HANDOFF_MAX_BYTES
-  const estimatedBytes = estimateRawDeltaBytes(
-    unsynced,
-    params.gitStateDigest,
-    params.dynamicSecrets ?? []
-  )
-  const deltaExceedsBudget = estimatedBytes > deltaMaxBytes
-
-  return {
-    mode: 'delta',
-    entries: unsynced,
-    baselineSeq: effectiveBaseline >= 0 ? effectiveBaseline : null,
-    latestHistorySeq,
-    unsyncedCount: unsynced.length,
-    deltaExceedsBudget
-  }
-}
-
-export function findPreviousExecutorLabel(
-  history: readonly AiSessionHistoryMessage[],
-  fallback?: { profileId?: string; provider?: string; model?: string }
-): string {
-  for (let i = history.length - 1; i >= 0; i -= 1) {
-    const entry = history[i]!
-    if (entry.role === 'assistant' && (entry.profileId || entry.provider || entry.model)) {
-      return formatExecutorDisplayLabel({
-        profileId: entry.profileId,
-        provider: entry.provider,
-        model: entry.model
-      })
-    }
-  }
-  if (fallback && (fallback.profileId || fallback.provider || fallback.model)) {
-    return formatExecutorDisplayLabel(fallback)
-  }
-  return 'Previous Runtime'
+  if (!hasStableHistorySeqs(history)) return null
+  return history.at(-1)?.seq ?? null
 }
 
 function formatToolSummaryLine(
@@ -654,6 +679,244 @@ function formatTranscriptEntry(
   }
 }
 
+const TOOL_SECTION_HEADER = 'Key tool calls & outcomes:\n'
+
+function doesDeltaExceedBudget(
+  entries: readonly AiSessionHistoryMessage[],
+  deltaMaxBytes: number,
+  gitStateDigest: string | null | undefined,
+  dynamicSecrets: readonly string[]
+): boolean {
+  const deltaToolBudget = Math.min(
+    DEFAULT_DELTA_TOOL_SUMMARY_MAX_BYTES,
+    Math.floor(deltaMaxBytes * 0.25)
+  )
+  let toolCount = 0
+  let toolSectionBytes = 0
+  for (const entry of entries) {
+    for (const tool of entry.toolSummaries ?? []) {
+      const { line } = formatToolSummaryLine(tool, dynamicSecrets)
+      toolSectionBytes += Buffer.byteLength(line, 'utf8') + (toolCount > 0 ? 1 : 0)
+      toolCount += 1
+    }
+  }
+  if (toolCount > 0) {
+    toolSectionBytes += Buffer.byteLength(TOOL_SECTION_HEADER, 'utf8')
+    if (toolSectionBytes > deltaToolBudget) {
+      return true
+    }
+  }
+
+  let formattedCount = 0
+  let transcriptBytes = 0
+  for (const entry of entries) {
+    const { line } = formatTranscriptEntry(entry, dynamicSecrets)
+    if (!line) continue
+    transcriptBytes += Buffer.byteLength(line, 'utf8') + (formattedCount > 0 ? 1 : 0)
+    formattedCount += 1
+  }
+
+  // When pre-checking before collecting git state (`gitStateDigest === undefined`), reserve
+  // ~4.5 KiB for the git digest cap (4 KiB) + envelope/headings so 12-15.5 KiB deltas promote
+  // cleanly to a fresh Portable Handoff instead of silently truncating.
+  const gitBudget = Math.min(DEFAULT_HANDOFF_GIT_DIGEST_MAX_BYTES, Math.floor(deltaMaxBytes * 0.25))
+  const overheadBytes =
+    gitStateDigest === undefined
+      ? DEFAULT_DELTA_OVERHEAD_RESERVE_BYTES
+      : (gitStateDigest
+          ? Math.min(
+              Buffer.byteLength(sanitizeHandoffText(gitStateDigest, dynamicSecrets).text, 'utf8'),
+              gitBudget
+            ) + Buffer.byteLength('Workspace git state:\n\n\n', 'utf8')
+          : 0) + 512
+
+  const totalEstimated =
+    overheadBytes +
+    (toolCount > 0 ? toolSectionBytes + 2 : 0) +
+    transcriptBytes +
+    (formattedCount > 1 ? 64 : 0)
+
+  return totalEstimated > deltaMaxBytes
+}
+
+/**
+ * Resolves whether an external CLI turn needs `'none'`, `'delta'`, or `'portable'` handoff,
+ * eliminating `A -> B -> A` amnesia while keeping same-CLI consecutive turns zero-overhead.
+ */
+export function resolveCliHandoffWindow(params: {
+  history: readonly AiSessionHistoryMessage[]
+  hasNativeSession: boolean
+  targetKind: CliRuntimeKind
+  syncedThroughMessageSeq?: number | null
+  freshContext?: boolean
+  deltaMaxBytes?: number
+  gitStateDigest?: string | null
+  dynamicSecrets?: readonly string[]
+}): CliHandoffWindow {
+  const stableSeqs = hasStableHistorySeqs(params.history)
+  const latestHistorySeq = stableSeqs ? (params.history.at(-1)?.seq ?? null) : null
+
+  if (params.freshContext === true || params.history.length === 0) {
+    return {
+      mode: 'none',
+      entries: [],
+      baselineSeq:
+        stableSeqs && typeof params.syncedThroughMessageSeq === 'number'
+          ? params.syncedThroughMessageSeq
+          : null,
+      latestHistorySeq,
+      unsyncedCount: 0,
+      deltaExceedsBudget: false
+    }
+  }
+
+  if (
+    !params.hasNativeSession ||
+    params.syncedThroughMessageSeq === UNSYNCED_HANDOFF_WATERMARK_SEQ
+  ) {
+    return {
+      mode: 'portable',
+      entries: [...params.history],
+      baselineSeq: null,
+      latestHistorySeq,
+      unsyncedCount: params.history.length,
+      deltaExceedsBudget: false
+    }
+  }
+
+  const targetProviderId = cliProviderIdForKind(params.targetKind)
+  const targetProfileId = CLI_DRIVER_REGISTRY[params.targetKind].profileId
+  const deltaMaxBytes = params.deltaMaxBytes ?? DEFAULT_DELTA_HANDOFF_MAX_BYTES
+  const dynamicSecrets = params.dynamicSecrets ?? []
+
+  // Standalone runs (e.g. `listSessionHistory` rolling 50-message window) lack stable monotonic
+  // `seq` IDs: NEVER compare a numeric watermark against rebased 0..49 array indices. Use
+  // provenance when present or fall back safely to Portable Handoff without skipping turns.
+  if (!stableSeqs) {
+    let lastOwnIdx = -1
+    for (let i = 0; i < params.history.length; i += 1) {
+      const entry = params.history[i]!
+      if (
+        entry.role === 'assistant' &&
+        (entry.provider === targetProviderId || entry.profileId === targetProfileId)
+      ) {
+        lastOwnIdx = i
+      }
+    }
+    if (lastOwnIdx === params.history.length - 1) {
+      return {
+        mode: 'none',
+        entries: [],
+        baselineSeq: null,
+        latestHistorySeq: null,
+        unsyncedCount: 0,
+        deltaExceedsBudget: false
+      }
+    }
+    if (lastOwnIdx >= 0) {
+      const unsynced = params.history.slice(lastOwnIdx + 1)
+      const deltaExceedsBudget = doesDeltaExceedBudget(
+        unsynced,
+        deltaMaxBytes,
+        params.gitStateDigest,
+        dynamicSecrets
+      )
+      return {
+        mode: 'delta',
+        entries: unsynced,
+        baselineSeq: null,
+        latestHistorySeq: null,
+        unsyncedCount: unsynced.length,
+        deltaExceedsBudget
+      }
+    }
+    return {
+      mode: 'portable',
+      entries: [...params.history],
+      baselineSeq: null,
+      latestHistorySeq: null,
+      unsyncedCount: params.history.length,
+      deltaExceedsBudget: false
+    }
+  }
+
+  const indexed = indexHistoryWithSeq(params.history)
+
+  let effectiveBaseline: number
+  if (
+    typeof params.syncedThroughMessageSeq === 'number' &&
+    Number.isInteger(params.syncedThroughMessageSeq) &&
+    params.syncedThroughMessageSeq >= 0
+  ) {
+    effectiveBaseline = params.syncedThroughMessageSeq
+  } else {
+    // Upgrade-safe fallback for legacy pre-0061 rows with NULL watermark: infer from the latest
+    // assistant message produced by this same CLI provider so same-CLI threads don't re-inject
+    // history while switched A -> B -> A threads still recover foreign-provider turns.
+    let inferred = -1
+    for (const item of indexed) {
+      if (
+        item.entry.role === 'assistant' &&
+        (item.entry.provider === targetProviderId || item.entry.profileId === targetProfileId)
+      ) {
+        inferred = item.effectiveSeq
+      }
+    }
+    effectiveBaseline = inferred
+  }
+
+  const unsynced = indexed
+    .filter((item) => item.effectiveSeq > effectiveBaseline)
+    .map((item) => item.entry)
+
+  if (unsynced.length === 0) {
+    return {
+      mode: 'none',
+      entries: [],
+      baselineSeq: effectiveBaseline >= 0 ? effectiveBaseline : null,
+      latestHistorySeq,
+      unsyncedCount: 0,
+      deltaExceedsBudget: false
+    }
+  }
+
+  const deltaExceedsBudget = doesDeltaExceedBudget(
+    unsynced,
+    deltaMaxBytes,
+    params.gitStateDigest,
+    dynamicSecrets
+  )
+
+  return {
+    mode: 'delta',
+    entries: unsynced,
+    baselineSeq: effectiveBaseline >= 0 ? effectiveBaseline : null,
+    latestHistorySeq,
+    unsyncedCount: unsynced.length,
+    deltaExceedsBudget
+  }
+}
+
+export function findPreviousExecutorLabel(
+  history: readonly AiSessionHistoryMessage[],
+  fallback?: { profileId?: string; provider?: string; model?: string }
+): string {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i]!
+    if (entry.role === 'assistant' && (entry.profileId || entry.provider || entry.model)) {
+      return formatExecutorDisplayLabel({
+        profileId: entry.profileId,
+        provider: entry.provider,
+        model: entry.model
+      })
+    }
+  }
+  if (fallback && (fallback.profileId || fallback.provider || fallback.model)) {
+    return formatExecutorDisplayLabel(fallback)
+  }
+  return 'Previous Runtime'
+}
+
 /**
  * Builds a strictly budgeted, redact-before-truncate Portable Handoff (cold switch) or Delta
  * Handoff (warm A -> B -> A return) envelope for external CLI prompts.
@@ -678,6 +941,7 @@ export function buildCliHandoffPrompt(
 
   let anyRedacted = safeTarget.redacted || safePrevious.redacted
   let anyTruncated = false
+  let contentTruncated = false
 
   const headerLine =
     input.mode === 'portable'
@@ -752,6 +1016,7 @@ export function buildCliHandoffPrompt(
         Buffer.byteLength(formatted.line, 'utf8') + (keptToolLines.length > 0 ? 1 : 0)
       if (usedToolBytes + lineBytes > toolBudget) {
         anyTruncated = true
+        contentTruncated = true
         break
       }
       keptToolLines.unshift(formatted.line)
@@ -810,9 +1075,11 @@ export function buildCliHandoffPrompt(
         used += Buffer.byteLength(clipped, 'utf8')
         includedMessages += 1
         anyTruncated = true
+        contentTruncated = true
         break
       } else {
         anyTruncated = true
+        contentTruncated = true
         break
       }
     }
@@ -828,12 +1095,14 @@ export function buildCliHandoffPrompt(
   } else if (formattedEntries.length > 0) {
     omittedMessages = formattedEntries.length
     anyTruncated = true
+    contentTruncated = true
   }
 
   let combined = sections.join('\n\n')
   if (Buffer.byteLength(combined, 'utf8') > maxBytes) {
     combined = boundedUtf8Head(combined, maxBytes)
     anyTruncated = true
+    contentTruncated = true
   }
 
   return {
@@ -844,6 +1113,7 @@ export function buildCliHandoffPrompt(
     omittedMessages,
     includedToolSummaries,
     redacted: anyRedacted,
-    truncated: anyTruncated
+    truncated: anyTruncated,
+    contentTruncated
   }
 }

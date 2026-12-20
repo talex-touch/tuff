@@ -306,6 +306,7 @@ interface ResumableRun {
   worktreeOptions?: CliWorktreeRequestOptions
   resumedFromInterruption?: boolean
   recoveryAttempt?: number
+  freshContext?: boolean
 }
 
 function profileAuthorityDigest(profile: AiAgentProfile): string {
@@ -585,6 +586,8 @@ function projectPersistedRunMetadata(value: unknown): Record<string, unknown> {
   const worktreeOptions = parseWorktreeRequestOptions(source.worktreeOptions)
   if (worktreeOptions) projected.worktreeOptions = worktreeOptions
 
+  if (source.freshContext === true) projected.freshContext = true
+
   const rawStates = toRecord(source.toolCallStates)
   const stateEntries: Array<[string, Record<string, unknown>]> = []
   for (const [rawCallRef, rawState] of Object.entries(rawStates).slice(0, 10_000)) {
@@ -756,6 +759,7 @@ export class AiCliOrchestrator {
   private readonly trustedAllowedToolIds = new Map<string, readonly string[]>()
   private readonly trustedAutomationPolicies = new Map<string, AiAutomationPolicy>()
   private readonly trustedRunModels = new Map<string, string>()
+  private readonly trustedFreshContextRunIds = new Set<string>()
   private readonly agentTaskRunIds = new Map<string, string>()
   private readonly workspaceAuthorities = new Map<string, PiWorkspaceAuthority>()
   /** Why a workspace run failed, redacted, until the conversation that owns it has read it once. */
@@ -1956,7 +1960,8 @@ export class AiCliOrchestrator {
       resume,
       reattachWorktreeId,
       worktreeOptions,
-      resumedFromInterruption
+      resumedFromInterruption,
+      freshContext
     } = resumable
     this.admittedRecoveryRunIds.add(run.id)
     this.cancelledRecoveryRunIds.delete(run.id)
@@ -1970,10 +1975,11 @@ export class AiCliOrchestrator {
     const effectiveWorktreeOptions =
       worktreeOptions ?? (reattachWorktreeId ? { enabled: true } : undefined)
     const requestMetadata: Record<string, unknown> | undefined =
-      automationPolicy || effectiveWorktreeOptions
+      automationPolicy || effectiveWorktreeOptions || freshContext
         ? {
             ...(automationPolicy ? { automationPolicy } : {}),
-            ...(effectiveWorktreeOptions ? { worktree: effectiveWorktreeOptions } : {})
+            ...(effectiveWorktreeOptions ? { worktree: effectiveWorktreeOptions } : {}),
+            ...(freshContext ? { freshContext: true } : {})
           }
         : undefined
     const execution = this.trackExecution(async () => {
@@ -2233,6 +2239,7 @@ export class AiCliOrchestrator {
     this.trustedAllowedToolIds.delete(runId)
     this.trustedAutomationPolicies.delete(runId)
     this.trustedRunModels.delete(runId)
+    this.trustedFreshContextRunIds.delete(runId)
     this.workspaceAuthorities.delete(runId)
     this.resumePlans.delete(runId)
     this.runLogSeq.delete(runId)
@@ -2296,6 +2303,7 @@ export class AiCliOrchestrator {
     automationPolicy?: AiAutomationPolicy
     input?: unknown
     model?: string
+    freshContext?: boolean
   }> {
     const metadata = toRecord(run.metadata)
     if (metadata.workspaceExecution === true) {
@@ -2380,9 +2388,26 @@ export class AiCliOrchestrator {
       this.trustedRunModels.set(run.id, trustedModel)
     }
 
+    const rawFreshContext = metadata.freshContext
+    let freshContext = false
+    if (rawFreshContext !== undefined) {
+      if (typeof rawFreshContext !== 'boolean') {
+        throw new Error(AI_RUN_AUTHORITY_CHANGED)
+      }
+      freshContext = rawFreshContext
+      if (freshContext) this.trustedFreshContextRunIds.add(run.id)
+    }
+
     this.trustedAllowedToolIds.set(run.id, Object.freeze([...allowedToolIds]))
     if (automationPolicy) this.trustedAutomationPolicies.set(run.id, automationPolicy)
-    return { profile, allowedToolIds, automationPolicy, input, model: trustedModel }
+    return {
+      profile,
+      allowedToolIds,
+      automationPolicy,
+      input,
+      model: trustedModel,
+      ...(freshContext ? { freshContext: true } : {})
+    }
   }
 
   /** Main-only orchestrated session dispatch with authoritative server-derived scope. */
@@ -2525,6 +2550,7 @@ export class AiCliOrchestrator {
       !isPluginCaller && typeof rawMetadata.model === 'string' && rawMetadata.model.trim()
         ? rawMetadata.model.trim()
         : undefined
+    const freshContext = !isPluginCaller && rawMetadata.freshContext === true
     const authorizedWorkspaceRoot =
       workspace?.worktreeRoot && workspace.worktreeRoot.trim()
         ? workspace.worktreeRoot.trim()
@@ -2543,6 +2569,7 @@ export class AiCliOrchestrator {
         ...(workspace ? { workspaceExecution: true } : {}),
         ...(authorizedWorkspaceRoot ? { authorizedWorkspaceRoot } : {}),
         ...(requestedModel ? { trustedModel: requestedModel } : {}),
+        ...(freshContext ? { freshContext: true } : {}),
         executionBudget: budget,
         allowedToolRefs: toAllowedToolRefs(allowedToolIds),
         requestInputPresent,
@@ -2602,6 +2629,9 @@ export class AiCliOrchestrator {
     if (requestedModel) {
       this.trustedRunModels.set(run.id, requestedModel)
     }
+    if (freshContext) {
+      this.trustedFreshContextRunIds.add(run.id)
+    }
     const worktreeId =
       !isPluginCaller && typeof rawMetadata.worktreeId === 'string' && rawMetadata.worktreeId.trim()
         ? rawMetadata.worktreeId.trim()
@@ -2627,7 +2657,6 @@ export class AiCliOrchestrator {
       !Array.isArray(rawMetadata.outputSchema)
         ? (rawMetadata.outputSchema as Record<string, unknown>)
         : undefined
-    const freshContext = !isPluginCaller && rawMetadata.freshContext === true
     const preparedMetadataObj: Record<string, unknown> = {
       ...(automationPolicy ? { automationPolicy } : {}),
       ...(worktreeOption ? { worktree: worktreeOption } : {}),
@@ -2681,6 +2710,7 @@ export class AiCliOrchestrator {
       automationPolicy?: AiAutomationPolicy
       input?: unknown
       model?: string
+      freshContext?: boolean
     }
     try {
       authority = await this.restoreRunAuthority(run)
@@ -2735,6 +2765,8 @@ export class AiCliOrchestrator {
       })
     })
     const trustedModel = authority.model ?? this.trustedRunModels.get(run.id)
+    const freshContext =
+      authority.freshContext === true || this.trustedFreshContextRunIds.has(run.id)
     const result = await this.executePreparedRun(
       approvedRun,
       {
@@ -2748,6 +2780,7 @@ export class AiCliOrchestrator {
         metadata: {
           ...(authority.automationPolicy ? { automationPolicy: authority.automationPolicy } : {}),
           ...(trustedModel ? { model: trustedModel } : {}),
+          ...(freshContext ? { freshContext: true } : {}),
           approvalGrantFingerprint: pendingFingerprint
         },
         parentRunId: run.parentRunId,

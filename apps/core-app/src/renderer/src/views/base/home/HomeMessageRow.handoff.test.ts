@@ -108,7 +108,7 @@ describe('HomeMessageRow inline timeline switch boundary chip', () => {
       mode: 'portable',
       label: 'Switched from Claude Code → Codex',
       modeBadge: 'Context handoff',
-      title: 'claude-sonnet-4-5 → gpt-5.4 · Synced 4 new message(s)'
+      title: 'claude-sonnet-4-5 → gpt-5.4 · Handoff window: 4 new message(s)'
     })
 
     const deltaZh = describeProviderHandoffChip(
@@ -132,7 +132,7 @@ describe('HomeMessageRow inline timeline switch boundary chip', () => {
       mode: 'delta',
       label: '已从 Codex 切换至 Claude Code',
       modeBadge: '增量同步',
-      title: '已同步 2 条新增消息'
+      title: '交接窗口包含 2 条新消息'
     })
 
     const recoveryEn = describeProviderHandoffChip(

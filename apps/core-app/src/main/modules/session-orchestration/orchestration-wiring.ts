@@ -855,9 +855,12 @@ export function wireSessionOrchestrationRuntime(
       }
     },
 
-    isRunActive(runId: string): boolean {
+    isRunActive(runId: string, sessionId?: string): boolean {
       const target = runId.trim()
       if (!target) return false
+      if (sessionId) {
+        return activeRunBySession.get(sessionId) === target
+      }
       for (const activeId of activeRunBySession.values()) {
         if (activeId === target) return true
       }

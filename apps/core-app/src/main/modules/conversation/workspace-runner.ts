@@ -555,6 +555,7 @@ interface ExecutionSlot {
   lastPersist: number
   pendingWrites: Promise<void>
   steerSyncGeneration?: number
+  pendingHandoffDefaults?: Partial<WorkspaceProviderHandoffMeta>
   context: WorkspaceContextProjection
 }
 
@@ -1536,6 +1537,7 @@ export class ConversationWorkspaceRunner {
     const targetProvider = externalCliKind
       ? cliProviderIdForKind(externalCliKind)
       : turn.input.settings.providerId
+    slot.pendingHandoffDefaults = undefined
     const isFreshContext = orchestrated?.metadata?.freshContext === true
     if (previousTurnMeta && !isFreshContext) {
       const prevCliKind = resolveCliProfileKind(previousTurnMeta.profileId)
@@ -1561,11 +1563,7 @@ export class ConversationWorkspaceRunner {
           model: targetModel
         })
         const isCliSwitch = Boolean(prevCliKind || externalCliKind)
-        const mode: WorkspaceProviderHandoffMeta['mode'] = externalCliKind
-          ? 'portable'
-          : 'pi_replay'
-        const at = Date.now()
-        const handoffMeta: WorkspaceProviderHandoffMeta = {
+        const baseDefaults: Partial<WorkspaceProviderHandoffMeta> = {
           ...(previousTurnMeta.profileId ? { fromProfileId: previousTurnMeta.profileId } : {}),
           toProfileId: profile.id,
           ...(previousTurnMeta.provider ? { fromProvider: previousTurnMeta.provider } : {}),
@@ -1573,24 +1571,38 @@ export class ConversationWorkspaceRunner {
           ...(previousTurnMeta.model ? { fromModel: previousTurnMeta.model } : {}),
           ...(targetModel ? { toModel: targetModel } : {}),
           fromLabel,
-          toLabel,
-          kind: isCliSwitch ? 'cli_switch' : 'provider_switch',
-          mode,
-          summary: `Switched from ${fromLabel} -> ${toLabel}`,
-          at
+          toLabel
         }
-        const cliSwitchMeta: WorkspaceCliSwitchMeta | undefined = isCliSwitch
-          ? {
-              from: fromLabel,
-              to: toLabel,
-              ...(prevCliKind ? { fromKind: prevCliKind } : {}),
-              ...(externalCliKind ? { toKind: externalCliKind } : {}),
-              mode,
-              at
-            }
-          : undefined
-        slot.assembler!.setProviderHandoff(handoffMeta, cliSwitchMeta)
-        this.snapshot(slot)
+        if (externalCliKind) {
+          // Do NOT stamp `mode: 'portable'` before `executeWorkspace` actually builds a handoff:
+          // if the destination CLI fails to launch, the failed message must not falsely claim a
+          // portable handoff occurred. Keep defaults in memory for the runtime's `provider_handoff`.
+          slot.pendingHandoffDefaults = baseDefaults
+        } else {
+          const mode: WorkspaceProviderHandoffMeta['mode'] = 'pi_replay'
+          const at = Date.now()
+          const handoffMeta: WorkspaceProviderHandoffMeta = {
+            ...baseDefaults,
+            toProfileId: profile.id,
+            fromLabel,
+            toLabel,
+            kind: isCliSwitch ? 'cli_switch' : 'provider_switch',
+            mode,
+            summary: `Switched from ${fromLabel} -> ${toLabel}`,
+            at
+          }
+          const cliSwitchMeta: WorkspaceCliSwitchMeta | undefined = isCliSwitch
+            ? {
+                from: fromLabel,
+                to: toLabel,
+                ...(prevCliKind ? { fromKind: prevCliKind } : {}),
+                mode,
+                at
+              }
+            : undefined
+          slot.assembler!.setProviderHandoff(handoffMeta, cliSwitchMeta)
+          this.snapshot(slot)
+        }
       }
     }
     const baseObjective = isExternalCli
@@ -1768,7 +1780,8 @@ export class ConversationWorkspaceRunner {
     const hadSuspended = slot.assembler.hasApprovalSuspendedTools
     let needsSnapshot = false
     if (event.type === 'provider_handoff') {
-      const existing = slot.assembler.getProviderHandoff()
+      const existing = slot.assembler.getProviderHandoff() ?? slot.pendingHandoffDefaults
+      slot.pendingHandoffDefaults = undefined
       const rawMode = readString('mode')
       const mode: WorkspaceProviderHandoffMeta['mode'] =
         rawMode === 'delta'

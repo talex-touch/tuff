@@ -516,6 +516,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       updatedAt: now
     })
     const capturedWorkspaces: Array<Record<string, unknown>> = []
+    const turnSettled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
     mocks.executeWorkspace.mockImplementation(
       async (
         _request: unknown,
@@ -562,6 +563,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
             output: 'Done on Claude.',
             updatedAt: Date.now()
           })
+          turnSettled[0]!.resolve()
           return
         }
 
@@ -595,6 +597,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
           output: 'Continued on Codex.',
           updatedAt: Date.now()
         })
+        turnSettled[1]!.resolve()
       }
     )
 
@@ -614,11 +617,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       text: 'Scaffold src/a.ts',
       settings: { mode: 'agent', profileId: 'profile:cli:claude' }
     })
-    for (let i = 0; i < 40 && capturedWorkspaces.length < 1; i += 1) {
-      await new Promise((r) => setTimeout(r, 10))
-    }
-    // Wait for Turn 1 completion to persist
-    await new Promise((r) => setTimeout(r, 40))
+    await turnSettled[0]!.promise
 
     // Turn 2 switches to Codex
     await runner.service.configure('conv-ext-meta-1', {
@@ -631,10 +630,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       text: 'Add tests for src/a.ts',
       settings: { mode: 'agent', profileId: 'profile:cli:codex' }
     })
-    for (let i = 0; i < 40 && capturedWorkspaces.length < 2; i += 1) {
-      await new Promise((r) => setTimeout(r, 10))
-    }
-    await new Promise((r) => setTimeout(r, 40))
+    await turnSettled[1]!.promise
 
     expect(capturedWorkspaces).toHaveLength(2)
     const ws2 = capturedWorkspaces[1]!
@@ -700,6 +696,11 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
     })
 
     const capturedWorkspaces: Array<Record<string, unknown>> = []
+    const turnSettled = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>()
+    ]
     const dynamicTokenAcross320 = 'tuff_dyn_token_across_320_boundary_ABCDEF123456'
     const longToolOutput = `${'P'.repeat(305)}${dynamicTokenAcross320} trailing`
 
@@ -743,6 +744,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
             output: 'Turn 1 Claude',
             updatedAt: Date.now()
           })
+          turnSettled[0]!.resolve()
           return
         }
         if (idx === 2) {
@@ -776,9 +778,10 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
             output: 'Turn 2 Claude recovered',
             updatedAt: Date.now()
           })
+          turnSettled[1]!.resolve()
           return
         }
-        // Turn 3: real switch Claude -> Codex where provider_handoff omits fromModel/toModel -> preserved from assembler!
+        // Turn 3: real switch Claude -> Codex where provider_handoff omits fromModel/toModel -> preserved from pending defaults!
         await workspace.onEvent?.({
           runId: 'run-rec-3',
           type: 'provider_handoff',
@@ -807,6 +810,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
           output: 'Turn 3 Codex',
           updatedAt: Date.now()
         })
+        turnSettled[2]!.resolve()
       }
     )
 
@@ -826,9 +830,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       text: 'Step 1',
       settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
     })
-    for (let i = 0; i < 40 && capturedWorkspaces.length < 1; i += 1)
-      await new Promise((r) => setTimeout(r, 10))
-    await new Promise((r) => setTimeout(r, 40))
+    await turnSettled[0]!.promise
 
     // Turn 2: same-CLI recovery
     await runner.submit({
@@ -837,9 +839,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       text: 'Step 2',
       settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
     })
-    for (let i = 0; i < 40 && capturedWorkspaces.length < 2; i += 1)
-      await new Promise((r) => setTimeout(r, 10))
-    await new Promise((r) => setTimeout(r, 40))
+    await turnSettled[1]!.promise
 
     // Tool summary in Turn 2 history kept complete dynamic token past byte 320 so portable-handoff can redact before truncating.
     const t2History = capturedWorkspaces[1]!.history as Array<{
@@ -869,9 +869,7 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
       text: 'Step 3',
       settings: { mode: 'agent', profileId: 'profile:cli:codex', model: 'gpt-5.4' }
     })
-    for (let i = 0; i < 40 && capturedWorkspaces.length < 3; i += 1)
-      await new Promise((r) => setTimeout(r, 10))
-    await new Promise((r) => setTimeout(r, 40))
+    await turnSettled[2]!.promise
 
     const afterT3 = await getConversation('conv-ext-meta-1')
     const switchedMsg = afterT3?.messages.find((m) => m.seq === 5)
@@ -948,6 +946,108 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
     }
     expect(turnCount).toBe(2)
     expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(false)
+
+    await runner.close()
+  })
+
+  it('does not stamp mode: portable on a failed external CLI switch when executeWorkspace fails before emitting provider_handoff', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+
+    const turnSettled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    let callCount = 0
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown, detail?: string) => Promise<void>
+        }
+      ) => {
+        callCount += 1
+        if (callCount === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-fail-switch-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Completed on Claude.' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-fail-switch-1',
+            status: 'completed',
+            output: 'Completed on Claude.',
+            updatedAt: Date.now()
+          })
+          turnSettled[0]!.resolve()
+          return
+        }
+        // Destination Codex CLI is unavailable and fails before ever emitting provider_handoff.
+        await workspace.onRunResult?.(
+          {
+            id: 'run-fail-switch-2',
+            status: 'failed',
+            error: 'AI_RUN_FAILED',
+            updatedAt: Date.now()
+          },
+          'Codex CLI binary is not installed'
+        )
+        turnSettled[1]!.resolve()
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-fail-switch-1',
+      text: 'Initial work',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    await turnSettled[0]!.promise
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-fail-switch-2',
+      text: 'Switch to missing Codex',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex' }
+    })
+    await turnSettled[1]!.promise
+
+    const saved = await getConversation('conv-ext-meta-1')
+    const failedCodexMsg = saved?.messages.find((m) => m.seq === 3)
+    expect(failedCodexMsg?.status).toBe('failed')
+    expect(failedCodexMsg?.meta?.providerHandoff).toBeUndefined()
+    expect(failedCodexMsg?.meta?.cliSwitch).toBeUndefined()
 
     await runner.close()
   })

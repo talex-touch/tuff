@@ -983,7 +983,9 @@ describe('CliAgentRuntimeHost', () => {
       projectId: 'proj-1',
       providerId: OMP_CLI_PROVIDER_ID,
       model: 'magpie/office/auto/gpt-6.2-astra',
-      history: [{ role: 'user' as const, text: 'prior user msg', createdAt: 1 }],
+      history: [{ role: 'user' as const, text: 'prior user msg', createdAt: 1, seq: 0 }],
+      turnUserSeq: 1,
+      turnAssistantSeq: 2,
       assertAuthority: async () => undefined
     }
 
@@ -997,7 +999,7 @@ describe('CliAgentRuntimeHost', () => {
           cwd: '/tmp'
         } as PiRuntimeStartPayload['run'],
         request: { objective: 'First turn', cwd: '/tmp' },
-        history: [{ role: 'user', text: 'prior user msg', createdAt: 1 }]
+        history: [{ role: 'user', text: 'prior user msg', createdAt: 1, seq: 0 }]
       }),
       wsAuthority
     )
@@ -1028,11 +1030,17 @@ describe('CliAgentRuntimeHost', () => {
         } as PiRuntimeStartPayload['run'],
         request: { objective: 'Second turn', cwd: '/tmp' },
         history: [
-          { role: 'user', text: 'First turn', createdAt: 1 },
-          { role: 'assistant', text: 'reply-1', createdAt: 2 }
+          { role: 'user', text: 'First turn', createdAt: 1, seq: 1 },
+          {
+            role: 'assistant',
+            text: 'reply-1',
+            createdAt: 2,
+            seq: 2,
+            profileId: OMP_CLI_PROFILE_ID
+          }
         ]
       }),
-      { ...wsAuthority, turnId: 'turn-2' }
+      { ...wsAuthority, turnId: 'turn-2', turnUserSeq: 3, turnAssistantSeq: 4 }
     )
     expect(turn2.output).toBe('reply-2')
     expect(createSessionCalls).toHaveLength(1)
@@ -1056,13 +1064,25 @@ describe('CliAgentRuntimeHost', () => {
         } as PiRuntimeStartPayload['run'],
         request: { objective: 'Third turn', cwd: '/tmp' },
         history: [
-          { role: 'user', text: 'First turn', createdAt: 1 },
-          { role: 'assistant', text: 'reply-1', createdAt: 2 },
-          { role: 'user', text: 'Second turn', createdAt: 3 },
-          { role: 'assistant', text: 'reply-2', createdAt: 4 }
+          { role: 'user', text: 'First turn', createdAt: 1, seq: 1 },
+          {
+            role: 'assistant',
+            text: 'reply-1',
+            createdAt: 2,
+            seq: 2,
+            profileId: OMP_CLI_PROFILE_ID
+          },
+          { role: 'user', text: 'Second turn', createdAt: 3, seq: 3 },
+          {
+            role: 'assistant',
+            text: 'reply-2',
+            createdAt: 4,
+            seq: 4,
+            profileId: OMP_CLI_PROFILE_ID
+          }
         ]
       }),
-      { ...wsAuthority, turnId: 'turn-3' }
+      { ...wsAuthority, turnId: 'turn-3', turnUserSeq: 5, turnAssistantSeq: 6 }
     )
     expect(turn3.output).toBe('reply-3')
     expect(createSessionCalls).toHaveLength(2)
@@ -1603,7 +1623,15 @@ describe('CliAgentRuntimeHost', () => {
           objective: 'Follow-up Claude',
           cwd: '/tmp'
         } as PiRuntimeStartPayload['run'],
-        history: [{ role: 'user', text: 'Hello Claude', createdAt: 1 }]
+        history: [
+          { role: 'user', text: 'Hello Claude', createdAt: 1 },
+          {
+            role: 'assistant',
+            text: 'claude-turn-1',
+            createdAt: 2,
+            profileId: CLAUDE_CLI_PROFILE_ID
+          }
+        ]
       })
     )
     expect(c2.output).toBe('claude-turn-2')
@@ -3190,5 +3218,290 @@ describe('CliAgentRuntimeHost', () => {
       fromModel: 'gpt-5.4'
     })
     await coldHost.stop()
+  })
+
+  it('rechecks pooled membership after async watermark lookup, isolates disposable worktree watermarks by nativeSessionId, avoids rolling-index watermarks, and rotates on 3 KiB tool-section overflow', async () => {
+    const prompts: string[] = []
+    const emittedEvents: PiRuntimeRunEvent[] = []
+    const storedByKey = new Map<string, CliNativeSessionRecord>()
+    let delayWatermarkLookupOnce = false
+    const sessionStore: CliNativeSessionStore = {
+      getForConversation: vi.fn(async (conversationId, provider) => {
+        if (delayWatermarkLookupOnce) {
+          delayWatermarkLookupOnce = false
+          await new Promise((r) => setTimeout(r, 55))
+        }
+        return storedByKey.get(`${conversationId}:${provider}`) ?? null
+      }),
+      upsertForConversation: vi.fn(async (input) => {
+        const key = `${input.conversationId}:${input.provider}`
+        const existing = storedByKey.get(key)
+        storedByKey.set(key, {
+          conversationId: input.conversationId,
+          provider: input.provider,
+          projectRoot: input.projectRoot,
+          nativeSessionId: input.nativeSessionId,
+          syncedThroughMessageSeq:
+            input.syncedThroughMessageSeq !== undefined
+              ? input.syncedThroughMessageSeq
+              : (existing?.syncedThroughMessageSeq ?? null)
+        })
+      })
+    }
+
+    let sessionSeq = 0
+    const closedSessionIds: string[] = []
+    const createSession = vi.fn(async (opts?: Record<string, unknown>) => {
+      const id =
+        typeof opts?.resumeSessionId === 'string'
+          ? opts.resumeSessionId
+          : `codex-iso-${++sessionSeq}`
+      let closed = false
+      return {
+        sessionId: id,
+        nativeSessionId: id,
+        protocol: 'codex-app-server' as const,
+        promptStream: async function* (prompt: unknown) {
+          if (closed) throw new Error(`Prompt sent to closed session ${id}`)
+          prompts.push(String(prompt))
+          yield { type: 'delta' as const, text: `ok:${id}` }
+        },
+        cancel: vi.fn(async () => undefined),
+        close: vi.fn(async () => {
+          closed = true
+          closedSessionIds.push(id)
+        })
+      }
+    })
+    vi.spyOn(CodexAppServerClient, 'spawn').mockResolvedValue({
+      protocol: 'codex-app-server' as const,
+      agentInfo: { name: 'codex', version: '1.0.0' },
+      isClosed: vi.fn(() => false),
+      stderrTail: vi.fn(() => ''),
+      on: vi.fn(),
+      off: vi.fn(),
+      close: vi.fn(async () => undefined),
+      createSession
+    } as unknown as CodexAppServerClient)
+
+    const mockWorktreeManager = {
+      acquireWorktree: vi.fn(async () => ({
+        worktreeId: 'wt-ephemeral-wm',
+        repoRoot: '/tmp',
+        worktreePath: '/tmp',
+        branchName: 'tuff/wt-ephemeral-wm',
+        created: true
+      })),
+      releaseWorktree: vi.fn(async () => undefined)
+    } as unknown as GitWorktreeManager
+
+    const host = new CliAgentRuntimeHost({
+      sessionStore,
+      sessionIdleTtlMs: 30,
+      worktreeManager: mockWorktreeManager,
+      onEvent: (event) => {
+        emittedEvents.push(event)
+      },
+      collectGitStateDigest: async () => 'Branch: main\nStatus: (clean working tree)',
+      resolveDriver: async () => ({
+        kind: 'codex',
+        protocol: 'codex-app-server',
+        executablePath: '/mock/bin/codex',
+        adapterName: 'codex'
+      })
+    })
+
+    // 1) Standalone rolling 50-message history (no seq, no workspace) MUST NOT save a rolling index watermark!
+    const rolling50 = Array.from({ length: 50 }, (_, idx) =>
+      idx % 2 === 0
+        ? { role: 'user' as const, text: `Standalone Q${idx}`, createdAt: idx + 1 }
+        : {
+            role: 'assistant' as const,
+            text: `Standalone A${idx}`,
+            createdAt: idx + 1,
+            profileId: idx < 48 ? CODEX_CLI_PROFILE_ID : CLAUDE_CLI_PROFILE_ID
+          }
+    )
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'standalone-rolling-1',
+          sessionId: 'conv-standalone-rolling',
+          objective: 'Handle standalone rolling turn',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Handle standalone rolling turn', cwd: '/tmp' },
+        history: rolling50
+      })
+    )
+    expect(storedByKey.get('conv-standalone-rolling:codex')?.syncedThroughMessageSeq).toBeNull()
+
+    // 2) Main workspace turn establishes native session codex-iso-2 at watermark 1.
+    const makeWs = (u: number, a: number) => ({
+      conversationId: 'conv-iso',
+      turnId: `t-${u}`,
+      projectId: null,
+      history: [],
+      turnUserSeq: u,
+      turnAssistantSeq: a,
+      assertAuthority: async () => undefined
+    })
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'iso-main-1',
+          sessionId: 'conv-iso',
+          objective: 'Main turn 1',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Main turn 1', cwd: '/tmp' },
+        history: []
+      }),
+      makeWs(0, 1)
+    )
+    expect(storedByKey.get('conv-iso:codex')?.nativeSessionId).toBe('codex-iso-2')
+    expect(storedByKey.get('conv-iso:codex')?.syncedThroughMessageSeq).toBe(1)
+
+    // 3) Disposable ephemeral worktree run on SAME conversationId with seq 4..5 MUST NOT advance or clobber codex-iso-2's watermark!
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'iso-ephemeral-1',
+          sessionId: 'conv-iso',
+          objective: 'Disposable check',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: {
+          objective: 'Disposable check',
+          cwd: '/tmp',
+          metadata: { worktree: { enabled: true, cleanupOnComplete: true } }
+        },
+        history: []
+      }),
+      makeWs(4, 5)
+    )
+    expect(storedByKey.get('conv-iso:codex')?.nativeSessionId).toBe('codex-iso-2')
+    expect(storedByKey.get('conv-iso:codex')?.syncedThroughMessageSeq).toBe(1)
+
+    // Wait for idle TTL to evict codex-iso-2 so next turn resumes from DB + checks cached watermark by nativeSessionId.
+    await new Promise((r) => setTimeout(r, 50))
+    const historyAfterForeign = [
+      { role: 'user' as const, text: 'Main turn 1', createdAt: 1, seq: 0 },
+      {
+        role: 'assistant' as const,
+        text: 'Main reply 1',
+        createdAt: 2,
+        seq: 1,
+        provider: CODEX_CLI_PROVIDER_ID,
+        profileId: CODEX_CLI_PROFILE_ID
+      },
+      { role: 'user' as const, text: 'Claude interlude', createdAt: 3, seq: 2 },
+      {
+        role: 'assistant' as const,
+        text: 'CLAUDE_INTERLUDE_MUST_NOT_BE_SKIPPED',
+        createdAt: 4,
+        seq: 3,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID
+      }
+    ]
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'iso-main-2',
+          sessionId: 'conv-iso',
+          objective: 'Continue main',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Continue main', cwd: '/tmp' },
+        history: historyAfterForeign
+      }),
+      makeWs(6, 7)
+    )
+    expect(prompts.at(-1)).toContain('[Tuff Delta Handoff')
+    expect(prompts.at(-1)).toContain('CLAUDE_INTERLUDE_MUST_NOT_BE_SKIPPED')
+    expect(storedByKey.get('conv-iso:codex')?.syncedThroughMessageSeq).toBe(7)
+
+    // 4) Warm pooled session with 10 missed tool outcomes x ~310B (>3 KiB tool budget, <16 KiB total) rotates to Portable Handoff!
+    const tenMissedTools = Array.from({ length: 10 }, (_, idx) => ({
+      name: `tool_check_${idx + 1}`,
+      status: 'done',
+      summary: `Tool outcome #${idx + 1} ${'R'.repeat(290)}`
+    }))
+    const historyWithToolOverflow = [
+      ...historyAfterForeign,
+      { role: 'user' as const, text: 'Continue main', createdAt: 5, seq: 6 },
+      {
+        role: 'assistant' as const,
+        text: 'Codex done',
+        createdAt: 6,
+        seq: 7,
+        provider: CODEX_CLI_PROVIDER_ID,
+        profileId: CODEX_CLI_PROFILE_ID
+      },
+      { role: 'user' as const, text: 'Run 10 checks on Claude', createdAt: 7, seq: 8 },
+      {
+        role: 'assistant' as const,
+        text: 'Claude ran 10 tools.',
+        createdAt: 8,
+        seq: 9,
+        provider: CLAUDE_CLI_PROVIDER_ID,
+        profileId: CLAUDE_CLI_PROFILE_ID,
+        toolSummaries: tenMissedTools
+      }
+    ]
+    const sessionsBeforeToolOverflow = createSession.mock.calls.length
+    await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'iso-tool-overflow',
+          sessionId: 'conv-iso',
+          objective: 'Review 10 tool checks',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Review 10 tool checks', cwd: '/tmp' },
+        history: historyWithToolOverflow
+      }),
+      makeWs(10, 11)
+    )
+    expect(createSession.mock.calls.length).toBe(sessionsBeforeToolOverflow + 1)
+    expect(createSession.mock.calls.at(-1)?.[0]).not.toHaveProperty('resumeSessionId')
+    expect(prompts.at(-1)).toContain('[Tuff Portable Handoff')
+    const toolOverflowEvent = emittedEvents.find(
+      (e) => e.runId === 'iso-tool-overflow' && e.type === 'provider_handoff'
+    )
+    expect(toolOverflowEvent?.payload).toMatchObject({
+      mode: 'portable',
+      promotedFromDeltaOverflow: true
+    })
+
+    // 5) Idle TTL eviction during async watermark lookup falls through cleanly instead of reusing evicted pooled entry!
+    // Clear in-memory watermark on the live pooled entry (simulating missing in-memory seq) so execute awaits sessionStore.getForConversation.
+    const internalPooled = host as unknown as {
+      pooledSessions: Map<string, { syncedThroughMessageSeq?: number }>
+      syncedWatermarkByKey: Map<string, unknown>
+    }
+    const liveEntry = internalPooled.pooledSessions.get('conv-iso:codex')
+    if (liveEntry) liveEntry.syncedThroughMessageSeq = undefined
+    internalPooled.syncedWatermarkByKey.clear()
+    delayWatermarkLookupOnce = true
+
+    const resAfterEvictRace = await host.execute(
+      createPayload(CODEX_CLI_PROFILE_ID, {
+        run: {
+          id: 'iso-evict-race',
+          sessionId: 'conv-iso',
+          objective: 'Run across idle eviction race',
+          cwd: '/tmp'
+        } as PiRuntimeStartPayload['run'],
+        request: { objective: 'Run across idle eviction race', cwd: '/tmp' },
+        history: historyWithToolOverflow
+      }),
+      makeWs(12, 13)
+    )
+    expect(resAfterEvictRace.output).toMatch(/^ok:codex-iso-/)
+    expect(closedSessionIds.length).toBeGreaterThan(0)
+
+    await host.stop()
   })
 })

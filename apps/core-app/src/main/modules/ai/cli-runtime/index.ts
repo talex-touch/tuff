@@ -39,6 +39,7 @@ export {
   findPreviousExecutorLabel,
   formatExecutorDisplayLabel,
   getLatestHistorySeq,
+  hasStableHistorySeqs,
   indexHistoryWithSeq,
   OPAQUE_VENDOR_REASONING_KEYS,
   resolveCliHandoffWindow,

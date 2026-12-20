@@ -158,4 +158,92 @@ describe('Anthropic native tools over HTTP', () => {
       await server.close()
     }
   })
+
+  it('forwards valid same-family piThinkingBlocks as Anthropic thinking/redacted_thinking blocks and ignores unsigned or absent metadata', async () => {
+    const server = await startLoopback([
+      ['message_start', message],
+      ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
+      ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Confirmed.' } }],
+      ['content_block_stop', { index: 0 }],
+      [
+        'message_delta',
+        { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 3 } }
+      ],
+      ['message_stop', {}]
+    ])
+    try {
+      let text = ''
+      for await (const piece of createProvider(server.baseUrl).chatStream(
+        {
+          messages: [
+            { role: 'user', content: 'read a.txt' },
+            {
+              role: 'assistant',
+              content: 'Checking file now.',
+              toolCalls: [{ id: 'toolu_1', name: 'file.read', arguments: { path: 'a.txt' } }],
+              metadata: {
+                piThinkingBlocks: [
+                  {
+                    type: 'thinking',
+                    thinking: 'Need to inspect a.txt first.',
+                    thinkingSignature: 'anth_sig_valid_001'
+                  },
+                  {
+                    type: 'thinking',
+                    thinking: '',
+                    thinkingSignature: 'anth_redacted_blob_002',
+                    redacted: true
+                  },
+                  {
+                    type: 'thinking',
+                    thinking: 'Unsigned block must not be sent as Anthropic thinking'
+                  }
+                ]
+              }
+            },
+            { role: 'tool', content: 'hello', toolCallId: 'toolu_1' },
+            {
+              role: 'assistant',
+              content: 'Plain cross-family turn without thinking metadata.'
+            },
+            { role: 'user', content: 'Confirm' }
+          ],
+          tools: [READ_FILE]
+        },
+        {}
+      )) {
+        text += piece.delta
+      }
+
+      expect(text).toBe('Confirmed.')
+      const turns = server.bodies[0].messages as Array<{ role: string; content: unknown }>
+      expect(turns[1].content).toEqual([
+        {
+          type: 'thinking',
+          thinking: 'Need to inspect a.txt first.',
+          signature: 'anth_sig_valid_001'
+        },
+        {
+          type: 'redacted_thinking',
+          data: 'anth_redacted_blob_002'
+        },
+        {
+          type: 'text',
+          text: 'Checking file now.'
+        },
+        {
+          type: 'tool_use',
+          id: 'toolu_1',
+          name: 'file__read',
+          input: { path: 'a.txt' }
+        }
+      ])
+      expect(turns[3]).toEqual({
+        role: 'assistant',
+        content: 'Plain cross-family turn without thinking metadata.'
+      })
+    } finally {
+      await server.close()
+    }
+  })
 })

@@ -16,7 +16,7 @@ import type {
   IntelligenceVisionOcrResult
 } from '@talex-touch/tuff-intelligence'
 import { ChatAnthropic } from '@langchain/anthropic'
-import { HumanMessage, SystemMessage } from '@langchain/core/messages'
+import { AIMessage, HumanMessage, SystemMessage } from '@langchain/core/messages'
 import { IntelligenceProviderType } from '@talex-touch/tuff-intelligence'
 import { toLangChainAnthropicThinkingFields } from '@talex-touch/utils/intelligence/reasoning-effort'
 import { readModelPlan } from '../model-request-plan'
@@ -59,6 +59,62 @@ function numberFrom(...candidates: unknown[]): number {
   return 0
 }
 
+function readNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+type AnthropicThinkingContentBlock =
+  | { type: 'thinking'; thinking: string; signature: string }
+  | { type: 'redacted_thinking'; data: string }
+
+function toAnthropicAssistantMessage(message: IntelligenceMessage): AIMessage {
+  const base = toLangChainAssistantMessage(message)
+  const rawThinkingBlocks = asRecord(message.metadata).piThinkingBlocks
+  if (!Array.isArray(rawThinkingBlocks) || rawThinkingBlocks.length === 0) {
+    return base
+  }
+
+  const thinkingBlocks: AnthropicThinkingContentBlock[] = []
+  for (const entry of rawThinkingBlocks) {
+    const block = asRecord(entry)
+    if (block.redacted === true || block.type === 'redacted_thinking') {
+      const data =
+        readNonEmptyString(block.thinkingSignature) ??
+        readNonEmptyString(block.data) ??
+        readNonEmptyString(block.encrypted_content)
+      if (data) {
+        thinkingBlocks.push({ type: 'redacted_thinking', data })
+      }
+      continue
+    }
+    if (block.type === 'thinking') {
+      const signature =
+        readNonEmptyString(block.thinkingSignature) ?? readNonEmptyString(block.signature)
+      if (typeof block.thinking === 'string' && signature) {
+        thinkingBlocks.push({
+          type: 'thinking',
+          thinking: block.thinking,
+          signature
+        })
+      }
+    }
+  }
+
+  if (thinkingBlocks.length === 0) {
+    return base
+  }
+
+  const contentBlocks: Array<AnthropicThinkingContentBlock | { type: 'text'; text: string }> = [
+    ...thinkingBlocks,
+    ...(message.content ? [{ type: 'text' as const, text: message.content }] : [])
+  ]
+  return base.tool_calls?.length
+    ? new AIMessage({ content: contentBlocks, tool_calls: base.tool_calls })
+    : new AIMessage({ content: contentBlocks })
+}
+
 /**
  * Anthropic takes one leading system prompt at prefix 0. Leading stacked system messages are folded
  * in order into one cacheable `SystemMessage` carrying `cache_control: { type: 'ephemeral' }`.
@@ -72,7 +128,7 @@ function toLangChainMessages(messages: IntelligenceMessage[]): {
 } {
   const { leadingSystem, turns } = normalizePrefixConversation(messages)
   const convertedTurns = turns.map((message) => {
-    if (message.role === 'assistant') return toLangChainAssistantMessage(message)
+    if (message.role === 'assistant') return toAnthropicAssistantMessage(message)
     if (message.role === 'tool') return toLangChainToolMessage(message)
     return toLangChainUserMessage(message)
   })

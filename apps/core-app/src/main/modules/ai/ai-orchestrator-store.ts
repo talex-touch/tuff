@@ -1998,7 +1998,8 @@ export class AiOrchestratorStore {
         {
           role: 'assistant',
           text: row.output,
-          createdAt: row.completedAt ?? row.updatedAt
+          createdAt: row.completedAt ?? row.updatedAt,
+          ...(row.profileId ? { profileId: row.profileId } : {})
         }
       )
     }

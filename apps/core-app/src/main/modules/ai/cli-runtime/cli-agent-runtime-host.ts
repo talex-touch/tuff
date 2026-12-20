@@ -740,7 +740,10 @@ export class CliAgentRuntimeHost {
   private readonly pooledSessions = new Map<string, PooledCliSession>()
   private readonly conversationStates = new Map<string, WorkspaceExternalCliState>()
   private readonly lastConversationMeta = new Map<string, LastConversationMeta>()
-  private readonly syncedWatermarkByKey = new Map<string, number>()
+  private readonly syncedWatermarkByKey = new Map<
+    string,
+    { nativeSessionId: string; seq: number }
+  >()
 
   private readonly onEvent?: CliAgentRuntimeHostOptions['onEvent']
   private readonly onRecord?: CliAgentRuntimeHostOptions['onRecord']
@@ -801,23 +804,34 @@ export class CliAgentRuntimeHost {
 
   private getSyncedWatermark(
     conversationId: string,
-    provider: LocalAiCliProviderId
+    provider: LocalAiCliProviderId,
+    nativeSessionId?: string
   ): number | undefined {
-    if (!conversationId) return undefined
-    return this.syncedWatermarkByKey.get(this.watermarkKey(conversationId, provider))
+    if (!conversationId || !nativeSessionId) return undefined
+    const entry = this.syncedWatermarkByKey.get(this.watermarkKey(conversationId, provider))
+    if (!entry || entry.nativeSessionId !== nativeSessionId) return undefined
+    return entry.seq
   }
 
   private recordSyncedWatermark(
     conversationId: string,
     provider: LocalAiCliProviderId,
+    nativeSessionId: string,
     seq: number
   ): void {
-    if (!conversationId || !Number.isInteger(seq) || seq < UNSYNCED_HANDOFF_WATERMARK_SEQ) return
+    if (
+      !conversationId ||
+      !nativeSessionId ||
+      !Number.isInteger(seq) ||
+      seq < UNSYNCED_HANDOFF_WATERMARK_SEQ
+    ) {
+      return
+    }
     const key = this.watermarkKey(conversationId, provider)
     const prev = this.syncedWatermarkByKey.get(key)
-    const next = prev !== undefined ? Math.max(prev, seq) : seq
+    const nextSeq = prev && prev.nativeSessionId === nativeSessionId ? Math.max(prev.seq, seq) : seq
     this.syncedWatermarkByKey.delete(key)
-    this.syncedWatermarkByKey.set(key, next)
+    this.syncedWatermarkByKey.set(key, { nativeSessionId, seq: nextSeq })
     while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
       const oldest = this.syncedWatermarkByKey.keys().next().value
       if (oldest === undefined) break
@@ -828,12 +842,20 @@ export class CliAgentRuntimeHost {
   private setSyncedWatermarkExact(
     conversationId: string,
     provider: LocalAiCliProviderId,
+    nativeSessionId: string,
     seq: number
   ): void {
-    if (!conversationId || !Number.isInteger(seq) || seq < UNSYNCED_HANDOFF_WATERMARK_SEQ) return
+    if (
+      !conversationId ||
+      !nativeSessionId ||
+      !Number.isInteger(seq) ||
+      seq < UNSYNCED_HANDOFF_WATERMARK_SEQ
+    ) {
+      return
+    }
     const key = this.watermarkKey(conversationId, provider)
     this.syncedWatermarkByKey.delete(key)
-    this.syncedWatermarkByKey.set(key, seq)
+    this.syncedWatermarkByKey.set(key, { nativeSessionId, seq })
     while (this.syncedWatermarkByKey.size > MAX_TRACKED_SYNC_WATERMARKS) {
       const oldest = this.syncedWatermarkByKey.keys().next().value
       if (oldest === undefined) break
@@ -2121,6 +2143,7 @@ export class CliAgentRuntimeHost {
     }
     let runSucceeded = false
     let hasNativeSession = false
+    let deltaHandoffDroppedContent = false
     let runError: unknown = null
     let auditErrorCode: string | undefined
 
@@ -2260,7 +2283,10 @@ export class CliAgentRuntimeHost {
       let promotedFromDeltaOverflow = false
 
       // 1. Try reusing an already-live pooled session for (conversationId, kind).
-      const existingPooled = poolKey ? this.pooledSessions.get(poolKey) : undefined
+      // Disposable/ephemeral worktree runs (`!shouldPoolSession`) never touch or evict the main
+      // conversation's pooled session or watermark.
+      const existingPooled =
+        shouldPoolSession && poolKey ? this.pooledSessions.get(poolKey) : undefined
       if (existingPooled) {
         const clientClosed =
           typeof existingPooled.client.isClosed === 'function' && existingPooled.client.isClosed()
@@ -2278,21 +2304,25 @@ export class CliAgentRuntimeHost {
         let shouldRotateForDeltaOverflow = false
         let candidateBaseline: number | null = null
         if (canReuse) {
+          const pooledNativeId =
+            existingPooled.nativeSessionId || getSessionNativeId(existingPooled.session)
           const inMemorySeq =
             existingPooled.syncedThroughMessageSeq ??
-            this.getSyncedWatermark(conversationId, providerForLease)
+            this.getSyncedWatermark(conversationId, providerForLease, pooledNativeId)
           if (
             typeof inMemorySeq === 'number' &&
             Number.isInteger(inMemorySeq) &&
             inMemorySeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
           ) {
             candidateBaseline = inMemorySeq
-          } else if (this.sessionStore && conversationId) {
+          } else if (this.sessionStore && conversationId && pooledNativeId) {
             const storedMeta = await this.sessionStore
               .getForConversation(conversationId, providerForLease)
               .catch(() => null)
+            if (this.generation !== runGen) throw createRunInterruptedError()
             if (
-              typeof storedMeta?.syncedThroughMessageSeq === 'number' &&
+              storedMeta?.nativeSessionId === pooledNativeId &&
+              typeof storedMeta.syncedThroughMessageSeq === 'number' &&
               Number.isInteger(storedMeta.syncedThroughMessageSeq) &&
               storedMeta.syncedThroughMessageSeq >= UNSYNCED_HANDOFF_WATERMARK_SEQ
             ) {
@@ -2313,7 +2343,16 @@ export class CliAgentRuntimeHost {
           }
         }
 
-        if (canReuse && !shouldRotateForDeltaOverflow) {
+        const stillPooledAndReusable =
+          canReuse &&
+          !shouldRotateForDeltaOverflow &&
+          this.pooledSessions.get(poolKey) === existingPooled &&
+          !existingPooled.inUse &&
+          !(
+            typeof existingPooled.client.isClosed === 'function' && existingPooled.client.isClosed()
+          )
+
+        if (stillPooledAndReusable) {
           acquireNativeLease(
             existingPooled.nativeSessionId || getSessionNativeId(existingPooled.session)
           )
@@ -2351,7 +2390,7 @@ export class CliAgentRuntimeHost {
             }
           }
         } else {
-          // Stale, mismatched, fresh-context, or delta-overflow pooled session: evict cleanly first.
+          // Stale, mismatched, fresh-context, or delta-overflow pooled session: evict cleanly if still pooled.
           await this.evictPooledEntry(
             existingPooled,
             freshContext
@@ -2364,7 +2403,7 @@ export class CliAgentRuntimeHost {
             this.clearSyncedWatermark(conversationId, providerForLease)
           }
         }
-      } else if (freshContext && conversationId) {
+      } else if (shouldPoolSession && freshContext && conversationId) {
         this.clearSyncedWatermark(conversationId, providerForLease)
       }
 
@@ -2389,7 +2428,11 @@ export class CliAgentRuntimeHost {
             stored?.nativeSessionId &&
             (await pathsEquivalent(stored.projectRoot, effectiveCwd))
           ) {
-            const memWatermark = this.getSyncedWatermark(conversationId, providerForLease)
+            const memWatermark = this.getSyncedWatermark(
+              conversationId,
+              providerForLease,
+              stored.nativeSessionId
+            )
             const dbWatermark =
               typeof stored.syncedThroughMessageSeq === 'number' &&
               Number.isInteger(stored.syncedThroughMessageSeq) &&
@@ -2731,6 +2774,9 @@ export class CliAgentRuntimeHost {
           dynamicSecrets
         })
         handoffBlock = handoff.text
+        if (handoffWindow.mode === 'delta' && handoff.contentTruncated) {
+          deltaHandoffDroppedContent = true
+        }
         await this.onEvent?.({
           runId,
           type: 'provider_handoff',
@@ -2754,7 +2800,7 @@ export class CliAgentRuntimeHost {
             ...(handoffWindow.baselineSeq !== null
               ? { syncedFromSeq: handoffWindow.baselineSeq }
               : {}),
-            ...(handoffWindow.latestHistorySeq !== null
+            ...(handoffWindow.latestHistorySeq !== null && !deltaHandoffDroppedContent
               ? { syncedThroughSeq: handoffWindow.latestHistorySeq }
               : {}),
             unsyncedCount: handoffWindow.unsyncedCount,
@@ -3019,55 +3065,68 @@ export class CliAgentRuntimeHost {
         this.sessionToRunId.delete(session.sessionId)
       }
 
-      // Advance per-(conversationId, provider) sync watermark ONLY on clean run completion so
-      // cancelled/failed turns never skip delta turns on retry. If a brand-new/rotated session
-      // (`!hasNativeSession`) fails/cancels before completing its first turn, persist explicit `-1`
-      // ("0 synced", distinct from legacy NULL) so retries deliver a full Portable Handoff instead
-      // of triggering legacy NULL watermark inference.
+      // Advance per-(conversationId, provider, nativeSessionId) sync watermark ONLY for poolable
+      // sessions on clean run completion (and never when a rolling un-sequenced history lacks
+      // genuine monotonic `seq` IDs or when a bounded delta dropped unsynced content). Disposable
+      // ephemeral worktree runs (`!shouldPoolSession`) never alter another native session's
+      // watermark. If a brand-new/rotated poolable session (`!hasNativeSession`) fails/cancels
+      // before completing its first turn, persist explicit `-1` ("0 synced", distinct from legacy
+      // NULL) so retries deliver a full Portable Handoff instead of triggering legacy NULL inference.
       const providerForStore = localAiCliProviderForKind(kind)
+      const persistNativeId = getSessionNativeId(session)
       let completedWatermarkSeq: number | undefined
-      if (runSucceeded) {
-        if (
-          typeof workspace?.turnAssistantSeq === 'number' &&
-          Number.isInteger(workspace.turnAssistantSeq) &&
-          workspace.turnAssistantSeq >= 0
-        ) {
-          completedWatermarkSeq = workspace.turnAssistantSeq
-        } else if (
-          typeof workspace?.turnUserSeq === 'number' &&
-          Number.isInteger(workspace.turnUserSeq) &&
-          workspace.turnUserSeq >= 0
-        ) {
-          completedWatermarkSeq = workspace.turnUserSeq + 1
-        } else {
-          const latestHistory = getLatestHistorySeq(payload.history)
-          completedWatermarkSeq = latestHistory !== null ? latestHistory + 2 : 1
-        }
-        if (conversationId && completedWatermarkSeq !== undefined) {
-          this.recordSyncedWatermark(conversationId, providerForStore, completedWatermarkSeq)
-          if (pooledEntry) {
-            pooledEntry.syncedThroughMessageSeq =
-              pooledEntry.syncedThroughMessageSeq !== undefined
-                ? Math.max(pooledEntry.syncedThroughMessageSeq, completedWatermarkSeq)
-                : completedWatermarkSeq
+      if (shouldPoolSession && persistNativeId) {
+        if (runSucceeded && !deltaHandoffDroppedContent) {
+          if (
+            typeof workspace?.turnAssistantSeq === 'number' &&
+            Number.isInteger(workspace.turnAssistantSeq) &&
+            workspace.turnAssistantSeq >= 0
+          ) {
+            completedWatermarkSeq = workspace.turnAssistantSeq
+          } else if (
+            typeof workspace?.turnUserSeq === 'number' &&
+            Number.isInteger(workspace.turnUserSeq) &&
+            workspace.turnUserSeq >= 0
+          ) {
+            completedWatermarkSeq = workspace.turnUserSeq + 1
+          } else {
+            const latestHistory = getLatestHistorySeq(payload.history)
+            if (latestHistory !== null) {
+              completedWatermarkSeq = latestHistory + 2
+            }
           }
-        }
-      } else if (!hasNativeSession && session) {
-        completedWatermarkSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
-        if (conversationId) {
-          this.setSyncedWatermarkExact(
-            conversationId,
-            providerForStore,
-            UNSYNCED_HANDOFF_WATERMARK_SEQ
-          )
-        }
-        if (pooledEntry) {
-          pooledEntry.syncedThroughMessageSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+          if (conversationId && completedWatermarkSeq !== undefined) {
+            this.recordSyncedWatermark(
+              conversationId,
+              providerForStore,
+              persistNativeId,
+              completedWatermarkSeq
+            )
+            if (pooledEntry) {
+              pooledEntry.syncedThroughMessageSeq =
+                pooledEntry.syncedThroughMessageSeq !== undefined &&
+                pooledEntry.nativeSessionId === persistNativeId
+                  ? Math.max(pooledEntry.syncedThroughMessageSeq, completedWatermarkSeq)
+                  : completedWatermarkSeq
+            }
+          }
+        } else if (!runSucceeded && !hasNativeSession && session) {
+          completedWatermarkSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+          if (conversationId) {
+            this.setSyncedWatermarkExact(
+              conversationId,
+              providerForStore,
+              persistNativeId,
+              UNSYNCED_HANDOFF_WATERMARK_SEQ
+            )
+          }
+          if (pooledEntry) {
+            pooledEntry.syncedThroughMessageSeq = UNSYNCED_HANDOFF_WATERMARK_SEQ
+          }
         }
       }
 
       // Persist native session ID whenever known (even on cancel/error, so resume/handoff works).
-      const persistNativeId = getSessionNativeId(session)
       if (
         shouldPoolSession &&
         conversationId &&
