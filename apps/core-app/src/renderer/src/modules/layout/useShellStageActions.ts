@@ -7,6 +7,8 @@ export interface ShellStageWorkspaceContext {
   cwd?: string
   conversationId?: string | null
   projectName?: string
+  isRemote?: boolean
+  remoteHostLabel?: string
   contextOccupancyTokens?: number
   contextWindowTokens?: number
   contextShare?: number | null

@@ -66,6 +66,8 @@ const props = withDefaults(
     cwd?: string
     conversationId?: string | null
     projectName?: string
+    isRemote?: boolean
+    remoteHostLabel?: string
     contextOccupancyTokens?: number
     contextWindowTokens?: number
     contextShare?: number | null
@@ -76,6 +78,8 @@ const props = withDefaults(
     cwd: undefined,
     conversationId: null,
     projectName: undefined,
+    isRemote: false,
+    remoteHostLabel: undefined,
     contextOccupancyTokens: 0,
     contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
     contextShare: null,
@@ -105,6 +109,7 @@ let requestSeq = 0
 const loading = ref(false)
 const loadError = ref('')
 const snapshot = ref<WorkspaceContextSnapshot | null>(null)
+const snapshotTargetKey = ref<string | null>(null)
 
 const editorPickerOpen = ref(false)
 const openingEditor = ref(false)
@@ -221,27 +226,44 @@ function normalizeSnapshot(raw: unknown): WorkspaceContextSnapshot | null {
 const preferredEditorId = ref<WorkspaceEditorId | null>(readPreferredEditor())
 const customScriptsMap = ref<Record<string, CustomProjectScript[]>>(readAllCustomScripts())
 
-const effectiveCwd = computed(() => snapshot.value?.cwd?.trim() || props.cwd?.trim() || '')
+const currentTargetKey = computed(
+  () =>
+    `${props.isRemote ? 'remote' : 'local'}::${props.cwd?.trim() || ''}::${props.conversationId?.trim() || ''}`
+)
+const activeSnapshot = computed<WorkspaceContextSnapshot | null>(() =>
+  snapshot.value && snapshotTargetKey.value === currentTargetKey.value ? snapshot.value : null
+)
+const effectiveCwd = computed(() =>
+  props.isRemote ? '' : activeSnapshot.value?.cwd?.trim() || props.cwd?.trim() || ''
+)
+const displayPath = computed(() => (props.isRemote ? props.cwd?.trim() || '' : effectiveCwd.value))
 const scriptsStorageKey = computed(() => effectiveCwd.value || '__default__')
 const resolvedProjectName = computed(
-  () => props.projectName?.trim() || basenameOfPath(effectiveCwd.value)
+  () => props.projectName?.trim() || basenameOfPath(displayPath.value)
 )
 
 const hostPrimaryLabel = computed(() => {
-  const host = snapshot.value?.hostLabel?.trim()
+  if (props.isRemote) {
+    return props.remoteHostLabel?.trim() || t('home.header.workspaceContext.remoteWorkspace')
+  }
+  const host = activeSnapshot.value?.hostLabel?.trim()
   if (host) return host
   return resolvedProjectName.value || t('home.header.workspaceContext.localWorkspace')
 })
 
 const hostSecondaryLabel = computed(() => {
-  const host = snapshot.value?.hostLabel?.trim()
+  const host = props.isRemote
+    ? props.remoteHostLabel?.trim() || t('home.header.workspaceContext.remoteWorkspace')
+    : activeSnapshot.value?.hostLabel?.trim()
   const project = resolvedProjectName.value
   if (!host || !project || host === project) return ''
   return project
 })
 
 const sortedEditors = computed<WorkspaceEditorInfo[]>(() => {
-  const rawList = snapshot.value?.editors.length ? snapshot.value.editors : DEFAULT_EDITORS
+  const rawList = activeSnapshot.value?.editors.length
+    ? activeSnapshot.value.editors
+    : DEFAULT_EDITORS
   const installed: WorkspaceEditorInfo[] = []
   const uninstalled: WorkspaceEditorInfo[] = []
   for (const editor of rawList) {
@@ -260,9 +282,11 @@ const selectedEditor = computed<WorkspaceEditorInfo>(() => {
   return list.find((item) => item.installed) ?? list[0] ?? DEFAULT_EDITORS[0]!
 })
 
-const detectedScripts = computed<WorkspaceProjectScript[]>(() => snapshot.value?.scripts ?? [])
-const customScripts = computed<CustomProjectScript[]>(
-  () => customScriptsMap.value[scriptsStorageKey.value] ?? []
+const detectedScripts = computed<WorkspaceProjectScript[]>(() =>
+  props.isRemote ? [] : (activeSnapshot.value?.scripts ?? [])
+)
+const customScripts = computed<CustomProjectScript[]>(() =>
+  props.isRemote ? [] : (customScriptsMap.value[scriptsStorageKey.value] ?? [])
 )
 
 const displayScripts = computed<DisplayProjectScript[]>(() => {
@@ -284,7 +308,9 @@ const displayScripts = computed<DisplayProjectScript[]>(() => {
 
 const totalScriptCount = computed(() => displayScripts.value.length)
 
-const gitInfo = computed<WorkspaceContextGitInfo | null>(() => snapshot.value?.git ?? null)
+const gitInfo = computed<WorkspaceContextGitInfo | null>(() =>
+  props.isRemote ? null : (activeSnapshot.value?.git ?? null)
+)
 const gitBranchLabel = computed(() => {
   const git = gitInfo.value
   if (!git) return ''
@@ -340,15 +366,24 @@ const contextUsageReadout = computed(() =>
   formatContextUsageText(normalizedOccupancyTokens.value, normalizedWindowTokens.value)
 )
 
-const showSkeleton = computed(() => loading.value && !snapshot.value)
+const showSkeleton = computed(() => !props.isRemote && loading.value && !activeSnapshot.value)
 
 function editorIconClass(id: WorkspaceEditorId): string {
   return EDITOR_ICON_CLASS[id] ?? 'i-ri-code-s-slash-line'
 }
 
 async function loadWorkspaceContext(): Promise<void> {
+  if (props.isRemote) {
+    requestSeq += 1
+    loading.value = false
+    loadError.value = ''
+    snapshot.value = null
+    snapshotTargetKey.value = null
+    return
+  }
   if (!gitSdk?.workspaceContext) return
   const currentSeq = ++requestSeq
+  const targetKeyAtStart = currentTargetKey.value
   loading.value = true
   loadError.value = ''
   try {
@@ -356,20 +391,21 @@ async function loadWorkspaceContext(): Promise<void> {
       ...(props.cwd ? { cwd: props.cwd } : {}),
       ...(props.conversationId ? { conversationId: props.conversationId } : {})
     })
-    if (currentSeq !== requestSeq) return
+    if (currentSeq !== requestSeq || targetKeyAtStart !== currentTargetKey.value) return
     const normalized = normalizeSnapshot(result)
     if (!normalized) {
-      if (!snapshot.value) {
+      if (!activeSnapshot.value) {
         loadError.value = t('home.header.workspaceContext.loadFailed')
       }
       return
     }
     snapshot.value = normalized
+    snapshotTargetKey.value = targetKeyAtStart
     if (!normalized.ok && normalized.error) {
       loadError.value = normalized.error
     }
   } catch (error) {
-    if (currentSeq !== requestSeq) return
+    if (currentSeq !== requestSeq || targetKeyAtStart !== currentTargetKey.value) return
     loadError.value =
       error instanceof Error && error.message
         ? error.message
@@ -382,11 +418,15 @@ async function loadWorkspaceContext(): Promise<void> {
 }
 
 watch(
-  [open, () => props.cwd, () => props.conversationId],
-  ([isOpen, nextCwd, nextConvId], [_prevOpen, prevCwd, prevConvId]) => {
-    const targetChanged = nextCwd !== prevCwd || nextConvId !== prevConvId
+  [open, () => props.cwd, () => props.conversationId, () => props.isRemote],
+  ([isOpen, nextCwd, nextConvId, nextRemote], [_prevOpen, prevCwd, prevConvId, prevRemote]) => {
+    const targetChanged =
+      nextCwd !== prevCwd || nextConvId !== prevConvId || nextRemote !== prevRemote
     if (targetChanged) {
+      requestSeq += 1
+      loading.value = false
       snapshot.value = null
+      snapshotTargetKey.value = null
       loadError.value = ''
       editorPickerOpen.value = false
       commitsExpanded.value = false
@@ -417,6 +457,7 @@ function onPanelKeydown(event: KeyboardEvent): void {
 }
 
 async function handleShowInFolder(): Promise<void> {
+  if (props.isRemote) return
   const target = effectiveCwd.value
   if (!target || !appSdk?.showInFolder) return
   try {
@@ -427,6 +468,7 @@ async function handleShowInFolder(): Promise<void> {
 }
 
 async function handleOpenInEditor(): Promise<void> {
+  if (props.isRemote) return
   const target = effectiveCwd.value
   if (!target || openingEditor.value || !gitSdk?.openInEditor) return
   openingEditor.value = true
@@ -454,6 +496,7 @@ function selectEditor(editorId: WorkspaceEditorId): void {
 }
 
 function handleRunScript(script: DisplayProjectScript): void {
+  if (props.isRemote) return
   const command = script.command.trim()
   if (!command) return
   const started = runTerminalCommand(command, {
@@ -500,6 +543,7 @@ function handleRemoveCustomScript(id: string): void {
 }
 
 async function handleInitGit(): Promise<void> {
+  if (props.isRemote) return
   const target = effectiveCwd.value
   if (!target || initializingGit.value || !gitSdk?.init) return
   initializingGit.value = true
@@ -612,12 +656,12 @@ function formatCommitRef(rawRef: string): string {
           <!-- Row 1: Host / Workspace + Show in Folder -->
           <div
             class="HomeWorkspaceContext-Row"
-            :title="effectiveCwd || undefined"
+            :title="displayPath || undefined"
             data-testid="workspace-context-host-row"
           >
             <span class="HomeWorkspaceContext-RowMain">
               <span class="HomeWorkspaceContext-Icon" aria-hidden="true">
-                <span class="i-ri-macbook-line" />
+                <span :class="props.isRemote ? 'i-ri-server-line' : 'i-ri-macbook-line'" />
               </span>
               <span class="HomeWorkspaceContext-Label">
                 {{ hostPrimaryLabel }}
@@ -627,6 +671,7 @@ function formatCommitRef(rawRef: string): string {
               </span>
             </span>
             <button
+              v-if="!props.isRemote"
               type="button"
               class="HomeWorkspaceContext-ActionBtn"
               :disabled="!effectiveCwd"
@@ -639,8 +684,8 @@ function formatCommitRef(rawRef: string): string {
             </button>
           </div>
 
-          <!-- Row 2: Editor Split Control + Inline Picker -->
-          <div class="HomeWorkspaceContext-EditorBlock">
+          <!-- Row 2: Editor Split Control + Inline Picker (local workspaces only) -->
+          <div v-if="!props.isRemote" class="HomeWorkspaceContext-EditorBlock">
             <div
               class="HomeWorkspaceContext-EditorSplit"
               data-testid="workspace-context-editor-row"
@@ -720,8 +765,8 @@ function formatCommitRef(rawRef: string): string {
             </div>
           </div>
 
-          <!-- Row 3: + Add project script (collapsible detected + custom scripts) -->
-          <div class="HomeWorkspaceContext-ScriptsBlock">
+          <!-- Row 3: + Add project script (collapsible detected + custom scripts; local only) -->
+          <div v-if="!props.isRemote" class="HomeWorkspaceContext-ScriptsBlock">
             <button
               type="button"
               class="HomeWorkspaceContext-Row is-interactive"
@@ -837,7 +882,18 @@ function formatCommitRef(rawRef: string): string {
 
         <!-- Section 2: Git / Worktree / Recent Commits & PRs / Non-Git Fallback -->
         <div class="HomeWorkspaceContext-Section">
-          <template v-if="loadError && !snapshot">
+          <template v-if="props.isRemote">
+            <div class="HomeWorkspaceContext-NonGit" data-testid="workspace-context-remote">
+              <p v-if="displayPath" class="HomeWorkspaceContext-CommitId" :title="displayPath">
+                {{ displayPath }}
+              </p>
+              <p class="HomeWorkspaceContext-MutedHint">
+                {{ t('home.header.workspaceContext.remoteActionsDisabled') }}
+              </p>
+            </div>
+          </template>
+
+          <template v-else-if="loadError && !activeSnapshot">
             <div class="HomeWorkspaceContext-ErrorBox" data-testid="workspace-context-error">
               <p class="HomeWorkspaceContext-MutedHint">{{ loadError }}</p>
               <button
@@ -1002,7 +1058,22 @@ function formatCommitRef(rawRef: string): string {
             </template>
           </template>
 
-          <template v-else-if="effectiveCwd">
+          <template
+            v-else-if="
+              effectiveCwd && gitInfo && (!gitInfo.available || (!gitInfo.isRepo && gitInfo.error))
+            "
+          >
+            <div
+              class="HomeWorkspaceContext-ErrorBox"
+              data-testid="workspace-context-git-unavailable"
+            >
+              <p class="HomeWorkspaceContext-MutedHint">
+                {{ gitInfo.error || t('home.header.workspaceContext.gitUnavailable') }}
+              </p>
+            </div>
+          </template>
+
+          <template v-else-if="effectiveCwd && gitInfo?.available">
             <div class="HomeWorkspaceContext-NonGit" data-testid="workspace-context-nongit">
               <p class="HomeWorkspaceContext-MutedHint">
                 {{ t('home.header.workspaceContext.notGitRepoHint') }}

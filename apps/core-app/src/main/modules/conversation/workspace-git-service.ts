@@ -37,7 +37,7 @@ import type {
   WorkspaceOpenInEditorResult,
   WorkspaceProjectScript
 } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
@@ -2730,7 +2730,7 @@ async function readWorkspaceProjectScripts(cwd: string): Promise<WorkspaceProjec
 
   return candidates.slice(0, MAX_PROJECT_SCRIPTS).map(({ name }) => ({
     name,
-    command: pm === 'npm' ? `npm run ${name}` : `${pm} ${name}`,
+    command: `${pm} run ${name}`,
     source: 'package.json'
   }))
 }
@@ -2809,12 +2809,12 @@ async function runDefaultExecLauncher(
       resolve(result)
     }
 
-    const child = execFile(file, args, {
-      windowsHide: options.windowsHide
+    const child = spawn(file, args, {
+      windowsHide: options.windowsHide,
+      stdio: ['ignore', 'ignore', 'pipe']
     })
 
     let stderr = ''
-    child.stdout?.resume()
     child.stderr?.on('data', (chunk) => {
       if (stderr.length < 2048) {
         stderr += String(chunk)
@@ -2839,7 +2839,6 @@ async function runDefaultExecLauncher(
     // Detach long-lived GUI editor processes once startup succeeds without error.
     const settleTimer = setTimeout(
       () => {
-        ;(child.stdout as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.()
         ;(child.stderr as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.()
         child.unref()
         finish({ ok: true })
@@ -2873,6 +2872,12 @@ export async function initWorkspaceGitRepo(
       ok: true,
       summary: 'Repository already initialized',
       status
+    }
+  }
+  if (probe.exitCode !== 0 && !/not a git repository/i.test(probe.stderr)) {
+    return {
+      ok: false,
+      error: probe.stderr.trim() || 'Unable to verify Git repository state'
     }
   }
 
@@ -2978,8 +2983,7 @@ export async function readWorkspaceContextSnapshot(
     }
   })
 
-  const dirtyCount =
-    status.stagedCount + status.unstagedCount + status.untrackedCount + status.conflictedCount
+  const dirtyCount = status.files.length
 
   const git: WorkspaceContextGitInfo = {
     available: status.available,

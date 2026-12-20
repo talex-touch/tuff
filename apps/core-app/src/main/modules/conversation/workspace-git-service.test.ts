@@ -824,8 +824,11 @@ describe('workspace-git-service', () => {
     await git(repo, ['add', 'a.txt'])
     await git(repo, ['commit', '--no-gpg-sign', '-m', 'feat: header dual-icon redesign (#2489)'])
 
-    // Add 1 untracked file + 1 modified file so dirtyCount = 2.
-    await fs.writeFile(path.join(repo, 'a.txt'), 'v3-dirty\n', 'utf8')
+    // Stage + modify `a.txt` again (both staged and unstaged) + add 1 untracked file.
+    // Unique dirty files must be counted once (dirtyCount = 2, not 3).
+    await fs.writeFile(path.join(repo, 'a.txt'), 'v3-staged\n', 'utf8')
+    await git(repo, ['add', 'a.txt'])
+    await fs.writeFile(path.join(repo, 'a.txt'), 'v3-staged-and-modified\n', 'utf8')
     await fs.writeFile(path.join(repo, 'untracked.txt'), 'new\n', 'utf8')
 
     const repoSnapshot = await readWorkspaceContextSnapshot(
@@ -839,8 +842,8 @@ describe('workspace-git-service', () => {
     )
     expect(repoSnapshot.ok).toBe(true)
     expect(repoSnapshot.scripts).toEqual([
-      { name: 'dev', command: 'pnpm dev', source: 'package.json' },
-      { name: 'core:check', command: 'pnpm core:check', source: 'package.json' }
+      { name: 'dev', command: 'pnpm run dev', source: 'package.json' },
+      { name: 'core:check', command: 'pnpm run core:check', source: 'package.json' }
     ])
     expect(repoSnapshot.git.available).toBe(true)
     expect(repoSnapshot.git.isRepo).toBe(true)
@@ -878,6 +881,31 @@ describe('workspace-git-service', () => {
     expect(wtSnapshot.git.dirtyCount).toBe(0)
     expect(wtSnapshot.git.repoWebUrl).toBe('https://github.com/talex-touch/tuff')
     expect(wtSnapshot.git.recentCommits[0]?.prNumber).toBe(2489)
+
+    // 5. Bun workspace uses explicit `bun run <script>` to avoid colliding with `bun build`/`bun test`.
+    const bunDir = await makeTempDir('tuff-context-bun-')
+    await fs.writeFile(path.join(bunDir, 'bun.lock'), '', 'utf8')
+    await fs.writeFile(
+      path.join(bunDir, 'package.json'),
+      JSON.stringify({
+        name: 'demo-bun',
+        scripts: { build: 'vite build', test: 'vitest run' }
+      }),
+      'utf8'
+    )
+    const bunSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: bunDir },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(bunSnapshot.scripts).toEqual([
+      { name: 'build', command: 'bun run build', source: 'package.json' },
+      { name: 'test', command: 'bun run test', source: 'package.json' }
+    ])
   }, 15_000)
 
   it('validates editor allowlist, directory/bundle guards, and launches editors via safe execFile args', async () => {

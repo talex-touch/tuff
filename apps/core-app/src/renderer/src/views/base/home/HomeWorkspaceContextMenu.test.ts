@@ -424,4 +424,101 @@ describe('HomeWorkspaceContextMenu', () => {
         .disabled
     ).toBe(true)
   })
+
+  it('invalidates pending workspaceContext requests when target changes while closed', async () => {
+    let resolveFirst: ((value: WorkspaceContextSnapshot) => void) | null = null
+    mocks.workspaceContext.mockImplementationOnce(
+      () =>
+        new Promise<WorkspaceContextSnapshot>((resolve) => {
+          resolveFirst = resolve
+        })
+    )
+
+    const wrapper = mount(HomeWorkspaceContextMenu, {
+      props: { cwd: '/workspace/alpha', conversationId: 'conv-a', projectName: 'Alpha' }
+    })
+
+    // Open menu (starts request for Alpha), then close it before Alpha resolves.
+    await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
+    await nextTick()
+    await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
+    await nextTick()
+
+    // Switch to workspace Beta while closed, then resolve stale Alpha response.
+    await wrapper.setProps({
+      cwd: '/workspace/beta',
+      conversationId: 'conv-b',
+      projectName: 'Beta'
+    })
+    await nextTick()
+
+    resolveFirst?.(makeSnapshot({ cwd: '/workspace/alpha', hostLabel: 'OldHost' }))
+    await flushPromises()
+
+    // Reopen on Beta with a failed refresh — must NOT fall back to Alpha's path.
+    mocks.workspaceContext.mockRejectedValueOnce(new Error('beta failed'))
+    await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="workspace-context-error"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="workspace-context-show-folder"]').trigger('click')
+    expect(mocks.showInFolder).toHaveBeenCalledWith('/workspace/beta')
+  })
+
+  it('shows unavailable Git error instead of Initialize Git when Git is not installed', async () => {
+    mocks.workspaceContext.mockResolvedValueOnce(
+      makeSnapshot({
+        git: {
+          available: false,
+          isRepo: false,
+          branch: '',
+          detached: false,
+          ahead: 0,
+          behind: 0,
+          dirtyCount: 0,
+          isWorktree: false,
+          recentCommits: [],
+          error: 'Git executable not found'
+        }
+      })
+    )
+
+    const wrapper = mount(HomeWorkspaceContextMenu, {
+      props: { cwd: '/workspace/no-git-bin' }
+    })
+
+    await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="workspace-context-git-unavailable"]').text()).toContain(
+      'Git executable not found'
+    )
+    expect(wrapper.find('[data-testid="workspace-context-init-git"]').exists()).toBe(false)
+  })
+
+  it('disables local-only probes and actions for remote workspaces while preserving remote host and context meter', async () => {
+    const wrapper = mount(HomeWorkspaceContextMenu, {
+      props: {
+        cwd: '/srv/remote/project',
+        isRemote: true,
+        remoteHostLabel: 'gpu-box-01',
+        projectName: 'remote-app',
+        contextOccupancyTokens: 200_000,
+        contextWindowTokens: 1_000_000
+      }
+    })
+
+    await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.workspaceContext).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="workspace-context-host-row"]').text()).toContain('gpu-box-01')
+    expect(wrapper.find('[data-testid="workspace-context-show-folder"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="workspace-context-editor-row"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="workspace-context-scripts-toggle"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="workspace-context-remote"]').text()).toContain(
+      '/srv/remote/project'
+    )
+    expect(wrapper.get('[data-testid="workspace-context-meter-value"]').text()).toBe('200k / 1m')
+  })
 })

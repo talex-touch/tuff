@@ -214,7 +214,17 @@ const herdrContextOccupancyTokens = computed(() => {
       })
     : 0
   if (occupancy <= 0 && messages.value.length > 0) {
-    occupancy = estimateAiTranscriptTokens(messages.value)
+    // Herdr's adapter mirrors assistant reply text into both `content` and `text` parts; clear
+    // mirrored `content` when text parts exist so the transcript estimator counts replies once.
+    const deduplicated = messages.value.map((msg) => {
+      const hasTextPart =
+        Array.isArray(msg.parts) &&
+        msg.parts.some(
+          (part) => part.type === 'text' && typeof part.text === 'string' && part.text.length > 0
+        )
+      return hasTextPart ? { ...msg, content: '' } : msg
+    })
+    occupancy = estimateAiTranscriptTokens(deduplicated)
   }
   return occupancy
 })
@@ -842,16 +852,22 @@ watch(
       isPanelOpen: () => panelOpen.value,
       togglePanel,
       showHeaderMenus: () => viewMode.value === 'chat',
-      getWorkspaceContext: () => ({
-        cwd: effectiveWorkspaceRoot.value,
-        conversationId: linkedConversationId.value ?? conversationId.value,
-        projectName: session.value?.projectName ?? undefined,
-        contextOccupancyTokens: herdrContextOccupancyTokens.value,
-        contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
-        contextShare: herdrContextShare.value,
-        runtimeLabel: providerLabel.value,
-        modelLabel: lastTurn.value?.model || backendLabel.value
-      }),
+      getWorkspaceContext: () => {
+        const remoteMachine = session.value?.machine?.trim() || ''
+        const isRemote = Boolean(remoteMachine)
+        return {
+          cwd: isRemote ? effectiveWorkspaceRootSource.value : effectiveWorkspaceRoot.value,
+          conversationId: isRemote ? null : (linkedConversationId.value ?? conversationId.value),
+          projectName: session.value?.projectName ?? undefined,
+          isRemote,
+          remoteHostLabel: remoteMachine || undefined,
+          contextOccupancyTokens: herdrContextOccupancyTokens.value,
+          contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
+          contextShare: herdrContextShare.value,
+          runtimeLabel: providerLabel.value,
+          modelLabel: lastTurn.value?.model || backendLabel.value
+        }
+      },
       getSessionMetrics: () => ({
         sessionMetrics: sessionMetrics.value,
         lastTurnMetrics: lastTurnMetrics.value,
