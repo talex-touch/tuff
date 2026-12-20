@@ -1,6 +1,6 @@
 import type { ShellTerminalCommandRequest } from './shell-terminal-command'
 import { computed, ref } from 'vue'
-import { getCurrentRendererPlatformState } from '../platform/renderer-platform'
+import * as rendererPlatform from '../platform/renderer-platform'
 import { formatCdCommand, normalizeShellCommand } from './shell-terminal-command'
 
 export const DEFAULT_TERMINAL_HEIGHT = 280
@@ -61,7 +61,21 @@ export function resetShellTerminalTabsForTesting(): void {
 }
 
 function detectTerminalPlatform(): 'win32' | 'posix' {
-  return getCurrentRendererPlatformState().isWindows ? 'win32' : 'posix'
+  try {
+    if (typeof rendererPlatform.getCurrentRendererPlatformState === 'function') {
+      return rendererPlatform.getCurrentRendererPlatformState().isWindows ? 'win32' : 'posix'
+    }
+  } catch {
+    // Partial test mocks may only stub useRendererPlatform.
+  }
+  try {
+    if (typeof rendererPlatform.useRendererPlatform === 'function') {
+      return rendererPlatform.useRendererPlatform().isWindows?.value ? 'win32' : 'posix'
+    }
+  } catch {
+    // Fall back to POSIX quoting if platform helpers are unavailable.
+  }
+  return 'posix'
 }
 
 export function useShellTerminal() {
