@@ -1,3 +1,4 @@
+import type { WorkspaceEditorId } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -22,15 +23,20 @@ import {
   checkoutWorkspaceGitBranch,
   commitWorkspaceGitChanges,
   deleteWorkspaceGitBranch,
+  detectInstalledWorkspaceEditors,
   discardWorkspaceGitFile,
+  extractCommitPrNumber,
   fetchWorkspaceGit,
+  initWorkspaceGitRepo,
   isValidBranchName,
   isValidRemoteName,
   listWorkspaceGitBranches,
+  openWorkspaceInEditor,
   parseGitRemoteUrl,
   parseRemotesOutput,
   pullWorkspaceGit,
   pushWorkspaceGit,
+  readWorkspaceContextSnapshot,
   readWorkspaceGitCommitFiles,
   readWorkspaceGitDiff,
   readWorkspaceGitLog,
@@ -645,5 +651,353 @@ describe('workspace-git-service', () => {
     const badHash = await readWorkspaceGitCommitFiles({ cwd: repo, hash: '--bad-flag' })
     expect(badHash.files).toEqual([])
     expect(badHash.error).toBeTruthy()
+  }, 15_000)
+
+  it('initializes git repositories idempotently and rejects missing or non-directory targets', async () => {
+    const plainDir = await makeTempDir('tuff-git-init-plain-')
+    await fs.writeFile(path.join(plainDir, 'README.md'), '# Init test\n', 'utf8')
+
+    // Initializes a non-git directory cleanly.
+    const initialized = await initWorkspaceGitRepo({ cwd: plainDir })
+    expect(initialized.ok).toBe(true)
+    expect(initialized.summary).toBe('Initialized Git repository')
+    expect(initialized.status?.isRepo).toBe(true)
+    expect(initialized.status?.untrackedCount).toBe(1)
+
+    // Make a commit and verify calling init again is idempotent and non-destructive.
+    await git(plainDir, ['config', 'user.name', 'Test Author'])
+    await git(plainDir, ['config', 'user.email', 'test@example.com'])
+    await git(plainDir, ['config', 'commit.gpgsign', 'false'])
+    await git(plainDir, ['add', 'README.md'])
+    await git(plainDir, ['commit', '--no-gpg-sign', '-m', 'Keep existing commit'])
+    const headBefore = (await git(plainDir, ['rev-parse', 'HEAD'])).trim()
+
+    const alreadyInit = await initWorkspaceGitRepo({ cwd: plainDir })
+    expect(alreadyInit.ok).toBe(true)
+    expect(alreadyInit.summary).toBe('Repository already initialized')
+    expect(alreadyInit.status?.isRepo).toBe(true)
+    expect((await git(plainDir, ['rev-parse', 'HEAD'])).trim()).toBe(headBefore)
+
+    // Rejects missing directories and regular files cleanly without touching parent dirs.
+    const missing = await initWorkspaceGitRepo({ cwd: path.join(plainDir, 'does-not-exist') })
+    expect(missing.ok).toBe(false)
+    expect(missing.error).toBeTruthy()
+
+    const fileTarget = await initWorkspaceGitRepo({ cwd: path.join(plainDir, 'README.md') })
+    expect(fileTarget.ok).toBe(false)
+    expect(fileTarget.error).toBeTruthy()
+  }, 15_000)
+
+  it('reads workspace context snapshots for git repos, linked worktrees, non-git dirs, scripts, PR numbers, and no-cwd fallback', async () => {
+    // 1. No-cwd fallback still succeeds with normalized hostLabel and 7 ordered editors.
+    const noCwdSnapshot = await readWorkspaceContextSnapshot(
+      {},
+      {
+        platform: 'darwin',
+        hostname: () => 'Studio-Mac.local',
+        homedir: () => '/Users/tester',
+        env: { PATH: '/usr/local/bin' },
+        pathExists: async (p) =>
+          p === '/Applications/Visual Studio Code.app' || p === '/usr/local/bin/agy'
+      }
+    )
+    expect(noCwdSnapshot.ok).toBe(true)
+    expect(noCwdSnapshot.hostLabel).toBe('Studio-Mac')
+    expect(noCwdSnapshot.cwd).toBeUndefined()
+    expect(noCwdSnapshot.scripts).toEqual([])
+    expect(noCwdSnapshot.git).toEqual({
+      available: true,
+      isRepo: false,
+      branch: '',
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      isWorktree: false,
+      recentCommits: []
+    })
+    expect(noCwdSnapshot.editors).toHaveLength(7)
+    expect(noCwdSnapshot.editors.slice(0, 2)).toEqual([
+      { id: 'vscode', label: 'VS Code', installed: true },
+      { id: 'antigravity', label: 'Antigravity', installed: true }
+    ])
+    expect(noCwdSnapshot.editors.slice(2).map((e) => e.id)).toEqual([
+      'zed',
+      'cursor',
+      'trae',
+      'windsurf',
+      'webstorm'
+    ])
+    expect(noCwdSnapshot.editors.slice(2).every((e) => !e.installed)).toBe(true)
+
+    // Probe failures never throw and still return all 7 allowlisted editors.
+    const resilientEditors = await detectInstalledWorkspaceEditors({
+      platform: 'linux',
+      homedir: () => '/home/tester',
+      env: { PATH: '/usr/bin' },
+      pathExists: async () => {
+        throw new Error('EACCES')
+      }
+    })
+    expect(resilientEditors).toHaveLength(7)
+    expect(resilientEditors.every((e) => !e.installed)).toBe(true)
+
+    // 2. Non-git directory with npm fallback, unsafe script filtering, prioritization, and 12-item cap.
+    const nonGitDir = await makeTempDir('tuff-context-nongit-')
+    await fs.writeFile(
+      path.join(nonGitDir, 'package.json'),
+      JSON.stringify({
+        name: 'demo-npm',
+        scripts: {
+          zeta: 'echo z',
+          'bad; rm -rf /': 'echo evil',
+          'bad && whoami': 'echo evil2',
+          '-flag': 'echo flag',
+          s1: 'echo 1',
+          s2: 'echo 2',
+          s3: 'echo 3',
+          s4: 'echo 4',
+          s5: 'echo 5',
+          s6: 'echo 6',
+          s7: 'echo 7',
+          s8: 'echo 8',
+          s9: 'echo 9',
+          lint: 'eslint .',
+          test: 'vitest',
+          dev: 'vite',
+          'typecheck:node': 'tsc --noEmit',
+          build: 'vite build'
+        }
+      }),
+      'utf8'
+    )
+    const nonGitSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: nonGitDir },
+      {
+        platform: 'linux',
+        homedir: () => '/home/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(nonGitSnapshot.ok).toBe(true)
+    expect(nonGitSnapshot.cwd).toBe(path.resolve(nonGitDir))
+    expect(nonGitSnapshot.git.isRepo).toBe(false)
+    expect(nonGitSnapshot.git.isWorktree).toBe(false)
+    expect(nonGitSnapshot.scripts).toHaveLength(12)
+    expect(nonGitSnapshot.scripts.slice(0, 5)).toEqual([
+      { name: 'dev', command: 'npm run dev', source: 'package.json' },
+      { name: 'build', command: 'npm run build', source: 'package.json' },
+      { name: 'test', command: 'npm run test', source: 'package.json' },
+      { name: 'lint', command: 'npm run lint', source: 'package.json' },
+      { name: 'typecheck:node', command: 'npm run typecheck:node', source: 'package.json' }
+    ])
+    expect(
+      nonGitSnapshot.scripts.some(
+        (s) => s.name.includes(';') || s.name.includes('&') || s.name.startsWith('-')
+      )
+    ).toBe(false)
+
+    // 3. Git repository with pnpm lockfile, origin + fallback remote webUrl, dirty counts, and PR extraction.
+    const repo = await makeTempDir('tuff-context-repo-')
+    await initTempRepo(repo)
+    await git(repo, ['remote', 'add', 'upstream', 'git@gitlab.com:org/upstream.git'])
+    await git(repo, ['remote', 'add', 'origin', 'git@github.com:talex-touch/tuff.git'])
+    await fs.writeFile(path.join(repo, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n', 'utf8')
+    await fs.writeFile(
+      path.join(repo, 'package.json'),
+      JSON.stringify({
+        name: 'demo-pnpm',
+        scripts: {
+          dev: 'vite',
+          'core:check': 'vitest run',
+          'inject$(id)': 'echo nope'
+        }
+      }),
+      'utf8'
+    )
+    await fs.writeFile(path.join(repo, 'a.txt'), 'v1\n', 'utf8')
+    await git(repo, ['add', '-A'])
+    await git(repo, ['commit', '--no-gpg-sign', '-m', 'chore: bootstrap repo'])
+
+    await fs.writeFile(path.join(repo, 'a.txt'), 'v2\n', 'utf8')
+    await git(repo, ['add', 'a.txt'])
+    await git(repo, ['commit', '--no-gpg-sign', '-m', 'feat: header dual-icon redesign (#2489)'])
+
+    // Add 1 untracked file + 1 modified file so dirtyCount = 2.
+    await fs.writeFile(path.join(repo, 'a.txt'), 'v3-dirty\n', 'utf8')
+    await fs.writeFile(path.join(repo, 'untracked.txt'), 'new\n', 'utf8')
+
+    const repoSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: repo },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(repoSnapshot.ok).toBe(true)
+    expect(repoSnapshot.scripts).toEqual([
+      { name: 'dev', command: 'pnpm dev', source: 'package.json' },
+      { name: 'core:check', command: 'pnpm core:check', source: 'package.json' }
+    ])
+    expect(repoSnapshot.git.available).toBe(true)
+    expect(repoSnapshot.git.isRepo).toBe(true)
+    expect(repoSnapshot.git.branch).toBe('main')
+    expect(repoSnapshot.git.detached).toBe(false)
+    expect(repoSnapshot.git.isWorktree).toBe(false)
+    expect(repoSnapshot.git.dirtyCount).toBe(2)
+    expect(repoSnapshot.git.repoWebUrl).toBe('https://github.com/talex-touch/tuff')
+    expect(repoSnapshot.git.recentCommits).toHaveLength(2)
+    expect(repoSnapshot.git.recentCommits[0]).toMatchObject({
+      subject: 'feat: header dual-icon redesign (#2489)',
+      prNumber: 2489
+    })
+    expect(repoSnapshot.git.recentCommits[1]?.prNumber).toBeUndefined()
+    expect(extractCommitPrNumber('Merge pull request #77 from team/feat')).toBe(77)
+
+    // 4. Linked git worktree sets `isWorktree: true` accurately.
+    const worktreeParent = await makeTempDir('tuff-context-wt-parent-')
+    const worktreeDir = path.join(worktreeParent, 'linked-wt')
+    await git(repo, ['worktree', 'add', '-b', 'feat/worktree-check', worktreeDir])
+
+    const wtSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: worktreeDir },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(wtSnapshot.ok).toBe(true)
+    expect(wtSnapshot.git.isRepo).toBe(true)
+    expect(wtSnapshot.git.isWorktree).toBe(true)
+    expect(wtSnapshot.git.branch).toBe('feat/worktree-check')
+    expect(wtSnapshot.git.dirtyCount).toBe(0)
+    expect(wtSnapshot.git.repoWebUrl).toBe('https://github.com/talex-touch/tuff')
+    expect(wtSnapshot.git.recentCommits[0]?.prNumber).toBe(2489)
+  }, 15_000)
+
+  it('validates editor allowlist, directory/bundle guards, and launches editors via safe execFile args', async () => {
+    const workspaceDir = await makeTempDir('tuff-editor-dir-')
+    const realWorkspaceDir = await fs.realpath(workspaceDir)
+    const plainFile = path.join(workspaceDir, 'notes.txt')
+    await fs.writeFile(plainFile, 'hello\n', 'utf8')
+    const bundleDir = path.join(workspaceDir, 'FakeApp.app')
+    await fs.mkdir(bundleDir)
+
+    const launcher = vi.fn(async () => ({ ok: true }))
+
+    // Rejects unknown editor IDs and prototype property names without invoking launcher.
+    const unknownEditor = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'rm -rf /' as unknown as WorkspaceEditorId },
+      { execLauncher: launcher }
+    )
+    expect(unknownEditor.ok).toBe(false)
+    expect(unknownEditor.error).toContain('Unsupported editor')
+
+    const protoEditor = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'constructor' as unknown as WorkspaceEditorId },
+      { execLauncher: launcher }
+    )
+    expect(protoEditor.ok).toBe(false)
+    expect(launcher).not.toHaveBeenCalled()
+
+    // Rejects missing path, regular file, and macOS .app package bundles.
+    const missingDir = await openWorkspaceInEditor(
+      { cwd: path.join(workspaceDir, 'missing'), editorId: 'zed' },
+      { execLauncher: launcher }
+    )
+    expect(missingDir.ok).toBe(false)
+
+    const fileTarget = await openWorkspaceInEditor(
+      { cwd: plainFile, editorId: 'zed' },
+      { execLauncher: launcher }
+    )
+    expect(fileTarget.ok).toBe(false)
+    expect(fileTarget.error).toContain('not a directory')
+
+    const appBundle = await openWorkspaceInEditor(
+      { cwd: bundleDir, editorId: 'zed' },
+      { execLauncher: launcher }
+    )
+    expect(appBundle.ok).toBe(false)
+    expect(appBundle.error).toContain('package bundle')
+    expect(launcher).not.toHaveBeenCalled()
+
+    // macOS app bundle launch passes exact `open -a <AppName> -- <realCwd>` arguments.
+    const macAppResult = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'vscode' },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '/usr/local/bin' },
+        pathExists: async (p) => p === '/Applications/Visual Studio Code.app',
+        execLauncher: launcher
+      }
+    )
+    expect(macAppResult).toEqual({ ok: true, editorId: 'vscode' })
+    expect(launcher).toHaveBeenLastCalledWith(
+      'open',
+      ['-a', 'Visual Studio Code', '--', realWorkspaceDir],
+      expect.objectContaining({ windowsHide: true })
+    )
+
+    // macOS falls back to CLI binary when `.app` bundle probe misses.
+    const macCliResult = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'antigravity' },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '/usr/local/bin' },
+        pathExists: async (p) => p === '/usr/local/bin/agy',
+        execLauncher: launcher
+      }
+    )
+    expect(macCliResult).toEqual({ ok: true, editorId: 'antigravity' })
+    expect(launcher).toHaveBeenLastCalledWith(
+      '/usr/local/bin/agy',
+      [realWorkspaceDir],
+      expect.objectContaining({ windowsHide: true })
+    )
+
+    // Linux launches resolved executable with `[realCwd]`.
+    const linuxResult = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'zed' },
+      {
+        platform: 'linux',
+        homedir: () => '/home/tester',
+        env: { PATH: '/usr/bin' },
+        pathExists: async (p) => p === '/usr/bin/zed',
+        execLauncher: launcher
+      }
+    )
+    expect(linuxResult).toEqual({ ok: true, editorId: 'zed' })
+    expect(launcher).toHaveBeenLastCalledWith(
+      '/usr/bin/zed',
+      [realWorkspaceDir],
+      expect.objectContaining({ windowsHide: true })
+    )
+
+    // Windows launches resolved `.exe` directly without shell interpolation.
+    const winResult = await openWorkspaceInEditor(
+      { cwd: workspaceDir, editorId: 'cursor' },
+      {
+        platform: 'win32',
+        homedir: () => 'C:\\Users\\Tester',
+        env: { LOCALAPPDATA: 'C:\\Users\\Tester\\AppData\\Local', PATH: '' },
+        pathExists: async (p) =>
+          p === 'C:\\Users\\Tester\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
+        execLauncher: launcher
+      }
+    )
+    expect(winResult).toEqual({ ok: true, editorId: 'cursor' })
+    expect(launcher).toHaveBeenLastCalledWith(
+      'C:\\Users\\Tester\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
+      [realWorkspaceDir],
+      expect.objectContaining({ windowsHide: true })
+    )
   }, 15_000)
 })

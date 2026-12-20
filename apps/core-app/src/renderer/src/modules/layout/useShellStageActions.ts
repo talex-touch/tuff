@@ -1,16 +1,35 @@
-import type { ConversationTurnMeta } from '~/modules/conversation/useHomeConversation'
+import type { TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
 import { computed, shallowRef } from 'vue'
 
 export type ShellStageActionSurface = 'home' | 'herdr'
+
+export interface ShellStageWorkspaceContext {
+  cwd?: string
+  conversationId?: string | null
+  projectName?: string
+  contextOccupancyTokens?: number
+  contextWindowTokens?: number
+  contextShare?: number | null
+  runtimeLabel?: string
+  modelLabel?: string
+}
+
+export interface ShellStageSessionMetrics {
+  sessionMetrics?: TxAiTurnMetrics
+  lastTurnMetrics?: TxAiTurnMetrics
+  messageCount: number
+  runtimeLabel?: string
+  modelLabel?: string
+}
 
 export interface ShellStageActionsHandle {
   /** Which route family owns these controls, so a KeepAlive page can never bleed onto another route. */
   surface: ShellStageActionSurface
   isPanelOpen: () => boolean
   togglePanel: () => void
-  showTurnInfo?: () => boolean
-  getTurn?: () => ConversationTurnMeta | undefined
-  getMessageCount?: () => number
+  showHeaderMenus?: () => boolean
+  getWorkspaceContext?: () => ShellStageWorkspaceContext | undefined
+  getSessionMetrics?: () => ShellStageSessionMetrics | undefined
   canBranch?: () => boolean
   isBranching?: () => boolean
   branch?: () => void
@@ -21,8 +40,8 @@ const activeHandle = shallowRef<ShellStageActionsHandle | null>(null)
 /**
  * Shared reactive bridge between the active conversation stage (`HomePage` or
  * `HerdrConversationStage`) and `BrowserTabStrip`, so stage-level trailing controls (branch,
- * turn-info `⋯` menu, right-sidebar toggle) live in the top tab strip without duplicating a
- * second header bar underneath.
+ * workspace context menu, session token metrics menu, right-sidebar toggle) live in the top tab
+ * strip without duplicating a second header bar underneath.
  */
 export function useShellStageActions() {
   function register(handle: ShellStageActionsHandle): () => void {

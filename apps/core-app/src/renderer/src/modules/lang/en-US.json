@@ -2820,6 +2820,45 @@
       "compactions": "Context compactions",
       "noTurn": "No reply yet. Send a message and the provider, model and usage for the turn appear here."
     },
+    "header": {
+      "workspaceContext": {
+        "trigger": "Workspace context and actions",
+        "localWorkspace": "Local workspace",
+        "openInFinder": "Show in file manager",
+        "openInFolderFailed": "Failed to open workspace folder",
+        "openInEditor": "Open in {editor}",
+        "openInEditorFailed": "Failed to open workspace in editor",
+        "chooseEditor": "Choose editor",
+        "editorNotInstalled": "Not installed",
+        "addProjectScript": "Add project script",
+        "scriptsDetected": "{count} detected",
+        "runScript": "Run",
+        "scriptStarted": "Started \"{name}\" in terminal",
+        "scriptNamePlaceholder": "Script name (optional)",
+        "scriptCommandPlaceholder": "Command (e.g. pnpm dev)",
+        "addScriptSubmit": "Add",
+        "worktreeBadge": "worktree",
+        "detachedHead": "Detached HEAD",
+        "dirtyFiles": "{count} modified",
+        "showMoreCommits": "Show {count} more",
+        "hideMoreCommits": "Hide {count} more",
+        "notGitRepoHint": "This workspace is not a Git repository yet.",
+        "initGit": "Initialize Git",
+        "initGitPending": "Initializing Git…",
+        "initGitSuccess": "Initialized Git repository",
+        "initGitFailed": "Failed to initialize Git repository",
+        "noFolder": "No workspace folder bound to this conversation.",
+        "loadFailed": "Failed to inspect workspace context.",
+        "retry": "Retry",
+        "contextLabel": "Context"
+      },
+      "sessionMetrics": {
+        "trigger": "Session token totals and turn metrics",
+        "noCalls": "No model calls yet",
+        "emptyTitle": "No reply yet",
+        "runtime": "Runtime"
+      }
+    },
     "preview": {
       "artifacts": "Outputs",
       "toolCalls": "Work log",

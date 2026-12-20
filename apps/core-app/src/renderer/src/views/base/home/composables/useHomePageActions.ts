@@ -1,3 +1,4 @@
+import type { TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
 import type { CodeRunPayload } from '@talex-touch/tuffex-ai/code-stream'
 import type {
   WorkspaceQueueDeliveryMode,
@@ -7,10 +8,7 @@ import type { ComputedRef, Ref } from 'vue'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
 import type { TdsCanvasDeferredNotesReadyPayload } from '~/components/tds-canvas/types'
 import type { UseAgentWorkspaceReturn } from '~/modules/conversation/useAgentWorkspace'
-import type {
-  ConversationMessage,
-  ConversationTurnMeta
-} from '~/modules/conversation/useHomeConversation'
+import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import type { BrowserPageCapturePayload } from '../preview/HomeSideBrowserPane.vue'
 import { nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -35,7 +33,14 @@ export interface UseHomePageActionsOptions {
   workspace: UseAgentWorkspaceReturn
   reportSubmitError: (error: unknown) => void
   panelOpen: Ref<boolean>
-  lastTurn: ComputedRef<ConversationTurnMeta | undefined>
+  projectName: ComputedRef<string | undefined>
+  sessionMetrics: ComputedRef<TxAiTurnMetrics | undefined>
+  lastTurnMetrics: ComputedRef<TxAiTurnMetrics | undefined>
+  contextOccupancyTokens: ComputedRef<number>
+  contextWindowTokens: ComputedRef<number>
+  contextShare: ComputedRef<number | null>
+  runtimeLabel: ComputedRef<string | undefined>
+  modelLabel: ComputedRef<string | undefined>
   messages: Ref<ConversationMessage[]>
   hasHistory: ComputedRef<boolean>
   branching: Ref<boolean>
@@ -177,9 +182,24 @@ export function useHomePageActions(options: UseHomePageActionsOptions) {
         togglePanel: () => {
           options.panelOpen.value = !options.panelOpen.value
         },
-        showTurnInfo: () => true,
-        getTurn: () => options.lastTurn.value,
-        getMessageCount: () => options.messages.value.length,
+        showHeaderMenus: () => true,
+        getWorkspaceContext: () => ({
+          cwd: options.effectiveWorkspaceRoot.value,
+          conversationId: options.conversationId.value,
+          projectName: options.projectName.value,
+          contextOccupancyTokens: options.contextOccupancyTokens.value,
+          contextWindowTokens: options.contextWindowTokens.value,
+          contextShare: options.contextShare.value,
+          runtimeLabel: options.runtimeLabel.value,
+          modelLabel: options.modelLabel.value
+        }),
+        getSessionMetrics: () => ({
+          sessionMetrics: options.sessionMetrics.value,
+          lastTurnMetrics: options.lastTurnMetrics.value,
+          messageCount: options.messages.value.length,
+          runtimeLabel: options.runtimeLabel.value,
+          modelLabel: options.modelLabel.value
+        }),
         canBranch: () =>
           options.hasHistory.value && !options.workspace.busy.value && !options.branching.value,
         isBranching: () => options.branching.value,

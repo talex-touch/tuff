@@ -1,10 +1,11 @@
 <script lang="ts" name="HomeTopBar" setup>
-import type { ConversationTurnMeta } from '~/modules/conversation/useHomeConversation'
+import type { TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
 import { useI18n } from 'vue-i18n'
 import MetaHintBadge from '~/components/shell/MetaHintBadge.vue'
 import ShellAccountAvatar from '~/components/shell/ShellAccountAvatar.vue'
 import { vTdsLiveAnimation } from '~/modules/style/live-animation-clock'
-import HomeTurnInfoMenu from './HomeTurnInfoMenu.vue'
+import HomeSessionMetricsMenu from './HomeSessionMetricsMenu.vue'
+import HomeWorkspaceContextMenu from './HomeWorkspaceContextMenu.vue'
 
 /**
  * The conversation top bar, from artboards `JVvAr` / `lbZ9a` (untitled) and `LI40e` / `zdhVu`
@@ -17,11 +18,21 @@ const props = defineProps<{
   title?: string
   /** Whether the right panel is open, so the toggle can describe what it will do. */
   panelOpen?: boolean
-  /** Metadata of the last settled turn, read by the `⋯` float panel. */
-  turn?: ConversationTurnMeta
+  /** Aggregated session-level turn metrics for Icon 2. */
+  sessionMetrics?: TxAiTurnMetrics
+  /** Metadata of the last settled turn (with localized reasoning) for Icon 2. */
+  lastTurnMetrics?: TxAiTurnMetrics
   messageCount: number
+  conversationId?: string | null
   projectName?: string
   projectPath?: string
+  /** Effective workspace cwd (falls back to projectPath when absent). */
+  workspaceCwd?: string
+  contextOccupancyTokens?: number
+  contextWindowTokens?: number
+  contextShare?: number | null
+  runtimeLabel?: string
+  modelLabel?: string
   /** The thread has history and Main is idle: it can be branched whole. */
   canBranch?: boolean
   branching?: boolean
@@ -77,22 +88,57 @@ const { t } = useI18n()
           :class="props.branching ? 'i-ri-loader-4-line HomeTopBar-Spin' : 'i-ri-git-branch-line'"
         />
       </button>
-      <!-- The bar is a drag region; the button and the panel it opens must stay clickable. -->
+      <!-- The bar is a drag region; the dual icon triggers and panels must stay clickable. -->
       <div class="HomeTopBar-MenuSlot">
-        <HomeTurnInfoMenu :turn="props.turn" :message-count="props.messageCount">
+        <HomeWorkspaceContextMenu
+          :cwd="props.workspaceCwd || props.projectPath"
+          :conversation-id="props.conversationId"
+          :project-name="props.projectName"
+          :context-occupancy-tokens="props.contextOccupancyTokens"
+          :context-window-tokens="props.contextWindowTokens"
+          :context-share="props.contextShare"
+          :runtime-label="props.runtimeLabel"
+          :model-label="props.modelLabel"
+        >
           <template #trigger="{ open }">
             <button
               class="HomeTopBar-IconBtn"
+              :class="{ 'is-active': open }"
               type="button"
               aria-haspopup="menu"
               :aria-expanded="open"
-              :aria-label="t('home.moreActions')"
-              :title="t('home.moreActions')"
+              :aria-label="t('home.header.workspaceContext.trigger')"
+              :title="t('home.header.workspaceContext.trigger')"
+              data-testid="topbar-workspace-context-btn"
             >
-              <span class="i-ri-more-line" />
+              <span class="i-ri-article-line" aria-hidden="true" />
             </button>
           </template>
-        </HomeTurnInfoMenu>
+        </HomeWorkspaceContextMenu>
+      </div>
+      <div class="HomeTopBar-MenuSlot">
+        <HomeSessionMetricsMenu
+          :session-metrics="props.sessionMetrics"
+          :last-turn-metrics="props.lastTurnMetrics"
+          :message-count="props.messageCount"
+          :runtime-label="props.runtimeLabel"
+          :model-label="props.modelLabel"
+        >
+          <template #trigger="{ open }">
+            <button
+              class="HomeTopBar-IconBtn"
+              :class="{ 'is-active': open }"
+              type="button"
+              aria-haspopup="menu"
+              :aria-expanded="open"
+              :aria-label="t('home.header.sessionMetrics.trigger')"
+              :title="t('home.header.sessionMetrics.trigger')"
+              data-testid="topbar-session-metrics-btn"
+            >
+              <span class="i-ri-bar-chart-box-line" aria-hidden="true" />
+            </button>
+          </template>
+        </HomeSessionMetricsMenu>
       </div>
       <!-- The unified Tuff account / Chrome profiles entry. It closes itself when Home deactivates. -->
       <ShellAccountAvatar />
@@ -219,9 +265,15 @@ const { t } = useI18n()
   cursor: pointer;
   -webkit-app-region: no-drag;
 
-  &:hover:not(:disabled) {
+  &:hover:not(:disabled),
+  &.is-active {
     background: var(--shell-surface-2);
     color: var(--shell-text-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
   }
 
   &:disabled {

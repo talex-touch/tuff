@@ -1,4 +1,9 @@
 import type {
+  WorkspaceContextCommitEntry,
+  WorkspaceContextGitInfo,
+  WorkspaceContextSnapshot,
+  WorkspaceEditorId,
+  WorkspaceEditorInfo,
   WorkspaceGitAuthorAvatar,
   WorkspaceGitBranchEntry,
   WorkspaceGitBranchesResult,
@@ -27,11 +32,16 @@ import type {
   WorkspaceGitSetUpstreamRequest,
   WorkspaceGitStageRequest,
   WorkspaceGitStatusResult,
-  WorkspaceGitTarget
+  WorkspaceGitTarget,
+  WorkspaceOpenInEditorRequest,
+  WorkspaceOpenInEditorResult,
+  WorkspaceProjectScript
 } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { peekConversationWorkspaceRoot } from '../local-ai-cli/workspace-root'
@@ -47,6 +57,131 @@ const DIFF_MAX_BYTES = 512 * 1024
 const BINARY_SNIFF_BYTES = 8192
 const DEFAULT_LOG_LIMIT = 40
 const MAX_LOG_LIMIT = 100
+const PACKAGE_JSON_MAX_BYTES = 256 * 1024
+const MAX_PROJECT_SCRIPTS = 12
+const CONTEXT_RECENT_COMMITS_LIMIT = 6
+const EDITOR_LAUNCH_TIMEOUT_MS = 10_000
+const EDITOR_DETACH_SETTLE_MS = 1_500
+const SAFE_SCRIPT_NAME_RE = /^[a-zA-Z0-9:._/@-]+$/
+
+/** Directory bundle suffixes that macOS treats as launchable packages rather than plain folders. */
+const LAUNCHABLE_BUNDLE_EXTENSIONS = new Set([
+  'app',
+  'workflow',
+  'action',
+  'pkg',
+  'mpkg',
+  'scptd',
+  'prefpane',
+  'bundle',
+  'plugin'
+])
+
+interface WorkspaceEditorSpec {
+  id: WorkspaceEditorId
+  label: string
+  macAppNames: readonly string[]
+  cliBinaries: readonly string[]
+  winRelPaths: readonly string[]
+}
+
+const WORKSPACE_EDITOR_SPECS: readonly WorkspaceEditorSpec[] = [
+  {
+    id: 'zed',
+    label: 'Zed',
+    macAppNames: ['Zed', 'Zed Preview'],
+    cliBinaries: ['zed'],
+    winRelPaths: ['Programs\\Zed\\Zed.exe']
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    macAppNames: ['Cursor'],
+    cliBinaries: ['cursor'],
+    winRelPaths: ['Programs\\cursor\\Cursor.exe', 'Programs\\Cursor\\Cursor.exe']
+  },
+  {
+    id: 'vscode',
+    label: 'VS Code',
+    macAppNames: ['Visual Studio Code', 'Visual Studio Code - Insiders'],
+    cliBinaries: ['code'],
+    winRelPaths: ['Programs\\Microsoft VS Code\\Code.exe', 'Microsoft VS Code\\Code.exe']
+  },
+  {
+    id: 'trae',
+    label: 'Trae',
+    macAppNames: ['Trae'],
+    cliBinaries: ['trae'],
+    winRelPaths: ['Programs\\Trae\\Trae.exe', 'Trae\\Trae.exe']
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity',
+    macAppNames: ['Antigravity'],
+    cliBinaries: ['agy', 'antigravity'],
+    winRelPaths: ['Programs\\Antigravity\\Antigravity.exe', 'Antigravity\\Antigravity.exe']
+  },
+  {
+    id: 'windsurf',
+    label: 'Windsurf',
+    macAppNames: ['Windsurf'],
+    cliBinaries: ['windsurf'],
+    winRelPaths: ['Programs\\Windsurf\\Windsurf.exe', 'Windsurf\\Windsurf.exe']
+  },
+  {
+    id: 'webstorm',
+    label: 'WebStorm',
+    macAppNames: ['WebStorm'],
+    cliBinaries: ['webstorm', 'webstorm64'],
+    winRelPaths: [
+      'Programs\\WebStorm\\bin\\webstorm64.exe',
+      'JetBrains\\WebStorm\\bin\\webstorm64.exe'
+    ]
+  }
+]
+
+const ALLOWED_EDITORS = new Map<WorkspaceEditorId, WorkspaceEditorSpec>(
+  WORKSPACE_EDITOR_SPECS.map((spec) => [spec.id, spec])
+)
+
+const PRIMARY_SCRIPT_ORDER = [
+  'dev',
+  'start',
+  'serve',
+  'build',
+  'test',
+  'check',
+  'typecheck',
+  'lint',
+  'format',
+  'preview',
+  'watch',
+  'clean'
+] as const
+
+const SECONDARY_SCRIPT_TOKENS = [
+  'dev',
+  'check',
+  'test',
+  'build',
+  'lint',
+  'typecheck',
+  'format',
+  'start'
+] as const
+
+export interface WorkspaceEditorRuntimeOptions {
+  platform?: NodeJS.Platform
+  homedir?: () => string
+  hostname?: () => string
+  env?: NodeJS.ProcessEnv
+  pathExists?: (targetPath: string, executable?: boolean) => Promise<boolean>
+  execLauncher?: (
+    file: string,
+    args: string[],
+    options: { windowsHide: boolean; timeout: number }
+  ) => Promise<{ ok: boolean; error?: string }>
+}
 
 interface GitExecResult {
   stdout: string
@@ -118,7 +253,7 @@ async function runGit(
   }
 }
 
-async function resolveTargetCwd(target: WorkspaceGitTarget): Promise<string | null> {
+async function resolveRawTargetPath(target: WorkspaceGitTarget): Promise<string | null> {
   let candidate = target.cwd?.trim()
   if (!candidate && target.conversationId?.trim()) {
     const conversation = await getConversation(target.conversationId.trim())
@@ -130,12 +265,29 @@ async function resolveTargetCwd(target: WorkspaceGitTarget): Promise<string | nu
       candidate = await peekConversationWorkspaceRoot(target.conversationId.trim())
     }
   }
-  if (!candidate) return null
+  if (!candidate || candidate.includes('\0')) return null
+  return path.resolve(candidate)
+}
 
-  const resolved = path.resolve(candidate)
+async function resolveTargetCwd(target: WorkspaceGitTarget): Promise<string | null> {
+  const resolved = await resolveRawTargetPath(target)
+  if (!resolved) return null
+
   try {
     const stat = await fs.stat(resolved)
     return stat.isDirectory() ? resolved : path.dirname(resolved)
+  } catch {
+    return null
+  }
+}
+
+async function resolveTargetDirectory(target: WorkspaceGitTarget): Promise<string | null> {
+  const resolved = await resolveRawTargetPath(target)
+  if (!resolved) return null
+
+  try {
+    const stat = await fs.stat(resolved)
+    return stat.isDirectory() ? resolved : null
   } catch {
     return null
   }
@@ -2282,4 +2434,719 @@ export async function pushWorkspaceGit(
 
   const status = await readStatusForRepo(ctx)
   return { ok: true, summary: res.stderr.trim() || res.stdout.trim() || 'Pushed', status }
+}
+
+function isLaunchableBundleDir(targetPath: string): boolean {
+  const ext = path.extname(targetPath).replace(/^\./, '').toLowerCase()
+  return Boolean(ext && LAUNCHABLE_BUNDLE_EXTENSIONS.has(ext))
+}
+
+function normalizeComparablePath(targetPath: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' ? targetPath.toLowerCase() : targetPath
+}
+
+export function extractCommitPrNumber(subject: string): number | undefined {
+  const match = /\(#(\d+)\)/.exec(subject) ?? /\bMerge pull request #(\d+)\b/i.exec(subject)
+  if (!match?.[1]) return undefined
+  const parsed = Number.parseInt(match[1], 10)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+}
+
+async function defaultPathExists(targetPath: string, executable = false): Promise<boolean> {
+  try {
+    const stat = await fs.stat(targetPath)
+    if (!executable) {
+      return stat.isDirectory() || stat.isFile()
+    }
+    if (!stat.isFile()) return false
+    if (process.platform !== 'win32') {
+      await fs.access(targetPath, fsConstants.X_OK)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function getSearchPathDirs(
+  platform: NodeJS.Platform,
+  homeDir: string,
+  env: NodeJS.ProcessEnv
+): string[] {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+  const delimiter = platform === 'win32' ? ';' : ':'
+  const rawPath = env.PATH ?? env.Path ?? ''
+  const dirs: string[] = []
+  const seen = new Set<string>()
+
+  const pushDir = (dir: string | undefined): void => {
+    const trimmed = dir?.trim()
+    if (!trimmed) return
+    const key = normalizeComparablePath(trimmed, platform)
+    if (seen.has(key)) return
+    seen.add(key)
+    dirs.push(trimmed)
+  }
+
+  for (const segment of rawPath.split(delimiter)) {
+    pushDir(segment)
+  }
+
+  if (platform === 'darwin') {
+    pushDir('/opt/homebrew/bin')
+    pushDir('/usr/local/bin')
+    pushDir(pathApi.join(homeDir, '.local', 'bin'))
+  } else if (platform !== 'win32') {
+    pushDir('/usr/local/bin')
+    pushDir('/usr/bin')
+    pushDir(pathApi.join(homeDir, '.local', 'bin'))
+    pushDir('/snap/bin')
+  }
+
+  return dirs
+}
+
+async function findMacEditorAppName(
+  spec: WorkspaceEditorSpec,
+  homeDir: string,
+  pathExists: (targetPath: string, executable?: boolean) => Promise<boolean>
+): Promise<string | null> {
+  for (const appName of spec.macAppNames) {
+    const candidates = [
+      path.posix.join('/Applications', `${appName}.app`),
+      path.posix.join(homeDir, 'Applications', `${appName}.app`),
+      path.posix.join(homeDir, 'Applications', 'JetBrains Toolbox', `${appName}.app`)
+    ]
+    for (const candidate of candidates) {
+      try {
+        if (await pathExists(candidate, false)) {
+          return appName
+        }
+      } catch {
+        // Ignore probe failures for individual candidate paths.
+      }
+    }
+  }
+  return null
+}
+
+async function findEditorCliExecutable(
+  spec: WorkspaceEditorSpec,
+  platform: NodeJS.Platform,
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  pathExists: (targetPath: string, executable?: boolean) => Promise<boolean>
+): Promise<string | null> {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix
+
+  if (platform === 'win32') {
+    const roots = [env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)']].filter(
+      (value): value is string => Boolean(value && value.trim())
+    )
+    for (const root of roots) {
+      for (const relPath of spec.winRelPaths) {
+        const candidate = pathApi.join(root.trim(), relPath)
+        try {
+          if (await pathExists(candidate, true)) {
+            return candidate
+          }
+        } catch {
+          // Ignore probe failures.
+        }
+      }
+    }
+  }
+
+  const dirs = getSearchPathDirs(platform, homeDir, env)
+  const binNames =
+    platform === 'win32'
+      ? spec.cliBinaries.map((bin) => (bin.toLowerCase().endsWith('.exe') ? bin : `${bin}.exe`))
+      : spec.cliBinaries
+
+  for (const dir of dirs) {
+    for (const binName of binNames) {
+      const candidate = pathApi.join(dir, binName)
+      try {
+        if (await pathExists(candidate, true)) {
+          return candidate
+        }
+      } catch {
+        // Ignore probe failures.
+      }
+    }
+  }
+
+  return null
+}
+
+async function probeWorkspaceEditor(
+  spec: WorkspaceEditorSpec,
+  options: WorkspaceEditorRuntimeOptions = {}
+): Promise<{ installed: boolean; macAppName: string | null; cliExecutable: string | null }> {
+  const platform = options.platform ?? process.platform
+  const homeDir = (options.homedir ?? os.homedir)()
+  const env = options.env ?? process.env
+  const pathExists = options.pathExists ?? defaultPathExists
+
+  try {
+    if (platform === 'darwin') {
+      const macAppName = await findMacEditorAppName(spec, homeDir, pathExists)
+      if (macAppName) {
+        return { installed: true, macAppName, cliExecutable: null }
+      }
+      const cliExecutable = await findEditorCliExecutable(spec, platform, homeDir, env, pathExists)
+      return {
+        installed: Boolean(cliExecutable),
+        macAppName: null,
+        cliExecutable
+      }
+    }
+
+    const cliExecutable = await findEditorCliExecutable(spec, platform, homeDir, env, pathExists)
+    return {
+      installed: Boolean(cliExecutable),
+      macAppName: null,
+      cliExecutable
+    }
+  } catch {
+    return { installed: false, macAppName: null, cliExecutable: null }
+  }
+}
+
+export async function detectInstalledWorkspaceEditors(
+  options: WorkspaceEditorRuntimeOptions = {}
+): Promise<WorkspaceEditorInfo[]> {
+  const probed = await Promise.all(
+    WORKSPACE_EDITOR_SPECS.map(async (spec) => {
+      const result = await probeWorkspaceEditor(spec, options)
+      return {
+        id: spec.id,
+        label: spec.label,
+        installed: result.installed
+      } satisfies WorkspaceEditorInfo
+    })
+  )
+
+  const installed: WorkspaceEditorInfo[] = []
+  const uninstalled: WorkspaceEditorInfo[] = []
+  for (const editor of probed) {
+    if (editor.installed) {
+      installed.push(editor)
+    } else {
+      uninstalled.push(editor)
+    }
+  }
+  return [...installed, ...uninstalled]
+}
+
+function getScriptPriority(name: string): number {
+  const lower = name.toLowerCase()
+  const exactIdx = PRIMARY_SCRIPT_ORDER.indexOf(lower as (typeof PRIMARY_SCRIPT_ORDER)[number])
+  if (exactIdx >= 0) return exactIdx
+
+  const segments = lower.split(/[:._/-]+/).filter(Boolean)
+  for (let i = 0; i < SECONDARY_SCRIPT_TOKENS.length; i += 1) {
+    if (segments.includes(SECONDARY_SCRIPT_TOKENS[i]!)) {
+      return 100 + i
+    }
+  }
+  return 200
+}
+
+async function isRegularFile(targetPath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(targetPath)
+    return stat.isFile()
+  } catch {
+    return false
+  }
+}
+
+async function detectPackageManager(cwd: string): Promise<'pnpm' | 'yarn' | 'bun' | 'npm'> {
+  if (await isRegularFile(path.join(cwd, 'pnpm-lock.yaml'))) return 'pnpm'
+  if (await isRegularFile(path.join(cwd, 'yarn.lock'))) return 'yarn'
+  if (
+    (await isRegularFile(path.join(cwd, 'bun.lock'))) ||
+    (await isRegularFile(path.join(cwd, 'bun.lockb')))
+  ) {
+    return 'bun'
+  }
+  return 'npm'
+}
+
+async function readWorkspaceProjectScripts(cwd: string): Promise<WorkspaceProjectScript[]> {
+  const pkgPath = path.join(cwd, 'package.json')
+  let handle: fs.FileHandle | null = null
+  let rawJson: string
+  try {
+    handle = await fs.open(pkgPath, 'r')
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size <= 0 || stat.size > PACKAGE_JSON_MAX_BYTES) {
+      return []
+    }
+    const buffer = Buffer.alloc(stat.size)
+    let offset = 0
+    while (offset < stat.size) {
+      const { bytesRead } = await handle.read(buffer, offset, stat.size - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    rawJson = buffer.subarray(0, offset).toString('utf8')
+  } catch {
+    return []
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    return []
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return []
+  }
+  const scriptsField = (parsed as Record<string, unknown>).scripts
+  if (!scriptsField || typeof scriptsField !== 'object' || Array.isArray(scriptsField)) {
+    return []
+  }
+
+  const pm = await detectPackageManager(cwd)
+  const candidates: Array<{ name: string; index: number; priority: number }> = []
+  let idx = 0
+  for (const [name, value] of Object.entries(scriptsField as Record<string, unknown>)) {
+    idx += 1
+    if (typeof value !== 'string' || !value.trim()) continue
+    if (!SAFE_SCRIPT_NAME_RE.test(name) || name.startsWith('-')) continue
+    candidates.push({
+      name,
+      index: idx,
+      priority: getScriptPriority(name)
+    })
+  }
+
+  candidates.sort((a, b) => a.priority - b.priority || a.index - b.index)
+
+  return candidates.slice(0, MAX_PROJECT_SCRIPTS).map(({ name }) => ({
+    name,
+    command: pm === 'npm' ? `npm run ${name}` : `${pm} ${name}`,
+    source: 'package.json'
+  }))
+}
+
+async function detectIsGitWorktree(cwd: string, repoRoot?: string): Promise<boolean> {
+  const probe = await runGit(cwd, ['rev-parse', '--git-dir', '--git-common-dir'])
+  if (probe.exitCode === 0) {
+    const lines = probe.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    if (lines.length >= 2) {
+      const resolvedGitDir = path.resolve(cwd, lines[0]!)
+      const resolvedCommonDir = path.resolve(cwd, lines[1]!)
+      const [realGitDir, realCommonDir] = await Promise.all([
+        fs.realpath(resolvedGitDir).catch(() => resolvedGitDir),
+        fs.realpath(resolvedCommonDir).catch(() => resolvedCommonDir)
+      ])
+      return (
+        normalizeComparablePath(realGitDir, process.platform) !==
+        normalizeComparablePath(realCommonDir, process.platform)
+      )
+    }
+  }
+
+  if (repoRoot) {
+    try {
+      const dotGitStat = await fs.lstat(path.join(repoRoot, '.git'))
+      return dotGitStat.isFile()
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+async function resolvePrimaryRemoteWebUrl(repoRoot: string): Promise<string | undefined> {
+  const remotesRes = await runGit(repoRoot, ['remote', '-v'])
+  if (remotesRes.exitCode !== 0 || !remotesRes.stdout.trim()) return undefined
+  const remotes = parseRemotesOutput(remotesRes.stdout)
+  const originRemote = remotes.find((remote) => remote.name === 'origin' && Boolean(remote.webUrl))
+  if (originRemote?.webUrl) return originRemote.webUrl
+  return remotes.find((remote) => Boolean(remote.webUrl))?.webUrl
+}
+
+async function runDefaultExecLauncher(
+  file: string,
+  args: string[],
+  options: { windowsHide: boolean; timeout: number }
+): Promise<{ ok: boolean; error?: string }> {
+  if (file === 'open' || file === '/usr/bin/open') {
+    try {
+      await execFileAsync(file, args, {
+        windowsHide: options.windowsHide,
+        timeout: options.timeout,
+        encoding: 'utf8'
+      })
+      return { ok: true }
+    } catch (error) {
+      const err = error as NodeJS.ErrnoException & { stderr?: string | Buffer }
+      const stderr =
+        typeof err.stderr === 'string' ? err.stderr : (err.stderr?.toString('utf8') ?? '')
+      return {
+        ok: false,
+        error: stderr.trim() || err.message || 'Failed to launch editor'
+      }
+    }
+  }
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (result: { ok: boolean; error?: string }): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(settleTimer)
+      resolve(result)
+    }
+
+    const child = execFile(file, args, {
+      windowsHide: options.windowsHide
+    })
+
+    let stderr = ''
+    child.stdout?.resume()
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 2048) {
+        stderr += String(chunk)
+      }
+    })
+
+    child.once('error', (err) => {
+      finish({ ok: false, error: err.message || 'Failed to launch editor' })
+    })
+
+    child.once('exit', (code) => {
+      if (code === 0) {
+        finish({ ok: true })
+      } else {
+        finish({
+          ok: false,
+          error: stderr.trim() || `Editor exited with code ${String(code ?? 'unknown')}`
+        })
+      }
+    })
+
+    // Detach long-lived GUI editor processes once startup succeeds without error.
+    const settleTimer = setTimeout(
+      () => {
+        ;(child.stdout as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.()
+        ;(child.stderr as (NodeJS.ReadableStream & { unref?: () => void }) | null)?.unref?.()
+        child.unref()
+        finish({ ok: true })
+      },
+      Math.min(options.timeout, EDITOR_DETACH_SETTLE_MS)
+    )
+  })
+}
+
+export async function initWorkspaceGitRepo(
+  target: WorkspaceGitTarget
+): Promise<WorkspaceGitMutationResult> {
+  const cwd = await resolveTargetDirectory(target)
+  if (!cwd) {
+    return {
+      ok: false,
+      error: 'Workspace directory not found'
+    }
+  }
+
+  const probe = await runGit(cwd, ['rev-parse', '--is-inside-work-tree'])
+  if (probe.missingBinary) {
+    return {
+      ok: false,
+      error: 'Git is not installed on this machine'
+    }
+  }
+  if (probe.exitCode === 0 && probe.stdout.trim() === 'true') {
+    const status = await readWorkspaceGitStatus({ cwd })
+    return {
+      ok: true,
+      summary: 'Repository already initialized',
+      status
+    }
+  }
+
+  const initRes = await runGit(cwd, ['init'])
+  if (initRes.missingBinary) {
+    return {
+      ok: false,
+      error: 'Git is not installed on this machine'
+    }
+  }
+  if (initRes.exitCode !== 0) {
+    return {
+      ok: false,
+      error: initRes.stderr.trim() || initRes.stdout.trim() || 'Failed to initialize Git repository'
+    }
+  }
+
+  const status = await readWorkspaceGitStatus({ cwd })
+  return {
+    ok: true,
+    summary: 'Initialized Git repository',
+    status
+  }
+}
+
+export async function readWorkspaceContextSnapshot(
+  target: WorkspaceGitTarget,
+  options: WorkspaceEditorRuntimeOptions = {}
+): Promise<WorkspaceContextSnapshot> {
+  const hostLabel =
+    (options.hostname ?? os.hostname)()
+      .replace(/\.local$/i, '')
+      .trim() || 'Local'
+  const [cwd, editors] = await Promise.all([
+    resolveTargetCwd(target),
+    detectInstalledWorkspaceEditors(options)
+  ])
+
+  if (!cwd) {
+    return {
+      ok: true,
+      hostLabel,
+      editors,
+      scripts: [],
+      git: {
+        available: true,
+        isRepo: false,
+        branch: '',
+        detached: false,
+        ahead: 0,
+        behind: 0,
+        dirtyCount: 0,
+        isWorktree: false,
+        recentCommits: []
+      }
+    }
+  }
+
+  const [scripts, status] = await Promise.all([
+    readWorkspaceProjectScripts(cwd),
+    readWorkspaceGitStatus({ cwd })
+  ])
+
+  if (!status.available || !status.isRepo) {
+    const git: WorkspaceContextGitInfo = {
+      available: status.available,
+      isRepo: false,
+      branch: '',
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      dirtyCount: 0,
+      isWorktree: false,
+      recentCommits: [],
+      ...(status.error ? { error: status.error } : {})
+    }
+    return {
+      ok: true,
+      hostLabel,
+      cwd,
+      editors,
+      scripts,
+      git
+    }
+  }
+
+  const repoRoot = status.repoRoot || cwd
+  const [isWorktree, logResult, repoWebUrl] = await Promise.all([
+    detectIsGitWorktree(cwd, status.repoRoot),
+    readWorkspaceGitLog({ cwd, limit: CONTEXT_RECENT_COMMITS_LIMIT }),
+    resolvePrimaryRemoteWebUrl(repoRoot)
+  ])
+
+  const recentCommits: WorkspaceContextCommitEntry[] = logResult.commits.map((commit) => {
+    const prNumber = extractCommitPrNumber(commit.subject)
+    return {
+      hash: commit.hash,
+      shortHash: commit.shortHash,
+      subject: commit.subject,
+      relativeDate: commit.relativeDate,
+      refs: commit.refs,
+      ...(prNumber !== undefined ? { prNumber } : {})
+    }
+  })
+
+  const dirtyCount =
+    status.stagedCount + status.unstagedCount + status.untrackedCount + status.conflictedCount
+
+  const git: WorkspaceContextGitInfo = {
+    available: status.available,
+    isRepo: status.isRepo,
+    ...(status.repoRoot ? { repoRoot: status.repoRoot } : {}),
+    branch: status.branch,
+    detached: status.detached,
+    ...(status.headShortOid ? { headShortOid: status.headShortOid } : {}),
+    ahead: status.ahead,
+    behind: status.behind,
+    dirtyCount,
+    isWorktree,
+    ...(repoWebUrl ? { repoWebUrl } : {}),
+    recentCommits,
+    ...(status.error ? { error: status.error } : {})
+  }
+
+  return {
+    ok: true,
+    hostLabel,
+    cwd,
+    editors,
+    scripts,
+    git
+  }
+}
+
+export async function openWorkspaceInEditor(
+  request: WorkspaceOpenInEditorRequest,
+  options: WorkspaceEditorRuntimeOptions = {}
+): Promise<WorkspaceOpenInEditorResult> {
+  const editorId = request?.editorId
+  const spec = typeof editorId === 'string' ? ALLOWED_EDITORS.get(editorId) : undefined
+  if (!spec) {
+    return {
+      ok: false,
+      editorId,
+      error: `Unsupported editor: ${String(editorId ?? '')}`
+    }
+  }
+
+  const candidate = await resolveRawTargetPath(request)
+  if (!candidate) {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: 'Workspace directory not found'
+    }
+  }
+
+  let realCwd: string
+  try {
+    realCwd = await fs.realpath(candidate)
+  } catch {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: 'Workspace directory not found'
+    }
+  }
+
+  let stat: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    stat = await fs.stat(realCwd)
+  } catch {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: 'Workspace directory not found'
+    }
+  }
+
+  if (!stat.isDirectory()) {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: 'Target path is not a directory'
+    }
+  }
+
+  if (isLaunchableBundleDir(realCwd) || isLaunchableBundleDir(candidate)) {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: 'Refused to open package bundle as workspace directory'
+    }
+  }
+
+  const platform = options.platform ?? process.platform
+  const homeDir = (options.homedir ?? os.homedir)()
+  const env = options.env ?? process.env
+  const pathExists = options.pathExists ?? defaultPathExists
+  const execLauncher = options.execLauncher ?? runDefaultExecLauncher
+  const launchOpts = { windowsHide: true, timeout: EDITOR_LAUNCH_TIMEOUT_MS }
+
+  if (platform === 'darwin') {
+    const detectedAppName = await findMacEditorAppName(spec, homeDir, pathExists)
+    if (detectedAppName) {
+      const openResult = await execLauncher(
+        'open',
+        ['-a', detectedAppName, '--', realCwd],
+        launchOpts
+      )
+      if (openResult.ok) {
+        return { ok: true, editorId: spec.id }
+      }
+      const cliFallback = await findEditorCliExecutable(spec, platform, homeDir, env, pathExists)
+      if (cliFallback) {
+        const cliResult = await execLauncher(cliFallback, [realCwd], launchOpts)
+        if (cliResult.ok) {
+          return { ok: true, editorId: spec.id }
+        }
+        return {
+          ok: false,
+          editorId: spec.id,
+          error: cliResult.error || openResult.error || `Failed to open ${spec.label}`
+        }
+      }
+      return {
+        ok: false,
+        editorId: spec.id,
+        error: openResult.error || `Failed to open ${spec.label}`
+      }
+    }
+
+    const cliExecutable = await findEditorCliExecutable(spec, platform, homeDir, env, pathExists)
+    if (cliExecutable) {
+      const cliResult = await execLauncher(cliExecutable, [realCwd], launchOpts)
+      return cliResult.ok
+        ? { ok: true, editorId: spec.id }
+        : {
+            ok: false,
+            editorId: spec.id,
+            error: cliResult.error || `Failed to open ${spec.label}`
+          }
+    }
+
+    const fallbackAppName = spec.macAppNames[0]!
+    const openResult = await execLauncher(
+      'open',
+      ['-a', fallbackAppName, '--', realCwd],
+      launchOpts
+    )
+    return openResult.ok
+      ? { ok: true, editorId: spec.id }
+      : {
+          ok: false,
+          editorId: spec.id,
+          error: openResult.error || `${spec.label} is not installed`
+        }
+  }
+
+  const executable = await findEditorCliExecutable(spec, platform, homeDir, env, pathExists)
+  if (!executable) {
+    return {
+      ok: false,
+      editorId: spec.id,
+      error: `${spec.label} is not installed`
+    }
+  }
+
+  const launchResult = await execLauncher(executable, [realCwd], launchOpts)
+  return launchResult.ok
+    ? { ok: true, editorId: spec.id }
+    : {
+        ok: false,
+        editorId: spec.id,
+        error: launchResult.error || `Failed to open ${spec.label}`
+      }
 }

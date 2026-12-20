@@ -531,7 +531,7 @@ describe('HerdrConversationStage', () => {
     const { useShellStageActions } = await import('~/modules/layout/useShellStageActions')
     const stageActions = useShellStageActions().activeHandle.value
     expect(stageActions?.surface).toBe('herdr')
-    expect(stageActions?.showTurnInfo?.()).toBe(false)
+    expect(stageActions?.showHeaderMenus?.()).toBe(false)
     expect(stageActions?.isPanelOpen()).toBe(false)
     stageActions?.togglePanel()
     expect(stageActions?.isPanelOpen()).toBe(true)

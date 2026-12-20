@@ -9,6 +9,7 @@ import {
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
+import { buildTurnMetricsLabels } from './turn-metrics-labels'
 
 export interface MessagePartsOptions {
   /** Sends text as the next user turn; rejects when Main refuses it. */
@@ -254,30 +255,7 @@ export function useMessageParts(options: MessagePartsOptions) {
     speak: t('home.speak'),
     speakStop: t('home.speakStop'),
     branch: t('home.workspace.fork.fromHere'),
-    input: t('home.workspace.activity.metrics.input'),
-    output: t('home.workspace.activity.metrics.output'),
-    total: t('home.workspace.activity.metrics.total'),
-    latency: t('home.workspace.activity.metrics.latency'),
-    totalLatency: t('home.workspace.activity.metrics.totalLatency'),
-    ttft: t('home.workspace.activity.metrics.ttft'),
-    speed: t('home.workspace.activity.metrics.speed'),
-    model: t('home.workspace.activity.metrics.model'),
-    provider: t('home.panel.provider'),
-    reasoning: t('home.reasoning.label'),
-    coordinator: t('home.workspace.activity.metrics.coordinator'),
-    compactions: t('home.panel.compactions'),
-    cardTrigger: t('home.workspace.activity.metrics.cardTrigger'),
-    sessionTotalTab: t('home.workspace.activity.metrics.sessionTotalTab'),
-    currentMessageTab: t('home.workspace.activity.metrics.currentMessageTab'),
-    sessionTokens: t('home.workspace.activity.metrics.sessionTokens'),
-    messageTokens: t('home.workspace.activity.metrics.messageTokens'),
-    modelCalls: t('home.workspace.activity.metrics.modelCalls', { count: '{count}' }),
-    modelCallSingle: t('home.workspace.activity.metrics.modelCallSingle'),
-    cacheHitRate: t('home.workspace.activity.metrics.cacheHitRate'),
-    promptTokensLabel: t('home.workspace.activity.metrics.promptTokensLabel'),
-    cacheHit: t('home.workspace.activity.metrics.cacheHit'),
-    cacheWrite: t('home.workspace.activity.metrics.cacheWrite'),
-    moreParams: t('home.workspace.activity.metrics.moreParams')
+    ...buildTurnMetricsLabels(t)
   }))
 
   return {
