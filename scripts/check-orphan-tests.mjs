@@ -109,6 +109,11 @@ export const COVERAGE = [
     command: 'pnpm -C apps/tuffex-docs exec vitest run',
   },
   {
+    root: 'apps/tuff-mobile',
+    workflow: '.github/workflows/mobile-ci.yml',
+    command: 'pnpm -C apps/tuff-mobile run test',
+  },
+  {
     root: 'packages/test',
     workflow: '.github/workflows/ci.yml',
     command: 'pnpm -C "packages/test" exec vitest run',

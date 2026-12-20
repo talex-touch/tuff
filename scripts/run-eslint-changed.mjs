@@ -36,6 +36,7 @@ function collectWorkspaceDirectories() {
     'apps/tuff-web',
     'apps/nexus-console',
     'apps/tuffex-docs',
+    'apps/tuff-mobile',
   ]
   const workspaceParents = ['packages', 'plugins']
   const workspaces = []

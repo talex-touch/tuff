@@ -29,6 +29,7 @@ const WORKSPACE_FILTERS = [
   './apps/nexus-console',
   './apps/tuff-web',
   './apps/tuffex-docs',
+  './apps/tuff-mobile',
   './apps/tuff-analyse',
   './packages/*',
   './plugins/*',
