@@ -179,11 +179,12 @@ describe('credits summary block', () => {
     expect(bars[1]!.attributes('aria-label')).toBe('creditsSummary.teamUsed')
   })
 
-  it('renders signed-out state and error retry cleanly', async () => {
+  it('hides the block when signed out and renders error retry when signed in', async () => {
     creditsMock.isLoggedIn.value = false
     const signedOut = mount(CreditsSummaryBlock, { global: { stubs } })
     mounted.push(signedOut)
-    expect(signedOut.text()).toContain('creditsSummary.loginTitle')
+    expect(signedOut.find('section').exists()).toBe(false)
+    expect(signedOut.text()).toBe('')
 
     creditsMock.isLoggedIn.value = true
     creditsMock.hasSummary.value = false
