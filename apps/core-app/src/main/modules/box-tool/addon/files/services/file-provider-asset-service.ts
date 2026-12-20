@@ -1,3 +1,4 @@
+import fsSync from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
@@ -65,10 +66,15 @@ export interface FileProviderAssetServiceDeps {
 /** Bound this provider's optional extraction and persistence ownership. */
 const MAX_PENDING_ICON_EXTRACTIONS = 64
 const ICON_SHED_LOG_THROTTLE_MS = 30_000
+const MAX_EPHEMERAL_PATH_THUMBNAILS = 256
+
+type EphemeralPathThumbnailEntry = { status: 'generated'; path: string } | { status: 'unavailable' }
 
 export class FileProviderAssetService {
   private readonly pendingIconExtractions = new Set<number>()
   private readonly pendingThumbnailExtractions = new Set<number>()
+  private readonly ephemeralPathThumbnails = new Map<string, EphemeralPathThumbnailEntry>()
+  private readonly pendingPathThumbnails = new Map<string, Promise<Record<string, string> | null>>()
   private thumbnailTaskRunning = false
   private shedIconExtractions = 0
   private lastIconShedLogAt = 0
@@ -253,6 +259,8 @@ export class FileProviderAssetService {
       this.iconMigrationTimer = null
     }
     this.thumbnailTaskRunning = false
+    this.ephemeralPathThumbnails.clear()
+    this.pendingPathThumbnails.clear()
     await Promise.allSettled([...this.ownedWrites])
   }
 
@@ -265,6 +273,104 @@ export class FileProviderAssetService {
     } finally {
       this.ownedWrites.delete(write)
     }
+  }
+
+  private buildPathThumbnailCacheKey(file: Pick<FileRecord, 'path' | 'mtime' | 'size'>): string {
+    const pathKey = normalizeFsPath(file.path)
+    const mtime = this.deps.toTimestamp(file.mtime)
+    const size = typeof file.size === 'number' ? file.size : ''
+    return `${pathKey}|${mtime ?? ''}|${size}`
+  }
+
+  private buildGeneratedThumbnailExtensions(thumbnailPath: string): Record<string, string> {
+    return {
+      thumbnail: thumbnailPath,
+      [THUMBNAIL_STATUS_EXTENSION_KEY]: JSON.stringify({
+        status: 'generated',
+        v: THUMBNAIL_ENCODER_VERSION,
+        at: this.now()
+      })
+    }
+  }
+
+  private setEphemeralPathThumbnail(key: string, entry: EphemeralPathThumbnailEntry): void {
+    if (this.ephemeralPathThumbnails.has(key)) {
+      this.ephemeralPathThumbnails.delete(key)
+    } else if (this.ephemeralPathThumbnails.size >= MAX_EPHEMERAL_PATH_THUMBNAILS) {
+      const oldest = this.ephemeralPathThumbnails.keys().next().value
+      if (oldest !== undefined) this.ephemeralPathThumbnails.delete(oldest)
+    }
+    this.ephemeralPathThumbnails.set(key, entry)
+  }
+
+  getCachedPathThumbnail(file: FileRecord): Record<string, string> | null {
+    if (this.closed || !file?.path || file.isDir) return null
+    const key = this.buildPathThumbnailCacheKey(file)
+    const cached = this.ephemeralPathThumbnails.get(key)
+    if (!cached || cached.status !== 'generated') return null
+    try {
+      if (!fsSync.existsSync(cached.path)) {
+        this.ephemeralPathThumbnails.delete(key)
+        return null
+      }
+    } catch {
+      this.ephemeralPathThumbnails.delete(key)
+      return null
+    }
+    this.ephemeralPathThumbnails.delete(key)
+    this.ephemeralPathThumbnails.set(key, cached)
+    return this.buildGeneratedThumbnailExtensions(cached.path)
+  }
+
+  async ensurePathThumbnail(file: FileRecord): Promise<Record<string, string> | null> {
+    if (this.closed || !file?.path || file.isDir) return null
+    const key = this.buildPathThumbnailCacheKey(file)
+    const existing = this.ephemeralPathThumbnails.get(key)
+    if (existing) {
+      if (existing.status === 'unavailable') return null
+      const cached = this.getCachedPathThumbnail(file)
+      if (cached) return cached
+    }
+
+    const extension = file.extension || path.extname(file.name || file.path) || ''
+    if (!isThumbnailCandidate(extension, file.size)) {
+      this.setEphemeralPathThumbnail(key, { status: 'unavailable' })
+      return null
+    }
+
+    const inFlight = this.pendingPathThumbnails.get(key)
+    if (inFlight) return await inFlight
+
+    const run = (async (): Promise<Record<string, string> | null> => {
+      try {
+        const thumbnail = await this.deps.thumbnailWorker.generate(file.path, {
+          extension,
+          sizeBytes: file.size
+        })
+        if (this.closed) return null
+        if (thumbnail.status === 'generated') {
+          this.setEphemeralPathThumbnail(key, { status: 'generated', path: thumbnail.path })
+          return this.buildGeneratedThumbnailExtensions(thumbnail.path)
+        }
+        this.setEphemeralPathThumbnail(key, { status: 'unavailable' })
+        this.deps.logDebug('Ephemeral thumbnail generation skipped', {
+          path: file.path,
+          status: thumbnail.status,
+          reason: thumbnail.reason
+        })
+        return null
+      } catch (error) {
+        this.deps.logWarn('Failed to generate ephemeral thumbnail', error, { path: file.path })
+        return null
+      }
+    })().finally(() => {
+      if (this.pendingPathThumbnails.get(key) === run) {
+        this.pendingPathThumbnails.delete(key)
+      }
+    })
+
+    this.pendingPathThumbnails.set(key, run)
+    return await run
   }
 
   async ensureThumbnail(

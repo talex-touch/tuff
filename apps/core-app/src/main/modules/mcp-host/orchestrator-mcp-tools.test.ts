@@ -412,16 +412,20 @@ function createModule(options: {
 }
 
 describe('orchestrator MCP tool schemas & truncation', () => {
-  it('defines all 18 active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
+  it('defines all active orchestration tools with strict additionalProperties: false and no caller-spoofing fields', () => {
     const expectedTools = [
       'tuff_orch_capabilities',
       'tuff_task_delegate',
       'tuff_task_status',
       'tuff_task_cancel',
       'tuff_session_spawn',
+      'tuff_project_list',
       'tuff_session_list',
+      'tuff_session_search',
       'tuff_session_read',
       'tuff_session_send',
+      'tuff_session_wait',
+      'tuff_session_configure',
       'tuff_session_submit_output',
       'tuff_session_transfer',
       'tuff_worker_ask',
@@ -521,7 +525,7 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
     expect(externalAttempt.text).not.toContain('tuff_task_delegate')
     expect(externalAttempt.text).not.toContain(endpoint.token)
 
-    // Internal scoped session token sees all 18 orchestration tools + guide resource.
+    // Internal scoped session token sees the orchestration tools + guide resource.
     const init = await sendRpc(endpoint.url, {
       token: endpoint.token,
       body: {
@@ -747,7 +751,12 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
   })
 
   it('binds caller identity strictly from token, rejects spoofed identity args, and enforces monotonic permission ceiling', async () => {
-    const dispatcher = createFakeDispatcher()
+    const dispatcher = createFakeDispatcher({
+      resolveToolExposureContext: () => ({
+        includeAdvancedSessionTools: true,
+        includeCrossSessionTools: true
+      })
+    })
     const mod = createModule({
       sessionOrchestrationEnabled: () => true,
       externalEnabled: false
@@ -972,6 +981,7 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
 
   it('dispatches all remaining orchestration tools, projects validation/conflict/oversize errors, and caps huge outputs at 64 KiB', async () => {
     const dispatcher = createFakeDispatcher({
+      resolveToolExposureContext: () => ({ includeAll: true }),
       readSession: vi.fn(async () => ({
         sessionId: 'sess-2',
         view: 'messages' as const,
@@ -1078,7 +1088,7 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
       expect(answer.body?.result).toMatchObject({ isError: c.expectError ?? false })
     }
 
-    // Verify 64 KiB output truncation over the wire on `tuff_session_read`.
+    // Verify 64 KiB valid-JSON envelope cap over the wire on `tuff_session_read`.
     const hugeRead = await sendRpc(session.url, {
       token: session.token,
       body: {
@@ -1093,7 +1103,15 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
     expect(Buffer.byteLength(hugeText, 'utf8')).toBeLessThanOrEqual(
       ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
     )
-    expect(hugeText).toContain('truncated at 65536 bytes')
+    const parsedHuge = JSON.parse(hugeText) as {
+      content: string
+      truncated: boolean
+      nextCursor: string | null
+    }
+    expect(parsedHuge.truncated).toBe(true)
+    expect(parsedHuge.content.length).toBeGreaterThan(0)
+    expect(parsedHuge.content.length).toBeLessThan(100_000)
+    expect(parsedHuge.nextCursor).toBe(String(parsedHuge.content.length))
 
     // Verify `tuff_artifact_put` rejects payloads > 2 MiB directly in tool validation.
     // (Use a direct HTTP server test or direct call since HTTP body cap is 256 KiB;
@@ -1338,6 +1356,10 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
 
   it('rejects permission escalation on tuff_session_spawn, projects dispatcher error codes without leaking internals, and handles resource read errors', async () => {
     const dispatcher = createFakeDispatcher({
+      resolveToolExposureContext: () => ({
+        includeAdvancedSessionTools: true,
+        includeCrossSessionTools: true
+      }),
       cancelTask: vi.fn(async () => {
         throw Object.assign(new Error('Permission approvals require host UI confirmation'), {
           code: SessionOrchestrationErrorCode.HumanApprovalRequired
@@ -1437,5 +1459,431 @@ describe('Orchestrator MCP loopback HTTP integration', () => {
       }
     })
     expect(throwingGuide.body?.error?.code).toBe(-32603)
+  })
+
+  it('enforces caller role authorization on tools/call so worker tokens cannot invoke lead/peer-only tools directly (Arch Finding #1)', async () => {
+    const listProjects = vi.fn(async () => ({ projects: [] }))
+    const searchSessions = vi.fn(async () => ({ sessions: [] }))
+    const waitSession = vi.fn(async () => ({
+      settled: true,
+      state: 'idle' as const,
+      runId: null,
+      latestAssistantSummary: null,
+      structuredOutput: null,
+      next: null
+    }))
+    const configureSession = vi.fn(async () => ({
+      session: {
+        sessionId: 'sess-other',
+        title: 'Other',
+        projectId: null,
+        role: 'peer' as const,
+        parentSessionId: null,
+        rootRunGroupId: null,
+        executorProfileId: 'default-pi',
+        executorKind: 'pi-core',
+        runtimeProvider: 'pi-core' as const,
+        permissionCeiling: 'review' as const,
+        worktreeId: null,
+        worktreeBranch: null,
+        worktreePath: null,
+        environmentId: 'local',
+        state: 'idle' as const,
+        activeTaskId: null,
+        activeRunId: null,
+        pendingInboxCount: 0,
+        createdAt: 1,
+        updatedAt: 1
+      },
+      executorProfileId: 'default-pi',
+      model: null,
+      reasoningEffort: null,
+      permissionCeiling: 'review' as const
+    }))
+
+    const dispatcher = createFakeDispatcher({
+      listProjects,
+      searchSessions,
+      waitSession,
+      configureSession,
+      resolveToolExposureContext: (caller) =>
+        caller.callerSessionId === 'sess-lead-role'
+          ? { includeCrossSessionTools: true, includeAdvancedSessionTools: true }
+          : { includeCrossSessionTools: false, includeAdvancedSessionTools: false }
+    })
+
+    const mod = createModule({
+      sessionOrchestrationEnabled: () => true,
+      externalEnabled: false
+    })
+    mod.setOrchestrationDispatcher(dispatcher)
+
+    const workerSession = await mod.issueOrchestrationSessionToken({
+      callerSessionId: 'sess-worker-role',
+      callerRunId: 'run-worker-1',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 1,
+      runGroupId: 'grp-role',
+      environmentId: 'local'
+    })
+    const leadSession = await mod.issueOrchestrationSessionToken({
+      callerSessionId: 'sess-lead-role',
+      callerRunId: 'run-lead-1',
+      permissionCeiling: 'workspace-write',
+      hopDepth: 0,
+      runGroupId: 'grp-role',
+      environmentId: 'local'
+    })
+
+    const leadPeerOnlyCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [
+      { name: 'tuff_project_list', arguments: {} },
+      { name: 'tuff_session_list', arguments: {} },
+      { name: 'tuff_session_search', arguments: { query: 'test' } },
+      { name: 'tuff_session_read', arguments: { sessionId: 'sess-other' } },
+      { name: 'tuff_session_wait', arguments: { sessionId: 'sess-other', timeoutMs: 10 } },
+      {
+        name: 'tuff_session_configure',
+        arguments: { sessionId: 'sess-other', executorProfileId: 'profile:cli:codex' }
+      },
+      {
+        name: 'tuff_session_spawn',
+        arguments: { title: 'Sneak', executorProfileId: 'default-pi' }
+      },
+      {
+        name: 'tuff_session_transfer',
+        arguments: { action: 'fork', sourceSessionId: 'sess-other' }
+      },
+      { name: 'tuff_worktree_handoff', arguments: { slug: 'sneak' } }
+    ]
+
+    let rpcId = 1
+    for (const call of leadPeerOnlyCalls) {
+      const workerAttempt = await sendRpc(workerSession.url, {
+        token: workerSession.token,
+        body: {
+          jsonrpc: '2.0',
+          id: rpcId++,
+          method: 'tools/call',
+          params: call
+        }
+      })
+      expect(workerAttempt.status).toBe(200)
+      expect(workerAttempt.body?.result).toMatchObject({ isError: true })
+      const text =
+        (workerAttempt.body?.result as { content?: Array<{ text: string }> })?.content?.[0]?.text ??
+        ''
+      expect(text, `${call.name} should reject worker role`).toContain(
+        SessionOrchestrationErrorCode.UnauthorizedCaller
+      )
+    }
+
+    expect(listProjects).not.toHaveBeenCalled()
+    expect(dispatcher.listSessions).not.toHaveBeenCalled()
+    expect(searchSessions).not.toHaveBeenCalled()
+    expect(dispatcher.readSession).not.toHaveBeenCalled()
+    expect(waitSession).not.toHaveBeenCalled()
+    expect(configureSession).not.toHaveBeenCalled()
+    expect(dispatcher.spawnSession).not.toHaveBeenCalled()
+    expect(dispatcher.transferSession).not.toHaveBeenCalled()
+    expect(dispatcher.worktreeHandoff).not.toHaveBeenCalled()
+
+    // Worker can still invoke core tools.
+    const workerCap = await sendRpc(workerSession.url, {
+      token: workerSession.token,
+      body: {
+        jsonrpc: '2.0',
+        id: rpcId++,
+        method: 'tools/call',
+        params: { name: 'tuff_orch_capabilities', arguments: {} }
+      }
+    })
+    expect(workerCap.body?.result).toMatchObject({ isError: false })
+
+    // Lead token IS authorized to invoke coordination tools.
+    const leadConfigure = await sendRpc(leadSession.url, {
+      token: leadSession.token,
+      body: {
+        jsonrpc: '2.0',
+        id: rpcId++,
+        method: 'tools/call',
+        params: {
+          name: 'tuff_session_configure',
+          arguments: { sessionId: 'sess-other', executorProfileId: 'default-pi' }
+        }
+      }
+    })
+    expect(leadConfigure.body?.result).toMatchObject({ isError: false })
+    expect(configureSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('exposes projectId: null in tuff_session_list & tuff_session_search schemas and preserves null vs undefined (Thread 18)', async () => {
+    const listSpec = ORCHESTRATION_MCP_TOOL_SPECS.find((s) => s.name === 'tuff_session_list')
+    const searchSpec = ORCHESTRATION_MCP_TOOL_SPECS.find((s) => s.name === 'tuff_session_search')
+    expect(
+      (
+        (listSpec?.inputSchema.properties as Record<string, unknown>)?.projectId as {
+          type?: unknown
+        }
+      )?.type
+    ).toEqual(['string', 'null'])
+    expect(
+      (
+        (searchSpec?.inputSchema.properties as Record<string, unknown>)?.projectId as {
+          type?: unknown
+        }
+      )?.type
+    ).toEqual(['string', 'null'])
+
+    const listSessions = vi.fn<OrchestrationMcpDispatcher['listSessions']>(async () => ({
+      sessions: [],
+      tasks: [],
+      nextCursor: null
+    }))
+    const searchSessions = vi.fn<NonNullable<OrchestrationMcpDispatcher['searchSessions']>>(
+      async () => ({ sessions: [] })
+    )
+    const dispatcher = createFakeDispatcher({
+      listSessions,
+      searchSessions,
+      resolveToolExposureContext: () => ({ includeCrossSessionTools: true })
+    })
+    const { executeOrchestrationMcpTool } = await import('./orchestrator-mcp-tools')
+    const scope: SessionTokenScope = {
+      callerSessionId: 'sess-lead',
+      callerRunId: 'run-1',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'grp-1',
+      environmentId: 'local'
+    }
+    const signal = new AbortController().signal
+
+    const listNull = await executeOrchestrationMcpTool(
+      'tuff_session_list',
+      { projectId: null },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(listNull.isError).toBe(false)
+    expect(listSessions).toHaveBeenLastCalledWith(
+      scope,
+      expect.objectContaining({ projectId: null }),
+      signal
+    )
+    expect(Object.hasOwn(listSessions.mock.calls.at(-1)![1], 'projectId')).toBe(true)
+
+    const listOmitted = await executeOrchestrationMcpTool(
+      'tuff_session_list',
+      {},
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(listOmitted.isError).toBe(false)
+    expect(Object.hasOwn(listSessions.mock.calls.at(-1)![1], 'projectId')).toBe(false)
+
+    const searchNull = await executeOrchestrationMcpTool(
+      'tuff_session_search',
+      { query: 'unassigned', projectId: null },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(searchNull.isError).toBe(false)
+    expect(searchSessions).toHaveBeenLastCalledWith(
+      scope,
+      expect.objectContaining({ query: 'unassigned', projectId: null }),
+      signal
+    )
+    expect(Object.hasOwn(searchSessions.mock.calls.at(-1)![1], 'projectId')).toBe(true)
+
+    const searchOmitted = await executeOrchestrationMcpTool(
+      'tuff_session_search',
+      { query: 'unassigned' },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(searchOmitted.isError).toBe(false)
+    expect(Object.hasOwn(searchSessions.mock.calls.at(-1)![1], 'projectId')).toBe(false)
+  })
+
+  it('keeps 65,536-byte tuff_session_read, tuff_session_list, and tuff_session_search responses valid JSON with accurate nextCursor (Thread 19)', async () => {
+    const { executeOrchestrationMcpTool } = await import('./orchestrator-mcp-tools')
+    const scope: SessionTokenScope = {
+      callerSessionId: 'sess-lead',
+      callerRunId: 'run-1',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'grp-1',
+      environmentId: 'local'
+    }
+    const signal = new AbortController().signal
+
+    // 1. 65,536-byte forward read with quotes/newlines + emoji surrogate pairs stays valid JSON with exact nextCursor.
+    const fullContent = `${'A"B\n'.repeat(16_000)}🚀${'Z'.repeat(5_000)}`
+    const forwardContent = fullContent.slice(0, 65_536)
+    const backwardSlice = fullContent.slice(100, 65_636)
+    const makeSummary = (idx: number) => ({
+      sessionId: `sess-big-${idx}`,
+      title: `Session #${idx} ${'T'.repeat(900)}`,
+      projectId: 'proj-alpha',
+      role: 'peer' as const,
+      parentSessionId: null,
+      rootRunGroupId: 'grp-1',
+      executorProfileId: 'default-pi',
+      executorKind: 'pi-core',
+      runtimeProvider: 'pi-core' as const,
+      permissionCeiling: 'review' as const,
+      worktreeId: null,
+      worktreeBranch: `branch-${idx}-${'b'.repeat(200)}`,
+      worktreePath: null,
+      environmentId: 'local',
+      state: 'idle' as const,
+      activeTaskId: null,
+      activeRunId: null,
+      pendingInboxCount: 0,
+      createdAt: 1_700_000_000_000 + idx,
+      updatedAt: 1_700_000_100_000 - idx
+    })
+    const manySessions = Array.from({ length: 80 }, (_, idx) => makeSummary(idx))
+
+    const dispatcher = createFakeDispatcher({
+      resolveToolExposureContext: () => ({ includeCrossSessionTools: true }),
+      readSession: vi.fn(async (_caller, input) => {
+        if (input.beforePosition !== undefined) {
+          return {
+            sessionId: input.sessionId,
+            view: 'messages' as const,
+            content: backwardSlice,
+            nextCursor: 'before:100',
+            truncated: true,
+            totalChars: fullContent.length
+          }
+        }
+        return {
+          sessionId: input.sessionId,
+          view: 'messages' as const,
+          content: forwardContent,
+          nextCursor: String(forwardContent.length),
+          truncated: true,
+          totalChars: fullContent.length
+        }
+      }),
+      listSessions: vi.fn(async (_caller, input) => ({
+        sessions: manySessions,
+        tasks: [],
+        nextCursor: input.cursor === 'final-page' ? null : 'sl1:snap1234abcd5678:80'
+      })),
+      searchSessions: vi.fn(async () => ({
+        sessions: manySessions
+      }))
+    })
+
+    const fwdRes = await executeOrchestrationMcpTool(
+      'tuff_session_read',
+      { sessionId: 'sess-1', maxChars: 65_536 },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(fwdRes.isError).toBe(false)
+    expect(Buffer.byteLength(fwdRes.output, 'utf8')).toBeLessThanOrEqual(
+      ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+    )
+    const parsedFwd = JSON.parse(fwdRes.output) as {
+      content: string
+      nextCursor: string | null
+      truncated: boolean
+    }
+    expect(parsedFwd.truncated).toBe(true)
+    expect(parsedFwd.content).toBe(forwardContent.slice(0, parsedFwd.content.length))
+    expect(parsedFwd.nextCursor).toBe(String(parsedFwd.content.length))
+    expect(parsedFwd.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+
+    // Backward read shrinks from the start (keeping tail) and advances `before:<pos>` cursor accurately.
+    const bwdRes = await executeOrchestrationMcpTool(
+      'tuff_session_read',
+      { sessionId: 'sess-1', beforePosition: 65_636, maxChars: 65_536 },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(bwdRes.isError).toBe(false)
+    expect(Buffer.byteLength(bwdRes.output, 'utf8')).toBeLessThanOrEqual(
+      ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+    )
+    const parsedBwd = JSON.parse(bwdRes.output) as {
+      content: string
+      nextCursor: string | null
+      truncated: boolean
+    }
+    expect(parsedBwd.truncated).toBe(true)
+    expect(parsedBwd.content).toBe(
+      backwardSlice.slice(backwardSlice.length - parsedBwd.content.length)
+    )
+    const expectedNewStart = 100 + (backwardSlice.length - parsedBwd.content.length)
+    expect(parsedBwd.nextCursor).toBe(`before:${expectedNewStart}`)
+
+    // 2. Oversized tuff_session_list stays valid JSON and recomputes snapshot cursor (`sl1:...`) & keyset fallback (`sk1:...`).
+    const listRes = await executeOrchestrationMcpTool(
+      'tuff_session_list',
+      { allProjects: true, limit: 80 },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(listRes.isError).toBe(false)
+    expect(Buffer.byteLength(listRes.output, 'utf8')).toBeLessThanOrEqual(
+      ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+    )
+    const parsedList = JSON.parse(listRes.output) as {
+      sessions: Array<{ sessionId: string }>
+      nextCursor: string | null
+    }
+    expect(parsedList.sessions.length).toBeGreaterThan(0)
+    expect(parsedList.sessions.length).toBeLessThan(80)
+    expect(parsedList.nextCursor).toBe(`sl1:snap1234abcd5678:${parsedList.sessions.length}`)
+
+    const listFinalRes = await executeOrchestrationMcpTool(
+      'tuff_session_list',
+      { allProjects: true, limit: 80, cursor: 'final-page' },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(listFinalRes.isError).toBe(false)
+    expect(Buffer.byteLength(listFinalRes.output, 'utf8')).toBeLessThanOrEqual(
+      ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+    )
+    const parsedFinalList = JSON.parse(listFinalRes.output) as {
+      sessions: Array<{ sessionId: string; updatedAt: number }>
+      nextCursor: string | null
+    }
+    const lastDelivered = parsedFinalList.sessions.at(-1)!
+    expect(parsedFinalList.nextCursor).toBe(
+      `sk1:${lastDelivered.updatedAt}:${lastDelivered.sessionId}`
+    )
+
+    // 3. Oversized tuff_session_search stays valid JSON and marks truncated: true.
+    const searchRes = await executeOrchestrationMcpTool(
+      'tuff_session_search',
+      { query: 'Session', allProjects: true, limit: 50 },
+      scope,
+      dispatcher,
+      signal
+    )
+    expect(searchRes.isError).toBe(false)
+    expect(Buffer.byteLength(searchRes.output, 'utf8')).toBeLessThanOrEqual(
+      ORCHESTRATION_MCP_MAX_OUTPUT_BYTES
+    )
+    const parsedSearch = JSON.parse(searchRes.output) as {
+      sessions: Array<{ sessionId: string }>
+      truncated?: boolean
+    }
+    expect(parsedSearch.sessions.length).toBeGreaterThan(0)
+    expect(parsedSearch.sessions.length).toBeLessThan(80)
+    expect(parsedSearch.truncated).toBe(true)
   })
 })

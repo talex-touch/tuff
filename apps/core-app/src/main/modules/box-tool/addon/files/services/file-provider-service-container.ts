@@ -880,6 +880,8 @@ export function createFileProviderServices(
     getEmbeddingService: () => deps.getEmbeddingService(),
     ensureThumbnail: (file, exts) =>
       services.assetService.ensureThumbnail(file.id, file.path, file, exts),
+    getCachedPathThumbnail: (file) => services.assetService.getCachedPathThumbnail(file),
+    ensurePathThumbnail: (file) => services.assetService.ensurePathThumbnail(file),
     isContentIndexingEnabled: () => services.contentIndexPolicyService.isEnabled(),
     isShuttingDown: () => deps.isShuttingDown(),
     isPathAdmitted: (filePath) => deps.isSearchPathAdmitted(filePath),

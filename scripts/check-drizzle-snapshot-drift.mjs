@@ -142,14 +142,22 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * idempotency, composite uniqueness, task request idempotency, and active board claim conflicts.
  * This records only the known gap; it does not regenerate or repair historical snapshots.
  *
- * Raised 47 → 48 on 2026-12-19 for `0061_app_prior_catalog_packs`, the hand-written primary-DB
+ * Raised 47 → 48 on 2026-12-19 for `0061_local_cli_handoff_watermark`, the hand-written primary-DB
+ * migration adding nullable `synced_through_message_seq` to `local_ai_cli_sessions` for per-
+ * `(conversationId, provider)` mid-session CLI handoff watermarks (eliminating `A -> B -> A`
+ * amnesia). Real migrated libSQL tests in
+ * apps/core-app/src/main/db/local-cli-handoff-watermark-schema.test.ts pin full-chain migration,
+ * 0060 → 0061 upgrade preservation, and watermark persistence. This records only the known gap;
+ * it does not regenerate or repair historical snapshots.
+ *
+ * Raised 48 → 49 on 2026-12-20 for `0062_app_prior_catalog_packs`, the hand-written primary-DB
  * leaf table storing verified normalized `app-prior-catalog` pack snapshots keyed by
  * `(pack_type, pack_id, pack_version)` with cascading FK from `catalog_packs`. Real migrated
  * libSQL tests in apps/core-app/src/main/modules/catalog/app-prior-catalog.test.ts pin
  * full-chain migration, schema parity, FK cascade, anti-downgrade, and rollback reconstruction.
  * This records only the known gap; it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 48
+export const KNOWN_MISSING_SNAPSHOTS = 49
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

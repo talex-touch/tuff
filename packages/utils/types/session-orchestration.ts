@@ -386,7 +386,11 @@ export interface OrchestrationGetCapabilitiesRequest {
 }
 
 export interface OrchestrationListSessionsRequest {
-  projectId?: string;
+  projectId?: string | null;
+  allProjects?: boolean;
+  titleContains?: string;
+  includeSubagents?: boolean;
+  cursor?: string;
   rootRunGroupId?: string;
   parentSessionId?: string;
   status?: OrchestrationSessionState;
@@ -398,6 +402,31 @@ export interface OrchestrationListSessionsRequest {
 export interface OrchestrationListSessionsResult {
   sessions: OrchestrationSessionSummary[];
   tasks: OrchestrationTaskRecord[];
+  nextCursor?: string | null;
+}
+
+export interface OrchestrationProjectSummary {
+  id: string;
+  name: string;
+  rootPath: string;
+  activeSessionCount: number;
+}
+
+export interface OrchestrationListProjectsResult {
+  projects: OrchestrationProjectSummary[];
+}
+
+export interface OrchestrationSearchSessionsRequest {
+  query: string;
+  projectId?: string | null;
+  allProjects?: boolean;
+  includeSubagents?: boolean;
+  limit?: number;
+}
+
+export interface OrchestrationSearchSessionsResult {
+  sessions: OrchestrationSessionSummary[];
+  truncated?: boolean;
 }
 
 export interface OrchestrationSpawnSessionRequest {
@@ -468,6 +497,9 @@ export interface OrchestrationReadSessionRequest {
   sessionId: string;
   view?: "messages" | "activity";
   cursor?: string;
+  newestFirst?: boolean;
+  beforePosition?: number;
+  afterPosition?: number;
   maxChars?: number;
 }
 
@@ -485,6 +517,7 @@ export interface OrchestrationSendSessionRequest {
   message: string;
   mode?: OrchestrationSendMode;
   outputSchema?: Record<string, unknown>;
+  freshContext?: boolean;
   clientRequestId?: string;
 }
 
@@ -495,6 +528,37 @@ export interface OrchestrationSendSessionResult {
   runId?: string | null;
   queueId?: string | null;
   deduplicated?: boolean;
+}
+
+export interface OrchestrationWaitSessionRequest {
+  sessionId: string;
+  runId?: string;
+  timeoutMs?: number;
+  untilOutput?: boolean;
+}
+
+export interface OrchestrationWaitSessionResult {
+  settled: boolean;
+  state: OrchestrationSessionState;
+  runId: string | null;
+  latestAssistantSummary: string | null;
+  structuredOutput: unknown | null;
+  next: string | null;
+}
+
+export interface OrchestrationConfigureSessionRequest {
+  sessionId?: string;
+  executorProfileId?: string;
+  model?: string | null;
+  reasoningEffort?: 'auto' | 'low' | 'medium' | 'high' | 'max';
+}
+
+export interface OrchestrationConfigureSessionResult {
+  session: OrchestrationSessionSummary;
+  executorProfileId: string;
+  model: string | null;
+  reasoningEffort: 'auto' | 'low' | 'medium' | 'high' | 'max' | null;
+  permissionCeiling: SessionPermissionLevel;
 }
 
 export interface OrchestrationSubmitOutputRequest {

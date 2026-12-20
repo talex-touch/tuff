@@ -110,6 +110,7 @@ beforeEach(async () => {
     state: 'available',
     origin: 'discovered',
     expectedHeadId: 'branch',
+    syncedThroughMessageSeq: null,
     createdAt: 1,
     updatedAt: 1,
     lastSeenAt: 1

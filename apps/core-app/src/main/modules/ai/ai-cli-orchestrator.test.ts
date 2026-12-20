@@ -2,7 +2,8 @@ import type {
   AiAgentProfile,
   AiAutomationDefinition,
   AiAutomationPolicy,
-  AiOrchestratorRunRecord
+  AiOrchestratorRunRecord,
+  AiSessionHistoryMessage
 } from '@talex-touch/utils/types/ai-orchestrator'
 import { createHash } from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -71,7 +72,7 @@ const orchestratorMocks = vi.hoisted(() => {
         _level?: 'debug' | 'error' | 'info' | 'warn'
       ) => undefined
     ),
-    listSessionHistory: vi.fn(async () => []),
+    listSessionHistory: vi.fn(async (): Promise<AiSessionHistoryMessage[]> => []),
     listOrchestratorRuns: vi.fn(async () => Array.from(runs.values())),
     getAgent: vi.fn(),
     hasTool: vi.fn((toolId: string) => tools.has(toolId)),
@@ -1991,5 +1992,111 @@ describe('AiCliOrchestrator delegation boundary', () => {
     expect(orchestrator.getActiveOrchestrationTokenSecrets()).toEqual([])
 
     orchestrator.setOrchestrationBridge(null)
+  })
+
+  it('preserves validated freshContext across pending_approval and restart without relaxing plugin filtering', async () => {
+    orchestratorMocks.profiles.set('profile-default', enabledProfile('profile-default'))
+    orchestratorMocks.listSessionHistory.mockResolvedValue([
+      { role: 'user', text: 'Prior excluded turn', createdAt: 1 },
+      { role: 'assistant', text: 'Prior excluded reply', createdAt: 2 }
+    ])
+
+    // 1) Non-plugin freshContext run paused for approval -> approved in-process keeps history empty.
+    orchestratorMocks.runtimeExecute
+      .mockRejectedValueOnce(createApprovalRequiredError('tool', 'a'.repeat(64)))
+      .mockResolvedValueOnce({
+        runId: 'fresh-approval-run',
+        output: 'Fresh approved reply',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+
+    const pendingFresh = await orchestrator.execute({
+      objective: 'Start clean after approval',
+      profileId: 'profile-default',
+      sessionId: 'sess-fresh-approval',
+      metadata: { freshContext: true }
+    })
+    expect(pendingFresh.status).toBe('pending_approval')
+    expect(orchestratorMocks.runtimeExecute.mock.calls[0]?.[0].history).toEqual([])
+    expect(orchestratorMocks.runtimeExecute.mock.calls[0]?.[0].request.metadata).toMatchObject({
+      freshContext: true
+    })
+
+    const approvedFresh = await orchestrator.approveRun(pendingFresh.id)
+    expect(approvedFresh.status).toBe('completed')
+    expect(orchestratorMocks.runtimeExecute.mock.calls[1]?.[0].history).toEqual([])
+    expect(orchestratorMocks.runtimeExecute.mock.calls[1]?.[0].request.metadata).toMatchObject({
+      freshContext: true,
+      approvalGrantFingerprint: 'a'.repeat(64)
+    })
+
+    // 2) Restarted orchestrator approving a persisted freshContext run ALSO preserves freshContext.
+    orchestratorMocks.runtimeExecute
+      .mockRejectedValueOnce(createApprovalRequiredError('tool', 'b'.repeat(64)))
+      .mockResolvedValueOnce({
+        runId: 'fresh-approval-restart-run',
+        output: 'Fresh restarted reply',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+    const pendingRestart = await orchestrator.execute({
+      objective: 'Start clean after restart approval',
+      profileId: 'profile-default',
+      sessionId: 'sess-fresh-approval',
+      metadata: { freshContext: true }
+    })
+    expect(pendingRestart.status).toBe('pending_approval')
+
+    const restarted = new AiCliOrchestrator()
+    await restarted.initialize()
+    const approvedRestart = await restarted.approveRun(pendingRestart.id)
+    expect(approvedRestart.status).toBe('completed')
+    expect(orchestratorMocks.runtimeExecute.mock.calls[3]?.[0].history).toEqual([])
+    expect(orchestratorMocks.runtimeExecute.mock.calls[3]?.[0].request.metadata).toMatchObject({
+      freshContext: true,
+      approvalGrantFingerprint: 'b'.repeat(64)
+    })
+
+    // 3) Ordinary continuation without freshContext still replays history after approval.
+    orchestratorMocks.runtimeExecute
+      .mockRejectedValueOnce(createApprovalRequiredError('tool', 'c'.repeat(64)))
+      .mockResolvedValueOnce({
+        runId: 'normal-approval-run',
+        output: 'Normal approved reply',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+    const pendingNormal = await orchestrator.execute({
+      objective: 'Continue with history',
+      profileId: 'profile-default',
+      sessionId: 'sess-fresh-approval'
+    })
+    expect(pendingNormal.status).toBe('pending_approval')
+    const approvedNormal = await orchestrator.approveRun(pendingNormal.id)
+    expect(approvedNormal.status).toBe('completed')
+    expect(orchestratorMocks.runtimeExecute.mock.calls[5]?.[0].history).toHaveLength(2)
+    expect(
+      orchestratorMocks.runtimeExecute.mock.calls[5]?.[0].request.metadata?.freshContext
+    ).toBeUndefined()
+
+    // 4) Plugin caller passing freshContext: true is still ignored before and after approval.
+    orchestratorMocks.runtimeExecute
+      .mockRejectedValueOnce(createApprovalRequiredError('tool', 'd'.repeat(64)))
+      .mockResolvedValueOnce({
+        runId: 'plugin-approval-run',
+        output: 'Plugin reply',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 }
+      })
+    const pendingPlugin = await orchestrator.execute({
+      objective: 'Plugin attempt',
+      profileId: 'profile-default',
+      sessionId: 'sess-fresh-approval',
+      metadata: { caller: 'plugin:demo', freshContext: true }
+    })
+    expect(pendingPlugin.status).toBe('pending_approval')
+    const approvedPlugin = await orchestrator.approveRun(pendingPlugin.id)
+    expect(approvedPlugin.status).toBe('completed')
+    expect(orchestratorMocks.runtimeExecute.mock.calls[7]?.[0].history).toHaveLength(2)
+    expect(
+      orchestratorMocks.runtimeExecute.mock.calls[7]?.[0].request.metadata?.freshContext
+    ).toBeUndefined()
   })
 })

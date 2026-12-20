@@ -380,7 +380,7 @@ function createBaseAssistantMessage(
   return {
     role: 'assistant',
     content,
-    api: 'tuff-provider-bridge',
+    api: response.api || 'tuff-provider-bridge',
     provider: response.provider || 'tuff',
     model: response.model || BRIDGE_MODEL.id,
     usage: {
@@ -413,7 +413,14 @@ function restoreHistory(payload: PiRuntimeStartPayload): AgentMessage[] {
     }
     return {
       ...createBaseAssistantMessage(
-        { requestId: 'history', runId: payload.run.id, text: message.text },
+        {
+          requestId: 'history',
+          runId: payload.run.id,
+          text: message.text,
+          ...(message.provider ? { provider: message.provider } : {}),
+          ...(message.api ? { api: message.api } : {}),
+          ...(message.model ? { model: message.model } : {})
+        },
         [{ type: 'text', text: message.text }],
         'stop'
       ),

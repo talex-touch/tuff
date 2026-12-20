@@ -209,6 +209,7 @@ describe('folder projects / native session schema', () => {
       project_root: { type: 'text', notnull: 1, dflt: null },
       provider: { type: 'text', notnull: 1, dflt: null },
       state: { type: 'text', notnull: 1, dflt: "'available'" },
+      synced_through_message_seq: { type: 'integer', notnull: 0, dflt: null },
       title: { type: 'text', notnull: 1, dflt: "''" },
       updated_at: { type: 'integer', notnull: 1, dflt: null }
     })

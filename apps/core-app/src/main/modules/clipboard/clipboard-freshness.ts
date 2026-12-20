@@ -11,6 +11,8 @@ export interface ClipboardCaptureContext {
   source: ClipboardCaptureSource
   observedAt: number
   previousScanAt: number | null
+  /** True when a live OS `native-watch` change signal was merged into this capture. */
+  hasLiveChangeSignal?: boolean
 }
 
 const AUTO_PASTE_CAPTURE_SOURCES = new Set<ClipboardCaptureSource>([
@@ -22,9 +24,11 @@ const AUTO_PASTE_CAPTURE_SOURCES = new Set<ClipboardCaptureSource>([
 export function createClipboardFreshnessState(
   context: ClipboardCaptureContext
 ): ClipboardFreshnessState {
-  const eligible = AUTO_PASTE_CAPTURE_SOURCES.has(context.source)
+  const eligible =
+    AUTO_PASTE_CAPTURE_SOURCES.has(context.source) || context.hasLiveChangeSignal === true
   const shouldUseConservativeBase =
-    context.source === 'background-poll' || context.source === 'visible-poll'
+    !context.hasLiveChangeSignal &&
+    (context.source === 'background-poll' || context.source === 'visible-poll')
   const freshnessBaseAt = shouldUseConservativeBase
     ? Math.min(context.observedAt, context.previousScanAt ?? context.observedAt)
     : context.observedAt

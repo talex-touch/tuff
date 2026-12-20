@@ -1489,7 +1489,39 @@ describe('ClipboardModule retries a change signal held back by a transient gate'
     await vi.advanceTimersByTimeAsync(1)
     expect(module.capturePipeline.process).toHaveBeenCalledTimes(1)
     expect(module.capturePipeline.process).toHaveBeenCalledWith('corebox-show-baseline', {
-      observedAt: changedAt
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
+    })
+  })
+
+  it('preserves the original change timestamp when a native change and baseline merge behind an in-flight capture without deferral', async () => {
+    const module = createModule()
+    let finishInFlight!: () => void
+    let callIndex = 0
+    module.capturePipeline.process.mockImplementation(() => {
+      callIndex += 1
+      if (callIndex === 1) {
+        return new Promise<void>((resolve) => {
+          finishInFlight = resolve
+        })
+      }
+      return Promise.resolve()
+    })
+
+    const firstCheck = module.runClipboardMonitor(nativeWatch)
+    await vi.advanceTimersByTimeAsync(500)
+    const changedAt = Date.now()
+    const queuedChange = module.runClipboardMonitor(nativeWatch)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const queuedBaseline = module.runClipboardMonitor(baseline)
+
+    finishInFlight()
+    await Promise.all([firstCheck, queuedChange, queuedBaseline])
+
+    expect(module.capturePipeline.process).toHaveBeenCalledTimes(2)
+    expect(module.capturePipeline.process).toHaveBeenNthCalledWith(2, 'corebox-show-baseline', {
+      observedAt: changedAt,
+      hasLiveChangeSignal: true
     })
   })
 
@@ -1761,6 +1793,41 @@ describe('ClipboardModule exact captured file preview authorization', () => {
         state.module.resolveCapturedFilePreviewPath(41, state.captured)
       ).resolves.toBeNull()
     } finally {
+      await state.cleanup()
+    }
+  })
+
+  it('denies a captured path when a case-only mismatch traverses a symlinked ancestor directory', async () => {
+    const state = await fixture('native-watch')
+    const parentDir = path.dirname(state.captured)
+    const parentBase = path.basename(parentDir)
+    const toggledBase =
+      parentBase === parentBase.toUpperCase() ? parentBase.toLowerCase() : parentBase.toUpperCase()
+    const caseVariantCanonical = path.join(
+      path.dirname(parentDir),
+      toggledBase,
+      path.basename(state.captured)
+    )
+    const actualLstat = fs.promises.lstat.bind(fs.promises)
+    const realpathSpy = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockResolvedValue(caseVariantCanonical as never)
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target) => {
+      if (String(target) === parentDir) {
+        return {
+          isSymbolicLink: () => true,
+          isFile: () => false
+        } as unknown as fs.Stats
+      }
+      return await actualLstat(target)
+    })
+    try {
+      await expect(
+        state.module.resolveCapturedFilePreviewPath(41, state.captured)
+      ).resolves.toBeNull()
+    } finally {
+      realpathSpy.mockRestore()
+      lstatSpy.mockRestore()
       await state.cleanup()
     }
   })

@@ -20,6 +20,7 @@ export interface StoredLocalAiCliSession {
   state: LocalAiCliSessionState
   origin: LocalAiCliSessionOrigin
   expectedHeadId: string | null
+  syncedThroughMessageSeq: number | null
   createdAt: number
   updatedAt: number
   lastSeenAt: number
@@ -33,6 +34,7 @@ export interface UpsertLocalAiCliSessionInput {
   nativeSessionId: string
   prompt: string
   expectedHeadId?: string | null
+  syncedThroughMessageSeq?: number | null
 }
 
 export interface UpsertConversationExternalCliSessionInput {
@@ -43,6 +45,7 @@ export interface UpsertConversationExternalCliSessionInput {
   projectId?: string | null
   title?: string
   expectedHeadId?: string | null
+  syncedThroughMessageSeq?: number | null
 }
 
 export interface UpsertDiscoveredLocalAiCliSessionInput {
@@ -127,8 +130,23 @@ function asStoredSession(row: typeof localAiCliSessions.$inferSelect): StoredLoc
     ...row,
     provider: row.provider as LocalAiCliProviderId,
     state: row.state as LocalAiCliSessionState,
-    origin: row.origin as LocalAiCliSessionOrigin
+    origin: row.origin as LocalAiCliSessionOrigin,
+    syncedThroughMessageSeq:
+      typeof row.syncedThroughMessageSeq === 'number' ? row.syncedThroughMessageSeq : null
   }
+}
+
+function normalizeSyncedThroughMessageSeq(
+  value: number | null | undefined
+): number | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  // -1 is the explicit sentinel for a newly created/rotated session with 0 completed turns synced,
+  // distinct from NULL (legacy pre-0061 rows that use assistant-turn watermark inference).
+  if (typeof value === 'number' && Number.isInteger(value) && value >= -1) {
+    return value
+  }
+  return undefined
 }
 
 function boundedPromptTitle(prompt: string): string {
@@ -230,6 +248,7 @@ export async function upsertLocalAiCliSession(
   const now = Date.now()
   const title = boundedPromptTitle(input.prompt)
   const conversationId = input.conversationId?.trim() || undefined
+  const normalizedSyncedSeq = normalizeSyncedThroughMessageSeq(input.syncedThroughMessageSeq)
   const session = await scheduleDbWrite('local-ai-cli-session.upsert', () =>
     db.transaction(async (tx) => {
       const [existingByNative] = await tx
@@ -296,6 +315,10 @@ export async function upsertLocalAiCliSession(
               input.expectedHeadId === undefined
                 ? existingByNative.expectedHeadId
                 : input.expectedHeadId,
+            syncedThroughMessageSeq:
+              normalizedSyncedSeq === undefined
+                ? existingByNative.syncedThroughMessageSeq
+                : normalizedSyncedSeq,
             updatedAt: now,
             lastSeenAt: now
           })
@@ -322,6 +345,7 @@ export async function upsertLocalAiCliSession(
               title: existingByConversationProvider.title || title,
               state: 'available',
               expectedHeadId: input.expectedHeadId ?? null,
+              syncedThroughMessageSeq: normalizedSyncedSeq ?? null,
               updatedAt: now,
               lastSeenAt: now
             })
@@ -345,6 +369,7 @@ export async function upsertLocalAiCliSession(
           state: 'available',
           origin: 'tuff',
           expectedHeadId: input.expectedHeadId ?? null,
+          syncedThroughMessageSeq: normalizedSyncedSeq ?? null,
           createdAt: now,
           updatedAt: now,
           lastSeenAt: now
@@ -378,7 +403,8 @@ export async function upsertConversationExternalCliSession(
     projectRoot,
     nativeSessionId,
     prompt: input.title ?? '',
-    expectedHeadId: input.expectedHeadId
+    expectedHeadId: input.expectedHeadId,
+    syncedThroughMessageSeq: input.syncedThroughMessageSeq
   })
 }
 

@@ -9,7 +9,10 @@ import {
   ORCHESTRATION_GUIDE_RESOURCE_URI,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_RESOURCE_LIMITS,
+  SESSION_PERMISSION_LEVELS,
   SessionOrchestrationErrorCode,
+  type OrchestrationConfigureSessionRequest,
+  type OrchestrationConfigureSessionResult,
   type OrchestrationBoardUpdatedPayload,
   type OrchestrationCapabilitiesSnapshot,
   type OrchestrationExecutorCapability,
@@ -20,8 +23,11 @@ import {
   type OrchestrationListBoardResult,
   type OrchestrationListSessionsRequest,
   type OrchestrationListSessionsResult,
+  type OrchestrationListProjectsResult,
   type OrchestrationReadSessionRequest,
   type OrchestrationReadSessionResult,
+  type OrchestrationSearchSessionsResult,
+  type OrchestrationSearchSessionsRequest,
   type OrchestrationScheduleCreateRequest,
   type OrchestrationScheduleCreateResult,
   type OrchestrationSendMode,
@@ -37,6 +43,8 @@ import {
   type OrchestrationSubmitOutputResult,
   type OrchestrationTransferSessionRequest,
   type OrchestrationTransferSessionResult,
+  type OrchestrationWaitSessionRequest,
+  type OrchestrationWaitSessionResult,
   type OrchestrationUpdateBoardRequest,
   type OrchestrationUpdateBoardResult,
   type OrchestrationUpstreamTaskResult,
@@ -58,6 +66,7 @@ import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
 import type { OrchestrationBudgetGuard } from './budget-guard'
 import {
   redactOrchestrationText,
+  redactOrchestrationValue,
   SessionOrchestrationError,
   sliceBoundedUtf16,
   systemOrchestrationClock,
@@ -69,7 +78,8 @@ import type { HumanInboxService } from './human-inbox-service'
 import { ORCHESTRATION_GUIDE_SUMMARY } from './orchestration-skill-doc'
 import type {
   SessionOrchestrationStore,
-  StoredOrchestrationSession
+  StoredOrchestrationSession,
+  UpdateOrchestrationSessionPatch
 } from './session-orchestration-store'
 
 export const DEFAULT_PI_EXECUTOR_PROFILE_ID = 'default-pi'
@@ -95,6 +105,7 @@ export interface SessionDispatchRequest {
   worktreePath?: string | null
   upstreamTasks?: OrchestrationUpstreamTaskResult[]
   outputSchema?: Record<string, unknown> | null
+  freshContext?: boolean
   hopDepth: number
   /** Discriminates normal sends vs reactive wakeup / human answer continuations. */
   dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
@@ -134,8 +145,10 @@ export interface SessionExecutionAdapter {
   listExecutors: (environmentId?: string) => Promise<SessionExecutorDescriptor[]>
   dispatchSession: (request: SessionDispatchRequest) => Promise<SessionDispatchResult>
   cancelRun?: (runId: string, reason?: string) => Promise<boolean>
-  /** Optional liveness check used by startup crash reconciliation. */
-  isRunActive?: (runId: string) => boolean
+  /** Optional liveness check used by startup crash reconciliation and scoped session waits. */
+  isRunActive?: (runId: string, sessionId?: string) => boolean
+  hasQueuedSessionInput?: (sessionId: string) => boolean | Promise<boolean>
+  getLatestAssistantSummary?: (sessionId: string) => Promise<string | null>
   readSessionContent?: (sessionId: string, view: 'messages' | 'activity') => Promise<string>
   acquireWorktree?: (options: {
     sessionId: string
@@ -188,10 +201,15 @@ export interface SessionBusServiceOptions {
   clock?: OrchestrationClock
   getSecrets?: () => readonly string[]
   hooks?: SessionBusHooks
+  /** Optional upper bound on scoped candidates inspected per `searchSessions` call (default 2000). */
+  maxSearchCandidateScan?: number
 }
 
 const VALID_SEND_MODES: ReadonlySet<string> = new Set(['auto', 'queue', 'steer', 'restart'])
 const MAX_IDEMPOTENCY_CACHE_ENTRIES = 1024
+const MAX_LIST_SESSION_SNAPSHOTS = 64
+const LIST_SESSION_SNAPSHOT_TTL_MS = 5 * 60 * 1000
+const DEFAULT_MAX_SEARCH_CANDIDATE_SCAN = 2000
 
 function runtimeProviderForCliProfile(profileId: string): AiRuntimeProviderId {
   if (profileId === DEFAULT_PI_EXECUTOR_PROFILE_ID) return 'pi-core'
@@ -532,8 +550,45 @@ function rememberBounded<T>(map: Map<string, T>, key: string, value: T): void {
 interface PendingOutputExpectation {
   schema: Record<string, unknown>
   taskId: string | null
+  runId: string | null
   submittedOutput: unknown | null
   accepted: boolean
+}
+
+interface ListSessionsSnapshot {
+  scopeKey: string
+  matchedIds: string[]
+  remainingIds: string[]
+  createdAt: number
+}
+
+function compareSessionRecords(
+  a: StoredOrchestrationSession,
+  b: StoredOrchestrationSession
+): number {
+  if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+  if (a.sessionId < b.sessionId) return -1
+  if (a.sessionId > b.sessionId) return 1
+  return 0
+}
+
+function reverseSessionContent(content: string, view: 'messages' | 'activity'): string {
+  if (view === 'activity') {
+    try {
+      const parsed = JSON.parse(content) as { tasks?: unknown[]; inbox?: unknown[] }
+      if (Array.isArray(parsed.tasks)) parsed.tasks.reverse()
+      if (Array.isArray(parsed.inbox)) parsed.inbox.reverse()
+      return JSON.stringify(parsed, null, 2)
+    } catch {
+      return content
+    }
+  }
+  const entries = content.match(/(?:^|\n\n)(\[#\d+ [^\]]+\] [\s\S]*?)(?=\n\n\[#\d+ [^\]]+\] |$)/g)
+  if (!entries) return content
+  return entries
+    .map((entry) => entry.replace(/^\n\n/, ''))
+    .reverse()
+    .join('\n\n')
 }
 
 /**
@@ -562,6 +617,14 @@ export class SessionBusService {
   private readonly spawnIdempotency = new Map<string, OrchestrationSpawnSessionResult>()
   private readonly sendIdempotency = new Map<string, OrchestrationSendSessionResult>()
   private readonly pendingOutputSchemas = new Map<string, PendingOutputExpectation>()
+  private readonly acceptedOutputByRunId = new Map<string, { sessionId: string; output: unknown }>()
+  private readonly latestSessionOutput = new Map<
+    string,
+    { runId: string | null; output: unknown }
+  >()
+  private readonly runOwnerByRunId = new Map<string, string>()
+  private readonly listSessionSnapshots = new Map<string, ListSessionsSnapshot>()
+  private readonly maxSearchCandidateScan: number
   private readonly worktreeMetaCache = new Map<
     string,
     { branch: string | null; path: string | null }
@@ -571,6 +634,7 @@ export class SessionBusService {
     string,
     { address?: string; mode?: string; handedOffAt: number }
   >()
+  private readonly waiters = new Set<() => void>()
   private handoffRevision = 0
 
   private getSummaryRevision(): number {
@@ -589,6 +653,12 @@ export class SessionBusService {
     this.clock = options.clock ?? systemOrchestrationClock
     this.getSecrets = options.getSecrets ?? (() => [])
     this.hooks = options.hooks ?? {}
+    this.maxSearchCandidateScan =
+      typeof options.maxSearchCandidateScan === 'number' &&
+      Number.isFinite(options.maxSearchCandidateScan) &&
+      options.maxSearchCandidateScan > 0
+        ? Math.floor(options.maxSearchCandidateScan)
+        : DEFAULT_MAX_SEARCH_CANDIDATE_SCAN
   }
 
   setAdapter(adapter: SessionExecutionAdapter): void {
@@ -615,9 +685,75 @@ export class SessionBusService {
     return this.sessionCwdCache.get(sessionId) ?? null
   }
 
+  private rememberRunOwner(runId: string | null | undefined, sessionId: string): void {
+    const normalized = runId?.trim()
+    if (normalized) {
+      rememberBounded(this.runOwnerByRunId, normalized, sessionId)
+    }
+  }
+
+  private clearSessionLatestOutput(sessionId: string, keepRunId?: string | null): void {
+    const latest = this.latestSessionOutput.get(sessionId)
+    if (latest && (!keepRunId || latest.runId !== keepRunId)) {
+      this.latestSessionOutput.delete(sessionId)
+    }
+    const pending = this.pendingOutputSchemas.get(sessionId)
+    if (pending && pending.accepted && (!keepRunId || pending.runId !== keepRunId)) {
+      this.pendingOutputSchemas.delete(sessionId)
+    }
+  }
+
+  private pruneListSnapshots(): void {
+    const now = this.clock.now()
+    for (const [id, entry] of this.listSessionSnapshots) {
+      if (now - entry.createdAt > LIST_SESSION_SNAPSHOT_TTL_MS) {
+        this.listSessionSnapshots.delete(id)
+      }
+    }
+    while (this.listSessionSnapshots.size > MAX_LIST_SESSION_SNAPSHOTS) {
+      const oldest = this.listSessionSnapshots.keys().next().value
+      if (oldest === undefined) break
+      this.listSessionSnapshots.delete(oldest)
+    }
+  }
+
+  private createListSnapshot(
+    scopeKey: string,
+    matchedIds: string[],
+    remainingIds: string[]
+  ): string {
+    this.pruneListSnapshots()
+    const snapshotId = randomUUID().replace(/-/g, '').slice(0, 16)
+    this.listSessionSnapshots.set(snapshotId, {
+      scopeKey,
+      matchedIds,
+      remainingIds,
+      createdAt: this.clock.now()
+    })
+    this.pruneListSnapshots()
+    return snapshotId
+  }
+
   getSubmittedOutputForSession(
-    sessionId: string
+    sessionId: string,
+    runId?: string | null
   ): { accepted: boolean; output: unknown | null } | null {
+    const normalizedRunId = runId?.trim()
+    if (normalizedRunId) {
+      const byRun = this.acceptedOutputByRunId.get(normalizedRunId)
+      if (byRun && byRun.sessionId === sessionId) {
+        return { accepted: true, output: byRun.output }
+      }
+      const pending = this.pendingOutputSchemas.get(sessionId)
+      if (pending && pending.accepted && pending.runId === normalizedRunId) {
+        return { accepted: true, output: pending.submittedOutput }
+      }
+      return null
+    }
+    const latest = this.latestSessionOutput.get(sessionId)
+    if (latest) {
+      return { accepted: true, output: latest.output }
+    }
     const entry = this.pendingOutputSchemas.get(sessionId)
     if (!entry) return null
     return { accepted: entry.accepted, output: entry.submittedOutput }
@@ -626,11 +762,14 @@ export class SessionBusService {
   registerExpectedOutputSchema(
     sessionId: string,
     schema: Record<string, unknown>,
-    taskId: string | null = null
+    taskId: string | null = null,
+    runId: string | null = null
   ): void {
+    this.latestSessionOutput.delete(sessionId)
     this.pendingOutputSchemas.set(sessionId, {
       schema,
       taskId,
+      runId: runId?.trim() || null,
       submittedOutput: null,
       accepted: false
     })
@@ -644,10 +783,45 @@ export class SessionBusService {
     return []
   }
 
+  private resolveCallerEnvironmentId(caller?: OrchestrationCallerContext): string | undefined {
+    const envId = caller?.environmentId?.trim()
+    return envId || undefined
+  }
+
+  private canAccessSession(
+    session: Pick<StoredOrchestrationSession, 'permissionCeiling' | 'environmentId'>,
+    caller: OrchestrationCallerContext
+  ): boolean {
+    if (comparePermissionLevel(session.permissionCeiling, caller.permissionCeiling) > 0) {
+      return false
+    }
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    if (callerEnv && session.environmentId !== callerEnv) {
+      return false
+    }
+    return true
+  }
+
+  private assertSessionAccessible(
+    session: Pick<StoredOrchestrationSession, 'permissionCeiling' | 'environmentId'>,
+    caller: OrchestrationCallerContext,
+    subject: string
+  ): void {
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    if (callerEnv && session.environmentId !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot access ${subject} in environment '${session.environmentId}'`
+      )
+    }
+    assertMonotonicPermissionCeiling(session.permissionCeiling, caller.permissionCeiling, subject)
+  }
+
   private emitSessionUpdated(
     session: OrchestrationSessionSummary,
     reason: OrchestrationSessionUpdatedPayload['reason']
   ): void {
+    for (const wake of this.waiters) wake()
     try {
       this.hooks.onSessionUpdated?.({ session, reason })
     } catch {
@@ -770,6 +944,40 @@ export class SessionBusService {
   }
 
   /**
+   * Projects a session summary from the EXACT `record` version supplied by the caller
+   * without re-reading the session row from SQLite, keeping nested summary fields and
+   * top-level fields guaranteed consistent to a single record version.
+   */
+  private async buildSessionSummaryForExactRecord(
+    record: StoredOrchestrationSession
+  ): Promise<OrchestrationSessionSummary> {
+    const rev = this.getSummaryRevision()
+    const [pendingInboxCount, activeTasks, latestChildTasks, worktreeInfo] = await Promise.all([
+      this.store.countPendingInboxItems(record.sessionId),
+      this.store.listTasks({
+        childSessionId: record.sessionId,
+        statuses: ['dispatched', 'waiting_human', 'ready', 'pending'],
+        limit: 1
+      }),
+      record.state === 'idle'
+        ? this.store.listTasks({
+            childSessionId: record.sessionId,
+            limit: 1
+          })
+        : Promise.resolve([]),
+      this.resolveWorktreeMeta(record.worktreeId)
+    ])
+    return this.projectSessionSummary(
+      record,
+      pendingInboxCount,
+      activeTasks[0] ?? null,
+      latestChildTasks[0] ?? null,
+      worktreeInfo,
+      rev
+    )
+  }
+
+  /**
    * Batch-projects session summaries in O(1) SQLite queries (1 session batch read + 1 grouped
    * inbox count + 1 `IN (...)` task lookup + deduplicated worktree metadata) inside a
    * revision-checked read so stale session records can never be stamped with a newer revision.
@@ -837,6 +1045,10 @@ export class SessionBusService {
       this.handoffRevision += 1
     } else if (this.handedOffSessions.delete(sessionId)) {
       this.handoffRevision += 1
+    }
+    if (patch.activeRunId) {
+      this.rememberRunOwner(patch.activeRunId, sessionId)
+      this.clearSessionLatestOutput(sessionId, patch.activeRunId)
     }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (updated) {
@@ -910,7 +1122,15 @@ export class SessionBusService {
     caller: OrchestrationCallerContext,
     request?: OrchestrationGetCapabilitiesRequest
   ): Promise<OrchestrationCapabilitiesSnapshot> {
-    const environmentId = request?.environmentId?.trim() || 'local'
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request?.environmentId?.trim()
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot query capabilities for environment '${requestedEnv}'`
+      )
+    }
+    const environmentId = callerEnv || requestedEnv || 'local'
     const executors = await this.adapter.listExecutors(environmentId)
     return {
       protocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
@@ -939,7 +1159,15 @@ export class SessionBusService {
       }
     }
 
-    const environmentId = request.environmentId?.trim() || 'local'
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request.environmentId?.trim()
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        `Caller environment '${callerEnv}' cannot spawn a session in environment '${requestedEnv}'`
+      )
+    }
+    const environmentId = requestedEnv || callerEnv || 'local'
     const resolved = await this.resolveExplicitExecutor(request.executorProfileId, environmentId)
 
     if (request.permissionMode !== undefined) {
@@ -1092,6 +1320,7 @@ export class SessionBusService {
         dispatchKind: 'initial'
       })
       activeRunId = dispatch.runId ?? null
+      this.rememberRunOwner(activeRunId, sessionId)
       await this.store.updateSessionMetadata(sessionId, {
         state: dispatch.accepted ? 'working' : 'idle',
         activeRunId
@@ -1248,8 +1477,17 @@ export class SessionBusService {
     }
 
     if (params.outputSchema) {
-      this.registerExpectedOutputSchema(childSessionId, params.outputSchema, params.taskId)
+      this.registerExpectedOutputSchema(
+        childSessionId,
+        params.outputSchema,
+        params.taskId,
+        effectiveRunId
+      )
+    } else {
+      this.clearExpectedOutputSchema(childSessionId)
+      this.latestSessionOutput.delete(childSessionId)
     }
+    this.rememberRunOwner(effectiveRunId, childSessionId)
 
     const invokeOptions = markSchedulerProfileAuthority(
       {
@@ -1287,6 +1525,13 @@ export class SessionBusService {
       hopDepth: params.hopDepth,
       dispatchKind: 'task'
     })
+
+    const resolvedRunId = dispatch.runId ?? effectiveRunId
+    this.rememberRunOwner(resolvedRunId, childSessionId)
+    if (params.outputSchema) {
+      const pending = this.pendingOutputSchemas.get(childSessionId)
+      if (pending) pending.runId = resolvedRunId
+    }
 
     const updated = await this.store.updateSessionMetadata(childSessionId, {
       state: 'working',
@@ -1369,9 +1614,18 @@ export class SessionBusService {
       dispatchKind: params.dispatchKind
     })
 
+    const nextRunId = dispatch.runId ?? target.activeRunId
+    this.rememberRunOwner(nextRunId, target.sessionId)
+    if (params.dispatchKind === 'continuation_wakeup' && mode !== 'steer') {
+      this.clearSessionLatestOutput(target.sessionId, nextRunId)
+    } else if (params.dispatchKind === 'human_answer' && nextRunId) {
+      const pending = this.pendingOutputSchemas.get(target.sessionId)
+      if (pending) pending.runId = nextRunId
+    }
+
     const updated = await this.store.updateSessionMetadata(target.sessionId, {
       state: 'working',
-      activeRunId: dispatch.runId ?? target.activeRunId
+      activeRunId: nextRunId
     })
     if (updated) {
       this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
@@ -1381,72 +1635,595 @@ export class SessionBusService {
   }
 
   async listSessions(
-    _caller: OrchestrationCallerContext,
+    caller: OrchestrationCallerContext,
     request?: OrchestrationListSessionsRequest
   ): Promise<OrchestrationListSessionsResult> {
-    const fetchTasks = () =>
-      this.store.listTasks({
-        ...(request?.rootRunGroupId ? { runGroupId: request.rootRunGroupId } : {}),
-        ...(request?.parentSessionId ? { parentSessionId: request.parentSessionId } : {}),
-        limit: request?.limit
-      })
+    const callerSession = caller.sessionId
+      ? await this.store.getSessionRecord(caller.sessionId)
+      : null
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const requestedEnv = request?.environmentId?.trim()
+    // Environment isolation boundary: `allProjects: true` widens project scope ONLY and MUST NEVER
+    // widen `environmentId`. Fail closed if a scoped caller asks for a foreign environment.
+    if (callerEnv && requestedEnv && requestedEnv !== callerEnv) {
+      return { sessions: [], tasks: [], nextCursor: null }
+    }
+    const scopedRequest: OrchestrationListSessionsRequest = {
+      ...(request ?? {}),
+      ...(callerEnv ? { environmentId: callerEnv } : {})
+    }
+    if (request?.allProjects === true) {
+      delete scopedRequest.projectId
+    } else if (request?.projectId === undefined && caller.kind === 'session') {
+      scopedRequest.projectId = callerSession?.projectId ?? null
+    }
+    const normalizedTitleNeedle = scopedRequest.titleContains?.trim().toLocaleLowerCase() || ''
+    delete scopedRequest.titleContains
+    const rawCursor = typeof scopedRequest.cursor === 'string' ? scopedRequest.cursor.trim() : ''
+    delete scopedRequest.cursor
+    const secrets = this.getSecrets()
+    const redactSessions = (
+      sessions: OrchestrationSessionSummary[]
+    ): OrchestrationSessionSummary[] =>
+      sessions.map((session) => ({
+        ...session,
+        title: redactOrchestrationText(session.title, secrets).text,
+        worktreeBranch: session.worktreeBranch
+          ? redactOrchestrationText(session.worktreeBranch, secrets).text
+          : null
+      }))
+    const canSee = (session: StoredOrchestrationSession): boolean =>
+      this.canAccessSession(session, caller)
+    // Filter `titleContains` in-memory AFTER redaction so probing raw secret substrings in
+    // titles never acts as a secret oracle (and Unicode case-folding stays consistent).
+    const matchesTitle = (session: StoredOrchestrationSession): boolean => {
+      if (!normalizedTitleNeedle) return true
+      return redactOrchestrationText(session.title, secrets)
+        .text.toLocaleLowerCase()
+        .includes(normalizedTitleNeedle)
+    }
 
-    const requestedStatus = request?.status
+    const allowedPermissionCeilings = SESSION_PERMISSION_LEVELS.filter(
+      (level) => comparePermissionLevel(level, caller.permissionCeiling) <= 0
+    )
+
+    const requestedLimit =
+      typeof scopedRequest.limit === 'number' &&
+      Number.isFinite(scopedRequest.limit) &&
+      scopedRequest.limit > 0
+        ? Math.min(500, Math.floor(scopedRequest.limit))
+        : 100
+
+    const hasSessionNarrowingFilter =
+      scopedRequest.role !== undefined ||
+      scopedRequest.includeSubagents === false ||
+      Boolean(normalizedTitleNeedle) ||
+      scopedRequest.status !== undefined ||
+      Boolean(scopedRequest.rootRunGroupId) ||
+      Boolean(scopedRequest.parentSessionId)
+
+    const resolveTaskVisibleIds = async (
+      fallbackVisibleRecords?: readonly StoredOrchestrationSession[]
+    ): Promise<Set<string>> => {
+      if (!hasSessionNarrowingFilter && fallbackVisibleRecords !== undefined) {
+        return new Set(fallbackVisibleRecords.map((record) => record.sessionId))
+      }
+      // Task visibility depends strictly on project + environment + caller permission ceiling,
+      // NOT on role/includeSubagents/titleContains/status display filters (otherwise listing with
+      // `includeSubagents: false` or `role: 'lead'` would hide the lead's delegated worker tasks).
+      const scopeRecords = await this.store.listSessionRecords({
+        ...(scopedRequest.projectId !== undefined ? { projectId: scopedRequest.projectId } : {}),
+        ...(scopedRequest.environmentId ? { environmentId: scopedRequest.environmentId } : {}),
+        allowedPermissionCeilings,
+        includeSubagents: true,
+        status: undefined,
+        unbounded: true
+      })
+      return new Set(scopeRecords.filter(canSee).map((record) => record.sessionId))
+    }
+
+    const fetchTasks = async (fallbackVisibleRecords?: readonly StoredOrchestrationSession[]) => {
+      const taskVisibleIds = await resolveTaskVisibleIds(fallbackVisibleRecords)
+      return await this.store.listVisibleTasks({
+        ...(scopedRequest.rootRunGroupId ? { runGroupId: scopedRequest.rootRunGroupId } : {}),
+        ...(scopedRequest.parentSessionId
+          ? { parentSessionId: scopedRequest.parentSessionId }
+          : {}),
+        visibleSessionIds: taskVisibleIds,
+        limit: requestedLimit
+      })
+    }
+
+    const requestedStatus = scopedRequest.status
     const needsProjectedStatusFilter =
       requestedStatus === 'working' ||
       requestedStatus === 'waiting_human' ||
       requestedStatus === 'completed' ||
       requestedStatus === 'handed_off'
 
+    const cursorScopeKey = JSON.stringify({
+      callerKind: caller.kind,
+      callerSessionId: caller.sessionId ?? null,
+      callerEnv: callerEnv ?? null,
+      callerCeiling: caller.permissionCeiling,
+      projectId: scopedRequest.projectId === undefined ? '__ALL__' : scopedRequest.projectId,
+      allProjects: request?.allProjects === true,
+      titleContains: normalizedTitleNeedle,
+      includeSubagents: scopedRequest.includeSubagents ?? null,
+      rootRunGroupId: scopedRequest.rootRunGroupId ?? null,
+      parentSessionId: scopedRequest.parentSessionId ?? null,
+      status: requestedStatus ?? null,
+      role: scopedRequest.role ?? null,
+      environmentId: scopedRequest.environmentId ?? null
+    })
+
+    // Stable continuation cursor: snapshot cursors (`sl1:<id>:<idx>`) freeze the page order
+    // across updates so a session moving ahead in `updatedAt` between page 1 and page 2 neither
+    // duplicates prior items nor gets skipped, while validating scope/filter parity.
+    let keysetAfter: { updatedAt: number; sessionId: string } | null = null
+    if (rawCursor) {
+      const snapshotMatch = /^sl1:([a-f0-9-]+):(\d+)$/.exec(rawCursor)
+      if (snapshotMatch) {
+        this.pruneListSnapshots()
+        const snapshotId = snapshotMatch[1]!
+        const startIndex = Number.parseInt(snapshotMatch[2]!, 10)
+        const snapshot = this.listSessionSnapshots.get(snapshotId)
+        if (!snapshot) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'Session list cursor is invalid or expired'
+          )
+        }
+        if (snapshot.scopeKey !== cursorScopeKey) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'Session list cursor does not match the current scope or filters'
+          )
+        }
+        snapshot.createdAt = this.clock.now()
+
+        const ensureMatchedUpTo = async (needed: number): Promise<void> => {
+          const chunkSize = 50
+          while (snapshot.matchedIds.length < needed && snapshot.remainingIds.length > 0) {
+            const chunkIds = snapshot.remainingIds.splice(0, chunkSize)
+            const byId = await this.store.getSessionRecordsByIds(chunkIds)
+            const orderedRecords = chunkIds
+              .map((id) => byId.get(id))
+              .filter(
+                (record): record is StoredOrchestrationSession =>
+                  Boolean(record) && canSee(record!) && matchesTitle(record!)
+              )
+            if (orderedRecords.length === 0) continue
+            const summaries = await this.buildSessionSummariesBatch(orderedRecords)
+            for (const summary of summaries) {
+              if (!requestedStatus || summary.state === requestedStatus) {
+                snapshot.matchedIds.push(summary.sessionId)
+              }
+            }
+          }
+        }
+
+        const collectPage = async (): Promise<{
+          page: OrchestrationSessionSummary[]
+          hasMore: boolean
+          nextIndex: number
+        }> => {
+          const collected: OrchestrationSessionSummary[] = []
+          let scanPos = startIndex
+          while (collected.length < requestedLimit) {
+            await ensureMatchedUpTo(scanPos + (requestedLimit - collected.length) + 1)
+            if (scanPos >= snapshot.matchedIds.length) break
+            const batchIds = snapshot.matchedIds.slice(
+              scanPos,
+              scanPos + (requestedLimit - collected.length)
+            )
+            scanPos += batchIds.length
+            const byId = await this.store.getSessionRecordsByIds(batchIds)
+            const liveRecords = batchIds
+              .map((id) => byId.get(id))
+              .filter(
+                (record): record is StoredOrchestrationSession => Boolean(record) && canSee(record!)
+              )
+            if (liveRecords.length === 0) continue
+            const summaries = await this.buildSessionSummariesBatch(liveRecords)
+            collected.push(...summaries)
+          }
+          await ensureMatchedUpTo(scanPos + 1)
+          return {
+            page: collected,
+            hasMore: scanPos < snapshot.matchedIds.length,
+            nextIndex: scanPos
+          }
+        }
+
+        const [{ page, hasMore, nextIndex }, tasks] = await Promise.all([
+          collectPage(),
+          fetchTasks()
+        ])
+        return {
+          sessions: redactSessions(page),
+          tasks,
+          nextCursor: hasMore ? `sl1:${snapshotId}:${nextIndex}` : null
+        }
+      }
+
+      const keysetMatch = /^sk1:(\d+):(.+)$/.exec(rawCursor)
+      if (keysetMatch) {
+        keysetAfter = {
+          updatedAt: Number.parseInt(keysetMatch[1]!, 10),
+          sessionId: keysetMatch[2]!
+        }
+      } else {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Invalid session list cursor'
+        )
+      }
+    }
+
+    const applyKeysetFilter = (
+      records: readonly StoredOrchestrationSession[]
+    ): StoredOrchestrationSession[] => {
+      if (!keysetAfter) return [...records]
+      const { updatedAt, sessionId } = keysetAfter
+      return records.filter(
+        (record) =>
+          record.updatedAt < updatedAt ||
+          (record.updatedAt === updatedAt && record.sessionId > sessionId)
+      )
+    }
+
     if (!needsProjectedStatusFilter) {
-      const [sessionRecords, tasks] = await Promise.all([
-        this.store.listSessionRecords(request),
-        fetchTasks()
+      const sessionRecords = await this.store.listSessionRecords({
+        ...scopedRequest,
+        allowedPermissionCeilings,
+        limit: undefined,
+        offset: undefined,
+        unbounded: true
+      })
+      const visibleRecords = sessionRecords
+        .filter((record) => canSee(record) && matchesTitle(record))
+        .sort(compareSessionRecords)
+      const candidateRecords = applyKeysetFilter(visibleRecords)
+      const [tasks, allSessions] = await Promise.all([
+        fetchTasks(visibleRecords),
+        this.buildSessionSummariesBatch(candidateRecords)
       ])
-      const allSessions = await this.buildSessionSummariesBatch(sessionRecords)
-      const sessions = requestedStatus
+      const filteredSessions = requestedStatus
         ? allSessions.filter((session) => session.state === requestedStatus)
         : allSessions
-      return { sessions, tasks }
+      const page = filteredSessions.slice(0, requestedLimit)
+      const hasMore = page.length < filteredSessions.length
+      const nextCursor = hasMore
+        ? `sl1:${this.createListSnapshot(
+            cursorScopeKey,
+            filteredSessions.map((session) => session.sessionId),
+            []
+          )}:${page.length}`
+        : null
+      return {
+        sessions: redactSessions(page),
+        tasks,
+        nextCursor
+      }
     }
 
     // Projected states (`working` from active task, `waiting_human` from pending inbox,
     // `completed` from terminal child task on an idle workspace, `handed_off` from live
-    // handoff state) cannot be pre-filtered in SQL or paged via mutable `updated_at` OFFSETs
-    // without risking skip drift. Capture a single consistent SQLite snapshot in stable order
-    // and batch-project chunks until `limit` is satisfied, observing both the session scan and
-    // task query together in `Promise.all`.
-    const requestedLimit =
-      typeof request?.limit === 'number' && Number.isFinite(request.limit) && request.limit > 0
-        ? Math.min(500, Math.floor(request.limit))
-        : 100
-    const scanProjectedSessions = async (): Promise<OrchestrationSessionSummary[]> => {
-      const snapshot = await this.store.listSessionRecords({
-        ...request,
-        status: undefined,
-        unbounded: true
-      })
+    // handoff state) cannot be pre-filtered in SQL. Capture a single consistent SQLite snapshot,
+    // filter by ceiling/environment/redacted title, batch-project chunks until `limit + 1`
+    // matches are collected, and persist remaining candidate IDs in the scoped snapshot cursor.
+    const snapshotRecords = await this.store.listSessionRecords({
+      ...scopedRequest,
+      allowedPermissionCeilings,
+      status: undefined,
+      unbounded: true
+    })
+    const visibleSnapshot = snapshotRecords
+      .filter((record) => canSee(record) && matchesTitle(record))
+      .sort(compareSessionRecords)
+    const candidateSnapshot = applyKeysetFilter(visibleSnapshot)
+    const targetMatchCount = requestedLimit + 1
+    const scanProjectedSessions = async (): Promise<{
+      matched: OrchestrationSessionSummary[]
+      remainingIds: string[]
+    }> => {
       const matched: OrchestrationSessionSummary[] = []
       const chunkSize = 50
-      for (let i = 0; i < snapshot.length && matched.length < requestedLimit; i += chunkSize) {
-        const chunk = snapshot.slice(i, i + chunkSize)
+      let consumed = 0
+      for (
+        let i = 0;
+        i < candidateSnapshot.length && matched.length < targetMatchCount;
+        i += chunkSize
+      ) {
+        const chunk = candidateSnapshot.slice(i, i + chunkSize)
         const summaries = await this.buildSessionSummariesBatch(chunk)
-        for (const summary of summaries) {
+        for (let j = 0; j < summaries.length; j += 1) {
+          consumed = i + j + 1
+          const summary = summaries[j]!
           if (summary.state === requestedStatus) {
             matched.push(summary)
-            if (matched.length >= requestedLimit) break
+            if (matched.length >= targetMatchCount) break
           }
         }
       }
-      return matched
+      return {
+        matched,
+        remainingIds: candidateSnapshot.slice(consumed).map((record) => record.sessionId)
+      }
     }
 
-    const [sessions, tasks] = await Promise.all([scanProjectedSessions(), fetchTasks()])
-    return { sessions, tasks }
+    const [{ matched: matchedSessions, remainingIds }, tasks] = await Promise.all([
+      scanProjectedSessions(),
+      fetchTasks(visibleSnapshot)
+    ])
+    const page = matchedSessions.slice(0, requestedLimit)
+    const hasMore = matchedSessions.length > page.length
+    const nextCursor = hasMore
+      ? `sl1:${this.createListSnapshot(
+          cursorScopeKey,
+          matchedSessions.map((session) => session.sessionId),
+          remainingIds
+        )}:${page.length}`
+      : null
+    return {
+      sessions: redactSessions(page),
+      tasks,
+      nextCursor
+    }
+  }
+
+  async listProjects(
+    caller?: OrchestrationCallerContext
+  ): Promise<OrchestrationListProjectsResult> {
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const secrets = this.getSecrets()
+    const [rawProjects, sessionRecords] = await Promise.all([
+      this.store.listProjects(),
+      this.store.listSessionRecords({
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
+        includeSubagents: true,
+        unbounded: true
+      })
+    ])
+    const visibleRecords = caller
+      ? sessionRecords.filter((record) => this.canAccessSession(record, caller))
+      : sessionRecords
+    const summaries = await this.buildSessionSummariesBatch(visibleRecords)
+    const activeCountByProjectId = new Map<string, number>()
+    const visibleProjectIds = new Set<string>()
+    for (const summary of summaries) {
+      if (!summary.projectId) continue
+      visibleProjectIds.add(summary.projectId)
+      if (summary.state === 'working' || summary.state === 'waiting_human') {
+        activeCountByProjectId.set(
+          summary.projectId,
+          (activeCountByProjectId.get(summary.projectId) ?? 0) + 1
+        )
+      }
+    }
+    // Non-local environments only see projects that have visible sessions in that environment so
+    // remote tokens never enumerate unrelated local host project paths.
+    const scopedProjects =
+      callerEnv && callerEnv !== 'local'
+        ? rawProjects.filter((project) => visibleProjectIds.has(project.id))
+        : rawProjects
+    return {
+      projects: scopedProjects.map((project) => ({
+        id: project.id,
+        name: redactOrchestrationText(project.name, secrets).text,
+        rootPath: redactOrchestrationText(project.rootPath, secrets).text,
+        activeSessionCount: activeCountByProjectId.get(project.id) ?? 0
+      }))
+    }
+  }
+
+  async searchSessions(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSearchSessionsRequest
+  ): Promise<OrchestrationSearchSessionsResult> {
+    const callerSession = caller.sessionId
+      ? await this.store.getSessionRecord(caller.sessionId)
+      : null
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const projectId =
+      request.allProjects === true
+        ? undefined
+        : request.projectId !== undefined
+          ? request.projectId
+          : caller.kind === 'session'
+            ? (callerSession?.projectId ?? null)
+            : undefined
+    const includeSubagents = request.includeSubagents === true
+    const targetLimit = Math.min(50, Math.max(1, Math.floor(request.limit ?? 50)))
+    const normalizedQuery = request.query.trim().toLocaleLowerCase()
+    if (!normalizedQuery) {
+      return { sessions: [] }
+    }
+    const allowedPermissionCeilings = SESSION_PERMISSION_LEVELS.filter(
+      (level) => comparePermissionLevel(level, caller.permissionCeiling) <= 0
+    )
+    if (allowedPermissionCeilings.length === 0) {
+      return { sessions: [] }
+    }
+    const canSee = (record: StoredOrchestrationSession): boolean =>
+      this.canAccessSession(record, caller)
+    const secrets = this.getSecrets()
+    const allProjects = await this.store.listProjects()
+    const redactedProjectNameById = new Map<string, string>()
+    for (const project of allProjects) {
+      redactedProjectNameById.set(project.id, redactOrchestrationText(project.name, secrets).text)
+    }
+
+    const scanBudget = this.maxSearchCandidateScan
+    const matchedSessions: OrchestrationSessionSummary[] = []
+    const matchedIds = new Set<string>()
+    const seenIds = new Set<string>()
+    const pendingMessageCandidates: OrchestrationSessionSummary[] = []
+    let scannedCount = 0
+    let truncated = false
+
+    const evaluateBatchMetadata = async (
+      rawBatch: readonly StoredOrchestrationSession[]
+    ): Promise<void> => {
+      const freshVisible: StoredOrchestrationSession[] = []
+      for (const record of rawBatch) {
+        if (seenIds.has(record.sessionId)) continue
+        seenIds.add(record.sessionId)
+        if (!canSee(record)) continue
+        freshVisible.push(record)
+      }
+      if (freshVisible.length === 0) return
+
+      const recordById = new Map(freshVisible.map((record) => [record.sessionId, record]))
+      const summaries = await this.buildSessionSummariesBatch(freshVisible)
+      for (const summary of summaries) {
+        const redactedTitle = redactOrchestrationText(summary.title, secrets).text
+        const redactedBranch = summary.worktreeBranch
+          ? redactOrchestrationText(summary.worktreeBranch, secrets).text
+          : null
+        const record = recordById.get(summary.sessionId)
+        const redactedProjectName = record?.projectName
+          ? redactOrchestrationText(record.projectName, secrets).text
+          : summary.projectId
+            ? (redactedProjectNameById.get(summary.projectId) ?? null)
+            : null
+        const redactedSummary: OrchestrationSessionSummary = {
+          ...summary,
+          title: redactedTitle,
+          worktreeBranch: redactedBranch
+        }
+        const titleMatches = redactedTitle.toLocaleLowerCase().includes(normalizedQuery)
+        const branchMatches = redactedBranch?.toLocaleLowerCase().includes(normalizedQuery) ?? false
+        const projectMatches =
+          redactedProjectName?.toLocaleLowerCase().includes(normalizedQuery) ?? false
+        if (titleMatches || branchMatches || projectMatches) {
+          if (!matchedIds.has(summary.sessionId)) {
+            matchedIds.add(summary.sessionId)
+            matchedSessions.push(redactedSummary)
+            if (matchedSessions.length >= targetLimit) break
+          }
+        } else {
+          pendingMessageCandidates.push(redactedSummary)
+        }
+      }
+    }
+
+    const messageBatchSize = 16
+    const scanPendingMessages = async (): Promise<void> => {
+      while (pendingMessageCandidates.length > 0 && matchedSessions.length < targetLimit) {
+        const batch = pendingMessageCandidates.splice(0, messageBatchSize)
+        const batchResults = await Promise.all(
+          batch.map(async (candidate) => {
+            const messages = await this.store.listConversationMessages(candidate.sessionId, {
+              limitRecent: 200
+            })
+            return {
+              candidate,
+              matched: messages.some((message) =>
+                redactOrchestrationText(message.content, secrets)
+                  .text.toLocaleLowerCase()
+                  .includes(normalizedQuery)
+              )
+            }
+          })
+        )
+        for (const result of batchResults) {
+          if (result.matched && !matchedIds.has(result.candidate.sessionId)) {
+            matchedIds.add(result.candidate.sessionId)
+            matchedSessions.push(result.candidate)
+            if (matchedSessions.length >= targetLimit) break
+          }
+        }
+      }
+    }
+
+    // Stage 1: Page SQL title/project candidates with visibility (`environmentId` + `permissionCeiling`)
+    // applied BEFORE SQL `LIMIT` so higher-ceiling or foreign-environment matches never crowd out visible ones.
+    const sqlSearchChunkSize = Math.max(50, targetLimit)
+    let searchOffset = 0
+    while (matchedSessions.length < targetLimit && scannedCount < scanBudget) {
+      const remainingBudget = scanBudget - scannedCount
+      const fetchLimit = Math.min(sqlSearchChunkSize, remainingBudget)
+      const batch = await this.store.searchSessionRecords(request.query, {
+        projectId,
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
+        includeSubagents,
+        allowedPermissionCeilings,
+        limit: fetchLimit + 1,
+        offset: searchOffset
+      })
+      const hasMoreInStage1 = batch.length > fetchLimit
+      const pageBatch = hasMoreInStage1 ? batch.slice(0, fetchLimit) : batch
+      if (pageBatch.length === 0) break
+      scannedCount += pageBatch.length
+      searchOffset += pageBatch.length
+      await evaluateBatchMetadata(pageBatch)
+      if (!hasMoreInStage1) break
+      if (scannedCount >= scanBudget && matchedSessions.length < targetLimit) {
+        truncated = true
+      }
+    }
+
+    // Stage 2: Page scoped active candidates in chunks for `worktreeBranch` & recent message matches
+    // until `targetLimit` redacted matches are found or the bounded scan budget is exhausted.
+    const candidateChunkSize = 100
+    let listOffset = 0
+    while (matchedSessions.length < targetLimit && scannedCount < scanBudget) {
+      const remainingBudget = scanBudget - scannedCount
+      const fetchLimit = Math.min(candidateChunkSize, remainingBudget)
+      const batch = await this.store.listSessionRecords({
+        projectId,
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
+        includeSubagents,
+        allowedPermissionCeilings,
+        limit: fetchLimit + 1,
+        offset: listOffset,
+        statuses: ['idle', 'running', 'pending_approval', 'working', 'waiting_human']
+      })
+      const hasMoreInStage2 = batch.length > fetchLimit
+      const pageBatch = hasMoreInStage2 ? batch.slice(0, fetchLimit) : batch
+      if (pageBatch.length === 0) break
+      listOffset += pageBatch.length
+
+      const unseenInBatch = pageBatch.filter((record) => !seenIds.has(record.sessionId))
+      scannedCount += unseenInBatch.length
+      await evaluateBatchMetadata(unseenInBatch)
+      if (matchedSessions.length >= targetLimit) break
+      await scanPendingMessages()
+      if (!hasMoreInStage2) break
+      if (scannedCount >= scanBudget && matchedSessions.length < targetLimit) {
+        truncated = true
+      }
+    }
+
+    if (matchedSessions.length < targetLimit && pendingMessageCandidates.length > 0) {
+      await scanPendingMessages()
+    }
+
+    if (!truncated && matchedSessions.length < targetLimit && scannedCount >= scanBudget) {
+      const probe = await this.store.listSessionRecords({
+        projectId,
+        ...(callerEnv ? { environmentId: callerEnv } : {}),
+        includeSubagents,
+        allowedPermissionCeilings,
+        limit: 1,
+        offset: listOffset,
+        statuses: ['idle', 'running', 'pending_approval', 'working', 'waiting_human']
+      })
+      if (probe.some((record) => !seenIds.has(record.sessionId))) {
+        truncated = true
+      }
+    }
+
+    return {
+      sessions: matchedSessions.slice(0, targetLimit),
+      ...(truncated ? { truncated: true } : {})
+    }
   }
 
   async readSession(
-    _caller: OrchestrationCallerContext,
+    caller: OrchestrationCallerContext,
     request: OrchestrationReadSessionRequest
   ): Promise<OrchestrationReadSessionResult> {
     const sessionId = request.sessionId?.trim()
@@ -1464,31 +2241,39 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' read`)
 
     const view: 'messages' | 'activity' = request.view === 'activity' ? 'activity' : 'messages'
     let rawContent: string
 
     if (this.adapter.readSessionContent) {
       rawContent = await this.adapter.readSessionContent(sessionId, view)
+      if (request.newestFirst) rawContent = reverseSessionContent(rawContent, view)
     } else if (view === 'messages') {
-      const messages = await this.store.listConversationMessages(sessionId)
+      let messages = await this.store.listConversationMessages(sessionId)
+      if (request.newestFirst) messages = messages.reverse()
       rawContent = messages.map((msg) => `[#${msg.seq} ${msg.role}] ${msg.content}`).join('\n\n')
     } else {
       const [tasks, inbox] = await Promise.all([
         this.store.listTasks({ childSessionId: sessionId, limit: 100 }),
         this.store.listInboxItems({ sessionId, limit: 100 })
       ])
+      const orderedTasks = request.newestFirst ? [...tasks].reverse() : tasks
+      const orderedInbox = [...inbox.items].sort((a, b) => {
+        const cmp = request.newestFirst ? b.createdAt - a.createdAt : a.createdAt - b.createdAt
+        return cmp !== 0 ? cmp : a.id.localeCompare(b.id)
+      })
       rawContent = JSON.stringify(
         {
           sessionId,
           state: session.state,
-          tasks: tasks.map((t) => ({
+          tasks: orderedTasks.map((t) => ({
             id: t.id,
             status: t.status,
             summary: t.summary,
             artifactIds: t.artifactIds
           })),
-          inbox: inbox.items.map((item) => ({
+          inbox: orderedInbox.map((item) => ({
             id: item.id,
             kind: item.kind,
             status: item.status
@@ -1500,10 +2285,6 @@ export class SessionBusService {
     }
 
     const redacted = redactOrchestrationText(rawContent, this.getSecrets()).text
-    const parsedCursor =
-      typeof request.cursor === 'string' && request.cursor.trim()
-        ? Number.parseInt(request.cursor.trim(), 10)
-        : 0
     const requestedMaxChars =
       typeof request.maxChars === 'number' &&
       Number.isFinite(request.maxChars) &&
@@ -1514,7 +2295,136 @@ export class SessionBusService {
       requestedMaxChars,
       ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
     )
+    const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+    const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+    const alignEndBoundary = (pos: number): number => {
+      const clamped = Math.max(0, Math.min(redacted.length, Math.floor(pos)))
+      if (
+        clamped > 0 &&
+        clamped < redacted.length &&
+        isLowSurrogate(redacted.charCodeAt(clamped)) &&
+        isHighSurrogate(redacted.charCodeAt(clamped - 1))
+      ) {
+        return clamped - 1
+      }
+      return clamped
+    }
+    const alignStartBoundary = (pos: number, maxEnd: number): number => {
+      const clamped = Math.max(0, Math.min(maxEnd, Math.floor(pos)))
+      if (
+        clamped > 0 &&
+        clamped < maxEnd &&
+        isLowSurrogate(redacted.charCodeAt(clamped)) &&
+        isHighSurrogate(redacted.charCodeAt(clamped - 1))
+      ) {
+        return clamped + 1 < maxEnd ? clamped + 1 : clamped - 1
+      }
+      return clamped
+    }
 
+    const rawCursor = typeof request.cursor === 'string' ? request.cursor.trim() : ''
+    const beforeCursorMatch = /^before:(\d+)$/.exec(rawCursor)
+    const windowCursorMatch = /^window:(\d+):(\d+)$/.exec(rawCursor)
+    const isBackwardMode =
+      Boolean(beforeCursorMatch) ||
+      (!rawCursor && request.beforePosition !== undefined && request.afterPosition === undefined)
+    const isBoundedWindowMode =
+      Boolean(windowCursorMatch) ||
+      (!beforeCursorMatch &&
+        request.beforePosition !== undefined &&
+        (request.afterPosition !== undefined || rawCursor.length > 0))
+
+    if (isBackwardMode) {
+      const rawEnd = beforeCursorMatch
+        ? Number.parseInt(beforeCursorMatch[1]!, 10)
+        : request.beforePosition!
+      const end = alignEndBoundary(rawEnd)
+      const maxBytes = ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+      const minStart = Math.max(0, end - boundedMaxChars)
+      let start = end
+      let utf8Bytes = 0
+
+      // Linear O(n) backward accumulation of UTF-8 byte length and UTF-16 code unit widths
+      // while preserving surrogate pairs cleanly.
+      while (start > minStart) {
+        let step = 1
+        let charBytes: number
+        const code = redacted.charCodeAt(start - 1)
+        if (
+          isLowSurrogate(code) &&
+          start - 2 >= 0 &&
+          isHighSurrogate(redacted.charCodeAt(start - 2))
+        ) {
+          step = 2
+          charBytes = 4
+        } else if (code <= 0x7f) {
+          charBytes = 1
+        } else if (code <= 0x7ff) {
+          charBytes = 2
+        } else {
+          charBytes = 3
+        }
+
+        if (start - step < minStart) {
+          break
+        }
+        if (utf8Bytes + charBytes > maxBytes) {
+          break
+        }
+        utf8Bytes += charBytes
+        start -= step
+      }
+
+      // Guarantee backward progress when a single 2-unit surrogate pair exceeds maxChars=1.
+      if (start === end && end > 0) {
+        const code = redacted.charCodeAt(end - 1)
+        const step =
+          isLowSurrogate(code) && end - 2 >= 0 && isHighSurrogate(redacted.charCodeAt(end - 2))
+            ? 2
+            : 1
+        start = end - step
+      }
+
+      return {
+        sessionId,
+        view,
+        content: redacted.slice(start, end),
+        nextCursor: start > 0 ? `before:${start}` : null,
+        truncated: start > 0 || end < redacted.length,
+        totalChars: redacted.length
+      }
+    }
+
+    if (isBoundedWindowMode) {
+      const rawWinEnd = windowCursorMatch
+        ? Number.parseInt(windowCursorMatch[2]!, 10)
+        : request.beforePosition!
+      const rawWinStart = windowCursorMatch
+        ? Number.parseInt(windowCursorMatch[1]!, 10)
+        : rawCursor
+          ? Number.parseInt(rawCursor, 10)
+          : request.afterPosition!
+      const winEnd = alignEndBoundary(rawWinEnd)
+      const winStart = alignStartBoundary(Number.isFinite(rawWinStart) ? rawWinStart : 0, winEnd)
+      const windowSlice = redacted.slice(winStart, winEnd)
+      const bounded = sliceBoundedUtf16(
+        windowSlice,
+        0,
+        boundedMaxChars,
+        ORCHESTRATION_RESOURCE_LIMITS.maxReadChunkChars
+      )
+      return {
+        sessionId,
+        view,
+        content: bounded.content,
+        nextCursor:
+          bounded.nextOffset !== null ? `window:${winStart + bounded.nextOffset}:${winEnd}` : null,
+        truncated: winStart > 0 || winEnd < redacted.length || bounded.truncated,
+        totalChars: redacted.length
+      }
+    }
+
+    const parsedCursor = rawCursor ? Number.parseInt(rawCursor, 10) : (request.afterPosition ?? 0)
     const slice = sliceBoundedUtf16(
       redacted,
       Number.isFinite(parsedCursor) ? parsedCursor : 0,
@@ -1529,6 +2439,295 @@ export class SessionBusService {
       nextCursor: slice.nextOffset !== null ? String(slice.nextOffset) : null,
       truncated: slice.truncated,
       totalChars: slice.totalChars
+    }
+  }
+
+  async waitSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWaitSessionRequest,
+    signal?: AbortSignal
+  ): Promise<OrchestrationWaitSessionResult> {
+    const throwIfAborted = (): void => {
+      if (signal?.aborted) {
+        throw new DOMException('The wait was aborted', 'AbortError')
+      }
+    }
+    const awaitWithAbort = async <T>(promise: Promise<T>): Promise<T> => {
+      throwIfAborted()
+      if (!signal) return await promise
+      return await new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+          reject(new DOMException('The wait was aborted', 'AbortError'))
+        }
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+        promise.then(
+          (value) => {
+            signal.removeEventListener('abort', onAbort)
+            if (signal.aborted) {
+              onAbort()
+              return
+            }
+            resolve(value)
+          },
+          (error) => {
+            signal.removeEventListener('abort', onAbort)
+            reject(error)
+          }
+        )
+      })
+    }
+
+    throwIfAborted()
+    const sessionId = request.sessionId.trim()
+    const session = await awaitWithAbort(this.store.getSessionRecord(sessionId))
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' wait`)
+    const explicitRunId = request.runId?.trim() || null
+    if (session.activeRunId) {
+      this.rememberRunOwner(session.activeRunId, sessionId)
+    }
+    let observedRunId: string | null = explicitRunId ?? session.activeRunId
+    const timeoutMs = Math.min(30000, Math.max(0, Math.floor(request.timeoutMs ?? 30000)))
+    const startedAt = this.clock.now()
+
+    const isExplicitRunOwnedByTarget = async (
+      runId: string,
+      latest: StoredOrchestrationSession | null
+    ): Promise<boolean> => {
+      const knownOwner = this.runOwnerByRunId.get(runId)
+      if (knownOwner !== undefined) {
+        return knownOwner === sessionId
+      }
+      if (latest?.activeRunId === runId) {
+        this.rememberRunOwner(runId, sessionId)
+        return true
+      }
+      const childTasks = await awaitWithAbort(
+        this.store.listTasks({
+          childSessionId: sessionId,
+          limit: 50
+        })
+      )
+      if (childTasks.some((task) => task.latestRunId === runId)) {
+        this.rememberRunOwner(runId, sessionId)
+        return true
+      }
+      return false
+    }
+
+    const isQueued = async (): Promise<boolean> => {
+      if (this.adapter.hasQueuedSessionInput) {
+        if (await awaitWithAbort(Promise.resolve(this.adapter.hasQueuedSessionInput(sessionId)))) {
+          return true
+        }
+      }
+      const tasks = await awaitWithAbort(
+        this.store.listTasks({
+          childSessionId: sessionId,
+          statuses: ['pending', 'ready', 'dispatched'],
+          limit: 1
+        })
+      )
+      return tasks.length > 0
+    }
+
+    const isProjectedWaitingHuman = async (
+      latest: StoredOrchestrationSession | null
+    ): Promise<boolean> => {
+      if (!latest) return false
+      if (latest.state === 'waiting_human') return true
+      const summary = await awaitWithAbort(this.buildSessionSummary(latest))
+      return summary.state === 'waiting_human'
+    }
+
+    const hasWork = async (): Promise<boolean> => {
+      throwIfAborted()
+      if (
+        request.untilOutput &&
+        this.getSubmittedOutputForSession(sessionId, explicitRunId)?.accepted
+      ) {
+        return false
+      }
+      const latest = await awaitWithAbort(this.store.getSessionRecord(sessionId))
+      if (latest?.activeRunId) {
+        this.rememberRunOwner(latest.activeRunId, sessionId)
+      }
+      if (!explicitRunId && latest?.activeRunId) {
+        observedRunId = latest.activeRunId
+      }
+      if (await isProjectedWaitingHuman(latest)) return false
+
+      if (explicitRunId) {
+        if (latest?.state === 'working' && latest.activeRunId === explicitRunId) {
+          return true
+        }
+        const owned = await isExplicitRunOwnedByTarget(explicitRunId, latest)
+        if (!owned) return false
+        if (this.adapter.isRunActive?.(explicitRunId, sessionId)) {
+          return true
+        }
+        const activeRunTasks = await awaitWithAbort(
+          this.store.listTasks({
+            childSessionId: sessionId,
+            statuses: ['dispatched'],
+            limit: 20
+          })
+        )
+        return activeRunTasks.some((task) => task.latestRunId === explicitRunId)
+      }
+
+      const liveRunId = latest?.activeRunId ?? null
+      if (liveRunId && this.adapter.isRunActive?.(liveRunId, sessionId)) return true
+      if (await isQueued()) return true
+      return Boolean(latest?.state === 'working')
+    }
+
+    throwIfAborted()
+    let active = await hasWork()
+    while (active && this.clock.now() - startedAt < timeoutMs) {
+      throwIfAborted()
+      await new Promise<void>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let abort: () => void
+        const wake = () => {
+          if (timer !== undefined) clearTimeout(timer)
+          this.waiters.delete(wake)
+          signal?.removeEventListener('abort', abort)
+          resolve()
+        }
+        abort = () => {
+          if (timer !== undefined) clearTimeout(timer)
+          this.waiters.delete(wake)
+          reject(new DOMException('The wait was aborted', 'AbortError'))
+        }
+        this.waiters.add(wake)
+        signal?.addEventListener('abort', abort, { once: true })
+        timer = setTimeout(
+          wake,
+          Math.min(250, Math.max(1, timeoutMs - (this.clock.now() - startedAt)))
+        )
+      })
+      active = await hasWork()
+    }
+    throwIfAborted()
+    const latest = (await awaitWithAbort(this.store.getSessionRecord(sessionId))) ?? session
+    const latestSummary = await awaitWithAbort(this.buildSessionSummary(latest))
+    const effectiveState = latestSummary.state
+    const waitingHuman = effectiveState === 'waiting_human'
+    const output = this.getSubmittedOutputForSession(sessionId, explicitRunId)
+    const settled = !waitingHuman && (!active || Boolean(request.untilOutput && output?.accepted))
+    const reportedRunId = explicitRunId ?? latest.activeRunId ?? observedRunId
+    const adapterSummary = this.adapter.getLatestAssistantSummary
+      ? await awaitWithAbort(this.adapter.getLatestAssistantSummary(sessionId))
+      : null
+    let summaryRaw = adapterSummary
+    if (summaryRaw === null || summaryRaw === undefined) {
+      const messages = await awaitWithAbort(this.store.listConversationMessages(sessionId))
+      const assistantMessages = messages.filter((message) => message.role === 'assistant')
+      const matchedRunMsg = explicitRunId
+        ? assistantMessages.filter((message) => message.meta?.runId === explicitRunId).at(-1)
+        : undefined
+      summaryRaw = (matchedRunMsg ?? assistantMessages.at(-1))?.content ?? null
+    }
+    throwIfAborted()
+    const latestAssistantSummary = summaryRaw
+      ? sliceBoundedUtf16(
+          redactOrchestrationText(summaryRaw, this.getSecrets()).text,
+          0,
+          4000,
+          4000
+        ).content
+      : null
+    const structuredOutput = output?.accepted
+      ? redactOrchestrationValue(output.output, this.getSecrets()).value
+      : null
+    throwIfAborted()
+    return {
+      settled,
+      state: effectiveState,
+      runId: reportedRunId,
+      latestAssistantSummary,
+      structuredOutput,
+      next: waitingHuman
+        ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
+        : settled
+          ? null
+          : `Timed out after ${timeoutMs}ms. Call tuff_session_wait again with runId '${reportedRunId ?? ''}'.`
+    }
+  }
+
+  async configureSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationConfigureSessionRequest
+  ): Promise<OrchestrationConfigureSessionResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required'
+      )
+    }
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' configure`)
+    const hasUpdates =
+      request.executorProfileId !== undefined ||
+      request.model !== undefined ||
+      request.reasoningEffort !== undefined
+    if (!hasUpdates) {
+      const summary = await this.buildSessionSummaryForExactRecord(session)
+      return {
+        session: summary,
+        executorProfileId: session.executorProfileId,
+        model: session.model,
+        reasoningEffort: session.reasoningEffort,
+        permissionCeiling: session.permissionCeiling
+      }
+    }
+    const patch: UpdateOrchestrationSessionPatch = {}
+    if (request.executorProfileId !== undefined) {
+      const resolved = await this.resolveExplicitExecutor(
+        request.executorProfileId,
+        session.environmentId
+      )
+      patch.executorProfileId = resolved.profileId
+      patch.executorKind = executorKindForProfile(resolved.profileId)
+    }
+    if (request.model !== undefined) {
+      patch.model = request.model
+    }
+    if (request.reasoningEffort !== undefined) {
+      patch.reasoningEffort = request.reasoningEffort
+    }
+    const updated = await this.store.updateSessionMetadata(sessionId, patch)
+    if (!updated) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    const summary = await this.buildSessionSummaryForExactRecord(updated)
+    this.emitSessionUpdated(summary, 'updated')
+    return {
+      session: summary,
+      executorProfileId: updated.executorProfileId,
+      model: updated.model,
+      reasoningEffort: updated.reasoningEffort,
+      permissionCeiling: updated.permissionCeiling
     }
   }
 
@@ -1554,7 +2753,8 @@ export class SessionBusService {
       )
     }
 
-    const requestedMode = request.mode ?? 'auto'
+    const requestedMode =
+      request.freshContext === true && request.mode === 'steer' ? 'auto' : (request.mode ?? 'auto')
     if (!VALID_SEND_MODES.has(requestedMode)) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.InvalidInput,
@@ -1570,12 +2770,8 @@ export class SessionBusService {
       )
     }
 
-    // Strict monotonic permission ceiling: target session ceiling MUST NOT exceed caller ceiling.
-    assertMonotonicPermissionCeiling(
-      target.permissionCeiling,
-      caller.permissionCeiling,
-      `target session '${sessionId}'`
-    )
+    // Strict environment isolation + monotonic permission ceiling.
+    this.assertSessionAccessible(target, caller, `target session '${sessionId}'`)
 
     const runGroupId = target.rootRunGroupId ?? caller.runGroupId ?? `rg_${target.sessionId}`
 
@@ -1652,6 +2848,9 @@ export class SessionBusService {
     } else if (requestedMode === 'restart' && target.activeRunId && this.adapter.cancelRun) {
       await this.adapter.cancelRun(target.activeRunId, 'restarted by session_send(mode=restart)')
     }
+    if (request.freshContext === true && effectiveMode === 'steer') {
+      effectiveMode = 'queue'
+    }
 
     if (request.outputSchema) {
       const activeTasks = await this.store.listTasks({
@@ -1695,13 +2894,29 @@ export class SessionBusService {
       worktreeId: target.worktreeId,
       worktreePath: worktreeMeta?.path ?? null,
       outputSchema: request.outputSchema ?? null,
+      freshContext: request.freshContext === true,
       hopDepth: caller.hopDepth,
       dispatchKind: 'send'
     })
 
+    const nextRunId = dispatch.runId ?? target.activeRunId
+    if (dispatch.runId) {
+      this.rememberRunOwner(dispatch.runId, target.sessionId)
+    }
+    if (request.outputSchema) {
+      if (dispatch.mode !== 'queue' && dispatch.runId) {
+        const pending = this.pendingOutputSchemas.get(target.sessionId)
+        if (pending) pending.runId = dispatch.runId
+      }
+    } else if (dispatch.mode !== 'steer' && dispatch.mode !== 'queue') {
+      // Isolate successor runs that do not declare an outputSchema from stale predecessor output.
+      this.clearExpectedOutputSchema(target.sessionId)
+      this.latestSessionOutput.delete(target.sessionId)
+    }
+
     const updated = await this.store.updateSessionMetadata(target.sessionId, {
       state: dispatch.accepted ? 'working' : target.state,
-      activeRunId: dispatch.runId ?? target.activeRunId
+      activeRunId: nextRunId
     })
     if (updated) {
       this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
@@ -1772,23 +2987,49 @@ export class SessionBusService {
       }
     }
 
-    if (pending) {
-      pending.submittedOutput = request.json
-      pending.accepted = true
-    } else {
-      this.pendingOutputSchemas.set(sessionId, {
-        schema,
-        taskId,
-        submittedOutput: request.json,
-        accepted: true
-      })
-    }
-
+    // Persist task output BEFORE publishing in-memory acceptance or waking waiters so a
+    // persistence failure never leaks unpersisted output to `waitSession({ untilOutput: true })`.
     if (taskId) {
       await this.store.updateTask(taskId, {
         structuredOutput: request.json
       })
     }
+
+    const currentPending = this.pendingOutputSchemas.get(sessionId)
+    const effectiveRunId =
+      caller.runId?.trim() ||
+      currentPending?.runId ||
+      pending?.runId ||
+      (await this.store.getSessionRecord(sessionId))?.activeRunId ||
+      null
+
+    if (currentPending) {
+      currentPending.submittedOutput = request.json
+      currentPending.accepted = true
+      if (effectiveRunId) currentPending.runId = effectiveRunId
+    } else {
+      this.pendingOutputSchemas.set(sessionId, {
+        schema,
+        taskId,
+        runId: effectiveRunId,
+        submittedOutput: request.json,
+        accepted: true
+      })
+    }
+
+    this.latestSessionOutput.set(sessionId, {
+      runId: effectiveRunId,
+      output: request.json
+    })
+    if (effectiveRunId) {
+      this.rememberRunOwner(effectiveRunId, sessionId)
+      rememberBounded(this.acceptedOutputByRunId, effectiveRunId, {
+        sessionId,
+        output: request.json
+      })
+    }
+
+    for (const wake of this.waiters) wake()
 
     return { accepted: true }
   }
@@ -1813,11 +3054,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      source.permissionCeiling,
-      caller.permissionCeiling,
-      `source session '${sourceSessionId}'`
-    )
+    this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
 
     if (request.action === 'fork') {
       const newSessionId = `sess_${randomUUID()}`
@@ -1875,11 +3112,7 @@ export class SessionBusService {
         )
       }
 
-      assertMonotonicPermissionCeiling(
-        target.permissionCeiling,
-        caller.permissionCeiling,
-        `target session '${targetSessionId}'`
-      )
+      this.assertSessionAccessible(target, caller, `target session '${targetSessionId}'`)
 
       const artifactIds = Array.isArray(request.artifactIds)
         ? request.artifactIds.filter(
@@ -2008,11 +3241,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}'`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
     if (!session.worktreeId) {
       throw new SessionOrchestrationError(
@@ -2076,11 +3305,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      session.permissionCeiling,
-      caller.permissionCeiling,
-      `session '${sessionId}'`
-    )
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
     if (!this.adapter.acquireWorktree) {
       throw new SessionOrchestrationError(
@@ -2192,11 +3417,7 @@ export class SessionBusService {
       )
     }
 
-    assertMonotonicPermissionCeiling(
-      target.permissionCeiling,
-      caller.permissionCeiling,
-      `target session '${targetSessionId}'`
-    )
+    this.assertSessionAccessible(target, caller, `target session '${targetSessionId}'`)
 
     const now = this.clock.now()
     if (!hasRunAt) {

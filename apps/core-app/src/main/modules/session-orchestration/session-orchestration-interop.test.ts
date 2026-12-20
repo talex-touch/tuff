@@ -1447,6 +1447,15 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
         permissionMode: 'review'
       }
     )
+    const reviewPeer = await harness.sessionOrchestration.sessionBus.spawnSession(
+      createHostHumanCaller(),
+      {
+        title: 'Low-Privilege Review Peer',
+        role: 'peer',
+        executorProfileId: 'default-pi',
+        permissionMode: 'review'
+      }
+    )
     const peerA = await harness.sessionOrchestration.sessionBus.spawnSession(
       createHostHumanCaller(),
       {
@@ -1484,6 +1493,14 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
     const reviewEndpoint = await harness.mcpHost.issueOrchestrationSessionToken({
       callerSessionId: reviewWorker.sessionId,
       callerRunId: 'run-review-sec',
+      permissionCeiling: 'review',
+      hopDepth: 0,
+      runGroupId: 'rg-sec',
+      environmentId: 'local'
+    })
+    const reviewPeerEndpoint = await harness.mcpHost.issueOrchestrationSessionToken({
+      callerSessionId: reviewPeer.sessionId,
+      callerRunId: 'run-review-peer-sec',
       permissionCeiling: 'review',
       hopDepth: 0,
       runGroupId: 'rg-sec',
@@ -1531,9 +1548,35 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
         SessionOrchestrationErrorCode.PermissionEscalationForbidden
       )
 
-      const spawnEsc = await callMcpToolOverHttp(
+      // Worker token cannot bypass tools/list filtering to call lead/peer coordination tools directly.
+      const workerSpawnDenied = await callMcpToolOverHttp(
         reviewEndpoint.url,
         reviewEndpoint.token,
+        'tuff_session_spawn',
+        {
+          title: 'Worker unauthorized spawn',
+          executorProfileId: 'default-pi',
+          permissionMode: 'review'
+        }
+      )
+      expect(workerSpawnDenied.isError).toBe(true)
+      expect(workerSpawnDenied.text).toContain(SessionOrchestrationErrorCode.UnauthorizedCaller)
+
+      const workerConfigureDenied = await callMcpToolOverHttp(
+        reviewEndpoint.url,
+        reviewEndpoint.token,
+        'tuff_session_configure',
+        {
+          sessionId: peerA.sessionId,
+          executorProfileId: 'profile:cli:codex'
+        }
+      )
+      expect(workerConfigureDenied.isError).toBe(true)
+      expect(workerConfigureDenied.text).toContain(SessionOrchestrationErrorCode.UnauthorizedCaller)
+
+      const spawnEsc = await callMcpToolOverHttp(
+        reviewPeerEndpoint.url,
+        reviewPeerEndpoint.token,
         'tuff_session_spawn',
         {
           title: 'Escalate spawn',
@@ -1771,6 +1814,7 @@ describe('Phase 2C Cross-CLI Session Orchestration Closed-Loop Interop', () => {
       expect(childExecs).toHaveLength(1)
     } finally {
       reviewEndpoint.revoke()
+      reviewPeerEndpoint.revoke()
       deepEndpoint.revoke()
       peerAEndpoint.revoke()
       peerBEndpoint.revoke()

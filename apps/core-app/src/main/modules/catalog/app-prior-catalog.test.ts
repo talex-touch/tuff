@@ -311,7 +311,7 @@ async function applyCatalogMigrations(client: Client): Promise<void> {
   for (const file of [
     '0026_catalog_service.sql',
     '0046_voice_provider_entries.sql',
-    '0061_app_prior_catalog_packs.sql'
+    '0062_app_prior_catalog_packs.sql'
   ]) {
     const sql = await readFile(join(migrationsFolder, file), 'utf8')
     for (const statement of sql.split('--> statement-breakpoint')) {
@@ -392,20 +392,20 @@ describe('App Prior Catalog Runtime (SQLite, CDN, Verifier, Scheduler, IPC, E2E)
     return { network, manifestRequests, packRequests }
   }
 
-  describe('SQLite schema & full-journal migration parity (0061_app_prior_catalog_packs)', () => {
-    it('registers 0061 with strict journal max timestamp and applies the full chain cleanly with FK cascade', async () => {
+  describe('SQLite schema & full-journal migration parity (0062_app_prior_catalog_packs)', () => {
+    it('registers 0062 with strict journal max timestamp and applies the full chain cleanly with FK cascade', async () => {
       const journal = JSON.parse(
         await readFile(join(migrationsFolder, 'meta', '_journal.json'), 'utf8')
       ) as { entries: Array<{ idx: number; when: number; tag: string; breakpoints: boolean }> }
 
-      const entry61 = journal.entries.find((entry) => entry.tag === '0061_app_prior_catalog_packs')
-      expect(entry61).toBeDefined()
-      expect(entry61!.idx).toBe(61)
-      expect(entry61!.breakpoints).toBe(true)
+      const entry62 = journal.entries.find((entry) => entry.tag === '0062_app_prior_catalog_packs')
+      expect(entry62).toBeDefined()
+      expect(entry62!.idx).toBe(62)
+      expect(entry62!.breakpoints).toBe(true)
       const maxPriorWhen = Math.max(
-        ...journal.entries.filter((entry) => entry.idx < 61).map((entry) => entry.when)
+        ...journal.entries.filter((entry) => entry.idx < 62).map((entry) => entry.when)
       )
-      expect(entry61!.when).toBeGreaterThan(maxPriorWhen)
+      expect(entry62!.when).toBeGreaterThan(maxPriorWhen)
 
       const fullClient = createClient({ url: `file:${join(directory, 'full-chain.sqlite')}` })
       try {

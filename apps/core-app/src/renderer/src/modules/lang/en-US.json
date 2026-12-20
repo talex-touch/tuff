@@ -2516,6 +2516,14 @@
         "switchToQueue": "Switch to next-turn queue",
         "switchToSteer": "Switch to mid-turn steer (next tool boundary)"
       },
+      "handoff": {
+        "modeDelta": "Delta sync",
+        "modePiReplay": "Context replay",
+        "modePortable": "Context handoff",
+        "resumed": "Resumed {to} context",
+        "switched": "Switched from {from} → {to}",
+        "unsyncedTurns": "Handoff window: {count} new message(s)"
+      },
       "run": {
         "title": "An agent run is waiting for approval",
         "profile": "Profile",

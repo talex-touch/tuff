@@ -89,6 +89,34 @@ export interface ConversationTurnMeta {
   reasoningApplied?: IntelligenceReasoningLevel
   /** How the request resolved on the provider that answered. */
   reasoningStatus?: IntelligenceReasoningEffortStatus
+  /** Local-only provider/CLI switch boundary metadata (never synced to cloud). */
+  providerHandoff?: {
+    fromProfileId?: string
+    toProfileId: string
+    fromProvider?: string
+    toProvider?: string
+    fromModel?: string
+    toModel?: string
+    fromLabel: string
+    toLabel: string
+    kind: 'cli_switch' | 'provider_switch' | 'cli_recovery'
+    mode: 'portable' | 'delta' | 'pi_replay' | 'native'
+    summary: string
+    syncedFromSeq?: number
+    syncedThroughSeq?: number
+    unsyncedCount?: number
+    promotedFromDeltaOverflow?: boolean
+    at: number
+  }
+  /** Local-only compact CLI switch marker for external CLI transitions (never synced to cloud). */
+  cliSwitch?: {
+    from: string
+    to: string
+    fromKind?: string
+    toKind?: string
+    mode: 'portable' | 'delta' | 'pi_replay' | 'native'
+    at: number
+  }
 }
 
 export interface ConversationMessage {
