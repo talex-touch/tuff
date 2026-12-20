@@ -59,6 +59,7 @@ import { databaseModule } from '../database'
 import { getNetworkService } from '../network'
 import { getRuntimeNexusBaseUrl } from '../nexus/runtime-base'
 import { BaseModule } from '../abstract-base-module'
+import { registerSearchRankingCatalogStateProvider } from '../box-tool/search-engine/search-ranking-catalog-state-bridge'
 import {
   SqliteCatalogRepository,
   type AppPriorCatalogRepository,
@@ -381,6 +382,12 @@ export class CatalogModule extends BaseModule {
     }
 
     this.registerTransportHandlers()
+    this.disposers.push(
+      registerSearchRankingCatalogStateProvider(() => ({
+        status: service.getAppPriorStatus(),
+        pack: service.getActiveAppPriorPack()
+      }))
+    )
     this.registerLoginSync()
     await this.hydrateAppSettingStorageReader()
     this.scheduleAppPriorBackgroundCheck()

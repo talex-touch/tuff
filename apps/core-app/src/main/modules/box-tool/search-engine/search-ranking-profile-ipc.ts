@@ -1,7 +1,6 @@
 import type { AppSetting } from '@talex-touch/utils'
 import type { AppSearchRankingSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
-import type { CatalogStatus } from '@talex-touch/utils/i18n'
-import type { AppPriorCatalogPackV1, UserRankingContext } from '@talex-touch/utils/search'
+import type { UserRankingContext } from '@talex-touch/utils/search'
 import type {
   SearchRankingCatalogSource,
   SearchRankingProfileSnapshot,
@@ -9,17 +8,20 @@ import type {
 } from '@talex-touch/utils/transport/events/types/search-ranking'
 import type { HandlerContext, ITuffTransportMain } from '@talex-touch/utils/transport/main'
 import type { AppPriorContextService } from '../addon/apps/services/app-prior-context-service'
+import type { SearchRankingCatalogLiveState } from './search-ranking-catalog-state-bridge'
 import { StorageList } from '@talex-touch/utils'
 import { normalizeAppSearchRankingSettings } from '@talex-touch/utils/common/storage/entity/app-settings'
 import { getActiveAppPriorCatalogRegistry } from '@talex-touch/utils/search'
 import { SearchRankingEvents } from '@talex-touch/utils/transport/events'
 import * as mainStorage from '../../storage'
 import { getAppPriorContextService } from '../addon/apps/services/app-prior-context-service'
+import { readRegisteredSearchRankingCatalogState } from './search-ranking-catalog-state-bridge'
 
-export interface SearchRankingCatalogLiveState {
-  status: CatalogStatus | null
-  pack: AppPriorCatalogPackV1
-}
+export {
+  registerSearchRankingCatalogStateProvider,
+  type SearchRankingCatalogLiveState,
+  type SearchRankingCatalogStateProvider
+} from './search-ranking-catalog-state-bridge'
 
 export interface SearchRankingProfileIpcDeps {
   getAppSetting: () => AppSetting | undefined
@@ -69,20 +71,13 @@ function saveDefaultAppSetting(next: AppSetting): void {
 }
 
 async function readDefaultCatalogState(): Promise<SearchRankingCatalogLiveState> {
-  try {
-    // Loaded lazily to keep SearchEngineCore's static module graph decoupled from
-    // CatalogModule's auth/network dependencies and to tolerate Tier-2 deferred boot.
-    const { catalogModule } = await import('../../catalog')
-    const service = catalogModule.getService()
-    return {
-      status: service.getAppPriorStatus(),
-      pack: service.getActiveAppPriorPack()
-    }
-  } catch {
-    return {
-      status: null,
-      pack: getActiveAppPriorCatalogRegistry().pack
-    }
+  const registered = await readRegisteredSearchRankingCatalogState()
+  if (registered) {
+    return registered
+  }
+  return {
+    status: null,
+    pack: getActiveAppPriorCatalogRegistry().pack
   }
 }
 

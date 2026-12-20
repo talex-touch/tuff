@@ -14,9 +14,16 @@ import { AppPriorContextService } from '../addon/apps/services/app-prior-context
 import {
   assertHostOwnedSearchRanking,
   attachSearchRankingPriorRuntime,
+  registerSearchRankingCatalogStateProvider,
   registerSearchRankingProfileIpcHandlers,
   type SearchRankingCatalogLiveState
 } from './search-ranking-profile-ipc'
+
+vi.mock('../../storage', () => ({
+  isMainStorageReady: () => false,
+  getMainConfig: () => undefined,
+  saveMainConfig: () => undefined
+}))
 
 function createTransportHarness() {
   const handlers = new Map<
@@ -379,5 +386,43 @@ describe('SearchRankingEvents.rankingProfile IPC and live propagation', () => {
     priorContext.setPreferences({ region: 'EU' })
     expect(clearSearchCache).toHaveBeenCalledTimes(1)
     expect(invalidateCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses registered catalog state provider by default and restores fallback on dispose', async () => {
+    const harness = createTransportHarness()
+    const disposeProvider = registerSearchRankingCatalogStateProvider(() => ({
+      ...catalogState,
+      status: {
+        ...catalogState.status!,
+        active: {
+          ...catalogState.status!.active!,
+          source: 'remote'
+        },
+        lastCheckedAt: 1_766_200_000_000
+      }
+    }))
+
+    const disposeHandlers = registerSearchRankingProfileIpcHandlers(harness.transport, {
+      getAppSetting: () => storedSetting,
+      saveAppSetting: (next) => {
+        storedSetting = next
+      },
+      priorContextService: priorContext
+    })
+
+    const withProvider = await harness.invoke<SearchRankingProfileSnapshot>(
+      SearchRankingEvents.rankingProfile.get
+    )
+    expect(withProvider.catalog.source).toBe('remote')
+    expect(withProvider.catalog.lastCheckedAt).toBe(1_766_200_000_000)
+
+    disposeProvider()
+    const fallbackSnapshot = await harness.invoke<SearchRankingProfileSnapshot>(
+      SearchRankingEvents.rankingProfile.get
+    )
+    expect(fallbackSnapshot.catalog.source).toBe('builtin')
+    expect(fallbackSnapshot.catalog.lastCheckedAt).toBeNull()
+
+    disposeHandlers()
   })
 })
