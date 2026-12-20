@@ -43,6 +43,10 @@ import { createQuickOpsSdk } from '../transport/sdk/domains/quick-ops'
 import { createSettingsSdk } from '../transport/sdk/domains/settings'
 import { createStorageSdk } from '../transport/sdk/domains/storage'
 import { createUpdateSdk } from '../transport/sdk/domains/update'
+import {
+  createWorkspaceGitSdk,
+  WorkspaceGitEvents,
+} from '../transport/sdk/domains/workspace-git'
 
 function createTransportMock() {
   return {
@@ -2409,5 +2413,53 @@ describe('local ai cli session sdk mappings', () => {
         sessionRef: 'has spaces',
       }),
     ).toThrow('LOCAL_AI_CLI_SESSION_INVALID')
+  })
+})
+
+describe('workspace git sdk mappings', () => {
+  it('maps init, workspaceContext, and openInEditor onto their exact event names', async () => {
+    const transport = createTransportMock()
+    const sdk = createWorkspaceGitSdk(transport as unknown as ITuffTransport)
+
+    await sdk.init({ cwd: '/tmp/project' })
+    await sdk.workspaceContext({ conversationId: 'conv-1' })
+    await sdk.openInEditor({ cwd: '/tmp/project', editorId: 'zed' })
+
+    expect(WorkspaceGitEvents.init.toEventName()).toBe('workspace-git:api:init')
+    expect(WorkspaceGitEvents.init).toMatchObject({
+      namespace: 'workspace-git',
+      module: 'api',
+      action: 'init',
+    })
+    expect(WorkspaceGitEvents.workspaceContext.toEventName()).toBe(
+      'workspace-git:api:workspace-context',
+    )
+    expect(WorkspaceGitEvents.workspaceContext).toMatchObject({
+      namespace: 'workspace-git',
+      module: 'api',
+      action: 'workspace-context',
+    })
+    expect(WorkspaceGitEvents.openInEditor.toEventName()).toBe(
+      'workspace-git:api:open-in-editor',
+    )
+    expect(WorkspaceGitEvents.openInEditor).toMatchObject({
+      namespace: 'workspace-git',
+      module: 'api',
+      action: 'open-in-editor',
+    })
+
+    expect(transport.send).toHaveBeenNthCalledWith(1, WorkspaceGitEvents.init, {
+      cwd: '/tmp/project',
+    })
+    expect(transport.send).toHaveBeenNthCalledWith(
+      2,
+      WorkspaceGitEvents.workspaceContext,
+      { conversationId: 'conv-1' },
+    )
+    expect(transport.send).toHaveBeenNthCalledWith(
+      3,
+      WorkspaceGitEvents.openInEditor,
+      { cwd: '/tmp/project', editorId: 'zed' },
+    )
   })
 })

@@ -15,9 +15,9 @@ import { computed, inject, nextTick, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
-import { describeTurnReasoning, shortTurnReasoning } from '~/modules/conversation/turn-info-rows'
 import { isAwaitingFirstToken } from './composer/send-state'
 import { homeMessageContextKey } from './composables/home-message-context'
+import { toTurnMetrics } from './composables/turn-metrics-labels'
 import {
   addPassageAnnotation,
   formatAnnotationBatchContext,
@@ -261,17 +261,7 @@ const codePreviewLabels = computed(() => ({
 }))
 
 const { errorDisplay, activateErrorAction } = useTurnError()
-const turnFooterMetrics = computed(() => {
-  const meta = props.message.meta
-  if (!meta) return undefined
-  const reasoning = shortTurnReasoning(meta, t) ?? undefined
-  const reasoningTitle = describeTurnReasoning(meta, t) ?? undefined
-  return {
-    ...meta,
-    ...(reasoning ? { reasoning } : {}),
-    ...(reasoningTitle ? { reasoningTitle } : {})
-  }
-})
+const turnFooterMetrics = computed(() => toTurnMetrics(props.message.meta, t))
 const turnFooter = computed(() =>
   props.message.status === 'complete'
     ? {

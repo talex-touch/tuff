@@ -531,7 +531,7 @@ describe('HerdrConversationStage', () => {
     const { useShellStageActions } = await import('~/modules/layout/useShellStageActions')
     const stageActions = useShellStageActions().activeHandle.value
     expect(stageActions?.surface).toBe('herdr')
-    expect(stageActions?.showTurnInfo?.()).toBe(false)
+    expect(stageActions?.showHeaderMenus?.()).toBe(false)
     expect(stageActions?.isPanelOpen()).toBe(false)
     stageActions?.togglePanel()
     expect(stageActions?.isPanelOpen()).toBe(true)
@@ -658,5 +658,42 @@ describe('HerdrConversationStage', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="home-conversation-stream"]').exists()).toBe(true)
     expect(mocks.detachHandle).toHaveBeenCalled()
+  })
+
+  it('marks remote Herdr sessions as remote in workspace context and deduplicates assistant text in context estimation', async () => {
+    routeState.params.address = 'remote-1'
+    routeState.path = '/home/herdr/remote-1'
+    sessionsRef.value = [
+      makeSession({
+        address: 'remote-1',
+        machine: 'gpu-box-01',
+        cwd: '/srv/remote/repo',
+        effectiveCwd: '/srv/remote/repo'
+      })
+    ]
+    projectionsMap['remote-1'] = {
+      address: 'remote-1',
+      provider: 'claude',
+      nativeSessionId: 'c-remote',
+      filePath: '/srv/remote/c.jsonl',
+      available: true,
+      truncated: false,
+      updatedAt: 1_700_000_005_000,
+      messages: [{ id: 'a1', role: 'assistant', text: 'abcd', timestamp: 1_700_000_002_000 }]
+    }
+
+    mount(HerdrConversationStage, {
+      global: { stubs: COMPONENT_STUBS }
+    })
+    await flushPromises()
+
+    const { useShellStageActions } = await import('~/modules/layout/useShellStageActions')
+    const ctx = useShellStageActions().activeHandle.value?.getWorkspaceContext?.()
+    expect(ctx?.isRemote).toBe(true)
+    expect(ctx?.remoteHostLabel).toBe('gpu-box-01')
+    expect(ctx?.conversationId).toBeNull()
+    expect(ctx?.cwd).toBe('/srv/remote/repo')
+    // `abcd` (4 ASCII chars) should estimate to 1 token, not 2 from double-counting content + text part.
+    expect(ctx?.contextOccupancyTokens).toBe(1)
   })
 })

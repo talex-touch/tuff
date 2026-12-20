@@ -352,6 +352,72 @@ export interface WorkspaceGitTurnRevertResult {
   status?: WorkspaceGitStatusResult
 }
 
+export type WorkspaceEditorId =
+  | 'zed'
+  | 'cursor'
+  | 'vscode'
+  | 'trae'
+  | 'antigravity'
+  | 'windsurf'
+  | 'webstorm'
+
+export interface WorkspaceEditorInfo {
+  id: WorkspaceEditorId
+  label: string
+  installed: boolean
+}
+
+export interface WorkspaceProjectScript {
+  name: string
+  command: string
+  source: 'package.json'
+}
+
+export interface WorkspaceContextCommitEntry {
+  hash: string
+  shortHash: string
+  subject: string
+  relativeDate: string
+  refs: string[]
+  prNumber?: number
+}
+
+export interface WorkspaceContextGitInfo {
+  available: boolean
+  isRepo: boolean
+  repoRoot?: string
+  branch: string
+  detached: boolean
+  headShortOid?: string
+  ahead: number
+  behind: number
+  dirtyCount: number
+  isWorktree: boolean
+  repoWebUrl?: string
+  recentCommits: WorkspaceContextCommitEntry[]
+  error?: string
+}
+
+export interface WorkspaceContextSnapshot {
+  ok: boolean
+  hostLabel: string
+  cwd?: string
+  editors: WorkspaceEditorInfo[]
+  scripts: WorkspaceProjectScript[]
+  git: WorkspaceContextGitInfo
+  error?: string
+}
+
+export interface WorkspaceOpenInEditorRequest extends WorkspaceGitTarget {
+  editorId: WorkspaceEditorId
+}
+
+export interface WorkspaceOpenInEditorResult {
+  ok: boolean
+  editorId: WorkspaceEditorId
+  error?: string
+}
+
 export const WorkspaceGitEvents = {
   status: defineEvent('workspace-git')
     .module('api')
@@ -436,7 +502,19 @@ export const WorkspaceGitEvents = {
   revertTurnFile: defineEvent('workspace-git')
     .module('api')
     .event('turn-file-revert')
-    .define<WorkspaceGitTurnRevertRequest, WorkspaceGitTurnRevertResult>()
+    .define<WorkspaceGitTurnRevertRequest, WorkspaceGitTurnRevertResult>(),
+  init: defineEvent('workspace-git')
+    .module('api')
+    .event('init')
+    .define<WorkspaceGitTarget, WorkspaceGitMutationResult>(),
+  workspaceContext: defineEvent('workspace-git')
+    .module('api')
+    .event('workspace-context')
+    .define<WorkspaceGitTarget, WorkspaceContextSnapshot>(),
+  openInEditor: defineEvent('workspace-git')
+    .module('api')
+    .event('open-in-editor')
+    .define<WorkspaceOpenInEditorRequest, WorkspaceOpenInEditorResult>()
 }
 
 export interface WorkspaceGitSdk {
@@ -463,6 +541,9 @@ export interface WorkspaceGitSdk {
   ) => Promise<WorkspaceGitTurnSnapshotCaptureResult>
   diffTurnSnapshot: (request: WorkspaceGitTurnDiffRequest) => Promise<WorkspaceGitTurnDiffResult>
   revertTurnFile: (request: WorkspaceGitTurnRevertRequest) => Promise<WorkspaceGitTurnRevertResult>
+  init: (target: WorkspaceGitTarget) => Promise<WorkspaceGitMutationResult>
+  workspaceContext: (target: WorkspaceGitTarget) => Promise<WorkspaceContextSnapshot>
+  openInEditor: (request: WorkspaceOpenInEditorRequest) => Promise<WorkspaceOpenInEditorResult>
 }
 
 export function createWorkspaceGitSdk(transport: ITuffTransport): WorkspaceGitSdk {
@@ -488,6 +569,9 @@ export function createWorkspaceGitSdk(transport: ITuffTransport): WorkspaceGitSd
     captureTurnSnapshot: (request) =>
       transport.send(WorkspaceGitEvents.captureTurnSnapshot, request),
     diffTurnSnapshot: (request) => transport.send(WorkspaceGitEvents.diffTurnSnapshot, request),
-    revertTurnFile: (request) => transport.send(WorkspaceGitEvents.revertTurnFile, request)
+    revertTurnFile: (request) => transport.send(WorkspaceGitEvents.revertTurnFile, request),
+    init: (target) => transport.send(WorkspaceGitEvents.init, target),
+    workspaceContext: (target) => transport.send(WorkspaceGitEvents.workspaceContext, target),
+    openInEditor: (request) => transport.send(WorkspaceGitEvents.openInEditor, request)
   }
 }

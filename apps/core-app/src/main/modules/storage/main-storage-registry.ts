@@ -66,6 +66,14 @@ export interface AgentStoreState {
   installed: Record<string, string>
 }
 
+export interface WorkspaceCustomProjectScript {
+  id: string
+  name: string
+  command: string
+}
+
+export type WorkspaceProjectScriptsStore = Record<string, WorkspaceCustomProjectScript[]>
+
 export interface MainStorageEntry<T> {
   key: StorageList
   defaultValue: T | (() => T)
@@ -235,6 +243,30 @@ function normalizeTelemetryClient(
   return { clientId }
 }
 
+function normalizeWorkspaceProjectScripts(
+  value: unknown,
+  fallback: WorkspaceProjectScriptsStore
+): WorkspaceProjectScriptsStore {
+  if (!isPlainObject(value)) return fallback
+  const out: WorkspaceProjectScriptsStore = {}
+  for (const [rawKey, rawList] of Object.entries(value)) {
+    const key = rawKey.trim()
+    if (!key || !Array.isArray(rawList)) continue
+    const clean: WorkspaceCustomProjectScript[] = []
+    for (const item of rawList) {
+      if (!isPlainObject(item)) continue
+      const command = typeof item.command === 'string' ? item.command.trim() : ''
+      if (!command) continue
+      const id =
+        typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `${key}-${clean.length}`
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : command
+      clean.push({ id, name, command })
+    }
+    if (clean.length > 0) out[key] = clean
+  }
+  return out
+}
+
 function defineEntry<T>(entry: MainStorageEntry<T>): MainStorageEntry<T> {
   return entry
 }
@@ -339,6 +371,11 @@ export const mainStorageRegistry = {
     key: StorageList.MCP_HOST_SETTINGS,
     defaultValue: () => ({ ...DEFAULT_MCP_HOST_SETTINGS }),
     normalize: normalizeMcpHostSettings
+  }),
+  [StorageList.WORKSPACE_PROJECT_SCRIPTS]: defineEntry<WorkspaceProjectScriptsStore>({
+    key: StorageList.WORKSPACE_PROJECT_SCRIPTS,
+    defaultValue: () => ({}),
+    normalize: normalizeWorkspaceProjectScripts
   })
 } as const
 

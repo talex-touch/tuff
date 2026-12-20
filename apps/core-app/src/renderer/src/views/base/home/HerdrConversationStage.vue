@@ -13,7 +13,12 @@ import type {
   ConversationTurnMeta
 } from '~/modules/conversation/useHomeConversation'
 import type { WorkspaceFileAiActionPayload } from '~/components/preview/workspace-file-tree'
-import { useThinkingTicker } from '@talex-touch/intelligence-uikit/utils'
+import {
+  aggregateTurnMetrics,
+  estimateAiTranscriptTokens,
+  useThinkingTicker
+} from '@talex-touch/intelligence-uikit/utils'
+import { contextOccupancyTokens as calcContextOccupancyTokens } from '@talex-touch/pi-desktop-reuse/context-usage'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxStatusHint } from '@talex-touch/tuffex/status-hint'
 import { TxTerminal } from '@talex-touch/tuffex-terminal/terminal'
@@ -53,6 +58,9 @@ import { useAccessibilitySupport } from '~/modules/platform/accessibility-suppor
 import { appSetting } from '~/modules/storage/app-storage'
 import { createRendererLogger } from '~/utils/renderer-log'
 import { homeMessageContextKey } from './composables/home-message-context'
+import { toTurnMetrics } from './composables/turn-metrics-labels'
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './composables/useHomeRunTelemetry'
+import { contextPercent } from './composer/run-status'
 import { useHomeComposerLayout } from './composables/useHomeComposerLayout'
 import { useHomeDictation } from './composables/useHomeDictation'
 import { useHomePreviewPanels } from './composables/useHomePreviewPanels'
@@ -194,6 +202,35 @@ const lastTurn = computed<ConversationTurnMeta | undefined>(() => {
   }
   return undefined
 })
+const sessionMetrics = computed(() => aggregateTurnMetrics(messages.value))
+const lastTurnMetrics = computed(() => toTurnMetrics(lastTurn.value, t))
+const herdrContextOccupancyTokens = computed(() => {
+  const turn = lastTurn.value
+  let occupancy = turn
+    ? calcContextOccupancyTokens({
+        inputTokens: turn.promptTokens ?? 0,
+        outputTokens: turn.completionTokens ?? 0,
+        totalTokens: turn.totalTokens ?? 0
+      })
+    : 0
+  if (occupancy <= 0 && messages.value.length > 0) {
+    // Herdr's adapter mirrors assistant reply text into both `content` and `text` parts; clear
+    // mirrored `content` when text parts exist so the transcript estimator counts replies once.
+    const deduplicated = messages.value.map((msg) => {
+      const hasTextPart =
+        Array.isArray(msg.parts) &&
+        msg.parts.some(
+          (part) => part.type === 'text' && typeof part.text === 'string' && part.text.length > 0
+        )
+      return hasTextPart ? { ...msg, content: '' } : msg
+    })
+    occupancy = estimateAiTranscriptTokens(deduplicated)
+  }
+  return occupancy
+})
+const herdrContextShare = computed(() =>
+  contextPercent(herdrContextOccupancyTokens.value, DEFAULT_CONTEXT_WINDOW_TOKENS)
+)
 
 const runStep = computed(() => resolveHerdrRunStep(messages.value, session.value))
 const runStartedAt = computed(() => {
@@ -814,9 +851,30 @@ watch(
       surface: 'herdr',
       isPanelOpen: () => panelOpen.value,
       togglePanel,
-      showTurnInfo: () => viewMode.value === 'chat',
-      getTurn: () => lastTurn.value,
-      getMessageCount: () => messages.value.length
+      showHeaderMenus: () => viewMode.value === 'chat',
+      getWorkspaceContext: () => {
+        const remoteMachine = session.value?.machine?.trim() || ''
+        const isRemote = Boolean(remoteMachine)
+        return {
+          cwd: isRemote ? effectiveWorkspaceRootSource.value : effectiveWorkspaceRoot.value,
+          conversationId: isRemote ? null : (linkedConversationId.value ?? conversationId.value),
+          projectName: session.value?.projectName ?? undefined,
+          isRemote,
+          remoteHostLabel: remoteMachine || undefined,
+          contextOccupancyTokens: herdrContextOccupancyTokens.value,
+          contextWindowTokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
+          contextShare: herdrContextShare.value,
+          runtimeLabel: providerLabel.value,
+          modelLabel: lastTurn.value?.model || backendLabel.value
+        }
+      },
+      getSessionMetrics: () => ({
+        sessionMetrics: sessionMetrics.value,
+        lastTurnMetrics: lastTurnMetrics.value,
+        messageCount: messages.value.length,
+        runtimeLabel: providerLabel.value,
+        modelLabel: lastTurn.value?.model || undefined
+      })
     })
   },
   { immediate: true }

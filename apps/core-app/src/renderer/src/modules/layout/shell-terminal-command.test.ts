@@ -74,6 +74,24 @@ describe('shell-terminal-command', () => {
         'cd /d "C:\\Users\\demo\\project"\rif not errorlevel 1 set "REVIEW_VALUE=new"\rif not errorlevel 1 echo %REVIEW_VALUE%\r',
       nextCwd: undefined
     })
+
+    // Fail closed when target cwd differs from currentCwd but cannot be represented safely.
+    expect(
+      buildTerminalInput({
+        command: 'pnpm test',
+        cwd: '/tmp/bad\nrm -rf /',
+        currentCwd: '/other',
+        platform: 'posix'
+      })
+    ).toBeNull()
+    expect(
+      buildTerminalInput({
+        command: 'pnpm test',
+        cwd: 'C:\\bad"dir',
+        currentCwd: 'C:\\other',
+        platform: 'win32'
+      })
+    ).toBeNull()
   })
 })
 
@@ -87,6 +105,13 @@ describe('useShellTerminal runCommand', () => {
   it('ignores blank commands without opening the terminal', () => {
     const terminal = useShellTerminal()
     expect(terminal.runCommand('   \n  ', { cwd: '/tmp' })).toBe(false)
+    expect(terminal.terminalOpen.value).toBe(false)
+    expect(terminal.pendingCommands.value).toHaveLength(0)
+  })
+
+  it('rejects unrepresentable cwd without opening the terminal or queueing', () => {
+    const terminal = useShellTerminal()
+    expect(terminal.runCommand('pnpm test', { cwd: '/tmp/bad\nrm -rf /' })).toBe(false)
     expect(terminal.terminalOpen.value).toBe(false)
     expect(terminal.pendingCommands.value).toHaveLength(0)
   })

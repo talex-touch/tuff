@@ -98,6 +98,10 @@ const {
   controls,
   pageActions,
   telemetry,
+  sessionMetrics,
+  lastTurnMetrics,
+  headerRuntimeLabel,
+  headerModelLabel,
   showTurnMetrics,
   isTurnFooterResting,
   sessionOrchestrationEnabled,
@@ -138,10 +142,18 @@ const {
       v-if="showHomeTopBar"
       :title="conversationTitle"
       :panel-open="panels.panelOpen.value"
-      :turn="lastTurn"
+      :session-metrics="sessionMetrics"
+      :last-turn-metrics="lastTurnMetrics"
       :message-count="messages.length"
+      :conversation-id="conversationId"
       :project-name="panels.currentProject.value?.name"
       :project-path="panels.currentProject.value?.rootPath"
+      :workspace-cwd="panels.effectiveWorkspaceRoot.value"
+      :context-occupancy-tokens="telemetry.contextOccupancyTokens.value"
+      :context-window-tokens="telemetry.contextWindowTokens.value"
+      :context-share="telemetry.contextShare.value"
+      :runtime-label="headerRuntimeLabel"
+      :model-label="headerModelLabel"
       :can-branch="controls.hasHistory.value && !workspace.busy.value && !controls.branching.value"
       :branching="controls.branching.value"
       @toggle-panel="panels.panelOpen.value = !panels.panelOpen.value"
