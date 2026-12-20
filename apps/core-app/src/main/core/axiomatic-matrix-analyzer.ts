@@ -117,7 +117,7 @@ export const DOMAIN_HIERARCHY: readonly DomainSpec[] = [
     index: 7,
     rank: 8,
     label: 'Cloud',
-    modules: ['auth', 'sync', 'nexus', 'catalog', 'update', 'system-update']
+    modules: ['auth', 'sync', 'nexus', 'catalog', 'update', 'system-update', 'remote-companion']
   }
 ] as const
 
