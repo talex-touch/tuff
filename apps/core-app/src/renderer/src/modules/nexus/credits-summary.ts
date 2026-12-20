@@ -90,6 +90,7 @@ const error = shallowRef<CreditsError | null>(null)
 let activeRequestId = 0
 let lastFetchedAt = 0
 let inFlightPromise: Promise<void> | null = null
+let inFlightRequestId = 0
 let authWatchScope: EffectScope | null = null
 
 export function resetCreditsSummaryStateForTest(): void {
@@ -97,6 +98,7 @@ export function resetCreditsSummaryStateForTest(): void {
   authWatchScope = null
   activeRequestId += 1
   inFlightPromise = null
+  inFlightRequestId = 0
   loading.value = false
   rawSummary.value = null
   error.value = null
@@ -117,6 +119,7 @@ export function useCreditsSummary(): CreditSummaryState {
   function invalidateCreditsState(): void {
     activeRequestId += 1
     inFlightPromise = null
+    inFlightRequestId = 0
     loading.value = false
     rawSummary.value = null
     error.value = null
@@ -160,6 +163,7 @@ export function useCreditsSummary(): CreditSummaryState {
     }
 
     const requestId = ++activeRequestId
+    inFlightRequestId = requestId
     loading.value = true
     error.value = null
 
@@ -189,13 +193,16 @@ export function useCreditsSummary(): CreditSummaryState {
         if (requestId === activeRequestId) {
           loading.value = false
         }
-        if (inFlightPromise === requestPromise) {
+        if (inFlightRequestId === requestId) {
           inFlightPromise = null
+          inFlightRequestId = 0
         }
       }
     })()
 
-    inFlightPromise = requestPromise
+    if (inFlightRequestId === requestId) {
+      inFlightPromise = requestPromise
+    }
     return requestPromise
   }
 
