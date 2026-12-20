@@ -1,6 +1,7 @@
 import type { ShellTerminalCommandRequest } from './shell-terminal-command'
 import { computed, ref } from 'vue'
-import { normalizeShellCommand } from './shell-terminal-command'
+import { getCurrentRendererPlatformState } from '../platform/renderer-platform'
+import { formatCdCommand, normalizeShellCommand } from './shell-terminal-command'
 
 export const DEFAULT_TERMINAL_HEIGHT = 280
 export const MIN_TERMINAL_HEIGHT = 140
@@ -59,6 +60,10 @@ export function resetShellTerminalTabsForTesting(): void {
   nextCommandId = 1
 }
 
+function detectTerminalPlatform(): 'win32' | 'posix' {
+  return getCurrentRendererPlatformState().isWindows ? 'win32' : 'posix'
+}
+
 export function useShellTerminal() {
   function toggleTerminal(): void {
     if (!terminalMounted.value) {
@@ -78,8 +83,11 @@ export function useShellTerminal() {
 
   function runCommand(command: string, options: RunShellTerminalCommandOptions = {}): boolean {
     if (!normalizeShellCommand(command)) return false
-    openTerminal()
     const cwd = options.cwd?.trim() || undefined
+    if (cwd && !formatCdCommand(cwd, detectTerminalPlatform())) {
+      return false
+    }
+    openTerminal()
     pendingCommands.value = [
       ...pendingCommands.value,
       {

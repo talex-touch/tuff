@@ -9,8 +9,9 @@ import type {
 } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
 import { TxDropdownMenu } from '@talex-touch/tuffex/dropdown-menu'
 import { TxSkeleton } from '@talex-touch/tuffex/skeleton'
+import { StorageList } from '@talex-touch/utils'
 import { hasWindow } from '@talex-touch/utils/env'
-import { useAppSdk } from '@talex-touch/utils/renderer'
+import { useAppSdk, useStorageSdk } from '@talex-touch/utils/renderer'
 import { useTuffTransport } from '@talex-touch/utils/transport'
 import { createWorkspaceGitSdk } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -23,7 +24,6 @@ import {
 } from './composables/useHomeRunTelemetry'
 
 const PREFERRED_EDITOR_STORAGE_KEY = 'tuff.home.preferredEditor.v1'
-const PROJECT_SCRIPTS_STORAGE_KEY = 'tuff.home.projectScripts.v1'
 
 interface CustomProjectScript {
   id: string
@@ -98,6 +98,13 @@ const appSdk = (() => {
     return null
   }
 })()
+const storageSdk = (() => {
+  try {
+    return typeof useStorageSdk === 'function' ? useStorageSdk() : null
+  } catch {
+    return null
+  }
+})()
 const { runCommand: runTerminalCommand } = useShellTerminal()
 
 const open = ref(false)
@@ -141,42 +148,76 @@ function writePreferredEditor(editorId: WorkspaceEditorId): void {
   }
 }
 
-function readAllCustomScripts(): Record<string, CustomProjectScript[]> {
-  if (!hasWindow()) return {}
-  try {
-    const raw = window.localStorage.getItem(PROJECT_SCRIPTS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const out: Record<string, CustomProjectScript[]> = {}
-    for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!Array.isArray(list)) continue
-      const clean: CustomProjectScript[] = []
-      for (const item of list) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as Record<string, unknown>
-        const command = typeof rec.command === 'string' ? rec.command.trim() : ''
-        if (!command) continue
-        const id =
-          typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `${key}-${clean.length}`
-        const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : command
-        clean.push({ id, name, command })
-      }
-      if (clean.length > 0) out[key] = clean
+function normalizeCustomScriptsMap(raw: unknown): Record<string, CustomProjectScript[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, CustomProjectScript[]> = {}
+  for (const [rawKey, list] of Object.entries(raw as Record<string, unknown>)) {
+    const key = rawKey.trim()
+    if (!key || !Array.isArray(list)) continue
+    const clean: CustomProjectScript[] = []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const command = typeof rec.command === 'string' ? rec.command.trim() : ''
+      if (!command) continue
+      const id =
+        typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : `${key}-${clean.length}`
+      const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : command
+      clean.push({ id, name, command })
     }
-    return out
-  } catch {
-    return {}
+    if (clean.length > 0) out[key] = clean
   }
+  return out
 }
 
-function writeAllCustomScripts(map: Record<string, CustomProjectScript[]>): void {
-  if (!hasWindow()) return
-  try {
-    window.localStorage.setItem(PROJECT_SCRIPTS_STORAGE_KEY, JSON.stringify(map))
-  } catch {
-    // ignore storage failures
+const scriptsHydrated = ref(false)
+let scriptsHydratePromise: Promise<void> | null = null
+let scriptsPersistChain: Promise<void> = Promise.resolve()
+
+async function hydrateCustomScripts(): Promise<void> {
+  if (scriptsHydrated.value) return
+  if (scriptsHydratePromise) return scriptsHydratePromise
+  if (!storageSdk?.app?.get) {
+    scriptsHydrated.value = true
+    return
   }
+  scriptsHydratePromise = (async () => {
+    try {
+      const stored = await storageSdk.app.get<Record<string, CustomProjectScript[]>>(
+        StorageList.WORKSPACE_PROJECT_SCRIPTS
+      )
+      customScriptsMap.value = normalizeCustomScriptsMap(stored)
+      scriptsHydrated.value = true
+    } catch {
+      // Keep scriptsHydrated false so reopening retries hydration against Main SQLite storage.
+    } finally {
+      scriptsHydratePromise = null
+    }
+  })()
+  return scriptsHydratePromise
+}
+
+function persistCustomScripts(nextMap: Record<string, CustomProjectScript[]>): void {
+  if (!storageSdk?.app?.save) return
+  const snapshotToSave: Record<string, CustomProjectScript[]> = {}
+  for (const [key, list] of Object.entries(nextMap)) {
+    snapshotToSave[key] = list.map((item) => ({ ...item }))
+  }
+  scriptsPersistChain = scriptsPersistChain
+    .then(async () => {
+      const result = await storageSdk.app.save({
+        key: StorageList.WORKSPACE_PROJECT_SCRIPTS,
+        value: snapshotToSave,
+        force: true,
+        persist: true
+      })
+      if (result && result.success === false) {
+        toast.error(t('home.header.workspaceContext.loadFailed'))
+      }
+    })
+    .catch(() => {
+      toast.error(t('home.header.workspaceContext.loadFailed'))
+    })
 }
 
 function basenameOfPath(input: string): string {
@@ -224,7 +265,8 @@ function normalizeSnapshot(raw: unknown): WorkspaceContextSnapshot | null {
 }
 
 const preferredEditorId = ref<WorkspaceEditorId | null>(readPreferredEditor())
-const customScriptsMap = ref<Record<string, CustomProjectScript[]>>(readAllCustomScripts())
+const customScriptsMap = ref<Record<string, CustomProjectScript[]>>({})
+void hydrateCustomScripts()
 
 const currentTargetKey = computed(
   () =>
@@ -237,7 +279,7 @@ const effectiveCwd = computed(() =>
   props.isRemote ? '' : activeSnapshot.value?.cwd?.trim() || props.cwd?.trim() || ''
 )
 const displayPath = computed(() => (props.isRemote ? props.cwd?.trim() || '' : effectiveCwd.value))
-const scriptsStorageKey = computed(() => effectiveCwd.value || '__default__')
+const scriptsStorageKey = computed(() => effectiveCwd.value)
 const resolvedProjectName = computed(
   () => props.projectName?.trim() || basenameOfPath(displayPath.value)
 )
@@ -286,7 +328,9 @@ const detectedScripts = computed<WorkspaceProjectScript[]>(() =>
   props.isRemote ? [] : (activeSnapshot.value?.scripts ?? [])
 )
 const customScripts = computed<CustomProjectScript[]>(() =>
-  props.isRemote ? [] : (customScriptsMap.value[scriptsStorageKey.value] ?? [])
+  props.isRemote || !scriptsStorageKey.value
+    ? []
+    : (customScriptsMap.value[scriptsStorageKey.value] ?? [])
 )
 
 const displayScripts = computed<DisplayProjectScript[]>(() => {
@@ -429,10 +473,12 @@ watch(
       snapshotTargetKey.value = null
       loadError.value = ''
       editorPickerOpen.value = false
+      scriptsOpen.value = false
       commitsExpanded.value = false
     }
     if (isOpen) {
       restoreFocusOnClose = false
+      void hydrateCustomScripts()
       void loadWorkspaceContext()
       return
     }
@@ -496,22 +542,27 @@ function selectEditor(editorId: WorkspaceEditorId): void {
 }
 
 function handleRunScript(script: DisplayProjectScript): void {
-  if (props.isRemote) return
+  const targetCwd = effectiveCwd.value
+  if (props.isRemote || !targetCwd) return
   const command = script.command.trim()
   if (!command) return
-  const started = runTerminalCommand(command, {
-    ...(effectiveCwd.value ? { cwd: effectiveCwd.value } : {})
-  })
+  const started = runTerminalCommand(command, { cwd: targetCwd })
   if (started) {
     toast.success(t('home.header.workspaceContext.scriptStarted', { name: script.name || command }))
   }
 }
 
-function handleAddCustomScript(): void {
+async function handleAddCustomScript(): Promise<void> {
   const command = newScriptCommand.value.trim()
-  if (!command) return
-  const name = newScriptName.value.trim() || command
   const key = scriptsStorageKey.value
+  if (props.isRemote || !key || !command) return
+  const name = newScriptName.value.trim() || command
+  await hydrateCustomScripts()
+  if (!scriptsHydrated.value) {
+    toast.error(t('home.header.workspaceContext.loadFailed'))
+    return
+  }
+  if (scriptsStorageKey.value !== key) return
   const current = customScriptsMap.value[key] ?? []
   const nextItem: CustomProjectScript = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -523,13 +574,20 @@ function handleAddCustomScript(): void {
     [key]: [...current, nextItem]
   }
   customScriptsMap.value = nextMap
-  writeAllCustomScripts(nextMap)
+  persistCustomScripts(nextMap)
   newScriptName.value = ''
   newScriptCommand.value = ''
 }
 
-function handleRemoveCustomScript(id: string): void {
+async function handleRemoveCustomScript(id: string): Promise<void> {
   const key = scriptsStorageKey.value
+  if (props.isRemote || !key) return
+  await hydrateCustomScripts()
+  if (!scriptsHydrated.value) {
+    toast.error(t('home.header.workspaceContext.loadFailed'))
+    return
+  }
+  if (scriptsStorageKey.value !== key) return
   const current = customScriptsMap.value[key] ?? []
   const filtered = current.filter((item) => item.id !== id)
   const nextMap = { ...customScriptsMap.value }
@@ -539,7 +597,7 @@ function handleRemoveCustomScript(id: string): void {
     delete nextMap[key]
   }
   customScriptsMap.value = nextMap
-  writeAllCustomScripts(nextMap)
+  persistCustomScripts(nextMap)
 }
 
 async function handleInitGit(): Promise<void> {
@@ -770,9 +828,10 @@ function formatCommitRef(rawRef: string): string {
             <button
               type="button"
               class="HomeWorkspaceContext-Row is-interactive"
-              :aria-expanded="scriptsOpen"
+              :disabled="!effectiveCwd"
+              :aria-expanded="scriptsOpen && Boolean(effectiveCwd)"
               data-testid="workspace-context-scripts-toggle"
-              @click="scriptsOpen = !scriptsOpen"
+              @click="scriptsOpen = Boolean(effectiveCwd) && !scriptsOpen"
             >
               <span class="HomeWorkspaceContext-RowMain">
                 <span class="HomeWorkspaceContext-Icon" aria-hidden="true">
@@ -792,7 +851,7 @@ function formatCommitRef(rawRef: string): string {
             </button>
 
             <div
-              v-if="scriptsOpen"
+              v-if="scriptsOpen && effectiveCwd"
               class="HomeWorkspaceContext-ScriptsPanel"
               data-testid="workspace-context-scripts-panel"
             >
@@ -819,6 +878,7 @@ function formatCommitRef(rawRef: string): string {
                     <button
                       type="button"
                       class="HomeWorkspaceContext-RunBtn"
+                      :disabled="!effectiveCwd"
                       :data-script-command="script.command"
                       data-testid="workspace-context-script-run"
                       @click="handleRunScript(script)"
@@ -869,7 +929,7 @@ function formatCommitRef(rawRef: string): string {
                   <button
                     type="submit"
                     class="HomeWorkspaceContext-AddBtn"
-                    :disabled="!newScriptCommand.trim()"
+                    :disabled="!effectiveCwd || !newScriptCommand.trim()"
                     data-testid="workspace-context-script-add-btn"
                   >
                     {{ t('home.header.workspaceContext.addScriptSubmit') }}
@@ -1253,8 +1313,13 @@ function formatCommitRef(rawRef: string): string {
   &.is-interactive {
     cursor: pointer;
 
-    &:hover {
+    &:hover:not(:disabled) {
       background: var(--shell-surface-2);
+    }
+
+    &:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
     }
 
     &:focus-visible {

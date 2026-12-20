@@ -906,6 +906,64 @@ describe('workspace-git-service', () => {
       { name: 'build', command: 'bun run build', source: 'package.json' },
       { name: 'test', command: 'bun run test', source: 'package.json' }
     ])
+
+    // 6. Malformed .git/config, broken .git pointer, and bare repo preserve probe errors
+    // and fail closed in initWorkspaceGitRepo instead of looking like an uninitialized directory.
+    const malformedRepo = await makeTempDir('tuff-context-malformed-git-')
+    await git(malformedRepo, ['init', '-b', 'main'])
+    await fs.writeFile(path.join(malformedRepo, '.git', 'config'), '[core\n  broken = \n', 'utf8')
+    const malformedSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: malformedRepo },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(malformedSnapshot.git.isRepo).toBe(false)
+    expect(malformedSnapshot.git.error).toBeTruthy()
+    const malformedInit = await initWorkspaceGitRepo({ cwd: malformedRepo })
+    expect(malformedInit.ok).toBe(false)
+    expect(malformedInit.error).toBeTruthy()
+
+    const brokenPointerDir = await makeTempDir('tuff-context-broken-gitdir-')
+    await fs.writeFile(
+      path.join(brokenPointerDir, '.git'),
+      'gitdir: /nonexistent/tuff-broken-gitdir\n',
+      'utf8'
+    )
+    const brokenPointerSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: brokenPointerDir },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(brokenPointerSnapshot.git.isRepo).toBe(false)
+    expect(brokenPointerSnapshot.git.error).toBeTruthy()
+    const brokenPointerInit = await initWorkspaceGitRepo({ cwd: brokenPointerDir })
+    expect(brokenPointerInit.ok).toBe(false)
+    expect(brokenPointerInit.error).toBeTruthy()
+
+    const bareRepoDir = await makeTempDir('tuff-context-bare-git-')
+    await git(bareRepoDir, ['init', '--bare'])
+    const bareSnapshot = await readWorkspaceContextSnapshot(
+      { cwd: bareRepoDir },
+      {
+        platform: 'darwin',
+        homedir: () => '/Users/tester',
+        env: { PATH: '' },
+        pathExists: async () => false
+      }
+    )
+    expect(bareSnapshot.git.isRepo).toBe(false)
+    expect(bareSnapshot.git.error).toBeTruthy()
+    const bareInit = await initWorkspaceGitRepo({ cwd: bareRepoDir })
+    expect(bareInit.ok).toBe(false)
+    expect(bareInit.error).toBeTruthy()
   }, 15_000)
 
   it('validates editor allowlist, directory/bundle guards, and launches editors via safe execFile args', async () => {

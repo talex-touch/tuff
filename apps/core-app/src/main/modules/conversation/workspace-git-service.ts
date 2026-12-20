@@ -293,6 +293,24 @@ async function resolveTargetDirectory(target: WorkspaceGitTarget): Promise<strin
   }
 }
 
+const EXPLICIT_NOT_GIT_REPO_RE =
+  /\bnot a git repository \(or any (?:of the parent directories|parent up to mount point\b)/i
+
+async function hasGitEntryAtPath(cwd: string): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(cwd, '.git'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function isConfirmedNonGitDirectory(cwd: string, probe: GitExecResult): Promise<boolean> {
+  if (probe.missingBinary || probe.exitCode === 0) return false
+  if (!EXPLICIT_NOT_GIT_REPO_RE.test(probe.stderr)) return false
+  return !(await hasGitEntryAtPath(cwd))
+}
+
 async function resolveRepoContext(
   target: WorkspaceGitTarget
 ): Promise<
@@ -321,11 +339,20 @@ async function resolveRepoContext(
     }
   }
   if (probe.exitCode !== 0 || !probe.stdout.trim()) {
+    if (await isConfirmedNonGitDirectory(cwd, probe)) {
+      return {
+        ok: false,
+        available: true,
+        isRepo: false,
+        cwd
+      }
+    }
     return {
       ok: false,
       available: true,
       isRepo: false,
-      cwd
+      cwd,
+      error: probe.stderr.trim() || 'Unable to inspect Git repository'
     }
   }
 
@@ -2874,10 +2901,14 @@ export async function initWorkspaceGitRepo(
       status
     }
   }
-  if (probe.exitCode !== 0 && !/not a git repository/i.test(probe.stderr)) {
+  if (!(await isConfirmedNonGitDirectory(cwd, probe))) {
     return {
       ok: false,
-      error: probe.stderr.trim() || 'Unable to verify Git repository state'
+      error:
+        probe.stderr.trim() ||
+        (probe.exitCode === 0
+          ? 'Directory is inside Git repository metadata or a bare repository'
+          : 'Unable to verify Git repository state')
     }
   }
 

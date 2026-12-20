@@ -20,6 +20,7 @@ export enum StorageList {
   TELEMETRY_CLIENT = 'telemetry-client.json',
   SKILL_LOCAL_SOURCES = 'skill-local-sources.json',
   MCP_HOST_SETTINGS = 'mcp-host-settings.json',
+  WORKSPACE_PROJECT_SCRIPTS = 'workspace-project-scripts.json',
 }
 
 /**

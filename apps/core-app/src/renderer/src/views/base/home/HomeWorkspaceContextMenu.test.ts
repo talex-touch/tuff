@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { WorkspaceContextSnapshot } from '@talex-touch/utils/transport/sdk/domains/workspace-git'
+import { StorageList } from '@talex-touch/utils'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   initGit: vi.fn(),
   showInFolder: vi.fn(),
   openExternal: vi.fn(),
+  storageGet: vi.fn(),
+  storageSave: vi.fn(),
   runTerminalCommand: vi.fn(() => true),
   toastSuccess: vi.fn(),
   toastError: vi.fn()
@@ -49,6 +52,12 @@ vi.mock('@talex-touch/utils/renderer', () => ({
   useAppSdk: () => ({
     showInFolder: mocks.showInFolder,
     openExternal: mocks.openExternal
+  }),
+  useStorageSdk: () => ({
+    app: {
+      get: mocks.storageGet,
+      save: mocks.storageSave
+    }
   })
 }))
 
@@ -151,6 +160,8 @@ describe('HomeWorkspaceContextMenu', () => {
     mocks.initGit.mockResolvedValue({ ok: true })
     mocks.showInFolder.mockResolvedValue(undefined)
     mocks.openExternal.mockResolvedValue(undefined)
+    mocks.storageGet.mockResolvedValue({})
+    mocks.storageSave.mockResolvedValue({ success: true, version: 1 })
   })
 
   afterEach(() => {
@@ -245,7 +256,13 @@ describe('HomeWorkspaceContextMenu', () => {
     })
   })
 
-  it('runs detected scripts and persists/removes custom project scripts per workspace', async () => {
+  it('runs detected scripts and persists/removes custom project scripts via SQLite-backed storage SDK', async () => {
+    mocks.storageGet.mockResolvedValueOnce({
+      '/workspace/talex-touch': [
+        { id: 'persisted-1', name: 'typecheck', command: 'pnpm typecheck' }
+      ]
+    })
+
     const wrapper = mount(HomeWorkspaceContextMenu, {
       props: { cwd: '/workspace/talex-touch' }
     })
@@ -253,15 +270,16 @@ describe('HomeWorkspaceContextMenu', () => {
     await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
     await flushPromises()
 
+    expect(mocks.storageGet).toHaveBeenCalledWith(StorageList.WORKSPACE_PROJECT_SCRIPTS)
     expect(wrapper.get('[data-testid="workspace-context-scripts-count"]').text()).toContain(
-      '"count":2'
+      '"count":3'
     )
 
     await wrapper.get('[data-testid="workspace-context-scripts-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="workspace-context-scripts-panel"]').exists()).toBe(true)
 
     const runButtons = wrapper.findAll('[data-testid="workspace-context-script-run"]')
-    expect(runButtons).toHaveLength(2)
+    expect(runButtons).toHaveLength(3)
     await runButtons[0]!.trigger('click')
     expect(mocks.runTerminalCommand).toHaveBeenCalledWith('pnpm core:dev', {
       cwd: '/workspace/talex-touch'
@@ -273,18 +291,43 @@ describe('HomeWorkspaceContextMenu', () => {
       .get('[data-testid="workspace-context-script-command-input"]')
       .setValue('pnpm vitest run')
     await wrapper.get('[data-testid="workspace-context-script-form"]').trigger('submit')
-    await nextTick()
+    await flushPromises()
 
+    expect(wrapper.get('[data-testid="workspace-context-scripts-count"]').text()).toContain(
+      '"count":4'
+    )
+    expect(localStorage.getItem('tuff.home.projectScripts.v1')).toBeNull()
+    expect(mocks.storageSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: StorageList.WORKSPACE_PROJECT_SCRIPTS,
+        force: true,
+        persist: true,
+        value: expect.objectContaining({
+          '/workspace/talex-touch': expect.arrayContaining([
+            expect.objectContaining({ name: 'typecheck', command: 'pnpm typecheck' }),
+            expect.objectContaining({ name: 'unit', command: 'pnpm vitest run' })
+          ])
+        })
+      })
+    )
+
+    // Remove the persisted custom script.
+    const removeButtons = wrapper.findAll('[data-testid="workspace-context-script-remove"]')
+    expect(removeButtons).toHaveLength(2)
+    await removeButtons[1]!.trigger('click')
+    await flushPromises()
     expect(wrapper.get('[data-testid="workspace-context-scripts-count"]').text()).toContain(
       '"count":3'
     )
-    expect(localStorage.getItem('tuff.home.projectScripts.v1')).toContain('pnpm vitest run')
-
-    // Remove the custom script.
-    await wrapper.get('[data-testid="workspace-context-script-remove"]').trigger('click')
-    await nextTick()
-    expect(wrapper.get('[data-testid="workspace-context-scripts-count"]').text()).toContain(
-      '"count":2'
+    expect(mocks.storageSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        key: StorageList.WORKSPACE_PROJECT_SCRIPTS,
+        value: {
+          '/workspace/talex-touch': [
+            { id: 'persisted-1', name: 'typecheck', command: 'pnpm typecheck' }
+          ]
+        }
+      })
     )
   })
 
@@ -423,10 +466,15 @@ describe('HomeWorkspaceContextMenu', () => {
       (wrapper.get('[data-testid="workspace-context-open-editor"]').element as HTMLButtonElement)
         .disabled
     ).toBe(true)
+    expect(
+      (wrapper.get('[data-testid="workspace-context-scripts-toggle"]').element as HTMLButtonElement)
+        .disabled
+    ).toBe(true)
+    expect(wrapper.find('[data-testid="workspace-context-scripts-panel"]').exists()).toBe(false)
   })
 
   it('invalidates pending workspaceContext requests when target changes while closed', async () => {
-    let resolveFirst: ((value: WorkspaceContextSnapshot) => void) | null = null
+    let resolveFirst!: (value: WorkspaceContextSnapshot) => void
     mocks.workspaceContext.mockImplementationOnce(
       () =>
         new Promise<WorkspaceContextSnapshot>((resolve) => {
@@ -441,6 +489,7 @@ describe('HomeWorkspaceContextMenu', () => {
     // Open menu (starts request for Alpha), then close it before Alpha resolves.
     await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
     await nextTick()
+    expect(mocks.workspaceContext).toHaveBeenCalledTimes(1)
     await wrapper.get('[data-testid="workspace-context-trigger"]').trigger('click')
     await nextTick()
 
@@ -452,7 +501,7 @@ describe('HomeWorkspaceContextMenu', () => {
     })
     await nextTick()
 
-    resolveFirst?.(makeSnapshot({ cwd: '/workspace/alpha', hostLabel: 'OldHost' }))
+    resolveFirst(makeSnapshot({ cwd: '/workspace/alpha', hostLabel: 'OldHost' }))
     await flushPromises()
 
     // Reopen on Beta with a failed refresh — must NOT fall back to Alpha's path.
