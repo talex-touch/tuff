@@ -57,6 +57,7 @@ export interface OrchestrationCallerContext {
   sessionId?: string
   runId?: string
   runGroupId?: string
+  environmentId?: string
   permissionCeiling: SessionPermissionLevel
   hopDepth: number
 }
@@ -70,7 +71,8 @@ export function createHostHumanCaller(
     hopDepth: overrides.hopDepth ?? 0,
     ...(overrides.sessionId ? { sessionId: overrides.sessionId } : {}),
     ...(overrides.runId ? { runId: overrides.runId } : {}),
-    ...(overrides.runGroupId ? { runGroupId: overrides.runGroupId } : {})
+    ...(overrides.runGroupId ? { runGroupId: overrides.runGroupId } : {}),
+    ...(overrides.environmentId ? { environmentId: overrides.environmentId } : {})
   }
 }
 

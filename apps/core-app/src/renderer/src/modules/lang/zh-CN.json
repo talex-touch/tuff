@@ -2440,6 +2440,14 @@
         "switchToQueue": "改为本轮结束后排队",
         "switchToSteer": "改为下次工具时传入（转向）"
       },
+      "handoff": {
+        "modeDelta": "增量同步",
+        "modePiReplay": "上下文重放",
+        "modePortable": "上下文交接",
+        "resumed": "已恢复 {to} 上下文",
+        "switched": "已从 {from} 切换至 {to}",
+        "unsyncedTurns": "交接窗口包含 {count} 条新消息"
+      },
       "run": {
         "title": "Agent 运行等待你批准",
         "profile": "Profile",

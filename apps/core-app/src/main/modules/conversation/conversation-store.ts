@@ -141,6 +141,7 @@ async function writeConversationSnapshot(
           })
 
         let preservedInternalMessages: StoredConversationMessage[] = []
+        const preservedLocalBoundaryMetaById = new Map<string, Record<string, unknown>>()
         if (notifySource === 'sync') {
           const existingRows = await tx
             .select()
@@ -149,7 +150,21 @@ async function writeConversationSnapshot(
             .orderBy(asc(conversationMessages.seq), asc(conversationMessages.createdAt))
           const incomingIds = new Set(snapshot.messages.map((message) => message.id))
           for (const row of existingRows) {
-            if (incomingIds.has(row.id)) continue
+            const parsedMeta = row.meta ? parseMeta(row.meta) : undefined
+            if (incomingIds.has(row.id)) {
+              if (parsedMeta) {
+                const localBoundary: Record<string, unknown> = {}
+                for (const key of LOCAL_ONLY_HANDOFF_META_KEYS) {
+                  if (parsedMeta[key] !== undefined) {
+                    localBoundary[key] = parsedMeta[key]
+                  }
+                }
+                if (Object.keys(localBoundary).length > 0) {
+                  preservedLocalBoundaryMetaById.set(row.id, localBoundary)
+                }
+              }
+              continue
+            }
             const mapped: StoredConversationMessage = {
               id: row.id,
               role: row.role as StoredConversationMessage['role'],
@@ -157,7 +172,7 @@ async function writeConversationSnapshot(
               status: row.status as StoredConversationMessage['status'],
               seq: row.seq,
               createdAt: row.createdAt,
-              ...(row.meta ? { meta: parseMeta(row.meta) } : {})
+              ...(parsedMeta ? { meta: parsedMeta } : {})
             }
             if (isOrchestrationInternalMessage(mapped)) {
               preservedInternalMessages.push(mapped)
@@ -169,10 +184,21 @@ async function writeConversationSnapshot(
           .delete(conversationMessages)
           .where(eq(conversationMessages.conversationId, snapshot.id))
 
+        const mergedIncomingMessages =
+          preservedLocalBoundaryMetaById.size > 0
+            ? snapshot.messages.map((message) => {
+                const preserved = preservedLocalBoundaryMetaById.get(message.id)
+                if (!preserved) return message
+                return {
+                  ...message,
+                  meta: { ...(message.meta ?? {}), ...preserved }
+                }
+              })
+            : snapshot.messages
         const finalMessages =
           preservedInternalMessages.length > 0
-            ? [...snapshot.messages, ...preservedInternalMessages]
-            : snapshot.messages
+            ? [...mergedIncomingMessages, ...preservedInternalMessages]
+            : mergedIncomingMessages
 
         if (finalMessages.length > 0) {
           await tx.insert(conversationMessages).values(
@@ -724,12 +750,15 @@ export async function renameConversation(id: string, title: string): Promise<{ r
   return { renamed: true }
 }
 
+const LOCAL_ONLY_HANDOFF_META_KEYS = ['cliSwitch', 'providerHandoff'] as const
+
 const LOCAL_ONLY_ORCHESTRATION_META_KEYS = [
   'orchestrationInternal',
   'orchestrationDispatchKind',
   'executorProfileId',
   'runGroupId',
-  'taskId'
+  'taskId',
+  ...LOCAL_ONLY_HANDOFF_META_KEYS
 ] as const
 
 /**

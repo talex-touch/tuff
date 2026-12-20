@@ -39,7 +39,7 @@ import { AgentPermission, type McpFailureReason } from '@talex-touch/utils'
 import { readMcpFailureReason } from './intelligence-mcp-failure'
 import { agentManager, toolRegistry } from './agents'
 import { markSchedulerProfileAuthority } from './intelligence-invoke-purpose'
-import { tuffIntelligence } from './intelligence-sdk'
+import * as intelligenceSdk from './intelligence-sdk'
 import type {
   OrchestrationMcpDispatcher,
   OrchestrationToolExposureContext
@@ -74,6 +74,13 @@ import {
   type UnifiedToolSurface
 } from './unified-tool-catalog'
 import { PI_RUNTIME_PROTOCOL_VERSION, PI_RUNTIME_SERVICE_NAME } from './pi-agent-runtime-protocol'
+import {
+  resolveProviderApiFamily,
+  sanitizePiHistoryMessagesForTarget,
+  type ProviderApiIdentity,
+  type SanitizedPiContentBlock,
+  type SanitizedThinkingBlock
+} from './pi-history-sanitizer'
 import { AiStreamFrameCoalescer } from './ai-stream-coalescer'
 import { PiModelStreamBuffer } from './pi-model-stream-buffer'
 import {
@@ -106,6 +113,16 @@ export interface PiWorkspaceAuthority {
   readonly reasoningEffort?: IntelligenceReasoningEffort
   readonly history: AiSessionHistoryMessage[]
   readonly modelAttachments?: IntelligenceMessageAttachment[]
+  /** Monotonic `conversation_messages.seq` of the active turn's user/assistant rows for CLI watermarks. */
+  readonly turnUserSeq?: number
+  readonly turnAssistantSeq?: number
+  /** Previous completed assistant turn metadata (used for switch/handoff labels & boundary tracking). */
+  readonly previousTurnMeta?: {
+    profileId?: string
+    provider?: string
+    model?: string
+    api?: string
+  }
   readonly assertAuthority: () => Promise<void>
   readonly onRunCreated?: (run: AiOrchestratorRunRecord) => Promise<void>
   readonly onRunActive?: (runId: string) => Promise<void> | void
@@ -677,45 +694,41 @@ function createRestrictedEnvironment(): NodeJS.ProcessEnv {
 }
 
 /**
- * The text of a message's content. Tool calls are not text: they travel as `toolCalls`, so their
- * blocks contribute nothing here.
+ * Visible text of a sanitized message's content. Opaque thinking blocks (retained only within the
+ * same `(provider, api)` family) travel separately in `metadata.piThinkingBlocks`, and tool calls
+ * travel as `toolCalls`.
  */
-function textFromContent(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return JSON.stringify(content ?? null)
-  return content
-    .map((block: unknown) => {
-      if (block === null || typeof block !== 'object') return String(block)
-      if (!('type' in block)) return JSON.stringify(block)
-      if (block.type === 'text' && 'text' in block) return String(block.text || '')
-      if (block.type === 'thinking' && 'thinking' in block) return String(block.thinking || '')
-      if (block.type === 'image' || block.type === 'toolCall') return ''
-      return JSON.stringify(block)
-    })
-    .filter((text) => text !== '')
+function textFromSanitizedBlocks(blocks: readonly SanitizedPiContentBlock[]): string {
+  return blocks
+    .flatMap((block) => (block.type === 'text' && block.text !== '' ? [block.text] : []))
     .join('\n')
 }
 
-/** The calls an assistant message made: its `toolCall` content blocks, with their ids. */
-function toolCallsFromContent(content: unknown): IntelligenceMessageToolCall[] {
-  if (!Array.isArray(content)) return []
-  const calls: IntelligenceMessageToolCall[] = []
-  for (const block of content as unknown[]) {
-    if (block === null || typeof block !== 'object') continue
-    if (!('type' in block) || block.type !== 'toolCall') continue
-    if (!('id' in block) || typeof block.id !== 'string') continue
-    if (!('name' in block) || typeof block.name !== 'string') continue
-    const args = 'arguments' in block ? block.arguments : undefined
-    calls.push({
+/** Tool calls from sanitized assistant blocks (cross-vendor signatures already stripped). */
+function toolCallsFromSanitizedBlocks(blocks: readonly SanitizedPiContentBlock[]): {
+  toolCalls: IntelligenceMessageToolCall[]
+  thoughtSignatures: Record<string, string>
+} {
+  const toolCalls: IntelligenceMessageToolCall[] = []
+  const thoughtSignatures: Record<string, string> = {}
+  for (const block of blocks) {
+    if (block.type !== 'toolCall') continue
+    toolCalls.push({
       id: block.id,
       name: block.name,
-      arguments:
-        args !== null && typeof args === 'object' && !Array.isArray(args)
-          ? Object.fromEntries(Object.entries(args))
-          : {}
+      arguments: { ...block.arguments }
     })
+    if (block.thoughtSignature) {
+      thoughtSignatures[block.id] = block.thoughtSignature
+    }
   }
-  return calls
+  return { toolCalls, thoughtSignatures }
+}
+
+function thinkingBlocksFromSanitizedBlocks(
+  blocks: readonly SanitizedPiContentBlock[]
+): SanitizedThinkingBlock[] {
+  return blocks.filter((block): block is SanitizedThinkingBlock => block.type === 'thinking')
 }
 
 /** The tools the worker offered, as the chat tools a provider takes (a JSON Schema each). */
@@ -730,63 +743,153 @@ function toChatTools(tools: PiRuntimeModelRequest['tools']): IntelligenceChatToo
   }))
 }
 
+function resolveTargetProviderApiFamily(
+  providerId: string | undefined,
+  model: string | undefined
+): ProviderApiIdentity {
+  let providerType: string | undefined
+  let transport: string | undefined
+  let fallbackModel = model
+  if (providerId) {
+    try {
+      const sdk = intelligenceSdk as {
+        getIntelligenceProviderManager?: () => {
+          get?: (id: string) =>
+            | {
+                getConfig: () => {
+                  type?: string
+                  defaultModel?: string
+                  metadata?: Record<string, unknown>
+                }
+              }
+            | undefined
+        }
+      }
+      const config = sdk.getIntelligenceProviderManager?.()?.get?.(providerId)?.getConfig()
+      if (config) {
+        providerType = config.type
+        if (!fallbackModel && typeof config.defaultModel === 'string') {
+          fallbackModel = config.defaultModel
+        }
+        if (typeof config.metadata?.transport === 'string') {
+          transport = config.metadata.transport
+        }
+      }
+    } catch {
+      // Fall back to static provider/model family mapping.
+    }
+  }
+  return resolveProviderApiFamily({
+    providerId,
+    providerType,
+    model: fallbackModel,
+    transport
+  })
+}
+
+/**
+ * Resolves the replay target `(provider, api)` family for history sanitization before calling
+ * `tuffIntelligence.stream`.
+ *
+ * - When `preferredProviderId` is pinned, the SDK routes exclusively to that provider, so its
+ *   family is unambiguous.
+ * - When only `allowedProviderIds` is provided (e.g. `default-pi`), the SDK may select any
+ *   eligible provider by priority, model match, or fallback. Only preserve same-family thinking
+ *   metadata when EVERY allowed provider resolves to the exact same known `(provider, api)`
+ *   family; otherwise fail closed to `{ provider: 'unknown', api: 'unknown' }` so cross-family
+ *   sanitization preserves plain thinking text and never silently drops it.
+ */
+export function resolveReplayTargetProviderApiFamily(params: {
+  preferredProviderId?: string
+  allowedProviderIds?: readonly string[]
+  model?: string
+}): ProviderApiIdentity {
+  const preferred = params.preferredProviderId?.trim()
+  if (preferred) {
+    return resolveTargetProviderApiFamily(preferred, params.model)
+  }
+  const uniqueAllowed = Array.from(
+    new Set((params.allowedProviderIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0))
+  )
+  if (uniqueAllowed.length === 0) {
+    return { provider: 'unknown', api: 'unknown' }
+  }
+  const families = uniqueAllowed.map((providerId) =>
+    resolveTargetProviderApiFamily(providerId, params.model)
+  )
+  const first = families[0]!
+  if (first.provider === 'unknown' || first.api === 'unknown') {
+    return { provider: 'unknown', api: 'unknown' }
+  }
+  for (let i = 1; i < families.length; i += 1) {
+    const candidate = families[i]!
+    if (candidate.provider !== first.provider || candidate.api !== first.api) {
+      return { provider: 'unknown', api: 'unknown' }
+    }
+  }
+  return first
+}
+
 /**
  * The conversation as structured messages: an assistant turn keeps the calls it made, and a tool
- * result keeps the id of the call it answers. Whether that goes to the provider as native fields
- * or as the text protocol is the SDK's decision, made per provider.
+ * result keeps the id of the call it answers. Cross-provider thinking/signature blocks are
+ * sanitized against `targetFamily` so opaque vendor signatures (`thinkingSignature`,
+ * `encrypted_content`, `thoughtSignature`, `redacted_thinking`) never cross provider/API families.
  */
-function normalizeModelMessages(
+export function normalizeModelMessages(
   request: PiRuntimeModelRequest,
   modelAttachments?: IntelligenceMessageAttachment[],
-  steerAttachments?: ReadonlyMap<string, IntelligenceMessageAttachment[]>
+  steerAttachments?: ReadonlyMap<string, IntelligenceMessageAttachment[]>,
+  targetFamily: ProviderApiIdentity = { provider: 'unknown', api: 'unknown' }
 ): IntelligenceMessage[] {
   const messages: IntelligenceMessage[] = []
   if (request.systemPrompt.trim()) {
     messages.push({ role: 'system', content: request.systemPrompt.trim() })
   }
 
+  const sanitized = sanitizePiHistoryMessagesForTarget(request.messages, targetFamily)
+
   // Bind the turn's own attachments to the last non-steer user prompt so mid-turn steer messages
   // never hijack the initial turn's images. Steer messages carry their own attachments by steerId.
-  const lastPromptUser = request.messages.findLastIndex(
-    (raw) =>
-      raw !== null &&
-      typeof raw === 'object' &&
-      'role' in raw &&
-      raw.role === 'user' &&
-      !('steerId' in raw && typeof raw.steerId === 'string' && raw.steerId.length > 0)
+  const lastPromptUser = sanitized.messages.findLastIndex(
+    (entry) => entry.role === 'user' && !entry.steerId
   )
-  for (const [index, raw] of request.messages.entries()) {
-    if (raw === null || typeof raw !== 'object' || !('role' in raw)) continue
-    const content = 'content' in raw ? raw.content : undefined
-    if (raw.role === 'system' || raw.role === 'user') {
-      const steerId =
-        'steerId' in raw && typeof raw.steerId === 'string' && raw.steerId.length > 0
-          ? raw.steerId
-          : undefined
-      const attachments = steerId
-        ? steerAttachments?.get(steerId)
+  for (const [index, entry] of sanitized.messages.entries()) {
+    if (entry.role === 'system' || entry.role === 'user') {
+      const attachments = entry.steerId
+        ? steerAttachments?.get(entry.steerId)
         : index === lastPromptUser
           ? modelAttachments
           : undefined
       messages.push({
-        role: raw.role,
-        content: textFromContent(content),
+        role: entry.role,
+        content: textFromSanitizedBlocks(entry.content),
         ...(attachments?.length ? { attachments } : {})
       })
-    } else if (raw.role === 'assistant') {
-      const toolCalls = toolCallsFromContent(content)
+    } else if (entry.role === 'assistant') {
+      const { toolCalls, thoughtSignatures } = toolCallsFromSanitizedBlocks(entry.content)
+      const thinkingBlocks = thinkingBlocksFromSanitizedBlocks(entry.content)
+      const contentText = textFromSanitizedBlocks(entry.content)
+      const hasToolSigs = Object.keys(thoughtSignatures).length > 0
+      const metadata: Record<string, unknown> | undefined =
+        thinkingBlocks.length > 0 || hasToolSigs
+          ? {
+              ...(thinkingBlocks.length > 0 ? { piThinkingBlocks: thinkingBlocks } : {}),
+              ...(hasToolSigs ? { piToolCallSignatures: thoughtSignatures } : {})
+            }
+          : undefined
+      if (!contentText && toolCalls.length === 0 && !metadata) continue
       messages.push({
         role: 'assistant',
-        content: textFromContent(content),
-        ...(toolCalls.length > 0 ? { toolCalls } : {})
+        content: contentText,
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(metadata ? { metadata } : {})
       })
-    } else if (raw.role === 'toolResult') {
+    } else if (entry.role === 'toolResult') {
       messages.push({
         role: 'tool',
-        content: textFromContent(content),
-        ...('toolCallId' in raw && typeof raw.toolCallId === 'string'
-          ? { toolCallId: raw.toolCallId }
-          : {})
+        content: textFromSanitizedBlocks(entry.content),
+        ...(entry.toolCallId ? { toolCallId: entry.toolCallId } : {})
       })
     }
   }
@@ -1394,13 +1497,20 @@ export class PiAgentRuntimeHost {
           context.profile.id
         )
 
-        for await (const event of tuffIntelligence.stream<string>(
+        const targetFamily = resolveReplayTargetProviderApiFamily({
+          preferredProviderId,
+          allowedProviderIds,
+          model: resolvedModelPreference?.[0]
+        })
+
+        for await (const event of intelligenceSdk.tuffIntelligence.stream<string>(
           'text.chat',
           {
             messages: normalizeModelMessages(
               request,
               context.workspace?.modelAttachments,
-              context.steerAttachments
+              context.steerAttachments,
+              targetFamily
             ),
             ...(request.tools.length > 0 ? { tools: toChatTools(request.tools) } : {})
           },
@@ -1508,6 +1618,7 @@ export class PiAgentRuntimeHost {
       }
       await context.pendingEvents
 
+      const resolvedResponseFamily = resolveTargetProviderApiFamily(providerName, modelName)
       response = {
         requestId: request.requestId,
         runId: request.runId,
@@ -1521,6 +1632,7 @@ export class PiAgentRuntimeHost {
           cost
         },
         provider: providerName,
+        ...(resolvedResponseFamily.api !== 'unknown' ? { api: resolvedResponseFamily.api } : {}),
         model: modelName
       }
     } catch (error) {

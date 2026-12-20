@@ -637,4 +637,83 @@ describe('TaskDagEngine (upstream injection, reactive wakeup, cascade cancel)', 
         .sort()
     ).toEqual([wave2A.taskId, wave2B.taskId].sort())
   })
+
+  it('requires authoritative task scope before cancelTask and fails closed during pre-child-session dispatch window (Thread 27, CWE-862)', async () => {
+    const envAParent = await store.ensureSessionRecord({
+      sessionId: 'sess-env-a-parent',
+      title: 'Env A Parent',
+      role: 'lead',
+      rootRunGroupId: 'rg-env-a',
+      executorProfileId: 'default-pi',
+      executorKind: 'pi-core',
+      permissionCeiling: 'workspace-write',
+      environmentId: 'env-a',
+      state: 'idle'
+    })
+
+    // 1. Task with reserved `childSessionId` whose child session row does NOT exist yet!
+    const preCreatedTask = await store.createTask({
+      id: 'task-reserved-child-missing',
+      runGroupId: 'rg-env-a',
+      parentSessionId: envAParent.sessionId,
+      childSessionId: 'sess-reserved-not-created-yet',
+      objective: 'Mid-dispatch task before child session insert',
+      executorProfileId: 'default-pi',
+      status: 'dispatched'
+    })
+    expect(await store.getSessionRecord('sess-reserved-not-created-yet')).toBeNull()
+
+    // Foreign environment caller MUST fail closed (resolves authoritative env from parentSession)!
+    await expect(
+      dag.cancelTask(
+        {
+          kind: 'session',
+          sessionId: 'sess-env-b-attacker',
+          environmentId: 'env-b',
+          permissionCeiling: 'full',
+          hopDepth: 0
+        },
+        { taskId: preCreatedTask.task.id, reason: 'Cross-env attack' }
+      )
+    ).rejects.toMatchObject({ code: SessionOrchestrationErrorCode.UnauthorizedCaller })
+    expect((await store.getTask(preCreatedTask.task.id))?.status).toBe('dispatched')
+
+    // 2. Orphan task whose child AND parent sessions do not exist -> scoped caller MUST fail closed!
+    const orphanTask = await store.createTask({
+      id: 'task-orphan-unverifiable-env',
+      runGroupId: 'rg-orphan',
+      parentSessionId: 'sess-nonexistent-parent',
+      childSessionId: 'sess-nonexistent-child',
+      objective: 'Orphan task',
+      executorProfileId: 'default-pi',
+      status: 'dispatched'
+    })
+    await expect(
+      dag.cancelTask(
+        {
+          kind: 'session',
+          sessionId: 'sess-env-b-attacker',
+          environmentId: 'env-b',
+          permissionCeiling: 'full',
+          hopDepth: 0
+        },
+        { taskId: orphanTask.task.id, reason: 'Orphan attack' }
+      )
+    ).rejects.toMatchObject({ code: SessionOrchestrationErrorCode.UnauthorizedCaller })
+    expect((await store.getTask(orphanTask.task.id))?.status).toBe('dispatched')
+
+    // 3. Matching authoritative environment + sufficient ceiling CAN cancel the reserved-child task.
+    const allowedCancel = await dag.cancelTask(
+      {
+        kind: 'session',
+        sessionId: envAParent.sessionId,
+        environmentId: 'env-a',
+        permissionCeiling: 'workspace-write',
+        hopDepth: 0
+      },
+      { taskId: preCreatedTask.task.id, reason: 'Authorized cancel' }
+    )
+    expect(allowedCancel.cancelledTaskIds).toContain(preCreatedTask.task.id)
+    expect((await store.getTask(preCreatedTask.task.id))?.status).toBe('cancelled')
+  })
 })

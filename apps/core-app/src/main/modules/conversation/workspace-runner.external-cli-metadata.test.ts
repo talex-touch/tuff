@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { aiAgentProfiles, conversations } from '../../db/schema'
 import * as schema from '../../db/schema'
 import { upsertConversationExternalCliSession } from '../local-ai-cli/session-store'
+import { getConversation } from './conversation-store'
 import { resolveProductionExternalCliMetadata } from './index'
 import { buildExternalCliExecutionMetadata, ConversationWorkspaceRunner } from './workspace-runner'
 
@@ -493,6 +494,560 @@ describe('ConversationWorkspaceRunner external CLI metadata & composite session 
         claudePermissionMode: 'bypassPermissions' as never
       })
     ).rejects.toThrow()
+
+    await runner.close()
+  })
+
+  it('enriches handoff history with seq/provenance/toolSummaries and persists timeline cliSwitch + providerHandoff markers across switches', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+    const capturedWorkspaces: Array<Record<string, unknown>> = []
+    const turnSettled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown) => Promise<void>
+        }
+      ) => {
+        capturedWorkspaces.push(workspace as unknown as Record<string, unknown>)
+        const turnIndex = capturedWorkspaces.length
+        if (turnIndex === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'reasoning',
+            level: 'info',
+            payload: { delta: 'private chain of thought must not leak into toolSummaries' }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'tool_execution_start',
+            level: 'info',
+            payload: { toolCallId: 'tc-1', toolName: 'file.write', args: { path: 'src/a.ts' } }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'tool_execution_end',
+            level: 'info',
+            payload: { toolCallId: 'tc-1', toolName: 'file.write', result: 'Wrote src/a.ts' }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-switch-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Done on Claude.' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-switch-1',
+            status: 'completed',
+            output: 'Done on Claude.',
+            updatedAt: Date.now()
+          })
+          turnSettled[0]!.resolve()
+          return
+        }
+
+        await workspace.onEvent?.({
+          runId: 'run-switch-2',
+          type: 'provider_handoff',
+          level: 'info',
+          payload: {
+            mode: 'portable',
+            fromLabel: 'Claude Code',
+            toLabel: 'Codex',
+            fromProfileId: 'profile:cli:claude',
+            toProfileId: 'profile:cli:codex',
+            fromProvider: 'claude-cli',
+            toProvider: 'codex-cli',
+            toKind: 'codex',
+            syncedThroughSeq: 1,
+            unsyncedCount: 2,
+            at: 1787702400001
+          }
+        })
+        await workspace.onEvent?.({
+          runId: 'run-switch-2',
+          type: 'text',
+          level: 'info',
+          payload: { delta: 'Continued on Codex.' }
+        })
+        await workspace.onRunResult?.({
+          id: 'run-switch-2',
+          status: 'completed',
+          output: 'Continued on Codex.',
+          updatedAt: Date.now()
+        })
+        turnSettled[1]!.resolve()
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    // Turn 1 on Claude Code
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-switch-1',
+      text: 'Scaffold src/a.ts',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    await turnSettled[0]!.promise
+
+    // Turn 2 switches to Codex
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-switch-2',
+      text: 'Add tests for src/a.ts',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex' }
+    })
+    await turnSettled[1]!.promise
+
+    expect(capturedWorkspaces).toHaveLength(2)
+    const ws2 = capturedWorkspaces[1]!
+    expect(ws2.turnUserSeq).toBe(2)
+    expect(ws2.turnAssistantSeq).toBe(3)
+    expect(ws2.previousTurnMeta).toMatchObject({ profileId: 'profile:cli:claude' })
+
+    const history = ws2.history as Array<{
+      role: string
+      seq?: number
+      profileId?: string
+      toolSummaries?: Array<{ name: string; status?: string; summary?: string }>
+    }>
+    expect(history).toHaveLength(2)
+    expect(history[0]).toMatchObject({ role: 'user', seq: 0 })
+    expect(history[1]).toMatchObject({
+      role: 'assistant',
+      seq: 1,
+      profileId: 'profile:cli:claude'
+    })
+    expect(history[1]?.toolSummaries).toEqual([
+      expect.objectContaining({ name: 'file.write', status: 'done', summary: 'Wrote src/a.ts' })
+    ])
+    expect(JSON.stringify(history[1]?.toolSummaries)).not.toContain('private chain of thought')
+
+    const saved = await getConversation('conv-ext-meta-1')
+    const codexAssistant = saved?.messages.find((m) => m.seq === 3)
+    expect(codexAssistant?.meta?.providerHandoff).toMatchObject({
+      fromLabel: 'Claude Code',
+      toLabel: 'Codex',
+      mode: 'portable',
+      summary: 'Switched from Claude Code -> Codex',
+      syncedThroughSeq: 1,
+      unsyncedCount: 2
+    })
+    expect(codexAssistant?.meta?.cliSwitch).toMatchObject({
+      from: 'Claude Code',
+      to: 'Codex',
+      fromKind: 'claude',
+      toKind: 'codex',
+      mode: 'portable'
+    })
+
+    await runner.close()
+  })
+
+  it('preserves fromModel/toModel on switch, avoids false Switched-from-X->X on same-CLI cold recovery, and preserves >320B tool summaries for redact-before-truncate', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+
+    const capturedWorkspaces: Array<Record<string, unknown>> = []
+    const turnSettled = [
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>(),
+      Promise.withResolvers<void>()
+    ]
+    const dynamicTokenAcross320 = 'tuff_dyn_token_across_320_boundary_ABCDEF123456'
+    const longToolOutput = `${'P'.repeat(305)}${dynamicTokenAcross320} trailing`
+
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown) => Promise<void>
+        }
+      ) => {
+        capturedWorkspaces.push(workspace as unknown as Record<string, unknown>)
+        const idx = capturedWorkspaces.length
+        if (idx === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'tool_execution_start',
+            level: 'info',
+            payload: { toolCallId: 'tc-long', toolName: 'system.exec', args: { cmd: 'env' } }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'tool_execution_end',
+            level: 'info',
+            payload: { toolCallId: 'tc-long', toolName: 'system.exec', result: longToolOutput }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Turn 1 Claude' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-rec-1',
+            status: 'completed',
+            output: 'Turn 1 Claude',
+            updatedAt: Date.now()
+          })
+          turnSettled[0]!.resolve()
+          return
+        }
+        if (idx === 2) {
+          // Same-CLI cold recovery on Claude -> must NOT emit cliSwitch or "Switched from Claude Code -> Claude Code".
+          await workspace.onEvent?.({
+            runId: 'run-rec-2',
+            type: 'provider_handoff',
+            level: 'info',
+            payload: {
+              mode: 'portable',
+              fromLabel: 'Claude Code',
+              toLabel: 'Claude Code',
+              fromProfileId: 'profile:cli:claude',
+              toProfileId: 'profile:cli:claude',
+              fromProvider: 'claude-cli',
+              toProvider: 'claude-cli',
+              toKind: 'claude',
+              isSameRuntimeRecovery: true,
+              at: 1787702400010
+            }
+          })
+          await workspace.onEvent?.({
+            runId: 'run-rec-2',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Turn 2 Claude recovered' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-rec-2',
+            status: 'completed',
+            output: 'Turn 2 Claude recovered',
+            updatedAt: Date.now()
+          })
+          turnSettled[1]!.resolve()
+          return
+        }
+        // Turn 3: real switch Claude -> Codex where provider_handoff omits fromModel/toModel -> preserved from pending defaults!
+        await workspace.onEvent?.({
+          runId: 'run-rec-3',
+          type: 'provider_handoff',
+          level: 'info',
+          payload: {
+            mode: 'portable',
+            fromLabel: 'Claude Code',
+            toLabel: 'Codex',
+            fromProfileId: 'profile:cli:claude',
+            toProfileId: 'profile:cli:codex',
+            fromProvider: 'claude-cli',
+            toProvider: 'codex-cli',
+            toKind: 'codex',
+            at: 1787702400020
+          }
+        })
+        await workspace.onEvent?.({
+          runId: 'run-rec-3',
+          type: 'text',
+          level: 'info',
+          payload: { delta: 'Turn 3 Codex' }
+        })
+        await workspace.onRunResult?.({
+          id: 'run-rec-3',
+          status: 'completed',
+          output: 'Turn 3 Codex',
+          updatedAt: Date.now()
+        })
+        turnSettled[2]!.resolve()
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude',
+      model: 'claude-sonnet-4-5'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-1',
+      text: 'Step 1',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
+    })
+    await turnSettled[0]!.promise
+
+    // Turn 2: same-CLI recovery
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-2',
+      text: 'Step 2',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude', model: 'claude-sonnet-4-5' }
+    })
+    await turnSettled[1]!.promise
+
+    // Tool summary in Turn 2 history kept complete dynamic token past byte 320 so portable-handoff can redact before truncating.
+    const t2History = capturedWorkspaces[1]!.history as Array<{
+      role: string
+      toolSummaries?: Array<{ summary?: string }>
+    }>
+    expect(t2History[1]?.toolSummaries?.[0]?.summary).toContain(dynamicTokenAcross320)
+
+    const afterT2 = await getConversation('conv-ext-meta-1')
+    const recoveredMsg = afterT2?.messages.find((m) => m.seq === 3)
+    expect(recoveredMsg?.meta?.providerHandoff).toMatchObject({
+      kind: 'cli_recovery',
+      summary: 'Resumed Claude Code context',
+      mode: 'portable'
+    })
+    expect(recoveredMsg?.meta?.cliSwitch).toBeUndefined()
+
+    // Turn 3: cross-CLI switch preserving fromModel & toModel
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex',
+      model: 'gpt-5.4'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-rec-3',
+      text: 'Step 3',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex', model: 'gpt-5.4' }
+    })
+    await turnSettled[2]!.promise
+
+    const afterT3 = await getConversation('conv-ext-meta-1')
+    const switchedMsg = afterT3?.messages.find((m) => m.seq === 5)
+    expect(switchedMsg?.meta?.providerHandoff).toMatchObject({
+      kind: 'cli_switch',
+      summary: 'Switched from Claude Code -> Codex',
+      fromModel: 'claude-sonnet-4-5',
+      toModel: 'gpt-5.4'
+    })
+    expect(switchedMsg?.meta?.cliSwitch).toMatchObject({
+      from: 'Claude Code',
+      to: 'Codex'
+    })
+
+    await runner.close()
+  })
+
+  it('reports live queued turns via hasQueuedSessionInput for orchestrated waitSession visibility', async () => {
+    const releaseFirstTurn = Promise.withResolvers<void>()
+    let turnCount = 0
+    mocks.executeWorkspace.mockImplementation(
+      async (_request: unknown, workspace: { onRunResult?: (r: unknown) => Promise<void> }) => {
+        turnCount += 1
+        if (turnCount === 1) {
+          await releaseFirstTurn.promise
+        }
+        await workspace.onRunResult?.({
+          id: `run-q-${turnCount}`,
+          status: 'completed',
+          output: `ok-${turnCount}`,
+          updatedAt: Date.now()
+        })
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(false)
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-q-1',
+      text: 'Active first turn',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    // Wait until turn 1 is active inside executeWorkspace, then submit a queued follow-up.
+    for (let i = 0; i < 40 && turnCount < 1; i += 1) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(turnCount).toBe(1)
+
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-q-2',
+      text: 'Queued follow-up turn',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(true)
+
+    releaseFirstTurn.resolve()
+    for (
+      let i = 0;
+      i < 60 && (turnCount < 2 || (await runner.hasQueuedSessionInput('conv-ext-meta-1')));
+      i += 1
+    ) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    expect(turnCount).toBe(2)
+    expect(await runner.hasQueuedSessionInput('conv-ext-meta-1')).toBe(false)
+
+    await runner.close()
+  })
+
+  it('does not stamp mode: portable on a failed external CLI switch when executeWorkspace fails before emitting provider_handoff', async () => {
+    const now = Date.now()
+    await db.insert(aiAgentProfiles).values({
+      id: 'profile:cli:codex',
+      name: 'Codex',
+      description: 'Codex CLI',
+      runtimeProvider: 'pi-core',
+      enabled: true,
+      systemPrompt: null,
+      modelPreference: JSON.stringify(['codex-cli']),
+      allowedToolIds: '[]',
+      enabledSkillIds: '[]',
+      permissionPolicy: JSON.stringify({ mode: 'manual', allowedPermissions: [] }),
+      timeoutMs: 600_000,
+      createdAt: now,
+      updatedAt: now
+    })
+
+    const turnSettled = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    let callCount = 0
+    mocks.executeWorkspace.mockImplementation(
+      async (
+        _request: unknown,
+        workspace: {
+          onEvent?: (event: {
+            runId: string
+            type: string
+            level: string
+            payload?: Record<string, unknown>
+          }) => Promise<void>
+          onRunResult?: (r: unknown, detail?: string) => Promise<void>
+        }
+      ) => {
+        callCount += 1
+        if (callCount === 1) {
+          await workspace.onEvent?.({
+            runId: 'run-fail-switch-1',
+            type: 'text',
+            level: 'info',
+            payload: { delta: 'Completed on Claude.' }
+          })
+          await workspace.onRunResult?.({
+            id: 'run-fail-switch-1',
+            status: 'completed',
+            output: 'Completed on Claude.',
+            updatedAt: Date.now()
+          })
+          turnSettled[0]!.resolve()
+          return
+        }
+        // Destination Codex CLI is unavailable and fails before ever emitting provider_handoff.
+        await workspace.onRunResult?.(
+          {
+            id: 'run-fail-switch-2',
+            status: 'failed',
+            error: 'AI_RUN_FAILED',
+            updatedAt: Date.now()
+          },
+          'Codex CLI binary is not installed'
+        )
+        turnSettled[1]!.resolve()
+      }
+    )
+
+    const runner = new ConversationWorkspaceRunner({
+      onChanged: () => undefined,
+      onMessageUpdate: () => undefined
+    })
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:claude'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-fail-switch-1',
+      text: 'Initial work',
+      settings: { mode: 'agent', profileId: 'profile:cli:claude' }
+    })
+    await turnSettled[0]!.promise
+
+    await runner.service.configure('conv-ext-meta-1', {
+      mode: 'agent',
+      profileId: 'profile:cli:codex'
+    })
+    await runner.submit({
+      conversationId: 'conv-ext-meta-1',
+      id: 'req-fail-switch-2',
+      text: 'Switch to missing Codex',
+      settings: { mode: 'agent', profileId: 'profile:cli:codex' }
+    })
+    await turnSettled[1]!.promise
+
+    const saved = await getConversation('conv-ext-meta-1')
+    const failedCodexMsg = saved?.messages.find((m) => m.seq === 3)
+    expect(failedCodexMsg?.status).toBe('failed')
+    expect(failedCodexMsg?.meta?.providerHandoff).toBeUndefined()
+    expect(failedCodexMsg?.meta?.cliSwitch).toBeUndefined()
 
     await runner.close()
   })
