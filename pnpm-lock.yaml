@@ -222,8 +222,8 @@ importers:
   .:
     dependencies:
       electron:
-        specifier: ^43.8.13
-        version: 43.8.13(supports-color@10.2.2)
+        specifier: ^45.8.1
+        version: 45.8.1(supports-color@10.2.2)
       vite-plugin-electron:
         specifier: ^0.29.1
         version: 0.29.1
@@ -317,10 +317,10 @@ importers:
         version: 0.85.1(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.6.7))(bufferutil@4.1.0)(supports-color@10.2.2)(utf-8-validate@6.0.6)(ws@8.23.0(bufferutil@4.1.0)(utf-8-validate@6.0.6))(zod@4.6.7)
       '@electron-toolkit/preload':
         specifier: ^3.0.2
-        version: 3.0.2(electron@43.8.13(supports-color@10.2.2))
+        version: 3.0.2(electron@45.8.1(supports-color@10.2.2))
       '@electron-toolkit/utils':
         specifier: ^4.0.0
-        version: 4.0.0(electron@43.8.13(supports-color@10.2.2))
+        version: 4.0.0(electron@45.8.1(supports-color@10.2.2))
       '@fingerprintjs/fingerprintjs':
         specifier: ^4.6.2
         version: 4.6.2
@@ -566,8 +566,8 @@ importers:
         specifier: ^0.31.10
         version: 0.31.10
       electron:
-        specifier: ^43.8.13
-        version: 43.8.13(supports-color@10.2.2)
+        specifier: ^45.8.1
+        version: 45.8.1(supports-color@10.2.2)
       electron-builder:
         specifier: ^26.15.3
         version: 26.15.3(electron-builder-squirrel-windows@26.15.3)(supports-color@10.2.2)
@@ -788,8 +788,8 @@ importers:
   apps/screenshot-acceptance:
     devDependencies:
       electron:
-        specifier: ^43.8.13
-        version: 43.8.13(supports-color@10.2.2)
+        specifier: ^45.8.1
+        version: 45.8.1(supports-color@10.2.2)
 
   apps/tuff-analyse:
     dependencies:
@@ -8797,8 +8797,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@43.8.13:
-    resolution: {integrity: sha512-IvtRDVsbEAOJtXw0TtGqVoHQ/2DVpEmgtQL0iJvERdm4TcwbaXVbuhpXifvaPDO+9ZdJO3NMS2OsZ7bzP5d+kQ==}
+  electron@45.8.1:
+    resolution: {integrity: sha512-3d2izUW6e6NBlGMToQLQ6PUj4/MJx2xNmxpLjIC21cLIa012dkSgjbtmBnrmASXxmxhtDdXKh2TBLUe1YX3nyA==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -15326,17 +15326,17 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@electron-toolkit/preload@3.0.2(electron@43.8.13(supports-color@10.2.2))':
+  '@electron-toolkit/preload@3.0.2(electron@45.8.1(supports-color@10.2.2))':
     dependencies:
-      electron: 43.8.13(supports-color@10.2.2)
+      electron: 45.8.1(supports-color@10.2.2)
 
   '@electron-toolkit/tsconfig@2.0.0(@types/node@24.13.2)':
     dependencies:
       '@types/node': 24.13.2
 
-  '@electron-toolkit/utils@4.0.0(electron@43.8.13(supports-color@10.2.2))':
+  '@electron-toolkit/utils@4.0.0(electron@45.8.1(supports-color@10.2.2))':
     dependencies:
-      electron: 43.8.13(supports-color@10.2.2)
+      electron: 45.8.1(supports-color@10.2.2)
 
   '@electron/asar@3.4.1':
     dependencies:
@@ -21209,7 +21209,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@43.8.13(supports-color@10.2.2):
+  electron@45.8.1(supports-color@10.2.2):
     dependencies:
       '@electron-internal/extract-zip': 1.0.4
       '@electron/get': 5.0.0(supports-color@10.2.2)
