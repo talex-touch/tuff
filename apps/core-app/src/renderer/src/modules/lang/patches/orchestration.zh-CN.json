@@ -1,0 +1,57 @@
+{
+  "home": {
+    "orchestration": {
+      "badges": {
+        "pinned": "已置顶",
+        "settled": "已收敛",
+        "planMode": "规划模式",
+        "waitingChildren": "等待子任务"
+      },
+      "actions": {
+        "interrupt": "中断",
+        "pin": "置顶",
+        "unpin": "取消置顶",
+        "settle": "标记收敛",
+        "archive": "归档",
+        "mergeWorktree": "合并 Worktree",
+        "reclaimTerminal": "从终端接回",
+        "schedules": "定时任务",
+        "environments": "远程环境"
+      },
+      "inbox": {
+        "budgets": {
+          "reason": {
+            "token_budget": "已达 Token 预算上限",
+            "cost_budget": "已达费用上限"
+          }
+        },
+        "pairing": {
+          "title": "远程执行环境配对",
+          "confirm": "确认并链接环境",
+          "reject": "忽略",
+          "noChatSecretHint": "请直接在宿主界面确认凭据，切勿在对话中发送令牌。"
+        }
+      },
+      "queue": {
+        "title": "排队消息",
+        "promoteToSteer": "立即转向",
+        "edit": "编辑",
+        "cancel": "移除"
+      },
+      "schedules": {
+        "title": "定时与事件触发器",
+        "runNow": "立即执行",
+        "delete": "删除",
+        "empty": "暂无启用的定时任务"
+      },
+      "environments": {
+        "title": "执行环境联邦",
+        "local": "本地工作站",
+        "online": "在线",
+        "offline": "离线",
+        "pending": "待配对",
+        "unlink": "解除链接"
+      }
+    }
+  }
+}

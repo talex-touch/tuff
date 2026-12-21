@@ -3,7 +3,10 @@ import {
   clampPermissionCeiling,
   isSessionPermissionLevel,
   isTerminalOrchestrationTaskStatus,
+  ORCHESTRATION_TASK_RECOVERY_POLICIES,
+  ORCHESTRATION_TASK_ROLES,
   SessionOrchestrationErrorCode,
+  type OrchestrationAttachmentRef,
   type OrchestrationCancelTaskRequest,
   type OrchestrationCancelTaskResult,
   type OrchestrationDelegateTaskRequest,
@@ -12,11 +15,18 @@ import {
   type OrchestrationExtendBudgetResult,
   type OrchestrationInboxItem,
   type OrchestrationInboxQuestionPayload,
+  type OrchestrationInteractionMode,
+  type OrchestrationResultRunSummary,
   type OrchestrationTaskRecord,
+  type OrchestrationTaskRecoveryPolicy,
+  type OrchestrationTaskRole,
   type OrchestrationTaskStatus,
   type OrchestrationTaskStatusResult,
   type OrchestrationTaskUpdatedPayload,
+  type OrchestrationTaskWorkState,
   type OrchestrationUpstreamTaskResult,
+  type OrchestrationVerificationPolicy,
+  type OrchestrationWorkspaceStrategy,
   type OrchestrationWorktreeSpec,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
@@ -31,6 +41,14 @@ import {
 import { isBlockingInboxItem, type HumanInboxService } from './human-inbox-service'
 import { assertMonotonicPermissionCeiling, type SessionBusService } from './session-bus-service'
 import type { SessionOrchestrationStore } from './session-orchestration-store'
+import {
+  buildAuthorAutoFixPrompt,
+  buildIndependentVerifierPrompt,
+  normalizeVerificationPolicy,
+  parseVerifierVerdict,
+  resolveVerifierPermissionCeiling,
+  VERIFIER_VERDICT_SCHEMA
+} from './verifier-pipeline'
 
 /**
  * Authoritative Task state machine transitions (`session-orchestration-contracts.md` §6.2).
@@ -102,9 +120,24 @@ export interface TaskDagEngineOptions {
 interface PendingTaskLaunchSpec {
   permissionCeiling: SessionPermissionLevel
   worktree?: OrchestrationWorktreeSpec
+  workspaceStrategy?: OrchestrationWorkspaceStrategy
   cwd?: string | null
   projectId?: string | null
   environmentId?: string
+  interactionMode?: OrchestrationInteractionMode
+  providerOptions?: Record<string, unknown>
+  providerInstanceId?: string
+  attachments?: OrchestrationAttachmentRef[]
+}
+
+interface PendingVerificationContext {
+  authorTaskId: string
+  authorSummary: string
+  authorStructuredOutput: unknown
+  authorArtifactIds: string[]
+  fixRound: number
+  maxFixRounds: number
+  policy: OrchestrationVerificationPolicy
 }
 
 interface ParkedWakeupEntry {
@@ -218,6 +251,10 @@ export class TaskDagEngine {
   private readonly dispatchingTaskIds = new Set<string>()
   private readonly inflightDispatchesByParent = new Map<string, number>()
   private readonly inProcessRunIds = new Set<string>()
+  private readonly taskStateWaiters = new Set<() => void>()
+  private readonly pendingVerifications = new Map<string, PendingVerificationContext>()
+  private readonly authorFixRounds = new Map<string, number>()
+  private readonly verifiedAuthorTaskIds = new Set<string>()
 
   constructor(options: TaskDagEngineOptions) {
     this.store = options.store
@@ -238,6 +275,76 @@ export class TaskDagEngine {
     return Boolean(runId && this.inProcessRunIds.has(runId))
   }
 
+  hasParkedWakeups(parentSessionId: string): boolean {
+    for (const entries of this.parkedWakeups.values()) {
+      if (entries.some((entry) => entry.parentSessionId === parentSessionId)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Recursively counts non-terminal descendant tasks spawned by `rootSessionId` or any of its
+   * child sessions so nested delegation trees (`Lead -> Mid -> Leaf`) never settle prematurely (L019).
+   */
+  async countPendingDescendantTasks(rootSessionId: string): Promise<number> {
+    const visitedSessions = new Set<string>([rootSessionId])
+    const queue: string[] = [rootSessionId]
+    let pendingCount = 0
+
+    while (queue.length > 0) {
+      const currentSessionId = queue.shift()!
+      const children = await this.store.listTasks({
+        parentSessionId: currentSessionId,
+        limit: 200
+      })
+      for (const child of children) {
+        if (!isTerminalOrchestrationTaskStatus(child.status)) {
+          pendingCount += 1
+        }
+        if (child.childSessionId && !visitedSessions.has(child.childSessionId)) {
+          visitedSessions.add(child.childSessionId)
+          queue.push(child.childSessionId)
+        }
+      }
+    }
+
+    return pendingCount
+  }
+
+  private notifyTaskStateWaiters(): void {
+    for (const wake of this.taskStateWaiters) {
+      try {
+        wake()
+      } catch {
+        // Waiter callbacks must never break DAG progression.
+      }
+    }
+  }
+
+  private buildResultRunSummary(task: OrchestrationTaskRecord): OrchestrationResultRunSummary {
+    const state =
+      task.status === 'completed'
+        ? 'completed'
+        : task.status === 'failed'
+          ? 'failed'
+          : task.status === 'cancelled'
+            ? 'cancelled'
+            : task.status === 'waiting_human'
+              ? 'waiting_human'
+              : 'working'
+    return {
+      runId: task.latestRunId ?? null,
+      sessionId: task.childSessionId ?? task.parentSessionId,
+      state,
+      summary: task.summary ?? null,
+      structuredOutput: task.structuredOutput ?? null,
+      artifactIds: [...task.artifactIds],
+      completedAt: task.completedAt ?? null
+    }
+  }
+
   setHooks(hooks: TaskDagEngineHooks): void {
     this.hooks = { ...this.hooks, ...hooks }
   }
@@ -246,6 +353,7 @@ export class TaskDagEngine {
     task: OrchestrationTaskRecord,
     reason: OrchestrationTaskUpdatedPayload['reason']
   ): void {
+    this.notifyTaskStateWaiters()
     try {
       this.hooks.onTaskUpdated?.({ task, reason })
     } catch {
@@ -464,6 +572,40 @@ export class TaskDagEngine {
       }
     }
 
+    let normalizedRole: OrchestrationTaskRole | null = null
+    if (request.role !== undefined && request.role !== null) {
+      if (!(ORCHESTRATION_TASK_ROLES as readonly string[]).includes(request.role)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Invalid task role '${String(request.role)}'`
+        )
+      }
+      normalizedRole = request.role
+    }
+
+    let normalizedRecoveryPolicy: OrchestrationTaskRecoveryPolicy = 'fail_closed'
+    if (request.recoveryPolicy !== undefined) {
+      if (
+        !(ORCHESTRATION_TASK_RECOVERY_POLICIES as readonly string[]).includes(
+          request.recoveryPolicy
+        )
+      ) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Invalid recoveryPolicy '${String(request.recoveryPolicy)}'`
+        )
+      }
+      normalizedRecoveryPolicy = request.recoveryPolicy
+    }
+
+    const normalizedVerification = normalizeVerificationPolicy(request.verificationPolicy)
+    if (normalizedVerification) {
+      await this.sessionBus.resolveExplicitExecutor(
+        normalizedVerification.verifierProfileId,
+        environmentId
+      )
+    }
+
     const createdResult = await this.store.createTask({
       id: taskId,
       runGroupId,
@@ -476,7 +618,10 @@ export class TaskDagEngine {
       outputSchema: request.outputSchema ?? null,
       status: 'pending',
       hopDepth: nextHopDepth,
-      clientRequestId
+      clientRequestId,
+      role: normalizedRole,
+      recoveryPolicy: normalizedRecoveryPolicy,
+      verificationPolicy: normalizedVerification
     })
 
     if (createdResult.deduplicated) {
@@ -492,9 +637,14 @@ export class TaskDagEngine {
     this.launchSpecs.set(createdResult.task.id, {
       permissionCeiling: effectiveCeiling,
       worktree: request.worktree,
+      workspaceStrategy: request.workspaceStrategy,
       cwd: request.cwd ?? null,
       projectId: request.projectId ?? parentSession?.projectId ?? null,
-      environmentId
+      environmentId,
+      interactionMode: request.interactionMode,
+      providerOptions: request.providerOptions,
+      providerInstanceId: request.providerInstanceId,
+      attachments: request.attachments
     })
 
     this.emitTaskUpdated(createdResult.task, 'created')
@@ -502,6 +652,72 @@ export class TaskDagEngine {
     if (allDepsCompleted) {
       await this.transitionTask(createdResult.task.id, 'ready')
       await this.tryDispatchReadyTasks(parentSessionId, runGroupId)
+    }
+
+    if (request.mode === 'wait') {
+      const timeoutMs = Math.min(45_000, Math.max(100, Math.floor(request.timeoutMs ?? 30_000)))
+      const startedAt = this.clock.now()
+      let latest = (await this.store.getTask(createdResult.task.id)) ?? createdResult.task
+
+      while (
+        !isTerminalOrchestrationTaskStatus(latest.status) &&
+        latest.status !== 'waiting_human' &&
+        this.clock.now() - startedAt < timeoutMs
+      ) {
+        const remainingMs = Math.max(1, timeoutMs - (this.clock.now() - startedAt))
+        await new Promise<void>((resolve) => {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const wake = (): void => {
+            if (timer !== undefined) clearTimeout(timer)
+            this.taskStateWaiters.delete(wake)
+            resolve()
+          }
+          this.taskStateWaiters.add(wake)
+          timer = setTimeout(wake, Math.min(50, remainingMs))
+        })
+        latest = (await this.store.getTask(createdResult.task.id)) ?? latest
+      }
+
+      if (isTerminalOrchestrationTaskStatus(latest.status)) {
+        return {
+          taskId: latest.id,
+          childSessionId: latest.childSessionId,
+          status: latest.status,
+          task: latest,
+          deduplicated: false,
+          settled: true,
+          timedOut: false,
+          waitingReason: null,
+          resultRun: this.buildResultRunSummary(latest)
+        }
+      }
+
+      if (latest.status === 'waiting_human') {
+        return {
+          taskId: latest.id,
+          childSessionId: latest.childSessionId,
+          status: latest.status,
+          task: latest,
+          deduplicated: false,
+          settled: false,
+          timedOut: false,
+          waitingReason: 'waiting_human',
+          resultRun: null
+        }
+      }
+
+      // Timeout NEVER cancels the child task: caller can poll via `task_status` or await wakeup.
+      return {
+        taskId: latest.id,
+        childSessionId: latest.childSessionId,
+        status: latest.status,
+        task: latest,
+        deduplicated: false,
+        settled: false,
+        timedOut: true,
+        waitingReason: 'timeout',
+        resultRun: null
+      }
     }
 
     const currentTask = (await this.store.getTask(createdResult.task.id)) ?? createdResult.task
@@ -515,15 +731,38 @@ export class TaskDagEngine {
   }
 
   async getTaskStatus(taskId: string): Promise<OrchestrationTaskStatusResult> {
-    const task = await this.store.getTask(taskId)
+    let task = await this.store.getTask(taskId)
     if (!task) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.TaskNotFound,
         `Task '${taskId}' not found`
       )
     }
+
+    let workState: OrchestrationTaskWorkState = 'working'
+    if (isTerminalOrchestrationTaskStatus(task.status)) {
+      workState = 'result_available'
+      if (task.deliveredAt === undefined || task.deliveredAt === null) {
+        const deliveredAt = this.clock.now()
+        const updated = await this.store.updateTask(task.id, { deliveredAt })
+        if (updated) {
+          task = updated
+        }
+      }
+    } else if (task.childSessionId) {
+      const pendingDescendants = await this.countPendingDescendantTasks(task.childSessionId)
+      if (pendingDescendants > 0 || this.hasParkedWakeups(task.childSessionId)) {
+        workState = 'waiting_for_children'
+      }
+    }
+
     const artifacts = await this.store.listArtifactsByIds(task.artifactIds)
-    return { task, artifacts }
+    return {
+      task: { ...task, workState },
+      artifacts,
+      workState,
+      deliveredAt: task.deliveredAt ?? null
+    }
   }
 
   async isTaskExemptFromStaleTimeout(taskId: string): Promise<boolean> {
@@ -928,6 +1167,22 @@ export class TaskDagEngine {
         ? Array.from(new Set(result.artifactIds))
         : existing.artifactIds
 
+    // L021: Author task with `verificationPolicy` MUST pass an independent read-only/review
+    // Verifier task before settling to Lead.
+    if (
+      existing.verificationPolicy &&
+      !this.pendingVerifications.has(existing.id) &&
+      !this.verifiedAuthorTaskIds.has(existing.id)
+    ) {
+      await this.spawnIndependentVerifierForAuthor({
+        authorTask: existing,
+        authorSummary: result.summary ?? existing.summary ?? 'Author turn completed',
+        authorStructuredOutput: structuredOutput ?? null,
+        authorArtifactIds: artifactIds
+      })
+      return (await this.store.getTask(existing.id)) ?? existing
+    }
+
     const transition = await this.store.transitionTaskAtomic(
       taskId,
       ['dispatched'],
@@ -957,6 +1212,8 @@ export class TaskDagEngine {
     }
 
     const completed = transition.task
+    this.verifiedAuthorTaskIds.delete(completed.id)
+    this.authorFixRounds.delete(completed.id)
     this.emitTaskUpdated(completed, 'completed')
 
     if (completed.childSessionId) {
@@ -970,12 +1227,251 @@ export class TaskDagEngine {
       }
     }
 
+    // L021: If this was an independent Verifier task, adjudicate the verdict and either
+    // settle the Author to Lead (PASS) or bounce defects back to Author / trip maxFixRounds!
+    const verificationCtx = this.pendingVerifications.get(completed.id)
+    if (verificationCtx) {
+      this.pendingVerifications.delete(completed.id)
+      await this.handleVerifierCompleted(completed, verificationCtx)
+      return completed
+    }
+
     await this.convergeTerminalTask(completed, {
       promoteDependents: true,
       triggerParentWakeup: true
     })
 
     return completed
+  }
+
+  /**
+   * L021: Spawns an independent Verifier task with clean context and non-escalating
+   * permission ceiling (`<= min('review', authorCeiling)`), keeping Lead un-woken.
+   */
+  private async spawnIndependentVerifierForAuthor(params: {
+    authorTask: OrchestrationTaskRecord
+    authorSummary: string
+    authorStructuredOutput: unknown
+    authorArtifactIds: string[]
+  }): Promise<OrchestrationTaskRecord> {
+    const policy = normalizeVerificationPolicy(params.authorTask.verificationPolicy)!
+    const fixRound = this.authorFixRounds.get(params.authorTask.id) ?? 0
+    const maxFixRounds = policy.maxFixRounds ?? 2
+    const authorSpec = this.launchSpecs.get(params.authorTask.id)
+    const authorSession = params.authorTask.childSessionId
+      ? await this.store.getSessionRecord(params.authorTask.childSessionId)
+      : null
+    const authorCeiling: SessionPermissionLevel =
+      authorSpec?.permissionCeiling ?? authorSession?.permissionCeiling ?? 'review'
+    const verifierCeiling = resolveVerifierPermissionCeiling(authorCeiling)
+    const authorWorktreePath = authorSession?.worktreeId
+      ? ((await this.sessionBus.getAdapter().getWorktreeInfo?.(authorSession.worktreeId))?.path ??
+        null)
+      : null
+
+    const verifierPrompt = buildIndependentVerifierPrompt({
+      authorTask: params.authorTask,
+      policy,
+      authorSummary: params.authorSummary,
+      artifactIds: params.authorArtifactIds,
+      worktreePath: authorWorktreePath,
+      roundNumber: fixRound + 1
+    })
+    const verifierSchema = policy.outputSchema ?? VERIFIER_VERDICT_SCHEMA
+    const verifierTaskId = `verify_${params.authorTask.id}_r${fixRound + 1}_${randomUUID().slice(0, 8)}`
+    const environmentId = authorSpec?.environmentId ?? authorSession?.environmentId ?? 'local'
+    const resolvedVerifier = await this.sessionBus.resolveExplicitExecutor(
+      policy.verifierProfileId,
+      environmentId
+    )
+
+    const created = await this.store.createTask({
+      id: verifierTaskId,
+      runGroupId: params.authorTask.runGroupId,
+      parentSessionId: params.authorTask.parentSessionId,
+      awaitsParentSessionId: null, // Verifier NEVER wakes Lead directly!
+      objective: verifierPrompt,
+      executorProfileId: resolvedVerifier.profileId,
+      modelPreference: policy.verifierModel ?? null,
+      dependsOn: [],
+      outputSchema: verifierSchema,
+      status: 'pending',
+      hopDepth: params.authorTask.hopDepth,
+      role: 'review',
+      recoveryPolicy: 'fail_closed'
+    })
+
+    this.pendingVerifications.set(created.task.id, {
+      authorTaskId: params.authorTask.id,
+      authorSummary: params.authorSummary,
+      authorStructuredOutput: params.authorStructuredOutput,
+      authorArtifactIds: [...params.authorArtifactIds],
+      fixRound,
+      maxFixRounds,
+      policy
+    })
+
+    this.launchSpecs.set(created.task.id, {
+      permissionCeiling: verifierCeiling,
+      cwd: authorWorktreePath ?? authorSpec?.cwd ?? null,
+      projectId: authorSpec?.projectId ?? authorSession?.projectId ?? null,
+      environmentId
+    })
+    this.emitTaskUpdated(created.task, 'created')
+
+    // Transition directly ready -> dispatched so Verifier cannot deadlock when maxConcurrentChildren === 1.
+    await this.transitionTask(created.task.id, 'ready')
+    const verifierChildSessionId = `sess_${randomUUID()}`
+    const verifierRunId = `orch_run_${randomUUID()}`
+    this.inProcessRunIds.add(verifierRunId)
+    const claim = await this.store.transitionTaskAtomic(
+      created.task.id,
+      ['ready'],
+      {
+        status: 'dispatched',
+        childSessionId: verifierChildSessionId,
+        latestRunId: verifierRunId,
+        attemptCount: 1
+      },
+      { expectedAttemptCount: 0 }
+    )
+    if (!claim.updated || !claim.task) {
+      this.inProcessRunIds.delete(verifierRunId)
+      return created.task
+    }
+
+    this.emitTaskUpdated(claim.task, 'status_changed')
+    await this.sessionBus.dispatchTaskExecution({
+      taskId: created.task.id,
+      runGroupId: params.authorTask.runGroupId,
+      parentSessionId: params.authorTask.parentSessionId,
+      existingChildSessionId: verifierChildSessionId,
+      runId: verifierRunId,
+      title: `Verify: ${params.authorTask.objective.slice(0, 60)}`,
+      objective: verifierPrompt,
+      prompt: buildUpstreamContextPrompt(verifierPrompt, [], verifierSchema),
+      executorProfileId: resolvedVerifier.profileId,
+      model: policy.verifierModel ?? null,
+      permissionCeiling: verifierCeiling,
+      cwd: authorWorktreePath ?? authorSpec?.cwd ?? null,
+      projectId: authorSpec?.projectId ?? authorSession?.projectId ?? null,
+      environmentId,
+      upstreamTasks: [],
+      outputSchema: verifierSchema,
+      hopDepth: params.authorTask.hopDepth
+    })
+
+    return (await this.store.getTask(created.task.id)) ?? claim.task
+  }
+
+  /**
+   * L021: Processes an independent Verifier's structured verdict.
+   * - PASS: marks Author completed with merged evidence & wakes Lead ONCE.
+   * - REJECT: dispatches auto-fix prompt back to Author without waking Lead while
+   *   `fixRound < maxFixRounds` and budget permits; trips circuit breaker otherwise.
+   */
+  private async handleVerifierCompleted(
+    verifierTask: OrchestrationTaskRecord,
+    ctx: PendingVerificationContext
+  ): Promise<void> {
+    this.launchSpecs.delete(verifierTask.id)
+    if (verifierTask.latestRunId) {
+      this.inProcessRunIds.delete(verifierTask.latestRunId)
+    }
+
+    const authorTask = await this.store.getTask(ctx.authorTaskId)
+    if (!authorTask || isTerminalOrchestrationTaskStatus(authorTask.status)) {
+      return
+    }
+
+    const verdict = parseVerifierVerdict(verifierTask.structuredOutput)
+    const mergedArtifacts = Array.from(
+      new Set([...ctx.authorArtifactIds, ...verifierTask.artifactIds])
+    )
+
+    if (verdict.passed) {
+      this.verifiedAuthorTaskIds.add(authorTask.id)
+      const verifiedSummary = verdict.summary
+        ? `${ctx.authorSummary}\n[Verified] ${verdict.summary}`
+        : ctx.authorSummary
+      await this.completeTask(authorTask.id, {
+        summary: verifiedSummary,
+        structuredOutput: ctx.authorStructuredOutput,
+        artifactIds: mergedArtifacts
+      })
+      return
+    }
+
+    const nextFixRound = ctx.fixRound + 1
+    if (nextFixRound <= ctx.maxFixRounds && authorTask.childSessionId) {
+      const turnCheck = this.budgetGuard.consumeAutoTurn(authorTask.runGroupId, {
+        sessionId: authorTask.childSessionId,
+        taskId: authorTask.id,
+        summary: `Verifier auto-fix round ${nextFixRound}/${ctx.maxFixRounds} for task '${authorTask.id}'`
+      })
+      if (turnCheck.allowed) {
+        this.authorFixRounds.set(authorTask.id, nextFixRound)
+        const fixRunId = `orch_run_${randomUUID()}`
+        this.inProcessRunIds.add(fixRunId)
+        const bumped = await this.store.transitionTaskAtomic(
+          authorTask.id,
+          ['dispatched'],
+          {
+            status: 'dispatched',
+            latestRunId: fixRunId,
+            attemptCount: authorTask.attemptCount + 1,
+            artifactIds: mergedArtifacts
+          },
+          { expectedAttemptCount: authorTask.attemptCount }
+        )
+        if (bumped.updated && bumped.task) {
+          this.emitTaskUpdated(bumped.task, 'status_changed')
+          const fixPrompt = buildAuthorAutoFixPrompt({
+            taskId: authorTask.id,
+            fixRound: nextFixRound,
+            maxFixRounds: ctx.maxFixRounds,
+            verdict
+          })
+          await this.sessionBus.dispatchControlPlaneContinuation({
+            targetSessionId: authorTask.childSessionId,
+            runGroupId: authorTask.runGroupId,
+            taskId: authorTask.id,
+            runId: fixRunId,
+            prompt: fixPrompt,
+            dispatchKind: 'continuation_wakeup'
+          })
+          return
+        }
+        this.inProcessRunIds.delete(fixRunId)
+      } else {
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: authorTask.parentSessionId,
+          taskId: authorTask.id,
+          payload: {
+            runGroupId: authorTask.runGroupId,
+            reason: turnCheck.reason ?? 'auto_turns',
+            currentCount: turnCheck.currentCount,
+            limit: turnCheck.limit,
+            summary:
+              turnCheck.message ??
+              `Verifier auto-fix loop halted by budget ceiling for task '${authorTask.id}'`
+          }
+        })
+      }
+    }
+
+    this.authorFixRounds.delete(authorTask.id)
+    const defectText =
+      verdict.defects
+        .map((d) => (d.file ? `${d.file}: ${d.description}` : d.description))
+        .join('; ') ||
+      verdict.summary ||
+      'Verification criteria not met'
+    await this.failTask(
+      authorTask.id,
+      `VERIFICATION_FAILED after ${ctx.fixRound}/${ctx.maxFixRounds} fix round(s): ${defectText}`,
+      mergedArtifacts
+    )
   }
 
   /**

@@ -63,6 +63,7 @@ import {
   type AppDestinationRuntime
 } from '../app-destination/app-destination-navigation'
 import { BaseModule } from '../abstract-base-module'
+import type { UnifiedCliExecutionFacade } from '../ai/cli-runtime/unified-cli-execution-facade'
 import { withExecutableDirOnPath } from '../ai/providers/cli/cli-executable'
 import { shortcutModule } from '../global-shortcon'
 import { getLocalAiCliSurfacePort } from './local-ai-cli-ports'
@@ -497,6 +498,7 @@ export class LocalAiCliModule extends BaseModule {
 
   private transport: MainTransport | null = null
   private destinationRuntime: AppDestinationRuntime | null = null
+  private runtimeHostDelegate: UnifiedCliExecutionFacade | null = null
   private readonly disposers: Array<() => void> = []
   private readonly approvals = new LocalAiCliApprovalBroker()
   private readonly taskProcesses = new Map<string, TaskProcessSession>()
@@ -522,6 +524,24 @@ export class LocalAiCliModule extends BaseModule {
 
   constructor() {
     super(LocalAiCliModule.key, { create: true })
+  }
+
+  /**
+   * L011: Attaches the unified `CliAgentRuntimeHost` facade so external CLI tasks execute
+   * through the consolidated single driver/lease/approval plane across darwin, win32, and linux.
+   */
+  setRuntimeHostDelegate(facade: UnifiedCliExecutionFacade | null): void {
+    this.runtimeHostDelegate = facade
+  }
+
+  isUnifiedCliExecutionActive(): boolean {
+    const supported =
+      process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
+    return this.runtimeHostDelegate !== null && supported
+  }
+
+  getRuntimeHostDelegate(): UnifiedCliExecutionFacade | null {
+    return this.runtimeHostDelegate
   }
 
   async onInit(ctx: ModuleInitContext<TalexEvents>): Promise<void> {

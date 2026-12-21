@@ -156,8 +156,19 @@ const META = path.join(REPO_ROOT, 'apps/core-app/resources/db/migrations/meta')
  * libSQL tests in apps/core-app/src/main/modules/catalog/app-prior-catalog.test.ts pin
  * full-chain migration, schema parity, FK cascade, anti-downgrade, and rollback reconstruction.
  * This records only the known gap; it does not regenerate or repair historical snapshots.
+ *
+ * Raised 49 → 50 on 2026-12-21 for `0063_session_orchestration_v2`, the hand-written primary-DB
+ * migration extending `conversation_workspaces` (organization/interaction mode/provider options),
+ * `orchestration_tasks` (role/delivered_at/recovery_policy/verification_policy), and `projects`
+ * (scripts/tracked_folders/default_thread_env_mode/default_model_selection/auto_pull/icon), and
+ * creating local-only `orchestration_context_transfers`, `orchestration_session_worktrees`,
+ * `orchestration_schedules`, `orchestration_webhook_deliveries`, `orchestration_output_contracts`,
+ * `orchestration_run_group_budgets`, and `orchestration_environments`. Real migrated libSQL tests
+ * in apps/core-app/src/main/db/session-orchestration-v2-schema.test.ts pin full-chain migration,
+ * idempotency, partial unique indexes, and upgrade preservation. This records only the known gap;
+ * it does not regenerate or repair historical snapshots.
  */
-export const KNOWN_MISSING_SNAPSHOTS = 49
+export const KNOWN_MISSING_SNAPSHOTS = 50
 
 export function snapshotGap(metaDir = META) {
   const journal = JSON.parse(readFileSync(path.join(metaDir, '_journal.json'), 'utf8'))

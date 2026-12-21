@@ -92,6 +92,24 @@ import {
   SessionOrchestrationErrorCode
 } from '@talex-touch/utils/types/session-orchestration'
 
+import {
+  executeOrchestrationV2McpTool,
+  isOrchestrationV2McpTool,
+  isOrchestrationV2ToolRoleRestricted,
+  ORCHESTRATION_V2_MCP_TOOL_NAMES,
+  ORCHESTRATION_V2_MCP_TOOL_SPECS,
+  selectOrchestrationV2McpToolSpecs,
+  type OrchestrationMcpV2Dispatcher
+} from './orchestrator-mcp-tools-v2'
+
+export {
+  isOrchestrationV2McpTool,
+  ORCHESTRATION_V2_MCP_TOOL_NAMES,
+  ORCHESTRATION_V2_MCP_TOOL_SPECS,
+  selectOrchestrationV2McpToolSpecs,
+  type OrchestrationMcpV2Dispatcher
+}
+
 export const ORCHESTRATION_MCP_MAX_OUTPUT_BYTES = 64 * 1024
 
 const STABLE_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
@@ -131,6 +149,14 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
         environmentId: {
           type: 'string',
           description: 'Optional execution environment id (defaults to caller environment)'
+        },
+        search: {
+          type: 'string',
+          description: 'Optional fuzzy filter across executor labels, models, and provider options'
+        },
+        includeFullCatalog: {
+          type: 'boolean',
+          description: 'When true, include full catalog instead of compact <= 8 KiB view'
         }
       },
       additionalProperties: false
@@ -182,7 +208,34 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           type: 'string',
           description:
             'Idempotency key scoped to your session; retrying with the same key returns the existing task'
-        }
+        },
+        mode: {
+          type: 'string',
+          enum: ['async', 'wait'],
+          description:
+            'Delegation mode ("async" default, or "wait" up to 45s without cancelling on timeout)'
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 45000,
+          description: 'Wait timeout in ms when mode="wait" (max 45000)'
+        },
+        role: {
+          type: 'string',
+          enum: ['implementation', 'research', 'review', 'design', 'test', 'general'],
+          description: 'Optional semantic task role'
+        },
+        workspaceStrategy: {
+          type: 'object',
+          description: 'Optional explicit workspace/worktree strategy'
+        },
+        interactionMode: { type: 'string', enum: ['default', 'plan'] },
+        providerOptions: { type: 'object' },
+        providerInstanceId: { type: 'string' },
+        attachments: { type: 'array', maxItems: 8, items: { type: 'object' } },
+        verificationPolicy: { type: 'object' },
+        recoveryPolicy: { type: 'string', enum: ['fail_closed', 'auto_replay_once'] }
       },
       required: ['objective', 'executorProfileId'],
       additionalProperties: false
@@ -236,6 +289,19 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           description: 'Session role ("worker" or "peer"; defaults to "worker")'
         },
         worktree: WORKTREE_SCHEMA,
+        workspaceStrategy: {
+          type: 'object',
+          description: 'Optional explicit workspace/worktree strategy'
+        },
+        scratch: {
+          type: 'boolean',
+          description:
+            'Allocate an isolated scratch directory (mutually exclusive with projectId/worktree)'
+        },
+        interactionMode: { type: 'string', enum: ['default', 'plan'] },
+        providerOptions: { type: 'object' },
+        providerInstanceId: { type: 'string' },
+        attachments: { type: 'array', maxItems: 8, items: { type: 'object' } },
         initialPrompt: {
           type: 'string',
           description: 'Optional initial prompt dispatched asynchronously after creation'
@@ -293,6 +359,15 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           description: 'Optional session role filter'
         },
         environmentId: { type: 'string', description: 'Optional environment id filter' },
+        settled: {
+          oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['all'] }],
+          description: 'Filter by settled state'
+        },
+        snoozed: {
+          oneOf: [{ type: 'boolean' }, { type: 'string', enum: ['all'] }],
+          description: 'Filter by snoozed state'
+        },
+        includeArchived: { type: 'boolean', description: 'Include archived sessions' },
         limit: {
           type: 'integer',
           minimum: 1,
@@ -373,6 +448,7 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           type: 'boolean',
           description: 'Start a fresh provider session for this turn'
         },
+        attachments: { type: 'array', maxItems: 8, items: { type: 'object' } },
         clientRequestId: {
           type: 'string',
           description: 'Optional idempotency key scoped to your session'
@@ -390,8 +466,9 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
       properties: {
         sessionId: { type: 'string' },
         runId: { type: 'string' },
-        timeoutMs: { type: 'integer', minimum: 0, maximum: 30000 },
-        untilOutput: { type: 'boolean' }
+        timeoutMs: { type: 'integer', minimum: 0, maximum: 45000 },
+        untilOutput: { type: 'boolean' },
+        untilDelegatedWorkSettled: { type: 'boolean' }
       },
       required: ['sessionId'],
       additionalProperties: false
@@ -407,7 +484,10 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
         sessionId: { type: 'string' },
         executorProfileId: { type: 'string' },
         model: { type: ['string', 'null'] },
-        reasoningEffort: { type: 'string', enum: [...REASONING_EFFORTS] }
+        reasoningEffort: { type: 'string', enum: [...REASONING_EFFORTS] },
+        interactionMode: { type: 'string', enum: ['default', 'plan'] },
+        providerOptions: { type: 'object' },
+        providerInstanceId: { type: ['string', 'null'] }
       },
       additionalProperties: false
     }
@@ -437,7 +517,7 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
         action: {
           type: 'string',
           enum: [...ORCHESTRATION_TRANSFER_ACTIONS],
-          description: 'Transfer action ("fork" or "merge_back")'
+          description: 'Transfer action ("fork", "merge_back", or "status")'
         },
         sourceSessionId: { type: 'string', description: 'Source session id' },
         targetSessionId: {
@@ -449,6 +529,18 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           minimum: 0,
           description: 'Optional message sequence checkpoint for "fork"'
         },
+        sourcePoint: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['latest_stable', 'run', 'checkpoint'] },
+            runId: { type: 'string' },
+            checkpointId: { type: 'string' }
+          },
+          required: ['type'],
+          additionalProperties: false,
+          description: 'Semantic fork anchor (latest_stable | run | checkpoint)'
+        },
+        title: { type: 'string', description: 'Optional custom title for forked session' },
         summary: { type: 'string', description: 'Optional transfer summary' },
         artifactIds: {
           type: 'array',
@@ -456,7 +548,7 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
           description: 'Optional artifact ids to link into the transfer'
         }
       },
-      required: ['action', 'sourceSessionId'],
+      required: ['action'],
       additionalProperties: false
     }
   },
@@ -651,6 +743,14 @@ export const ORCHESTRATION_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
         continuationPrompt: {
           type: 'string',
           description: 'Optional prompt to continue with inside the new worktree'
+        },
+        startFromOrigin: {
+          type: 'boolean',
+          description: 'Fetch latest origin ref before creating worktree'
+        },
+        runSetupScript: {
+          type: 'boolean',
+          description: 'Run project runOnWorktreeCreate setup scripts (default true)'
         }
       },
       required: ['slug'],
@@ -721,14 +821,169 @@ export interface OrchestrationToolExposureContext {
   includeCrossSessionTools?: boolean
   /** Expose whiteboard tools (`tuff_board_read`, `tuff_board_update`) — hidden by default. */
   includeBoardTools?: boolean
+  /** Expose queue inspection/steering tools (`tuff_session_queue`). */
+  includeQueueTools?: boolean
+  /** Expose interrupt / workflow-stop tools (`tuff_session_interrupt`, `tuff_workflow_stop`). */
+  includeInterruptTools?: boolean
+  /** Expose thread organization & title tools (`tuff_session_organize`, `tuff_session_update`). */
+  includeOrganizeTools?: boolean
+  /** Expose cross-session attachment forwarding (`tuff_session_send_attachments`). */
+  includeAttachmentTools?: boolean
+  /** Expose batch thread creation (`tuff_sessions_create`). */
+  includeBatchTools?: boolean
+  /** Expose worktree inspection & merge tools (`tuff_worktree_status`, `tuff_worktree_list`, `tuff_worktree_merge`). */
+  includeWorktreeTools?: boolean
+  /** Expose persistent scheduling tools (`tuff_schedule_upsert/list/delete/run_now`). */
+  includeScheduleTools?: boolean
+  /** Expose mid-turn user message & pending question tools (`tuff_send_to_user`, `tuff_pending_request`). */
+  includeUserInteractionTools?: boolean
+  /** Expose project lifecycle tools (`tuff_project_read/create/clone/update/delete`). */
+  includeProjectTools?: boolean
+  /** Expose federated environment tools (`tuff_environment_read/links/link/unlink/preferences_update`). */
+  includeEnvironmentTools?: boolean
+  /**
+   * Optional allowlist of external domain IDs registered via {@link registerExternalOrchestrationTools}
+   * (or `true` for all registered external domains). Omitted by default so the 6-core surface stays minimal.
+   */
+  includeExternalDomains?: boolean | readonly string[]
   /** Expose all registered orchestration tool schemas. */
   includeAll?: boolean
 }
 
+export interface ExternalOrchestrationToolRegistration {
+  readonly spec: McpToolDescriptor
+  /**
+   * When true, restricts tool execution to callers with lead/peer exposure context
+   * (`includeCrossSessionTools`, `includeAdvancedSessionTools`, or `includeAll`).
+   */
+  readonly roleRestricted?: boolean
+  readonly execute: (
+    args: Record<string, unknown>,
+    caller: SessionTokenScope,
+    signal: AbortSignal
+  ) => Promise<McpCallOutcome>
+}
+
+interface StoredExternalOrchestrationTool {
+  readonly domainId: string
+  readonly registration: ExternalOrchestrationToolRegistration
+}
+
+const FORBIDDEN_EXTERNAL_TOOL_IDENTITY_PROPS = [
+  'callerSessionId',
+  'callerRunId',
+  'permissionCeiling',
+  'hopDepth',
+  'runGroupId',
+  'parentSessionId',
+  'rootRunGroupId',
+  'ownerSessionId'
+] as const
+
+const EXTERNAL_ORCHESTRATION_TOOLS = new Map<string, StoredExternalOrchestrationTool>()
 const ORCHESTRATION_TOOL_NAME_SET: ReadonlySet<string> = new Set(ORCHESTRATION_MCP_TOOL_NAMES)
 
+/**
+ * Clean extension hook allowing parallel domain modules (Domain 2/3/5) to register
+ * domain-owned MCP orchestration tools with 1-line integration while preserving
+ * strict `additionalProperties: false`, forbidden caller-identity guards, and the
+ * minimal 6-core default surface.
+ */
+export function registerExternalOrchestrationTools(
+  domainId: string,
+  registrations: readonly ExternalOrchestrationToolRegistration[]
+): () => void {
+  const normalizedDomain = domainId.trim()
+  if (!normalizedDomain) {
+    throw new Error('OrchestratorMcpTools: domainId must be a non-empty string')
+  }
+  for (const reg of registrations) {
+    const toolName = reg.spec.name.trim()
+    if (!toolName) {
+      throw new Error(
+        `OrchestratorMcpTools: tool name cannot be empty in domain "${normalizedDomain}"`
+      )
+    }
+    if (toolName === 'tuff_schedule_create' || /approve|extend_budget/i.test(toolName)) {
+      throw new Error(
+        `OrchestratorMcpTools: forbidden tool name "${toolName}" in domain "${normalizedDomain}"`
+      )
+    }
+    if (ORCHESTRATION_TOOL_NAME_SET.has(toolName)) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" collides with a built-in orchestration tool`
+      )
+    }
+    const existing = EXTERNAL_ORCHESTRATION_TOOLS.get(toolName)
+    if (existing && existing.domainId !== normalizedDomain) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" is already registered by domain "${existing.domainId}"`
+      )
+    }
+    const schema = reg.spec.inputSchema
+    if (schema.type !== 'object' || schema.additionalProperties !== false) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" must declare type "object" with additionalProperties: false`
+      )
+    }
+    const props = (schema.properties ?? {}) as Record<string, unknown>
+    for (const forbidden of FORBIDDEN_EXTERNAL_TOOL_IDENTITY_PROPS) {
+      if (Object.hasOwn(props, forbidden)) {
+        throw new Error(
+          `OrchestratorMcpTools: tool "${toolName}" must not expose spoofable identity property "${forbidden}"`
+        )
+      }
+    }
+  }
+
+  for (const reg of registrations) {
+    EXTERNAL_ORCHESTRATION_TOOLS.set(reg.spec.name, {
+      domainId: normalizedDomain,
+      registration: reg
+    })
+  }
+
+  return () => {
+    for (const reg of registrations) {
+      const current = EXTERNAL_ORCHESTRATION_TOOLS.get(reg.spec.name)
+      if (current?.domainId === normalizedDomain) {
+        EXTERNAL_ORCHESTRATION_TOOLS.delete(reg.spec.name)
+      }
+    }
+  }
+}
+
+export function unregisterExternalOrchestrationTools(domainId: string): void {
+  const normalizedDomain = domainId.trim()
+  for (const [toolName, record] of EXTERNAL_ORCHESTRATION_TOOLS.entries()) {
+    if (record.domainId === normalizedDomain) {
+      EXTERNAL_ORCHESTRATION_TOOLS.delete(toolName)
+    }
+  }
+}
+
+export function listRegisteredExternalOrchestrationTools(): readonly McpToolDescriptor[] {
+  return Array.from(EXTERNAL_ORCHESTRATION_TOOLS.values(), (record) => record.registration.spec)
+}
+
+function isExternalDomainIncluded(
+  domainId: string,
+  context?: OrchestrationToolExposureContext | null
+): boolean {
+  if (!context) return false
+  if (context.includeAll === true || context.includeExternalDomains === true) return true
+  if (Array.isArray(context.includeExternalDomains)) {
+    return context.includeExternalDomains.includes(domainId)
+  }
+  return false
+}
+
 export function isOrchestrationMcpTool(name: string): boolean {
-  return ORCHESTRATION_TOOL_NAME_SET.has(name)
+  return (
+    ORCHESTRATION_TOOL_NAME_SET.has(name) ||
+    isOrchestrationV2McpTool(name) ||
+    EXTERNAL_ORCHESTRATION_TOOLS.has(name)
+  )
 }
 
 /**
@@ -742,6 +997,15 @@ export function isOrchestrationToolAuthorizedForContext(
 ): boolean {
   if (!isOrchestrationMcpTool(name)) return false
   if (context?.includeAll === true) return true
+  const external = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
+  if (external) {
+    if (!external.registration.roleRestricted) return true
+    return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+  }
+  if (isOrchestrationV2McpTool(name)) {
+    if (!isOrchestrationV2ToolRoleRestricted(name)) return true
+    return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+  }
   if (CROSS_SESSION_TOOL_NAME_SET.has(name)) {
     return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
   }
@@ -755,7 +1019,11 @@ export function selectOrchestrationMcpToolSpecs(
   context?: OrchestrationToolExposureContext | null
 ): McpToolDescriptor[] {
   if (context?.includeAll === true) {
-    return [...ORCHESTRATION_MCP_TOOL_SPECS]
+    return [
+      ...ORCHESTRATION_MCP_TOOL_SPECS,
+      ...ORCHESTRATION_V2_MCP_TOOL_SPECS,
+      ...listRegisteredExternalOrchestrationTools()
+    ]
   }
   const allowed = new Set<string>(ORCHESTRATION_CORE_TOOL_NAMES)
   if (context?.hasOutputSchema) {
@@ -785,7 +1053,20 @@ export function selectOrchestrationMcpToolSpecs(
     allowed.add('tuff_board_read')
     allowed.add('tuff_board_update')
   }
-  return ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
+  const builtInSelected = ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
+  const v2Selected = selectOrchestrationV2McpToolSpecs(context)
+  const externalSelected: McpToolDescriptor[] = []
+  for (const record of EXTERNAL_ORCHESTRATION_TOOLS.values()) {
+    if (!isExternalDomainIncluded(record.domainId, context)) continue
+    if (
+      record.registration.roleRestricted &&
+      !(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+    ) {
+      continue
+    }
+    externalSelected.push(record.registration.spec)
+  }
+  return [...builtInSelected, ...v2Selected, ...externalSelected]
 }
 
 export const ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR: McpResourceDescriptor = {
@@ -816,7 +1097,7 @@ Resource URI: \`${ORCHESTRATION_GUIDE_RESOURCE_URI}\`
  * Every method receives the server-verified {@link SessionTokenScope} first so
  * authorization and attribution never rely on untrusted tool arguments.
  */
-export interface OrchestrationMcpDispatcher {
+export interface OrchestrationMcpDispatcher extends OrchestrationMcpV2Dispatcher {
   getCapabilities: (
     caller: SessionTokenScope,
     input: OrchestrationGetCapabilitiesRequest,
@@ -1526,17 +1807,27 @@ function formatDispatcherError(toolName: string, error: unknown): McpCallOutcome
   }
 }
 
-const CAPABILITIES_KEYS = new Set(['environmentId'])
+const CAPABILITIES_KEYS = new Set(['environmentId', 'search', 'includeFullCatalog'])
 const TASK_DELEGATE_KEYS = new Set([
   'objective',
   'executorProfileId',
   'model',
   'worktree',
+  'workspaceStrategy',
   'dependsOn',
   'outputSchema',
   'permissionMode',
   'environmentId',
-  'clientRequestId'
+  'clientRequestId',
+  'mode',
+  'timeoutMs',
+  'role',
+  'interactionMode',
+  'providerOptions',
+  'providerInstanceId',
+  'attachments',
+  'verificationPolicy',
+  'recoveryPolicy'
 ])
 const TASK_STATUS_KEYS = new Set(['taskId'])
 const TASK_CANCEL_KEYS = new Set(['taskId', 'reason'])
@@ -1549,6 +1840,12 @@ const SESSION_SPAWN_KEYS = new Set([
   'projectId',
   'role',
   'worktree',
+  'workspaceStrategy',
+  'scratch',
+  'interactionMode',
+  'providerOptions',
+  'providerInstanceId',
+  'attachments',
   'initialPrompt',
   'permissionMode',
   'environmentId',
@@ -1563,6 +1860,9 @@ const SESSION_LIST_KEYS = new Set([
   'status',
   'role',
   'environmentId',
+  'settled',
+  'snoozed',
+  'includeArchived',
   'limit'
 ])
 const SESSION_SEARCH_KEYS = new Set([
@@ -1587,14 +1887,24 @@ const SESSION_SEND_KEYS = new Set([
   'mode',
   'outputSchema',
   'freshContext',
+  'attachments',
   'clientRequestId'
 ])
-const SESSION_WAIT_KEYS = new Set(['sessionId', 'runId', 'timeoutMs', 'untilOutput'])
+const SESSION_WAIT_KEYS = new Set([
+  'sessionId',
+  'runId',
+  'timeoutMs',
+  'untilOutput',
+  'untilDelegatedWorkSettled'
+])
 const SESSION_CONFIGURE_KEYS = new Set([
   'sessionId',
   'executorProfileId',
   'model',
-  'reasoningEffort'
+  'reasoningEffort',
+  'interactionMode',
+  'providerOptions',
+  'providerInstanceId'
 ])
 const SESSION_SUBMIT_OUTPUT_KEYS = new Set(['json'])
 const SESSION_TRANSFER_KEYS = new Set([
@@ -1602,6 +1912,8 @@ const SESSION_TRANSFER_KEYS = new Set([
   'sourceSessionId',
   'targetSessionId',
   'checkpointSeq',
+  'sourcePoint',
+  'title',
   'summary',
   'artifactIds'
 ])
@@ -1620,7 +1932,13 @@ const BOARD_UPDATE_KEYS = new Set([
 ])
 const ARTIFACT_PUT_KEYS = new Set(['kind', 'title', 'content', 'taskId', 'ttlMs'])
 const ARTIFACT_GET_KEYS = new Set(['artifactId', 'offset', 'maxChars'])
-const WORKTREE_HANDOFF_KEYS = new Set(['slug', 'baseRef', 'continuationPrompt'])
+const WORKTREE_HANDOFF_KEYS = new Set([
+  'slug',
+  'baseRef',
+  'continuationPrompt',
+  'startFromOrigin',
+  'runSetupScript'
+])
 
 /**
  * Validates arguments strictly against the tool's schema (rejecting any unknown
@@ -1639,15 +1957,24 @@ export async function executeOrchestrationMcpTool(
     return { output: `Unknown tool: ${name}`, isError: true }
   }
 
+  const externalRecord = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
+  const needsRoleCheck =
+    ROLE_RESTRICTED_TOOL_NAME_SET.has(name) ||
+    isOrchestrationV2ToolRoleRestricted(name) ||
+    externalRecord?.registration.roleRestricted === true
+
   // Enforce the exact same role-based exposure policy on `tools/call` as on `tools/list`
   // so authenticated `worker` tokens cannot invoke lead/peer-only coordination tools directly.
-  if (ROLE_RESTRICTED_TOOL_NAME_SET.has(name)) {
+  if (needsRoleCheck) {
     let exposure: OrchestrationToolExposureContext | undefined
     if (dispatcher.resolveToolExposureContext) {
       try {
         exposure = await dispatcher.resolveToolExposureContext(caller)
-      } catch {
+      } catch (resolveError) {
         exposure = undefined
+        if (resolveError instanceof Error && resolveError.name === 'AbortError') {
+          return formatDispatcherError(name, resolveError)
+        }
       }
     }
     if (!isOrchestrationToolAuthorizedForContext(name, exposure)) {
@@ -1658,16 +1985,50 @@ export async function executeOrchestrationMcpTool(
     }
   }
 
+  if (externalRecord) {
+    try {
+      const outcome = await externalRecord.registration.execute(args, caller, signal)
+      return {
+        output: truncateOrchestratorOutput(outcome.output),
+        isError: outcome.isError
+      }
+    } catch (error) {
+      return formatDispatcherError(name, error)
+    }
+  }
+
   try {
+    const v2Outcome = await executeOrchestrationV2McpTool(
+      name,
+      args,
+      caller,
+      dispatcher,
+      signal,
+      serializeOutcome
+    )
+    if (v2Outcome) {
+      return v2Outcome
+    }
+
     switch (name) {
       case 'tuff_orch_capabilities': {
         const keyError = checkAllowedKeys(name, args, CAPABILITIES_KEYS)
         if (keyError) return invalidInput(keyError)
         const environmentId = readOptionalString(args, 'environmentId')
         if ('error' in environmentId) return invalidInput(environmentId.error)
+        const search = readOptionalString(args, 'search')
+        if ('error' in search) return invalidInput(search.error)
+        const includeFullCatalog = readOptionalBoolean(args, 'includeFullCatalog')
+        if ('error' in includeFullCatalog) return invalidInput(includeFullCatalog.error)
         const result = await dispatcher.getCapabilities(
           caller,
-          { environmentId: environmentId.value ?? caller.environmentId },
+          {
+            environmentId: environmentId.value ?? caller.environmentId,
+            ...(search.value !== undefined ? { search: search.value } : {}),
+            ...(includeFullCatalog.value !== undefined
+              ? { includeFullCatalog: includeFullCatalog.value }
+              : {})
+          },
           signal
         )
         return serializeOutcome(result)
@@ -1700,6 +2061,37 @@ export async function executeOrchestrationMcpTool(
         if ('error' in environmentId) return invalidInput(environmentId.error)
         const clientRequestId = readOptionalString(args, 'clientRequestId')
         if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
+        const mode = readOptionalEnum(args, 'mode', ['async', 'wait'] as const)
+        if ('error' in mode) return invalidInput(mode.error)
+        const timeoutMs = readOptionalInteger(args, 'timeoutMs', 100, 45000)
+        if ('error' in timeoutMs) return invalidInput(timeoutMs.error)
+        const role = readOptionalEnum(args, 'role', [
+          'implementation',
+          'research',
+          'review',
+          'design',
+          'test',
+          'general'
+        ] as const)
+        if ('error' in role) return invalidInput(role.error)
+        const workspaceStrategy = readOptionalObject(args, 'workspaceStrategy')
+        if ('error' in workspaceStrategy) return invalidInput(workspaceStrategy.error)
+        const interactionMode = readOptionalEnum(args, 'interactionMode', [
+          'default',
+          'plan'
+        ] as const)
+        if ('error' in interactionMode) return invalidInput(interactionMode.error)
+        const providerOptions = readOptionalObject(args, 'providerOptions')
+        if ('error' in providerOptions) return invalidInput(providerOptions.error)
+        const providerInstanceId = readOptionalString(args, 'providerInstanceId')
+        if ('error' in providerInstanceId) return invalidInput(providerInstanceId.error)
+        const verificationPolicy = readOptionalObject(args, 'verificationPolicy')
+        if ('error' in verificationPolicy) return invalidInput(verificationPolicy.error)
+        const recoveryPolicy = readOptionalEnum(args, 'recoveryPolicy', [
+          'fail_closed',
+          'auto_replay_once'
+        ] as const)
+        if ('error' in recoveryPolicy) return invalidInput(recoveryPolicy.error)
 
         const result = await dispatcher.delegateTask(
           caller,
@@ -1708,13 +2100,44 @@ export async function executeOrchestrationMcpTool(
             executorProfileId: executorProfileId.value,
             ...(model.value !== undefined ? { model: model.value } : {}),
             ...(worktree.value !== undefined ? { worktree: worktree.value } : {}),
+            ...(workspaceStrategy.value !== undefined
+              ? {
+                  workspaceStrategy:
+                    workspaceStrategy.value as unknown as OrchestrationDelegateTaskRequest['workspaceStrategy']
+                }
+              : {}),
             ...(dependsOn.value !== undefined ? { dependsOn: dependsOn.value } : {}),
             ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
             ...(permissionMode.value !== undefined ? { permissionMode: permissionMode.value } : {}),
             environmentId: environmentId.value ?? caller.environmentId,
             ...(clientRequestId.value !== undefined
               ? { clientRequestId: clientRequestId.value }
-              : {})
+              : {}),
+            ...(mode.value !== undefined ? { mode: mode.value } : {}),
+            ...(timeoutMs.value !== undefined ? { timeoutMs: timeoutMs.value } : {}),
+            ...(role.value !== undefined ? { role: role.value } : {}),
+            ...(interactionMode.value !== undefined
+              ? { interactionMode: interactionMode.value }
+              : {}),
+            ...(providerOptions.value !== undefined
+              ? { providerOptions: providerOptions.value }
+              : {}),
+            ...(providerInstanceId.value !== undefined
+              ? { providerInstanceId: providerInstanceId.value }
+              : {}),
+            ...(Array.isArray(args.attachments)
+              ? {
+                  attachments:
+                    args.attachments as unknown as OrchestrationDelegateTaskRequest['attachments']
+                }
+              : {}),
+            ...(verificationPolicy.value !== undefined
+              ? {
+                  verificationPolicy:
+                    verificationPolicy.value as unknown as OrchestrationDelegateTaskRequest['verificationPolicy']
+                }
+              : {}),
+            ...(recoveryPolicy.value !== undefined ? { recoveryPolicy: recoveryPolicy.value } : {})
           },
           signal
         )
@@ -1783,6 +2206,19 @@ export async function executeOrchestrationMcpTool(
         if ('error' in environmentId) return invalidInput(environmentId.error)
         const clientRequestId = readOptionalString(args, 'clientRequestId')
         if ('error' in clientRequestId) return invalidInput(clientRequestId.error)
+        const scratch = readOptionalBoolean(args, 'scratch')
+        if ('error' in scratch) return invalidInput(scratch.error)
+        const workspaceStrategy = readOptionalObject(args, 'workspaceStrategy')
+        if ('error' in workspaceStrategy) return invalidInput(workspaceStrategy.error)
+        const interactionMode = readOptionalEnum(args, 'interactionMode', [
+          'default',
+          'plan'
+        ] as const)
+        if ('error' in interactionMode) return invalidInput(interactionMode.error)
+        const providerOptions = readOptionalObject(args, 'providerOptions')
+        if ('error' in providerOptions) return invalidInput(providerOptions.error)
+        const providerInstanceId = readOptionalString(args, 'providerInstanceId')
+        if ('error' in providerInstanceId) return invalidInput(providerInstanceId.error)
 
         const result = await dispatcher.spawnSession(
           caller,
@@ -1796,6 +2232,28 @@ export async function executeOrchestrationMcpTool(
             ...(projectId.value !== undefined ? { projectId: projectId.value } : {}),
             ...(role.value !== undefined ? { role: role.value } : {}),
             ...(worktree.value !== undefined ? { worktree: worktree.value } : {}),
+            ...(workspaceStrategy.value !== undefined
+              ? {
+                  workspaceStrategy:
+                    workspaceStrategy.value as unknown as OrchestrationSpawnSessionRequest['workspaceStrategy']
+                }
+              : {}),
+            ...(scratch.value !== undefined ? { scratch: scratch.value } : {}),
+            ...(interactionMode.value !== undefined
+              ? { interactionMode: interactionMode.value }
+              : {}),
+            ...(providerOptions.value !== undefined
+              ? { providerOptions: providerOptions.value }
+              : {}),
+            ...(providerInstanceId.value !== undefined
+              ? { providerInstanceId: providerInstanceId.value }
+              : {}),
+            ...(Array.isArray(args.attachments)
+              ? {
+                  attachments:
+                    args.attachments as unknown as OrchestrationSpawnSessionRequest['attachments']
+                }
+              : {}),
             ...(initialPrompt.value !== undefined ? { initialPrompt: initialPrompt.value } : {}),
             ...(permissionMode.value !== undefined ? { permissionMode: permissionMode.value } : {}),
             environmentId: environmentId.value ?? caller.environmentId,
@@ -1844,6 +2302,22 @@ export async function executeOrchestrationMcpTool(
         if ('error' in environmentId) return invalidInput(environmentId.error)
         const limit = readOptionalInteger(args, 'limit', 1, 100)
         if ('error' in limit) return invalidInput(limit.error)
+        const includeArchived = readOptionalBoolean(args, 'includeArchived')
+        if ('error' in includeArchived) return invalidInput(includeArchived.error)
+        const settled =
+          args.settled === undefined
+            ? undefined
+            : typeof args.settled === 'boolean' || args.settled === 'all'
+              ? args.settled
+              : null
+        if (settled === null) return invalidInput('"settled" must be a boolean or "all"')
+        const snoozed =
+          args.snoozed === undefined
+            ? undefined
+            : typeof args.snoozed === 'boolean' || args.snoozed === 'all'
+              ? args.snoozed
+              : null
+        if (snoozed === null) return invalidInput('"snoozed" must be a boolean or "all"')
 
         const result = await dispatcher.listSessions(
           caller,
@@ -1858,6 +2332,11 @@ export async function executeOrchestrationMcpTool(
             ...(status.value !== undefined ? { status: status.value } : {}),
             ...(role.value !== undefined ? { role: role.value } : {}),
             ...(environmentId.value !== undefined ? { environmentId: environmentId.value } : {}),
+            ...(settled !== undefined ? { settled } : {}),
+            ...(snoozed !== undefined ? { snoozed } : {}),
+            ...(includeArchived.value !== undefined
+              ? { includeArchived: includeArchived.value }
+              : {}),
             ...(limit.value !== undefined ? { limit: limit.value } : {})
           },
           signal
@@ -1960,6 +2439,12 @@ export async function executeOrchestrationMcpTool(
             ...(mode.value !== undefined ? { mode: mode.value } : {}),
             ...(outputSchema.value !== undefined ? { outputSchema: outputSchema.value } : {}),
             ...(freshContext.value !== undefined ? { freshContext: freshContext.value } : {}),
+            ...(Array.isArray(args.attachments)
+              ? {
+                  attachments:
+                    args.attachments as unknown as OrchestrationSendSessionRequest['attachments']
+                }
+              : {}),
             ...(clientRequestId.value !== undefined
               ? { clientRequestId: clientRequestId.value }
               : {})
@@ -1976,10 +2461,14 @@ export async function executeOrchestrationMcpTool(
         if ('error' in sessionId) return invalidInput(sessionId.error)
         const runId = readOptionalString(args, 'runId')
         if ('error' in runId) return invalidInput(runId.error)
-        const timeoutMs = readOptionalInteger(args, 'timeoutMs', 0, 30000)
+        const timeoutMs = readOptionalInteger(args, 'timeoutMs', 0, 45000)
         if ('error' in timeoutMs) return invalidInput(timeoutMs.error)
         const untilOutput = readOptionalBoolean(args, 'untilOutput')
         if ('error' in untilOutput) return invalidInput(untilOutput.error)
+        const untilDelegatedWorkSettled = readOptionalBoolean(args, 'untilDelegatedWorkSettled')
+        if ('error' in untilDelegatedWorkSettled) {
+          return invalidInput(untilDelegatedWorkSettled.error)
+        }
         if (!dispatcher.waitSession) return invalidInput('tuff_session_wait is unavailable')
         return serializeOutcome(
           await dispatcher.waitSession(
@@ -1988,7 +2477,10 @@ export async function executeOrchestrationMcpTool(
               sessionId: sessionId.value,
               ...(runId.value !== undefined ? { runId: runId.value } : {}),
               ...(timeoutMs.value !== undefined ? { timeoutMs: timeoutMs.value } : {}),
-              ...(untilOutput.value !== undefined ? { untilOutput: untilOutput.value } : {})
+              ...(untilOutput.value !== undefined ? { untilOutput: untilOutput.value } : {}),
+              ...(untilDelegatedWorkSettled.value !== undefined
+                ? { untilDelegatedWorkSettled: untilDelegatedWorkSettled.value }
+                : {})
             },
             signal
           )
@@ -2006,6 +2498,15 @@ export async function executeOrchestrationMcpTool(
         if ('error' in model) return invalidInput(model.error)
         const reasoningEffort = readOptionalEnum(args, 'reasoningEffort', REASONING_EFFORTS)
         if ('error' in reasoningEffort) return invalidInput(reasoningEffort.error)
+        const interactionMode = readOptionalEnum(args, 'interactionMode', [
+          'default',
+          'plan'
+        ] as const)
+        if ('error' in interactionMode) return invalidInput(interactionMode.error)
+        const providerOptions = readOptionalObject(args, 'providerOptions')
+        if ('error' in providerOptions) return invalidInput(providerOptions.error)
+        const providerInstanceId = readOptionalNullableString(args, 'providerInstanceId')
+        if ('error' in providerInstanceId) return invalidInput(providerInstanceId.error)
         if (!dispatcher.configureSession)
           return invalidInput('tuff_session_configure is unavailable')
         return serializeOutcome(
@@ -2019,6 +2520,15 @@ export async function executeOrchestrationMcpTool(
               ...(model.value !== undefined ? { model: model.value } : {}),
               ...(reasoningEffort.value !== undefined
                 ? { reasoningEffort: reasoningEffort.value }
+                : {}),
+              ...(interactionMode.value !== undefined
+                ? { interactionMode: interactionMode.value }
+                : {}),
+              ...(providerOptions.value !== undefined
+                ? { providerOptions: providerOptions.value }
+                : {}),
+              ...(providerInstanceId.value !== undefined
+                ? { providerInstanceId: providerInstanceId.value }
                 : {})
             },
             signal
@@ -2045,8 +2555,11 @@ export async function executeOrchestrationMcpTool(
           ORCHESTRATION_TRANSFER_ACTIONS
         )
         if ('error' in action) return invalidInput(action.error)
-        const sourceSessionId = readRequiredString(args, 'sourceSessionId')
+        const sourceSessionId = readOptionalString(args, 'sourceSessionId')
         if ('error' in sourceSessionId) return invalidInput(sourceSessionId.error)
+        if (action.value !== 'status' && !sourceSessionId.value) {
+          return invalidInput('"sourceSessionId" must be a non-empty string')
+        }
         const targetSessionId = readOptionalString(args, 'targetSessionId')
         if ('error' in targetSessionId) return invalidInput(targetSessionId.error)
         if (action.value === 'merge_back' && !targetSessionId.value) {
@@ -2054,6 +2567,10 @@ export async function executeOrchestrationMcpTool(
         }
         const checkpointSeq = readOptionalInteger(args, 'checkpointSeq', 0)
         if ('error' in checkpointSeq) return invalidInput(checkpointSeq.error)
+        const sourcePoint = readOptionalObject(args, 'sourcePoint')
+        if ('error' in sourcePoint) return invalidInput(sourcePoint.error)
+        const title = readOptionalString(args, 'title')
+        if ('error' in title) return invalidInput(title.error)
         const summary = readOptionalString(args, 'summary')
         if ('error' in summary) return invalidInput(summary.error)
         const artifactIds = readOptionalStringArray(args, 'artifactIds')
@@ -2063,11 +2580,20 @@ export async function executeOrchestrationMcpTool(
           caller,
           {
             action: action.value,
-            sourceSessionId: sourceSessionId.value,
+            ...(sourceSessionId.value !== undefined
+              ? { sourceSessionId: sourceSessionId.value }
+              : {}),
             ...(targetSessionId.value !== undefined
               ? { targetSessionId: targetSessionId.value }
               : {}),
             ...(checkpointSeq.value !== undefined ? { checkpointSeq: checkpointSeq.value } : {}),
+            ...(sourcePoint.value !== undefined
+              ? {
+                  sourcePoint:
+                    sourcePoint.value as unknown as OrchestrationTransferSessionRequest['sourcePoint']
+                }
+              : {}),
+            ...(title.value !== undefined ? { title: title.value } : {}),
             ...(summary.value !== undefined ? { summary: summary.value } : {}),
             ...(artifactIds.value !== undefined ? { artifactIds: artifactIds.value } : {})
           },
@@ -2315,6 +2841,10 @@ export async function executeOrchestrationMcpTool(
         if ('error' in baseRef) return invalidInput(baseRef.error)
         const continuationPrompt = readOptionalString(args, 'continuationPrompt')
         if ('error' in continuationPrompt) return invalidInput(continuationPrompt.error)
+        const startFromOrigin = readOptionalBoolean(args, 'startFromOrigin')
+        if ('error' in startFromOrigin) return invalidInput(startFromOrigin.error)
+        const runSetupScript = readOptionalBoolean(args, 'runSetupScript')
+        if ('error' in runSetupScript) return invalidInput(runSetupScript.error)
 
         const result = await dispatcher.worktreeHandoff(
           caller,
@@ -2323,7 +2853,11 @@ export async function executeOrchestrationMcpTool(
             ...(baseRef.value !== undefined ? { baseRef: baseRef.value } : {}),
             ...(continuationPrompt.value !== undefined
               ? { continuationPrompt: continuationPrompt.value }
-              : {})
+              : {}),
+            ...(startFromOrigin.value !== undefined
+              ? { startFromOrigin: startFromOrigin.value }
+              : {}),
+            ...(runSetupScript.value !== undefined ? { runSetupScript: runSetupScript.value } : {})
           },
           signal
         )

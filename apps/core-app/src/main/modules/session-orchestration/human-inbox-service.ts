@@ -10,6 +10,8 @@ import {
   type OrchestrationInboxUpdatedPayload,
   type OrchestrationListInboxRequest,
   type OrchestrationListInboxResult,
+  type OrchestrationPendingRequestInput,
+  type OrchestrationPendingRequestResult,
   type OrchestrationResolvePermissionApprovalRequest,
   type OrchestrationResolvePermissionApprovalResult,
   type OrchestrationWithdrawInboxQuestionRequest,
@@ -879,6 +881,118 @@ export class HumanInboxService {
       }
     }
     return count
+  }
+
+  /**
+   * L023: Unified `tuff_pending_request` (`list` | `read` | `respond`) strictly scoped to
+   * `kind === 'human_question'`.
+   *
+   * Security invariant:
+   * - `permission_approval` and `budget_escalation` items are PHYSICALLY excluded from `list`
+   *   and fail closed with `HUMAN_APPROVAL_REQUIRED` on `read` / `respond`.
+   * - `human_question` with `target: 'human'` rejects non-human `respond` with `HUMAN_APPROVAL_REQUIRED`.
+   * - `human_question` with `target: 'parent'` authorizes only the child's parent or a human.
+   */
+  async handlePendingRequest(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationPendingRequestInput
+  ): Promise<OrchestrationPendingRequestResult> {
+    if (request.action === 'list') {
+      const listed = await this.store.listInboxItems({
+        kind: 'human_question',
+        status: 'pending',
+        ...(request.sessionId?.trim() ? { sessionId: request.sessionId.trim() } : {}),
+        limit: 100
+      })
+
+      // Defense-in-depth physical filter: never return non-question items even if store changes.
+      const questionsOnly = listed.items.filter((item) => item.kind === 'human_question')
+      if (caller.kind === 'human') {
+        return { action: 'list', items: questionsOnly }
+      }
+
+      const callerSessionId = caller.sessionId?.trim()
+      if (!callerSessionId) {
+        return { action: 'list', items: [] }
+      }
+
+      const visible: OrchestrationInboxItem[] = []
+      for (const item of questionsOnly) {
+        if (item.sessionId === callerSessionId) {
+          visible.push(item)
+          continue
+        }
+        const payload = isQuestionPayload(item.payload) ? item.payload : null
+        if (payload?.target === 'parent') {
+          const authorizedParent = await this.resolveAuthorizedParentSessionId(item)
+          if (authorizedParent === callerSessionId) {
+            visible.push(item)
+          }
+        }
+      }
+      return { action: 'list', items: visible }
+    }
+
+    const requestId = request.requestId?.trim()
+    if (!requestId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `requestId is required for pending_request action '${request.action}'`
+      )
+    }
+
+    const existing = await this.store.getInboxItem(requestId)
+    if (!existing) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InboxItemNotFound,
+        `Pending request '${requestId}' not found`
+      )
+    }
+
+    if (existing.kind !== 'human_question') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.HumanApprovalRequired,
+        `Inbox item '${requestId}' (${existing.kind}) is strictly human-only and cannot be read or decided via pending_request`
+      )
+    }
+
+    if (request.action === 'read') {
+      if (caller.kind === 'session') {
+        const callerSessionId = caller.sessionId?.trim()
+        const isOwner = Boolean(callerSessionId && callerSessionId === existing.sessionId)
+        const authorizedParent = isOwner
+          ? null
+          : await this.resolveAuthorizedParentSessionId(existing)
+        const isParent = Boolean(callerSessionId && authorizedParent === callerSessionId)
+        if (!isOwner && !isParent) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.UnauthorizedCaller,
+            `Caller '${callerSessionId ?? ''}' is not authorized to inspect question '${requestId}'`
+          )
+        }
+      }
+      return { action: 'read', item: existing }
+    }
+
+    if (request.action === 'respond') {
+      const answered = await this.answerInboxQuestion(caller, {
+        inboxItemId: requestId,
+        ...(request.answers?.selectedOptions
+          ? { selectedOptions: request.answers.selectedOptions }
+          : {}),
+        ...(request.answers?.text ? { text: request.answers.text } : {})
+      })
+      return {
+        action: 'respond',
+        item: answered.item,
+        resumedTaskId: answered.resumedTaskId ?? null
+      }
+    }
+
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.InvalidInput,
+      `Unsupported pending_request action '${String(request.action)}'`
+    )
   }
 
   private async resolveAuthorizedParentSessionId(

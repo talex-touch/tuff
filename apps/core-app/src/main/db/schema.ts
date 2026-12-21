@@ -2130,6 +2130,12 @@ export const projects = sqliteTable(
     name: text('name').notNull(),
     pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
     archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+    scriptsJson: text('scripts_json').notNull().default('[]'),
+    trackedFoldersJson: text('tracked_folders_json').notNull().default('[]'),
+    defaultThreadEnvMode: text('default_thread_env_mode').notNull().default('local'),
+    defaultModelSelectionJson: text('default_model_selection_json'),
+    autoPull: integer('auto_pull', { mode: 'boolean' }).notNull().default(false),
+    iconJson: text('icon_json'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
     lastOpenedAt: integer('last_opened_at').notNull()
@@ -2271,11 +2277,28 @@ export const conversationWorkspaces = sqliteTable(
     executorKind: text('executor_kind'),
     permissionCeiling: text('permission_ceiling').notNull().default('review'),
     worktreeId: text('worktree_id'),
-    environmentId: text('environment_id').notNull().default('local')
+    environmentId: text('environment_id').notNull().default('local'),
+    pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+    settled: integer('settled', { mode: 'boolean' }).notNull().default(false),
+    archived: integer('archived', { mode: 'boolean' }).notNull().default(false),
+    unread: integer('unread', { mode: 'boolean' }).notNull().default(false),
+    snoozedUntil: integer('snoozed_until'),
+    pendingSettleOnTurnEnd: integer('pending_settle_on_turn_end', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    interactionMode: text('interaction_mode').notNull().default('default'),
+    providerOptionsJson: text('provider_options_json').notNull().default('{}'),
+    providerInstanceId: text('provider_instance_id')
   },
   (table) => ({
     parentSessionIdx: index('idx_conversation_workspaces_parent_session').on(table.parentSessionId),
-    runGroupIdx: index('idx_conversation_workspaces_run_group').on(table.rootRunGroupId)
+    runGroupIdx: index('idx_conversation_workspaces_run_group').on(table.rootRunGroupId),
+    organizeIdx: index('idx_conversation_workspaces_organize').on(
+      table.archived,
+      table.settled,
+      table.pinned,
+      table.snoozedUntil
+    )
   })
 )
 
@@ -2464,6 +2487,10 @@ export const orchestrationTasks = sqliteTable(
     clientRequestId: text('client_request_id'),
     latestRunId: text('latest_run_id'),
     attemptCount: integer('attempt_count').notNull().default(0),
+    role: text('role'),
+    deliveredAt: integer('delivered_at'),
+    recoveryPolicy: text('recovery_policy').notNull().default('fail_closed'),
+    verificationPolicyJson: text('verification_policy_json'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
     completedAt: integer('completed_at')
@@ -2578,5 +2605,192 @@ export const orchestrationArtifacts = sqliteTable(
     taskIdx: index('idx_orchestration_artifacts_task').on(table.taskId),
     sha256Idx: index('idx_orchestration_artifacts_sha256').on(table.sha256),
     expiresIdx: index('idx_orchestration_artifacts_expires').on(table.expiresAt)
+  })
+)
+
+/**
+ * Local-only context transfer lineage (`fork` / `merge_back`) supporting `sourcePoint`
+ * traceability and `tuff_session_transfer(action='status')`.
+ */
+export const orchestrationContextTransfers = sqliteTable(
+  'orchestration_context_transfers',
+  {
+    id: text('id').primaryKey(),
+    action: text('action').notNull(),
+    sourceSessionId: text('source_session_id').notNull(),
+    targetSessionId: text('target_session_id').notNull(),
+    sourcePointJson: text('source_point_json'),
+    checkpointSeq: integer('checkpoint_seq'),
+    status: text('status').notNull().default('completed'),
+    summary: text('summary'),
+    artifactIdsJson: text('artifact_ids_json').notNull().default('[]'),
+    createdAt: integer('created_at').notNull()
+  },
+  (table) => ({
+    sourceIdx: index('idx_orchestration_context_transfers_source').on(
+      table.sourceSessionId,
+      table.createdAt
+    ),
+    targetIdx: index('idx_orchestration_context_transfers_target').on(
+      table.targetSessionId,
+      table.createdAt
+    )
+  })
+)
+
+/**
+ * Local-only multi-repository worktree bindings for sessions spanning multiple tracked repos.
+ */
+export const orchestrationSessionWorktrees = sqliteTable(
+  'orchestration_session_worktrees',
+  {
+    sessionId: text('session_id').notNull(),
+    repoRoot: text('repo_root').notNull(),
+    worktreeId: text('worktree_id').notNull(),
+    worktreePath: text('worktree_path').notNull(),
+    branch: text('branch').notNull(),
+    primaryFlag: integer('primary_flag', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at').notNull()
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.sessionId, table.repoRoot] }),
+    worktreeIdx: index('idx_orchestration_session_worktrees_worktree').on(table.worktreeId)
+  })
+)
+
+/**
+ * Local-only persistent orchestration schedules (interval, fixed_time, once, webhook).
+ */
+export const orchestrationSchedules = sqliteTable(
+  'orchestration_schedules',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id'),
+    boundSessionId: text('bound_session_id'),
+    title: text('title').notNull(),
+    prompt: text('prompt').notNull(),
+    scheduleType: text('schedule_type').notNull(),
+    scheduleJson: text('schedule_json').notNull(),
+    bindToCurrentThread: integer('bind_to_current_thread', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    freshSession: integer('fresh_session', { mode: 'boolean' }).notNull().default(false),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    executorProfileId: text('executor_profile_id').notNull(),
+    modelPreference: text('model_preference'),
+    permissionCeiling: text('permission_ceiling').notNull().default('review'),
+    environmentId: text('environment_id').notNull().default('local'),
+    nextRunAt: integer('next_run_at'),
+    lastRunAt: integer('last_run_at'),
+    lastRunSessionId: text('last_run_session_id'),
+    webhookId: text('webhook_id'),
+    clientRequestId: text('client_request_id'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => ({
+    sessionRequestUnique: uniqueIndex('uniq_orchestration_schedules_session_request')
+      .on(table.boundSessionId, table.clientRequestId)
+      .where(sql`${table.clientRequestId} IS NOT NULL`),
+    webhookIdUnique: uniqueIndex('uniq_orchestration_schedules_webhook_id')
+      .on(table.webhookId)
+      .where(sql`${table.webhookId} IS NOT NULL`),
+    enabledNextIdx: index('idx_orchestration_schedules_enabled_next').on(
+      table.enabled,
+      table.nextRunAt
+    ),
+    projectIdx: index('idx_orchestration_schedules_project').on(table.projectId, table.updatedAt)
+  })
+)
+
+/**
+ * Local-only webhook delivery replay & coalesce ledger (stores hashes only, never raw secrets).
+ */
+export const orchestrationWebhookDeliveries = sqliteTable(
+  'orchestration_webhook_deliveries',
+  {
+    id: text('id').primaryKey(),
+    scheduleId: text('schedule_id').notNull(),
+    replayKey: text('replay_key'),
+    coalesceKey: text('coalesce_key'),
+    status: text('status').notNull(),
+    payloadHash: text('payload_hash').notNull(),
+    receivedAt: integer('received_at').notNull(),
+    expiresAt: integer('expires_at')
+  },
+  (table) => ({
+    replayUnique: uniqueIndex('uniq_orchestration_webhook_replay')
+      .on(table.scheduleId, table.replayKey)
+      .where(sql`${table.replayKey} IS NOT NULL`),
+    coalesceIdx: index('idx_orchestration_webhook_coalesce').on(
+      table.scheduleId,
+      table.coalesceKey,
+      table.receivedAt
+    )
+  })
+)
+
+/**
+ * Local-only durable structured output contracts surviving restarts and multi-turn asks.
+ */
+export const orchestrationOutputContracts = sqliteTable(
+  'orchestration_output_contracts',
+  {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').notNull(),
+    runId: text('run_id'),
+    taskId: text('task_id'),
+    schemaJson: text('schema_json').notNull(),
+    submittedJson: text('submitted_json'),
+    accepted: integer('accepted', { mode: 'boolean' }).notNull().default(false),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => ({
+    sessionIdx: index('idx_orchestration_output_contracts_session').on(
+      table.sessionId,
+      table.updatedAt
+    ),
+    runIdx: index('idx_orchestration_output_contracts_run').on(table.runId)
+  })
+)
+
+/**
+ * Local-only durable RunGroup loop & token/cost budgets (replaces `.budget-epochs.json`).
+ */
+export const orchestrationRunGroupBudgets = sqliteTable('orchestration_run_group_budgets', {
+  runGroupId: text('run_group_id').primaryKey(),
+  epoch: integer('epoch').notNull().default(0),
+  autoTurnCount: integer('auto_turn_count').notNull().default(0),
+  pingPongJson: text('ping_pong_json').notNull().default('{}'),
+  policyJson: text('policy_json'),
+  totalInputTokens: integer('total_input_tokens').notNull().default(0),
+  totalOutputTokens: integer('total_output_tokens').notNull().default(0),
+  estimatedCostUsd: real('estimated_cost_usd').notNull().default(0),
+  maxTokens: integer('max_tokens'),
+  maxCostUsd: real('max_cost_usd'),
+  updatedAt: integer('updated_at').notNull()
+})
+
+/**
+ * Local-only federated remote execution environment registry.
+ * Authentication tokens are NEVER stored here; only opaque `local-secret` key refs are kept.
+ */
+export const orchestrationEnvironments = sqliteTable(
+  'orchestration_environments',
+  {
+    id: text('id').primaryKey(),
+    label: text('label').notNull(),
+    endpointUrl: text('endpoint_url'),
+    accessCeiling: text('access_ceiling').notNull().default('read-only'),
+    status: text('status').notNull().default('pending'),
+    preferencesJson: text('preferences_json').notNull().default('{}'),
+    tokenKeyRef: text('token_key_ref'),
+    lastSeenAt: integer('last_seen_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull()
+  },
+  (table) => ({
+    statusIdx: index('idx_orchestration_environments_status').on(table.status, table.updatedAt)
   })
 )

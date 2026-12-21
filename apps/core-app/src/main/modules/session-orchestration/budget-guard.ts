@@ -4,7 +4,8 @@ import {
   SessionOrchestrationErrorCode,
   type OrchestrationBudgetPolicy,
   type OrchestrationExtendBudgetRequest,
-  type OrchestrationInboxBudgetPayload
+  type OrchestrationInboxBudgetPayload,
+  type OrchestrationTokenUsageDelta
 } from '@talex-touch/utils/types/session-orchestration'
 import { SessionOrchestrationError, type OrchestrationCallerContext } from './errors'
 
@@ -29,8 +30,14 @@ export interface BudgetCheckResult {
 }
 
 export interface PersistedRunGroupBudgetState {
+  epoch?: number
   autoTurnsWithoutHuman: number
   policy: OrchestrationBudgetPolicy
+  totalInputTokens?: number
+  totalOutputTokens?: number
+  estimatedCostUsd?: number
+  maxTokens?: number | null
+  maxCostUsd?: number | null
   updatedAt: number
 }
 
@@ -51,8 +58,14 @@ interface PairExchangeState {
 }
 
 interface RunGroupBudgetState {
+  epoch: number
   policy: OrchestrationBudgetPolicy
   autoTurnsWithoutHuman: number
+  totalInputTokens: number
+  totalOutputTokens: number
+  estimatedCostUsd: number
+  maxTokens: number | null
+  maxCostUsd: number | null
   pairExchanges: Map<string, PairExchangeState>
 }
 
@@ -154,8 +167,14 @@ export class OrchestrationBudgetGuard {
     if (!this.onStateChanged) return
     try {
       const result = this.onStateChanged(runGroupId, {
+        epoch: state.epoch,
         autoTurnsWithoutHuman: state.autoTurnsWithoutHuman,
         policy: { ...state.policy },
+        totalInputTokens: state.totalInputTokens,
+        totalOutputTokens: state.totalOutputTokens,
+        estimatedCostUsd: state.estimatedCostUsd,
+        maxTokens: state.maxTokens,
+        maxCostUsd: state.maxCostUsd,
         updatedAt: Date.now()
       })
       if (result && typeof (result as Promise<void>).catch === 'function') {
@@ -170,8 +189,14 @@ export class OrchestrationBudgetGuard {
     const existing = this.runGroups.get(runGroupId)
     if (existing) return existing
     const created: RunGroupBudgetState = {
+      epoch: 0,
       policy: this.resolveEffectiveBasePolicy(),
       autoTurnsWithoutHuman: 0,
+      totalInputTokens: 0,
+      totalOutputTokens: 0,
+      estimatedCostUsd: 0,
+      maxTokens: null,
+      maxCostUsd: null,
       pairExchanges: new Map()
     }
     this.runGroups.set(runGroupId, created)
@@ -185,13 +210,151 @@ export class OrchestrationBudgetGuard {
   }
 
   getUsage(runGroupId: string): {
+    epoch: number
     autoTurnsWithoutHuman: number
+    totalInputTokens: number
+    totalOutputTokens: number
+    totalTokens: number
+    estimatedCostUsd: number
+    maxTokens: number | null
+    maxCostUsd: number | null
     policy: OrchestrationBudgetPolicy
   } {
     const state = this.runGroups.get(runGroupId)
+    const totalInputTokens = state?.totalInputTokens ?? 0
+    const totalOutputTokens = state?.totalOutputTokens ?? 0
     return {
+      epoch: state?.epoch ?? 0,
       autoTurnsWithoutHuman: state?.autoTurnsWithoutHuman ?? 0,
+      totalInputTokens,
+      totalOutputTokens,
+      totalTokens: totalInputTokens + totalOutputTokens,
+      estimatedCostUsd: state?.estimatedCostUsd ?? 0,
+      maxTokens: state?.maxTokens ?? null,
+      maxCostUsd: state?.maxCostUsd ?? null,
       policy: state ? { ...state.policy } : this.resolveEffectiveBasePolicy()
+    }
+  }
+
+  /**
+   * Configures RunGroup hard Token & Cost USD circuit-breaker ceilings (L022).
+   */
+  setRunGroupTokenLimits(
+    runGroupId: string,
+    limits: { maxTokens?: number | null; maxCostUsd?: number | null }
+  ): void {
+    const state = this.getOrCreateState(runGroupId)
+    if (limits.maxTokens !== undefined) {
+      state.maxTokens =
+        typeof limits.maxTokens === 'number' &&
+        Number.isFinite(limits.maxTokens) &&
+        limits.maxTokens > 0
+          ? Math.floor(limits.maxTokens)
+          : null
+    }
+    if (limits.maxCostUsd !== undefined) {
+      state.maxCostUsd =
+        typeof limits.maxCostUsd === 'number' &&
+        Number.isFinite(limits.maxCostUsd) &&
+        limits.maxCostUsd > 0
+          ? limits.maxCostUsd
+          : null
+    }
+    this.notifyStateChanged(runGroupId, state)
+  }
+
+  /**
+   * Accumulates turn token & cost deltas and trips `budget_escalation` when hard caps are breached (L022).
+   */
+  recordTokenUsage(
+    runGroupId: string,
+    delta: OrchestrationTokenUsageDelta,
+    meta?: { sessionId?: string; taskId?: string | null }
+  ): BudgetCheckResult {
+    const state = this.getOrCreateState(runGroupId)
+    const input =
+      typeof delta.inputTokens === 'number' &&
+      Number.isFinite(delta.inputTokens) &&
+      delta.inputTokens > 0
+        ? Math.floor(delta.inputTokens)
+        : 0
+    const output =
+      typeof delta.outputTokens === 'number' &&
+      Number.isFinite(delta.outputTokens) &&
+      delta.outputTokens > 0
+        ? Math.floor(delta.outputTokens)
+        : 0
+    const cost =
+      typeof delta.estimatedCostUsd === 'number' &&
+      Number.isFinite(delta.estimatedCostUsd) &&
+      delta.estimatedCostUsd > 0
+        ? delta.estimatedCostUsd
+        : 0
+
+    state.totalInputTokens += input
+    state.totalOutputTokens += output
+    state.estimatedCostUsd = Number((state.estimatedCostUsd + cost).toFixed(6))
+    this.notifyStateChanged(runGroupId, state)
+
+    return this.checkTokenAndCostLimits(runGroupId, state, meta)
+  }
+
+  private checkTokenAndCostLimits(
+    runGroupId: string,
+    state: RunGroupBudgetState,
+    meta?: { sessionId?: string; taskId?: string | null }
+  ): BudgetCheckResult {
+    const totalTokens = state.totalInputTokens + state.totalOutputTokens
+    if (state.maxTokens !== null && totalTokens > state.maxTokens) {
+      const message = `RunGroup token usage (${totalTokens}) exceeded maxTokens (${state.maxTokens})`
+      this.notifyEscalation({
+        runGroupId,
+        sessionId: meta?.sessionId,
+        taskId: meta?.taskId ?? null,
+        payload: {
+          runGroupId,
+          reason: 'token_budget',
+          currentCount: totalTokens,
+          limit: state.maxTokens,
+          summary: message
+        }
+      })
+      return {
+        allowed: false,
+        code: SessionOrchestrationErrorCode.BudgetExceeded,
+        reason: 'token_budget',
+        currentCount: totalTokens,
+        limit: state.maxTokens,
+        message
+      }
+    }
+    if (state.maxCostUsd !== null && state.estimatedCostUsd > state.maxCostUsd) {
+      const message = `RunGroup estimated cost ($${state.estimatedCostUsd.toFixed(4)}) exceeded maxCostUsd ($${state.maxCostUsd.toFixed(4)})`
+      this.notifyEscalation({
+        runGroupId,
+        sessionId: meta?.sessionId,
+        taskId: meta?.taskId ?? null,
+        payload: {
+          runGroupId,
+          reason: 'cost_budget',
+          currentCount: state.estimatedCostUsd,
+          limit: state.maxCostUsd,
+          summary: message
+        }
+      })
+      return {
+        allowed: false,
+        code: SessionOrchestrationErrorCode.BudgetExceeded,
+        reason: 'cost_budget',
+        currentCount: state.estimatedCostUsd,
+        limit: state.maxCostUsd,
+        message
+      }
+    }
+    return {
+      allowed: true,
+      currentCount: totalTokens,
+      limit: state.maxTokens ?? Number.MAX_SAFE_INTEGER
     }
   }
 
@@ -294,6 +457,10 @@ export class OrchestrationBudgetGuard {
     meta?: { sessionId?: string; taskId?: string | null; summary?: string }
   ): BudgetCheckResult {
     const state = this.getOrCreateState(runGroupId)
+    const tokenCostCheck = this.checkTokenAndCostLimits(runGroupId, state, meta)
+    if (!tokenCostCheck.allowed) {
+      return tokenCostCheck
+    }
     if (state.autoTurnsWithoutHuman >= state.policy.maxAutoTurnsWithoutHuman) {
       const message =
         meta?.summary ??
@@ -441,6 +608,7 @@ export class OrchestrationBudgetGuard {
   /** Resets automated turn counter and ping-pong counters upon genuine human input. */
   recordHumanInput(runGroupId: string): void {
     const state = this.getOrCreateState(runGroupId)
+    state.epoch += 1
     state.autoTurnsWithoutHuman = 0
     state.pairExchanges.clear()
     this.notifyStateChanged(runGroupId, state)
@@ -471,6 +639,13 @@ export class OrchestrationBudgetGuard {
     const trimmed = runGroupId.trim()
     if (!trimmed) return
     const state = this.getOrCreateState(trimmed)
+    if (
+      typeof snapshot.epoch === 'number' &&
+      Number.isFinite(snapshot.epoch) &&
+      snapshot.epoch >= 0
+    ) {
+      state.epoch = Math.max(state.epoch, Math.floor(snapshot.epoch))
+    }
     if (snapshot.policy) {
       state.policy = clampBudgetPolicy(snapshot.policy, state.policy)
     }
@@ -483,6 +658,36 @@ export class OrchestrationBudgetGuard {
         state.autoTurnsWithoutHuman,
         Math.floor(snapshot.autoTurnsWithoutHuman)
       )
+    }
+    if (
+      typeof snapshot.totalInputTokens === 'number' &&
+      Number.isFinite(snapshot.totalInputTokens)
+    ) {
+      state.totalInputTokens = Math.max(
+        state.totalInputTokens,
+        Math.floor(snapshot.totalInputTokens)
+      )
+    }
+    if (
+      typeof snapshot.totalOutputTokens === 'number' &&
+      Number.isFinite(snapshot.totalOutputTokens)
+    ) {
+      state.totalOutputTokens = Math.max(
+        state.totalOutputTokens,
+        Math.floor(snapshot.totalOutputTokens)
+      )
+    }
+    if (
+      typeof snapshot.estimatedCostUsd === 'number' &&
+      Number.isFinite(snapshot.estimatedCostUsd)
+    ) {
+      state.estimatedCostUsd = Math.max(state.estimatedCostUsd, snapshot.estimatedCostUsd)
+    }
+    if (snapshot.maxTokens !== undefined) {
+      state.maxTokens = snapshot.maxTokens
+    }
+    if (snapshot.maxCostUsd !== undefined) {
+      state.maxCostUsd = snapshot.maxCostUsd
     }
   }
 

@@ -23,17 +23,28 @@ import { createLogger } from '../../../utils/logger'
 import {
   GitWorktreeError,
   type AcquireWorktreeOptions,
+  type AttachExistingWorktreeOptions,
   type DisposeAllWorktreesOptions,
   type GitWorktreeManagerOptions,
+  type ListWorktreesAndBranchesOptions,
+  type ListWorktreesAndBranchesResult,
+  type MergeWorktreeBackOptions,
+  type MergeWorktreeBackResult,
+  type MergeWorktreeConflict,
   type ReapOrphansOptions,
   type ReapOrphansResult,
   type ReleaseWorktreeOptions,
   type ReleaseWorktreeResult,
+  type RevertWorktreeMergeResult,
+  type RunWorktreeSetupOptions,
+  type RunWorktreeSetupResult,
+  type WorktreeBranchListEntry,
   type WorktreeDiffOptions,
   type WorktreeDiffResult,
   type WorktreeFileChange,
   type WorktreeFileChangeKind,
   type WorktreeLease,
+  type WorktreeSetupScriptSpec,
   type WorktreeStatus
 } from './types'
 
@@ -485,6 +496,34 @@ async function assertNoEnclosingRepoSymlinkEscape(
     if (parent === current) return
     current = parent
   }
+}
+
+function parseMergeTreeConflicts(stdoutText: string): MergeWorktreeConflict[] {
+  const conflicts: MergeWorktreeConflict[] = []
+  const seen = new Set<string>()
+  for (const rawLine of stdoutText.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const conflictMatch =
+      /^CONFLICT\s*\(([^)]+)\):\s*(?:Merge conflict in|Rename\/delete|Modify\/delete|Add\/add|Content conflict in)?\s*(.+)$/i.exec(
+        line
+      )
+    if (conflictMatch) {
+      const reason = conflictMatch[1]!.trim()
+      const rawTail = conflictMatch[2]!.trim()
+      const filePath = rawTail.replace(/\s+deleted in.*$/i, '').trim() || rawTail
+      const key = `${filePath}\0${reason}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        conflicts.push({
+          path: filePath,
+          reason,
+          hunkSummary: line
+        })
+      }
+    }
+  }
+  return conflicts
 }
 
 function formatUntrackedTextDiff(relPath: string, content: string, truncatedRead: boolean): string {
@@ -943,7 +982,89 @@ export class GitWorktreeManager {
       )
     }
 
-    const baseCommit = await this.resolveBaseCommit(canonicalRepoRoot, baseRef)
+    let effectiveBaseRef = baseRef
+    let startedFromOrigin = false
+
+    if (options.startFromOrigin === true) {
+      const fetchTimeoutMs =
+        typeof options.originFetchTimeoutMs === 'number' &&
+        Number.isFinite(options.originFetchTimeoutMs) &&
+        options.originFetchTimeoutMs > 0
+          ? Math.max(500, Math.floor(options.originFetchTimeoutMs))
+          : Math.min(this.gitTimeoutMs, 10_000)
+
+      const originResult = await this.withRepoLock(canonicalRepoRoot, async () => {
+        try {
+          await this.execGit(['-C', canonicalRepoRoot, 'fetch', '--prune', 'origin'], {
+            cwd: canonicalRepoRoot,
+            timeoutMs: fetchTimeoutMs
+          })
+        } catch (fetchError) {
+          if (options.failIfOriginUnavailable === true) {
+            throw fetchError
+          }
+          return { fetched: false, remoteRef: null as string | null }
+        }
+
+        const candidateRemoteRefs: string[] = []
+        if (baseRef !== 'HEAD') {
+          if (baseRef.startsWith('origin/')) {
+            candidateRemoteRefs.push(baseRef)
+          } else {
+            candidateRemoteRefs.push(`origin/${baseRef}`)
+          }
+        } else {
+          try {
+            const sym = await this.execGit(
+              [
+                '-C',
+                canonicalRepoRoot,
+                'symbolic-ref',
+                '--quiet',
+                '--short',
+                'refs/remotes/origin/HEAD'
+              ],
+              { cwd: canonicalRepoRoot, timeoutMs: fetchTimeoutMs }
+            )
+            const originHead = sym.stdout.trim()
+            if (originHead) candidateRemoteRefs.push(originHead)
+          } catch {
+            // Origin HEAD symbolic ref may not be set; try current branch and standard defaults.
+          }
+          const currentBranch = await this.resolveCurrentBranchName(
+            canonicalRepoRoot,
+            fetchTimeoutMs
+          )
+          if (currentBranch) candidateRemoteRefs.push(`origin/${currentBranch}`)
+          candidateRemoteRefs.push('origin/main', 'origin/master')
+        }
+
+        for (const candidate of candidateRemoteRefs) {
+          if (!isSafeBaseRef(candidate)) continue
+          try {
+            await this.resolveBaseCommit(canonicalRepoRoot, candidate)
+            return { fetched: true, remoteRef: candidate }
+          } catch {
+            // Try next candidate remote ref.
+          }
+        }
+
+        if (options.failIfOriginUnavailable === true) {
+          throw new GitWorktreeError(
+            'WORKTREE_INVALID_REF',
+            `Unable to resolve remote origin baseline for baseRef "${baseRef}"`
+          )
+        }
+        return { fetched: false, remoteRef: null as string | null }
+      })
+
+      if (originResult.fetched && originResult.remoteRef) {
+        effectiveBaseRef = originResult.remoteRef
+        startedFromOrigin = true
+      }
+    }
+
+    const baseCommit = await this.resolveBaseCommit(canonicalRepoRoot, effectiveBaseRef)
     const worktreeId = generateWorktreeId(options.runId)
     const targetWorktreePath = path.join(canonicalBaseDir, worktreeId)
     if (!isPathStrictlyInside(targetWorktreePath, canonicalBaseDir)) {
@@ -1008,9 +1129,10 @@ export class GitWorktreeManager {
       worktreePath: canonicalWorktreePath,
       effectiveCwd,
       branchName,
-      baseRef,
+      baseRef: effectiveBaseRef,
       baseCommit,
-      createdAt: this.now()
+      createdAt: this.now(),
+      ...(options.startFromOrigin !== undefined ? { startedFromOrigin } : {})
     }
 
     try {
@@ -1029,14 +1151,860 @@ export class GitWorktreeManager {
     return cloneLease(lease)
   }
 
+  /**
+   * Attaches a session lease to an existing, already-registered git worktree belonging to `repoRoot`
+   * (L008 `workspaceStrategy.type === 'existing_worktree'`).
+   * Strictly rejects symlinks and any path outside the repository's registered linked worktrees.
+   */
+  async attachExistingWorktree(options: AttachExistingWorktreeOptions): Promise<WorktreeLease> {
+    if (
+      typeof options.runId !== 'string' ||
+      options.runId.trim().length === 0 ||
+      hasControlChar(options.runId)
+    ) {
+      throw new GitWorktreeError('WORKTREE_INVALID_REPO', 'runId must be a non-empty string')
+    }
+    if (!isCleanAbsolutePath(options.repoRoot) || !isCleanAbsolutePath(options.worktreePath)) {
+      throw new GitWorktreeError(
+        'WORKTREE_PATH_ESCAPE',
+        'repoRoot and worktreePath must be clean absolute paths without traversal segments'
+      )
+    }
+
+    const canonicalRepoInput = await realpath(options.repoRoot).catch((error) => {
+      throw new GitWorktreeError(
+        'WORKTREE_INVALID_REPO',
+        'Target repository root does not exist or is inaccessible',
+        { cause: error }
+      )
+    })
+    await assertNoEnclosingRepoSymlinkEscape(options.repoRoot, canonicalRepoInput)
+    const canonicalRepoRoot = await this.resolveGitRepoTopLevel(canonicalRepoInput)
+
+    let wtStat
+    try {
+      wtStat = await lstat(options.worktreePath)
+    } catch (error) {
+      throw new GitWorktreeError(
+        'WORKTREE_NOT_FOUND',
+        'Requested existing worktree path does not exist',
+        { cause: error }
+      )
+    }
+    if (wtStat.isSymbolicLink() || !wtStat.isDirectory()) {
+      throw new GitWorktreeError(
+        'WORKTREE_PATH_ESCAPE',
+        'Existing worktree path must be a real directory (symlinks are forbidden)'
+      )
+    }
+
+    const canonicalWorktreePath = await realpath(options.worktreePath)
+    if (
+      normalizePathForCompare(canonicalWorktreePath) === normalizePathForCompare(canonicalRepoRoot)
+    ) {
+      throw new GitWorktreeError(
+        'WORKTREE_PATH_ESCAPE',
+        'existing_worktree path must refer to a linked worktree, not the primary repository root'
+      )
+    }
+
+    // Verify the candidate path is truly registered as a linked worktree of `canonicalRepoRoot`.
+    try {
+      await this.assertRegisteredGitWorktree(canonicalWorktreePath, canonicalRepoRoot)
+    } catch (error) {
+      if (error instanceof GitWorktreeError && error.code === 'WORKTREE_GIT_TIMEOUT') {
+        throw error
+      }
+      throw new GitWorktreeError(
+        'WORKTREE_PATH_ESCAPE',
+        'Requested worktreePath is not a registered linked worktree of the target repository',
+        { cause: error }
+      )
+    }
+
+    const [branchName, headResult] = await Promise.all([
+      this.resolveCurrentBranchName(canonicalWorktreePath, this.gitTimeoutMs),
+      this.execGit(['-C', canonicalWorktreePath, 'rev-parse', 'HEAD'], {
+        cwd: canonicalWorktreePath
+      })
+    ])
+    const baseCommit = headResult.stdout.trim()
+    const worktreeId = generateWorktreeId(options.runId)
+    const lease: WorktreeLease = {
+      worktreeId,
+      runId: options.runId,
+      ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
+      repoRoot: canonicalRepoRoot,
+      worktreePath: canonicalWorktreePath,
+      effectiveCwd: canonicalWorktreePath,
+      branchName,
+      baseRef: branchName ?? 'HEAD',
+      baseCommit,
+      createdAt: this.now(),
+      startedFromOrigin: false,
+      externalExisting: true
+    }
+
+    this.leases.set(worktreeId, lease)
+    return cloneLease(lease)
+  }
+
+  /**
+   * Lists repository linked worktrees (excluding detached/bare) and local/remote branches
+   * with cursor pagination and query/refKind filtering (L007).
+   */
+  async listWorkspaceBranchesAndWorktrees(
+    repoRoot: string,
+    options: ListWorktreesAndBranchesOptions = {}
+  ): Promise<ListWorktreesAndBranchesResult> {
+    if (!isCleanAbsolutePath(repoRoot)) {
+      throw new GitWorktreeError('WORKTREE_INVALID_REPO', 'repoRoot must be a clean absolute path')
+    }
+    const canonicalInput = await realpath(repoRoot).catch((error) => {
+      throw new GitWorktreeError('WORKTREE_INVALID_REPO', 'repoRoot does not exist', {
+        cause: error
+      })
+    })
+    const canonicalRepoRoot = await this.resolveGitRepoTopLevel(canonicalInput)
+
+    const refKind = options.refKind ?? 'all'
+    const includeMatchingRemoteRefs = options.includeMatchingRemoteRefs === true
+    const query = options.query?.trim().toLocaleLowerCase() ?? ''
+    const limit =
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.min(200, Math.max(1, Math.floor(options.limit)))
+        : 50
+    let offset = 0
+    if (options.cursor) {
+      const match = /^wtl1:(\d+)$/.exec(options.cursor.trim())
+      if (!match) {
+        throw new GitWorktreeError('WORKTREE_INVALID_REF', 'Invalid worktree list cursor')
+      }
+      offset = Number.parseInt(match[1]!, 10)
+    }
+
+    const leaseByCanonicalPath = new Map<string, WorktreeLease>()
+    for (const lease of this.leases.values()) {
+      const canonical = await realpath(lease.worktreePath).catch(() => lease.worktreePath)
+      leaseByCanonicalPath.set(normalizePathForCompare(canonical), lease)
+    }
+
+    const [porcelainProbe, refsProbe] = await Promise.all([
+      this.execGit(['-C', canonicalRepoRoot, 'worktree', 'list', '--porcelain'], {
+        cwd: canonicalRepoRoot
+      }),
+      this.execGit(
+        [
+          '-C',
+          canonicalRepoRoot,
+          'for-each-ref',
+          '--format=%(refname)\t%(refname:short)\t%(objectname)',
+          'refs/heads',
+          'refs/remotes'
+        ],
+        { cwd: canonicalRepoRoot }
+      )
+    ])
+
+    const entries: WorktreeBranchListEntry[] = []
+    const worktreeBranches = new Set<string>()
+
+    if (refKind === 'all' || refKind === 'local') {
+      const stanzas = porcelainProbe.stdout.split(/\r?\n\r?\n/)
+      for (const rawStanza of stanzas) {
+        const lines = rawStanza
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+        if (lines.length === 0) continue
+
+        let wtPath: string | null = null
+        let headCommit: string | null = null
+        let branchRef: string | null = null
+        let detached = false
+        let bare = false
+
+        for (const line of lines) {
+          if (line.startsWith('worktree ')) {
+            wtPath = line.slice('worktree '.length)
+          } else if (line.startsWith('HEAD ')) {
+            headCommit = line.slice('HEAD '.length).trim()
+          } else if (line.startsWith('branch ')) {
+            branchRef = line.slice('branch '.length).trim()
+          } else if (line === 'detached') {
+            detached = true
+          } else if (line === 'bare') {
+            bare = true
+          }
+        }
+
+        // L007 contract: exclude detached and bare worktrees from selectable worktree list.
+        if (!wtPath || detached || bare || !branchRef) continue
+        const shortBranch = branchRef.startsWith('refs/heads/')
+          ? branchRef.slice('refs/heads/'.length)
+          : branchRef
+        const canonicalWt = await realpath(wtPath).catch(() => wtPath)
+        const lease = leaseByCanonicalPath.get(normalizePathForCompare(canonicalWt)) ?? null
+        const ownerSessionId = lease
+          ? (options.ownerByWorktreeId?.get(lease.worktreeId) ?? lease.conversationId ?? null)
+          : null
+
+        worktreeBranches.add(shortBranch)
+        entries.push({
+          kind: 'worktree',
+          refKind: 'local',
+          name: shortBranch,
+          branch: shortBranch,
+          worktreePath: canonicalWt,
+          worktreeId: lease?.worktreeId ?? null,
+          ownerSessionId,
+          headCommit
+        })
+      }
+    }
+
+    const localBranchNames = new Set<string>()
+    const localBranchEntries: WorktreeBranchListEntry[] = []
+    const remoteBranchEntries: WorktreeBranchListEntry[] = []
+
+    for (const line of refsProbe.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue
+      const [fullRef, shortRef, objectName] = line.split('\t')
+      if (!fullRef || !shortRef) continue
+      if (fullRef.startsWith('refs/heads/')) {
+        localBranchNames.add(shortRef)
+        if ((refKind === 'all' || refKind === 'local') && !worktreeBranches.has(shortRef)) {
+          localBranchEntries.push({
+            kind: 'branch',
+            refKind: 'local',
+            name: shortRef,
+            branch: shortRef,
+            worktreePath: null,
+            worktreeId: null,
+            ownerSessionId: null,
+            headCommit: objectName || null
+          })
+        }
+      } else if (fullRef.startsWith('refs/remotes/')) {
+        if (fullRef.endsWith('/HEAD') || shortRef.endsWith('/HEAD')) continue
+        if (refKind === 'all' || refKind === 'remote') {
+          remoteBranchEntries.push({
+            kind: 'branch',
+            refKind: 'remote',
+            name: shortRef,
+            branch: shortRef,
+            worktreePath: null,
+            worktreeId: null,
+            ownerSessionId: null,
+            headCommit: objectName || null
+          })
+        }
+      }
+    }
+
+    const filteredRemoteEntries = includeMatchingRemoteRefs
+      ? remoteBranchEntries
+      : remoteBranchEntries.filter((entry) => {
+          const slashIdx = entry.name.indexOf('/')
+          const bareName = slashIdx > 0 ? entry.name.slice(slashIdx + 1) : entry.name
+          return !localBranchNames.has(bareName)
+        })
+
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    localBranchEntries.sort((a, b) => a.name.localeCompare(b.name))
+    filteredRemoteEntries.sort((a, b) => a.name.localeCompare(b.name))
+
+    const combined = [...entries, ...localBranchEntries, ...filteredRemoteEntries]
+    const matched = query
+      ? combined.filter(
+          (entry) =>
+            entry.name.toLocaleLowerCase().includes(query) ||
+            (entry.branch?.toLocaleLowerCase().includes(query) ?? false) ||
+            (entry.worktreePath?.toLocaleLowerCase().includes(query) ?? false)
+        )
+      : combined
+
+    const page = matched.slice(offset, offset + limit)
+    const nextOffset = offset + page.length
+    return {
+      projectRoot: canonicalRepoRoot,
+      entries: page,
+      nextCursor: nextOffset < matched.length ? `wtl1:${nextOffset}` : null,
+      totalCount: matched.length
+    }
+  }
+
+  /**
+   * Executes project setup scripts inside a newly acquired worktree under `nice -n 10`
+   * with bounded timeout, output capture, and secret redaction (L008).
+   */
+  async runWorktreeSetupScripts(
+    worktreePath: string,
+    scripts: readonly WorktreeSetupScriptSpec[],
+    options: RunWorktreeSetupOptions = {}
+  ): Promise<RunWorktreeSetupResult> {
+    if (!scripts.length) {
+      return {
+        ok: true,
+        ranCount: 0,
+        failedScriptId: null,
+        exitCode: 0,
+        log: '',
+        truncated: false
+      }
+    }
+    if (!isCleanAbsolutePath(worktreePath) || !(await this.isDirectoryPresent(worktreePath))) {
+      throw new GitWorktreeError(
+        'WORKTREE_NOT_FOUND',
+        'Setup script target worktreePath does not exist'
+      )
+    }
+
+    const timeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+        ? Math.max(200, Math.floor(options.timeoutMs))
+        : 30_000
+    const maxOutputBytes =
+      typeof options.maxOutputBytes === 'number' && Number.isFinite(options.maxOutputBytes)
+        ? Math.max(1024, Math.floor(options.maxOutputBytes))
+        : 32 * 1024
+    const redact = options.redact ?? ((value: string) => value)
+
+    const logChunks: string[] = []
+    let ranCount = 0
+
+    for (const script of scripts) {
+      const cmd = script.command?.trim()
+      if (!cmd) continue
+      ranCount += 1
+      const outcome = await this.execBoundedSetupCommand(
+        worktreePath,
+        cmd,
+        timeoutMs,
+        maxOutputBytes
+      )
+      const safeOut = redact(outcome.output)
+      logChunks.push(
+        `=== [${script.name || script.id}] exit=${outcome.exitCode ?? 'timeout'} ===\n${safeOut}`
+      )
+      if (!outcome.ok) {
+        const joined = logChunks.join('\n\n')
+        const buf = Buffer.from(joined, 'utf8')
+        const truncated = buf.length > maxOutputBytes
+        const finalLog = truncated
+          ? sliceUtf8BufferToMaxBytes(buf, maxOutputBytes).toString('utf8')
+          : joined
+        return {
+          ok: false,
+          ranCount,
+          failedScriptId: script.id,
+          exitCode: outcome.exitCode,
+          log: finalLog,
+          truncated
+        }
+      }
+    }
+
+    const joined = logChunks.join('\n\n')
+    const buf = Buffer.from(joined, 'utf8')
+    const truncated = buf.length > maxOutputBytes
+    return {
+      ok: true,
+      ranCount,
+      failedScriptId: null,
+      exitCode: 0,
+      log: truncated ? sliceUtf8BufferToMaxBytes(buf, maxOutputBytes).toString('utf8') : joined,
+      truncated
+    }
+  }
+
+  private async execBoundedSetupCommand(
+    cwd: string,
+    command: string,
+    timeoutMs: number,
+    maxOutputBytes: number
+  ): Promise<{ ok: boolean; exitCode: number | null; output: string }> {
+    const isWin = process.platform === 'win32'
+    const bin = isWin ? 'cmd.exe' : 'nice'
+    const args = isWin ? ['/d', '/s', '/c', command] : ['-n', '10', '/bin/sh', '-c', command]
+
+    return await new Promise((resolve) => {
+      const child = spawn(bin, args, {
+        cwd,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: buildGitEnv()
+      })
+
+      const chunks: Buffer[] = []
+      let capturedBytes = 0
+      let settled = false
+      let timedOut = false
+
+      const appendChunk = (chunk: Buffer): void => {
+        if (capturedBytes >= maxOutputBytes) return
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        const take = Math.min(buf.length, maxOutputBytes - capturedBytes)
+        if (take > 0) {
+          chunks.push(buf.subarray(0, take))
+          capturedBytes += take
+        }
+      }
+
+      const timer = setTimeout(() => {
+        if (settled) return
+        timedOut = true
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // Process may have exited before timeout kill.
+        }
+      }, timeoutMs)
+      timer.unref?.()
+
+      child.stdout?.on('data', appendChunk)
+      child.stderr?.on('data', appendChunk)
+      child.stdout?.on('error', () => undefined)
+      child.stderr?.on('error', () => undefined)
+
+      child.on('error', (error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve({
+          ok: false,
+          exitCode: null,
+          output: `Spawn error: ${error.message}`
+        })
+      })
+
+      child.on('close', (code) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        const output = Buffer.concat(chunks, capturedBytes).toString('utf8')
+        if (timedOut) {
+          resolve({
+            ok: false,
+            exitCode: null,
+            output: `${output}\nSetup script timed out after ${timeoutMs}ms`.trim()
+          })
+          return
+        }
+        resolve({
+          ok: code === 0,
+          exitCode: code,
+          output
+        })
+      })
+    })
+  }
+
+  /**
+   * Preflights (`dryRun: true`) or merges an isolated worktree branch back into `targetBranch`
+   * with zero-side-effect `git merge-tree` conflict detection and guaranteed abort on error (L009).
+   */
+  async mergeWorktreeBack(options: MergeWorktreeBackOptions): Promise<MergeWorktreeBackResult> {
+    assertValidWorktreeId(options.worktreeId)
+    const canonicalBaseDir = await this.ensureBaseDir()
+    const lease = await this.resolveLeaseForId(options.worktreeId, canonicalBaseDir)
+    const canonicalWorktreePath = lease.externalExisting
+      ? await realpath(lease.worktreePath)
+      : await this.assertManagedWorktreePath(lease.worktreePath, canonicalBaseDir)
+    const canonicalRepoRoot = await realpath(lease.repoRoot)
+
+    return await this.withRepoLock(canonicalRepoRoot, async () => {
+      const currentRepoBranch = await this.resolveCurrentBranchName(
+        canonicalRepoRoot,
+        this.gitTimeoutMs
+      )
+      const targetBranch = options.targetBranch?.trim() || currentRepoBranch || 'HEAD'
+      if (targetBranch !== 'HEAD' && !isSafeBranchName(targetBranch)) {
+        throw new GitWorktreeError(
+          'WORKTREE_INVALID_REF',
+          `Unsafe target branch name: ${targetBranch}`
+        )
+      }
+
+      const sourceBranch =
+        lease.branchName ||
+        (await this.resolveCurrentBranchName(canonicalWorktreePath, this.gitTimeoutMs)) ||
+        'HEAD'
+
+      const [targetCommitResult, sourceCommitResult] = await Promise.all([
+        this.execGit(
+          ['-C', canonicalRepoRoot, 'rev-parse', '--verify', `${targetBranch}^{commit}`],
+          {
+            cwd: canonicalRepoRoot
+          }
+        ),
+        this.execGit(['-C', canonicalWorktreePath, 'rev-parse', '--verify', 'HEAD^{commit}'], {
+          cwd: canonicalWorktreePath
+        })
+      ])
+      const preMergeHead = targetCommitResult.stdout.trim()
+      const sourceCommit = sourceCommitResult.stdout.trim()
+
+      // Enforce clean target working tree before any real write merge.
+      if (options.dryRun !== true) {
+        const targetStatus = await this.execGit(
+          ['-C', canonicalRepoRoot, 'status', '--porcelain=v1', '-z', '-uall'],
+          { cwd: canonicalRepoRoot }
+        )
+        const targetChanges = parsePorcelainStatusZ(targetStatus.stdout)
+        if (targetChanges.length > 0) {
+          throw new GitWorktreeError(
+            'WORKTREE_TARGET_DIRTY',
+            `Target repository has ${targetChanges.length} uncommitted change(s); stash or commit before merging`,
+            { changedFiles: targetChanges.map((change) => change.path) }
+          )
+        }
+      }
+
+      // Zero-side-effect conflict preflight via `git merge-tree --write-tree`.
+      const preflight = await this.preflightMergeTree(canonicalRepoRoot, preMergeHead, sourceCommit)
+      if (preflight.hasConflicts) {
+        return {
+          worktreeId: lease.worktreeId,
+          repoRoot: canonicalRepoRoot,
+          sourceBranch,
+          targetBranch,
+          strategy: options.strategy,
+          dryRun: options.dryRun === true,
+          ok: false,
+          merged: false,
+          hasConflicts: true,
+          conflicts: preflight.conflicts,
+          conflictReport: preflight.report,
+          preMergeHead,
+          mergeCommit: null,
+          cleanedUpWorktree: false
+        }
+      }
+
+      // Fast-forward feasibility check for `ff-only` strategy during preflight & merge.
+      if (options.strategy === 'ff-only') {
+        const isAncestor = await this.isCommitAncestor(
+          canonicalRepoRoot,
+          preMergeHead,
+          sourceCommit
+        )
+        if (!isAncestor) {
+          return {
+            worktreeId: lease.worktreeId,
+            repoRoot: canonicalRepoRoot,
+            sourceBranch,
+            targetBranch,
+            strategy: options.strategy,
+            dryRun: options.dryRun === true,
+            ok: false,
+            merged: false,
+            hasConflicts: false,
+            conflicts: [],
+            conflictReport: `Target branch '${targetBranch}' has diverged from '${sourceBranch}'; fast-forward merge is not possible`,
+            preMergeHead,
+            mergeCommit: null,
+            cleanedUpWorktree: false
+          }
+        }
+      }
+
+      if (options.dryRun === true) {
+        return {
+          worktreeId: lease.worktreeId,
+          repoRoot: canonicalRepoRoot,
+          sourceBranch,
+          targetBranch,
+          strategy: options.strategy,
+          dryRun: true,
+          ok: true,
+          merged: false,
+          hasConflicts: false,
+          conflicts: [],
+          conflictReport: null,
+          preMergeHead,
+          mergeCommit: null,
+          cleanedUpWorktree: false
+        }
+      }
+
+      // Ensure repo is checked out on targetBranch before applying the merge.
+      if (targetBranch !== 'HEAD' && currentRepoBranch !== targetBranch) {
+        await this.execGit(['-C', canonicalRepoRoot, 'checkout', targetBranch], {
+          cwd: canonicalRepoRoot
+        })
+      }
+
+      const mergeMsg =
+        options.commitMessage?.trim() ||
+        `Merge worktree '${sourceBranch}' (${options.strategy}) into ${targetBranch}`
+
+      try {
+        if (options.strategy === 'ff-only') {
+          await this.execGit(['-C', canonicalRepoRoot, 'merge', '--ff-only', sourceCommit], {
+            cwd: canonicalRepoRoot
+          })
+        } else if (options.strategy === 'merge') {
+          await this.execGit(
+            ['-C', canonicalRepoRoot, 'merge', '--no-ff', '-m', mergeMsg, sourceCommit],
+            { cwd: canonicalRepoRoot }
+          )
+        } else if (options.strategy === 'squash') {
+          await this.execGit(['-C', canonicalRepoRoot, 'merge', '--squash', sourceCommit], {
+            cwd: canonicalRepoRoot
+          })
+          const stagedCheck = await this.execGit(
+            ['-C', canonicalRepoRoot, 'diff', '--cached', '--quiet'],
+            { cwd: canonicalRepoRoot }
+          ).then(
+            () => false,
+            () => true
+          )
+          if (stagedCheck) {
+            await this.execGit(['-C', canonicalRepoRoot, 'commit', '-m', mergeMsg], {
+              cwd: canonicalRepoRoot
+            })
+          }
+        } else if (options.strategy === 'cherry-pick') {
+          const revList = await this.execGit(
+            ['-C', canonicalRepoRoot, 'rev-list', '--reverse', `${preMergeHead}..${sourceCommit}`],
+            { cwd: canonicalRepoRoot }
+          )
+          const commits = revList.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => COMMIT_HASH_PATTERN.test(line))
+          if (commits.length > 0) {
+            await this.execGit(['-C', canonicalRepoRoot, 'cherry-pick', ...commits], {
+              cwd: canonicalRepoRoot
+            })
+          }
+        }
+      } catch (mergeError) {
+        // Guarantee zero leftover MERGE_HEAD / CHERRY_PICK_HEAD / dirty index on failure.
+        await this.execGit(['-C', canonicalRepoRoot, 'merge', '--abort'], {
+          cwd: canonicalRepoRoot
+        }).catch(() => undefined)
+        await this.execGit(['-C', canonicalRepoRoot, 'cherry-pick', '--abort'], {
+          cwd: canonicalRepoRoot
+        }).catch(() => undefined)
+        await this.execGit(['-C', canonicalRepoRoot, 'reset', '--hard', preMergeHead], {
+          cwd: canonicalRepoRoot
+        }).catch(() => undefined)
+        throw new GitWorktreeError(
+          'WORKTREE_MERGE_CONFLICT',
+          `Merge failed and target repository was cleanly restored to ${preMergeHead}: ${extractCommandStderr(mergeError)}`,
+          { cause: mergeError }
+        )
+      }
+
+      const mergeCommitRes = await this.execGit(['-C', canonicalRepoRoot, 'rev-parse', 'HEAD'], {
+        cwd: canonicalRepoRoot
+      })
+      const mergeCommit = mergeCommitRes.stdout.trim()
+
+      let cleanedUpWorktree = false
+      if (options.cleanupWorktree === true && !lease.externalExisting) {
+        try {
+          // Run cleanup inline without re-entering repoLock (already holding repoLock).
+          const wtStatus = await this.execGit(
+            ['-C', canonicalWorktreePath, 'status', '--porcelain=v1', '-z', '-uall'],
+            { cwd: canonicalWorktreePath }
+          )
+          if (parsePorcelainStatusZ(wtStatus.stdout).length === 0) {
+            await this.execGit(
+              ['-C', canonicalRepoRoot, 'worktree', 'remove', '--', canonicalWorktreePath],
+              { cwd: canonicalRepoRoot }
+            )
+            if (lease.branchName) {
+              await this.execGit(
+                ['-C', canonicalRepoRoot, 'branch', '-D', '--', lease.branchName],
+                {
+                  cwd: canonicalRepoRoot
+                }
+              ).catch(() => undefined)
+            }
+            this.leases.delete(lease.worktreeId)
+            await this.removeLeaseMetadata(canonicalBaseDir, lease.worktreeId)
+            cleanedUpWorktree = true
+          }
+        } catch {
+          cleanedUpWorktree = false
+        }
+      }
+
+      return {
+        worktreeId: lease.worktreeId,
+        repoRoot: canonicalRepoRoot,
+        sourceBranch,
+        targetBranch,
+        strategy: options.strategy,
+        dryRun: false,
+        ok: true,
+        merged: true,
+        hasConflicts: false,
+        conflicts: [],
+        conflictReport: null,
+        preMergeHead,
+        mergeCommit,
+        cleanedUpWorktree
+      }
+    })
+  }
+
+  /**
+   * Atomically reverts a repository back to `preMergeHead` recorded by `mergeWorktreeBack` (L009).
+   */
+  async revertWorktreeMerge(
+    repoRoot: string,
+    preMergeHead: string
+  ): Promise<RevertWorktreeMergeResult> {
+    if (!isCleanAbsolutePath(repoRoot)) {
+      throw new GitWorktreeError('WORKTREE_INVALID_REPO', 'repoRoot must be a clean absolute path')
+    }
+    if (!COMMIT_HASH_PATTERN.test(preMergeHead.trim())) {
+      throw new GitWorktreeError(
+        'WORKTREE_INVALID_REF',
+        `preMergeHead must be a valid commit SHA: ${preMergeHead}`
+      )
+    }
+    const canonicalRepoRoot = await this.resolveGitRepoTopLevel(await realpath(repoRoot))
+    return await this.withRepoLock(canonicalRepoRoot, async () => {
+      const statusRes = await this.execGit(
+        ['-C', canonicalRepoRoot, 'status', '--porcelain=v1', '-z', '-uall'],
+        { cwd: canonicalRepoRoot }
+      )
+      const changes = parsePorcelainStatusZ(statusRes.stdout)
+      if (changes.length > 0) {
+        throw new GitWorktreeError(
+          'WORKTREE_TARGET_DIRTY',
+          'Cannot revert merge while target repository has uncommitted changes',
+          { changedFiles: changes.map((c) => c.path) }
+        )
+      }
+      await this.execGit(
+        ['-C', canonicalRepoRoot, 'rev-parse', '--verify', `${preMergeHead}^{commit}`],
+        {
+          cwd: canonicalRepoRoot
+        }
+      )
+      await this.execGit(['-C', canonicalRepoRoot, 'reset', '--hard', preMergeHead.trim()], {
+        cwd: canonicalRepoRoot
+      })
+      const headAfter = await this.execGit(['-C', canonicalRepoRoot, 'rev-parse', 'HEAD'], {
+        cwd: canonicalRepoRoot
+      })
+      return {
+        reverted: true,
+        restoredHead: headAfter.stdout.trim()
+      }
+    })
+  }
+
+  private async isCommitAncestor(
+    canonicalRepoRoot: string,
+    ancestor: string,
+    descendant: string
+  ): Promise<boolean> {
+    try {
+      await this.execGit(
+        ['-C', canonicalRepoRoot, 'merge-base', '--is-ancestor', ancestor, descendant],
+        { cwd: canonicalRepoRoot }
+      )
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async preflightMergeTree(
+    canonicalRepoRoot: string,
+    targetCommit: string,
+    sourceCommit: string
+  ): Promise<{ hasConflicts: boolean; conflicts: MergeWorktreeConflict[]; report: string | null }> {
+    return await new Promise((resolve, reject) => {
+      const child = spawn(
+        this.gitBinary,
+        [
+          '-C',
+          canonicalRepoRoot,
+          'merge-tree',
+          '--write-tree',
+          '--messages',
+          targetCommit,
+          sourceCommit
+        ],
+        {
+          cwd: canonicalRepoRoot,
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: buildGitEnv()
+        }
+      )
+      const stdoutChunks: Buffer[] = []
+      const stderrChunks: Buffer[] = []
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          // Process may have exited.
+        }
+      }, this.gitTimeoutMs)
+      timer.unref?.()
+
+      child.stdout?.on('data', (chunk: Buffer) => stdoutChunks.push(Buffer.from(chunk)))
+      child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(Buffer.from(chunk)))
+      child.on('error', (error) => {
+        clearTimeout(timer)
+        reject(
+          new GitWorktreeError(
+            'WORKTREE_GIT_FAILED',
+            `git merge-tree failed to start: ${error.message}`,
+            { cause: error }
+          )
+        )
+      })
+      child.on('close', (code) => {
+        clearTimeout(timer)
+        const stdoutText = Buffer.concat(stdoutChunks).toString('utf8')
+        const stderrText = Buffer.concat(stderrChunks).toString('utf8')
+        if (code === 0) {
+          resolve({ hasConflicts: false, conflicts: [], report: null })
+          return
+        }
+        if (code === 1) {
+          const conflicts = parseMergeTreeConflicts(stdoutText)
+          const report = [stdoutText.trim(), stderrText.trim()]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 32_768)
+          resolve({
+            hasConflicts: true,
+            conflicts:
+              conflicts.length > 0
+                ? conflicts
+                : [{ path: '(multiple)', reason: 'Merge conflict detected by git merge-tree' }],
+            report: report || 'Merge conflict detected'
+          })
+          return
+        }
+        reject(
+          new GitWorktreeError(
+            'WORKTREE_GIT_FAILED',
+            `git merge-tree exited with code ${code ?? 'null'}: ${stderrText.trim() || stdoutText.trim()}`
+          )
+        )
+      })
+    })
+  }
+
   async inspectWorktree(worktreeId: string): Promise<WorktreeStatus> {
     assertValidWorktreeId(worktreeId)
     const canonicalBaseDir = await this.ensureBaseDir()
     const lease = await this.resolveLeaseForId(worktreeId, canonicalBaseDir)
-    const canonicalWorktreePath = await this.assertManagedWorktreePath(
-      lease.worktreePath,
-      canonicalBaseDir
-    )
+    const canonicalWorktreePath = lease.externalExisting
+      ? await this.assertExistingWorktreePath(lease)
+      : await this.assertManagedWorktreePath(lease.worktreePath, canonicalBaseDir)
 
     return await this.inspectWorktreePath(lease, canonicalWorktreePath)
   }
@@ -1053,10 +2021,9 @@ export class GitWorktreeManager {
 
     const canonicalBaseDir = await this.ensureBaseDir()
     const lease = await this.resolveLeaseForId(worktreeId, canonicalBaseDir)
-    const canonicalWorktreePath = await this.assertManagedWorktreePath(
-      lease.worktreePath,
-      canonicalBaseDir
-    )
+    const canonicalWorktreePath = lease.externalExisting
+      ? await this.assertExistingWorktreePath(lease)
+      : await this.assertManagedWorktreePath(lease.worktreePath, canonicalBaseDir)
 
     const status = await this.inspectWorktreePath(lease, canonicalWorktreePath)
 
@@ -1767,11 +2734,27 @@ export class GitWorktreeManager {
     }
   }
 
+  private async assertExistingWorktreePath(lease: WorktreeLease): Promise<string> {
+    const canonicalWorktreePath = await realpath(lease.worktreePath)
+    const canonicalRepoRoot = await realpath(lease.repoRoot)
+    await this.assertRegisteredGitWorktree(canonicalWorktreePath, canonicalRepoRoot)
+    return canonicalWorktreePath
+  }
+
   private async releaseResolvedLease(
     lease: WorktreeLease,
     canonicalBaseDir: string,
     options: { force: boolean; deleteBranch: boolean; timeoutMs: number }
   ): Promise<ReleaseWorktreeResult> {
+    if (lease.externalExisting) {
+      // Never delete a user's pre-existing repository worktree on lease release.
+      this.leases.delete(lease.worktreeId)
+      return {
+        worktreeId: lease.worktreeId,
+        removed: false,
+        branchDeleted: false
+      }
+    }
     const { force, deleteBranch, timeoutMs } = options
 
     if (!isPathStrictlyInside(lease.worktreePath, canonicalBaseDir)) {
