@@ -264,8 +264,8 @@ jobs:
       - name: Install pinned Capacitor iOS container packages
         working-directory: apps/tuff-mobile
         run: |
-          PKGS=$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.ios}).map(([k,v]) => k+'@'+v).join(' '))")
-          npm install --no-save --no-audit --no-fund $PKGS
+          IFS=' ' read -r -a PKGS <<< "$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.ios}).map(([k,v]) => k+'@'+v).join(' '))")"
+          npm install --no-save --no-audit --no-fund "${PKGS[@]}"
 
       - name: Prepare Capacitor iOS project, privacy overlays, icons, and versions
         env:
@@ -477,8 +477,8 @@ jobs:
       - name: Install pinned Capacitor Android container packages
         working-directory: apps/tuff-mobile
         run: |
-          PKGS=$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.android}).map(([k,v]) => k+'@'+v).join(' '))")
-          npm install --no-save --no-audit --no-fund $PKGS
+          IFS=' ' read -r -a PKGS <<< "$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.android}).map(([k,v]) => k+'@'+v).join(' '))")"
+          npm install --no-save --no-audit --no-fund "${PKGS[@]}"
 
       - name: Prepare Capacitor Android project, deep links, security config, and versions
         env:
@@ -539,7 +539,7 @@ jobs:
 
       - name: Upload signed AAB to Google Play Internal Track when configured
         if: ${{ steps.play_check.outputs.can_upload_play == 'true' }}
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.talextouch.tuff.mobile

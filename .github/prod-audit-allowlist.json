@@ -20,7 +20,20 @@
     "2026-11-22: GHSA-fc5q-39xc-vjpf (picomatch) no longer matches a live advisory in pnpm audit --prod and its allowlist entry was removed.",
     "2026-11-22: Renewed GHSA-jr5w-w6x2-84p9 (electron 41.10.7) for 30 days (to 2026-12-23) with owner approval; no patched 41.x release exists and leaving Electron 41 requires a dedicated major-upgrade validation batch.",
     "2026-11-26: Completed the Nuxt 4.5.2 / unhead 3.x migration (#1098) and bumped @nuxt/devtools 3.4.2 -> 3.4.3 (which drops simple-git). Cleared all 5 nuxt HIGH advisories and all 4 simple-git / @simple-git/argv-parser CRITICAL/HIGH advisories, removing their 9 allowlist entries. Only Electron 41 remains.",
-    "2026-12-03: Upgraded Electron to ^43.8.13 (patching GHSA-jr5w-w6x2-84p9) and removed the final allowlist exemption. Zero Critical/High production advisories remain allowlisted."
+    "2026-12-03: Upgraded Electron to ^43.8.13 (patching GHSA-jr5w-w6x2-84p9) and removed the final allowlist exemption. Zero Critical/High production advisories remain allowlisted.",
+    "2026-12-22: GHSA-rwwr-mcmf-whxp (plist 3.1.0, patched >=5.0.1) entered the --prod audit via apps/core-app direct dep plist@^3.1.0 and CJS simple-plist@1.4.0. plist >=5.0.1 is ESM-only and breaks CJS simple-plist / electron-builder packaging; allowlisted for 30 days with traced paths while migrating plist consumers in a dedicated follow-up PR."
   ],
-  "advisories": []
+  "advisories": [
+    {
+      "id": "GHSA-rwwr-mcmf-whxp",
+      "module": "plist",
+      "severity": "high",
+      "versions": [
+        "3.1.0"
+      ],
+      "reason": "Reaches --prod through apps/core-app's direct plist@^3.1.0 (file-provider-opener-service.ts) and CJS simple-plist@1.4.0 (darwin.ts) (`pnpm audit --prod --json`: apps__core-app>plist, apps__core-app>simple-plist>plist). Only local macOS system/app Info.plist and LaunchServices plists are parsed, never untrusted remote binary plists. Patched plist >=5.0.1 switched to ESM-only (`type: module`), which is incompatible with CJS simple-plist@1.4.0 and electron-builder/@electron/osx-sign; requires a dedicated plist/simple-plist replacement PR.",
+      "owner": "#328",
+      "expires": "2027-01-21"
+    }
+  ]
 }
