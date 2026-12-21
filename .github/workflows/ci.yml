@@ -303,8 +303,11 @@ jobs:
       - name: Run repo-root tooling tests
         run: pnpm test:scripts
 
-      - name: Run agent eval grader and harness sandbox tests
-        run: pnpm test:agent-bench:root
+      - name: Run 4-layer agent harness deterministic tests and mock evals
+        run: |
+          pnpm test:agent-bench
+          pnpm exec tsc --noEmit -p evals/tsconfig.json
+          pnpm eval:agent:mock
 
       - name: Build tuffex packages for PR quality tests
         run: pnpm run tuffex:build:all

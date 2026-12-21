@@ -276,6 +276,101 @@ function verifyPackagedNativeAddons(context, options = {}) {
   console.warn(`[afterPack] Warning: ${message}`)
 }
 
+/**
+ * CI release-mode strict verification for `tuff_native_screenshot.node` and `tuff-native-ocr(.exe)`
+ * presence, permissions, and optional dlopen loadability (R1 / L116).
+ *
+ * Keeps local developer packaging non-blocking (`strict: false` warns and falls back) while
+ * guaranteeing CI release packages never ship without visual capture or native OCR binaries.
+ */
+function verifyPackagedVisualAndOcrRuntime(context, options = {}) {
+  const strict =
+    options.strict ?? (process.env.CI === 'true' && process.env.TUFF_RELEASE_NATIVE_GATE !== '0')
+  const resourcesDir = findPackagedResourcesDir(context.appOutDir, '[afterPack]')
+  if (!resourcesDir) {
+    throw new Error(
+      '[afterPack] Unable to locate packaged Resources for visual/OCR runtime verification'
+    )
+  }
+
+  const releaseDirs = [
+    path.join(resourcesDir, 'node_modules', '@talex-touch', 'tuff-native', 'build', 'Release'),
+    path.join(
+      resourcesDir,
+      'app.asar.unpacked',
+      'node_modules',
+      '@talex-touch',
+      'tuff-native',
+      'build',
+      'Release'
+    )
+  ]
+  const ocrBinaryName =
+    context.electronPlatformName === 'win32' ? 'tuff-native-ocr.exe' : 'tuff-native-ocr'
+  const screenshotAddonName = 'tuff_native_screenshot.node'
+
+  const findArtifact = (fileName) => {
+    for (const dir of releaseDirs) {
+      const candidate = path.join(dir, fileName)
+      if (fs.existsSync(candidate)) return candidate
+    }
+    return null
+  }
+
+  const failures = []
+  const screenshotPath = findArtifact(screenshotAddonName)
+  if (!screenshotPath) {
+    failures.push(`missing ${screenshotAddonName}`)
+  } else {
+    const stat = fs.lstatSync(screenshotPath)
+    if (!stat.isFile() || stat.size === 0) {
+      failures.push(`invalid ${screenshotAddonName} (must be non-empty regular file)`)
+    } else if (options.verifyLoadable === true) {
+      const loader = options.loadAddon ?? ((p) => require(p))
+      try {
+        const loaded = loader(screenshotPath)
+        if (!loaded || (typeof loaded !== 'object' && typeof loaded !== 'function')) {
+          failures.push(`unusable ${screenshotAddonName} (empty module export)`)
+        }
+      } catch (error) {
+        failures.push(
+          `unloadable ${screenshotAddonName}: ${error instanceof Error ? error.message : String(error)}`
+        )
+      }
+    }
+  }
+
+  const ocrPath = findArtifact(ocrBinaryName)
+  if (!ocrPath) {
+    failures.push(`missing ${ocrBinaryName}`)
+  } else {
+    const stat = fs.lstatSync(ocrPath)
+    if (!stat.isFile() || stat.size === 0) {
+      failures.push(`invalid ${ocrBinaryName} (must be non-empty regular file)`)
+    } else if (context.electronPlatformName !== 'win32') {
+      try {
+        fs.accessSync(ocrPath, fs.constants.X_OK)
+      } catch {
+        failures.push(`non-executable ${ocrBinaryName}`)
+      }
+    }
+  }
+
+  if (failures.length === 0) {
+    console.log(
+      `[afterPack] Verified packaged visual/OCR runtime: ${screenshotAddonName} & ${ocrBinaryName}`
+    )
+    return { ok: true, screenshotPath, ocrPath, failures: [] }
+  }
+
+  const message = `[afterPack] Release native visual/OCR gate failed: ${failures.join('; ')}`
+  if (strict) {
+    throw new Error(message)
+  }
+  console.warn(`[afterPack] Warning (local fallback): ${message}`)
+  return { ok: false, screenshotPath, ocrPath, failures }
+}
+
 function verifyPackagedEverythingNative(context) {
   if (context.electronPlatformName !== 'win32') {
     return
@@ -418,6 +513,7 @@ module.exports = async function afterPack(context) {
   })
   verifyPackagedEverythingNative(context)
   verifyPackagedNativeAddons(context)
+  verifyPackagedVisualAndOcrRuntime(context)
   verifyPackagedMacFileEvents(context)
   verifyPackagedFdBinary(context)
   verifyPackagedOfficialPluginSeeds(context)
@@ -454,5 +550,6 @@ module.exports.pruneCrossPlatformFfprobeBinaries = pruneCrossPlatformFfprobeBina
 module.exports.verifyPackagedOfficialPluginSeeds = verifyPackagedOfficialPluginSeeds
 module.exports.verifyPackagedEverythingNative = verifyPackagedEverythingNative
 module.exports.verifyPackagedNativeAddons = verifyPackagedNativeAddons
+module.exports.verifyPackagedVisualAndOcrRuntime = verifyPackagedVisualAndOcrRuntime
 module.exports.verifyPackagedMacFileEvents = verifyPackagedMacFileEvents
 module.exports.verifyPackagedFdBinary = verifyPackagedFdBinary

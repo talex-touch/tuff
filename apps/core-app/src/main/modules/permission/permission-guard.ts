@@ -18,7 +18,7 @@ export interface PermissionCheckResult {
   /** Whether permission is granted */
   allowed: boolean
   /** Machine-readable error code */
-  code?: 'PERMISSION_DENIED' | 'SDKAPI_BLOCKED'
+  code?: 'PERMISSION_DENIED' | 'SDKAPI_BLOCKED' | 'HOST_ONLY_CAPABILITY' | 'CAPABILITY_CIRCUIT_OPEN'
   /** Reason for denial if not allowed */
   reason?: string
   /** Whether to show permission request dialog */
@@ -32,9 +32,55 @@ export interface PermissionCheckResult {
 }
 
 type PermissionDeniedError = Error & {
-  code: 'PERMISSION_DENIED' | 'SDKAPI_BLOCKED'
+  code: 'PERMISSION_DENIED' | 'SDKAPI_BLOCKED' | 'HOST_ONLY_CAPABILITY' | 'CAPABILITY_CIRCUIT_OPEN'
   permissionId: string
   pluginId: string
+}
+
+/**
+ * Exhaustive host-only transport channel prefixes that plugins MUST NEVER access (`L107`).
+ */
+export const HOST_ONLY_CHANNEL_PREFIXES: readonly string[] = Object.freeze([
+  'secret-vault:',
+  'session-orchestration:',
+  'browser:',
+  'browser-connection:',
+  'launcher-widgets:',
+  'devops:',
+  'privacy:',
+  'sync:'
+])
+
+export const HIGH_RISK_CIRCUIT_BREAKER_PERMISSIONS: ReadonlySet<string> = new Set([
+  'system.shell',
+  'system.hosts',
+  'system.actions.basic',
+  'system.actions.advanced',
+  'system.browser-data',
+  'system.workspace-scripts',
+  'system.snipaste',
+  'window.manage',
+  'window.presets',
+  'window.widget',
+  'fs.batch-rename',
+  'fs.execute',
+  'intelligence.admin'
+])
+
+export interface CapabilityAuditEntry {
+  readonly timestamp: number
+  readonly pluginId: string
+  readonly apiName: string
+  readonly permissionId: string
+  readonly outcome: 'allowed' | 'denied' | 'host_only_blocked' | 'circuit_tripped' | 'circuit_open'
+}
+
+export interface PermissionCircuitBreakerOptions {
+  readonly windowMs?: number
+  readonly maxCallsPerWindow?: number
+  readonly cooldownMs?: number
+  readonly now?: () => number
+  readonly maxAuditEntries?: number
 }
 
 /**
@@ -147,9 +193,22 @@ export class PermissionGuard {
 
   /** API names that reached check() with no mapping, and how often. See #915. */
   private unmappedApis = new Map<string, { count: number; plugins: Set<string> }>()
+  private readonly circuitWindowMs: number
+  private readonly circuitMaxCalls: number
+  private readonly circuitCooldownMs: number
+  private readonly clockNow: () => number
+  private readonly maxAuditEntries: number
+  private readonly highRiskTimestamps = new Map<string, number[]>()
+  private readonly openCircuits = new Map<string, number>()
+  private readonly capabilityAuditLog: CapabilityAuditEntry[] = []
 
-  constructor(store: PermissionStore) {
+  constructor(store: PermissionStore, circuitOptions?: PermissionCircuitBreakerOptions) {
     this.store = store
+    this.circuitWindowMs = circuitOptions?.windowMs ?? 10_000
+    this.circuitMaxCalls = circuitOptions?.maxCallsPerWindow ?? 60
+    this.circuitCooldownMs = circuitOptions?.cooldownMs ?? 30_000
+    this.clockNow = circuitOptions?.now ?? (() => Date.now())
+    this.maxAuditEntries = circuitOptions?.maxAuditEntries ?? 500
 
     // Index mappings for faster lookup
     for (const mapping of API_PERMISSION_MAPPINGS) {
@@ -157,11 +216,62 @@ export class PermissionGuard {
     }
   }
 
+  private appendCapabilityAudit(entry: CapabilityAuditEntry): void {
+    if (this.capabilityAuditLog.length >= this.maxAuditEntries) {
+      this.capabilityAuditLog.shift()
+    }
+    this.capabilityAuditLog.push(entry)
+  }
+
+  getCapabilityAuditLog(pluginId?: string): readonly CapabilityAuditEntry[] {
+    if (!pluginId) return [...this.capabilityAuditLog]
+    return this.capabilityAuditLog.filter((entry) => entry.pluginId === pluginId)
+  }
+
+  isCircuitOpen(pluginId: string): boolean {
+    const until = this.openCircuits.get(pluginId)
+    if (until === undefined) return false
+    if (this.clockNow() >= until) {
+      this.openCircuits.delete(pluginId)
+      return false
+    }
+    return true
+  }
+
+  resetCircuit(pluginId: string): void {
+    this.openCircuits.delete(pluginId)
+    this.highRiskTimestamps.delete(pluginId)
+  }
+
   /**
    * Check if plugin has permission for an API call
    */
   check(pluginId: string, apiName: string, sdkapi?: number): PermissionCheckResult {
     const startTime = performance.now()
+
+    // Fail-closed host-only boundary check before any mapping lookup (`L107`).
+    for (const hostPrefix of HOST_ONLY_CHANNEL_PREFIXES) {
+      if (apiName.startsWith(hostPrefix)) {
+        const duration = performance.now() - startTime
+        this.recordPerformance(duration)
+        this.appendCapabilityAudit({
+          timestamp: this.clockNow(),
+          pluginId,
+          apiName,
+          permissionId: 'host.only',
+          outcome: 'host_only_blocked'
+        })
+        return {
+          allowed: false,
+          code: 'HOST_ONLY_CAPABILITY',
+          permissionId: 'host.only',
+          pluginId,
+          reason: `Channel "${apiName}" is host-only and forbidden for plugins`,
+          showRequest: false,
+          durationMs: duration
+        }
+      }
+    }
 
     // Find matching permission mapping
     const requiredPermissions = this.getRequiredPermissions(apiName)
@@ -188,14 +298,46 @@ export class PermissionGuard {
       }
     }
 
+    const normalizedRequired = requiredPermissions.map((id) => normalizePermissionId(id))
+    const touchesHighRisk = normalizedRequired.some((id) =>
+      HIGH_RISK_CIRCUIT_BREAKER_PERMISSIONS.has(id)
+    )
+
+    if (touchesHighRisk && this.isCircuitOpen(pluginId)) {
+      const duration = performance.now() - startTime
+      this.recordPerformance(duration)
+      this.appendCapabilityAudit({
+        timestamp: this.clockNow(),
+        pluginId,
+        apiName,
+        permissionId: normalizedRequired[0]!,
+        outcome: 'circuit_open'
+      })
+      return {
+        allowed: false,
+        code: 'CAPABILITY_CIRCUIT_OPEN',
+        permissionId: normalizedRequired[0]!,
+        pluginId,
+        reason: `Plugin "${pluginId}" high-risk capability circuit breaker is open due to anomalous burst`,
+        showRequest: false,
+        durationMs: duration
+      }
+    }
+
     // Check each required permission
-    for (const permissionId of requiredPermissions) {
-      const normalizedPermissionId = normalizePermissionId(permissionId)
+    for (const normalizedPermissionId of normalizedRequired) {
       const accessState = this.store.checkPermissionAccess(pluginId, normalizedPermissionId, sdkapi)
 
       if (!accessState.allowed) {
         const duration = performance.now() - startTime
         this.recordPerformance(duration)
+        this.appendCapabilityAudit({
+          timestamp: this.clockNow(),
+          pluginId,
+          apiName,
+          permissionId: normalizedPermissionId,
+          outcome: 'denied'
+        })
         const blockedByDeclaration = accessState.reason === 'not-declared'
         const blockedBySdk = accessState.reason === 'incompatible-sdk'
         const reason = blockedByDeclaration
@@ -217,11 +359,53 @@ export class PermissionGuard {
       }
     }
 
+    if (touchesHighRisk) {
+      const nowMs = this.clockNow()
+      const cutoff = nowMs - this.circuitWindowMs
+      const history = this.highRiskTimestamps.get(pluginId) ?? []
+      let firstValid = 0
+      while (firstValid < history.length && history[firstValid]! <= cutoff) {
+        firstValid += 1
+      }
+      const active = firstValid > 0 ? history.slice(firstValid) : history
+      active.push(nowMs)
+      this.highRiskTimestamps.set(pluginId, active)
+
+      if (active.length > this.circuitMaxCalls) {
+        this.openCircuits.set(pluginId, nowMs + this.circuitCooldownMs)
+        const duration = performance.now() - startTime
+        this.recordPerformance(duration)
+        this.appendCapabilityAudit({
+          timestamp: nowMs,
+          pluginId,
+          apiName,
+          permissionId: normalizedRequired[0]!,
+          outcome: 'circuit_tripped'
+        })
+        return {
+          allowed: false,
+          code: 'CAPABILITY_CIRCUIT_OPEN',
+          permissionId: normalizedRequired[0]!,
+          pluginId,
+          reason: `Plugin "${pluginId}" exceeded high-risk capability rate budget (${this.circuitMaxCalls}/${this.circuitWindowMs}ms); circuit tripped`,
+          showRequest: false,
+          durationMs: duration
+        }
+      }
+      this.appendCapabilityAudit({
+        timestamp: nowMs,
+        pluginId,
+        apiName,
+        permissionId: normalizedRequired[0]!,
+        outcome: 'allowed'
+      })
+    }
+
     const duration = performance.now() - startTime
     this.recordPerformance(duration)
     return {
       allowed: true,
-      permissionId: normalizePermissionId(requiredPermissions[0]),
+      permissionId: normalizedRequired[0]!,
       pluginId,
       durationMs: duration
     }

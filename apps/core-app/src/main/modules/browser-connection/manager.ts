@@ -6,6 +6,8 @@ import type {
   BrowserConnectionServerMessage,
   BrowserConnectionState,
   BrowserConnectionTabsChanged,
+  BrowserQaSnapshotGrant,
+  BrowserTabQaSnapshot,
   ChromeBookmarkNode,
   ChromeCookieFilter,
   ChromeCookieRecord,
@@ -25,6 +27,8 @@ import {
   BROWSER_CONNECTION_MAX_SNAPSHOT_BYTES,
   BROWSER_CONNECTION_MAX_SNAPSHOT_NODES,
   BROWSER_EXTENSION_ID,
+  BROWSER_QA_SNAPSHOT_MAX_BYTES,
+  BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
   browserAuthenticationChallenge,
   browserServerAuthenticationChallenge
 } from '@talex-touch/utils/transport/sdk/domains/browser-connection'
@@ -38,6 +42,8 @@ import {
   validateChromeTab,
   validateCookieFilter,
   validateCookieRecord,
+  validateQaSnapshotGrantInput,
+  validateQaSnapshotPayload,
   validateTabCommand,
   validateTree
 } from './policy'
@@ -122,6 +128,15 @@ interface CookieRequest {
   reject: (error: Error) => void
   timer: NodeJS.Timeout
 }
+interface QaSnapshotRequest {
+  connection: Connection
+  profileId: string
+  grantId: string
+  tabId: number
+  resolve: (snapshot: BrowserTabQaSnapshot) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
+}
 function blank(): BrowserConnectionDocument {
   return { version: 1, revision: 0, activeProfileId: null, profiles: [] }
 }
@@ -143,6 +158,8 @@ export class BrowserConnectionManager {
   private online = new Map<string, Connection>()
   private requests = new Map<string, TabRequest>()
   private cookieRequests = new Map<string, CookieRequest>()
+  private qaSnapshotGrants = new Map<string, BrowserQaSnapshotGrant>()
+  private qaSnapshotRequests = new Map<string, QaSnapshotRequest>()
   private pairing: { code: string; expiresAt: number } | null = null
   private pairingTimer: NodeJS.Timeout | undefined
   private disposed = false
@@ -283,6 +300,7 @@ export class BrowserConnectionManager {
     // Fence immediately, including an async persistence already in progress.
     for (const connection of this.connections) this.markClosed(connection)
     this.online.clear()
+    this.qaSnapshotGrants.clear()
     this.pairing = null
     clearTimeout(this.pairingTimer)
     this.pairingTimer = undefined
@@ -516,6 +534,106 @@ export class BrowserConnectionManager {
     })
     return completion
   }
+  grantQaSnapshot(
+    id: string,
+    tabId: number,
+    options?: { ttlMs?: number; confirmedBy?: 'host-user' | 'extension-click' }
+  ): Promise<BrowserQaSnapshotGrant> {
+    return this.enqueue(() => {
+      this.assertEnabled()
+      const profileId = identifier(id)
+      const profile = this.profile(profileId)
+      const connection = this.online.get(profileId)
+      if (profile.paused || !connection?.ready || connection.closed)
+        throw new Error('BROWSER_PROFILE_OFFLINE')
+      const validated = validateQaSnapshotGrantInput(
+        { tabId, ttlMs: options?.ttlMs, confirmedBy: options?.confirmedBy },
+        profile.tabs
+      )
+      this.pruneExpiredQaGrants()
+      const issuedAt = this.now()
+      const grant: BrowserQaSnapshotGrant = {
+        grantId: randomUUID(),
+        profileId,
+        tabId: validated.tabId,
+        issuedAt,
+        expiresAt: issuedAt + validated.ttlMs,
+        confirmedBy: validated.confirmedBy
+      }
+      this.qaSnapshotGrants.set(grant.grantId, grant)
+      return structuredClone(grant)
+    })
+  }
+  async requestTabQaSnapshot(
+    id: string,
+    tabId: number,
+    grantId: string
+  ): Promise<BrowserTabQaSnapshot> {
+    const profileId = identifier(id)
+    const normalizedGrantId = identifier(grantId)
+    const requestId = randomUUID()
+    let completion!: Promise<BrowserTabQaSnapshot>
+    await this.enqueue(() => {
+      this.assertEnabled()
+      const profile = this.profile(profileId)
+      const connection = this.online.get(profileId)
+      if (profile.paused || !connection?.ready || connection.closed)
+        throw new Error('BROWSER_PROFILE_OFFLINE')
+      const grant = this.qaSnapshotGrants.get(normalizedGrantId)
+      if (!grant) throw new Error('BROWSER_QA_GRANT_REQUIRED')
+      if (grant.expiresAt <= this.now()) {
+        this.qaSnapshotGrants.delete(normalizedGrantId)
+        throw new Error('BROWSER_QA_GRANT_EXPIRED')
+      }
+      if (grant.profileId !== profileId || grant.tabId !== tabId)
+        throw new Error('BROWSER_QA_GRANT_TAB_MISMATCH')
+      if (!profile.tabs.some((tab) => tab.id === tabId)) throw new Error('BROWSER_TAB_NOT_FOUND')
+      // Single-use ephemeral grant: consume immediately upon dispatching the bound request.
+      this.qaSnapshotGrants.delete(normalizedGrantId)
+      const remainingMs = Math.max(1_000, Math.min(15_000, grant.expiresAt - this.now()))
+      completion = new Promise<BrowserTabQaSnapshot>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.qaSnapshotRequests.delete(requestId)
+          reject(new Error('BROWSER_QA_SNAPSHOT_TIMEOUT'))
+        }, remainingMs)
+        timer.unref?.()
+        this.qaSnapshotRequests.set(requestId, {
+          connection,
+          profileId,
+          grantId: normalizedGrantId,
+          tabId,
+          resolve,
+          reject,
+          timer
+        })
+      })
+      try {
+        connection.peer.send({
+          type: 'qa-snapshot',
+          protocolVersion: BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
+          requestId,
+          grantId: normalizedGrantId,
+          tabId,
+          expiresAt: grant.expiresAt,
+          maxBytes: BROWSER_QA_SNAPSHOT_MAX_BYTES
+        })
+      } catch (error) {
+        const pending = this.qaSnapshotRequests.get(requestId)
+        if (pending) {
+          clearTimeout(pending.timer)
+          this.qaSnapshotRequests.delete(requestId)
+          pending.reject(error instanceof Error ? error : new Error('BROWSER_SEND_FAILED'))
+        }
+      }
+    })
+    return completion
+  }
+  private pruneExpiredQaGrants(): void {
+    const now = this.now()
+    for (const [grantId, grant] of this.qaSnapshotGrants) {
+      if (grant.expiresAt <= now) this.qaSnapshotGrants.delete(grantId)
+    }
+  }
   openConnection(peer: BrowserConnectionPeer): BrowserConnectionSession {
     if (this.disposed || this.connections.size >= 16) {
       peer.close()
@@ -558,7 +676,9 @@ export class BrowserConnectionManager {
                 type: 'error',
                 error: error instanceof Error ? error.message : 'BROWSER_PROTOCOL_ERROR'
               })
-            } catch {}
+            } catch {
+              // Peer may already be disconnected before the error frame could be flushed.
+            }
             await this.closeConnection(connection)
             throw error
           }
@@ -581,6 +701,9 @@ export class BrowserConnectionManager {
     )
   }
   private closeLive(id: string): void {
+    for (const [grantId, grant] of this.qaSnapshotGrants) {
+      if (grant.profileId === id) this.qaSnapshotGrants.delete(grantId)
+    }
     const connection = this.online.get(id)
     if (!connection) return
     this.online.delete(id)
@@ -604,6 +727,13 @@ export class BrowserConnectionManager {
         clearTimeout(request.timer)
         this.cookieRequests.delete(id)
         request.reject(new Error('BROWSER_COOKIES_RESULT_ABORTED'))
+      }
+    }
+    for (const [id, request] of this.qaSnapshotRequests) {
+      if (request.connection === connection) {
+        clearTimeout(request.timer)
+        this.qaSnapshotRequests.delete(id)
+        request.reject(new Error('BROWSER_QA_SNAPSHOT_ABORTED'))
       }
     }
     connection.peer.close()
@@ -904,6 +1034,39 @@ export class BrowserConnectionManager {
       }
       return
     }
+    if (message.type === 'qa-snapshot-result') {
+      const requestId = identifier(message.requestId)
+      const request = this.qaSnapshotRequests.get(requestId)
+      if (
+        !request ||
+        request.connection !== connection ||
+        typeof message.ok !== 'boolean' ||
+        message.protocolVersion !== BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION ||
+        message.grantId !== request.grantId ||
+        message.tabId !== request.tabId
+      )
+        throw new Error('BROWSER_QA_SNAPSHOT_STALE')
+      clearTimeout(request.timer)
+      this.qaSnapshotRequests.delete(requestId)
+      if (message.ok) {
+        try {
+          const validated = validateQaSnapshotPayload(message.snapshot, request.tabId)
+          request.resolve({
+            ...validated,
+            profileId: request.profileId
+          })
+        } catch (error) {
+          request.reject(error instanceof Error ? error : new Error('BROWSER_QA_SNAPSHOT_INVALID'))
+        }
+      } else {
+        request.reject(
+          new Error(
+            message.error === undefined ? 'BROWSER_QA_SNAPSHOT_FAILED' : text(message.error, 1024)
+          )
+        )
+      }
+      return
+    }
     if (message.type === 'snapshot-error' || message.type === 'error') {
       const reason = text(message.type === 'snapshot-error' ? message.reason : message.error, 1024)
       await this.commit(
@@ -991,6 +1154,7 @@ export class BrowserConnectionManager {
     this.pairing = null
     for (const connection of this.connections) this.markClosed(connection)
     this.online.clear()
+    this.qaSnapshotGrants.clear()
     this.serverPrivateKey = null
     this.serverPublicKey = ''
   }

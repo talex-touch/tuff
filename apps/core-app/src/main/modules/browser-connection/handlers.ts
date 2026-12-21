@@ -106,6 +106,17 @@ export function registerBrowserConnectionHandlers(
         importedCount,
         domains: Array.from(domainSet)
       }
+    }),
+    transport.on(events.grantQaSnapshot, (payload, context) => {
+      assertBrowserOwner(context, owner)
+      return manager.grantQaSnapshot(payload?.profileId, payload?.tabId, {
+        ttlMs: payload?.ttlMs,
+        confirmedBy: payload?.confirmedBy
+      })
+    }),
+    transport.on(events.requestTabQaSnapshot, (payload, context) => {
+      assertBrowserOwner(context, owner)
+      return manager.requestTabQaSnapshot(payload?.profileId, payload?.tabId, payload?.grantId)
     })
   ]
   return () => {

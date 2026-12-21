@@ -13,10 +13,13 @@ import {
   BROWSER_MAX_FRAME_BYTES,
   BROWSER_NATIVE_HOST_NAME,
   BROWSER_PROTOCOL_VERSION,
+  BROWSER_QA_SNAPSHOT_MAX_BYTES,
+  BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
   browserAuthenticationChallenge,
 } from '../../../packages/utils/transport/sdk/domains/browser-connection'
 import { verifyBrowserServerProof } from './auth'
 import {
+  captureTabQaSnapshot,
   chromeApi,
   compareExpectation,
   fetchCookies,
@@ -335,6 +338,62 @@ async function handleCookies(
   }
 }
 
+async function handleQaSnapshot(
+  message: Extract<BrowserConnectionServerMessage, { type: 'qa-snapshot' }>,
+  expectedEpoch: number,
+): Promise<void> {
+  active(expectedEpoch)
+  if (Date.now() > message.expiresAt) {
+    send(
+      {
+        type: 'qa-snapshot-result',
+        protocolVersion: BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
+        requestId: message.requestId,
+        grantId: message.grantId,
+        tabId: message.tabId,
+        ok: false,
+        error: 'qaGrantExpired',
+      },
+      expectedEpoch,
+    )
+    return
+  }
+  try {
+    const snapshotPayload = await captureTabQaSnapshot(
+      message.tabId,
+      Math.min(message.maxBytes, BROWSER_QA_SNAPSHOT_MAX_BYTES),
+    )
+    active(expectedEpoch)
+    send(
+      {
+        type: 'qa-snapshot-result',
+        protocolVersion: BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
+        requestId: message.requestId,
+        grantId: message.grantId,
+        tabId: message.tabId,
+        ok: true,
+        snapshot: snapshotPayload,
+      },
+      expectedEpoch,
+    )
+  }
+  catch (error) {
+    active(expectedEpoch)
+    send(
+      {
+        type: 'qa-snapshot-result',
+        protocolVersion: BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
+        requestId: message.requestId,
+        grantId: message.grantId,
+        tabId: message.tabId,
+        ok: false,
+        error: error instanceof Error ? error.message : 'qaSnapshotFailed',
+      },
+      expectedEpoch,
+    )
+  }
+}
+
 async function receive(raw: unknown, expectedEpoch: number): Promise<void> {
   if (expectedEpoch !== epoch || !port)
     return
@@ -428,6 +487,8 @@ async function receive(raw: unknown, expectedEpoch: number): Promise<void> {
     await tab(message, expectedEpoch)
   else if (message.type === 'cookies')
     await handleCookies(message, expectedEpoch)
+  else if (message.type === 'qa-snapshot')
+    await handleQaSnapshot(message, expectedEpoch)
 }
 
 async function connect(): Promise<void> {

@@ -40,6 +40,7 @@ const navItems = computed<SidebarNavItem[]>(() => {
       { value: '/admin/store', label: t('nav.adminStore'), group: 'admin', icon: 'i-carbon-store' },
       { value: '/admin/releases', label: t('nav.adminReleases'), group: 'admin', icon: 'i-carbon-rocket' },
       { value: '/admin/ai', label: t('nav.adminAi'), group: 'admin', icon: 'i-carbon-machine-learning-model' },
+      { value: '/admin/audits', label: t('nav.adminAudits'), group: 'admin', icon: 'i-carbon-catalog' },
     )
   }
   return items

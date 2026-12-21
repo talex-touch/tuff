@@ -87,6 +87,13 @@ interface VaultWriteEnvData {
   skippedKeys: string[]
 }
 
+interface VaultAskpassData {
+  approved: boolean
+  secret: string
+  authMethod: string
+  keyName: string
+}
+
 export interface VaultSkillSyncTarget {
   tool: string
   skillsRoot: string
@@ -184,7 +191,7 @@ export async function resolveVaultBridgeConfig(
 
 export async function callVaultBridge<T>(
   config: VaultBridgeConfig,
-  pathname: '/vault/list' | '/vault/ensure' | '/vault/run' | '/vault/write-env',
+  pathname: '/vault/list' | '/vault/ensure' | '/vault/run' | '/vault/write-env' | '/vault/askpass',
   payload: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<BridgeApiResponse<T>> {
@@ -789,6 +796,80 @@ export async function runVaultCommand(
         `Updated ${response.data.filePath}: written=[${response.data.writtenKeys.join(', ')}]${skippedSuffix}\n`,
       )
     }
+    return { exitCode: 0 }
+  }
+
+  if (subcommand === 'askpass') {
+    let protocol: 'sudo' | 'ssh' | 'git' = 'sudo'
+    let keyName: string | undefined
+    let parentCommandSummary = ''
+    const positionalPrompt: string[] = []
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i]!
+      if (arg === '--protocol' || arg.startsWith('--protocol=')) {
+        const parsed = readFlagValue(rest, i, '--protocol')
+        if (parsed.value !== 'sudo' && parsed.value !== 'ssh' && parsed.value !== 'git') {
+          throw new Error(`Invalid --protocol value: ${parsed.value} (expected sudo|ssh|git)`)
+        }
+        protocol = parsed.value
+        i = parsed.nextIndex
+      }
+      else if (arg === '--key' || arg.startsWith('--key=')) {
+        const parsed = readFlagValue(rest, i, '--key')
+        keyName = parsed.value
+        i = parsed.nextIndex
+      }
+      else if (arg === '--parent-cmd' || arg.startsWith('--parent-cmd=')) {
+        const parsed = readFlagValue(rest, i, '--parent-cmd')
+        parentCommandSummary = parsed.value
+        i = parsed.nextIndex
+      }
+      else if (arg.startsWith('-')) {
+        throw new Error(`Unknown option for askpass: ${arg}`)
+      }
+      else {
+        positionalPrompt.push(arg)
+      }
+    }
+
+    const promptText = positionalPrompt.join(' ').trim()
+    const effectiveEnv = options.env ?? process.env
+    if (!rest.some(a => a === '--protocol' || a.startsWith('--protocol='))) {
+      const lowerPrompt = promptText.toLowerCase()
+      if (lowerPrompt.includes('git') || effectiveEnv.GIT_ASKPASS) {
+        protocol = 'git'
+      }
+      else if (lowerPrompt.includes('ssh') || lowerPrompt.includes('passphrase') || effectiveEnv.SSH_ASKPASS) {
+        protocol = 'ssh'
+      }
+      else {
+        protocol = 'sudo'
+      }
+    }
+
+    const parentPid = Number.isInteger(process.ppid) && process.ppid > 1 ? process.ppid : 2
+    const commandSummary = parentCommandSummary.trim() || `${protocol} (ppid=${parentPid})`
+    const response = await callVaultBridge<VaultAskpassData>(
+      bridge,
+      '/vault/askpass',
+      {
+        protocol,
+        parentPid,
+        parentCommandSummary: commandSummary,
+        promptText: promptText || `${protocol} authentication`,
+        ...(keyName ? { keyName } : {}),
+      },
+      options.signal,
+    )
+
+    if (!response.ok || !response.data?.approved || !response.data.secret) {
+      io.stderr(`${response.errorCode ?? 'VAULT_USER_DENIED'}: ${response.message ?? 'Askpass authorization denied'}\n`)
+      return { exitCode: 1 }
+    }
+
+    // Write single-use credential exclusively to stdout pipe for SUDO/SSH/GIT_ASKPASS.
+    io.stdout(`${response.data.secret}\n`)
     return { exitCode: 0 }
   }
 

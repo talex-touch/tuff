@@ -18,7 +18,6 @@ const forbiddenRoutePrefixes = [
   'admin/emergency/',
   'admin/oob/',
   'admin/risk/',
-  'admin/audits/',
   'admin/release-evidence/',
   'admin/doc-comments/',
   'admin/telemetry/ip-blocks',

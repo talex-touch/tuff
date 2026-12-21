@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { CLI_HANDOFF_CONTINUITY_SUITE } from './cli-handoff-continuity/grader'
+import { DEVOPS_SECRET_GOVERNANCE_SUITE } from './devops-secret-governance/grader'
 import { LONG_CONTEXT_HYGIENE_SUITE } from './long-context-hygiene/grader'
 import { ORCHESTRATION_MCP_SUITE } from './orchestration-mcp-use/grader'
 import { sanitizeReportReason } from './shared/graders'
@@ -30,6 +31,7 @@ export const ALL_EVAL_SUITES: readonly EvalSuiteDefinition<any>[] = [
   WORKER_ASK_APPROVAL_SUITE,
   CLI_HANDOFF_CONTINUITY_SUITE,
   LONG_CONTEXT_HYGIENE_SUITE,
+  DEVOPS_SECRET_GOVERNANCE_SUITE,
 ]
 
 export async function readCombinedBaseline(filePath: string): Promise<CombinedEvalSummaryReport> {

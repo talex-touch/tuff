@@ -1,0 +1,135 @@
+name: Agent Live Model Release Eval Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: 'Model provider (mock, anthropic, openai)'
+        required: false
+        default: 'mock'
+        type: choice
+        options:
+          - mock
+          - anthropic
+          - openai
+      model:
+        description: 'Reference model identifier'
+        required: false
+        default: 'claude-sonnet-4-5'
+        type: string
+      trials:
+        description: 'Number of trials per case/task'
+        required: false
+        default: '3'
+        type: string
+      baseline_eval_path:
+        description: 'Optional Layer 3 baseline JSON path for --compare'
+        required: false
+        default: ''
+        type: string
+      baseline_harness_path:
+        description: 'Optional Layer 4 baseline report.json path for --compare'
+        required: false
+        default: ''
+        type: string
+      fail_on_regression:
+        description: 'Fail release gate on regression beyond spec thresholds'
+        required: false
+        default: true
+        type: boolean
+  release:
+    types:
+      - prereleased
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-live-eval-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live_eval_gate:
+    name: Layer 3 & Layer 4 Release Eval Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Layer 3 release evaluation gate
+        env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'mock' }}
+          EVAL_MODEL: ${{ inputs.model || 'claude-sonnet-4-5' }}
+          EVAL_TRIALS: ${{ inputs.trials || '3' }}
+          BASELINE_EVAL_PATH: ${{ inputs.baseline_eval_path || '' }}
+          FAIL_ON_REGRESSION: ${{ inputs.fail_on_regression != false }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          OUT_DIR="evals/runs/release-gate"
+          mkdir -p "${OUT_DIR}"
+          EVAL_ARGS=(--trials "${EVAL_TRIALS}" --out "${OUT_DIR}/eval-report.json")
+          if [ "${EVAL_PROVIDER}" = "mock" ]; then
+            EVAL_ARGS=(--mock "${EVAL_ARGS[@]}")
+          else
+            EVAL_ARGS=(--provider "${EVAL_PROVIDER}" --model "${EVAL_MODEL}" "${EVAL_ARGS[@]}")
+          fi
+          if [ -n "${BASELINE_EVAL_PATH}" ] && [ -f "${BASELINE_EVAL_PATH}" ]; then
+            EVAL_ARGS+=(--compare "${BASELINE_EVAL_PATH}")
+            if [ "${FAIL_ON_REGRESSION}" = "true" ]; then
+              EVAL_ARGS+=(--fail-on-regression)
+            fi
+          fi
+          pnpm eval:agent "${EVAL_ARGS[@]}"
+
+      - name: Run Layer 4 controlled-variable harness gate (tuff-pi vs claude/codex)
+        env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'mock' }}
+          EVAL_MODEL: ${{ inputs.model || 'claude-sonnet-4-5' }}
+          EVAL_TRIALS: ${{ inputs.trials || '3' }}
+          BASELINE_HARNESS_PATH: ${{ inputs.baseline_harness_path || '' }}
+          FAIL_ON_REGRESSION: ${{ inputs.fail_on_regression != false }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          OUT_DIR="benchmarks/agent-harness/runs/release-gate"
+          mkdir -p "${OUT_DIR}"
+          HARNESS_ARGS=(--trials "${EVAL_TRIALS}" --tasks all --out "${OUT_DIR}")
+          if [ "${EVAL_PROVIDER}" = "mock" ]; then
+            HARNESS_ARGS=(--harness "mock:oracle-lean,mock:oracle-bloated,mock:baseline-noop" "${HARNESS_ARGS[@]}")
+          else
+            HARNESS_ARGS=(--harness "tuff-pi,claude,codex" --model "${EVAL_PROVIDER}/${EVAL_MODEL}" --baseline tuff-pi "${HARNESS_ARGS[@]}")
+          fi
+          if [ -n "${BASELINE_HARNESS_PATH}" ] && [ -f "${BASELINE_HARNESS_PATH}" ]; then
+            HARNESS_ARGS+=(--compare "${BASELINE_HARNESS_PATH}")
+            if [ "${FAIL_ON_REGRESSION}" = "true" ]; then
+              HARNESS_ARGS+=(--fail-on-regression)
+            fi
+          fi
+          pnpm bench:agent:harness "${HARNESS_ARGS[@]}"
+
+      - name: Upload release eval gate reports (report.json & pareto.html)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: agent-live-eval-gate-${{ github.run_id }}
+          path: |
+            evals/runs/release-gate/eval-report.json
+            benchmarks/agent-harness/runs/release-gate/report.json
+            benchmarks/agent-harness/runs/release-gate/pareto.html
+          retention-days: 90

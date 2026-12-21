@@ -1,0 +1,84 @@
+{
+  "platform": {
+    "devops": {
+      "prBadgeOpen": "PR 进行中",
+      "prBadgeMerged": "PR 已合并",
+      "prBadgeClosed": "PR 已关闭",
+      "prHeadMoved": "PR 头部提交已变化，请刷新后再审批或合并。",
+      "prWatching": "正在监听 PR 检查与评审",
+      "prGuideTitle": "PR 审阅导览",
+      "prGuideDisabled": "PR 审阅导览已在设置中关闭。",
+      "preflightPassed": "推送前策略预检通过",
+      "preflightFailed": "推送前策略预检未通过",
+      "issueLinked": "已关联 Issue"
+    },
+    "secretVault": {
+      "requestSecretCardTitle": "提供所需凭据",
+      "openSignInPage": "打开登录 / 配置页面",
+      "deliverySecretRef": "一次性内存引用",
+      "deliveryFile": "一次性 0600 临时文件（用后覆写销毁）",
+      "askpassTitle": "系统提权认证请求",
+      "httpProxyTitle": "零明文 HTTP 请求代理",
+      "biometricFallback": "当前环境不支持生物识别，请手动确认。"
+    },
+    "harnessDiagnostics": {
+      "title": "Agent Harness 性能遥测",
+      "subtitle": "零 PII 的单轮瀑布耗时、缓存命中率与瓶颈诊断。",
+      "exportAnonymized": "导出脱敏 NDJSON",
+      "emptyState": "暂无近期 Agent 轮次记录。",
+      "interStepGap": "步间空隙 (P95)",
+      "cacheHitRate": "多步缓存命中率",
+      "warmPoolHitRate": "热池命中率",
+      "toolErrorRate": "工具错误率",
+      "mainLoopLag": "主线程延迟 (P95)",
+      "bottleneckAlert": "触发瓶颈告警阈值"
+    },
+    "syncGovernance": {
+      "conflictDetected": "检测到云同步冲突，已保留本地与云端快照待处理",
+      "resolveKeepLocal": "保留本地",
+      "resolveAcceptRemote": "采用云端",
+      "resolveMerge": "合并更改",
+      "deviceEvictedNotice": "由于设备上限或不活跃，已有设备被移出云同步。",
+      "keyRotated": "云同步加密密钥已完成轮换。",
+      "quotaWarn80": "配额使用已超过 80%",
+      "quotaCritical95": "配额即将耗尽（已用 95%）",
+      "quotaExceeded": "配额已超限"
+    }
+  },
+  "settings": {
+    "diagnostics": {
+      "agentHarness": {
+        "title": "Agent Harness 性能遥测",
+        "description": "零 PII 的单轮瀑布耗时、缓存命中率、热池效率与瓶颈告警诊断。",
+        "refresh": "刷新",
+        "exportNdjson": "导出脱敏 NDJSON",
+        "exportSuccess": "已导出 {count} 条脱敏轮次轨迹。",
+        "exportFailed": "导出轮次轨迹失败：{reason}",
+        "loadFailed": "加载性能诊断数据失败：{reason}",
+        "alertsHeader": "检测到 {count} 项瓶颈告警",
+        "thresholdLabel": "目标 {target}",
+        "executorFilter": "执行器",
+        "allExecutors": "全部",
+        "recentTurnsTitle": "近期轮次",
+        "emptyTurns": "当前筛选条件下暂无近期 Agent 轮次记录。",
+        "waterfallBarLabel": "轮次各阶段瀑布耗时分布",
+        "metrics": {
+          "interStepGapP95": "步间空隙 (P95)",
+          "multiStepCacheHit": "多步缓存命中率",
+          "warmPoolHit": "热池命中率",
+          "toolErrorRate": "工具错误率",
+          "mainLoopLagP95": "主线程延迟 (P95)"
+        },
+        "table": {
+          "executor": "执行器",
+          "turns": "轮次数",
+          "ttftP95": "首字延迟 (P95)",
+          "interStepGapP95": "步间空隙 (P95)",
+          "cacheHit": "缓存命中",
+          "warmPool": "热池命中",
+          "toolError": "工具错误率"
+        }
+      }
+    }
+  }
+}
