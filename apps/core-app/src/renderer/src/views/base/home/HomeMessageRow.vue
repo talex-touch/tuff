@@ -1,9 +1,13 @@
 <script lang="ts" name="HomeMessageRow" setup>
 import { TxAiAssistantTurn, TxAiSandboxUI, formatTokenCount } from '@talex-touch/intelligence-uikit'
-import type { TxAiSpeakState, TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
+import type {
+  OpenUIParseDiagnostic,
+  SandboxUiExportArtifact,
+  TxAiSpeakState,
+  TxAiTurnMetrics
+} from '@talex-touch/intelligence-uikit'
 import { hasWindow } from '@talex-touch/utils/env'
 import {
-  SANDBOX_UI_MAX_SOURCE_CHARS,
   type SandboxUiBridgeHandlers,
   type SandboxUiSpec
 } from '@talex-touch/utils/intelligence/intelligence-ui'
@@ -19,7 +23,14 @@ import { TxVoiceClip } from '@talex-touch/tuffex-ai/voice-clip'
 import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import { computed, inject, nextTick, onBeforeUnmount, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useIntelligenceUiSandbox } from '~/modules/intelligence-ui-sandbox'
+import {
+  isAllowedSandboxLightboxImageSrc,
+  projectSandboxSpecToCoreBoxWidget,
+  sharedCoreBoxPinStore,
+  sharedDivisionBoxDetachController,
+  sharedSandboxStateStore,
+  useIntelligenceUiSandbox
+} from '~/modules/intelligence-ui-sandbox'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import { isAwaitingFirstToken } from './composer/send-state'
@@ -99,6 +110,19 @@ const emit = defineEmits<{
   ): void
   (event: 'annotation-remove', annotationId: string): void
   (event: 'sandbox-ui-expand', payload: { spec: SandboxUiSpec; title: string }): void
+  (
+    event: 'sandbox-ui-dock-canvas',
+    payload: { spec: SandboxUiSpec; title: string; conversationId: string; messageId: string }
+  ): void
+  (
+    event: 'sandbox-ui-detach',
+    payload: { spec: SandboxUiSpec; title: string; sessionId?: string }
+  ): void
+  (
+    event: 'sandbox-ui-pin-corebox',
+    payload: { spec: SandboxUiSpec; title: string; cardId?: string }
+  ): void
+  (event: 'sandbox-ui-export-artifact', artifact: SandboxUiExportArtifact): void
   (event: 'sandbox-ui-image-click', payload: { src: string; alt?: string }): void
 }>()
 
@@ -270,12 +294,6 @@ const resolvedSandboxUiLabels = computed(() =>
   sandboxUiLabels ? unref(sandboxUiLabels) : undefined
 )
 
-// Restrict host lightbox sources strictly to safe local raster `data:image/*` payloads.
-// Remote `http:`/`https:` URLs and `image/svg+xml` are rejected so sandboxed guest frames cannot
-// trigger host-side network requests or bypass the guest CSP (`connect-src 'none'`).
-const DATA_IMAGE_SRC_RE =
-  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon)(?:;charset=[a-zA-Z0-9_-]+)?(?:;base64)?,/i
-
 function isAllowedSandboxImageSrc(src: string): boolean {
   if (typeof src !== 'string') return false
   const trimmed = src.trim()
@@ -284,7 +302,9 @@ function isAllowedSandboxImageSrc(src: string): boolean {
     const code = trimmed.charCodeAt(i)
     if (code <= 0x1f || code === 0x7f) return false
   }
-  return trimmed.length <= SANDBOX_UI_MAX_SOURCE_CHARS && DATA_IMAGE_SRC_RE.test(trimmed)
+  return isAllowedSandboxLightboxImageSrc(trimmed, {
+    sessionId: props.conversationId ?? undefined
+  })
 }
 
 const expandedSandboxUi = ref<{ spec: SandboxUiSpec; title: string } | null>(null)
@@ -336,9 +356,74 @@ function onSandboxUiAskFix(payload: { error: string; spec: SandboxUiSpec }): voi
   handleSandboxUiAskFix?.(payload)
 }
 
+function onOpenUiAskFix(payload: {
+  error: string
+  content: string
+  diagnostics: OpenUIParseDiagnostic[]
+}): void {
+  const summary = payload.error.trim() || 'OpenUI parse/render error'
+  const prompt = `Please fix the OpenUI block error and re-render cleanly:\n${summary}`
+  void Promise.resolve(handleSandboxUiSendPrompt?.(prompt)).catch((err) => {
+    void err
+  })
+}
+
 function onSandboxUiExpand(payload: { spec: SandboxUiSpec; title: string }): void {
   expandedSandboxUi.value = payload
   emit('sandbox-ui-expand', payload)
+}
+
+function onSandboxUiDockCanvas(payload: { spec: SandboxUiSpec; title: string }): void {
+  emit('sandbox-ui-dock-canvas', {
+    ...payload,
+    conversationId: props.conversationId ?? 'default',
+    messageId: props.message.id
+  })
+}
+
+function onSandboxUiDetach(payload: { spec: SandboxUiSpec; title: string }): void {
+  const conversationId = props.conversationId ?? 'default'
+  void sharedDivisionBoxDetachController
+    .detach({
+      origin: 'host',
+      conversationId,
+      messageId: props.message.id,
+      toolCallId: `sandbox-${props.message.id}`,
+      title: payload.title,
+      spec: payload.spec
+    })
+    .then((res) => {
+      emit('sandbox-ui-detach', {
+        ...payload,
+        ...(res.ok ? { sessionId: res.session.sessionId } : {})
+      })
+    })
+}
+
+function onSandboxUiPinCorebox(payload: { spec: SandboxUiSpec; title: string }): void {
+  const conversationId = props.conversationId ?? 'default'
+  const toolCallId = `sandbox-${props.message.id}`
+  const state = sharedSandboxStateStore.get({
+    conversationId,
+    messageId: props.message.id,
+    toolCallId
+  })
+  const body = projectSandboxSpecToCoreBoxWidget(payload.spec, state)
+  const pinned = sharedCoreBoxPinStore.pin({
+    origin: 'host',
+    conversationId,
+    messageId: props.message.id,
+    toolCallId,
+    body
+  })
+  emit('sandbox-ui-pin-corebox', {
+    ...payload,
+    ...(pinned.ok ? { cardId: pinned.card.id } : {})
+  })
+}
+
+function onSandboxUiExportArtifact(artifact: SandboxUiExportArtifact): void {
+  emit('sandbox-ui-export-artifact', artifact)
 }
 
 function onSandboxUiImageClick(payload: { src: string; alt?: string }): void {
@@ -515,7 +600,9 @@ const handoffBoundary = computed(() =>
 )
 
 function copyReply(text: string): void {
-  void navigator.clipboard.writeText(text).catch(() => {})
+  void navigator.clipboard.writeText(text).catch((err) => {
+    void err
+  })
 }
 
 function mcpToolFaceCheck(part: AiToolCallPart): boolean {
@@ -673,7 +760,12 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
         :error="message.status === 'failed' ? errorDisplay(message.error, latest) : undefined"
         @form-submit="submitForm"
         @openui-action="handleOpenUIAction"
+        @openui-ask-fix="onOpenUiAskFix"
         @sandbox-ui-expand="onSandboxUiExpand"
+        @sandbox-ui-dock-canvas="onSandboxUiDockCanvas"
+        @sandbox-ui-detach="onSandboxUiDetach"
+        @sandbox-ui-pin-corebox="onSandboxUiPinCorebox"
+        @sandbox-ui-export-artifact="onSandboxUiExportArtifact"
         @sandbox-ui-ask-fix="onSandboxUiAskFix"
         @sandbox-ui-image-click="onSandboxUiImageClick"
         @form-change="(part, values) => formDrafts.set(part.id, values)"
