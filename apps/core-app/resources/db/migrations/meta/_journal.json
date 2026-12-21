@@ -442,6 +442,13 @@
       "when": 1787788800000,
       "tag": "0062_app_prior_catalog_packs",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1787875200000,
+      "tag": "0063_session_orchestration_v2",
+      "breakpoints": true
     }
   ]
 }

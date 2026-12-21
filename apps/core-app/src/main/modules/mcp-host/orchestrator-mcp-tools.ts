@@ -721,14 +721,165 @@ export interface OrchestrationToolExposureContext {
   includeCrossSessionTools?: boolean
   /** Expose whiteboard tools (`tuff_board_read`, `tuff_board_update`) — hidden by default. */
   includeBoardTools?: boolean
+  /** Expose queue inspection/steering tools (`tuff_session_queue`). */
+  includeQueueTools?: boolean
+  /** Expose interrupt / workflow-stop tools (`tuff_session_interrupt`, `tuff_workflow_stop`). */
+  includeInterruptTools?: boolean
+  /** Expose thread organization & title tools (`tuff_session_organize`, `tuff_session_update`). */
+  includeOrganizeTools?: boolean
+  /** Expose cross-session attachment forwarding (`tuff_session_send_attachments`). */
+  includeAttachmentTools?: boolean
+  /** Expose batch thread creation (`tuff_sessions_create`). */
+  includeBatchTools?: boolean
+  /** Expose worktree inspection & merge tools (`tuff_worktree_status`, `tuff_worktree_list`, `tuff_worktree_merge`). */
+  includeWorktreeTools?: boolean
+  /** Expose persistent scheduling tools (`tuff_schedule_upsert/list/delete/run_now`). */
+  includeScheduleTools?: boolean
+  /** Expose mid-turn user message & pending question tools (`tuff_send_to_user`, `tuff_pending_request`). */
+  includeUserInteractionTools?: boolean
+  /** Expose project lifecycle tools (`tuff_project_read/create/clone/update/delete`). */
+  includeProjectTools?: boolean
+  /** Expose federated environment tools (`tuff_environment_read/links/link/unlink/preferences_update`). */
+  includeEnvironmentTools?: boolean
+  /**
+   * Optional allowlist of external domain IDs registered via {@link registerExternalOrchestrationTools}
+   * (or `true` for all registered external domains). Omitted by default so the 6-core surface stays minimal.
+   */
+  includeExternalDomains?: boolean | readonly string[]
   /** Expose all registered orchestration tool schemas. */
   includeAll?: boolean
 }
 
+export interface ExternalOrchestrationToolRegistration {
+  readonly spec: McpToolDescriptor
+  /**
+   * When true, restricts tool execution to callers with lead/peer exposure context
+   * (`includeCrossSessionTools`, `includeAdvancedSessionTools`, or `includeAll`).
+   */
+  readonly roleRestricted?: boolean
+  readonly execute: (
+    args: Record<string, unknown>,
+    caller: SessionTokenScope,
+    signal: AbortSignal
+  ) => Promise<McpCallOutcome>
+}
+
+interface StoredExternalOrchestrationTool {
+  readonly domainId: string
+  readonly registration: ExternalOrchestrationToolRegistration
+}
+
+const FORBIDDEN_EXTERNAL_TOOL_IDENTITY_PROPS = [
+  'callerSessionId',
+  'callerRunId',
+  'permissionCeiling',
+  'hopDepth',
+  'runGroupId',
+  'parentSessionId',
+  'rootRunGroupId',
+  'ownerSessionId'
+] as const
+
+const EXTERNAL_ORCHESTRATION_TOOLS = new Map<string, StoredExternalOrchestrationTool>()
 const ORCHESTRATION_TOOL_NAME_SET: ReadonlySet<string> = new Set(ORCHESTRATION_MCP_TOOL_NAMES)
 
+/**
+ * Clean extension hook allowing parallel domain modules (Domain 2/3/5) to register
+ * domain-owned MCP orchestration tools with 1-line integration while preserving
+ * strict `additionalProperties: false`, forbidden caller-identity guards, and the
+ * minimal 6-core default surface.
+ */
+export function registerExternalOrchestrationTools(
+  domainId: string,
+  registrations: readonly ExternalOrchestrationToolRegistration[]
+): () => void {
+  const normalizedDomain = domainId.trim()
+  if (!normalizedDomain) {
+    throw new Error('OrchestratorMcpTools: domainId must be a non-empty string')
+  }
+  for (const reg of registrations) {
+    const toolName = reg.spec.name.trim()
+    if (!toolName) {
+      throw new Error(
+        `OrchestratorMcpTools: tool name cannot be empty in domain "${normalizedDomain}"`
+      )
+    }
+    if (toolName === 'tuff_schedule_create' || /approve|extend_budget/i.test(toolName)) {
+      throw new Error(
+        `OrchestratorMcpTools: forbidden tool name "${toolName}" in domain "${normalizedDomain}"`
+      )
+    }
+    if (ORCHESTRATION_TOOL_NAME_SET.has(toolName)) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" collides with a built-in orchestration tool`
+      )
+    }
+    const existing = EXTERNAL_ORCHESTRATION_TOOLS.get(toolName)
+    if (existing && existing.domainId !== normalizedDomain) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" is already registered by domain "${existing.domainId}"`
+      )
+    }
+    const schema = reg.spec.inputSchema
+    if (schema.type !== 'object' || schema.additionalProperties !== false) {
+      throw new Error(
+        `OrchestratorMcpTools: tool "${toolName}" must declare type "object" with additionalProperties: false`
+      )
+    }
+    const props = (schema.properties ?? {}) as Record<string, unknown>
+    for (const forbidden of FORBIDDEN_EXTERNAL_TOOL_IDENTITY_PROPS) {
+      if (Object.hasOwn(props, forbidden)) {
+        throw new Error(
+          `OrchestratorMcpTools: tool "${toolName}" must not expose spoofable identity property "${forbidden}"`
+        )
+      }
+    }
+  }
+
+  for (const reg of registrations) {
+    EXTERNAL_ORCHESTRATION_TOOLS.set(reg.spec.name, {
+      domainId: normalizedDomain,
+      registration: reg
+    })
+  }
+
+  return () => {
+    for (const reg of registrations) {
+      const current = EXTERNAL_ORCHESTRATION_TOOLS.get(reg.spec.name)
+      if (current?.domainId === normalizedDomain) {
+        EXTERNAL_ORCHESTRATION_TOOLS.delete(reg.spec.name)
+      }
+    }
+  }
+}
+
+export function unregisterExternalOrchestrationTools(domainId: string): void {
+  const normalizedDomain = domainId.trim()
+  for (const [toolName, record] of EXTERNAL_ORCHESTRATION_TOOLS.entries()) {
+    if (record.domainId === normalizedDomain) {
+      EXTERNAL_ORCHESTRATION_TOOLS.delete(toolName)
+    }
+  }
+}
+
+export function listRegisteredExternalOrchestrationTools(): readonly McpToolDescriptor[] {
+  return Array.from(EXTERNAL_ORCHESTRATION_TOOLS.values(), (record) => record.registration.spec)
+}
+
+function isExternalDomainIncluded(
+  domainId: string,
+  context?: OrchestrationToolExposureContext | null
+): boolean {
+  if (!context) return false
+  if (context.includeAll === true || context.includeExternalDomains === true) return true
+  if (Array.isArray(context.includeExternalDomains)) {
+    return context.includeExternalDomains.includes(domainId)
+  }
+  return false
+}
+
 export function isOrchestrationMcpTool(name: string): boolean {
-  return ORCHESTRATION_TOOL_NAME_SET.has(name)
+  return ORCHESTRATION_TOOL_NAME_SET.has(name) || EXTERNAL_ORCHESTRATION_TOOLS.has(name)
 }
 
 /**
@@ -742,6 +893,11 @@ export function isOrchestrationToolAuthorizedForContext(
 ): boolean {
   if (!isOrchestrationMcpTool(name)) return false
   if (context?.includeAll === true) return true
+  const external = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
+  if (external) {
+    if (!external.registration.roleRestricted) return true
+    return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+  }
   if (CROSS_SESSION_TOOL_NAME_SET.has(name)) {
     return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
   }
@@ -755,7 +911,7 @@ export function selectOrchestrationMcpToolSpecs(
   context?: OrchestrationToolExposureContext | null
 ): McpToolDescriptor[] {
   if (context?.includeAll === true) {
-    return [...ORCHESTRATION_MCP_TOOL_SPECS]
+    return [...ORCHESTRATION_MCP_TOOL_SPECS, ...listRegisteredExternalOrchestrationTools()]
   }
   const allowed = new Set<string>(ORCHESTRATION_CORE_TOOL_NAMES)
   if (context?.hasOutputSchema) {
@@ -785,7 +941,19 @@ export function selectOrchestrationMcpToolSpecs(
     allowed.add('tuff_board_read')
     allowed.add('tuff_board_update')
   }
-  return ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
+  const builtInSelected = ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
+  const externalSelected: McpToolDescriptor[] = []
+  for (const record of EXTERNAL_ORCHESTRATION_TOOLS.values()) {
+    if (!isExternalDomainIncluded(record.domainId, context)) continue
+    if (
+      record.registration.roleRestricted &&
+      !(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+    ) {
+      continue
+    }
+    externalSelected.push(record.registration.spec)
+  }
+  return [...builtInSelected, ...externalSelected]
 }
 
 export const ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR: McpResourceDescriptor = {
@@ -1639,15 +1807,22 @@ export async function executeOrchestrationMcpTool(
     return { output: `Unknown tool: ${name}`, isError: true }
   }
 
+  const externalRecord = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
+  const needsRoleCheck =
+    ROLE_RESTRICTED_TOOL_NAME_SET.has(name) || externalRecord?.registration.roleRestricted === true
+
   // Enforce the exact same role-based exposure policy on `tools/call` as on `tools/list`
   // so authenticated `worker` tokens cannot invoke lead/peer-only coordination tools directly.
-  if (ROLE_RESTRICTED_TOOL_NAME_SET.has(name)) {
+  if (needsRoleCheck) {
     let exposure: OrchestrationToolExposureContext | undefined
     if (dispatcher.resolveToolExposureContext) {
       try {
         exposure = await dispatcher.resolveToolExposureContext(caller)
-      } catch {
+      } catch (resolveError) {
         exposure = undefined
+        if (resolveError instanceof Error && resolveError.name === 'AbortError') {
+          return formatDispatcherError(name, resolveError)
+        }
       }
     }
     if (!isOrchestrationToolAuthorizedForContext(name, exposure)) {
@@ -1655,6 +1830,18 @@ export async function executeOrchestrationMcpTool(
         output: `${SessionOrchestrationErrorCode.UnauthorizedCaller}: Tool "${name}" requires a lead or peer session role and is not authorized for this caller.`,
         isError: true
       }
+    }
+  }
+
+  if (externalRecord) {
+    try {
+      const outcome = await externalRecord.registration.execute(args, caller, signal)
+      return {
+        output: truncateOrchestratorOutput(outcome.output),
+        isError: outcome.isError
+      }
+    } catch (error) {
+      return formatDispatcherError(name, error)
     }
   }
 

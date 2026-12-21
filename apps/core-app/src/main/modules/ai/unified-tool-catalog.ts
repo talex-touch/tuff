@@ -719,6 +719,82 @@ const SPEC_BY_NAME = new Map<string, UnifiedGatewayToolSpec>(
   UNIFIED_GATEWAY_TOOL_SPECS.map((spec) => [spec.name, spec])
 )
 
+/**
+ * External domain tool entry registered cleanly by parallel domains (e.g. Intelligence UI,
+ * Tuffer/Miko, Platform/DevOps) so `@integrator` can wire them with a 1-line import without
+ * editing core catalog arrays directly.
+ */
+export interface DomainToolEntry {
+  readonly spec: UnifiedGatewayToolSpec
+  readonly definition: ToolDefinition
+}
+
+const DOMAIN_TOOL_ENTRIES = new Map<string, { domainId: string; entry: DomainToolEntry }>()
+
+/**
+ * Registers domain-provided bridged tools into {@link UnifiedToolCatalog}.
+ * Rejects empty domain IDs, vault-owned spoofing, or collisions with built-in gateway tools.
+ */
+export function registerDomainToolEntries(
+  domainId: string,
+  entries: readonly DomainToolEntry[]
+): () => void {
+  const normalizedDomain = domainId.trim()
+  if (!normalizedDomain) {
+    throw new Error('UnifiedToolCatalog: domainId must be a non-empty string')
+  }
+  for (const entry of entries) {
+    const name = entry.spec.name.trim()
+    if (!name || name !== entry.definition.name) {
+      throw new Error(
+        `UnifiedToolCatalog: domain tool spec name "${entry.spec.name}" must match definition name "${entry.definition.name}"`
+      )
+    }
+    if (entry.spec.vaultOwned) {
+      throw new Error(
+        `UnifiedToolCatalog: external domain "${normalizedDomain}" cannot register vaultOwned tool "${name}"`
+      )
+    }
+    if (SPEC_BY_NAME.has(name)) {
+      throw new Error(`UnifiedToolCatalog: tool "${name}" collides with a built-in gateway tool`)
+    }
+    const existing = DOMAIN_TOOL_ENTRIES.get(name)
+    if (existing && existing.domainId !== normalizedDomain) {
+      throw new Error(
+        `UnifiedToolCatalog: tool "${name}" is already registered by domain "${existing.domainId}"`
+      )
+    }
+  }
+  for (const entry of entries) {
+    DOMAIN_TOOL_ENTRIES.set(entry.spec.name, { domainId: normalizedDomain, entry })
+  }
+  return () => {
+    for (const entry of entries) {
+      const current = DOMAIN_TOOL_ENTRIES.get(entry.spec.name)
+      if (current?.domainId === normalizedDomain) {
+        DOMAIN_TOOL_ENTRIES.delete(entry.spec.name)
+      }
+    }
+  }
+}
+
+export function unregisterDomainToolEntries(domainId: string): void {
+  const normalizedDomain = domainId.trim()
+  for (const [name, record] of DOMAIN_TOOL_ENTRIES.entries()) {
+    if (record.domainId === normalizedDomain) {
+      DOMAIN_TOOL_ENTRIES.delete(name)
+    }
+  }
+}
+
+export function listRegisteredDomainToolEntries(): readonly DomainToolEntry[] {
+  return Array.from(DOMAIN_TOOL_ENTRIES.values(), (record) => record.entry)
+}
+
+function resolveGatewaySpec(toolId: string): UnifiedGatewayToolSpec | undefined {
+  return SPEC_BY_NAME.get(toolId) ?? DOMAIN_TOOL_ENTRIES.get(toolId)?.entry.spec
+}
+
 export function stableStringifyToolArgs(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableStringifyToolArgs).join(',')}]`
   if (value && typeof value === 'object') {
@@ -846,7 +922,7 @@ export class UnifiedToolCatalog {
   }
 
   isBridgedGatewayTool(toolId: string): boolean {
-    return SPEC_BY_NAME.has(toolId)
+    return SPEC_BY_NAME.has(toolId) || DOMAIN_TOOL_ENTRIES.has(toolId)
   }
 
   isVaultTool(toolId: string): boolean {
@@ -865,6 +941,11 @@ export class UnifiedToolCatalog {
       }
       if (gatewayRegistry.has(spec.name)) {
         ids.push(spec.name)
+      }
+    }
+    for (const { entry } of DOMAIN_TOOL_ENTRIES.values()) {
+      if (entry.spec.surfaces.includes(surface)) {
+        ids.push(entry.spec.name)
       }
     }
     return ids
@@ -886,7 +967,7 @@ export class UnifiedToolCatalog {
       }
     }
 
-    const spec = SPEC_BY_NAME.get(toolId)
+    const spec = resolveGatewaySpec(toolId)
     if (!spec) return null
     const surface = options.surface ?? 'workspace'
     if (!spec.surfaces.includes(surface)) return null
@@ -900,6 +981,18 @@ export class UnifiedToolCatalog {
         description: spec.description,
         inputSchema: spec.inputSchema,
         risk: spec.risk
+      }
+    }
+
+    const domainEntry = DOMAIN_TOOL_ENTRIES.get(toolId)?.entry
+    if (domainEntry) {
+      return {
+        source: 'tool-gateway',
+        id: domainEntry.spec.name,
+        name: domainEntry.definition.label ?? domainEntry.spec.label,
+        description: domainEntry.definition.description ?? domainEntry.spec.description,
+        inputSchema: domainEntry.definition.inputSchema ?? domainEntry.spec.inputSchema,
+        risk: domainEntry.definition.risk
       }
     }
 
@@ -929,8 +1022,8 @@ export class UnifiedToolCatalog {
       if (seen.has(toolId)) continue
       seen.add(toolId)
 
-      const spec = SPEC_BY_NAME.get(toolId)
-      if (spec && !spec.vaultOwned && !gatewayRegistry) {
+      const spec = resolveGatewaySpec(toolId)
+      if (spec && !spec.vaultOwned && !DOMAIN_TOOL_ENTRIES.has(toolId) && !gatewayRegistry) {
         gatewayRegistry = this.createGatewayRegistry()
       }
 
@@ -1027,7 +1120,7 @@ export class UnifiedToolCatalog {
       return stableFailure('TOOL_EXECUTION_ABORTED')
     }
 
-    const spec = SPEC_BY_NAME.get(toolId)
+    const spec = resolveGatewaySpec(toolId)
     const surface = options.surface ?? 'workspace'
     if (!spec || !spec.surfaces.includes(surface)) {
       return stableFailure('TOOL_NOT_FOUND')
@@ -1052,7 +1145,9 @@ export class UnifiedToolCatalog {
       return await this.executeVaultTool(spec.name, args, context)
     }
 
-    const definition = this.createGatewayRegistry().get(spec.name)
+    const definition =
+      DOMAIN_TOOL_ENTRIES.get(spec.name)?.entry.definition ??
+      this.createGatewayRegistry().get(spec.name)
     if (!definition) {
       return stableFailure('TOOL_NOT_FOUND')
     }
