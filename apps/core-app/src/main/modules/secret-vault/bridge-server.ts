@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
+import type { AskpassRequest, AskpassResponse } from './askpass-broker'
 import { constantTimeEquals } from './crypto-store'
 import {
   isSecretVaultError,
@@ -27,6 +28,7 @@ export interface VaultBridgeHandlers {
   ensure: (input: VaultEnsureInput, signal: AbortSignal) => Promise<VaultEnsureOutput>
   run: (input: VaultRunInput, signal: AbortSignal) => Promise<VaultRunOutput>
   writeEnv: (input: VaultWriteEnvInput, signal: AbortSignal) => Promise<VaultWriteEnvOutput>
+  askpass?: (input: AskpassRequest, signal: AbortSignal) => Promise<AskpassResponse>
 }
 
 export interface VaultBridgeServerOptions {
@@ -159,7 +161,8 @@ export async function startVaultBridgeServer(
       pathname !== '/vault/list' &&
       pathname !== '/vault/ensure' &&
       pathname !== '/vault/run' &&
-      pathname !== '/vault/write-env'
+      pathname !== '/vault/write-env' &&
+      pathname !== '/vault/askpass'
     ) {
       reply(404, { ok: false, errorCode: 'NOT_FOUND' })
       return
@@ -223,6 +226,19 @@ export async function startVaultBridgeServer(
             parsedBody as unknown as VaultRunInput,
             abortController.signal
           )
+          reply(200, { ok: true, data })
+          return
+        }
+        if (pathname === '/vault/askpass') {
+          if (!options.handlers.askpass) {
+            reply(404, { ok: false, errorCode: SecretVaultErrorCode.Disabled })
+            return
+          }
+          const askpassReq = {
+            ...(parsedBody as unknown as AskpassRequest),
+            caller: 'askpass' as const
+          }
+          const data = await options.handlers.askpass(askpassReq, abortController.signal)
           reply(200, { ok: true, data })
           return
         }
