@@ -62,10 +62,14 @@ import {
   orchestrationContextTransfers,
   orchestrationInboxItems,
   orchestrationOutputContracts,
+  orchestrationRunGroupBudgets,
+  orchestrationSchedules,
   orchestrationSessionWorktrees,
   orchestrationTasks,
+  orchestrationWebhookDeliveries,
   projects
 } from '../../db/schema'
+import type { PersistedRunGroupBudgetState } from './budget-guard'
 import { databaseModule } from '../database'
 import {
   redactOrchestrationText,
@@ -595,6 +599,14 @@ export class SessionOrchestrationStore {
 
   setSecretProvider(provider: () => readonly string[]): void {
     this.getSecrets = provider
+  }
+
+  getDatabase(): MainDatabase | null {
+    return this.getDb()
+  }
+
+  runScheduledWrite<T>(label: string, op: () => Promise<T>): Promise<T> {
+    return this.scheduleWrite(label, op)
   }
 
   private requireDb(): MainDatabase {
@@ -2773,6 +2785,79 @@ export class SessionOrchestrationStore {
     })
   }
 
+  // ===========================================================================
+  // orchestration_run_group_budgets (L022 durable RunGroup budget & cost ledger)
+  // ===========================================================================
+
+  async upsertRunGroupBudget(
+    runGroupId: string,
+    state: PersistedRunGroupBudgetState
+  ): Promise<void> {
+    const normalizedId = runGroupId.trim()
+    if (!normalizedId) return
+    const updatedAt =
+      typeof state.updatedAt === 'number' && Number.isFinite(state.updatedAt)
+        ? Math.floor(state.updatedAt)
+        : this.clock.now()
+    await this.scheduleWrite('session-orchestration:upsert-budget', async () => {
+      const db = this.requireDb()
+      await db
+        .insert(orchestrationRunGroupBudgets)
+        .values({
+          runGroupId: normalizedId,
+          epoch: Math.max(0, Math.floor(state.epoch ?? 0)),
+          autoTurnCount: Math.max(0, Math.floor(state.autoTurnsWithoutHuman ?? 0)),
+          pingPongJson: '{}',
+          policyJson: JSON.stringify(state.policy),
+          totalInputTokens: Math.max(0, Math.floor(state.totalInputTokens ?? 0)),
+          totalOutputTokens: Math.max(0, Math.floor(state.totalOutputTokens ?? 0)),
+          estimatedCostUsd: Number(state.estimatedCostUsd ?? 0),
+          maxTokens: state.maxTokens ?? null,
+          maxCostUsd: state.maxCostUsd ?? null,
+          updatedAt
+        })
+        .onConflictDoUpdate({
+          target: orchestrationRunGroupBudgets.runGroupId,
+          set: {
+            epoch: Math.max(0, Math.floor(state.epoch ?? 0)),
+            autoTurnCount: Math.max(0, Math.floor(state.autoTurnsWithoutHuman ?? 0)),
+            policyJson: JSON.stringify(state.policy),
+            totalInputTokens: Math.max(0, Math.floor(state.totalInputTokens ?? 0)),
+            totalOutputTokens: Math.max(0, Math.floor(state.totalOutputTokens ?? 0)),
+            estimatedCostUsd: Number(state.estimatedCostUsd ?? 0),
+            maxTokens: state.maxTokens ?? null,
+            maxCostUsd: state.maxCostUsd ?? null,
+            updatedAt
+          }
+        })
+    })
+  }
+
+  async listRunGroupBudgets(): Promise<Record<string, PersistedRunGroupBudgetState>> {
+    const db = this.requireDb()
+    const rows = await db.select().from(orchestrationRunGroupBudgets)
+    const result: Record<string, PersistedRunGroupBudgetState> = {}
+    for (const row of rows) {
+      const policy = parseJsonSafe<PersistedRunGroupBudgetState['policy'] | null>(
+        row.policyJson,
+        null
+      )
+      if (!policy) continue
+      result[row.runGroupId] = {
+        epoch: row.epoch,
+        autoTurnsWithoutHuman: row.autoTurnCount,
+        policy,
+        totalInputTokens: row.totalInputTokens,
+        totalOutputTokens: row.totalOutputTokens,
+        estimatedCostUsd: row.estimatedCostUsd,
+        maxTokens: row.maxTokens ?? null,
+        maxCostUsd: row.maxCostUsd ?? null,
+        updatedAt: row.updatedAt
+      }
+    }
+    return result
+  }
+
   async clearAllOrchestrationData(): Promise<void> {
     await this.scheduleWrite('session-orchestration:clear-all', async () => {
       const db = this.requireDb()
@@ -2784,6 +2869,9 @@ export class SessionOrchestrationStore {
         await tx.delete(orchestrationContextTransfers)
         await tx.delete(orchestrationSessionWorktrees)
         await tx.delete(orchestrationOutputContracts)
+        await tx.delete(orchestrationRunGroupBudgets)
+        await tx.delete(orchestrationSchedules)
+        await tx.delete(orchestrationWebhookDeliveries)
       })
     })
   }

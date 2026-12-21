@@ -1210,6 +1210,22 @@ export function wireSessionOrchestrationRuntime(
         )
         const session = await sessionOrchestration.store.getSessionRecord(caller.callerSessionId)
         const includeCrossSessionTools = session?.role === 'lead' || session?.role === 'peer'
+        // L020: Dynamically expose peer board tools only when >= 2 active tasks exist in the
+        // runGroup OR when board cards have already been posted for that scope, keeping the
+        // single-task default strictly at 6 core tools.
+        const boardScopeId = session?.rootRunGroupId ?? activeTask?.runGroupId ?? null
+        let includeBoardTools = false
+        if (boardScopeId) {
+          const [groupActiveTasks, groupBoardItems] = await Promise.all([
+            sessionOrchestration.store.listTasks({
+              runGroupId: boardScopeId,
+              statuses: ['pending', 'ready', 'dispatched', 'waiting_human'],
+              limit: 2
+            }),
+            sessionOrchestration.store.listBoardItems({ scopeId: boardScopeId })
+          ])
+          includeBoardTools = groupActiveTasks.length >= 2 || groupBoardItems.length > 0
+        }
         return {
           hasOutputSchema: Boolean(activeTask?.outputSchema),
           hasPendingChildQuestions,
@@ -1217,7 +1233,7 @@ export function wireSessionOrchestrationRuntime(
           includeArtifacts,
           includeAdvancedSessionTools: session?.role === 'lead' || session?.role === 'peer',
           includeCrossSessionTools,
-          includeBoardTools: false
+          includeBoardTools
         }
       } catch {
         return {}

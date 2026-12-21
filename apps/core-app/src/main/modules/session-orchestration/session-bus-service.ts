@@ -15,6 +15,7 @@ import {
   SESSION_PERMISSION_LEVELS,
   SessionOrchestrationErrorCode,
   type OrchestrationAttachmentRef,
+  type OrchestrationBoardItem,
   type OrchestrationConfigureSessionRequest,
   type OrchestrationConfigureSessionResult,
   type OrchestrationBoardUpdatedPayload,
@@ -1061,6 +1062,7 @@ export class SessionBusService {
     { address?: string; mode?: string; handedOffAt: number }
   >()
   private readonly waiters = new Set<() => void>()
+  private hasParkedWakeupsProbe?: (sessionId: string) => boolean
   private handoffRevision = 0
 
   private getSummaryRevision(): number {
@@ -1112,6 +1114,47 @@ export class SessionBusService {
 
   setEnabledProvider(provider: () => boolean): void {
     this.isEnabledFn = provider
+  }
+
+  setHasParkedWakeupsProbe(probe: ((sessionId: string) => boolean) | undefined): void {
+    this.hasParkedWakeupsProbe = probe
+  }
+
+  notifyWaiters(): void {
+    for (const wake of this.waiters) wake()
+  }
+
+  /**
+   * Recursively counts non-terminal descendant tasks spawned by `rootSessionId` or any of its
+   * child sessions (`Lead -> Mid -> Leaf`) for `waitSession({ untilDelegatedWorkSettled: true })` (L019).
+   */
+  async countPendingDescendantTasks(rootSessionId: string): Promise<number> {
+    const visited = new Set<string>([rootSessionId])
+    const queue: string[] = [rootSessionId]
+    let pendingCount = 0
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      const children = await this.store.listTasks({
+        parentSessionId: current,
+        limit: 200
+      })
+      for (const task of children) {
+        if (
+          task.status !== 'completed' &&
+          task.status !== 'failed' &&
+          task.status !== 'cancelled'
+        ) {
+          pendingCount += 1
+        }
+        if (task.childSessionId && !visited.has(task.childSessionId)) {
+          visited.add(task.childSessionId)
+          queue.push(task.childSessionId)
+        }
+      }
+    }
+
+    return pendingCount
   }
 
   getSessionCwd(sessionId: string): string | null {
@@ -3271,7 +3314,13 @@ export class SessionBusService {
       const liveRunId = latest?.activeRunId ?? null
       if (liveRunId && this.adapter.isRunActive?.(liveRunId, sessionId)) return true
       if (await isQueued()) return true
-      return Boolean(latest?.state === 'working')
+      if (latest?.state === 'working') return true
+      if (request.untilDelegatedWorkSettled === true) {
+        const pendingDescendants = await awaitWithAbort(this.countPendingDescendantTasks(sessionId))
+        if (pendingDescendants > 0) return true
+        if (this.hasParkedWakeupsProbe?.(sessionId)) return true
+      }
+      return false
     }
 
     throwIfAborted()
@@ -3333,6 +3382,14 @@ export class SessionBusService {
     const structuredOutput = output?.accepted
       ? redactOrchestrationValue(output.output, this.getSecrets()).value
       : null
+    const delegatedPendingCount =
+      request.untilDelegatedWorkSettled === true
+        ? await awaitWithAbort(this.countPendingDescendantTasks(sessionId))
+        : undefined
+    const childTasksForResult = await awaitWithAbort(
+      this.store.listTasks({ childSessionId: sessionId, limit: 1 })
+    )
+    const latestChildTask = childTasksForResult[0] ?? null
     throwIfAborted()
     return {
       settled,
@@ -3340,6 +3397,16 @@ export class SessionBusService {
       runId: reportedRunId,
       latestAssistantSummary,
       structuredOutput,
+      resultRun: {
+        runId: reportedRunId,
+        sessionId,
+        state: effectiveState,
+        summary: latestAssistantSummary,
+        structuredOutput,
+        artifactIds: latestChildTask ? [...latestChildTask.artifactIds] : [],
+        completedAt: latestChildTask?.completedAt ?? (settled ? latest.updatedAt : null)
+      },
+      ...(delegatedPendingCount !== undefined ? { delegatedPendingCount } : {}),
       next: waitingHuman
         ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
         : settled
@@ -4775,9 +4842,120 @@ export class SessionBusService {
         reason = 'released'
       }
       this.emitBoardUpdated(result.item, reason)
+      await this.triggerPeerBoardWakeups(caller, result.item).catch(() => undefined)
     }
 
     return result
+  }
+
+  /**
+   * L020: Peer-to-peer reactive board wakeup when a card names unblocked session IDs or
+   * `@sess_...` mentions in its summary, strictly guarded by `pingPongGuard` and `auto_turns` budget.
+   */
+  private async triggerPeerBoardWakeups(
+    caller: OrchestrationCallerContext,
+    item: OrchestrationBoardItem
+  ): Promise<void> {
+    const candidateIds = new Set<string>()
+    for (const rawId of item.unblocks) {
+      const trimmed = rawId.trim()
+      if (trimmed) candidateIds.add(trimmed)
+    }
+    const mentionRegex = /@(sess_[a-zA-Z0-9_-]+)/g
+    let match: RegExpExecArray | null = mentionRegex.exec(item.summary)
+    while (match) {
+      if (match[1]) candidateIds.add(match[1])
+      match = mentionRegex.exec(item.summary)
+    }
+    if (candidateIds.size === 0) return
+
+    const senderSessionId = item.ownerSessionId ?? caller.sessionId ?? null
+    const senderRecord = senderSessionId ? await this.store.getSessionRecord(senderSessionId) : null
+    const senderEnv = senderRecord?.environmentId ?? caller.environmentId ?? 'local'
+    const hasProgress = item.status === 'completed' || item.artifactIds.length > 0
+
+    for (const peerSessionId of candidateIds) {
+      if (senderSessionId && peerSessionId === senderSessionId) continue
+      const peer = await this.store.getSessionRecord(peerSessionId)
+      if (!peer) continue
+      if (peer.environmentId !== senderEnv) continue
+
+      const runGroupId =
+        peer.rootRunGroupId ?? senderRecord?.rootRunGroupId ?? caller.runGroupId ?? item.scopeId
+      if (
+        senderRecord?.rootRunGroupId &&
+        peer.rootRunGroupId &&
+        senderRecord.rootRunGroupId !== peer.rootRunGroupId &&
+        peer.sessionId !== senderRecord.parentSessionId &&
+        peer.parentSessionId !== senderRecord.sessionId
+      ) {
+        continue
+      }
+
+      if (senderSessionId) {
+        const pingCheck = this.budgetGuard.checkAndRecordSessionExchange({
+          runGroupId,
+          fromSessionId: senderSessionId,
+          toSessionId: peer.sessionId,
+          hasProgress
+        })
+        if (!pingCheck.allowed) {
+          await this.humanInbox.createBudgetEscalation({
+            sessionId: senderSessionId,
+            payload: {
+              runGroupId,
+              reason: 'ping_pong',
+              currentCount: pingCheck.currentCount,
+              limit: pingCheck.limit,
+              summary: pingCheck.message ?? 'Peer board wakeup ping-pong loop detected'
+            }
+          })
+          continue
+        }
+      }
+
+      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+        sessionId: peer.sessionId,
+        summary: `Peer board wakeup for '${peer.sessionId}' on card '${item.key}'`
+      })
+      if (!turnCheck.allowed) {
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: peer.sessionId,
+          payload: {
+            runGroupId,
+            reason: turnCheck.reason ?? 'auto_turns',
+            currentCount: turnCheck.currentCount,
+            limit: turnCheck.limit,
+            summary: turnCheck.message ?? 'Automated turn budget exceeded on peer board wakeup'
+          }
+        })
+        continue
+      }
+
+      const redactedSummary = redactOrchestrationText(item.summary, this.getSecrets()).text
+      const wakeupPrompt = [
+        '[Orchestration Peer Board Update]',
+        JSON.stringify(
+          {
+            scopeId: item.scopeId,
+            key: item.key,
+            status: item.status,
+            ownerSessionId: item.ownerSessionId,
+            summary: redactedSummary,
+            artifactIds: item.artifactIds
+          },
+          null,
+          2
+        )
+      ].join('\n')
+
+      await this.dispatchControlPlaneContinuation({
+        targetSessionId: peer.sessionId,
+        runGroupId,
+        prompt: wakeupPrompt,
+        dispatchKind: 'continuation_wakeup'
+      })
+    }
   }
 
   // ===========================================================================

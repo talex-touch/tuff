@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { MaybePromise, ModuleInitContext } from '@talex-touch/utils'
 import type { HandlerContext } from '@talex-touch/utils/transport/main'
@@ -46,6 +46,7 @@ import {
   type OrchestrationClock
 } from './errors'
 import { HumanInboxService } from './human-inbox-service'
+import { OrchestrationSchedulerService } from './orchestration-scheduler'
 import { generateOrchestrationSkillDoc } from './orchestration-skill-doc'
 import {
   createUnwiredSessionExecutionAdapter,
@@ -57,15 +58,19 @@ import {
   type SessionOrchestrationStoreOptions
 } from './session-orchestration-store'
 import { TaskDagEngine } from './task-dag-engine'
+import { WebhookTriggerService } from './webhook-trigger-service'
 
 export * from './artifact-store'
 export * from './budget-guard'
 export * from './errors'
 export * from './human-inbox-service'
+export * from './orchestration-scheduler'
 export * from './orchestration-skill-doc'
 export * from './session-bus-service'
 export * from './session-orchestration-store'
 export * from './task-dag-engine'
+export * from './verifier-pipeline'
+export * from './webhook-trigger-service'
 
 const orchLog = createLogger('session-orchestration')
 
@@ -79,10 +84,15 @@ export interface OrchestrationStartupReconcileDeps {
     runId: string
   ) => Promise<{ status: string; output?: string | null; error?: string | null } | null>
   isLiveConfirmation?: (confirmationId: string) => boolean
+  reapOrphanWorktrees?: (options: {
+    activeRunIds: Set<string>
+    force?: boolean
+  }) => Promise<{ removedPaths: string[]; preservedDirtyPaths: string[] }>
 }
 
 export interface OrchestrationStartupReconcileResult {
   recoveredCompletedTaskIds: string[]
+  autoReplayedTaskIds: string[]
   interruptedTaskIds: string[]
   expiredPermissionInboxIds: string[]
   reconciledWaitingTaskIds: string[]
@@ -157,6 +167,8 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   readonly humanInbox: HumanInboxService
   readonly sessionBus: SessionBusService
   readonly taskDag: TaskDagEngine
+  readonly scheduler: OrchestrationSchedulerService
+  readonly webhookService: WebhookTriggerService
 
   private disposers: Array<() => void> = []
   private readonly taskUpdatedListeners = new Set<
@@ -261,6 +273,26 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       clock
     })
 
+    this.sessionBus.setHasParkedWakeupsProbe((sessionId) =>
+      this.taskDag.hasParkedWakeups(sessionId)
+    )
+
+    this.scheduler = new OrchestrationSchedulerService({
+      getDb: () => this.store.getDatabase(),
+      scheduleWrite: (label, op) => this.store.runScheduledWrite(label, op),
+      sessionBus: this.sessionBus,
+      clock,
+      getSecrets
+    })
+
+    this.webhookService = new WebhookTriggerService({
+      getDb: () => this.store.getDatabase(),
+      scheduleWrite: (label, op) => this.store.runScheduledWrite(label, op),
+      scheduler: this.scheduler,
+      clock,
+      getSecrets
+    })
+
     this.wireInternalHooks()
   }
 
@@ -273,27 +305,34 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     }
   }
 
+  /**
+   * L022: Persists RunGroup loop & token/cost budgets durably into SQLite
+   * `orchestration_run_group_budgets` via the serialized DB write lane (replaces `.budget-epochs.json`).
+   */
   private schedulePersistBudgetState(
     runGroupId: string,
     snapshot: PersistedRunGroupBudgetState
   ): void {
     this.persistedBudgetMap[runGroupId] = snapshot
-    const targetPath = this.resolveBudgetStatePath()
-    if (!targetPath || this.destroyed) return
-    const serialized = JSON.stringify(this.persistedBudgetMap)
+    if (this.destroyed) return
     this.budgetPersistQueue = this.budgetPersistQueue
       .then(async () => {
         if (this.destroyed) return
-        const dir = join(targetPath, '..')
-        await mkdir(dir, { recursive: true })
-        const tmpPath = `${targetPath}.tmp`
-        await writeFile(tmpPath, serialized, 'utf8')
-        await rename(tmpPath, targetPath)
+        if (!this.store.getDatabase()) return
+        await this.store.upsertRunGroupBudget(runGroupId, snapshot)
       })
       .catch(() => undefined)
   }
 
   private async loadPersistedBudgetState(): Promise<Record<string, PersistedRunGroupBudgetState>> {
+    try {
+      const fromSql = await this.store.listRunGroupBudgets()
+      if (Object.keys(fromSql).length > 0) {
+        return fromSql
+      }
+    } catch {
+      // Fall through to legacy JSON migration read if SQLite table unavailable.
+    }
     const targetPath = this.resolveBudgetStatePath()
     if (!targetPath) return {}
     try {
@@ -318,6 +357,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
 
     this.taskDag.setHooks({
       onTaskUpdated: (payload) => {
+        this.sessionBus.notifyWaiters()
         for (const listener of this.taskUpdatedListeners) {
           try {
             listener(payload)
@@ -518,6 +558,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   ): Promise<OrchestrationStartupReconcileResult> {
     const result: OrchestrationStartupReconcileResult = {
       recoveredCompletedTaskIds: [],
+      autoReplayedTaskIds: [],
       interruptedTaskIds: [],
       expiredPermissionInboxIds: [],
       reconciledWaitingTaskIds: [],
@@ -647,6 +688,39 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
         }
       }
 
+      // L022: Explicit `auto_replay_once` recovery policy replays idempotent read-only/review
+      // tasks once across restart; mutating (`workspace-write`/`full`) or `fail_closed` tasks
+      // strictly fail closed with `ORCHESTRATION_INTERRUPTED_ON_RESTART`.
+      if (task.recoveryPolicy === 'auto_replay_once' && task.attemptCount <= 1) {
+        const childSession = task.childSessionId
+          ? await this.store.getSessionRecord(task.childSessionId)
+          : null
+        const parentSession = await this.store.getSessionRecord(task.parentSessionId)
+        const effectiveCeiling =
+          childSession?.permissionCeiling ?? parentSession?.permissionCeiling ?? 'workspace-write'
+        const isIdempotentCeiling =
+          effectiveCeiling === 'read-only' || effectiveCeiling === 'review'
+        if (isIdempotentCeiling) {
+          const replayed = await this.store
+            .transitionTaskAtomic(
+              task.id,
+              ['dispatched'],
+              { status: 'ready', latestRunId: null },
+              { expectedAttemptCount: task.attemptCount }
+            )
+            .catch(() => ({ updated: false, task: null }))
+          if (replayed.updated && replayed.task) {
+            result.autoReplayedTaskIds.push(task.id)
+            if (this.isEnabled()) {
+              await this.taskDag
+                .tryDispatchReadyTasks(task.parentSessionId, task.runGroupId)
+                .catch(() => undefined)
+            }
+            continue
+          }
+        }
+      }
+
       const failReason = persistedRun?.error
         ? `ORCHESTRATION_INTERRUPTED_ON_RESTART: ${persistedRun.error}`
         : 'ORCHESTRATION_INTERRUPTED_ON_RESTART: Worker execution was interrupted by application restart'
@@ -679,10 +753,31 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       }
     }
 
-    // Replay any terminal awaited waves that were deferred while disabled or after a prior
-    // transient workspace admission rejection.
+    // Replay any terminal awaited waves and arm single next-fire schedule timer if enabled.
     if (this.isEnabled()) {
       await this.taskDag.replayPendingWakeups().catch(() => undefined)
+      await this.scheduler.recoverOnStartup().catch(() => undefined)
+    }
+
+    // L022: Schedule deferred non-blocking orphan worktree cleanup (clean-only, force=false).
+    if (deps.reapOrphanWorktrees) {
+      const remainingActiveTasks = await this.store.listTasks({
+        statuses: ['dispatched', 'waiting_human'],
+        unbounded: true
+      })
+      const activeRunIds = new Set<string>()
+      for (const t of remainingActiveTasks) {
+        if (t.latestRunId) activeRunIds.add(t.latestRunId)
+      }
+      const reapFn = deps.reapOrphanWorktrees
+      setImmediate(() => {
+        if (this.destroyed) return
+        void reapFn({ activeRunIds, force: false }).catch((error) => {
+          orchLog.warn('Deferred orphan worktree reap failed', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+        })
+      })
     }
 
     return result
@@ -873,6 +968,7 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
 
   onDestroy(): MaybePromise<void> {
     this.destroyed = true
+    this.scheduler.dispose()
     if (this.deferredMaintenanceHandle) {
       clearImmediate(this.deferredMaintenanceHandle)
       this.deferredMaintenanceHandle = null
