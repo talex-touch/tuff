@@ -70,6 +70,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit -p tsconfig.build.json",
     "publish": "pnpm publish --access public",
     "prepublishOnly": "pnpm run build"
   },
@@ -186,6 +187,11 @@
         "types": "./dist/intelligence/index.d.mts",
         "import": "./dist/intelligence/index.mjs",
         "default": "./dist/intelligence/index.mjs"
+      },
+      "./intelligence/intelligence-ui": {
+        "types": "./dist/intelligence/intelligence-ui/index.d.mts",
+        "import": "./dist/intelligence/intelligence-ui/index.mjs",
+        "default": "./dist/intelligence/intelligence-ui/index.mjs"
       },
       "./launcher-import": {
         "types": "./dist/launcher-import/index.d.mts",
