@@ -32,8 +32,11 @@ import {
   type OrchestrationListSessionsRequest,
   type OrchestrationListSessionsResult,
   type OrchestrationListProjectsResult,
+  type OrchestrationMultiRepoWorktreeDiffResult,
   type OrchestrationOrganizeSessionRequest,
   type OrchestrationOrganizeSessionResult,
+  type OrchestrationProjectConfigRecord,
+  type OrchestrationProjectScript,
   type OrchestrationQueueItemView,
   type OrchestrationQueueRequest,
   type OrchestrationQueueResult,
@@ -67,11 +70,20 @@ import {
   type OrchestrationUpdateBoardRequest,
   type OrchestrationUpdateBoardResult,
   type OrchestrationUpstreamTaskResult,
+  type OrchestrationWorkspaceStrategy,
   type OrchestrationWorktreeChangedFile,
   type OrchestrationWorktreeDiffSummary,
   type OrchestrationWorktreeHandoffRequest,
   type OrchestrationWorktreeHandoffResult,
+  type OrchestrationWorktreeListRequest,
+  type OrchestrationWorktreeListResult,
+  type OrchestrationWorktreeMergeRequest,
+  type OrchestrationWorktreeMergeResult,
+  type OrchestrationWorktreeRevertRequest,
+  type OrchestrationWorktreeRevertResult,
   type OrchestrationWorktreeSpec,
+  type OrchestrationWorktreeStatusRequest,
+  type OrchestrationWorktreeStatusResult,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
 import {
@@ -81,7 +93,13 @@ import {
   resolveCliRuntimeProviderForProfile
 } from '../ai/cli-runtime/driver-resolver'
 import { markSchedulerProfileAuthority } from '../ai/intelligence-invoke-purpose'
-import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
+import {
+  type GitWorktreeManager,
+  gitWorktreeManager,
+  isGitWorktreeError,
+  type MergeWorktreeBackResult,
+  type RunWorktreeSetupResult
+} from '../ai/worktree'
 import type { OrchestrationBudgetGuard } from './budget-guard'
 import {
   redactOrchestrationText,
@@ -94,6 +112,7 @@ import {
   type OrchestrationClock
 } from './errors'
 import type { HumanInboxService } from './human-inbox-service'
+import { MultiRepoWorktreeCoordinator, resolveTargetMultiRepoList } from './multi-repo-worktree'
 import { ORCHESTRATION_GUIDE_SUMMARY } from './orchestration-skill-doc'
 import type {
   SessionOrchestrationStore,
@@ -145,6 +164,7 @@ export interface SessionWorktreeAcquisition {
   worktreeId: string
   worktreePath: string
   branch: string
+  startedFromOrigin?: boolean
 }
 
 export interface SessionScheduleRecord {
@@ -179,7 +199,52 @@ export interface SessionExecutionAdapter {
     repoRoot: string
     baseRef?: string
     slug?: string
+    startFromOrigin?: boolean
+    failIfOriginUnavailable?: boolean
   }) => Promise<SessionWorktreeAcquisition>
+  attachExistingWorktree?: (options: {
+    sessionId: string
+    runId?: string
+    repoRoot: string
+    worktreePath: string
+  }) => Promise<SessionWorktreeAcquisition>
+  inspectWorktreeStatus?: (worktreeId: string) => Promise<{
+    worktreeId: string
+    worktreePath: string
+    branch: string | null
+    projectRoot: string | null
+    dirty: boolean
+    ahead: number
+    behind: number
+  } | null>
+  listWorktreesAndBranches?: (
+    repoRoot: string,
+    options?: {
+      query?: string
+      refKind?: 'all' | 'local' | 'remote'
+      includeMatchingRemoteRefs?: boolean
+      cursor?: string
+      limit?: number
+      ownerByWorktreeId?: ReadonlyMap<string, string>
+    }
+  ) => Promise<OrchestrationWorktreeListResult>
+  runWorktreeSetupScripts?: (
+    worktreePath: string,
+    scripts: readonly OrchestrationProjectScript[]
+  ) => Promise<RunWorktreeSetupResult>
+  mergeWorktreeBack?: (options: {
+    worktreeId: string
+    targetBranch?: string
+    strategy: 'ff-only' | 'squash' | 'merge' | 'cherry-pick'
+    dryRun?: boolean
+    cleanupWorktree?: boolean
+  }) => Promise<MergeWorktreeBackResult>
+  revertWorktreeMerge?: (
+    repoRoot: string,
+    preMergeHead: string
+  ) => Promise<OrchestrationWorktreeRevertResult>
+  getProjectConfig?: (projectId: string) => Promise<OrchestrationProjectConfigRecord | null>
+  getDefaultStartFromOrigin?: (environmentId?: string) => Promise<boolean>
   releaseWorktreeIfClean?: (worktreeId: string) => Promise<{ removed: boolean; dirty: boolean }>
   getWorktreeInfo?: (
     worktreeId: string
@@ -257,6 +322,8 @@ export interface SessionBusServiceOptions {
   maxSearchCandidateScan?: number
   /** Optional managed base directory for `scratch: true` workspaces. */
   scratchBaseDir?: string
+  /** Optional GitWorktreeManager instance override (defaults to singleton `gitWorktreeManager`). */
+  worktreeManager?: GitWorktreeManager
 }
 
 const MAX_QUEUE_READ_CHARS = 16_000
@@ -513,12 +580,21 @@ export function createDefaultSessionExecutionAdapter(
           conversationId: options.sessionId,
           repoRoot: options.repoRoot,
           ...(options.baseRef ? { baseRef: options.baseRef } : {}),
-          ...(options.slug ? { branchPrefix: `tuff/${options.slug}` } : {})
+          ...(options.slug ? { branchPrefix: `tuff/${options.slug}` } : {}),
+          ...(options.startFromOrigin !== undefined
+            ? { startFromOrigin: options.startFromOrigin }
+            : {}),
+          ...(options.failIfOriginUnavailable !== undefined
+            ? { failIfOriginUnavailable: options.failIfOriginUnavailable }
+            : {})
         })
         return {
           worktreeId: lease.worktreeId,
           worktreePath: lease.worktreePath,
-          branch: lease.branchName ?? lease.baseRef
+          branch: lease.branchName ?? lease.baseRef,
+          ...(lease.startedFromOrigin !== undefined
+            ? { startedFromOrigin: lease.startedFromOrigin }
+            : {})
         }
       } catch (error) {
         const message = isGitWorktreeError(error)
@@ -528,6 +604,58 @@ export function createDefaultSessionExecutionAdapter(
             : String(error)
         throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
       }
+    },
+    async attachExistingWorktree(options) {
+      try {
+        const lease = await gitWorktreeManager.attachExistingWorktree({
+          runId: options.runId ?? `orch_${randomUUID()}`,
+          conversationId: options.sessionId,
+          repoRoot: options.repoRoot,
+          worktreePath: options.worktreePath
+        })
+        return {
+          worktreeId: lease.worktreeId,
+          worktreePath: lease.worktreePath,
+          branch: lease.branchName ?? lease.baseRef,
+          startedFromOrigin: false
+        }
+      } catch (error) {
+        const message = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
+      }
+    },
+    async inspectWorktreeStatus(worktreeId) {
+      try {
+        const lease = gitWorktreeManager.getLease(worktreeId)
+        const status = await gitWorktreeManager.inspectWorktree(worktreeId)
+        return {
+          worktreeId: status.worktreeId,
+          worktreePath: status.worktreePath,
+          branch: status.branchName,
+          projectRoot: lease?.repoRoot ?? null,
+          dirty: status.dirty,
+          ahead: status.ahead,
+          behind: status.behind
+        }
+      } catch {
+        return null
+      }
+    },
+    async listWorktreesAndBranches(repoRoot, options) {
+      return await gitWorktreeManager.listWorkspaceBranchesAndWorktrees(repoRoot, options)
+    },
+    async runWorktreeSetupScripts(worktreePath, scripts) {
+      return await gitWorktreeManager.runWorktreeSetupScripts(worktreePath, scripts)
+    },
+    async mergeWorktreeBack(options) {
+      return await gitWorktreeManager.mergeWorktreeBack(options)
+    },
+    async revertWorktreeMerge(repoRoot, preMergeHead) {
+      return await gitWorktreeManager.revertWorktreeMerge(repoRoot, preMergeHead)
     },
     async releaseWorktreeIfClean(worktreeId) {
       try {
@@ -702,19 +830,56 @@ function validateAndComputeNextCronRun(cron: string, fromMs: number): number | n
   return null
 }
 
-function parseWorktreeSpec(spec: OrchestrationWorktreeSpec | undefined): {
-  enabled: boolean
+interface ResolvedWorkspaceStrategy {
+  type: 'root' | 'existing_worktree' | 'worktree'
   baseRef?: string
   slug?: string
-} {
-  if (!spec) return { enabled: false }
-  if (spec === true) return { enabled: true }
+  worktreePath?: string
+  startFromOrigin?: boolean
+  runSetupScript: boolean
+  repositories?: string[]
+}
+
+function resolveWorkspaceStrategy(
+  spec: OrchestrationWorktreeSpec | undefined,
+  strategy: OrchestrationWorkspaceStrategy | undefined
+): ResolvedWorkspaceStrategy {
+  if (strategy) {
+    return {
+      type: strategy.type,
+      ...(strategy.baseRef?.trim() ? { baseRef: strategy.baseRef.trim() } : {}),
+      ...(strategy.branch?.trim() ? { slug: strategy.branch.trim() } : {}),
+      ...(strategy.worktreePath?.trim() ? { worktreePath: strategy.worktreePath.trim() } : {}),
+      ...(strategy.startFromOrigin !== undefined
+        ? { startFromOrigin: strategy.startFromOrigin }
+        : {}),
+      runSetupScript: strategy.runSetupScript !== false,
+      ...(Array.isArray(strategy.repositories) && strategy.repositories.length > 0
+        ? { repositories: strategy.repositories }
+        : {})
+    }
+  }
+  if (!spec) {
+    return { type: 'root', runSetupScript: true }
+  }
+  if (spec === true) {
+    return { type: 'worktree', runSetupScript: true }
+  }
+  const type = spec.type ?? 'worktree'
   return {
-    enabled: true,
+    type,
     ...(typeof spec.baseRef === 'string' && spec.baseRef.trim()
       ? { baseRef: spec.baseRef.trim() }
       : {}),
-    ...(typeof spec.slug === 'string' && spec.slug.trim() ? { slug: spec.slug.trim() } : {})
+    ...(typeof spec.slug === 'string' && spec.slug.trim() ? { slug: spec.slug.trim() } : {}),
+    ...(typeof spec.worktreePath === 'string' && spec.worktreePath.trim()
+      ? { worktreePath: spec.worktreePath.trim() }
+      : {}),
+    ...(spec.startFromOrigin !== undefined ? { startFromOrigin: spec.startFromOrigin } : {}),
+    runSetupScript: spec.runSetupScript !== false,
+    ...(Array.isArray(spec.repositories) && spec.repositories.length > 0
+      ? { repositories: spec.repositories }
+      : {})
   }
 }
 
@@ -802,6 +967,7 @@ export class SessionBusService {
   private readonly interruptIdempotency = new Map<string, OrchestrationInterruptSessionResult>()
   private readonly sendIdempotency = new Map<string, OrchestrationSendSessionResult>()
   private readonly scratchBaseDir: string
+  private readonly multiRepoCoordinator: MultiRepoWorktreeCoordinator
   private readonly pendingOutputSchemas = new Map<string, PendingOutputExpectation>()
   private readonly acceptedOutputByRunId = new Map<string, { sessionId: string; output: unknown }>()
   private readonly latestSessionOutput = new Map<
@@ -847,6 +1013,11 @@ export class SessionBusService {
         : DEFAULT_MAX_SEARCH_CANDIDATE_SCAN
     this.scratchBaseDir =
       options.scratchBaseDir?.trim() || path.join(os.tmpdir(), 'tuff-scratch-workspaces')
+    this.multiRepoCoordinator = new MultiRepoWorktreeCoordinator({
+      store: this.store,
+      worktreeManager: options.worktreeManager ?? gitWorktreeManager,
+      getSecrets: () => this.getSecrets()
+    })
   }
 
   setAdapter(adapter: SessionExecutionAdapter): void {
@@ -1441,8 +1612,9 @@ export class SessionBusService {
     let worktreeBranch: string | null = null
     let scratchDir: string | null = null
 
-    const worktreeSpec = parseWorktreeSpec(request.worktree)
-    const requestsWorktree = worktreeSpec.enabled || request.workspaceStrategy?.type === 'worktree'
+    const resolvedStrategy = resolveWorkspaceStrategy(request.worktree, request.workspaceStrategy)
+    const requestsWorktree =
+      resolvedStrategy.type === 'worktree' || resolvedStrategy.type === 'existing_worktree'
     if (request.scratch === true) {
       if (request.projectId || requestsWorktree) {
         throw new SessionOrchestrationError(
@@ -1453,31 +1625,118 @@ export class SessionBusService {
       scratchDir = await this.allocateScratchDirectory(sessionId)
     }
 
-    if (worktreeSpec.enabled) {
-      if (!this.adapter.acquireWorktree) {
+    let startedFromOrigin: boolean | undefined
+    let setupArtifactId: string | null = null
+    let multiRepoPromptSuffix = ''
+
+    const projectConfig = request.projectId
+      ? ((await this.adapter.getProjectConfig?.(request.projectId)) ?? null)
+      : null
+
+    if (resolvedStrategy.type === 'existing_worktree') {
+      if (!this.adapter.attachExistingWorktree) {
         throw new SessionOrchestrationError(
           SessionOrchestrationErrorCode.WorktreeError,
-          'Worktree acquisition is not supported by the active execution adapter'
+          'Attaching an existing worktree is not supported by the active execution adapter'
         )
       }
-      const repoRoot = request.cwd?.trim()
-      if (!repoRoot) {
+      const repoRoot = request.cwd?.trim() || projectConfig?.rootPath
+      const existingWtPath = resolvedStrategy.worktreePath?.trim()
+      if (!repoRoot || !existingWtPath) {
         throw new SessionOrchestrationError(
           SessionOrchestrationErrorCode.WorktreeError,
-          'cwd (git repository root) is required when requesting a worktree'
+          'cwd/project root and workspaceStrategy.worktreePath are required for existing_worktree'
         )
       }
-      const acquired = await this.adapter.acquireWorktree({
-        sessionId,
-        ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
-        repoRoot,
-        baseRef: worktreeSpec.baseRef,
-        slug: worktreeSpec.slug
-      })
-      worktreeId = acquired.worktreeId
-      worktreePath = acquired.worktreePath
-      worktreeBranch = acquired.branch
+      let attached: SessionWorktreeAcquisition
+      try {
+        attached = await this.adapter.attachExistingWorktree({
+          sessionId,
+          ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
+          repoRoot,
+          worktreePath: existingWtPath
+        })
+      } catch (error) {
+        if (error instanceof SessionOrchestrationError) throw error
+        const msg = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, msg)
+      }
+      worktreeId = attached.worktreeId
+      worktreePath = attached.worktreePath
+      worktreeBranch = attached.branch
+      startedFromOrigin = false
       this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+    } else if (resolvedStrategy.type === 'worktree') {
+      const effectiveStartFromOrigin =
+        resolvedStrategy.startFromOrigin ??
+        (await this.adapter.getDefaultStartFromOrigin?.(environmentId)) ??
+        false
+      const explicitRepos = resolvedStrategy.repositories
+      const trackedFolders = projectConfig?.trackedFolders ?? []
+      const multiRepoTargets =
+        explicitRepos && explicitRepos.length > 0
+          ? resolveTargetMultiRepoList(trackedFolders, explicitRepos)
+          : trackedFolders.length > 1
+            ? resolveTargetMultiRepoList(trackedFolders)
+            : []
+
+      if (multiRepoTargets.length > 1) {
+        const multi = await this.multiRepoCoordinator.acquireMultiRepoWorktrees({
+          sessionId,
+          runId: preallocatedRunId ?? `orch_${randomUUID()}`,
+          repositories: multiRepoTargets,
+          baseRef: resolvedStrategy.baseRef,
+          slug: resolvedStrategy.slug,
+          startFromOrigin: effectiveStartFromOrigin
+        })
+        worktreeId = multi.primary.worktreeId
+        worktreePath = multi.primary.worktreePath
+        worktreeBranch = multi.primary.branch
+        multiRepoPromptSuffix = multi.promptMappingSection
+        for (const rec of multi.records) {
+          this.worktreeMetaCache.set(rec.worktreeId, { branch: rec.branch, path: rec.worktreePath })
+        }
+      } else {
+        if (!this.adapter.acquireWorktree) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'Worktree acquisition is not supported by the active execution adapter'
+          )
+        }
+        const repoRoot = multiRepoTargets[0] || request.cwd?.trim() || projectConfig?.rootPath
+        if (!repoRoot) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'cwd (git repository root) is required when requesting a worktree'
+          )
+        }
+        const acquired = await this.adapter.acquireWorktree({
+          sessionId,
+          ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
+          repoRoot,
+          baseRef: resolvedStrategy.baseRef,
+          slug: resolvedStrategy.slug,
+          ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
+        })
+        worktreeId = acquired.worktreeId
+        worktreePath = acquired.worktreePath
+        worktreeBranch = acquired.branch
+        startedFromOrigin = acquired.startedFromOrigin
+        this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+
+        if (resolvedStrategy.runSetupScript) {
+          setupArtifactId = await this.runAndVerifyWorktreeSetupScripts({
+            sessionId,
+            worktreeId,
+            worktreePath,
+            projectConfig
+          })
+        }
+      }
     }
 
     const role: OrchestrationSessionRole =
@@ -1523,7 +1782,11 @@ export class SessionBusService {
 
     let activeRunId: string | null = null
     if (initialPrompt || preparedAttachments) {
-      const promptWithAttachments = [initialPrompt ?? '', preparedAttachments?.textSuffix ?? '']
+      const promptWithAttachments = [
+        initialPrompt ?? '',
+        multiRepoPromptSuffix,
+        preparedAttachments?.textSuffix ?? ''
+      ]
         .filter((part) => part.length > 0)
         .join('\n\n')
       const invokeOptions = markSchedulerProfileAuthority(
@@ -1575,6 +1838,8 @@ export class SessionBusService {
       session: summary,
       worktreePath,
       worktreeBranch,
+      ...(startedFromOrigin !== undefined ? { startedFromOrigin } : {}),
+      ...(setupArtifactId !== null ? { setupArtifactId } : {}),
       ...(scratchDir ? { scratchDir } : {}),
       deduplicated: false
     }
@@ -1646,8 +1911,27 @@ export class SessionBusService {
       if (!childSessionId) {
         childSessionId = `sess_${randomUUID()}`
       }
-      const worktreeSpec = parseWorktreeSpec(params.worktree)
-      if (worktreeSpec.enabled && this.adapter.acquireWorktree) {
+      const taskStrategy = resolveWorkspaceStrategy(params.worktree, undefined)
+      if (taskStrategy.type === 'existing_worktree' && this.adapter.attachExistingWorktree) {
+        const repoRoot = params.cwd?.trim()
+        const existingWtPath = taskStrategy.worktreePath?.trim()
+        if (!repoRoot || !existingWtPath) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'cwd and worktreePath are required for existing_worktree task strategy'
+          )
+        }
+        const attached = await this.adapter.attachExistingWorktree({
+          sessionId: childSessionId,
+          runId: effectiveRunId,
+          repoRoot,
+          worktreePath: existingWtPath
+        })
+        worktreeId = attached.worktreeId
+        worktreePath = attached.worktreePath
+        worktreeBranch = attached.branch
+        this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      } else if (taskStrategy.type === 'worktree' && this.adapter.acquireWorktree) {
         const repoRoot = params.cwd?.trim()
         if (!repoRoot) {
           throw new SessionOrchestrationError(
@@ -1655,18 +1939,32 @@ export class SessionBusService {
             'cwd (git repository root) is required when delegating a task with worktree isolation'
           )
         }
+        const effectiveStartFromOrigin =
+          taskStrategy.startFromOrigin ??
+          (await this.adapter.getDefaultStartFromOrigin?.(environmentId)) ??
+          false
         const acquired = await this.adapter.acquireWorktree({
           sessionId: childSessionId,
           runId: effectiveRunId,
           repoRoot,
-          baseRef: worktreeSpec.baseRef,
-          slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
+          baseRef: taskStrategy.baseRef,
+          slug: taskStrategy.slug ?? `task-${params.taskId.slice(-8)}`,
+          ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
         })
         worktreeId = acquired.worktreeId
         newlyAcquiredWorktreeId = acquired.worktreeId
         worktreePath = acquired.worktreePath
         worktreeBranch = acquired.branch
         this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+        if (taskStrategy.runSetupScript && params.projectId) {
+          const projectConfig = (await this.adapter.getProjectConfig?.(params.projectId)) ?? null
+          await this.runAndVerifyWorktreeSetupScripts({
+            sessionId: childSessionId,
+            worktreeId,
+            worktreePath,
+            projectConfig
+          })
+        }
       }
 
       // If the task claim was cancelled/superseded while worktree setup ran, clean up the
@@ -3587,6 +3885,397 @@ export class SessionBusService {
     }
   }
 
+  private async runAndVerifyWorktreeSetupScripts(params: {
+    sessionId: string
+    worktreeId: string
+    worktreePath: string
+    projectConfig: OrchestrationProjectConfigRecord | null
+  }): Promise<string | null> {
+    const setupScripts = (params.projectConfig?.scripts ?? []).filter(
+      (script) => script.runOnWorktreeCreate === true && script.command.trim().length > 0
+    )
+    if (setupScripts.length === 0 || !this.adapter.runWorktreeSetupScripts) {
+      return null
+    }
+
+    const setupResult = await this.adapter.runWorktreeSetupScripts(
+      params.worktreePath,
+      setupScripts
+    )
+    const redactedLog = redactOrchestrationText(setupResult.log, this.getSecrets()).text
+    let artifactId: string | null = null
+    if (this.storeArtifactFn && redactedLog.trim().length > 0) {
+      const stored = await this.storeArtifactFn({
+        sessionId: params.sessionId,
+        kind: 'log',
+        title: setupResult.ok
+          ? `Worktree setup log (${params.worktreeId})`
+          : `Worktree setup failed (${setupResult.failedScriptId ?? 'unknown'})`,
+        content: redactedLog
+      })
+      artifactId = stored?.artifact?.id ?? null
+    }
+
+    if (!setupResult.ok) {
+      // Roll back the clean newly created worktree on setup failure to prevent zombie directories.
+      this.worktreeMetaCache.delete(params.worktreeId)
+      await this.adapter.releaseWorktreeIfClean?.(params.worktreeId).catch(() => undefined)
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        `WORKTREE_SETUP_FAILED: Setup script '${setupResult.failedScriptId ?? 'unknown'}' exited with code ${setupResult.exitCode ?? 'timeout'}`,
+        {
+          failedScriptId: setupResult.failedScriptId,
+          exitCode: setupResult.exitCode,
+          setupArtifactId: artifactId
+        }
+      )
+    }
+
+    return artifactId
+  }
+
+  /**
+   * L007: Introspects whether a session is attached to an isolated Git worktree, its branch,
+   * dirty/ahead/behind state, and environment default `startFromOrigin`.
+   */
+  async worktreeStatus(
+    caller: OrchestrationCallerContext,
+    request?: OrchestrationWorktreeStatusRequest
+  ): Promise<OrchestrationWorktreeStatusResult> {
+    const sessionId = request?.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for worktreeStatus'
+      )
+    }
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
+
+    const defaultStartFromOrigin =
+      (await this.adapter.getDefaultStartFromOrigin?.(session.environmentId)) ?? false
+    const multiRepoRecords = await this.store.listSessionWorktrees(sessionId)
+
+    if (!session.worktreeId) {
+      const projectConfig = session.projectId
+        ? ((await this.adapter.getProjectConfig?.(session.projectId)) ?? null)
+        : null
+      return {
+        sessionId,
+        attached: false,
+        worktreeId: null,
+        worktreePath: null,
+        branch: null,
+        projectRoot: projectConfig?.rootPath ?? this.sessionCwdCache.get(sessionId) ?? null,
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+        defaultStartFromOrigin,
+        multiRepoCount: multiRepoRecords.length
+      }
+    }
+
+    const inspected = await this.adapter.inspectWorktreeStatus?.(session.worktreeId)
+    const fallbackMeta = await this.resolveWorktreeMeta(session.worktreeId)
+    const secrets = this.getSecrets()
+    return {
+      sessionId,
+      attached: true,
+      worktreeId: session.worktreeId,
+      worktreePath: inspected?.worktreePath ?? fallbackMeta?.path ?? null,
+      branch:
+        inspected?.branch || fallbackMeta?.branch
+          ? redactOrchestrationText(inspected?.branch ?? fallbackMeta?.branch ?? '', secrets).text
+          : null,
+      projectRoot: inspected?.projectRoot ?? null,
+      dirty: inspected?.dirty ?? false,
+      ahead: inspected?.ahead ?? 0,
+      behind: inspected?.behind ?? 0,
+      defaultStartFromOrigin,
+      multiRepoCount: multiRepoRecords.length
+    }
+  }
+
+  /**
+   * L007: Lists repository Git worktrees (excluding detached) and local/remote branches with
+   * pagination, query/refKind filtering, and active session ownership projection.
+   */
+  async worktreeList(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeListRequest = {}
+  ): Promise<OrchestrationWorktreeListResult> {
+    if (!this.adapter.listWorktreesAndBranches) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree listing is not configured on the execution adapter'
+      )
+    }
+
+    let repoRoot: string | null = null
+    if (request.projectId?.trim()) {
+      const proj = await this.adapter.getProjectConfig?.(request.projectId.trim())
+      if (proj?.rootPath) repoRoot = proj.rootPath
+    }
+    if (!repoRoot) {
+      const targetSessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+      if (targetSessionId) {
+        const session = await this.store.getSessionRecord(targetSessionId)
+        if (!session) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.SessionNotFound,
+            `Session '${targetSessionId}' not found`
+          )
+        }
+        this.assertSessionAccessible(session, caller, `session '${targetSessionId}'`)
+        if (session.worktreeId) {
+          const status = await this.adapter.inspectWorktreeStatus?.(session.worktreeId)
+          if (status?.projectRoot) repoRoot = status.projectRoot
+        }
+        if (!repoRoot && session.projectId) {
+          const proj = await this.adapter.getProjectConfig?.(session.projectId)
+          if (proj?.rootPath) repoRoot = proj.rootPath
+        }
+        if (!repoRoot) {
+          repoRoot = this.sessionCwdCache.get(targetSessionId) ?? null
+        }
+      }
+    }
+
+    if (!repoRoot) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Unable to resolve a repository root for worktreeList; pass projectId or a sessionId with a workspace'
+      )
+    }
+
+    const activeSessions = await this.store.listSessionRecords({
+      includeSubagents: true,
+      unbounded: true
+    })
+    const ownerByWorktreeId = new Map<string, string>()
+    for (const s of activeSessions) {
+      if (s.worktreeId && this.canAccessSession(s, caller)) {
+        ownerByWorktreeId.set(s.worktreeId, s.sessionId)
+      }
+    }
+
+    return await this.adapter.listWorktreesAndBranches(repoRoot, {
+      ...(request.query ? { query: request.query } : {}),
+      ...(request.refKind ? { refKind: request.refKind } : {}),
+      ...(request.includeMatchingRemoteRefs !== undefined
+        ? { includeMatchingRemoteRefs: request.includeMatchingRemoteRefs }
+        : {}),
+      ...(request.cursor ? { cursor: request.cursor } : {}),
+      ...(request.limit !== undefined ? { limit: request.limit } : {}),
+      ownerByWorktreeId
+    })
+  }
+
+  /**
+   * L009: Preflights (`dryRun: true`) or merges a child session's isolated worktree back into
+   * the target branch with structured conflict artifact capture, optional conflict-resolution
+   * task spawning, and audit transfer logging.
+   */
+  async mergeWorktree(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeMergeRequest
+  ): Promise<OrchestrationWorktreeMergeResult> {
+    if (comparePermissionLevel(caller.permissionCeiling, 'workspace-write') < 0) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+        `mergeWorktree requires at least 'workspace-write' permission (caller ceiling: '${caller.permissionCeiling}')`
+      )
+    }
+    const sourceSessionId = request.sourceSessionId?.trim()
+    if (!sourceSessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sourceSessionId is required for mergeWorktree'
+      )
+    }
+    const source = await this.store.getSessionRecord(sourceSessionId)
+    if (!source) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Source session '${sourceSessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
+
+    if (!source.worktreeId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        `Session '${sourceSessionId}' does not have an attached worktree to merge`
+      )
+    }
+    if (!this.adapter.mergeWorktreeBack) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree merge-back is not configured on the execution adapter'
+      )
+    }
+
+    let outcome: MergeWorktreeBackResult
+    try {
+      outcome = await this.adapter.mergeWorktreeBack({
+        worktreeId: source.worktreeId,
+        ...(request.targetBranch?.trim() ? { targetBranch: request.targetBranch.trim() } : {}),
+        strategy: request.strategy,
+        dryRun: request.dryRun === true,
+        cleanupWorktree: request.cleanupWorktree === true
+      })
+    } catch (error) {
+      if (isGitWorktreeError(error)) {
+        if (error.code === 'WORKTREE_TARGET_DIRTY') {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeTargetDirty,
+            error.message,
+            { changedFiles: error.changedFiles }
+          )
+        }
+        if (error.code === 'WORKTREE_MERGE_CONFLICT') {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeMergeConflict,
+            error.message
+          )
+        }
+      }
+      throw error
+    }
+
+    let conflictArtifactId: string | null = null
+    if (outcome.hasConflicts && outcome.conflictReport && this.storeArtifactFn) {
+      const redactedReport = redactOrchestrationText(outcome.conflictReport, this.getSecrets()).text
+      const stored = await this.storeArtifactFn({
+        sessionId: source.sessionId,
+        kind: 'diff',
+        title: `Merge conflict report (${outcome.sourceBranch} -> ${outcome.targetBranch})`,
+        content: redactedReport
+      })
+      conflictArtifactId = stored?.artifact?.id ?? null
+    }
+
+    let conflictTaskId: string | null = null
+    if (outcome.hasConflicts && request.spawnConflictTask === true && !request.dryRun) {
+      const conflictPrompt = [
+        `Resolve merge conflicts merging branch '${outcome.sourceBranch}' into '${outcome.targetBranch}'.`,
+        `Conflicting files: ${outcome.conflicts.map((c) => `${c.path} (${c.reason})`).join(', ')}.`,
+        ...(conflictArtifactId ? [`Conflict diagnostic artifact: ${conflictArtifactId}`] : [])
+      ].join('\n')
+      const spawned = await this.spawnSession(caller, {
+        title: `Resolve conflicts: ${outcome.sourceBranch} -> ${outcome.targetBranch}`,
+        executorProfileId: source.executorProfileId,
+        model: source.model ?? undefined,
+        cwd: outcome.repoRoot,
+        projectId: source.projectId,
+        role: 'worker',
+        parentSessionId: source.parentSessionId ?? caller.sessionId ?? source.sessionId,
+        rootRunGroupId: source.rootRunGroupId,
+        permissionMode: clampPermissionCeiling('workspace-write', caller.permissionCeiling),
+        environmentId: source.environmentId,
+        initialPrompt: conflictPrompt
+      })
+      conflictTaskId = spawned.sessionId
+    }
+
+    if (outcome.merged) {
+      if (outcome.cleanedUpWorktree) {
+        this.worktreeMetaCache.delete(source.worktreeId)
+        const updated = await this.store.updateSessionMetadata(source.sessionId, {
+          worktreeId: null
+        })
+        if (updated) {
+          this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+        }
+      }
+      await this.store.recordContextTransfer({
+        action: 'merge_back',
+        sourceSessionId: source.sessionId,
+        targetSessionId: source.parentSessionId ?? source.sessionId,
+        status: 'completed',
+        summary: `Merged ${outcome.sourceBranch} into ${outcome.targetBranch} (${outcome.strategy}) @ ${outcome.mergeCommit ?? 'HEAD'}`,
+        artifactIds: conflictArtifactId ? [conflictArtifactId] : []
+      })
+    }
+
+    return {
+      sourceSessionId: source.sessionId,
+      targetBranch: outcome.targetBranch,
+      strategy: outcome.strategy,
+      dryRun: outcome.dryRun,
+      ok: outcome.ok,
+      merged: outcome.merged,
+      hasConflicts: outcome.hasConflicts,
+      conflicts: outcome.conflicts,
+      conflictArtifactId,
+      conflictTaskId,
+      preMergeHead: outcome.preMergeHead,
+      mergeCommit: outcome.mergeCommit,
+      cleanedUpWorktree: outcome.cleanedUpWorktree
+    }
+  }
+
+  /**
+   * L009: Atomically reverts a repository to `preMergeHead` after a worktree merge.
+   */
+  async revertWorktreeMerge(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeRevertRequest
+  ): Promise<OrchestrationWorktreeRevertResult> {
+    if (comparePermissionLevel(caller.permissionCeiling, 'workspace-write') < 0) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+        `revertWorktreeMerge requires at least 'workspace-write' permission`
+      )
+    }
+    if (!this.adapter.revertWorktreeMerge) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree merge revert is not configured on the execution adapter'
+      )
+    }
+    return await this.adapter.revertWorktreeMerge(request.projectRoot, request.preMergeHead)
+  }
+
+  /**
+   * L010: Returns aggregated diffs across all worktrees bound to a multi-repo session.
+   */
+  async getMultiRepoWorktreeDiff(
+    caller: OrchestrationCallerContext,
+    sessionId: string,
+    options?: { maxBytesPerRepo?: number }
+  ): Promise<OrchestrationMultiRepoWorktreeDiffResult> {
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
+    return await this.multiRepoCoordinator.getAggregatedDiff(sessionId, options)
+  }
+
+  /**
+   * L010: Releases all clean worktrees bound to a session while independently preserving dirty ones.
+   */
+  async releaseSessionWorktrees(
+    sessionId: string,
+    options?: { force?: boolean }
+  ): Promise<{ released: string[]; preservedDirty: string[]; failed: string[] }> {
+    const multi = await this.multiRepoCoordinator.releaseSessionWorktrees(sessionId, options)
+    for (const id of multi.released) {
+      this.worktreeMetaCache.delete(id)
+    }
+    return multi
+  }
+
   async worktreeHandoff(
     caller: OrchestrationCallerContext,
     request: OrchestrationWorktreeHandoffRequest & { sessionId?: string; repoRoot?: string }
@@ -3620,6 +4309,14 @@ export class SessionBusService {
 
     this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
+    // L007 fail-closed guard: prevent duplicate worktree handoff on an already-isolated session.
+    if (session.worktreeId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeAlreadyAttached,
+        `Session '${sessionId}' is already attached to worktree '${session.worktreeId}'. Release it or spawn a child session instead of nesting worktree handoffs.`
+      )
+    }
+
     if (!this.adapter.acquireWorktree) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.WorktreeError,
@@ -3627,9 +4324,11 @@ export class SessionBusService {
       )
     }
 
-    const existingWorktreeMeta = await this.resolveWorktreeMeta(session.worktreeId)
+    const projectConfig = session.projectId
+      ? ((await this.adapter.getProjectConfig?.(session.projectId)) ?? null)
+      : null
     const repoRoot =
-      request.repoRoot?.trim() || existingWorktreeMeta?.path || this.sessionCwdCache.get(sessionId)
+      request.repoRoot?.trim() || projectConfig?.rootPath || this.sessionCwdCache.get(sessionId)
     if (!repoRoot) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.WorktreeError,
@@ -3637,16 +4336,33 @@ export class SessionBusService {
       )
     }
 
+    const effectiveStartFromOrigin =
+      request.startFromOrigin ??
+      (await this.adapter.getDefaultStartFromOrigin?.(session.environmentId)) ??
+      false
+
     const acquired = await this.adapter.acquireWorktree({
       sessionId,
       repoRoot,
       baseRef: request.baseRef?.trim() || undefined,
-      slug
+      slug,
+      ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
     })
     this.worktreeMetaCache.set(acquired.worktreeId, {
       branch: acquired.branch,
       path: acquired.worktreePath
     })
+
+    let setupArtifactId: string | null = null
+    if (request.runSetupScript !== false) {
+      setupArtifactId = await this.runAndVerifyWorktreeSetupScripts({
+        sessionId,
+        worktreeId: acquired.worktreeId,
+        worktreePath: acquired.worktreePath,
+        projectConfig
+      })
+    }
+
     this.sessionCwdCache.set(sessionId, acquired.worktreePath)
 
     const updated = await this.store.updateSessionMetadata(sessionId, {
@@ -3695,7 +4411,11 @@ export class SessionBusService {
       sessionId,
       worktreeId: acquired.worktreeId,
       worktreePath: acquired.worktreePath,
-      branch: acquired.branch
+      branch: acquired.branch,
+      ...(acquired.startedFromOrigin !== undefined
+        ? { startedFromOrigin: acquired.startedFromOrigin }
+        : {}),
+      ...(setupArtifactId !== null ? { setupArtifactId } : {})
     }
   }
 
@@ -4314,8 +5034,8 @@ export class SessionBusService {
           `threads[${idx}]`
         )
       }
-      const wt = parseWorktreeSpec(item.worktree)
-      const wantsWt = wt.enabled || item.workspaceStrategy?.type === 'worktree'
+      const wt = resolveWorkspaceStrategy(item.worktree, item.workspaceStrategy)
+      const wantsWt = wt.type === 'worktree' || wt.type === 'existing_worktree'
       if (item.scratch === true && (item.projectId || wantsWt)) {
         throw new SessionOrchestrationError(
           SessionOrchestrationErrorCode.ScratchWorkspaceConflict,

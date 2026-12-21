@@ -22,6 +22,7 @@ import {
   type OrchestrationProjectSummary,
   type OrchestrationSessionRole,
   type OrchestrationSessionState,
+  type OrchestrationSessionWorktreeRecord,
   type OrchestrationTaskRecord,
   type OrchestrationTaskRecoveryPolicy,
   type OrchestrationTaskRole,
@@ -61,6 +62,7 @@ import {
   orchestrationContextTransfers,
   orchestrationInboxItems,
   orchestrationOutputContracts,
+  orchestrationSessionWorktrees,
   orchestrationTasks,
   projects
 } from '../../db/schema'
@@ -2695,6 +2697,82 @@ export class SessionOrchestrationStore {
     }
   }
 
+  // ===========================================================================
+  // orchestration_session_worktrees (L010 multi-repo worktree bindings)
+  // ===========================================================================
+
+  async saveSessionWorktrees(
+    sessionId: string,
+    records: readonly OrchestrationSessionWorktreeRecord[]
+  ): Promise<void> {
+    if (records.length === 0) return
+    await this.scheduleWrite('session-orchestration:save-session-worktrees', async () => {
+      const db = this.requireDb()
+      await db.transaction(async (tx) => {
+        for (const record of records) {
+          await tx
+            .insert(orchestrationSessionWorktrees)
+            .values({
+              sessionId,
+              repoRoot: record.repoRoot,
+              worktreeId: record.worktreeId,
+              worktreePath: record.worktreePath,
+              branch: record.branch,
+              primaryFlag: record.primaryFlag,
+              createdAt: record.createdAt
+            })
+            .onConflictDoUpdate({
+              target: [
+                orchestrationSessionWorktrees.sessionId,
+                orchestrationSessionWorktrees.repoRoot
+              ],
+              set: {
+                worktreeId: record.worktreeId,
+                worktreePath: record.worktreePath,
+                branch: record.branch,
+                primaryFlag: record.primaryFlag
+              }
+            })
+        }
+      })
+    })
+  }
+
+  async listSessionWorktrees(sessionId: string): Promise<OrchestrationSessionWorktreeRecord[]> {
+    const db = this.requireDb()
+    const rows = await db
+      .select()
+      .from(orchestrationSessionWorktrees)
+      .where(eq(orchestrationSessionWorktrees.sessionId, sessionId))
+      .orderBy(
+        desc(orchestrationSessionWorktrees.primaryFlag),
+        asc(orchestrationSessionWorktrees.repoRoot)
+      )
+    return rows.map((row) => ({
+      sessionId: row.sessionId,
+      repoRoot: row.repoRoot,
+      worktreeId: row.worktreeId,
+      worktreePath: row.worktreePath,
+      branch: row.branch,
+      primaryFlag: Boolean(row.primaryFlag),
+      createdAt: row.createdAt
+    }))
+  }
+
+  async deleteSessionWorktree(sessionId: string, worktreeId: string): Promise<void> {
+    await this.scheduleWrite('session-orchestration:delete-session-worktree', async () => {
+      const db = this.requireDb()
+      await db
+        .delete(orchestrationSessionWorktrees)
+        .where(
+          and(
+            eq(orchestrationSessionWorktrees.sessionId, sessionId),
+            eq(orchestrationSessionWorktrees.worktreeId, worktreeId)
+          )
+        )
+    })
+  }
+
   async clearAllOrchestrationData(): Promise<void> {
     await this.scheduleWrite('session-orchestration:clear-all', async () => {
       const db = this.requireDb()
@@ -2704,6 +2782,7 @@ export class SessionOrchestrationStore {
         await tx.delete(orchestrationBoardItems)
         await tx.delete(orchestrationArtifacts)
         await tx.delete(orchestrationContextTransfers)
+        await tx.delete(orchestrationSessionWorktrees)
         await tx.delete(orchestrationOutputContracts)
       })
     })
