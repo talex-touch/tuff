@@ -153,4 +153,115 @@ describe('SyncPayloadCrypto', () => {
     await crypto.markRegistered(registration!.keyId)
     await expect(crypto.getRegistration()).resolves.toBeNull()
   })
+
+  it('rotates active kid, keeps historical kid decryptable, and writes new envelopes with rotated kid', async () => {
+    const crypto = new SyncPayloadCrypto(createMemoryStore())
+
+    const initialEnc = await crypto.encrypt('before-rotation')
+    const initialReg = await crypto.getRegistration()
+    expect(initialReg?.keyId).toBe(initialEnc.keyId)
+    await crypto.markRegistered(initialEnc.keyId)
+    await expect(crypto.getRegistration()).resolves.toBeNull()
+
+    const rotated = await crypto.rotateSyncPayloadKey()
+    expect(rotated.previousKeyId).toBe(initialEnc.keyId)
+    expect(rotated.activeKeyId).not.toBe(initialEnc.keyId)
+    expect(rotated.retiredKeyIds).toContain(initialEnc.keyId)
+
+    // Rotation invalidates the registration marker so the rotated key gets uploaded
+    const nextReg = await crypto.getRegistration()
+    expect(nextReg?.keyId).toBe(rotated.activeKeyId)
+
+    // Historical kid still decrypts cleanly and signals migration rewrite
+    await expect(crypto.decrypt(initialEnc.payloadEnc)).resolves.toEqual({
+      rawText: 'before-rotation',
+      requiresMigrationRewrite: true
+    })
+
+    // All new encryptions use the rotated active kid
+    const afterEnc = await crypto.encrypt('after-rotation')
+    expect(afterEnc.keyId).toBe(rotated.activeKeyId)
+    expect(decodeEnvelope(afterEnc.payloadEnc).kid).toBe(rotated.activeKeyId)
+    await expect(crypto.decrypt(afterEnc.payloadEnc)).resolves.toEqual({
+      rawText: 'after-rotation',
+      requiresMigrationRewrite: false
+    })
+  })
+
+  it('permanently revokes compromised kid (and auto-rotates when active kid is revoked)', async () => {
+    const crypto = new SyncPayloadCrypto(createMemoryStore())
+
+    const first = await crypto.encrypt('legacy-secret-payload')
+    const rotated = await crypto.rotateSyncPayloadKey()
+    const second = await crypto.encrypt('fresh-payload')
+
+    // Revoke retired old kid
+    const revokeRetired = await crypto.revokeCompromisedKeyId(first.keyId)
+    expect(revokeRetired.autoRotated).toBe(false)
+    expect(revokeRetired.revokedKeyId).toBe(first.keyId)
+    expect(revokeRetired.activeKeyId).toBe(rotated.activeKeyId)
+
+    await expect(crypto.decrypt(first.payloadEnc)).rejects.toMatchObject({
+      code: 'SYNC_PAYLOAD_KEY_REVOKED'
+    })
+    await expect(crypto.decrypt(second.payloadEnc)).resolves.toEqual({
+      rawText: 'fresh-payload',
+      requiresMigrationRewrite: false
+    })
+
+    // Revoking the currently active kid auto-rotates to a brand-new key immediately
+    const revokeActive = await crypto.revokeCompromisedKeyId(rotated.activeKeyId)
+    expect(revokeActive.autoRotated).toBe(true)
+    expect(revokeActive.activeKeyId).not.toBe(rotated.activeKeyId)
+    await expect(crypto.decrypt(second.payloadEnc)).rejects.toMatchObject({
+      code: 'SYNC_PAYLOAD_KEY_REVOKED'
+    })
+
+    const third = await crypto.encrypt('post-compromise-payload')
+    expect(third.keyId).toBe(revokeActive.activeKeyId)
+    await expect(crypto.decrypt(third.payloadEnc)).resolves.toEqual({
+      rawText: 'post-compromise-payload',
+      requiresMigrationRewrite: false
+    })
+  })
+
+  it('re-encrypts historical envelopes incrementally while skipping already-active ones', async () => {
+    const crypto = new SyncPayloadCrypto(createMemoryStore())
+
+    const oldOne = await crypto.encrypt('payload-1')
+    const oldTwo = await crypto.encrypt('payload-2')
+    const rotated = await crypto.rotateSyncPayloadKey()
+    const alreadyNew = await crypto.encrypt('payload-3')
+
+    const single = await crypto.reencryptSnapshotWithActiveKey({
+      itemId: 'storage::app-setting.ini',
+      qualifiedName: 'app-setting.ini',
+      payloadEnc: oldOne.payloadEnc
+    })
+    expect(single.reencrypted).toBe(true)
+    expect(single.previousKeyId).toBe(oldOne.keyId)
+    expect(single.keyId).toBe(rotated.activeKeyId)
+    await expect(crypto.decrypt(single.payloadEnc)).resolves.toEqual({
+      rawText: 'payload-1',
+      requiresMigrationRewrite: false
+    })
+
+    // Revoke a different compromised key to verify batch isolates failures cleanly
+    const batch = await crypto.reencryptSnapshotsBatchWithActiveKey(
+      [
+        { itemId: 'storage::a', payloadEnc: oldTwo.payloadEnc },
+        { itemId: 'storage::b', payloadEnc: alreadyNew.payloadEnc },
+        { itemId: 'storage::bad', payloadEnc: 'enc:v1:invalid-base64-envelope' }
+      ],
+      { batchSize: 2 }
+    )
+    expect(batch.reencryptedCount).toBe(1)
+    expect(batch.skippedCount).toBe(1)
+    expect(batch.failed).toHaveLength(1)
+    expect(batch.failed[0]?.itemId).toBe('storage::bad')
+    expect(batch.items.find((item) => item.itemId === 'storage::a')?.keyId).toBe(
+      rotated.activeKeyId
+    )
+    expect(batch.items.find((item) => item.itemId === 'storage::b')?.reencrypted).toBe(false)
+  })
 })

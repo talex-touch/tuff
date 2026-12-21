@@ -105,6 +105,12 @@ export const consoleRoutes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, requiresAdmin: true, shell: 'console', titleKey: 'nav.adminAi' },
   },
   {
+    path: '/admin/audits',
+    name: 'admin-audits',
+    component: () => import('@/views/admin/AdminAuditsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, shell: 'console', titleKey: 'nav.adminAudits' },
+  },
+  {
     path: '/:pathMatch(.*)*',
     name: 'not-found',
     component: () => import('@/views/NotFoundView.vue'),

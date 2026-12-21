@@ -7,6 +7,8 @@ import type {
   AdminAiScene,
   AdminAiSceneBinding,
   AdminAiUsageResponse,
+  AdminAuditExportJsonResponse,
+  AdminAuditsListResponse,
   AdminBootstrapStatus,
   AdminExchangeHistoryResponse,
   AdminPluginScanWaiverItem,
@@ -108,6 +110,8 @@ export const API_ROUTES = {
     exchangeRefresh: '/api/admin/exchange/refresh',
     exchangeHistory: '/api/admin/exchange/history',
     maintenanceRetention: '/api/admin/maintenance/retention',
+    audits: '/api/admin/audits',
+    auditsExport: '/api/admin/audits/export',
     aiProviders: '/api/admin/ai/providers',
     aiProviderModels: '/api/admin/ai/providers/models',
     aiProviderTest: '/api/admin/ai/providers/test',
@@ -226,6 +230,31 @@ export const consoleApi = {
 
   // ─── Admin: Usage Analytics (6 dimensions) ────────────────────────────────
   getAdminUsage: (days = 30) => apiGet<AdminUsageResponse>(API_ROUTES.admin.usage, { days }),
+
+  // ─── Admin: Audit Logs & Compliance Export ────────────────────────────────
+  listAdminAudits: (params?: {
+    page?: number
+    limit?: number
+    action?: string
+    targetType?: string
+    adminUserId?: string
+    search?: string
+    from?: string
+    to?: string
+  }) => apiGet<AdminAuditsListResponse>(API_ROUTES.admin.audits, params),
+  exportAdminAudits: (params: {
+    format: 'json' | 'csv'
+    action?: string
+    targetType?: string
+    adminUserId?: string
+    search?: string
+    from?: string
+    to?: string
+    limit?: number
+  }) =>
+    params.format === 'csv'
+      ? apiGet<string>(API_ROUTES.admin.auditsExport, params, { Accept: 'text/csv' })
+      : apiGet<AdminAuditExportJsonResponse>(API_ROUTES.admin.auditsExport, params),
 
   // ─── Admin: Users ─────────────────────────────────────────────────────────
   listAdminUsers: (params: { page?: number, limit?: number, q?: string, role?: string, status?: string }) =>
