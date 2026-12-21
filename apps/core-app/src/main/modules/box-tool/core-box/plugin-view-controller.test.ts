@@ -105,6 +105,7 @@ const mocks = vi.hoisted(() => {
       this.installNavigationPolicy.mockReset()
       this.closePluginWebContents.mockClear()
       this.ensureOverlayOnTop.mockClear()
+      this.setActivePlugin.mockClear()
       this.viewCacheGet.mockReset()
       this.viewCacheSet.mockClear()
       this.viewCacheRelease.mockClear()
@@ -123,6 +124,7 @@ const mocks = vi.hoisted(() => {
     installNavigationPolicy: vi.fn((..._args: unknown[]) => undefined),
     closePluginWebContents: vi.fn((..._args: unknown[]) => undefined),
     ensureOverlayOnTop: vi.fn((..._args: unknown[]) => undefined),
+    setActivePlugin: vi.fn((..._args: unknown[]) => undefined),
     viewCacheGet: vi.fn(),
     viewCacheSet: vi.fn(),
     viewCacheRelease: vi.fn(),
@@ -208,7 +210,7 @@ vi.mock('../ports/plugin-host-port', () => ({
     effectiveProfile: 'sandboxed',
     reason: 'default'
   })),
-  setBoxToolActivePlugin: vi.fn(),
+  setBoxToolActivePlugin: (...args: unknown[]) => mocks.setActivePlugin(...args),
   unregisterBoxToolPluginWebContents: vi.fn()
 }))
 
@@ -610,5 +612,60 @@ describe('PluginViewController', () => {
     expect(host.removeChildView).toHaveBeenCalledTimes(1)
     expect(controller.getAttachedPlugin()?.name).toBe('plugin-b')
     controller.detach()
+  })
+
+  it('ignores late dom-ready and did-finish-load callbacks from a replaced loading plugin view', async () => {
+    const { controller } = createController()
+    const pluginA = createPlugin('plugin-a')
+    const pluginB = createPlugin('plugin-b')
+    const featureA = {
+      id: 'a',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+    const featureB = {
+      id: 'b',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+
+    await controller.attach(
+      'file:///plugins/plugin-a/index.html',
+      pluginA,
+      { text: 'secret-for-a' },
+      featureA
+    )
+    const viewA = mocks.createdViews[0]!
+
+    await controller.attach('file:///plugins/plugin-b/index.html', pluginB, undefined, featureB)
+    mocks.broadcastPlugin.mockClear()
+    mocks.setActivePlugin.mockClear()
+
+    // Stale load events from viewA must NOT reactivate plugin-a or deliver plugin-a's query to plugin-b.
+    viewA.webContents.emit('dom-ready')
+    viewA.webContents.emit('did-finish-load')
+
+    expect(mocks.setActivePlugin).not.toHaveBeenCalledWith('plugin-a')
+    expect(mocks.broadcastPlugin).not.toHaveBeenCalled()
+    controller.detach()
+  })
+
+  it('clears attached state when the active view webContents is destroyed', async () => {
+    const { controller } = createController()
+    const plugin = createPlugin('clipboard-history')
+    const feature = {
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+
+    await controller.attach(
+      'file:///plugins/clipboard-history/index.html',
+      plugin,
+      undefined,
+      feature
+    )
+    const view = mocks.createdViews[0]!
+    view.webContents.emit('destroyed')
+
+    expect(controller.hasView()).toBe(false)
+    expect(controller.getAttachedPlugin()).toBeNull()
   })
 })

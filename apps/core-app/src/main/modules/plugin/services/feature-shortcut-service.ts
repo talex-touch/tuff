@@ -11,6 +11,7 @@ import { parseFeatureShortcutId } from './feature-shortcut-id'
 
 const featureShortcutLog = getLogger('plugin-system')
 const PLUGIN_FEATURES_PROVIDER_ID = 'plugin-features'
+let shortcutOperationSeq = 0
 
 /**
  * Resolve how pressing a global shortcut behaves for this feature:
@@ -157,6 +158,7 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
 
   // Toggle mode: pressing the shortcut again while this exact feature is active closes CoreBox cleanly.
   if (mode === 'toggle' && isCurrentFeature) {
+    shortcutOperationSeq += 1
     await coreBoxManager.searchEngine?.deactivateProviders?.()
     if (coreBoxManager.isUIMode) {
       coreBoxManager.exitUIMode()
@@ -173,13 +175,20 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
       )
       return false
     }
+    const opToken = ++shortcutOperationSeq
     const activation = buildShortcutActivation(plugin, feature)
     await coreBoxManager.searchEngine?.activateProviders?.([activation])
+    if (opToken !== shortcutOperationSeq) {
+      return false
+    }
     coreBoxManager.syncActivationState?.([activation])
     coreBoxManager.trigger(true, { triggeredByShortcut: true })
     try {
       if (typeof (plugin as TouchPlugin).ensureRuntimeActive === 'function') {
         const ready = await (plugin as TouchPlugin).ensureRuntimeActive()
+        if (opToken !== shortcutOperationSeq) {
+          return false
+        }
         if (!ready) {
           await coreBoxManager.searchEngine?.deactivateProviders?.()
           coreBoxManager.syncActivationState?.(null)
@@ -190,6 +199,9 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
         }
       }
       const loaded = await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+      if (opToken !== shortcutOperationSeq) {
+        return false
+      }
       if (loaded === null) {
         await coreBoxManager.searchEngine?.deactivateProviders?.()
         coreBoxManager.syncActivationState?.(null)
@@ -202,8 +214,10 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
       coreBoxManager.syncActivationState?.([activation])
       return true
     } catch (error) {
-      await coreBoxManager.searchEngine?.deactivateProviders?.()
-      coreBoxManager.syncActivationState?.(null)
+      if (opToken === shortcutOperationSeq) {
+        await coreBoxManager.searchEngine?.deactivateProviders?.()
+        coreBoxManager.syncActivationState?.(null)
+      }
       featureShortcutLog.error('Feature shortcut failed to load the plugin view', { error })
       return false
     }
@@ -211,6 +225,7 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
 
   const opensBox = needsBox(feature)
   if (opensBox) {
+    shortcutOperationSeq += 1
     const activation = buildShortcutActivation(plugin, feature)
     await coreBoxManager.searchEngine?.activateProviders?.([activation])
     coreBoxManager.syncActivationState?.([activation])

@@ -214,7 +214,7 @@ export class PluginViewController {
       const sameTarget =
         this.attachedPlugin?.name === plugin?.name &&
         (this.attachedFeature?.id ?? null) === (feature?.id ?? null)
-      if (sameTarget) {
+      if (sameTarget && this.getAliveUIViewWebContents()) {
         pluginViewLog.debug('UI view already attached for target plugin/feature, refreshing bounds')
         this.resizeToWindow(currentWindow.window)
         return
@@ -333,7 +333,6 @@ export class PluginViewController {
     const view = new WebContentsView({ webPreferences })
     let registrationToken: string | null = null
     let pluginViewWebContentsId: number | null = null
-    let childViewAdded = false
     try {
       if (navigationPolicy) {
         installBoxToolPluginViewNavigationPolicy(view.webContents, navigationPolicy)
@@ -355,15 +354,7 @@ export class PluginViewController {
         })
       }
       latestWindow.window.contentView.addChildView(view)
-      childViewAdded = true
     } catch (error) {
-      if (childViewAdded && !latestWindow.window.isDestroyed()) {
-        try {
-          latestWindow.window.contentView.removeChildView(view)
-        } catch {
-          // Best-effort cleanup after failed attach.
-        }
-      }
       if (pluginViewWebContentsId !== null) {
         unregisterBoxToolPluginWebContents(pluginViewWebContentsId, registrationToken ?? undefined)
       }
@@ -389,6 +380,11 @@ export class PluginViewController {
     view.webContents.once('destroyed', () => {
       if (this.uiView === view) {
         this.clearEscapeHandling()
+        this.uiView = null
+        this.attachedPlugin = null
+        this.attachedFeature = null
+        this.uiViewDomReady = false
+        this.uiViewFocused = false
       }
     })
 
@@ -487,9 +483,10 @@ export class PluginViewController {
     })
 
     this.uiView.webContents.addListener('dom-ready', () => {
-      if (this.uiView === view) {
-        this.uiViewDomReady = true
+      if (this.uiView !== view) {
+        return
       }
+      this.uiViewDomReady = true
       this.options.applyThemeToView(view)
       this.applyMetaOverlayBlurToView(view, this.metaOverlayBlurred)
 
@@ -501,7 +498,7 @@ export class PluginViewController {
         }
 
         if (injections?.styles) {
-          void getLiveViewWebContents(this.uiView)?.insertCSS(injections.styles)
+          void liveWebContents?.insertCSS(injections.styles)
         }
         if (hasBoxToolPluginManager()) {
           setBoxToolActivePlugin(plugin.name)
@@ -510,7 +507,7 @@ export class PluginViewController {
         }
 
         if (!this.shouldKeepCoreBoxInputFocus(this.attachedFeature)) {
-          getLiveViewWebContents(this.uiView)?.focus()
+          liveWebContents?.focus()
         }
       }
     })
@@ -551,6 +548,9 @@ export class PluginViewController {
       }
 
       this.uiView.webContents.once('did-finish-load', () => {
+        if (this.uiView !== view || this.attachedPlugin !== plugin) {
+          return
+        }
         this.sendChannelMessageToUIView(CoreBoxEvents.input.change.toEventName(), {
           input: normalizedQuery.text ?? '',
           query: normalizedQuery,
@@ -567,6 +567,9 @@ export class PluginViewController {
 
     if (!query && plugin) {
       this.uiView.webContents.once('did-finish-load', () => {
+        if (this.uiView !== view || this.attachedPlugin !== plugin) {
+          return
+        }
         this.broadcastCoreBoxUiResume(plugin.name, {
           source: 'attach',
           featureId: feature?.id,
