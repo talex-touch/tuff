@@ -118,21 +118,11 @@ function closeExpanded(): void {
   expanded.value = false
 }
 
-function hasVnodeListener(propKey: string): boolean {
-  const vnodeProps = instance?.vnode.props as Record<string, unknown> | null | undefined
-  if (!vnodeProps) return false
-  const listener = vnodeProps[propKey]
-  return typeof listener === 'function' || Array.isArray(listener)
-}
-
 const mergedHandlers: SandboxUiBridgeHandlers = {
   onSendPrompt: (text) => {
     emit('send-prompt', text)
     if (props.handlers?.onSendPrompt) {
       return props.handlers.onSendPrompt(text)
-    }
-    if (hasVnodeListener('onSend-prompt') || hasVnodeListener('onSendPrompt')) {
-      return
     }
     return Promise.reject(new Error('Host prompt handler is unavailable.'))
   },

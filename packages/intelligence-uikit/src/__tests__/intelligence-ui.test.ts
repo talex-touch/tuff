@@ -557,8 +557,11 @@ describe('txAiAssistantTurn dual-track integration', () => {
     })
     await nextTick()
 
-    // Bridge callbacks propagate cleanly through TxAiAssistantTurn emits
-    mock.getHandlers()?.onSendPrompt?.('Recalculate for 15 years')
+    // Bridge callbacks propagate cleanly through TxAiAssistantTurn emits; without awaitable
+    // sandboxUiHandlers.onSendPrompt the promise explicitly rejects instead of reporting ok:true.
+    await expect(mock.getHandlers()?.onSendPrompt?.('Recalculate for 15 years')).rejects.toThrow(
+      'Host prompt handler is unavailable.',
+    )
     mock.getHandlers()?.onOpenLink?.('https://tuff.app')
     mock.getHandlers()?.onCopy?.('copied-data')
     mock.getHandlers()?.onImageClick?.({ src: 'data:image/png;base64,BBB', alt: 'Plot' })

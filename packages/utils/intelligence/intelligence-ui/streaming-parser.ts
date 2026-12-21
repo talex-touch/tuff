@@ -1119,15 +1119,19 @@ function neutralizeDeclarationBlock(
       continue
     }
 
-    // Inside declaration value: check for numeric dimension tokens (`100vh`, `.5vh`, `0.5dvh`, `100%`)
+    // Inside declaration value: check for signed or unsigned numeric dimension tokens
+    // (`100vh`, `-50vh`, `.5vh`, `0.5dvh`, `100%`)
     const code = body.charCodeAt(i)
+    const hasSign = (ch === '-' || ch === '+') && i + 1 < len
+    const numStart = hasSign ? i + 1 : i
+    const numStartCode = numStart < len ? body.charCodeAt(numStart) : -1
     const startsNumber =
-      (code >= 48 && code <= 57)
-      || (ch === '.' && i + 1 < len && body.charCodeAt(i + 1) >= 48 && body.charCodeAt(i + 1) <= 57)
+      (numStartCode >= 48 && numStartCode <= 57)
+      || (body[numStart] === '.' && numStart + 1 < len && body.charCodeAt(numStart + 1) >= 48 && body.charCodeAt(numStart + 1) <= 57)
     const prevNotIdent = i === 0 || !isCssIdentChar(body.charCodeAt(i - 1))
 
     if (startsNumber && prevNotIdent) {
-      let numEnd = i
+      let numEnd = numStart
       let seenDot = false
       while (numEnd < len) {
         const c = body.charCodeAt(numEnd)
@@ -1174,7 +1178,7 @@ function neutralizeDeclarationBlock(
         }
         else {
           warningSet.add('Neutralized viewport-height unit (vh/dvh/svh/lvh) to static pixels to prevent resize oscillation.')
-          const px = Math.max(0, Math.round((numVal / 100) * VIEWPORT_HEIGHT_FALLBACK_PX))
+          const px = Math.round((numVal / 100) * VIEWPORT_HEIGHT_FALLBACK_PX)
           out += `${px}px`
         }
         i = afterVhIndex
@@ -1200,6 +1204,9 @@ function neutralizeDeclarationBlock(
       continue
     }
 
+    // Avoid unused variable warning on `code`
+    void code
+
     out += ch
     i++
   }
@@ -1207,15 +1214,15 @@ function neutralizeDeclarationBlock(
   return out
 }
 
-/**
- * Single-pass O(n) CSS normalizer that neutralizes viewport-height units (`vh`, `dvh`, `svh`,
- * `lvh`) and `html`/`body`/`:root` `height: 100%` / `min-height: 100%` rules that cause iframe
- * ResizeObserver shake loops, while preserving comments, strings, URLs, and descendant rules.
- */
-export function neutralizeViewportHeightCss(css: string): { css: string; warnings: string[] } {
-  if (!css) return { css: '', warnings: [] }
+const MAX_CSS_NESTING_DEPTH = 16
 
-  const warningSet = new Set<string>()
+function normalizeCssBlock(
+  css: string,
+  warningSet: Set<string>,
+  nestingDepth: number,
+  insideBlock: boolean,
+  insideTargetsRoot: boolean,
+): string {
   const len = css.length
   let out = ''
   let i = 0
@@ -1250,7 +1257,14 @@ export function neutralizeViewportHeightCss(css: string): { css: string; warning
     }
 
     if (ch === ';') {
-      out += css.slice(preludeStart, i + 1)
+      const stmt = css.slice(preludeStart, i + 1)
+      const trimmedStmt = stripCssComments(stmt).trim()
+      if (insideBlock && !trimmedStmt.startsWith('@')) {
+        out += neutralizeDeclarationBlock(stmt, insideTargetsRoot, warningSet)
+      }
+      else {
+        out += stmt
+      }
       i++
       preludeStart = i
       continue
@@ -1260,7 +1274,7 @@ export function neutralizeViewportHeightCss(css: string): { css: string; warning
       const prelude = css.slice(preludeStart, i)
       const trimmedPrelude = stripCssComments(prelude).trim()
 
-      // Find matching `}` respecting nested `{}` (for `@media`, `@supports`, `@layer`, etc.),
+      // Find matching `}` respecting nested `{}` (for `@media`, `@supports`, `@layer`, CSS nesting),
       // comments, and strings in linear time.
       let depth = 1
       let j = i + 1
@@ -1299,21 +1313,31 @@ export function neutralizeViewportHeightCss(css: string): { css: string; warning
         j++
       }
 
+      const targetsRoot = !trimmedPrelude.startsWith('@') && selectorTargetsRootDocument(prelude)
       if (depth !== 0) {
         // Unclosed block: normalize trailing declarations linearly and finish
-        const targetsRoot = !trimmedPrelude.startsWith('@') && selectorTargetsRootDocument(prelude)
         out += `${prelude}{${neutralizeDeclarationBlock(css.slice(i + 1), targetsRoot, warningSet)}`
-        return { css: out, warnings: [...warningSet] }
+        return out
       }
 
       const inner = css.slice(i + 1, j)
-      if (hasNestedBraces || trimmedPrelude.startsWith('@media') || trimmedPrelude.startsWith('@supports') || trimmedPrelude.startsWith('@layer') || trimmedPrelude.startsWith('@container')) {
-        const nested = neutralizeViewportHeightCss(inner)
-        for (const w of nested.warnings) warningSet.add(w)
-        out += `${prelude}{${nested.css}}`
+      const isAtRuleContainer =
+        trimmedPrelude.startsWith('@media')
+        || trimmedPrelude.startsWith('@supports')
+        || trimmedPrelude.startsWith('@layer')
+        || trimmedPrelude.startsWith('@container')
+
+      if ((hasNestedBraces || isAtRuleContainer) && nestingDepth < MAX_CSS_NESTING_DEPTH) {
+        const nestedCss = normalizeCssBlock(
+          inner,
+          warningSet,
+          nestingDepth + 1,
+          !isAtRuleContainer,
+          targetsRoot,
+        )
+        out += `${prelude}{${nestedCss}}`
       }
       else {
-        const targetsRoot = !trimmedPrelude.startsWith('@') && selectorTargetsRootDocument(prelude)
         out += `${prelude}{${neutralizeDeclarationBlock(inner, targetsRoot, warningSet)}}`
       }
       i = j + 1
@@ -1325,11 +1349,30 @@ export function neutralizeViewportHeightCss(css: string): { css: string; warning
   }
 
   if (preludeStart < len) {
-    out += css.slice(preludeStart)
+    const tail = css.slice(preludeStart)
+    const trimmedTail = stripCssComments(tail).trim()
+    if (insideBlock && !trimmedTail.startsWith('@')) {
+      out += neutralizeDeclarationBlock(tail, insideTargetsRoot, warningSet)
+    }
+    else {
+      out += tail
+    }
   }
 
+  return out
+}
+
+/**
+ * Single-pass O(n) CSS normalizer that neutralizes viewport-height units (`vh`, `dvh`, `svh`,
+ * `lvh`) and `html`/`body`/`:root` `height: 100%` / `min-height: 100%` rules that cause iframe
+ * ResizeObserver shake loops, while preserving comments, strings, URLs, and descendant rules.
+ */
+export function neutralizeViewportHeightCss(css: string): { css: string; warnings: string[] } {
+  if (!css) return { css: '', warnings: [] }
+  const warningSet = new Set<string>()
+  const normalized = normalizeCssBlock(css, warningSet, 0, false, false)
   return {
-    css: out,
+    css: normalized,
     warnings: [...warningSet],
   }
 }

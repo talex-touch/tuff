@@ -361,16 +361,18 @@ export function validateGuestBridgeMessage(
         return null
       }
       if (data.value === undefined) return null
+      let normalizedValue: unknown
       try {
         const serialized = JSON.stringify(data.value)
         if (typeof serialized !== 'string' || serialized.length > MAX_STATE_VALUE_JSON_CHARS) {
           return null
         }
+        normalizedValue = JSON.parse(serialized)
       }
       catch {
         return null
       }
-      return { ...base, type: 'state', key, value: data.value }
+      return { ...base, type: 'state', key, value: normalizedValue }
     }
 
     default:

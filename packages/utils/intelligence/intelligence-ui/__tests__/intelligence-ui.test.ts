@@ -535,13 +535,31 @@ describe('assembleStandaloneSandboxHtml', () => {
     expect(descCss.css).toContain(':root[data-theme="dark"] .panel { min-height: 100%; }')
     expect(descCss.css).toContain('body.dark { height: auto; }')
 
-    // 3. Leading-dot `.5vh` and string/URL preservation
+    // 3. Leading-dot `.5vh`, signed `-50vh`, mixed nested CSS, deep nesting cap, and string/URL preservation
     const vhCss = neutralizeViewportHeightCss(
-      '.pad { padding: .5vh; } .label::after { content: "100vh"; } .bg { background: url(https://ex.test/100vh.png); }',
+      '.pad { padding: .5vh; transform: translateY(-50vh); } .label::after { content: "100vh"; } .bg { background: url(https://ex.test/100vh.png); } .card { height: 100vh; & .child { color: red; } }',
     )
     expect(vhCss.css).toContain('padding: 3px;')
+    expect(vhCss.css).toContain('translateY(-300px)')
     expect(vhCss.css).toContain('content: "100vh";')
     expect(vhCss.css).toContain('url(https://ex.test/100vh.png)')
+    expect(vhCss.css).toContain('.card { height: auto; & .child { color: red; } }')
+    const deepNested = `${'.a{'.repeat(200)}height:100vh;${'}'.repeat(200)}`
+    expect(() => neutralizeViewportHeightCss(deepNested)).not.toThrow()
+
+    // 3b. State message normalizes JSON form (e.g. Date -> ISO string)
+    const sampleDate = new Date('2026-12-21T00:00:00.000Z')
+    const normalizedState = validateGuestBridgeMessage(
+      { channel: SANDBOX_UI_BRIDGE_CHANNEL, nonce: 'n-date', type: 'state', key: 'at', value: sampleDate },
+      'n-date',
+    )
+    expect(normalizedState).toEqual({
+      channel: SANDBOX_UI_BRIDGE_CHANNEL,
+      nonce: 'n-date',
+      type: 'state',
+      key: 'at',
+      value: '2026-12-21T00:00:00.000Z',
+    })
 
     // 4. Linear-time partial HTML scan on repeated `x < y` text
     const startHtml = Date.now()

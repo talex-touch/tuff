@@ -365,11 +365,19 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       };
     },
     setState: function (key, value) {
-      if (typeof key !== 'string') return;
+      if (typeof key !== 'string' || value === undefined) return;
       var trimmed = key.trim();
       if (!trimmed || FORBIDDEN_KEYS[trimmed]) return;
-      stateStore[trimmed] = value;
-      post('state', { key: trimmed, value: value });
+      var normalized;
+      try {
+        var serialized = JSON.stringify(value);
+        if (typeof serialized !== 'string') return;
+        normalized = JSON.parse(serialized);
+      } catch (_) {
+        return;
+      }
+      stateStore[trimmed] = normalized;
+      post('state', { key: trimmed, value: normalized });
     },
     getState: function (key) {
       if (typeof key !== 'string') return undefined;
