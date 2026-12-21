@@ -259,13 +259,13 @@ export class PermissionGuard {
           timestamp: this.clockNow(),
           pluginId,
           apiName,
-          permissionId: 'host.only',
+          permissionId: '',
           outcome: 'host_only_blocked'
         })
         return {
           allowed: false,
           code: 'HOST_ONLY_CAPABILITY',
-          permissionId: 'host.only',
+          permissionId: '',
           pluginId,
           reason: `Channel "${apiName}" is host-only and forbidden for plugins`,
           showRequest: false,
