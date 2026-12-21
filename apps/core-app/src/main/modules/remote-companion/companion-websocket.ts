@@ -42,6 +42,8 @@ function frameControl(opcode: number, payload: Buffer): Buffer {
 class NodeCompanionWebSocket implements CompanionWebSocket {
   private state: 0 | 1 | 2 | 3 = OPEN
   private buffer = Buffer.alloc(0)
+  private fragmentChunks: Buffer[] | null = null
+  private fragmentBytes = 0
   private readonly messageListeners = new Set<(data: Uint8Array) => void>()
   private readonly closeListeners = new Set<() => void>()
 
@@ -71,6 +73,8 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
   close(code = 1000, reason = ''): void {
     if (this.state === CLOSED || this.state === CLOSING) return
     this.state = CLOSING
+    this.fragmentChunks = null
+    this.fragmentBytes = 0
     const body = Buffer.concat([
       Buffer.from([code >> 8, code & 0xff]),
       Buffer.from(reason).subarray(0, 123)
@@ -93,6 +97,7 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
     while (this.buffer.length >= 2) {
       const first = this.buffer[0]
       const second = this.buffer[1]
+      const fin = (first & 0x80) !== 0
       const opcode = first & 0x0f
       const masked = (second & 0x80) !== 0
       let offset = 2
@@ -128,25 +133,70 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
       const payload = Buffer.from(this.buffer.subarray(offset + 4, total))
       for (let index = 0; index < payload.length; index += 1) payload[index] ^= mask[index % 4]
       this.buffer = this.buffer.subarray(total)
-      if ((first & 0x80) === 0) {
-        this.close(1002, 'fragmentation unsupported')
+
+      // Control frames (Close 0x8, Ping 0x9, Pong 0xa) must not be fragmented and may interleave data fragments.
+      if (opcode >= 0x8) {
+        if (!fin || payload.length > 125) {
+          this.close(1002, 'invalid control frame')
+          return
+        }
+        if (opcode === 0x8) {
+          this.close(1000)
+          return
+        }
+        if (opcode === 0x9) {
+          if (this.state === OPEN) this.socket.write(frameControl(0xa, payload))
+          continue
+        }
+        if (opcode === 0xa) {
+          continue
+        }
+        this.close(1002, 'unsupported control opcode')
         return
       }
-      if (opcode === 0x8) {
-        this.close(1000)
-        return
-      }
-      if (opcode === 0x9) {
-        if (this.state === OPEN) this.socket.write(frameControl(0xa, payload))
+
+      // Data frames: support RFC 6455 fragmented frames (FIN=0 + opcode=0x0 continuation) within 256 KiB cap (L077).
+      if (opcode === 0x0) {
+        if (!this.fragmentChunks) {
+          this.close(1002, 'unexpected continuation frame')
+          return
+        }
+        this.fragmentBytes += payload.length
+        if (this.fragmentBytes > COMPANION_WS_MAX_FRAME_BYTES) {
+          this.fragmentChunks = null
+          this.fragmentBytes = 0
+          this.close(1009, 'frame too large')
+          return
+        }
+        this.fragmentChunks.push(payload)
+        if (!fin) continue
+        const assembled = Buffer.concat(this.fragmentChunks, this.fragmentBytes)
+        this.fragmentChunks = null
+        this.fragmentBytes = 0
+        for (const listener of this.messageListeners) listener(new Uint8Array(assembled))
         continue
       }
-      if (opcode === 0xa) {
-        continue
-      }
+
       if (opcode !== 0x1 && opcode !== 0x2) {
         this.close(1002, 'unsupported opcode')
         return
       }
+
+      if (this.fragmentChunks) {
+        this.close(1002, 'interleaved data frame during fragmentation')
+        return
+      }
+
+      if (!fin) {
+        if (payload.length > COMPANION_WS_MAX_FRAME_BYTES) {
+          this.close(1009, 'frame too large')
+          return
+        }
+        this.fragmentChunks = [payload]
+        this.fragmentBytes = payload.length
+        continue
+      }
+
       if (payload.length > COMPANION_WS_MAX_FRAME_BYTES) {
         this.close(1009, 'frame too large')
         return
@@ -158,6 +208,8 @@ class NodeCompanionWebSocket implements CompanionWebSocket {
   private markClosed(): void {
     if (this.state === CLOSED) return
     this.state = CLOSED
+    this.fragmentChunks = null
+    this.fragmentBytes = 0
     for (const listener of this.closeListeners) listener()
   }
 }

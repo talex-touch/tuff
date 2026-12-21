@@ -3,7 +3,10 @@ import {
   decryptCompanionFrame,
   deriveCompanionSessionKey,
   encryptCompanionFrame,
-  generateCompanionKeyPair
+  generateAuthNonce,
+  generateCompanionKeyPair,
+  signDeviceChallenge,
+  type CompanionDeviceIdentityKeyPair
 } from './crypto'
 import type {
   CompanionEncryptedFrame,
@@ -51,6 +54,10 @@ export interface RemoteCompanionClientOptions {
   reconnect?: boolean
   deviceName?: string
   devicePlatform?: string
+  /** Optional persistent ECDSA-P256 device identity for post-expiry reconnect & revocation (L075). */
+  deviceId?: string
+  deviceIdentity?: CompanionDeviceIdentityKeyPair
+  authMode?: 'pairing' | 'device_identity'
   webSocketFactory?: WebSocketFactory
 }
 
@@ -60,6 +67,9 @@ export class RemoteCompanionClient {
   private readonly reconnectEnabled: boolean
   private readonly deviceName?: string
   private readonly devicePlatform?: string
+  private readonly deviceIdentity?: CompanionDeviceIdentityKeyPair
+  private authMode: 'pairing' | 'device_identity'
+  private assignedDeviceId?: string
   private readonly webSocketFactory: WebSocketFactory
   private readonly listeners = new Map<string, Set<(event: CompanionStreamEvent) => void>>()
   private readonly pending = new Map<string, PendingRequest>()
@@ -67,6 +77,7 @@ export class RemoteCompanionClient {
   private socket: WebSocketLike | null = null
   private keyPair: Awaited<ReturnType<typeof generateCompanionKeyPair>> | null = null
   private sessionKey: CryptoKey | null = null
+  private pendingAuthContext = ''
   private sendSeq = 0
   private lastEventSeq = 0
   private sendChain: Promise<void> = Promise.resolve()
@@ -82,7 +93,14 @@ export class RemoteCompanionClient {
     this.reconnectEnabled = options.reconnect !== false
     this.deviceName = options.deviceName?.trim() || undefined
     this.devicePlatform = options.devicePlatform?.trim() || undefined
+    this.assignedDeviceId = options.deviceId?.trim() || undefined
+    this.deviceIdentity = options.deviceIdentity
+    this.authMode = options.authMode ?? (this.assignedDeviceId && this.deviceIdentity ? 'device_identity' : 'pairing')
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike)
+  }
+
+  getDeviceId(): string | undefined {
+    return this.assignedDeviceId
   }
 
   async connect(): Promise<void> {
@@ -160,7 +178,8 @@ export class RemoteCompanionClient {
             this.pairing.relayUrl,
             this.pairing.roomId,
             'mobile',
-            this.pairing.relayToken
+            this.pairing.relayToken,
+            this.assignedDeviceId
           )
         )
       } else {
@@ -186,6 +205,25 @@ export class RemoteCompanionClient {
     this.sendChain = Promise.resolve()
     this.recvChain = Promise.resolve()
     this.keyPair = await generateCompanionKeyPair()
+
+    const useDeviceIdentity =
+      this.authMode === 'device_identity' && Boolean(this.assignedDeviceId && this.deviceIdentity)
+    const authNonce = this.deviceIdentity ? generateAuthNonce(16) : undefined
+    const authTimestamp = this.deviceIdentity ? Date.now() : undefined
+    const deviceIdForAuth = this.assignedDeviceId || 'pending'
+    const authSignatureB64 =
+      this.deviceIdentity && authNonce && authTimestamp
+        ? await signDeviceChallenge(this.deviceIdentity.privateKey, {
+            hostId: this.pairing.hostId,
+            roomId: this.pairing.roomId,
+            deviceId: deviceIdForAuth,
+            ephemeralPublicKeyB64: this.keyPair.publicKeyB64,
+            timestamp: authTimestamp,
+            nonce: authNonce
+          })
+        : undefined
+    this.pendingAuthContext = useDeviceIdentity ? authNonce! : this.pairing.pairingCode
+
     await new Promise<void>((resolve, reject) => {
       let settled = false
       const finish = (error?: Error): void => {
@@ -198,12 +236,22 @@ export class RemoteCompanionClient {
           kind: 'hello',
           v: 1,
           roomId: this.pairing.roomId,
-          pairingCode: this.pairing.pairingCode,
+          pairingCode: useDeviceIdentity ? '' : this.pairing.pairingCode,
           curve: this.keyPair!.curve,
           publicKeyB64: this.keyPair!.publicKeyB64,
           sender: 'mobile',
           ...(this.deviceName ? { deviceName: this.deviceName } : {}),
-          ...(this.devicePlatform ? { devicePlatform: this.devicePlatform } : {})
+          ...(this.devicePlatform ? { devicePlatform: this.devicePlatform } : {}),
+          ...(useDeviceIdentity ? { authMode: 'device_identity' as const } : { authMode: 'pairing' as const }),
+          ...(this.assignedDeviceId ? { deviceId: this.assignedDeviceId } : {}),
+          ...(this.deviceIdentity
+            ? {
+                identityPublicKeyB64: this.deviceIdentity.publicKeyB64,
+                authTimestamp,
+                authNonce,
+                authSignatureB64
+              }
+            : {})
         }
         socket.send(JSON.stringify(hello))
       }
@@ -235,12 +283,18 @@ export class RemoteCompanionClient {
       if (message.publicKeyB64 !== this.pairing.hostPublicKeyB64 || message.curve !== this.keyPair.curve) {
         throw new Error('COMPANION_HOST_KEY_MISMATCH')
       }
+      if (typeof message.deviceId === 'string' && message.deviceId.trim()) {
+        this.assignedDeviceId = message.deviceId.trim()
+        if (this.deviceIdentity) {
+          this.authMode = 'device_identity'
+        }
+      }
       this.sessionKey = await deriveCompanionSessionKey(
         this.keyPair.privateKey,
         message.publicKeyB64,
         message.curve,
         this.pairing.roomId,
-        this.pairing.pairingCode
+        this.pendingAuthContext
       )
       finish()
     } catch (error) {

@@ -63,6 +63,7 @@ function getRemoteCompanionSdk(): RemoteCompanionSdk {
 const companionState = ref<RemoteCompanionState | null>(null)
 const busy = ref(false)
 const pairingBusy = ref(false)
+const rotatingKey = ref(false)
 const revokingDeviceId = ref<string | null>(null)
 const portDraft = ref('')
 const loadFailed = ref(false)
@@ -337,6 +338,21 @@ async function revokeDevice(deviceId: string): Promise<void> {
   }
 }
 
+async function rotateHostKey(): Promise<void> {
+  if (busy.value || rotatingKey.value) return
+  rotatingKey.value = true
+  try {
+    companionState.value = await getRemoteCompanionSdk().rotateHostKey()
+    nowMs.value = Date.now()
+    toast.success(t('settingRemoteCompanion.rotateHostKeyConfirm'))
+  } catch (error) {
+    companionLog.error('Failed to rotate Remote Companion host key', error)
+    showCommandError(error, 'settingRemoteCompanion.errors.rotateKeyFailed')
+  } finally {
+    rotatingKey.value = false
+  }
+}
+
 async function copyValue(value: string, successKey: string): Promise<void> {
   if (!value) return
   if (!hasNavigator() || !navigator.clipboard?.writeText) {
@@ -529,6 +545,16 @@ onBeforeUnmount(() => {
             "
           >
             {{ t('settingRemoteCompanion.copy') }}
+          </TxButton>
+          <TxButton
+            variant="secondary"
+            size="sm"
+            :loading="rotatingKey"
+            :disabled="busy"
+            data-testid="rotate-host-key-btn"
+            @click="rotateHostKey"
+          >
+            {{ t('settingRemoteCompanion.rotateHostKey') }}
           </TxButton>
         </template>
       </SettingRow>

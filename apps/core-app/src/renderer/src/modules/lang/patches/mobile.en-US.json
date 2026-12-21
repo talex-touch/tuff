@@ -1,0 +1,11 @@
+{
+  "settingRemoteCompanion": {
+    "rotateHostKey": "Rotate Host Key",
+    "rotateHostKeyConfirm": "Host identity key rotated. Existing mobile devices must scan a new QR code.",
+    "mdnsActive": "Bonjour LAN discovery active ({service})",
+    "pushActive": "Zero-knowledge push ready",
+    "errors": {
+      "rotateKeyFailed": "Failed to rotate host identity key"
+    }
+  }
+}

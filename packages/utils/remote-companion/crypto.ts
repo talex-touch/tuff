@@ -1,11 +1,27 @@
 import type { CompanionEncryptedFrame, CompanionSender } from './protocol'
 
 export type CompanionCurve = 'X25519' | 'P-256'
+export type CompanionIdentityAlgorithm = 'ECDSA-P256'
 
 export interface CompanionKeyPair {
   curve: CompanionCurve
   publicKeyB64: string
   privateKey: CryptoKey
+}
+
+export interface CompanionDeviceIdentityKeyPair {
+  algorithm: CompanionIdentityAlgorithm
+  publicKeyB64: string
+  privateKey: CryptoKey
+}
+
+export interface CompanionHandshakeAuthPayload {
+  roomId: string
+  hostId: string
+  deviceId: string
+  ephemeralPublicKeyB64: string
+  timestamp: number
+  nonce: string
 }
 
 function getCrypto(): Crypto {
@@ -65,6 +81,135 @@ export async function generateCompanionKeyPair(): Promise<CompanionKeyPair> {
     const publicKey = await subtle.exportKey('raw', generated.publicKey)
     return { curve: 'P-256', publicKeyB64: toBase64Url(publicKey), privateKey: generated.privateKey }
   }
+}
+
+export async function generateDeviceIdentityKeyPair(
+  extractable = true
+): Promise<CompanionDeviceIdentityKeyPair> {
+  const subtle = getCrypto().subtle
+  const generated = (await subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    extractable,
+    ['sign', 'verify']
+  )) as CryptoKeyPair
+  const publicKey = await subtle.exportKey('raw', generated.publicKey)
+  return {
+    algorithm: 'ECDSA-P256',
+    publicKeyB64: toBase64Url(publicKey),
+    privateKey: generated.privateKey
+  }
+}
+
+export async function exportDeviceIdentityKeyPair(
+  keyPair: CompanionDeviceIdentityKeyPair
+): Promise<string> {
+  const jwk = await getCrypto().subtle.exportKey('jwk', keyPair.privateKey)
+  return JSON.stringify({
+    v: 1,
+    algorithm: keyPair.algorithm,
+    publicKeyB64: keyPair.publicKeyB64,
+    privateKey: jwk
+  })
+}
+
+export async function importDeviceIdentityKeyPair(
+  envelope: string,
+  extractable = true
+): Promise<CompanionDeviceIdentityKeyPair> {
+  const parsed = JSON.parse(envelope) as {
+    v?: unknown
+    algorithm?: unknown
+    publicKeyB64?: unknown
+    privateKey?: JsonWebKey
+  }
+  if (
+    parsed.v !== 1 ||
+    parsed.algorithm !== 'ECDSA-P256' ||
+    typeof parsed.publicKeyB64 !== 'string' ||
+    !parsed.privateKey
+  ) {
+    throw new Error('COMPANION_INVALID_IDENTITY_KEY_ENVELOPE')
+  }
+  const privateKey = await getCrypto().subtle.importKey(
+    'jwk',
+    parsed.privateKey,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    extractable,
+    ['sign']
+  )
+  return {
+    algorithm: 'ECDSA-P256',
+    publicKeyB64: parsed.publicKeyB64,
+    privateKey
+  }
+}
+
+export function buildHandshakeAuthMessage(payload: CompanionHandshakeAuthPayload): string {
+  return [
+    'tuff:remote-companion:auth:v1',
+    payload.hostId.trim(),
+    payload.roomId.trim(),
+    payload.deviceId.trim(),
+    payload.ephemeralPublicKeyB64.trim(),
+    String(payload.timestamp),
+    payload.nonce.trim()
+  ].join('|')
+}
+
+export async function signDeviceChallenge(
+  privateKey: CryptoKey,
+  payload: CompanionHandshakeAuthPayload
+): Promise<string> {
+  const subtle = getCrypto().subtle
+  const signature = await subtle.sign(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    privateKey,
+    textBytes(buildHandshakeAuthMessage(payload))
+  )
+  return toBase64Url(signature)
+}
+
+export async function verifyDeviceChallenge(
+  identityPublicKeyB64: string,
+  payload: CompanionHandshakeAuthPayload,
+  signatureB64: string
+): Promise<boolean> {
+  try {
+    const subtle = getCrypto().subtle
+    const publicKey = await subtle.importKey(
+      'raw',
+      fromBase64Url(identityPublicKeyB64),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    )
+    return await subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      publicKey,
+      fromBase64Url(signatureB64),
+      textBytes(buildHandshakeAuthMessage(payload))
+    )
+  } catch {
+    return false
+  }
+}
+
+export function generateAuthNonce(byteLength = 16): string {
+  const bytes = new Uint8Array(byteLength)
+  getCrypto().getRandomValues(bytes)
+  return toBase64Url(bytes)
+}
+
+export async function sha256Base64Url(data: Uint8Array | ArrayBuffer | string): Promise<string> {
+  const subtle = getCrypto().subtle
+  const input =
+    typeof data === 'string'
+      ? textBytes(data)
+      : data instanceof Uint8Array
+        ? (data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer)
+        : data
+  const digest = await subtle.digest('SHA-256', input)
+  return toBase64Url(digest)
 }
 
 export async function importCompanionPublicKey(

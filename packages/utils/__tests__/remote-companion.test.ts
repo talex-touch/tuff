@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildHandshakeAuthMessage,
   CompanionReplayGuard,
   decryptCompanionFrame,
   deriveCompanionSessionKey,
   encryptCompanionFrame,
+  exportDeviceIdentityKeyPair,
   formatKeyFingerprint,
-  generateCompanionKeyPair
+  generateAuthNonce,
+  generateCompanionKeyPair,
+  generateDeviceIdentityKeyPair,
+  importDeviceIdentityKeyPair,
+  signDeviceChallenge,
+  verifyDeviceChallenge
 } from '../remote-companion/crypto'
 import {
   buildCompanionRelayUrl,
@@ -150,5 +157,35 @@ describe('remote companion protocol', () => {
     expect(buildCompanionRelayUrl('wss://nexus.tuff.tagzxia.com', 'room_1', 'mobile', 'tok-abc')).toBe(
       'wss://nexus.tuff.tagzxia.com/api/v1/companion/relay/room_1?role=mobile&token=tok-abc'
     )
+    expect(
+      buildCompanionRelayUrl('wss://nexus.tuff.tagzxia.com', 'room_1', 'mobile', 'tok-abc', 'dev-iphone-1')
+    ).toBe(
+      'wss://nexus.tuff.tagzxia.com/api/v1/companion/relay/room_1?role=mobile&token=tok-abc&deviceId=dev-iphone-1'
+    )
+  })
+
+  it('signs and verifies persistent ECDSA-P256 device identity challenges and rejects tampering (L075)', async () => {
+    const idPair = await generateDeviceIdentityKeyPair()
+    const exported = await exportDeviceIdentityKeyPair(idPair)
+    const reimported = await importDeviceIdentityKeyPair(exported)
+    expect(reimported.publicKeyB64).toBe(idPair.publicKeyB64)
+
+    const nonce = generateAuthNonce()
+    const ts = Date.now()
+    const authPayload = {
+      hostId: 'host-studio-1',
+      roomId: 'room-persist',
+      ephemeralPublicKeyB64: 'MOBILE_EPH_PUB_B64',
+      deviceId: 'dev-ios-01',
+      timestamp: ts,
+      nonce
+    }
+    expect(buildHandshakeAuthMessage(authPayload)).toContain('tuff:remote-companion:auth:v1|host-studio-1')
+    const sig = await signDeviceChallenge(reimported.privateKey, authPayload)
+    await expect(verifyDeviceChallenge(reimported.publicKeyB64, authPayload, sig)).resolves.toBe(true)
+
+    // Tampering with roomId or ephemeral public key fails verification
+    const tampered = { ...authPayload, roomId: 'room-other' }
+    await expect(verifyDeviceChallenge(reimported.publicKeyB64, tampered, sig)).resolves.toBe(false)
   })
 })

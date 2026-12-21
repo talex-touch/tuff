@@ -1,5 +1,6 @@
 export type CompanionPlatform = 'darwin' | 'win32' | 'linux'
 export type CompanionSender = 'host' | 'mobile'
+export type CompanionHelloAuthMode = 'pairing' | 'device_identity'
 
 export interface PairingPayload {
   v: 1
@@ -21,13 +22,75 @@ export interface CompanionSessionSummary {
   role: 'lead' | 'worker' | 'peer'
   executorProfileId: string
   executorKind: string
+  model?: string
+  reasoningEffort?: string
   status: 'idle' | 'working' | 'waiting_human' | 'completed' | 'failed'
   parentSessionId?: string
+  taskId?: string
+  runGroupId?: string
+  dependsOn?: string[]
+  hopDepth?: number
+  worktreeId?: string
   worktreeBranch?: string
+  worktreeDirty?: boolean
+  projectId?: string
   projectName?: string
   updatedAt: number
   lastMessagePreview?: string
   unreadInboxCount: number
+}
+
+export interface CompanionDagNode {
+  sessionId: string
+  title: string
+  role: 'lead' | 'worker' | 'peer'
+  status: CompanionSessionSummary['status']
+  executorProfileId: string
+  executorKind: string
+  parentSessionId?: string
+  taskId?: string
+  runGroupId?: string
+  dependsOn: string[]
+  hopDepth: number
+  pendingInboxCount: number
+  worktreeBranch?: string
+  blockedReason?: string
+}
+
+export interface CompanionQueueItem {
+  id: string
+  sessionId: string
+  text: string
+  createdAt: number
+  order: number
+  attachmentCount?: number
+  status: 'queued' | 'dispatched' | 'cancelled'
+}
+
+export interface CompanionExecutorModelOption {
+  id: string
+  label: string
+  provider?: string
+  reasoningEfforts?: string[]
+}
+
+export interface CompanionExecutorCapability {
+  profileId: string
+  kind: string
+  label: string
+  available: boolean
+  unavailableReason?: string
+  defaultModel?: string
+  models: CompanionExecutorModelOption[]
+  supportsWorktree?: boolean
+}
+
+export interface CompanionProjectSummary {
+  id: string
+  name: string
+  rootPath: string
+  defaultBranch?: string
+  activeSessionCount?: number
 }
 
 export interface CompanionStreamEvent {
@@ -44,6 +107,16 @@ export interface CompanionStreamEvent {
     | 'status_change'
     | 'inbox_created'
     | 'inbox_resolved'
+    | 'delegation_updated'
+    | 'queue_updated'
+    | 'ui_card_delta'
+    | 'ui_card_ready'
+    | 'ui_state_updated'
+    | 'relay_token_renewed'
+    | 'host_theme_changed'
+    | 'host_key_rotated'
+    | 'preview_updated'
+    | 'live_activity_update'
     | 'error'
   payload: Record<string, unknown>
 }
@@ -63,17 +136,43 @@ export interface CompanionInboxItem {
   options?: Array<{ id: string; label: string; description?: string }>
   multiple?: boolean
   desktopOnly?: boolean
+  resolvedBy?: 'mobile' | 'desktop'
+  expiresAt?: number
   createdAt: number
+  resolvedAt?: number
 }
 
 export type CompanionRpcMethod =
   | 'host.info'
+  | 'host.capabilities'
+  | 'host.themeSync'
+  | 'projects.list'
   | 'sessions.list'
+  | 'sessions.search'
+  | 'sessions.dag'
   | 'sessions.read'
   | 'sessions.subscribe'
   | 'sessions.send'
   | 'sessions.create'
+  | 'sessions.configure'
+  | 'sessions.queue'
   | 'sessions.cancel'
+  | 'sessions.cancelTree'
+  | 'worktree.status'
+  | 'worktree.diffFile'
+  | 'worktree.mergeBack'
+  | 'attachments.prepare'
+  | 'attachments.chunk'
+  | 'attachments.commit'
+  | 'ui.dispatchAction'
+  | 'ui.syncState'
+  | 'preview.list'
+  | 'preview.snapshot'
+  | 'preview.annotateSteer'
+  | 'push.register'
+  | 'push.unregister'
+  | 'voice.transcribeChunk'
+  | 'voice.finish'
   | 'inbox.list'
   | 'inbox.resolve'
   | 'notes.quickCapture'
@@ -116,6 +215,13 @@ export interface CompanionHello {
   sender: CompanionSender
   deviceName?: string
   devicePlatform?: string
+  /** Persistent device authentication (L075). Defaults to 'pairing' when omitted. */
+  authMode?: CompanionHelloAuthMode
+  deviceId?: string
+  identityPublicKeyB64?: string
+  authTimestamp?: number
+  authNonce?: string
+  authSignatureB64?: string
 }
 
 export interface CompanionHelloAck {
@@ -123,6 +229,11 @@ export interface CompanionHelloAck {
   v: 1
   curve: 'X25519' | 'P-256'
   publicKeyB64: string
+  deviceId?: string
+  hostId?: string
+  relayRoomId?: string
+  relayMobileToken?: string
+  relayExpiresAt?: number
 }
 
 const PAIRING_URI_PREFIX = 'tuff://pair'
@@ -191,7 +302,8 @@ export function buildCompanionRelayUrl(
   relayUrl: string,
   roomId: string,
   role: CompanionSender,
-  token: string
+  token: string,
+  deviceId?: string
 ): string {
   const validated = validateCompanionRelayUrl(relayUrl.trim())
   const normalizedToken = token.trim()
@@ -208,6 +320,9 @@ export function buildCompanionRelayUrl(
   }
   parsed.searchParams.set('role', role)
   parsed.searchParams.set('token', normalizedToken)
+  if (deviceId && deviceId.trim()) {
+    parsed.searchParams.set('deviceId', deviceId.trim())
+  }
   return parsed.toString()
 }
 

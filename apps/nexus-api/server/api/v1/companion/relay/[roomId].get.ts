@@ -13,6 +13,9 @@ export default defineEventHandler(async (event) => {
     const url = new URL(sourceRequest.url)
     if (typeof query.token === 'string') url.searchParams.set('token', query.token)
     if (typeof query.role === 'string') url.searchParams.set('role', query.role)
+    if (typeof query.deviceId === 'string' && query.deviceId.trim()) {
+      url.searchParams.set('deviceId', query.deviceId.trim())
+    }
     return await stub.fetch(new Request(url, sourceRequest))
   }
   throw createError({ statusCode: 426, statusMessage: 'WebSocket upgrade is only available in Cloudflare Worker runtime' })
