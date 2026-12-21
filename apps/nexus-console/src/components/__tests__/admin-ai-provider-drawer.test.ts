@@ -29,8 +29,8 @@ const TxSelectStub = {
   template: `<select :value="modelValue" @change="$emit('update:modelValue', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>`,
 }
 
-const TuffInputStub = {
-  name: 'TuffInput',
+const TxInputStub = {
+  name: 'TxInput',
   props: ['modelValue', 'id', 'type', 'placeholder'],
   emits: ['update:modelValue'],
   template: `<input :id="id" :type="type || 'text'" :placeholder="placeholder" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`,
@@ -84,7 +84,8 @@ function mountDrawer(props: { open: boolean, provider: AdminAiProvider | null })
         TxDrawer: TxDrawerStub,
         TxSelect: TxSelectStub,
         TuffSelect: TxSelectStub,
-        TuffInput: TuffInputStub,
+        TxInput: TxInputStub,
+        TuffInput: TxInputStub,
         TxTextarea: TxTextareaStub,
         TxButton: TxButtonStub,
         TxSwitch: TxSwitchStub,

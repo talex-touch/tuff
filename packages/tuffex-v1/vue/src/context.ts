@@ -148,11 +148,11 @@ export const TxSurfaceProvider = defineComponent({
   props: {
     mode: {
       type: String as PropType<TxSurfaceMode>,
-      default: 'solid',
+      default: DEFAULT_SURFACE_CONFIG.mode,
     },
     scope: {
       type: String as PropType<TxSurfaceScope>,
-      default: 'chrome',
+      default: DEFAULT_SURFACE_CONFIG.scope,
     },
   },
   setup(props, { slots }) {

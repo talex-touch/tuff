@@ -9,6 +9,7 @@ export interface WindowBoundsControllerOptions {
   minHeight: number
   animationRetargetTolerance: number
   syncOverlayBounds: () => void
+  syncPluginViewBounds?: (browserWindow: Electron.BrowserWindow, bounds: Electron.Rectangle) => void
 }
 
 /**
@@ -94,22 +95,56 @@ export class WindowBoundsController {
   public setBounds(browserWindow: Electron.BrowserWindow, bounds: Electron.Rectangle): void {
     browserWindow.setBounds(bounds, false)
     this.lastSetBounds = { height: bounds.height, y: bounds.y }
+    this.options.syncPluginViewBounds?.(browserWindow, bounds)
     this.options.syncOverlayBounds()
   }
 
   public updatePosition(browserWindow: Electron.BrowserWindow, curScreen: Electron.Display): void {
     const [rawWindowWidth, rawWindowHeight] = browserWindow.getSize()
+    const targetWidth = this.targetBounds?.width ?? rawWindowWidth
+    const targetHeight = this.targetBounds?.height ?? this.lastSetBounds?.height ?? rawWindowHeight
     const bounds = this.calculateBounds(curScreen, {
-      width: rawWindowWidth,
-      height: rawWindowHeight
+      width: targetWidth,
+      height: targetHeight
     })
     if (!bounds) return
 
-    try {
+    if (this.isAnimating()) {
+      if (browserWindow.isVisible()) {
+        // Keep any in-flight resize animation alive (coalescing on the same display, or smoothly
+        // retargeting if the display or vertical offset changed) instead of snapping back to the
+        // pre-animation window height.
+        this.animate(browserWindow, bounds, { minHeight: this.targetMinHeight })
+        return
+      }
+
+      const finalMinHeight = this.targetMinHeight
       this.stopAnimation()
+      const restoreResizable = this.prepareTemporaryResize(browserWindow)
+      try {
+        if (typeof finalMinHeight === 'number') {
+          browserWindow.setMinimumSize(this.options.defaultWidth, this.options.minHeight)
+        }
+        this.setBounds(browserWindow, bounds)
+        if (typeof finalMinHeight === 'number') {
+          browserWindow.setMinimumSize(this.options.defaultWidth, finalMinHeight)
+        }
+      } catch (error) {
+        boundsLog.error('Failed to set window position', { error })
+      } finally {
+        restoreResizable()
+      }
+      return
+    }
+
+    const sizeChanged = bounds.width !== rawWindowWidth || bounds.height !== rawWindowHeight
+    const restoreResizable = sizeChanged ? this.prepareTemporaryResize(browserWindow) : null
+    try {
       this.setBounds(browserWindow, bounds)
     } catch (error) {
       boundsLog.error('Failed to set window position', { error })
+    } finally {
+      restoreResizable?.()
     }
   }
 

@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
@@ -367,7 +367,7 @@ onMounted(() => void loadAiUsage())
         <div class="console-form-stack AiTab">
           <ConsoleFilterBar :active="providerList.hasActiveFilters.value" @clear="providerList.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="ai-prov-q">
-              <TuffInput id="ai-prov-q" v-model="providerList.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="ai-prov-q" v-model="providerList.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
           </ConsoleFilterBar>
           <ConsoleSection :padded="false">
@@ -457,7 +457,7 @@ onMounted(() => void loadAiUsage())
         <div class="console-form-stack AiTab">
           <ConsoleFilterBar :active="sceneList.hasActiveFilters.value" @clear="sceneList.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="ai-scene-q">
-              <TuffInput id="ai-scene-q" v-model="sceneList.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="ai-scene-q" v-model="sceneList.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
           </ConsoleFilterBar>
           <ConsoleSection :padded="false">
@@ -576,10 +576,10 @@ onMounted(() => void loadAiUsage())
       <div class="console-form-stack">
         <div class="console-form-grid">
           <ConsoleFormField :label="t('admin.sceneId')" for-id="ai-s-id">
-            <TuffInput id="ai-s-id" v-model="sceneForm.id" />
+            <TxInput id="ai-s-id" v-model="sceneForm.id" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.sceneCapability')" for-id="ai-s-cap">
-            <TuffInput id="ai-s-cap" v-model="sceneForm.requiredCapabilities" />
+            <TxInput id="ai-s-cap" v-model="sceneForm.requiredCapabilities" />
           </ConsoleFormField>
         </div>
         <ConsoleFormField :label="t('admin.sceneBindings')" for-id="ai-s-bindings">

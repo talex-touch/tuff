@@ -24,6 +24,7 @@ import type {
   SessionRole,
   SessionStatus,
 } from '@/protocol/types'
+import { detectMobilePlatform } from '@/platform/native-bridge'
 import {
   assertValidLanUrl,
   buildRelayWebSocketUrl,
@@ -37,7 +38,6 @@ import {
   generateE2EEKeyPair,
   isE2EEFrame,
 } from './e2ee'
-import { MockHostEngine } from './mock-host-engine'
 
 export interface CompanionConnectionStatus {
   state: CompanionConnectionState
@@ -54,7 +54,6 @@ export interface CompanionTransportClient {
   request: <TResult = unknown>(method: CompanionRpcMethod, params?: Record<string, unknown>) => Promise<TResult>
   onEvent: (listener: (event: CompanionStreamEvent) => void) => () => void
   onStatusChange: (listener: (status: CompanionConnectionStatus) => void) => () => void
-  getQuickNotesSnapshot?: () => unknown[]
 }
 
 export interface LiveCompanionOptions {
@@ -62,6 +61,8 @@ export interface LiveCompanionOptions {
   transportPreference?: CompanionTransportPreference
   connectTimeoutMs?: number
   rpcTimeoutMs?: number
+  deviceName?: string
+  devicePlatform?: string
   webSocketFactory?: (url: string) => WebSocket
 }
 
@@ -282,62 +283,6 @@ function normalizeInboxItem(
   }
 }
 
-export class DemoCompanionClient implements CompanionTransportClient {
-  readonly mode: CompanionTransportMode = 'demo'
-  private readonly engine: MockHostEngine
-  private readonly statusListeners = new Set<(status: CompanionConnectionStatus) => void>()
-
-  constructor(engine = new MockHostEngine()) {
-    this.engine = engine
-  }
-
-  async connect(): Promise<CompanionHostInfo> {
-    this.notifyStatus({ state: 'connecting', transportMode: 'demo', latencyMs: null })
-    const info = await this.engine.call<CompanionHostInfo>('host.info')
-    this.notifyStatus({ state: 'connected', transportMode: 'demo', latencyMs: info.latencyMs ?? 12 })
-    return info
-  }
-
-  disconnect(): void {
-    this.engine.dispose()
-    this.notifyStatus({ state: 'disconnected', transportMode: null, latencyMs: null })
-  }
-
-  async resumeForeground(afterSeq: number): Promise<{ replayed: number, events: CompanionStreamEvent[] }> {
-    const res = await this.engine.call<{ replayed: number, events: CompanionStreamEvent[] }>('sessions.subscribe', { afterSeq })
-    this.notifyStatus({ state: 'connected', transportMode: 'demo', latencyMs: 11 })
-    return {
-      replayed: res.replayed ?? 0,
-      events: res.events ?? [],
-    }
-  }
-
-  async request<TResult = unknown>(method: CompanionRpcMethod, params?: Record<string, unknown>): Promise<TResult> {
-    assertInboxResolveAllowed(method, params)
-    return this.engine.call<TResult>(method, params)
-  }
-
-  onEvent(listener: (event: CompanionStreamEvent) => void): () => void {
-    return this.engine.onEvent(listener)
-  }
-
-  onStatusChange(listener: (status: CompanionConnectionStatus) => void): () => void {
-    this.statusListeners.add(listener)
-    return () => {
-      this.statusListeners.delete(listener)
-    }
-  }
-
-  getQuickNotesSnapshot() {
-    return this.engine.getQuickNotesSnapshot()
-  }
-
-  private notifyStatus(status: CompanionConnectionStatus): void {
-    for (const listener of this.statusListeners)
-      listener(status)
-  }
-}
-
 interface PendingRpc {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
@@ -359,6 +304,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private readonly preference: CompanionTransportPreference
   private readonly connectTimeoutMs: number
   private readonly rpcTimeoutMs: number
+  private readonly deviceName: string
+  private readonly devicePlatform: string
   private readonly wsFactory: (url: string) => WebSocket
 
   private ws: WebSocket | null = null
@@ -385,6 +332,14 @@ export class LiveCompanionClient implements CompanionTransportClient {
     this.preference = options.transportPreference ?? 'auto'
     this.connectTimeoutMs = options.connectTimeoutMs ?? 4500
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 12_000
+    const detectedPlatform = options.devicePlatform?.trim() || detectMobilePlatform()
+    this.devicePlatform = detectedPlatform
+    this.deviceName = options.deviceName?.trim()
+      || (detectedPlatform === 'ios'
+        ? 'Tuff Mobile (iOS)'
+        : detectedPlatform === 'android'
+          ? 'Tuff Mobile (Android)'
+          : 'Tuff Mobile (Web)')
     this.wsFactory = options.webSocketFactory ?? (url => new WebSocket(url))
   }
 
@@ -904,6 +859,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
           curve: localKeyPair.curve,
           publicKeyB64: localKeyPair.publicKeyB64,
           sender: 'mobile',
+          deviceName: this.deviceName,
+          devicePlatform: this.devicePlatform,
         }
         try {
           ws.send(JSON.stringify(hello))

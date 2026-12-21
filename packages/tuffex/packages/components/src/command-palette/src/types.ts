@@ -27,7 +27,7 @@ export interface CommandPaletteProps {
   query?: string
   /** Accessible name for the palette's `role="dialog"` and command listbox. @default 'Command palette' */
   ariaLabel?: string
-  /** Material of the panel. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+  /** Material of the panel. Inherits `<TxSurfaceProvider>` when omitted. @default 'refraction' */
   surface?: TxBaseSurfaceMode
   /** Colour laid under the material; follows the theme by default. */
   surfaceColor?: string

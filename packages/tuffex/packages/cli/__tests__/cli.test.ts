@@ -55,7 +55,7 @@ describe('tuffex consumer CLI', () => {
     expect(res.code).toBe(0)
     const parsed = JSON.parse(res.stdout)
     expect(parsed.tier).toBe('core')
-    expect(parsed.defaultSurface).toBe('solid')
+    expect(parsed.defaultSurface).toBe('refraction')
     expect(parsed.count).toBeGreaterThanOrEqual(40)
     expect(parsed.count).toBeLessThanOrEqual(50)
     expect(parsed.components.every((c: { tier: string, deprecated: boolean }) => c.tier === 'core' && !c.deprecated)).toBe(true)

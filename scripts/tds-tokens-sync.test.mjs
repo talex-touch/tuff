@@ -96,6 +96,19 @@ describe('scripts/tds-tokens-sync.mjs', () => {
     expect(result.errors.some(err => err.scope === 'multi-framework-tokens' && err.package === 'tuffex-wc')).toBe(true)
   })
 
+  it('catches default surface mode drift in tokens.json or TxBaseSurface.vue', () => {
+    const baseSurfaceSource = readFileSync(path.join(REPO_ROOT, RELATIVE_PATHS.baseSurfaceVue), 'utf8')
+    const driftedSurface = baseSurfaceSource.replace('mode: \'refraction\'', 'mode: \'solid\'')
+
+    const result = verifyTdsTokensSync({
+      rootDir: REPO_ROOT,
+      overrides: { baseSurfaceVue: driftedSurface },
+    })
+
+    expect(result.ok).toBe(false)
+    expect(result.errors.some(err => err.scope === 'material-default')).toBe(true)
+  })
+
   it('catches shell-tokens.scss value drift deterministically', () => {
     const shellSource = readFileSync(path.join(REPO_ROOT, RELATIVE_PATHS.shellTokensScss), 'utf8')
     const driftedShell = shellSource.replace('--shell-bg: #141414;', '--shell-bg: #101010;')

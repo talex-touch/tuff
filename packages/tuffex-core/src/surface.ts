@@ -1,9 +1,11 @@
 /**
  * Framework-agnostic TuffEx surface contract.
  *
- * Default surface across TuffEx is `'solid'` (pure semantic surface + 1px inset ring,
- * zero backdrop-filter/SVG cost). Optical/FX modes such as `'refraction'` and `'glass'`
- * are opt-in via `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.
+ * Default surface across TuffEx is `'refraction'`, with clean core CSS `'solid'`
+ * fallback (`fallbackMode: 'solid'`) when no optical renderer from
+ * `@talex-touch/tuffex-fx` is registered. Hosts can register the FX renderer
+ * (or override locally / via `<TxSurfaceProvider mode="solid">`) without
+ * static Layer 1 -> Layer 2 coupling.
  */
 
 export const TX_CORE_SURFACE_MODES = ['solid', 'elevated', 'recessed', 'plain', 'mask'] as const
@@ -20,7 +22,7 @@ export type TxLegacySurfaceMode = 'pure' | 'flat'
 export type TxSurfaceModeInput = TxSurfaceMode | TxLegacySurfaceMode
 
 /** Locked architectural default surface mode across TuffEx. */
-export const TX_DEFAULT_SURFACE_MODE: TxSurfaceMode = 'solid'
+export const TX_DEFAULT_SURFACE_MODE: TxSurfaceMode = 'refraction'
 
 export const TX_SURFACE_PRESETS = ['default', 'card', 'dialog', 'drawer', 'modal', 'overlay', 'section', 'panel'] as const
 export type TxSurfacePreset = (typeof TX_SURFACE_PRESETS)[number]
@@ -51,7 +53,7 @@ export interface TxSurfaceFxOptions {
 }
 
 export interface TxSurfaceConfig {
-  /** Active default surface mode for descendant containers. Defaults to `'solid'`. */
+  /** Active default surface mode for descendant containers. Defaults to `'refraction'`. */
   mode: TxSurfaceMode
   /** Optional preset hint for descendant containers. */
   preset?: TxSurfacePreset
@@ -164,7 +166,8 @@ export function normalizeTxSurfaceMode(
 }
 
 /**
- * Merges a parent surface provider config with local overrides, defaulting to `'solid'`.
+ * Merges a parent surface provider config with local overrides, defaulting to `'refraction'`
+ * (with `'solid'` core fallback when no FX renderer is registered).
  */
 export function resolveTxSurfaceConfig(
   override?: Partial<TxSurfaceConfig>,

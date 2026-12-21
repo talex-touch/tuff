@@ -359,7 +359,7 @@ function isPluginWidgetRenderItem(item: TuffItem | null | undefined): item is Tu
   if (!custom || !['vue', 'webcomponent', 'arrow'].includes(custom.type) || !custom.content) {
     return false
   }
-  return custom.content !== 'core-preview-card' && custom.content !== 'core-intelligence-answer'
+  return custom.content !== 'core-preview-card'
 }
 
 async function handleWidgetHostAction(

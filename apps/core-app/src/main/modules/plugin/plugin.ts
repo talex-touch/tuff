@@ -910,6 +910,7 @@ export class TouchPlugin implements ITouchPlugin {
         })
       },
       closeRetainedActivationResources: () => this.closeRetainedActivationResources(),
+      releaseCachedViews: () => this.releaseCachedViews('hibernate()', true),
       abortFeatureControllers: () => this.abortFeatureControllers(),
       activateIsolatedRuntime: (opts) => this.activateIsolatedRuntime(opts),
       logInfo: (message) => this.logger.info(message)
@@ -1245,6 +1246,7 @@ export class TouchPlugin implements ITouchPlugin {
     this.pluginLifecycle = null
     this.setRuntimeState('dormant')
     this.abortFeatureControllers()
+    this.releaseCachedViews('runtime crash', true)
 
     if (this.status === PluginStatus.LOADING) return
     if (this.status !== PluginStatus.ENABLED && this.status !== PluginStatus.ACTIVE) return
@@ -1269,6 +1271,22 @@ export class TouchPlugin implements ITouchPlugin {
       preludeContract: this.preludeContract,
       logger: this.logger
     })
+  }
+
+  private releaseCachedViews(context: string, exitOwnedUiMode = false): void {
+    if (exitOwnedUiMode) {
+      const coreBox = CoreBoxManager.getInstance()
+      if (coreBox.isUIMode && coreBox.getCurrentPluginName?.() === this.name) {
+        coreBox.exitUIMode()
+      }
+    }
+    try {
+      viewCacheManager.releasePlugin(this.name)
+    } catch (error: unknown) {
+      this.logger.warn(`Failed to evict cached UI views during ${context}`, {
+        error: error instanceof Error ? error.message : String(error)
+      })
+    }
   }
 
   private closeRetainedActivationResources(): Promise<boolean> {
@@ -1533,14 +1551,7 @@ export class TouchPlugin implements ITouchPlugin {
     this.logger.debug('disable() called. Checking if UI mode needs to be exited.')
     CoreBoxManager.getInstance().exitUIMode()
     this.logger.debug('exitUIMode() called during disable().')
-
-    try {
-      viewCacheManager.releasePlugin(this.name)
-    } catch (error: unknown) {
-      this.logger.warn('Failed to evict cached UI views during disable()', {
-        error: error instanceof Error ? error.message : String(error)
-      })
-    }
+    this.releaseCachedViews('disable()')
 
     this._runtimeStats.startedAt = 0
     this.removeCachedDynamicFeatures()

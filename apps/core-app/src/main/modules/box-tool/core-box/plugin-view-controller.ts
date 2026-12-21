@@ -64,6 +64,9 @@ export interface ExtractedCoreBoxUIView {
 export interface PluginViewControllerOptions {
   headerHeight: number
   getCurrentWindow: () => TouchWindow | undefined
+  getCurrentBounds?: (
+    browserWindow: Electron.BrowserWindow
+  ) => Pick<Electron.Rectangle, 'width' | 'height'>
   getTransport: () => CoreBoxTransport
   getAppSettingConfig: () => AppSetting
   applyThemeToView: (view: WebContentsView) => void
@@ -78,6 +81,7 @@ export class PluginViewController {
   private attachedPlugin: TouchPlugin | null = null
   private attachedFeature: IPluginFeature | null = null
   private detachingUIView = false
+  private attachGeneration = 0
   private inputAllowed = false
   private clipboardAllowedTypes = 0
   private metaOverlayBlurred = false
@@ -138,11 +142,15 @@ export class PluginViewController {
     })
   }
 
-  public resizeToWindow(browserWindow: Electron.BrowserWindow): void {
+  public resizeToWindow(
+    browserWindow: Electron.BrowserWindow,
+    explicitBounds?: Pick<Electron.Rectangle, 'width' | 'height'>
+  ): void {
     if (!this.uiView || browserWindow.isDestroyed()) {
       return
     }
-    const bounds = browserWindow.getBounds()
+    const bounds =
+      explicitBounds ?? this.options.getCurrentBounds?.(browserWindow) ?? browserWindow.getBounds()
     this.uiView.setBounds({
       x: 0,
       y: this.options.headerHeight,
@@ -203,10 +211,19 @@ export class PluginViewController {
     pluginViewLog.debug(`AttachUIView - loading ${url}`)
 
     if (this.uiView) {
-      pluginViewLog.warn('UI view already attached, skipping re-attachment')
-      return
+      const sameTarget =
+        this.attachedPlugin?.name === plugin?.name &&
+        (this.attachedFeature?.id ?? null) === (feature?.id ?? null)
+      if (sameTarget && this.getAliveUIViewWebContents()) {
+        pluginViewLog.debug('UI view already attached for target plugin/feature, refreshing bounds')
+        this.resizeToWindow(currentWindow.window)
+        return
+      }
+      pluginViewLog.debug('Replacing currently attached UI view with new target')
+      this.detach()
     }
 
+    const attachGeneration = ++this.attachGeneration
     this.syncViewCacheConfig()
 
     if (plugin) {
@@ -225,6 +242,7 @@ export class PluginViewController {
         this.registerEscapeAckListener(this.uiView)
 
         currentWindow.window.contentView.addChildView(this.uiView)
+        metaOverlayManager.ensureOnTop()
         this.resizeToWindow(currentWindow.window)
 
         const uiWebContents = this.getAliveUIViewWebContents()
@@ -299,25 +317,56 @@ export class PluginViewController {
         })
       : null
 
+    const latestWindow = this.options.getCurrentWindow()
+    if (
+      attachGeneration !== this.attachGeneration ||
+      this.detachingUIView ||
+      this.uiView ||
+      !latestWindow ||
+      latestWindow.window.isDestroyed()
+    ) {
+      pluginViewLog.debug('AttachUIView aborted because CoreBox state changed while preparing view')
+      return
+    }
+
     const viewCreateStart = performance.now()
-    const view = (this.uiView = new WebContentsView({ webPreferences }))
-    if (navigationPolicy) {
-      installBoxToolPluginViewNavigationPolicy(view.webContents, navigationPolicy)
-    } else {
-      // No plugin means the app profile, which had no guards at all: no window-open handler and
-      // no navigation restriction (#793).
-      installAppViewNavigationPolicy(view.webContents, { entryUrl: getCoreBoxRendererUrl() })
+    const view = new WebContentsView({ webPreferences })
+    let registrationToken: string | null = null
+    let pluginViewWebContentsId: number | null = null
+    try {
+      if (navigationPolicy) {
+        installBoxToolPluginViewNavigationPolicy(view.webContents, navigationPolicy)
+      } else {
+        // No plugin means the app profile, which had no guards at all: no window-open handler and
+        // no navigation restriction (#793).
+        installAppViewNavigationPolicy(view.webContents, { entryUrl: getCoreBoxRendererUrl() })
+      }
+      if (plugin) {
+        pluginViewWebContentsId = view.webContents.id
+        registrationToken = registerBoxToolPluginWebContents(
+          pluginViewWebContentsId,
+          plugin.getActivationIdentity()
+        )
+        const registeredId = pluginViewWebContentsId
+        const registeredToken = registrationToken
+        view.webContents.once('destroyed', () => {
+          unregisterBoxToolPluginWebContents(registeredId, registeredToken)
+        })
+      }
+      latestWindow.window.contentView.addChildView(view)
+    } catch (error) {
+      if (pluginViewWebContentsId !== null) {
+        unregisterBoxToolPluginWebContents(pluginViewWebContentsId, registrationToken ?? undefined)
+      }
+      try {
+        closeBoxToolPluginWebContents(getLiveViewWebContents(view))
+      } catch {
+        // Best-effort cleanup after failed attach.
+      }
+      throw error
     }
-    if (plugin) {
-      const pluginViewWebContentsId = view.webContents.id
-      const registrationToken = registerBoxToolPluginWebContents(
-        pluginViewWebContentsId,
-        plugin.getActivationIdentity()
-      )
-      view.webContents.once('destroyed', () => {
-        unregisterBoxToolPluginWebContents(pluginViewWebContentsId, registrationToken)
-      })
-    }
+
+    this.uiView = view
     metrics.viewCreate = performance.now() - viewCreateStart
     this.attachedPlugin = plugin ?? null
     this.attachedFeature = feature ?? null
@@ -330,10 +379,17 @@ export class PluginViewController {
     }
     view.webContents.once('destroyed', () => {
       if (this.uiView === view) {
+        this.clearAttachedPluginLifecycle(this.attachedPlugin)
         this.clearEscapeHandling()
+        this.inputAllowed = false
+        this.clipboardAllowedTypes = 0
+        this.uiView = null
+        this.attachedPlugin = null
+        this.attachedFeature = null
+        this.uiViewDomReady = false
+        this.uiViewFocused = false
       }
     })
-    currentWindow.window.contentView.addChildView(this.uiView)
 
     metaOverlayManager.ensureOnTop()
 
@@ -430,9 +486,13 @@ export class PluginViewController {
     })
 
     this.uiView.webContents.addListener('dom-ready', () => {
-      if (this.uiView === view) {
-        this.uiViewDomReady = true
+      if (this.uiView !== view) {
+        if (plugin && injections?.styles) {
+          void getLiveViewWebContents(view)?.insertCSS(injections.styles)
+        }
+        return
       }
+      this.uiViewDomReady = true
       this.options.applyThemeToView(view)
       this.applyMetaOverlayBlurToView(view, this.metaOverlayBlurred)
 
@@ -444,7 +504,7 @@ export class PluginViewController {
         }
 
         if (injections?.styles) {
-          void getLiveViewWebContents(this.uiView)?.insertCSS(injections.styles)
+          void liveWebContents?.insertCSS(injections.styles)
         }
         if (hasBoxToolPluginManager()) {
           setBoxToolActivePlugin(plugin.name)
@@ -453,12 +513,12 @@ export class PluginViewController {
         }
 
         if (!this.shouldKeepCoreBoxInputFocus(this.attachedFeature)) {
-          getLiveViewWebContents(this.uiView)?.focus()
+          liveWebContents?.focus()
         }
       }
     })
 
-    this.resizeToWindow(currentWindow.window)
+    this.resizeToWindow(latestWindow.window)
 
     pluginViewLog.debug(`AttachUIView - resolved URL ${url}`)
     this.uiView.webContents.loadURL(url)
@@ -494,6 +554,13 @@ export class PluginViewController {
       }
 
       this.uiView.webContents.once('did-finish-load', () => {
+        if (
+          attachGeneration !== this.attachGeneration ||
+          this.uiView !== view ||
+          this.attachedPlugin !== plugin
+        ) {
+          return
+        }
         this.sendChannelMessageToUIView(CoreBoxEvents.input.change.toEventName(), {
           input: normalizedQuery.text ?? '',
           query: normalizedQuery,
@@ -510,6 +577,13 @@ export class PluginViewController {
 
     if (!query && plugin) {
       this.uiView.webContents.once('did-finish-load', () => {
+        if (
+          attachGeneration !== this.attachGeneration ||
+          this.uiView !== view ||
+          this.attachedPlugin !== plugin
+        ) {
+          return
+        }
         this.broadcastCoreBoxUiResume(plugin.name, {
           source: 'attach',
           featureId: feature?.id,
@@ -520,6 +594,7 @@ export class PluginViewController {
   }
 
   public detach(): void {
+    this.attachGeneration += 1
     if (this.detachingUIView) {
       pluginViewLog.debug('detachUIView skipped because detachment is already in progress')
       return
@@ -538,20 +613,7 @@ export class PluginViewController {
         return
       }
 
-      if (this.attachedPlugin && hasBoxToolPluginManager()) {
-        const plugin = this.attachedPlugin
-        getBoxItemManager().clear(plugin.name)
-        pluginViewLog.debug(`Cleared BoxItemManager items for plugin: ${plugin.name}`)
-
-        if (plugin.status === PluginStatus.ACTIVE) {
-          plugin.status = PluginStatus.ENABLED
-          this.broadcastPluginMessage(
-            plugin.name,
-            PluginEvents.lifecycleSignal.inactive.toEventName(),
-            undefined
-          )
-        }
-      }
+      this.clearAttachedPluginLifecycle(this.attachedPlugin)
 
       this.applyMetaOverlayBlurToView(view, false)
       const webContents = getLiveViewWebContents(view)
@@ -625,6 +687,7 @@ export class PluginViewController {
     if (this.detachingUIView || !this.uiView || !this.attachedPlugin) {
       return null
     }
+    this.attachGeneration += 1
 
     const currentWindow = this.options.getCurrentWindow()
     if (!currentWindow || currentWindow.window.isDestroyed()) {
@@ -818,6 +881,23 @@ export class PluginViewController {
       normalizedQuery.text = ''
     }
     return normalizedQuery
+  }
+
+  private clearAttachedPluginLifecycle(plugin: TouchPlugin | null): void {
+    if (!plugin || !hasBoxToolPluginManager()) {
+      return
+    }
+    getBoxItemManager().clear(plugin.name)
+    pluginViewLog.debug(`Cleared BoxItemManager items for plugin: ${plugin.name}`)
+
+    if (plugin.status === PluginStatus.ACTIVE) {
+      plugin.status = PluginStatus.ENABLED
+      this.broadcastPluginMessage(
+        plugin.name,
+        PluginEvents.lifecycleSignal.inactive.toEventName(),
+        undefined
+      )
+    }
   }
 
   private clearEscapeFallbackTimer(): void {

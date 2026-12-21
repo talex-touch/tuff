@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { computed, ref } from 'vue'
@@ -137,7 +137,7 @@ async function refreshAll() {
       <div class="DevicesFilterWrap">
         <ConsoleFilterBar :active="deviceList.hasActiveFilters.value" @clear="deviceList.clearFilters()">
           <ConsoleFormField :label="t('common.search')" for-id="devices-search">
-            <TuffInput id="devices-search" v-model="deviceList.filters.q" :placeholder="t('common.search')" />
+            <TxInput id="devices-search" v-model="deviceList.filters.q" :placeholder="t('common.search')" />
           </ConsoleFormField>
         </ConsoleFilterBar>
       </div>
@@ -196,7 +196,7 @@ async function refreshAll() {
       @update:model-value="!$event && (renameTarget = null)"
     >
       <ConsoleFormField :label="t('dashboard.deviceNewName')" for-id="rename-device-input">
-        <TuffInput id="rename-device-input" v-model="renameValue" />
+        <TxInput id="rename-device-input" v-model="renameValue" />
       </ConsoleFormField>
       <template #footer>
         <TxButton variant="secondary" size="sm" @click="renameTarget = null">

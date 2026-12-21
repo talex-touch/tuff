@@ -89,6 +89,15 @@ export interface TuffexMarkupDiagnostic {
   readonly message: string
 }
 
+export interface TuffexMarkupValidationOptions {
+  /**
+   * When true, warns if a content-role component explicitly sets `surface="refraction"`
+   * (opt-in audit mode for hosts enforcing `scope="chrome"` isolation).
+   * Defaults to `false` since default surface across TuffEx is `'refraction'`.
+   */
+  readonly enforceChromeOnlyRefraction?: boolean
+}
+
 export interface TuffexMarkupValidationResult {
   readonly valid: boolean
   readonly diagnostics: readonly TuffexMarkupDiagnostic[]
@@ -115,7 +124,7 @@ const CORE_COMPONENT_LOOKUP: ReadonlyMap<
 /**
  * Zero-dependency AI guardrail & MCP validator for TuffEx 1.0 templates (Vue / React / HTML WC).
  * Detects hand-written <style> blocks, raw hex literals in markup, invalid enum props,
- * and structural chrome/content surface violations (e.g. `surface="refraction"` on a content component).
+ * and (when `options.enforceChromeOnlyRefraction` is enabled) opt-in chrome-only surface isolation violations.
  */
 interface ParsedOpeningTag {
   readonly tagName: string
@@ -251,6 +260,7 @@ function scanOpeningTags(source: string): ParsedOpeningTag[] {
 export function validateTuffexV1Markup(
   source: string,
   extraComponents: readonly Pick<TxComponentMeta, 'name' | 'tagName' | 'surfaceRole' | 'propEnums'>[] = [],
+  options: TuffexMarkupValidationOptions = {},
 ): TuffexMarkupValidationResult {
   const diagnostics: TuffexMarkupDiagnostic[] = []
   const componentLookup = extraComponents.length > 0
@@ -305,11 +315,16 @@ export function validateTuffexV1Markup(
           message: `Invalid ${attrName}="${attrValue}" on <${tag}>. Allowed: ${Array.from(allowed).join(', ')}.`,
         })
       }
-      if (attrName === 'surface' && attrValue === 'refraction' && effectiveRole !== 'chrome') {
+      if (
+        options.enforceChromeOnlyRefraction === true
+        && attrName === 'surface'
+        && attrValue === 'refraction'
+        && effectiveRole !== 'chrome'
+      ) {
         diagnostics.push({
           rule: 'chrome-only-refraction',
           severity: 'warning',
-          message: `Content component <${tag}> should stay solid/elevated/recessed; reserve surface="refraction" for chrome overlays.`,
+          message: `Content component <${tag}> should stay solid/elevated/recessed under scope="chrome" isolation; reserve surface="refraction" for chrome overlays.`,
         })
       }
     }

@@ -1,6 +1,6 @@
 export type CompanionPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'android' | 'web' | (string & {})
 
-export type CompanionTransportMode = 'lan' | 'relay' | 'demo'
+export type CompanionTransportMode = 'lan' | 'relay'
 
 export type CompanionTransportPreference = 'auto' | 'lan' | 'relay'
 

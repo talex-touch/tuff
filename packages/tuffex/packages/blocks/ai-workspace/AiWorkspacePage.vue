@@ -129,7 +129,7 @@ function handleKeydown(event: KeyboardEvent) {
     </template>
 
     <template #nav>
-      <TxSection title="Threads" surface="solid" padded>
+      <TxSection title="Threads" padded>
         <div v-if="threads.length > 0" class="flex flex-col gap-1">
           <button
             v-for="thread in threads"
@@ -159,7 +159,7 @@ function handleKeydown(event: KeyboardEvent) {
     </template>
 
     <template #aside>
-      <TxSection title="Context & tools" surface="solid" padded>
+      <TxSection title="Context & tools" padded>
         <slot name="aside">
           <p class="text-xs leading-relaxed text-tx-subtle">
             {{ contextSummary }}
@@ -169,7 +169,7 @@ function handleKeydown(event: KeyboardEvent) {
     </template>
 
     <div class="flex min-w-0 flex-col gap-4">
-      <TxSection title="Conversation" surface="solid" padded>
+      <TxSection title="Conversation" padded>
         <template #actions>
           <TxTag
             :label="streaming ? 'Streaming' : 'Ready'"
@@ -238,7 +238,7 @@ function handleKeydown(event: KeyboardEvent) {
 
       <!-- Consumers with @talex-touch/tuffex-ai can pass <TxChatComposer> via #composer -->
       <slot name="composer" :streaming="streaming" :send="handleSend">
-        <TxSection surface="solid" padded>
+        <TxSection padded>
           <form class="flex flex-col gap-3" @submit.prevent="handleSend">
             <TxField
               label="Prompt"

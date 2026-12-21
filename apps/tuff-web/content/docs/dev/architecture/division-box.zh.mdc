@@ -50,5 +50,5 @@ code: |
 
 ## 6. 相关文档
 
-- IPC 事件清单：`apps/nexus/content/docs/dev/architecture/ipc-events-detail.zh.mdc`
-- CoreBox 系统：`apps/nexus/content/docs/dev/architecture/corebox-system.zh.mdc`
+- IPC 事件清单：`apps/tuff-web/content/docs/dev/architecture/ipc-events-detail.zh.mdc`
+- CoreBox 系统：`apps/tuff-web/content/docs/dev/architecture/corebox-system.zh.mdc`

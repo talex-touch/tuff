@@ -27,6 +27,11 @@
     background-color: var(--tx-color-surface-recessed);
   }
 
+  [data-tx-component="border-beam"][data-surface="refraction"] {
+    background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 78%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
   [data-tx-component="border-beam"][data-tone="success"] {
     --_beam-accent: var(--tx-color-success);
   }

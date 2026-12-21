@@ -4,6 +4,7 @@ import {
   buildRelayWebSocketUrl,
   computeKeyFingerprint,
   encodePairingUri,
+  extractPairingUriFromUrl,
   isPairingExpired,
   parsePairingUri,
 } from '@/protocol/pairing'
@@ -89,5 +90,33 @@ describe('pairing URI codec & strict validation', () => {
     expect(fp1).toBe(fp2)
     expect(fp1).not.toBe(fp3)
     expect(fp1).toMatch(/^[0-9A-F]{4} · [0-9A-F]{4} · [0-9A-F]{4} · [0-9A-F]{4}$/)
+  })
+
+  it('extracts pairing URIs from ?d=, ?pairUri=, tuff://pair?d=, and https://tuff.tagzxia.com/pair?d=', () => {
+    const uri = encodePairingUri(createSamplePayload())
+    const token = uri.split('?d=')[1]!
+
+    expect(extractPairingUriFromUrl(uri)).toEqual({ uri, autoConnect: true })
+    expect(extractPairingUriFromUrl(`https://tuff.tagzxia.com/pair?d=${token}`)).toEqual({
+      uri: `https://tuff.tagzxia.com/pair?d=${token}`,
+      autoConnect: true,
+    })
+    expect(extractPairingUriFromUrl(`http://localhost:3430/pair?d=${token}`)).toEqual({
+      uri,
+      autoConnect: true,
+    })
+    expect(extractPairingUriFromUrl(`http://localhost:3430/pair?d=${token}&autoConnect=0`)).toEqual({
+      uri,
+      autoConnect: false,
+    })
+    expect(extractPairingUriFromUrl(`http://localhost:3430/?pairUri=${encodeURIComponent(uri)}`)).toEqual({
+      uri,
+      autoConnect: false,
+    })
+    expect(extractPairingUriFromUrl(`http://localhost:3430/?pairUri=${encodeURIComponent(uri)}&autoConnect=1`)).toEqual({
+      uri,
+      autoConnect: true,
+    })
+    expect(extractPairingUriFromUrl('http://localhost:3430/?demo=1')).toBeNull()
   })
 })

@@ -41,7 +41,9 @@ const mocks = vi.hoisted(() => ({
       children: []
     },
     webContents: {
+      id: 47110,
       isDestroyed: vi.fn(() => false),
+      isFocused: vi.fn(() => true),
       focus: vi.fn()
     },
     // The BrowserWindow 'hide' listeners the manager registers, so a test can hide CoreBox.
@@ -60,6 +62,9 @@ const mocks = vi.hoisted(() => ({
     mocks.windowHeight = height
   }),
   setPluginViewMetaBlur: vi.fn(),
+  // Existing WebContentsView suites exercise plugin-UI overlay mode by default; mode-switching
+  // tests toggle this explicitly between plugin-UI (`true`) and normal search (`false`).
+  isUIViewActive: vi.fn((): boolean => true),
   // Whether an animated resize is still in flight; a resize without the animation lands at once.
   isResizing: vi.fn((): boolean => false),
   // Each WebContentsView the manager builds registers its own renderer here, so the readiness
@@ -112,6 +117,7 @@ vi.mock('./window', () => ({
     getSettledHeight: mocks.getSettledHeight,
     setHeight: mocks.setHeight,
     setPluginViewMetaBlur: mocks.setPluginViewMetaBlur,
+    isUIViewActive: mocks.isUIViewActive,
     isResizing: mocks.isResizing
   }
 }))
@@ -1250,5 +1256,148 @@ describe('MetaOverlayManager Flow selection relay', () => {
       { actionId: COREBOX_FLOW_TRANSFER_ACTION_ID, item, pluginId: 'plugin-a' }
     )
     expect(itemActions()).toEqual([])
+  })
+})
+
+/**
+ * Normal search mode always renders the ⌘K panel inline inside CoreBox (`CoreBoxMetaDrawer.vue`),
+ * while plugin-UI mode uses the retained `WebContentsView` so the card floats above plugin content.
+ * Returning from plugin-UI mode to normal search must never stay latched to the `WebContentsView`.
+ */
+describe('MetaOverlayManager inline vs plugin-UI mode switching', () => {
+  const originalCoreBoxWindow = mocks.coreBoxWindow.window
+
+  beforeEach(() => {
+    vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173/')
+    metaOverlayManager.destroy()
+    vi.clearAllMocks()
+    mocks.createdMetaWebContents.length = 0
+    mocks.createdMetaViews.length = 0
+    mocks.windowHeight = 480
+    mocks.isResizing.mockReturnValue(false)
+    mocks.isUIViewActive.mockReturnValue(false)
+    mocks.coreBoxWindow.window = mocks.parentWindow as unknown as typeof mocks.coreBoxWindow.window
+  })
+
+  afterEach(() => {
+    metaOverlayManager.destroy()
+    mocks.coreBoxWindow.window = originalCoreBoxWindow
+    mocks.isUIViewActive.mockReturnValue(true)
+  })
+
+  const showRequest: MetaShowRequest = {
+    item,
+    builtinActions: [],
+    itemActions: [],
+    pluginActions: []
+  }
+
+  function showDispatches(): Array<[unknown, unknown, unknown]> {
+    return mocks.sendTo.mock.calls.filter(
+      ([, event]) => event === MetaOverlayEvents.ui.show
+    ) as Array<[unknown, unknown, unknown]>
+  }
+
+  it('uses inline mode in normal search without creating a WebContentsView', () => {
+    metaOverlayManager.show(showRequest)
+
+    expect(mocks.createdMetaViews).toHaveLength(0)
+    expect(metaOverlayManager.getView()).toBeNull()
+    expect(metaOverlayManager.getVisible()).toBe(true)
+    expect(metaOverlayManager.ownsRenderer(mocks.parentWindow.webContents.id)).toBe(true)
+    expect(showDispatches()).toEqual([
+      [mocks.parentWindow.webContents, MetaOverlayEvents.ui.show, showRequest]
+    ])
+
+    metaOverlayManager.hide()
+    expect(metaOverlayManager.getVisible()).toBe(false)
+    expect(mocks.broadcastToWindow).toHaveBeenCalledWith(
+      mocks.parentWindow.id,
+      MetaOverlayEvents.ui.hide,
+      undefined
+    )
+    expect(mocks.parentWindow.webContents.focus).not.toHaveBeenCalled()
+  })
+
+  it('returns cleanly to inline mode when switching from plugin-UI back to normal search', () => {
+    // 1. Open in plugin-UI mode -> creates and retains metaView WebContentsView
+    mocks.isUIViewActive.mockReturnValue(true)
+    metaOverlayManager.show(showRequest)
+    expect(mocks.createdMetaViews).toHaveLength(1)
+    const metaWebContents = mocks.createdMetaWebContents[0]!
+    const metaView = mocks.createdMetaViews[0]!
+    expect(metaOverlayManager.markRendererReady(metaWebContents.id)).toBe(true)
+    expect(metaView.setVisible).toHaveBeenLastCalledWith(true)
+    expect(metaOverlayManager.ownsRenderer(metaWebContents.id)).toBe(true)
+    expect(showDispatches().at(-1)?.[0]).toBe(metaWebContents)
+
+    metaOverlayManager.hide()
+    expect(metaView.setVisible).toHaveBeenLastCalledWith(false)
+
+    // 2. Exit plugin UI -> return to normal search mode; MUST NOT latch onto metaView
+    mocks.isUIViewActive.mockReturnValue(false)
+    mocks.sendTo.mockClear()
+    metaView.setVisible.mockClear()
+
+    metaOverlayManager.show(showRequest)
+
+    expect(mocks.createdMetaViews).toHaveLength(1)
+    expect(metaView.setVisible).toHaveBeenCalledWith(false)
+    expect(metaOverlayManager.getVisible()).toBe(true)
+    expect(metaOverlayManager.ownsRenderer(mocks.parentWindow.webContents.id)).toBe(true)
+    expect(metaOverlayManager.ownsRenderer(metaWebContents.id)).toBe(false)
+    expect(showDispatches()).toEqual([
+      [mocks.parentWindow.webContents, MetaOverlayEvents.ui.show, showRequest]
+    ])
+
+    // 3. Re-enter plugin-UI mode -> hides inline drawer and reuses the retained metaView
+    mocks.isUIViewActive.mockReturnValue(true)
+    mocks.sendTo.mockClear()
+    mocks.broadcastToWindow.mockClear()
+
+    metaOverlayManager.show(showRequest)
+
+    expect(mocks.createdMetaViews).toHaveLength(1)
+    expect(mocks.broadcastToWindow).toHaveBeenCalledWith(
+      mocks.parentWindow.id,
+      MetaOverlayEvents.ui.hide,
+      undefined
+    )
+    expect(metaView.setVisible).toHaveBeenLastCalledWith(true)
+    expect(metaOverlayManager.ownsRenderer(metaWebContents.id)).toBe(true)
+    expect(showDispatches()).toEqual([[metaWebContents, MetaOverlayEvents.ui.show, showRequest]])
+  })
+
+  it('hides and resets a visible plugin-UI metaView if normal-search show arrives directly', () => {
+    mocks.isUIViewActive.mockReturnValue(true)
+    metaOverlayManager.show(showRequest)
+    const metaWebContents = mocks.createdMetaWebContents[0]!
+    const metaView = mocks.createdMetaViews[0]!
+    expect(metaOverlayManager.markRendererReady(metaWebContents.id)).toBe(true)
+    mocks.sendTo.mockClear()
+    metaView.setVisible.mockClear()
+
+    mocks.isUIViewActive.mockReturnValue(false)
+    metaOverlayManager.show(showRequest)
+
+    expect(metaView.setVisible).toHaveBeenCalledWith(false)
+    expect(mocks.sendTo.mock.calls.map(([target, event]) => [target, event])).toEqual([
+      [metaWebContents, MetaOverlayEvents.ui.hide],
+      [mocks.parentWindow.webContents, MetaOverlayEvents.ui.show]
+    ])
+    expect(metaOverlayManager.ownsRenderer(mocks.parentWindow.webContents.id)).toBe(true)
+  })
+
+  it('does not leak parent hide listeners when transitioning inline -> plugin-UI', () => {
+    mocks.isUIViewActive.mockReturnValue(false)
+    metaOverlayManager.show(showRequest)
+    expect(mocks.parentWindow.hideListeners.size).toBe(1)
+
+    mocks.isUIViewActive.mockReturnValue(true)
+    metaOverlayManager.show(showRequest)
+    expect(mocks.parentWindow.hideListeners.size).toBe(1)
+
+    metaOverlayManager.destroy()
+    expect(mocks.parentWindow.hideListeners.size).toBe(0)
   })
 })

@@ -318,4 +318,76 @@ describe('feature-shortcut-service', () => {
       })
     ])
   })
+
+  it('wakes dormant webcontent plugins via ensureRuntimeActive before loading the view and rolls back if activation fails', async () => {
+    const feature = createFeature({
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/history', showInput: true }
+    })
+    const plugin = registerMockPlugin('clipboard-history', [feature]) as ITouchPlugin & {
+      ensureRuntimeActive: ReturnType<typeof vi.fn>
+    }
+    const callOrder: string[] = []
+    plugin.ensureRuntimeActive = vi.fn(async () => {
+      callOrder.push('ensureRuntimeActive')
+      return true
+    })
+    mocks.loadPluginView.mockImplementationOnce(async () => {
+      callOrder.push('loadPluginView')
+      return {}
+    })
+
+    const ok = await triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    expect(ok).toBe(true)
+    expect(callOrder).toEqual(['ensureRuntimeActive', 'loadPluginView'])
+
+    mocks.deactivateProviders.mockClear()
+    mocks.syncActivationState.mockClear()
+    mocks.loadPluginView.mockClear()
+    plugin.ensureRuntimeActive.mockResolvedValueOnce(false)
+
+    const failed = await triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    expect(failed).toBe(false)
+    expect(mocks.loadPluginView).not.toHaveBeenCalled()
+    expect(mocks.deactivateProviders).toHaveBeenCalledTimes(1)
+    expect(mocks.syncActivationState).toHaveBeenLastCalledWith(null)
+  })
+
+  it('cancels a pending webcontent shortcut open when toggled closed before runtime finishes waking', async () => {
+    const feature = createFeature({
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/history', showInput: true }
+    })
+    const plugin = registerMockPlugin('clipboard-history', [feature]) as ITouchPlugin & {
+      ensureRuntimeActive: ReturnType<typeof vi.fn>
+    }
+    const wake = Promise.withResolvers<boolean>()
+    plugin.ensureRuntimeActive = vi.fn(() => wake.promise)
+
+    const pendingOpen = triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // User toggles the same shortcut closed while runtime is still waking.
+    mocks.coreBoxState.showCoreBox = true
+    mocks.getActivationState.mockReturnValueOnce([
+      {
+        id: 'plugin-features',
+        meta: { pluginName: 'clipboard-history', featureId: 'clipboard-history' }
+      }
+    ])
+    const closed = await triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    expect(closed).toBe(true)
+
+    mocks.loadPluginView.mockClear()
+    mocks.syncActivationState.mockClear()
+    mocks.deactivateProviders.mockClear()
+
+    // Earlier wake finishes late: must NOT reopen or touch activation state.
+    wake.resolve(true)
+    await expect(pendingOpen).resolves.toBe(false)
+    expect(mocks.loadPluginView).not.toHaveBeenCalled()
+    expect(mocks.syncActivationState).not.toHaveBeenCalled()
+    expect(mocks.deactivateProviders).not.toHaveBeenCalled()
+  })
 })

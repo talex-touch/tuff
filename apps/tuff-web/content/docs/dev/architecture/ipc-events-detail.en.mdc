@@ -589,7 +589,7 @@ Implementation: `packages/utils/transport/event/builder.ts`
 
 ## 20. Other Event Groups
 
-See: `apps/nexus/content/docs/dev/architecture/transport-events.en.mdc`
+See: `apps/tuff-web/content/docs/dev/architecture/transport-events.en.mdc`
 
 ## Further Reading
 

@@ -112,7 +112,7 @@ onBeforeUnmount(() => {
 })
 
 function startVoice(): void {
-  voice.start(locale.value, t('composer.voiceSampleTranscript'))
+  voice.start(locale.value)
 }
 
 function sendVoice(): void {
@@ -267,7 +267,7 @@ function sendVoice(): void {
       :state="voice.state.value"
       :level="voice.level.value"
       :transcript="voice.transcript.value"
-      :simulated="voice.simulated.value"
+      :error="voice.error.value"
       :duration-ms="voice.durationMs.value"
       @update:transcript="voice.transcript.value = $event"
       @cancel="voice.cancel()"

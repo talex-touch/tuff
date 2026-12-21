@@ -37,7 +37,7 @@ export const TUFFEX_V1_MCP_TOOLS: readonly TuffexMcpToolDefinition[] = Object.fr
   },
   {
     name: 'tuffex_validate_sfc',
-    description: 'Validate Vue SFC, React TSX, or HTML Web Component markup against TuffEx 1.0 zero-CSS, semantic token, enum, and chrome/content isolation rules.',
+    description: 'Validate Vue SFC, React TSX, or HTML Web Component markup against TuffEx 1.0 zero-CSS, semantic token, and closed enum rules (default surface is refraction).',
     inputSchema: {
       type: 'object',
       required: ['source'],
@@ -48,7 +48,7 @@ export const TUFFEX_V1_MCP_TOOLS: readonly TuffexMcpToolDefinition[] = Object.fr
   },
   {
     name: 'tuffex_check_surface_isolation',
-    description: 'Audit whether a markup snippet keeps content containers solid/elevated/recessed and restricts refraction to chrome overlays.',
+    description: 'Opt-in audit checking whether a markup snippet follows scope="chrome" surface isolation (keeping content containers solid/elevated/recessed and restricting refraction to chrome overlays).',
     inputSchema: {
       type: 'object',
       required: ['source'],
@@ -152,7 +152,9 @@ export function handleTuffexV1McpToolCall(
         violations: [],
       }
     }
-    const result = validateTuffexV1Markup(args.source, verticalComponents)
+    const result = validateTuffexV1Markup(args.source, verticalComponents, {
+      enforceChromeOnlyRefraction: true,
+    })
     const surfaceIssues = result.diagnostics.filter(d => d.rule === 'chrome-only-refraction')
     return {
       isolated: surfaceIssues.length === 0,

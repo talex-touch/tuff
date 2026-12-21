@@ -330,9 +330,10 @@ describe('tuffEx 1.0 Phase 2B Cross-Framework Parity (64/64 Core Suite + MCP Eng
     expect(getRes.component?.tagName).toBe('tx-data-table')
 
     const validateOk = handleTuffexV1McpToolCall('tuffex_validate_sfc', {
-      source: '<TxAppShell><TxStatCard label="Users" value="100" /><TxCommandPalette open /></TxAppShell>',
-    }) as { valid: boolean }
+      source: '<TxAppShell><TxStatCard surface="refraction" label="Users" value="100" /><TxCommandPalette open /></TxAppShell>',
+    }) as { valid: boolean, diagnosticCount: number }
     expect(validateOk.valid).toBe(true)
+    expect(validateOk.diagnosticCount).toBe(0)
 
     const validateBad = handleTuffexV1McpToolCall('tuffex_validate_sfc', {
       source: '<TxStatCard surface="refraction" /><style>.x { color: #ff0000 !important; }</style>',

@@ -69,5 +69,5 @@ code: |
 
 ## 8. Related Docs
 
-- CoreBox behavior: `apps/nexus/content/docs/dev/architecture/corebox-and-views.en.mdc`
-- IPC event map: `apps/nexus/content/docs/dev/architecture/transport-events.en.mdc`
+- CoreBox behavior: `apps/tuff-web/content/docs/dev/architecture/corebox-and-views.en.mdc`
+- IPC event map: `apps/tuff-web/content/docs/dev/architecture/transport-events.en.mdc`

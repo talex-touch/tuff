@@ -168,6 +168,7 @@ export interface PluginRuntimeLifecycleHost {
   readonly revokeActivationAuthority: (activation: PluginActivationIdentity) => void
   readonly stopRuntimeActivation: (activation: PluginActivationIdentity) => Promise<void>
   readonly closeRetainedActivationResources: () => Promise<boolean>
+  readonly releaseCachedViews?: () => void
   readonly abortFeatureControllers: () => void
   readonly activateIsolatedRuntime: (options: { expectLoadingStatus: boolean }) => Promise<boolean>
   readonly logInfo: (message: string) => void
@@ -345,6 +346,7 @@ export class PluginRuntimeLifecycleController {
       }
     }
     await this.host.closeRetainedActivationResources()
+    this.host.releaseCachedViews?.()
     this.host.setStartedAt(0)
     this.setRuntimeState('hibernated')
     if (this.host.status === PluginStatus.ACTIVE) {

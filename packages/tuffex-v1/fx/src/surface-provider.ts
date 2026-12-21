@@ -38,7 +38,7 @@ export const TxV1SurfaceProvider = defineComponent({
     },
     scope: {
       type: String as PropType<TxSurfaceScope>,
-      default: 'chrome',
+      default: 'all',
     },
     intensity: {
       type: String as PropType<TxV1FxIntensity>,

@@ -29,18 +29,20 @@ export interface TxSurfaceProviderConfig {
 }
 
 export const DEFAULT_SURFACE_CONFIG: Readonly<TxSurfaceProviderConfig> = Object.freeze({
-  mode: 'solid',
-  scope: 'chrome',
+  mode: 'refraction',
+  scope: 'all',
 })
 
 /**
  * Resolves the effective surface for a component.
  *
- * Structural isolation invariant:
- * - Default surface is always solid (or component fallback such as 'elevated').
- * - When a provider enables `mode: 'refraction'` with `scope: 'chrome'` (recommended),
- *   ONLY floating chrome (`role === 'chrome'`, e.g. Dialog panel, Select popover) adopts
- *   `'refraction'`. Content containers (`role === 'content'`, e.g. Card) stay opaque.
+ * Surface resolution rules:
+ * - Default surface config is `{ mode: 'refraction', scope: 'all' }`, so both floating chrome
+ *   and content containers default to `'refraction'`.
+ * - When a provider opts into `scope: 'chrome'`, ONLY floating chrome (`role === 'chrome'`,
+ *   e.g. Dialog panel, Select popover) adopts `'refraction'`; content containers (`role === 'content'`,
+ *   e.g. Card) fall back to their opaque fallback (`'solid'`).
+ * - When a provider sets `mode: 'solid'`, components resolve to `fallback` (`'solid'` or `'elevated'`).
  * - An explicit per-component `localSurface` always wins.
  */
 export function resolveSurface(

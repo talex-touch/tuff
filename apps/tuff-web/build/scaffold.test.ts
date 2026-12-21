@@ -36,6 +36,7 @@ import {
   docContentFileToAppRoute,
   LEGACY_REDIRECT_RULES,
   NOT_FOUND_PRERENDER_ROUTE,
+  PAIR_PRERENDER_ROUTE,
 } from './tuff-web-prerender-routes'
 
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -169,6 +170,7 @@ describe('tuff-web pure-SSG architecture & contracts', () => {
     expect(shouldEmitRootLocaleRedirect('/en')).toBe(false)
     expect(shouldEmitRootLocaleRedirect('/zh/docs/guide/start')).toBe(false)
     expect(shouldEmitRootLocaleRedirect('/__not-found')).toBe(false)
+    expect(shouldEmitRootLocaleRedirect('/pair')).toBe(false)
     expect(shouldEmitRootLocaleRedirect('/sign-in')).toBe(false)
     expect(shouldEmitRootLocaleRedirect('/sign-up')).toBe(false)
     expect(shouldEmitRootLocaleRedirect('/device-auth')).toBe(false)
@@ -222,6 +224,7 @@ describe('prerender routes, navigation & link rewriting', () => {
 
     const allRoutes = createTuffWebPrerenderRoutes(APP_ROOT)
     expect(allRoutes).toContain(NOT_FOUND_PRERENDER_ROUTE)
+    expect(allRoutes).toContain(PAIR_PRERENDER_ROUTE)
     for (const forbiddenPattern of [
       /^\/(?:en|zh)?\/?(?:new|next)(?:\/|$)/,
       /^\/(?:en|zh)?\/?test\//,
@@ -437,6 +440,7 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
         'protocol.html',
         'en/protocol.html',
         'zh/protocol.html',
+        'pair.html',
         'en/docs.html',
         'zh/docs.html',
         'en/docs/guide/start.html',
@@ -457,6 +461,7 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
 
       const stageRoot = join(tmpRoot, '.dist-cf')
       expect(existsSync(join(stageRoot, '404.html'))).toBe(true)
+      expect(existsSync(join(stageRoot, 'pair.html'))).toBe(true)
       expect(existsSync(join(stageRoot, '__not-found.html'))).toBe(false)
       expect(existsSync(join(stageRoot, '_payload.json'))).toBe(false)
       expect(existsSync(join(stageRoot, 'en/_payload.json'))).toBe(false)
@@ -494,6 +499,7 @@ describe('Cloudflare Workers Static Assets staging pipeline', () => {
       expect(readFileSync(join(stageRoot, 'en/docs/search-index.zh.json'), 'utf8')).toBe(
         readFileSync(join(stageRoot, 'docs/search-index.zh.json'), 'utf8'),
       )
+      expect(headers).toContain('/pair\n')
       expect(headers).toContain('/en/docs/search-index.*.json')
       expect(headers).toContain('/en/docs/llms.txt')
 

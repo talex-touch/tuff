@@ -6,20 +6,21 @@ import { TxTag } from '@talex-touch/tuffex/tag'
 import { TxMiko } from '@talex-touch/tuffex-ai/miko'
 import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
 import { hasWindow } from '@talex-touch/utils/env'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import QrScannerModal from '@/components/QrScannerModal.vue'
 import { useTheme } from '@/composables/useMobileTheme'
 import { setAppLocale } from '@/i18n'
 import { triggerHapticImpact } from '@/platform/native-bridge'
-import { isPairingExpired, parsePairingUri } from '@/protocol/pairing'
+import { extractPairingUriFromUrl, isPairingExpired, parsePairingUri } from '@/protocol/pairing'
 import { buildManualLanPairingPayload } from '@/services/companion-client'
 import { useCompanionStore } from '@/stores/companion'
 import '@talex-touch/tuffex-ai/miko/style.css'
 import '@talex-touch/tuffex-fx/touch-surface/style.css'
 
 const store = useCompanionStore()
+const route = useRoute()
 const router = useRouter()
 const { t, locale } = useI18n()
 const { isDark, toggleTheme } = useTheme()
@@ -35,12 +36,32 @@ const connecting = ref(false)
 const errorMessage = ref('')
 const pasteInputWrapperRef = ref<HTMLElement | null>(null)
 
-onMounted(() => {
+function hydratePairingInputFromQuery(): void {
+  const queryPairUri = typeof route.query.pairUri === 'string' ? route.query.pairUri.trim() : ''
+  const queryData = typeof route.query.d === 'string' ? route.query.d.trim() : ''
+  if (queryPairUri) {
+    pairingInput.value = queryPairUri
+    return
+  }
+  if (queryData) {
+    pairingInput.value = `tuff://pair?d=${encodeURIComponent(queryData)}`
+    return
+  }
   if (!hasWindow())
     return
-  const pairUri = new URLSearchParams(window.location.search).get('pairUri')?.trim()
-  if (pairUri && !pairingInput.value)
-    pairingInput.value = pairUri
+  const extracted = extractPairingUriFromUrl(window.location.href)
+  if (extracted?.uri && !pairingInput.value)
+    pairingInput.value = extracted.uri
+}
+
+onMounted(() => {
+  hydratePairingInputFromQuery()
+  if (store.lastError && !errorMessage.value)
+    errorMessage.value = store.lastError
+})
+
+watch(() => route.fullPath, () => {
+  hydratePairingInputFromQuery()
 })
 
 function formatPlatformLabel(platform: string): string {
@@ -150,19 +171,6 @@ async function connectManualLan(): Promise<void> {
     errorMessage.value = t('pairing.errorConnectFailed', {
       message: error instanceof Error ? error.message : String(error),
     })
-  }
-  finally {
-    connecting.value = false
-  }
-}
-
-async function enterLiveDemo(): Promise<void> {
-  errorMessage.value = ''
-  connecting.value = true
-  try {
-    await triggerHapticImpact('light', store.hapticsEnabled)
-    const sessionId = await store.connectDemo()
-    await router.push({ name: 'session', params: { id: sessionId } })
   }
   finally {
     connecting.value = false
@@ -322,30 +330,6 @@ async function enterLiveDemo(): Promise<void> {
           {{ errorMessage }}
         </p>
       </section>
-
-      <!-- Divider + Interactive Live Demo CTA -->
-      <div class="flex items-center gap-3 text-xs text-tx-muted">
-        <span class="flex-1 h-px bg-tx-tint" />
-        <span>{{ t('pairing.orDivider') }}</span>
-        <span class="flex-1 h-px bg-tx-tint" />
-      </div>
-
-      <div class="space-y-1.5">
-        <TxButton
-          variant="secondary"
-          size="lg"
-          block
-          :loading="connecting"
-          data-testid="pair-try-demo-btn"
-          @click="enterLiveDemo"
-        >
-          <span class="i-carbon-play-filled-alt mr-1.5 text-sm text-tx-brand" aria-hidden="true" />
-          {{ t('pairing.tryDemo') }}
-        </TxButton>
-        <p class="text-[11.5px] text-tx-subtle text-center m-0 leading-relaxed px-2">
-          {{ t('pairing.demoHint') }}
-        </p>
-      </div>
     </div>
 
     <!-- Bottom E2EE security note -->

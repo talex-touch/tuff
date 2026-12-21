@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "library": "@talex-touch/tuffex",
   "version": "0.9.15",
-  "defaultSurface": "solid",
+  "defaultSurface": "refraction",
   "layoutMode": "post-split",
   "summary": {
     "totalComponents": 312,
@@ -26,7 +26,7 @@
       "version": "0.9.15",
       "defaultInstall": true,
       "presentInWorkspace": true,
-      "description": "Base Vue 3 UI primitives and zero-CSS Layout Kit with default solid surfaces and zero heavy dependencies.",
+      "description": "Base Vue 3 UI primitives and zero-CSS Layout Kit with default refraction surfaces (graceful solid fallback when FX is unregistered) and zero heavy dependencies.",
       "componentCount": 170,
       "recommendedCount": 45
     },
@@ -37,7 +37,7 @@
       "version": "0.9.15",
       "defaultInstall": false,
       "presentInWorkspace": true,
-      "description": "Opt-in optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.",
+      "description": "Optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.",
       "componentCount": 55,
       "recommendedCount": 55
     },
@@ -171,7 +171,7 @@
     },
     "surfaceMode": {
       "typeName": "TxSurfaceMode",
-      "default": "solid",
+      "default": "refraction",
       "core": [
         "solid",
         "elevated",
@@ -226,7 +226,7 @@
     },
     "TxBlowDialog": {
       "replacement": "TxModal",
-      "reason": "Overlapping legacy dialog; use TxModal with default solid surface or opt-in TxSurfaceProvider."
+      "reason": "Overlapping legacy dialog; use TxModal with default refraction surface or TxSurfaceProvider."
     },
     "TxBottomDialog": {
       "replacement": "TxDrawer",
@@ -342,7 +342,7 @@
       "filesMeta": [
         {
           "path": "page-crud/CrudResourcePage.vue",
-          "lines": 291,
+          "lines": 290,
           "hasCustomStyle": false
         }
       ]
@@ -381,7 +381,7 @@
       "filesMeta": [
         {
           "path": "settings-page/SettingsPage.vue",
-          "lines": 255,
+          "lines": 253,
           "hasCustomStyle": false
         }
       ]
@@ -421,7 +421,7 @@
       "filesMeta": [
         {
           "path": "detail-drawer/DetailDrawer.vue",
-          "lines": 267,
+          "lines": 264,
           "hasCustomStyle": false
         }
       ]
@@ -2966,7 +2966,7 @@
           "type": "BaseSurfaceMode",
           "required": false,
           "resolvedType": "'solid' | 'elevated' | 'recessed' | 'pure' | 'mask' | 'blur' | 'glass' | 'refraction' | 'acrylic' | 'mica' | 'flat' | 'plain'",
-          "default": "'solid'",
+          "default": "'refraction'",
           "values": [
             "solid",
             "elevated",
@@ -3800,7 +3800,7 @@
       "recommended": false,
       "deprecated": true,
       "replacement": "TxModal",
-      "deprecationReason": "Overlapping legacy dialog; use TxModal with default solid surface or opt-in TxSurfaceProvider.",
+      "deprecationReason": "Overlapping legacy dialog; use TxModal with default refraction surface or TxSurfaceProvider.",
       "sourcePath": "packages/tuffex/packages/components/src/dialog/src/TxBlowDialog.vue",
       "description": "TxBlowDialog Component A centered dialog with a dramatic \"blow\" animation effect.",
       "aliases": [
@@ -3813,8 +3813,8 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
-          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`)."
+          "default": "'refraction'",
+          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'refraction'`)."
         },
         {
           "name": "surfaceColor",
@@ -4459,8 +4459,8 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
-          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`)."
+          "default": "'refraction'",
+          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'refraction'`)."
         },
         {
           "name": "surfaceColor",
@@ -4971,7 +4971,7 @@
       "recommended": true,
       "deprecated": false,
       "sourcePath": "packages/tuffex/packages/components/src/card/src/TxCard.vue",
-      "description": "Surface container defaulting to solid with a 1px inset ring; inherits refraction from TxSurfaceProvider.",
+      "description": "Surface container defaulting to refraction (degrades cleanly to solid with a 1px inset ring when FX is unregistered); inherits overrides from TxSurfaceProvider.",
       "aliases": [
         "Card",
         "card",
@@ -5010,7 +5010,7 @@
             "pure",
             "flat"
           ],
-          "description": "Canonical surface mode (`'solid' | 'elevated' | 'recessed' | 'refraction'` or legacy surface mode). When omitted, inherits `<TxSurfaceProvider>` mode (defaults to `'solid'`)."
+          "description": "Canonical surface mode (`'refraction' | 'solid' | 'elevated' | 'recessed'` or legacy surface mode). When omitted, inherits `<TxSurfaceProvider>` mode (defaults to `'refraction'`, degrading cleanly to `'solid'` when FX is unregistered)."
         },
         {
           "name": "background",
@@ -5032,7 +5032,7 @@
             "flat"
           ],
           "deprecated": true,
-          "deprecationMessage": "Prefer `surface` (or root `<TxSurfaceProvider mode=\"refraction\">`).\nDefaults to inheriting `<TxSurfaceProvider>` (`'solid'` when no provider is mounted)."
+          "deprecationMessage": "Prefer `surface` (or root `<TxSurfaceProvider>`).\nDefaults to inheriting `<TxSurfaceProvider>` (`'refraction'` when no provider is mounted)."
         },
         {
           "name": "fx",
@@ -5296,7 +5296,7 @@
       "variantDefaults": {
         "TX_CARD_DEFAULTS": {
           "variant": "solid",
-          "surface": "solid",
+          "surface": "refraction",
           "shadow": "none",
           "size": "md"
         }
@@ -5311,7 +5311,7 @@
         "click"
       ],
       "examples": [
-        "<TxCard shadow=\"none\" size=\"md\">\n  <template #header>Summary</template>\n  Default solid surface card with 1px inset ring.\n</TxCard>"
+        "<TxCard shadow=\"none\" size=\"md\">\n  <template #header>Summary</template>\n  Default refraction surface card (gracefully degrades to solid when FX is unregistered).\n</TxCard>"
       ]
     },
     {
@@ -8303,7 +8303,7 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "Material of the panel. Inherits `<TxSurfaceProvider>` when omitted."
         },
         {
@@ -11464,7 +11464,7 @@
       "recommended": true,
       "deprecated": false,
       "sourcePath": "packages/tuffex/packages/components/src/drawer/src/TxDrawer.vue",
-      "description": "Slide-over side/bottom panel defaulting to solid surface with header, body, and footer slots.",
+      "description": "Slide-over side/bottom panel defaulting to refraction surface (solid fallback when FX is unregistered) with header, body, and footer slots.",
       "aliases": [
         "Drawer",
         "drawer",
@@ -11593,8 +11593,8 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
-          "description": "Material of the panel. Defaults to `'solid'` (or inherits `<TxSurfaceProvider>`)."
+          "default": "'refraction'",
+          "description": "Material of the panel. Defaults to `'refraction'` (or inherits `<TxSurfaceProvider>`)."
         },
         {
           "name": "surfaceColor",
@@ -17683,7 +17683,7 @@
           "name": "maskSurface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "The material behind the picture. Inherits `<TxSurfaceProvider>` when omitted."
         },
         {
@@ -17711,7 +17711,7 @@
           "name": "controlSurface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "The material of the buttons, the toolbar and the menu."
         },
         {
@@ -20244,7 +20244,7 @@
           "name": "surface",
           "type": "TxCardBackground",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "Surface material forwarded to `TxCard`. Inherits `<TxSurfaceProvider>` when omitted."
         },
         {
@@ -20660,7 +20660,7 @@
       "recommended": true,
       "deprecated": false,
       "sourcePath": "packages/tuffex/packages/components/src/modal/src/TxModal.vue",
-      "description": "Teleported modal dialog defaulting to solid surface with focus trap and guarded close.",
+      "description": "Teleported modal dialog defaulting to refraction surface (solid fallback when FX is unregistered) with focus trap and guarded close.",
       "aliases": [
         "Modal",
         "modal",
@@ -20702,7 +20702,7 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "Material of the panel. Inherits `<TxSurfaceProvider>` when omitted."
         },
         {
@@ -23595,7 +23595,7 @@
       ],
       "emits": [],
       "examples": [
-        "<script setup lang=\"ts\">\nimport { TxPageHeader, TxPageShell, TxSection } from '@talex-touch/tuffex'\n</script>\n\n<template>\n  <TxPageShell padded>\n    <template #header>\n      <TxPageHeader title=\"Projects\" description=\"Manage active deployments.\" />\n    </template>\n    <TxSection title=\"Overview\" surface=\"solid\" padded>\n      Main content\n    </TxSection>\n  </TxPageShell>\n</template>"
+        "<script setup lang=\"ts\">\nimport { TxPageHeader, TxPageShell, TxSection } from '@talex-touch/tuffex'\n</script>\n\n<template>\n  <TxPageShell padded>\n    <template #header>\n      <TxPageHeader title=\"Projects\" description=\"Manage active deployments.\" />\n    </template>\n    <TxSection title=\"Overview\" padded>\n      Main content\n    </TxSection>\n  </TxPageShell>\n</template>"
       ]
     },
     {
@@ -24763,8 +24763,8 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
-          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`)."
+          "default": "'refraction'",
+          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'refraction'`)."
         },
         {
           "name": "surfaceColor",
@@ -27321,7 +27321,7 @@
       "recommended": true,
       "deprecated": false,
       "sourcePath": "packages/tuffex/packages/components/src/section/src/TxSection.vue",
-      "description": "Semantic solid-surface content band for grouping related UI without nesting cards.",
+      "description": "Semantic content band defaulting to refraction (degrades cleanly to solid when FX is unregistered) for grouping related UI without nesting cards.",
       "aliases": [
         "Section",
         "section",
@@ -27353,21 +27353,20 @@
           "name": "surface",
           "type": "SectionSurface | TxSurfaceMode | TxLegacySurfaceMode",
           "required": false,
-          "resolvedType": "'solid' | 'elevated' | 'recessed' | 'plain' | 'solid' | 'elevated' | 'recessed' | 'plain' | 'mask' | 'refraction' | 'glass' | 'blur' | 'acrylic' | 'mica' | TxLegacySurfaceMode",
-          "default": "'TX_DEFAULT_SURFACE_MODE as 'solid''",
+          "resolvedType": "'refraction' | 'solid' | 'elevated' | 'recessed' | 'plain' | 'solid' | 'elevated' | 'recessed' | 'plain' | 'mask' | 'refraction' | 'glass' | 'blur' | 'acrylic' | 'mica' | TxLegacySurfaceMode",
           "values": [
+            "refraction",
             "solid",
             "elevated",
             "recessed",
             "plain",
             "mask",
-            "refraction",
             "glass",
             "blur",
             "acrylic",
             "mica"
           ],
-          "description": "Surface presentation (`'solid' | 'elevated' | 'recessed' | 'plain'`). Defaults to `'solid'`."
+          "description": "Surface presentation (`'refraction' | 'solid' | 'elevated' | 'recessed' | 'plain'`). Inherits `<TxSurfaceProvider>` when omitted (defaults to `'refraction'`)."
         },
         {
           "name": "spacing",
@@ -27401,6 +27400,7 @@
       "variants": {
         "TX_SECTION_VARIANTS": {
           "surface": [
+            "refraction",
             "solid",
             "elevated",
             "recessed",
@@ -27415,7 +27415,7 @@
       },
       "variantDefaults": {
         "TX_SECTION_DEFAULTS": {
-          "surface": "TX_DEFAULT_SURFACE_MODE as 'solid'",
+          "surface": "TX_DEFAULT_SURFACE_MODE as 'refraction'",
           "spacing": "base"
         }
       },
@@ -27426,7 +27426,7 @@
       ],
       "emits": [],
       "examples": [
-        "<TxSection title=\"General\" description=\"Workspace profile settings.\" surface=\"solid\" padded>\n  <template #actions>\n    <TxButton variant=\"secondary\" size=\"sm\">Edit</TxButton>\n  </template>\n  Section content\n</TxSection>"
+        "<TxSection title=\"General\" description=\"Workspace profile settings.\" padded>\n  <template #actions>\n    <TxButton variant=\"secondary\" size=\"sm\">Edit</TxButton>\n  </template>\n  Section content\n</TxSection>"
       ]
     },
     {
@@ -30576,7 +30576,7 @@
           "type": "SurfaceIconSurface",
           "required": false,
           "resolvedType": "'none' | 'solid' | 'tinted' | 'blur' | 'glass' | 'refraction' | 'base'",
-          "default": "'solid'",
+          "default": "'refraction'",
           "values": [
             "none",
             "solid",
@@ -30592,7 +30592,7 @@
           "name": "surfaceMode",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "`TxSurfaceLayer` mode when `surface=\"base\"`."
         },
         {
@@ -30843,14 +30843,14 @@
           "name": "surface",
           "type": "SurfaceIconSurface",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "Trigger surface material forwarded to `TxSurfaceIcon`."
         },
         {
           "name": "surfaceMode",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
+          "default": "'refraction'",
           "description": "Surface mode when `surface=\"base\"`."
         },
         {
@@ -31043,7 +31043,7 @@
           "type": "SurfaceMenuPanelBackground",
           "required": false,
           "resolvedType": "'solid' | 'refraction' | 'glass' | 'blur' | 'pure'",
-          "default": "'solid'",
+          "default": "'refraction'",
           "values": [
             "solid",
             "refraction",
@@ -31144,7 +31144,7 @@
       "recommended": true,
       "deprecated": false,
       "sourcePath": "packages/tuffex-fx/src/surface-provider.ts",
-      "description": "Opt-in Vue provide/inject surface mode provider. Default surface is solid; wrap root in <TxSurfaceProvider mode=\"refraction\"> to enable refraction.",
+      "description": "Vue provide/inject surface mode provider. Default surface is refraction (auto-degrades cleanly to solid when FX is unregistered); wrap root in <TxSurfaceProvider> from @talex-touch/tuffex-fx to register the optical renderer or pass mode=\"solid\" to override.",
       "aliases": [
         "SurfaceProvider",
         "surface-provider"
@@ -31217,7 +31217,7 @@
       ],
       "emits": [],
       "examples": [
-        "<script setup lang=\"ts\">\nimport { TxCard } from '@talex-touch/tuffex'\nimport { TxSurfaceProvider } from '@talex-touch/tuffex-fx'\n</script>\n\n<template>\n  <TxSurfaceProvider mode=\"refraction\">\n    <TxCard>Opt-in refraction surface inherited from provider</TxCard>\n  </TxSurfaceProvider>\n</template>"
+        "<script setup lang=\"ts\">\nimport { TxCard } from '@talex-touch/tuffex'\nimport { TxSurfaceProvider } from '@talex-touch/tuffex-fx'\n</script>\n\n<template>\n  <TxSurfaceProvider mode=\"refraction\">\n    <TxCard>Default refraction surface with registered FX renderer</TxCard>\n  </TxSurfaceProvider>\n</template>"
       ]
     },
     {
@@ -33584,8 +33584,8 @@
           "name": "surface",
           "type": "TxBaseSurfaceMode",
           "required": false,
-          "default": "'solid'",
-          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`)."
+          "default": "'refraction'",
+          "description": "Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'refraction'`)."
         },
         {
           "name": "surfaceColor",

@@ -203,7 +203,7 @@ function cmdLs(registry, flags, io) {
       tier,
       count: matches.length,
       totalInTier,
-      defaultSurface: registry.defaultSurface || 'solid',
+      defaultSurface: registry.defaultSurface || 'refraction',
       components: matches.map(c => ({
         name: c.name,
         package: c.package,
@@ -222,7 +222,7 @@ function cmdLs(registry, flags, io) {
   const scopeLabel = tier === 'core' && !includeExtended
     ? `core recommended (${matches.length} of ${totalInTier} in core)`
     : `${tier} (${matches.length})`
-  lines.push(`TuffEx Components — ${scopeLabel} | default surface: ${registry.defaultSurface || 'solid'}`)
+  lines.push(`TuffEx Components — ${scopeLabel} | default surface: ${registry.defaultSurface || 'refraction'}`)
   lines.push('')
 
   const grouped = new Map()

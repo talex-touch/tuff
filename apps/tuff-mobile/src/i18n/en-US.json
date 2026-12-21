@@ -17,7 +17,6 @@
   "transport": {
     "lan": "LAN",
     "relay": "Relay",
-    "demo": "Demo",
     "disconnected": "Offline",
     "connecting": "Connecting…",
     "reconnecting": "Reconnecting…",
@@ -30,7 +29,7 @@
   },
   "pairing": {
     "title": "Pair your desktop Tuff",
-    "subtitle": "Scan the pairing QR code from desktop Settings, or explore the live interactive orchestration sandbox.",
+    "subtitle": "Scan the pairing QR code from desktop Settings or paste a pairing URI to establish an encrypted session.",
     "scanQr": "Scan Pairing QR Code",
     "scanHint": "Direct LAN low-latency with automatic E2EE Relay failover",
     "pasteLabel": "Paste Pairing URI or Code",
@@ -44,9 +43,6 @@
     "hostPubKeyLabel": "Desktop Host Public Key (Base64URL)",
     "hostPubKeyPlaceholder": "Paste host X25519/P-256 public key",
     "connectManual": "Connect to LAN Host",
-    "orDivider": "or",
-    "tryDemo": "Try Interactive Live Demo",
-    "demoHint": "Experience Lead Tuffer + Claude Code + Codex streaming, Steer & Human Inbox without a desktop host",
     "previewHost": "Host detected: {host}",
     "previewExpired": "This pairing QR code has expired. Generate a fresh one on desktop.",
     "errorInvalidUri": "Invalid pairing URI. Expected tuff://pair?d=...",
@@ -93,7 +89,7 @@
     "voiceNoteLabel": "Voice directive",
     "voicePlay": "Play voice note",
     "voicePause": "Pause voice note",
-    "voiceUnavailable": "Simulated voice waveform"
+    "voiceUnavailable": "Audio recording unavailable"
   },
   "composer": {
     "placeholder": "Message Tuff…",
@@ -107,10 +103,11 @@
     "holdToTalk": "Voice input",
     "voiceListening": "Listening…",
     "voiceProcessing": "Refining transcript…",
-    "voiceFallbackHint": "Simulated voice capture active — review or edit before sending.",
+    "voiceUnsupported": "Speech recognition is not supported in this browser or WebView.",
+    "voicePermissionDenied": "Microphone permission denied. Enable access in system settings.",
+    "voiceError": "Speech recognition interrupted. Try again or type your message.",
     "voiceCancel": "Cancel",
-    "voiceSend": "Send Voice Directive",
-    "voiceSampleTranscript": "Keep mobile first-paint at 60fps and bound the relay room ring buffer to 512 frames."
+    "voiceSend": "Send Voice Directive"
   },
   "inbox": {
     "title": "Human Inbox",
@@ -205,7 +202,6 @@
     "vaultInvariant": "Secret Vault Desktop-Only invariant enforced",
     "hostsTitle": "Host Management",
     "pairNewHost": "Pair New Desktop Host",
-    "switchDemo": "Switch to Interactive Live Demo",
     "unpairHost": "Disconnect & Unpair",
     "versionLabel": "Tuff Mobile v{version} ({build})",
     "toastThemeChanged": "Appearance updated",
@@ -213,7 +209,6 @@
     "toastUnpaired": "Disconnected from host"
   },
   "toast": {
-    "connectedDemo": "Interactive Live Demo active",
     "connectedLive": "Encrypted ({mode}) connection to {host}",
     "replayedEvents": "Resumed · synced {count} missed event(s)",
     "steered": "Steered active turn mid-flight",

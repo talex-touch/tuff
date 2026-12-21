@@ -24,7 +24,6 @@
     "@talex-touch/tuffex-ai": "workspace:*",
     "@talex-touch/tuffex-fx": "workspace:*",
     "@talex-touch/utils": "workspace:*",
-    "@vueuse/core": "catalog:frontend",
     "pinia": "catalog:frontend",
     "vue": "catalog:frontend",
     "vue-i18n": "11.4.24",

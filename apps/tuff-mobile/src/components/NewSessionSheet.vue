@@ -53,7 +53,7 @@ async function submit(): Promise<void> {
     v-model:visible="visible"
     direction="bottom"
     size="72%"
-    surface="solid"
+    surface="refraction"
     :title="t('newSession.title')"
     :show-footer="false"
     :close-label="t('newSession.cancel')"

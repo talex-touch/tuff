@@ -271,8 +271,9 @@ jobs:
             @capacitor/app@7 \
             @capacitor/haptics@7 \
             @capacitor/keyboard@7 \
-            @capacitor/push-notifications@7 \
-            @capacitor/status-bar@7
+            @capacitor/status-bar@7 \
+            @capacitor-mlkit/barcode-scanning@7 \
+            capacitor-secure-storage-plugin@0.12.0
 
       - name: Prepare Capacitor iOS project, privacy overlays, icons, and versions
         env:
@@ -491,8 +492,9 @@ jobs:
             @capacitor/app@7 \
             @capacitor/haptics@7 \
             @capacitor/keyboard@7 \
-            @capacitor/push-notifications@7 \
-            @capacitor/status-bar@7
+            @capacitor/status-bar@7 \
+            @capacitor-mlkit/barcode-scanning@7 \
+            capacitor-secure-storage-plugin@0.12.0
 
       - name: Prepare Capacitor Android project, deep links, security config, and versions
         env:

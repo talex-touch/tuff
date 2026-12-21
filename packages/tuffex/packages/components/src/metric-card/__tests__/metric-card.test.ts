@@ -1,7 +1,7 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it } from 'vitest'
-import { defineComponent, h } from 'vue'
-import { registerTxSurfaceRenderer, resetTxSurfaceRenderers, TxSurfaceProvider } from '../../../../utils/surface-provider'
+import { defineComponent } from 'vue'
+import { registerTxSurfaceRenderer, resetTxSurfaceRenderers } from '../../../../utils/surface-provider'
 import {
   buildChartGeometry,
   buildRoundedTopBarPath,
@@ -157,7 +157,7 @@ describe('TxMetricCard', () => {
 
   enableAutoUnmount(afterEach)
 
-  it('renders identity, hero value, unit, decoupled delta pill, meta, scope, and default solid surface', () => {
+  it('renders identity, hero value, unit, decoupled delta pill, meta, scope, and degrades default refraction cleanly to solid without FX registered', () => {
     const wrapper = mount(TxMetricCard, {
       props: {
         title: 'Grid price',
@@ -178,6 +178,7 @@ describe('TxMetricCard', () => {
     expect(card.classes()).toContain('tx-card')
     expect(card.classes()).toContain('is-solid')
     expect(card.classes()).toContain('is-bg-solid')
+    expect(card.attributes('data-surface-degraded')).toBe('true')
     expect(card.classes()).toContain('is-shadow-none')
     expect(wrapper.find('.tx-metric-card__title').text()).toBe('Grid price')
     expect(wrapper.find('.tx-metric-card__value').text()).toBe('0.33')
@@ -189,7 +190,7 @@ describe('TxMetricCard', () => {
     expect(wrapper.find('.tx-metric-card__svg').exists()).toBe(true)
   })
 
-  it('upgrades to refraction surface under <TxSurfaceProvider mode="refraction"> when FX renderer is registered', () => {
+  it('renders refraction by default once FX renderer is registered', () => {
     registerTxSurfaceRenderer({
       id: 'mock-fx',
       modes: ['refraction'],
@@ -198,11 +199,9 @@ describe('TxMetricCard', () => {
         template: '<div class="mock-fx-surface" />',
       }),
     })
-    const wrapper = mount(defineComponent({
-      setup: () => () => h(TxSurfaceProvider, { mode: 'refraction' }, {
-        default: () => h(TxMetricCard, { title: 'Solar', value: '1.9' }),
-      }),
-    }))
+    const wrapper = mount(TxMetricCard, {
+      props: { title: 'Solar', value: '1.9' },
+    })
     expect(wrapper.find('.tx-metric-card').classes()).toContain('tx-metric-card--surface-refraction')
     expect(wrapper.find('.tx-metric-card__card').classes()).toContain('is-bg-refraction')
   })

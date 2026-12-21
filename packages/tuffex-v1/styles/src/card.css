@@ -27,6 +27,12 @@
     box-shadow: none;
   }
 
+  [data-tx-component="card"][data-surface="refraction"] {
+    background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 78%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: inset 0 0 0 var(--tx-ring-width) color-mix(in oklch, var(--tx-color-border-strong) 65%, transparent);
+  }
+
   [data-tx-component="card"][data-padding="none"] { padding: var(--tx-space-none); }
   [data-tx-component="card"][data-padding="xs"] { padding: var(--tx-space-xs); }
   [data-tx-component="card"][data-padding="sm"] { padding: var(--tx-space-sm); }

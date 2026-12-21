@@ -131,8 +131,8 @@ export interface DrawerProps {
   panelTransparent?: boolean
 
   /**
-   * Material of the panel. Defaults to `'solid'` (or inherits `<TxSurfaceProvider>`).
-   * @default 'solid'
+   * Material of the panel. Defaults to `'refraction'` (or inherits `<TxSurfaceProvider>`).
+   * @default 'refraction'
    */
   surface?: TxBaseSurfaceMode
 

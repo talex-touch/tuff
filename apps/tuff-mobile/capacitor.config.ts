@@ -34,7 +34,7 @@ const config: TuffCapacitorConfig = {
   appId: 'com.talextouch.tuff.mobile',
   appName: 'Tuff',
   webDir: 'dist',
-  backgroundColor: '#0b0d11',
+  backgroundColor: '#0a0a0a',
   server: {
     androidScheme: 'https',
     iosScheme: 'capacitor',
@@ -44,10 +44,10 @@ const config: TuffCapacitorConfig = {
     contentInset: 'never',
     preferredContentMode: 'mobile',
     allowsLinkPreview: false,
-    backgroundColor: '#0b0d11',
+    backgroundColor: '#0a0a0a',
   },
   android: {
-    backgroundColor: '#0b0d11',
+    backgroundColor: '#0a0a0a',
     allowMixedContent: true,
     captureInput: true,
     adjustMarginsForEdgeToEdge: 'auto',
@@ -61,15 +61,12 @@ const config: TuffCapacitorConfig = {
     StatusBar: {
       overlaysWebView: true,
       style: 'DARK',
-      backgroundColor: '#0b0d11',
+      backgroundColor: '#0a0a0a',
     },
     SplashScreen: {
       launchAutoHide: true,
-      backgroundColor: '#0b0d11',
+      backgroundColor: '#0a0a0a',
       showSpinner: false,
-    },
-    PushNotifications: {
-      presentationOptions: ['badge', 'sound', 'alert'],
     },
   },
 }

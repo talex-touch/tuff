@@ -338,7 +338,23 @@ describe('tuffex-v1 L2 vertical component behavior and surface isolation', () =>
     expect(degradedPanel.attributes('data-fx-degraded')).toBe('true')
     degraded.unmount()
 
-    // With TxV1SurfaceProvider (refraction registered): chrome adopts refraction, content stays solid
+    // Default TxV1SurfaceProvider (mode="refraction", scope="all"): both chrome and content adopt refraction
+    const defaultAll = mount(defineComponent({
+      setup: () => () => h(TxV1SurfaceProvider, null, () => [
+        h(TxV1GlassPanel, { role: 'chrome' }, () => 'Default Chrome'),
+        h(TxV1GlassPanel, { role: 'content' }, () => 'Default Content'),
+        h(TxCard, null, () => 'Default Card'),
+        h(TxV1BorderBeam, { active: true }, () => 'Default Beam'),
+      ]),
+    }))
+    const defaultPanels = defaultAll.findAll('[data-tx-component="glass-panel"]')
+    expect(defaultPanels[0]?.attributes('data-surface')).toBe('refraction')
+    expect(defaultPanels[1]?.attributes('data-surface')).toBe('refraction')
+    expect(defaultAll.find('[data-tx-component="card"]').attributes('data-surface')).toBe('refraction')
+    expect(defaultAll.find('[data-tx-component="border-beam"]').attributes('data-surface')).toBe('refraction')
+    defaultAll.unmount()
+
+    // With TxV1SurfaceProvider (refraction registered, explicit scope="chrome"): chrome adopts refraction, content stays solid
     const active = mount(defineComponent({
       setup: () => () => h(TxV1SurfaceProvider, { mode: 'refraction', scope: 'chrome' }, () => [
         h(TxV1GlassPanel, { role: 'chrome', blur: 'lg' }, () => 'Floating HUD'),

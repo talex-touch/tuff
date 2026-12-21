@@ -1,3 +1,4 @@
+import { registerTuffexFxSurface } from '@talex-touch/tuffex-fx/surface-provider'
 import { hasNavigator, hasWindow } from '@talex-touch/utils/env'
 import { createPinia } from 'pinia'
 import { createApp } from 'vue'
@@ -10,6 +11,7 @@ import 'uno.css'
 import './styles/mobile.css'
 
 applyTheme()
+registerTuffexFxSurface()
 
 const app = createApp(App)
 const pinia = createPinia()

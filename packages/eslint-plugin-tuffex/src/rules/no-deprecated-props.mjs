@@ -4,8 +4,8 @@
  * Flags legacy prop values on TuffEx components:
  * 1. Legacy `size` spellings (`small`, `medium`, `large`, `default`, `xlarge`, `mini`, `xsmall`, `xl`)
  *    -> canonical `TxSize` (`xs | sm | md | lg`).
- * 2. Legacy `background="refraction"` / `surface="refraction"` per-component overrides without
- *    `<TxSurfaceProvider mode="refraction">` opt-in, plus legacy `pure`/`flat` surface modes -> `solid`.
+ * 2. Legacy `pure`/`flat` surface mode aliases -> `solid` (canonical `refraction` / `solid` /
+ *    `elevated` / `recessed` / `plain` / `mask` surface modes are all allowed).
  */
 
 import {
@@ -39,32 +39,19 @@ export default {
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow legacy size spellings and per-component refraction/pure/flat surface overrides on TuffEx components.',
+      description: 'Disallow legacy size spellings and deprecated pure/flat surface aliases on TuffEx components.',
       recommended: true,
     },
-    schema: [
-      {
-        type: 'object',
-        properties: {
-          allowRefractionProp: { type: 'boolean' },
-        },
-        additionalProperties: false,
-      },
-    ],
+    schema: [],
     messages: {
       deprecatedSize:
         'Legacy size="{{value}}" on <{{component}}> is deprecated; use canonical TxSize "{{replacement}}" (xs | sm | md | lg).',
-      deprecatedRefractionOverride:
-        'Avoid per-component {{prop}}="refraction" on <{{component}}>. Default surface is "solid"; opt into refraction via <TxSurfaceProvider mode="refraction"> from @talex-touch/tuffex-fx.',
       deprecatedSurfaceAlias:
         'Legacy {{prop}}="{{value}}" on <{{component}}> is deprecated; use "solid" instead.',
     },
   },
 
   create(context) {
-    const options = context.options?.[0] ?? {}
-    const allowRefractionProp = options.allowRefractionProp === true
-
     function checkProp(componentRawName, propName, valueStr, reportNode) {
       if (!componentRawName || !propName || typeof valueStr !== 'string')
         return
@@ -91,17 +78,6 @@ export default {
       }
 
       if (SURFACE_PROP_NAMES.has(propName)) {
-        if (val === 'refraction' && !allowRefractionProp && pascalComp !== 'TxSurfaceProvider') {
-          context.report({
-            node: reportNode,
-            messageId: 'deprecatedRefractionOverride',
-            data: {
-              prop: propName,
-              component: pascalComp,
-            },
-          })
-          return
-        }
         const replacement = LEGACY_SURFACE_MAP[val]
         if (replacement) {
           context.report({

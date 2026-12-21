@@ -133,8 +133,8 @@ export function resolveSurfaceContext(el: Element): TxSurfaceProviderConfig {
       if (candidate.tagName.toLowerCase() === 'tx-surface-provider') {
         const modeAttr = candidate.getAttribute('mode')
         const scopeAttr = candidate.getAttribute('scope')
-        const mode: TxSurfaceMode = modeAttr === 'refraction' ? 'refraction' : 'solid'
-        const scope: TxSurfaceScope = scopeAttr === 'all' ? 'all' : 'chrome'
+        const mode: TxSurfaceMode = modeAttr === 'solid' ? 'solid' : DEFAULT_SURFACE_CONFIG.mode
+        const scope: TxSurfaceScope = scopeAttr === 'chrome' ? 'chrome' : DEFAULT_SURFACE_CONFIG.scope
         return { mode, scope }
       }
     }

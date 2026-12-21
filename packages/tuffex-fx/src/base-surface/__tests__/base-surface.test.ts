@@ -51,6 +51,19 @@ describe('txBaseSurface', () => {
     vi.restoreAllMocks()
   })
 
+  it('defaults to refraction mode with css renderer', () => {
+    const wrapper = mountSurface()
+    expect(wrapper.classes()).toEqual(expect.arrayContaining([
+      'tx-base-surface',
+      'tx-base-surface--preset-default',
+      'tx-base-surface--refraction',
+      'tx-base-surface--refraction-renderer-css',
+      'tx-base-surface--with-filter',
+      'tx-base-surface--with-refraction-edge',
+    ]))
+    expect(wrapper.findComponent(GlassSurfaceStub).exists()).toBe(false)
+  })
+
   it('renders the requested root tag, slot content, radius, color, and transition variables', () => {
     const wrapper = mountSurface({
       props: {

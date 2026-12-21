@@ -88,8 +88,8 @@ export interface DialogButton {
  */
 export interface DialogSurfaceProps {
   /**
-   * Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'solid'`).
-   * @default 'solid'
+   * Material of the panel. When omitted, inherits `<TxSurfaceProvider>` (defaults to `'refraction'`).
+   * @default 'refraction'
    */
   surface?: TxBaseSurfaceMode
 

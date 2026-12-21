@@ -225,6 +225,7 @@ export class MetaOverlayManager {
 
     // CoreBox can hide under an open panel (blur, the toggle shortcut). The panel goes with it;
     // otherwise its layout hold would outlive it and the next show would reveal a stale panel.
+    this.detachParentHideListener?.()
     const onParentHidden = (): void => {
       if (this.parentWindow === parentWindow) this.dismissWithHost()
     }
@@ -342,7 +343,7 @@ export class MetaOverlayManager {
 
   private showInline(request: MetaShowRequest): void {
     const coreBoxWindow = getCoreBoxWindow()
-    const parentWindow = useAliveTarget(coreBoxWindow?.window ?? null)
+    const parentWindow = useAliveTarget(coreBoxWindow?.window ?? this.parentWindow ?? null)
     if (!parentWindow) {
       metaOverlayLog.error('Cannot show inline MetaOverlay: CoreBox window unavailable')
       return
@@ -357,9 +358,20 @@ export class MetaOverlayManager {
       return
     }
 
+    // Normal search mode always renders inline, even if a dormant WebContentsView was created
+    // during an earlier plugin-UI session. Hide any retained overlay view and reset it if open.
+    this.clearHeightSyncTimer()
+    this.pendingShowRequest = null
+    if (this.metaView) {
+      const metaWebContents = this.getAliveMetaWebContents()
+      this.metaView.setVisible(false)
+      if (this.isVisible && !this.inlineMode && metaWebContents) {
+        this.dispatchHideToRenderer(metaWebContents)
+      }
+    }
+
     this.bindInlineParentWindow(parentWindow)
     this.inlineMode = true
-    this.pendingShowRequest = null
     this.currentItem = request.item
     this.isVisible = true
     this.page = request.page === 'flow' ? 'flow' : 'actions'
@@ -401,11 +413,18 @@ export class MetaOverlayManager {
    */
   public show(request: MetaShowRequest): void {
     const isPluginUiAttached = Boolean(windowManager.isUIViewActive?.())
-    if (!this.metaView && !isPluginUiAttached) {
+    if (!isPluginUiAttached) {
       this.showInline(request)
       return
     }
 
+    if (this.inlineMode && this.isVisible) {
+      const inlineParent = this.getAliveParentWindow()
+      if (inlineParent) {
+        this.dispatchInlineHide(inlineParent.id)
+      }
+      this.isVisible = false
+    }
     this.inlineMode = false
     if (!this.ensureInitialized() || !this.metaView || !this.parentWindow) {
       metaOverlayLog.error('Cannot show MetaOverlay: not initialized')

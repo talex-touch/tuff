@@ -50,15 +50,13 @@ This repository is a pnpm workspace monorepo. The **desktop app** is the core, w
   - `resources/`, `public/`, `scripts/`.
   - Key files: `electron.vite.config.ts`, `electron-builder.yml`, `dev-app-update.yml`, `drizzle.config.ts`, `tsconfig*.json`, `package.json`.
 
-### apps/nexus (Docs / Developer Center)
-- **Content & pages**
-  - `content/`: docs content (`docs/`, `app/`).
-  - `app/`: Nuxt App routes/pages.
-  - `server/`: server APIs.
-  - `public/`: static assets.
-  - `i18n/`, `types/`.
-- **Key configs**
-  - `nuxt.config.ts`, `content.config.ts`, `i18n.config.ts`, `uno.config.ts`, `sentry.*.config.ts`, `package.json`, `SETUP.md`, `README.md`.
+### Web & Cloud Surfaces (2-Worker Razor Topology)
+- **Worker 1 (`tuff-nexus-api`, `tuff.tagzxia.com/*`)**:
+  - `apps/tuff-web/` (dev `:3220`): pure-SSG public website and product/SDK docs (`content/`, `app/`, `i18n/`, `nuxt.config.ts`).
+  - `apps/nexus-console/` (dev `:3420`): pure Vite + Vue 3 SPA for Auth, Device Approval, User Dashboard, and Admin Console (`src/`, `vite.config.ts`).
+  - `apps/nexus-api/` (dev `:3201`): standalone Nitro/H3 Cloudflare Workers API backend (`server/`, `wrangler.jsonc`, unified static asset bundle `.dist-cf-unified/`).
+- **Worker 2 (`tuffex-docs`, `tuffex.tagzxia.com`)**:
+  - `apps/tuffex-docs/` (dev `:3210`): standalone pure-SSG TuffEx component docs (`content/`, `app/`, `wrangler.jsonc`, `.dist-cf/`).
 
 ### packages/utils (Shared Utilities)
 - **Layers**

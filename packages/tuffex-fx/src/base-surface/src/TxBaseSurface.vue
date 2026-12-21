@@ -24,7 +24,7 @@ defineOptions({
 })
 
 const props = withDefaults(defineProps<BaseSurfaceProps>(), {
-  mode: 'solid',
+  mode: 'refraction',
   opacity: 0.75,
   blur: 10,
   filterSaturation: 1.5,
