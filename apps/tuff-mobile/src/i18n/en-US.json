@@ -155,6 +155,11 @@
     "emptyTable": "No rows to display",
     "cardView": "Cards",
     "tableView": "Table",
+    "tableCardView": "Cards",
+    "tableScrollView": "Table",
+    "enabled": "On",
+    "disabled": "Off",
+    "submitAction": "Submit",
     "submitForm": "Submit"
   },
   "preview": {

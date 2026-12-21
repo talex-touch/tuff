@@ -155,6 +155,11 @@
     "emptyTable": "暂无表格数据",
     "cardView": "卡片视图",
     "tableView": "表格视图",
+    "tableCardView": "卡片视图",
+    "tableScrollView": "表格视图",
+    "enabled": "开启",
+    "disabled": "关闭",
+    "submitAction": "提交",
     "submitForm": "提交"
   },
   "preview": {
