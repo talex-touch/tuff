@@ -2,6 +2,9 @@ import type { IntelligenceInvokeOptions } from '@talex-touch/tuff-intelligence'
 import type { AiRuntimeProviderId } from '@talex-touch/utils/types/ai-orchestrator'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
+import { mkdir, realpath } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import {
   clampPermissionCeiling,
   comparePermissionLevel,
@@ -11,25 +14,37 @@ import {
   ORCHESTRATION_RESOURCE_LIMITS,
   SESSION_PERMISSION_LEVELS,
   SessionOrchestrationErrorCode,
+  type OrchestrationAttachmentRef,
   type OrchestrationConfigureSessionRequest,
   type OrchestrationConfigureSessionResult,
   type OrchestrationBoardUpdatedPayload,
   type OrchestrationCapabilitiesSnapshot,
+  type OrchestrationCreateThreadsRequest,
+  type OrchestrationCreateThreadsResult,
   type OrchestrationExecutorCapability,
   type OrchestrationGetCapabilitiesRequest,
   type OrchestrationGetWorktreeDiffRequest,
   type OrchestrationGetWorktreeDiffResult,
+  type OrchestrationInterruptSessionRequest,
+  type OrchestrationInterruptSessionResult,
   type OrchestrationListBoardRequest,
   type OrchestrationListBoardResult,
   type OrchestrationListSessionsRequest,
   type OrchestrationListSessionsResult,
   type OrchestrationListProjectsResult,
+  type OrchestrationOrganizeSessionRequest,
+  type OrchestrationOrganizeSessionResult,
+  type OrchestrationQueueItemView,
+  type OrchestrationQueueRequest,
+  type OrchestrationQueueResult,
   type OrchestrationReadSessionRequest,
   type OrchestrationReadSessionResult,
   type OrchestrationSearchSessionsResult,
   type OrchestrationSearchSessionsRequest,
   type OrchestrationScheduleCreateRequest,
   type OrchestrationScheduleCreateResult,
+  type OrchestrationSendAttachmentsRequest,
+  type OrchestrationSendAttachmentsResult,
   type OrchestrationSendMode,
   type OrchestrationSendSessionRequest,
   type OrchestrationSendSessionResult,
@@ -39,10 +54,14 @@ import {
   type OrchestrationSessionUpdatedPayload,
   type OrchestrationSpawnSessionRequest,
   type OrchestrationSpawnSessionResult,
+  type OrchestrationStopWorkflowRequest,
+  type OrchestrationStopWorkflowResult,
   type OrchestrationSubmitOutputRequest,
   type OrchestrationSubmitOutputResult,
   type OrchestrationTransferSessionRequest,
   type OrchestrationTransferSessionResult,
+  type OrchestrationUpdateSessionRequest,
+  type OrchestrationUpdateSessionResult,
   type OrchestrationWaitSessionRequest,
   type OrchestrationWaitSessionResult,
   type OrchestrationUpdateBoardRequest,
@@ -106,6 +125,10 @@ export interface SessionDispatchRequest {
   upstreamTasks?: OrchestrationUpstreamTaskResult[]
   outputSchema?: Record<string, unknown> | null
   freshContext?: boolean
+  attachments?: OrchestrationAttachmentRef[]
+  interactionMode?: 'default' | 'plan'
+  providerOptions?: Record<string, unknown>
+  providerInstanceId?: string | null
   hopDepth: number
   /** Discriminates normal sends vs reactive wakeup / human answer continuations. */
   dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
@@ -177,6 +200,35 @@ export interface SessionExecutionAdapter {
   createSchedule?: (
     request: OrchestrationScheduleCreateRequest
   ) => Promise<OrchestrationScheduleCreateResult>
+  listQueuedInputs?: (sessionId: string) => Promise<
+    Array<{
+      id: string
+      text: string
+      priority: number | null
+      createdAt: number
+      position: number
+    }>
+  >
+  editQueuedInput?: (sessionId: string, queuedRunId: string, text: string) => Promise<boolean>
+  cancelQueuedInput?: (sessionId: string, queuedRunId: string) => Promise<boolean>
+  reorderQueuedInput?: (
+    sessionId: string,
+    queuedRunId: string,
+    beforeRunId: string | null
+  ) => Promise<boolean>
+  promoteQueuedToSteer?: (
+    sessionId: string,
+    queuedRunId: string,
+    targetRunId?: string
+  ) => Promise<{ runId: string; queueId: string }>
+  interruptSession?: (sessionId: string, runId: string, reason?: string) => Promise<boolean>
+  stopWorkflow?: (sessionId: string, subagentId: string) => Promise<boolean>
+  generateTitle?: (sessionId: string, seedMessages: readonly string[]) => Promise<string | null>
+  cloneAttachmentsToSession?: (
+    targetSessionId: string,
+    attachments: readonly OrchestrationAttachmentRef[]
+  ) => Promise<OrchestrationAttachmentRef[]>
+  supportsImageAttachments?: (executorProfileId: string) => boolean
 }
 
 export interface SessionBusHooks {
@@ -203,7 +255,26 @@ export interface SessionBusServiceOptions {
   hooks?: SessionBusHooks
   /** Optional upper bound on scoped candidates inspected per `searchSessions` call (default 2000). */
   maxSearchCandidateScan?: number
+  /** Optional managed base directory for `scratch: true` workspaces. */
+  scratchBaseDir?: string
 }
+
+const MAX_QUEUE_READ_CHARS = 16_000
+const MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'text/plain',
+  'text/markdown',
+  'application/json',
+  'application/pdf',
+  'text/csv',
+  'application/octet-stream'
+])
 
 const VALID_SEND_MODES: ReadonlySet<string> = new Set(['auto', 'queue', 'steer', 'restart'])
 const MAX_IDEMPOTENCY_CACHE_ENTRIES = 1024
@@ -296,11 +367,34 @@ export function createUnwiredSessionExecutionAdapter(
 export function createDefaultSessionExecutionAdapter(
   store: SessionOrchestrationStore
 ): SessionExecutionAdapter {
+  const queueStore = new Map<
+    string,
+    Array<{ id: string; text: string; priority: number | null; createdAt: number }>
+  >()
+  const activeRuns = new Map<string, string>()
+
   return {
     async listExecutors(environmentId = 'local') {
       return buildBuiltinExecutorDescriptors(environmentId)
     },
     async dispatchSession(request) {
+      if (request.mode === 'queue') {
+        const queueId = `queue_${randomUUID()}`
+        const list = queueStore.get(request.sessionId) ?? []
+        list.push({
+          id: queueId,
+          text: request.prompt,
+          priority: null,
+          createdAt: Date.now()
+        })
+        queueStore.set(request.sessionId, list)
+        return {
+          accepted: true,
+          mode: 'queue',
+          runId: activeRuns.get(request.sessionId) ?? null,
+          queueId
+        }
+      }
       await store.appendConversationMessage(request.sessionId, {
         role: 'user',
         content: request.prompt,
@@ -309,19 +403,108 @@ export function createDefaultSessionExecutionAdapter(
           orchestrationDispatchKind: request.dispatchKind ?? 'send',
           executorProfileId: request.executorProfileId,
           runGroupId: request.runGroupId,
-          ...(request.taskId ? { taskId: request.taskId } : {})
+          ...(request.taskId ? { taskId: request.taskId } : {}),
+          ...(request.attachments?.length ? { attachments: request.attachments } : {})
         }
       })
-      const runId = `run_${randomUUID()}`
+      const runId = request.runId?.trim() || `run_${randomUUID()}`
+      activeRuns.set(request.sessionId, runId)
       return {
         accepted: true,
         mode: request.mode,
         runId,
-        queueId: request.mode === 'queue' ? `queue_${randomUUID()}` : null
+        queueId: null
       }
     },
-    async cancelRun() {
+    async cancelRun(runId) {
+      for (const [sid, active] of activeRuns.entries()) {
+        if (active === runId) activeRuns.delete(sid)
+      }
       return true
+    },
+    async interruptSession(sessionId, runId) {
+      const current = activeRuns.get(sessionId)
+      if (current && current !== runId) return false
+      activeRuns.delete(sessionId)
+      return true
+    },
+    async hasQueuedSessionInput(sessionId) {
+      return (queueStore.get(sessionId)?.length ?? 0) > 0
+    },
+    async listQueuedInputs(sessionId) {
+      return (queueStore.get(sessionId) ?? []).map((item, position) => ({
+        ...item,
+        position
+      }))
+    },
+    async editQueuedInput(sessionId, queuedRunId, text) {
+      const list = queueStore.get(sessionId)
+      const item = list?.find((entry) => entry.id === queuedRunId)
+      if (!item) return false
+      item.text = text
+      return true
+    },
+    async cancelQueuedInput(sessionId, queuedRunId) {
+      const list = queueStore.get(sessionId)
+      if (!list) return false
+      const idx = list.findIndex((entry) => entry.id === queuedRunId)
+      if (idx === -1) return false
+      list.splice(idx, 1)
+      return true
+    },
+    async reorderQueuedInput(sessionId, queuedRunId, beforeRunId) {
+      const list = queueStore.get(sessionId)
+      if (!list) return false
+      const fromIdx = list.findIndex((entry) => entry.id === queuedRunId)
+      if (fromIdx === -1) return false
+      if (beforeRunId === queuedRunId) return true
+      if (beforeRunId !== null && !list.some((entry) => entry.id === beforeRunId)) return false
+      const [moved] = list.splice(fromIdx, 1)
+      if (!moved) return false
+      if (beforeRunId === null) {
+        list.push(moved)
+      } else {
+        const targetIdx = list.findIndex((entry) => entry.id === beforeRunId)
+        list.splice(targetIdx === -1 ? list.length : targetIdx, 0, moved)
+      }
+      return true
+    },
+    async promoteQueuedToSteer(sessionId, queuedRunId, targetRunId) {
+      const activeRunId = activeRuns.get(sessionId)
+      if (!activeRunId) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Session '${sessionId}' has no active run to steer`
+        )
+      }
+      if (targetRunId && targetRunId !== activeRunId) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `targetRunId '${targetRunId}' does not match active run '${activeRunId}'`
+        )
+      }
+      const list = queueStore.get(sessionId)
+      const idx = list?.findIndex((entry) => entry.id === queuedRunId) ?? -1
+      if (!list || idx === -1) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' is no longer pending in queue`
+        )
+      }
+      const [item] = list.splice(idx, 1)
+      await store.appendConversationMessage(sessionId, {
+        role: 'user',
+        content: item!.text,
+        status: 'complete',
+        meta: { orchestrationSteerFromQueueId: queuedRunId, runId: activeRunId }
+      })
+      return { runId: activeRunId, queueId: queuedRunId }
+    },
+    supportsImageAttachments(executorProfileId) {
+      return (
+        executorProfileId === DEFAULT_PI_EXECUTOR_PROFILE_ID ||
+        executorProfileId === 'profile:cli:claude'
+      )
     },
     async acquireWorktree(options) {
       try {
@@ -615,7 +798,10 @@ export class SessionBusService {
   private hooks: SessionBusHooks
 
   private readonly spawnIdempotency = new Map<string, OrchestrationSpawnSessionResult>()
+  private readonly batchCreateIdempotency = new Map<string, OrchestrationCreateThreadsResult>()
+  private readonly interruptIdempotency = new Map<string, OrchestrationInterruptSessionResult>()
   private readonly sendIdempotency = new Map<string, OrchestrationSendSessionResult>()
+  private readonly scratchBaseDir: string
   private readonly pendingOutputSchemas = new Map<string, PendingOutputExpectation>()
   private readonly acceptedOutputByRunId = new Map<string, { sessionId: string; output: unknown }>()
   private readonly latestSessionOutput = new Map<
@@ -659,6 +845,8 @@ export class SessionBusService {
       options.maxSearchCandidateScan > 0
         ? Math.floor(options.maxSearchCandidateScan)
         : DEFAULT_MAX_SEARCH_CANDIDATE_SCAN
+    this.scratchBaseDir =
+      options.scratchBaseDir?.trim() || path.join(os.tmpdir(), 'tuff-scratch-workspaces')
   }
 
   setAdapter(adapter: SessionExecutionAdapter): void {
@@ -881,6 +1069,10 @@ export class SessionBusService {
       projectedState = 'completed'
     }
 
+    const nowMs = this.clock.now()
+    const effectiveSnoozedUntil =
+      record.snoozedUntil !== null && record.snoozedUntil > nowMs ? record.snoozedUntil : null
+
     return {
       sessionId: record.sessionId,
       title: record.title,
@@ -901,6 +1093,15 @@ export class SessionBusService {
       activeRunId: record.activeRunId,
       pendingInboxCount,
       summaryRevision,
+      pinned: record.pinned,
+      settled: record.settled,
+      archived: record.archived,
+      unread: record.unread,
+      snoozedUntil: effectiveSnoozedUntil,
+      pendingSettleOnTurnEnd: record.pendingSettleOnTurnEnd,
+      interactionMode: record.interactionMode,
+      providerOptions: record.providerOptions,
+      providerInstanceId: record.providerInstanceId,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
@@ -1238,8 +1439,20 @@ export class SessionBusService {
     let worktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
+    let scratchDir: string | null = null
 
     const worktreeSpec = parseWorktreeSpec(request.worktree)
+    const requestsWorktree = worktreeSpec.enabled || request.workspaceStrategy?.type === 'worktree'
+    if (request.scratch === true) {
+      if (request.projectId || requestsWorktree) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.ScratchWorkspaceConflict,
+          'scratch: true is mutually exclusive with projectId and worktree isolation'
+        )
+      }
+      scratchDir = await this.allocateScratchDirectory(sessionId)
+    }
+
     if (worktreeSpec.enabled) {
       if (!this.adapter.acquireWorktree) {
         throw new SessionOrchestrationError(
@@ -1273,7 +1486,7 @@ export class SessionBusService {
     const stored = await this.store.ensureSessionRecord({
       sessionId,
       title: request.title?.trim() || 'Orchestrated Session',
-      projectId: request.projectId ?? null,
+      projectId: request.scratch ? null : (request.projectId ?? null),
       role,
       parentSessionId,
       rootRunGroupId: runGroupId,
@@ -1283,16 +1496,36 @@ export class SessionBusService {
       permissionCeiling: effectiveCeiling,
       worktreeId,
       environmentId,
-      state: 'idle'
+      state: 'idle',
+      ...(request.interactionMode ? { interactionMode: request.interactionMode } : {}),
+      ...(request.providerOptions ? { providerOptions: request.providerOptions } : {}),
+      ...(request.providerInstanceId !== undefined
+        ? { providerInstanceId: request.providerInstanceId }
+        : {})
     })
 
-    const resolvedSessionCwd = worktreePath ?? request.cwd?.trim() ?? null
+    const resolvedSessionCwd = scratchDir ?? worktreePath ?? request.cwd?.trim() ?? null
     if (resolvedSessionCwd) {
       this.sessionCwdCache.set(sessionId, resolvedSessionCwd)
     }
 
+    let preparedAttachments: {
+      attachments: OrchestrationAttachmentRef[]
+      textSuffix: string
+    } | null = null
+    if (request.attachments && request.attachments.length > 0) {
+      preparedAttachments = await this.validateAndPrepareAttachments(
+        sessionId,
+        resolved.profileId,
+        request.attachments
+      )
+    }
+
     let activeRunId: string | null = null
-    if (initialPrompt) {
+    if (initialPrompt || preparedAttachments) {
+      const promptWithAttachments = [initialPrompt ?? '', preparedAttachments?.textSuffix ?? '']
+        .filter((part) => part.length > 0)
+        .join('\n\n')
       const invokeOptions = markSchedulerProfileAuthority(
         {
           metadata: {
@@ -1310,12 +1543,18 @@ export class SessionBusService {
         executorProfileId: resolved.profileId,
         invokeOptions,
         model: request.model?.trim() || null,
-        prompt: initialPrompt,
+        prompt: promptWithAttachments || 'Attached files for inspection.',
         mode: 'auto',
         permissionCeiling: effectiveCeiling,
-        cwd: worktreePath ?? request.cwd?.trim() ?? null,
+        cwd: resolvedSessionCwd,
         worktreeId,
         worktreePath,
+        ...(preparedAttachments?.attachments.length
+          ? { attachments: preparedAttachments.attachments }
+          : {}),
+        ...(request.interactionMode ? { interactionMode: request.interactionMode } : {}),
+        ...(request.providerOptions ? { providerOptions: request.providerOptions } : {}),
+        ...(request.providerInstanceId ? { providerInstanceId: request.providerInstanceId } : {}),
         hopDepth: nextHopDepth,
         dispatchKind: 'initial'
       })
@@ -1336,6 +1575,7 @@ export class SessionBusService {
       session: summary,
       worktreePath,
       worktreeBranch,
+      ...(scratchDir ? { scratchDir } : {}),
       deduplicated: false
     }
 
@@ -1754,7 +1994,10 @@ export class SessionBusService {
       parentSessionId: scopedRequest.parentSessionId ?? null,
       status: requestedStatus ?? null,
       role: scopedRequest.role ?? null,
-      environmentId: scopedRequest.environmentId ?? null
+      environmentId: scopedRequest.environmentId ?? null,
+      settled: scopedRequest.settled ?? null,
+      snoozed: scopedRequest.snoozed ?? null,
+      includeArchived: scopedRequest.includeArchived === true
     })
 
     // Stable continuation cursor: snapshot cursors (`sl1:<id>:<idx>`) freeze the page order
@@ -2877,13 +3120,25 @@ export class SessionBusService {
       resolved.profileId
     )
 
+    const preparedAttachments =
+      request.attachments && request.attachments.length > 0
+        ? await this.validateAndPrepareAttachments(
+            target.sessionId,
+            resolved.profileId,
+            request.attachments
+          )
+        : null
+    const finalPrompt = [message, preparedAttachments?.textSuffix ?? '']
+      .filter((part) => part.length > 0)
+      .join('\n\n')
+
     const dispatch = await this.adapter.dispatchSession({
       sessionId: target.sessionId,
       runGroupId,
       executorProfileId: resolved.profileId,
       invokeOptions,
       model: target.model,
-      prompt: message,
+      prompt: finalPrompt,
       mode: effectiveMode,
       permissionCeiling: target.permissionCeiling,
       cwd:
@@ -2895,6 +3150,12 @@ export class SessionBusService {
       worktreePath: worktreeMeta?.path ?? null,
       outputSchema: request.outputSchema ?? null,
       freshContext: request.freshContext === true,
+      ...(preparedAttachments?.attachments.length
+        ? { attachments: preparedAttachments.attachments }
+        : {}),
+      interactionMode: target.interactionMode,
+      providerOptions: target.providerOptions,
+      providerInstanceId: target.providerInstanceId,
       hopDepth: caller.hopDepth,
       dispatchKind: 'send'
     })
@@ -3038,7 +3299,9 @@ export class SessionBusService {
     caller: OrchestrationCallerContext,
     request: OrchestrationTransferSessionRequest
   ): Promise<OrchestrationTransferSessionResult> {
-    const sourceSessionId = request.sourceSessionId?.trim()
+    const sourceSessionId =
+      request.sourceSessionId?.trim() ||
+      (request.action === 'status' ? caller.sessionId?.trim() : '')
     if (!sourceSessionId) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.InvalidInput,
@@ -3056,7 +3319,28 @@ export class SessionBusService {
 
     this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
 
+    if (request.action === 'status') {
+      const transfers = await this.store.listContextTransfers(source.sessionId, 50)
+      return {
+        action: 'status',
+        sourceSessionId: source.sessionId,
+        targetSessionId: source.sessionId,
+        transfers
+      }
+    }
+
     if (request.action === 'fork') {
+      let resolvedCheckpointSeq: number | undefined = request.checkpointSeq
+      if (request.sourcePoint) {
+        const anchor = await this.store.resolveTransferAnchorSeq(
+          source.sessionId,
+          request.sourcePoint
+        )
+        if (anchor.checkpointSeq !== null) {
+          resolvedCheckpointSeq = anchor.checkpointSeq
+        }
+      }
+
       const newSessionId = `sess_${randomUUID()}`
       const effectiveCeiling = clampPermissionCeiling(
         source.permissionCeiling,
@@ -3065,7 +3349,7 @@ export class SessionBusService {
 
       const created = await this.store.ensureSessionRecord({
         sessionId: newSessionId,
-        title: `${source.title} (Fork)`,
+        title: request.title?.trim() || `${source.title} (Fork)`,
         projectId: source.projectId,
         role: source.role === 'lead' ? 'peer' : source.role,
         parentSessionId: source.sessionId,
@@ -3076,14 +3360,28 @@ export class SessionBusService {
         permissionCeiling: effectiveCeiling,
         worktreeId: null,
         environmentId: source.environmentId,
-        state: 'idle'
+        state: 'idle',
+        interactionMode: source.interactionMode,
+        providerOptions: source.providerOptions,
+        providerInstanceId: source.providerInstanceId
       })
 
       const transferredMessageCount = await this.store.copyConversationMessagesForFork(
         source.sessionId,
         newSessionId,
-        request.checkpointSeq
+        resolvedCheckpointSeq
       )
+
+      const transferRecord = await this.store.recordContextTransfer({
+        action: 'fork',
+        sourceSessionId: source.sessionId,
+        targetSessionId: newSessionId,
+        sourcePoint: request.sourcePoint ?? null,
+        checkpointSeq: resolvedCheckpointSeq ?? null,
+        status: 'completed',
+        summary: request.summary ?? null,
+        artifactIds: request.artifactIds ?? []
+      })
 
       this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
 
@@ -3091,7 +3389,10 @@ export class SessionBusService {
         action: 'fork',
         sourceSessionId: source.sessionId,
         targetSessionId: newSessionId,
-        transferredMessageCount
+        transferId: transferRecord.id,
+        transferredMessageCount,
+        resolvedCheckpointSeq: resolvedCheckpointSeq ?? null,
+        forkMode: 'portable_watermark'
       }
     }
 
@@ -3201,6 +3502,17 @@ export class SessionBusService {
         }
       })
 
+      const transferRecord = await this.store.recordContextTransfer({
+        action: 'merge_back',
+        sourceSessionId: source.sessionId,
+        targetSessionId: target.sessionId,
+        sourcePoint: request.sourcePoint ?? null,
+        checkpointSeq: null,
+        status: 'completed',
+        summary: summaryText,
+        artifactIds
+      })
+
       const refreshedTarget = (await this.store.getSessionRecord(target.sessionId)) ?? target
       this.emitSessionUpdated(await this.buildSessionSummary(refreshedTarget), 'updated')
 
@@ -3208,6 +3520,7 @@ export class SessionBusService {
         action: 'merge_back',
         sourceSessionId: source.sessionId,
         targetSessionId: target.sessionId,
+        transferId: transferRecord.id,
         transferredMessageCount: 1,
         summary: summaryText,
         artifactIds,
@@ -3489,5 +3802,918 @@ export class SessionBusService {
     }
 
     return result
+  }
+
+  // ===========================================================================
+  // Batch 2 Control-Plane Operations (L001–L006)
+  // ===========================================================================
+
+  private async allocateScratchDirectory(sessionId: string): Promise<string> {
+    const safeSegment = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
+    if (!safeSegment || safeSegment === '.' || safeSegment === '..') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Invalid scratch session identifier'
+      )
+    }
+    await mkdir(this.scratchBaseDir, { recursive: true, mode: 0o700 })
+    const canonicalBase = await realpath(this.scratchBaseDir)
+    const targetDir = path.join(canonicalBase, safeSegment)
+    const rel = path.relative(canonicalBase, targetDir)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Scratch workspace path escapes managed scratch root'
+      )
+    }
+    await mkdir(targetDir, { recursive: true, mode: 0o700 })
+    const canonicalTarget = await realpath(targetDir)
+    const canonicalRel = path.relative(canonicalBase, canonicalTarget)
+    if (!canonicalRel || canonicalRel.startsWith('..') || path.isAbsolute(canonicalRel)) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Scratch workspace symlink escape rejected'
+      )
+    }
+    return canonicalTarget
+  }
+
+  private async validateAndPrepareAttachments(
+    targetSessionId: string,
+    executorProfileId: string,
+    attachments: readonly OrchestrationAttachmentRef[]
+  ): Promise<{
+    attachments: OrchestrationAttachmentRef[]
+    textSuffix: string
+    degradedToTextRefs: boolean
+  }> {
+    if (!Array.isArray(attachments) || attachments.length < 1 || attachments.length > 8) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.AttachmentInvalid,
+        'attachments must contain between 1 and 8 registered references'
+      )
+    }
+
+    const verified: Array<
+      OrchestrationAttachmentRef & { resolvedSize: number; resolvedMime: string }
+    > = []
+    for (const raw of attachments) {
+      const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+      if (!id || id.includes('/') || id.includes('\\') || id.includes('..')) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.AttachmentInvalid,
+          `Attachment id '${String(raw.id)}' is invalid; raw file paths are forbidden`
+        )
+      }
+      if (raw.source === 'conversation_attachment') {
+        const record = await this.store.getConversationAttachment(id)
+        if (!record) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Conversation attachment '${id}' does not exist`
+          )
+        }
+        const mime = record.mimeType
+        if (!ALLOWED_ATTACHMENT_MIMES.has(mime)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment MIME type '${mime}' is not allowed`
+          )
+        }
+        const cap = ALLOWED_IMAGE_MIMES.has(mime)
+          ? MAX_ATTACHMENT_IMAGE_BYTES
+          : MAX_ATTACHMENT_FILE_BYTES
+        if (record.size > cap) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment '${id}' exceeds ${cap} byte size limit`
+          )
+        }
+        verified.push({
+          id: record.id,
+          source: 'conversation_attachment',
+          name: raw.name ?? record.name ?? undefined,
+          mimeType: mime,
+          ...(raw.pastedText ? { pastedText: true } : {}),
+          resolvedSize: record.size,
+          resolvedMime: mime
+        })
+      } else if (raw.source === 'orchestration_artifact') {
+        const artifact = await this.store.getArtifact(id)
+        if (!artifact) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Orchestration artifact '${id}' does not exist`
+          )
+        }
+        const inferredMime =
+          raw.mimeType && ALLOWED_ATTACHMENT_MIMES.has(raw.mimeType)
+            ? raw.mimeType
+            : artifact.kind === 'json'
+              ? 'application/json'
+              : artifact.kind === 'markdown'
+                ? 'text/markdown'
+                : 'text/plain'
+        if (raw.mimeType && !ALLOWED_ATTACHMENT_MIMES.has(raw.mimeType)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment MIME type '${raw.mimeType}' is not allowed`
+          )
+        }
+        if (artifact.byteSize > MAX_ATTACHMENT_FILE_BYTES) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Artifact '${id}' exceeds ${MAX_ATTACHMENT_FILE_BYTES} byte size limit`
+          )
+        }
+        verified.push({
+          id: artifact.id,
+          source: 'orchestration_artifact',
+          name: raw.name ?? artifact.title,
+          mimeType: inferredMime,
+          ...(raw.pastedText ? { pastedText: true } : {}),
+          resolvedSize: artifact.byteSize,
+          resolvedMime: inferredMime
+        })
+      } else {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.AttachmentInvalid,
+          `Unsupported attachment source '${String(raw.source)}'`
+        )
+      }
+    }
+
+    const cleanRefs: OrchestrationAttachmentRef[] = verified.map(
+      ({ resolvedSize: _s, resolvedMime: _m, ...ref }) => ref
+    )
+    const clonedRefs = this.adapter.cloneAttachmentsToSession
+      ? await this.adapter.cloneAttachmentsToSession(targetSessionId, cleanRefs)
+      : cleanRefs
+
+    const supportsImages = this.adapter.supportsImageAttachments
+      ? this.adapter.supportsImageAttachments(executorProfileId)
+      : executorProfileId === DEFAULT_PI_EXECUTOR_PROFILE_ID
+    const hasImages = verified.some((item) => ALLOWED_IMAGE_MIMES.has(item.resolvedMime))
+    const degradedToTextRefs = hasImages && !supportsImages
+
+    const refLines = clonedRefs.map((ref) => {
+      const label = ref.name ? `${ref.name} ` : ''
+      const pasteTag = ref.pastedText ? ', pasted-text' : ''
+      return `- [Attachment ${ref.source}:${ref.id}] ${label}(${ref.mimeType ?? 'application/octet-stream'}${pasteTag})`
+    })
+    const textSuffix =
+      degradedToTextRefs || clonedRefs.some((ref) => ref.source === 'orchestration_artifact')
+        ? `Attached references:\n${refLines.join('\n')}`
+        : ''
+
+    return {
+      attachments: clonedRefs,
+      textSuffix,
+      degradedToTextRefs
+    }
+  }
+
+  /**
+   * L001: Inspect, edit, cancel, reorder (`beforeRunId`), or atomically promote queued inputs
+   * into a live steering message on the target session.
+   */
+  async queueSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationQueueRequest
+  ): Promise<OrchestrationQueueResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for queue operations'
+      )
+    }
+
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' queue`)
+
+    const listAll = async (): Promise<
+      Array<{
+        id: string
+        text: string
+        priority: number | null
+        createdAt: number
+        position: number
+      }>
+    > => {
+      if (!this.adapter.listQueuedInputs) return []
+      return await this.adapter.listQueuedInputs(sessionId)
+    }
+
+    if (request.action === 'list') {
+      const all = await listAll()
+      const offset = request.cursor && /^\d+$/.test(request.cursor) ? Number(request.cursor) : 0
+      const limit =
+        typeof request.limit === 'number' && Number.isInteger(request.limit)
+          ? Math.max(1, Math.min(100, request.limit))
+          : 50
+      const page = all.slice(offset, offset + limit)
+      const items: OrchestrationQueueItemView[] = page.map((item) => {
+        const redacted = redactOrchestrationText(item.text, this.getSecrets()).text
+        return {
+          id: item.id,
+          sessionId,
+          position: item.position,
+          priority: item.priority,
+          textPreview: redacted.slice(0, 240),
+          createdAt: item.createdAt
+        }
+      })
+      return {
+        sessionId,
+        action: 'list',
+        items,
+        nextCursor: offset + page.length < all.length ? String(offset + page.length) : null
+      }
+    }
+
+    const queuedRunId = request.queuedRunId?.trim()
+    if (!queuedRunId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `queuedRunId is required for queue action '${request.action}'`
+      )
+    }
+
+    if (request.action === 'read') {
+      const all = await listAll()
+      const found = all.find((item) => item.id === queuedRunId)
+      if (!found) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' was not found or has already been dispatched`
+        )
+      }
+      const redacted = redactOrchestrationText(found.text, this.getSecrets()).text
+      const truncated = redacted.length > MAX_QUEUE_READ_CHARS
+      const boundedText = truncated ? redacted.slice(0, MAX_QUEUE_READ_CHARS) : redacted
+      return {
+        sessionId,
+        action: 'read',
+        item: {
+          id: found.id,
+          sessionId,
+          position: found.position,
+          priority: found.priority,
+          textPreview: boundedText.slice(0, 240),
+          text: boundedText,
+          truncated,
+          createdAt: found.createdAt
+        }
+      }
+    }
+
+    if (request.action === 'edit') {
+      const nextText = typeof request.text === 'string' ? request.text.trim() : ''
+      if (!nextText) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Non-empty text is required for queue edit'
+        )
+      }
+      if (!this.adapter.editQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue editing is not supported by the active execution adapter'
+        )
+      }
+      const updated = await this.adapter.editQueuedInput(sessionId, queuedRunId, nextText)
+      if (!updated) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      const refreshed = (await listAll()).find((item) => item.id === queuedRunId)
+      const redacted = redactOrchestrationText(refreshed?.text ?? nextText, this.getSecrets()).text
+      return {
+        sessionId,
+        action: 'edit',
+        item: {
+          id: queuedRunId,
+          sessionId,
+          position: refreshed?.position ?? 0,
+          priority: refreshed?.priority ?? null,
+          textPreview: redacted.slice(0, 240),
+          text: redacted.slice(0, MAX_QUEUE_READ_CHARS),
+          createdAt: refreshed?.createdAt ?? this.clock.now()
+        }
+      }
+    }
+
+    if (request.action === 'cancel') {
+      if (!this.adapter.cancelQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue cancellation is not supported by the active execution adapter'
+        )
+      }
+      const removed = await this.adapter.cancelQueuedInput(sessionId, queuedRunId)
+      if (!removed) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      return {
+        sessionId,
+        action: 'cancel',
+        cancelled: true
+      }
+    }
+
+    if (request.action === 'reorder') {
+      if (request.beforeRunId === undefined) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'beforeRunId (string or null) is required for queue reorder'
+        )
+      }
+      if (!this.adapter.reorderQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue reordering is not supported by the active execution adapter'
+        )
+      }
+      const current = await listAll()
+      if (!current.some((item) => item.id === queuedRunId)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      const moved = await this.adapter.reorderQueuedInput(
+        sessionId,
+        queuedRunId,
+        request.beforeRunId
+      )
+      if (!moved) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Unable to reorder '${queuedRunId}' before '${String(request.beforeRunId)}'`
+        )
+      }
+      const updatedList = await listAll()
+      return {
+        sessionId,
+        action: 'reorder',
+        items: updatedList.map((item) => ({
+          id: item.id,
+          sessionId,
+          position: item.position,
+          priority: item.priority,
+          textPreview: redactOrchestrationText(item.text, this.getSecrets()).text.slice(0, 240),
+          createdAt: item.createdAt
+        }))
+      }
+    }
+
+    if (request.action === 'promote_to_steer') {
+      const resolved = await this.resolveExplicitExecutor(
+        target.executorProfileId,
+        target.environmentId
+      )
+      if (resolved.descriptor?.supportsSteer !== true) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Executor '${resolved.profileId}' does not support live mid-turn steering`
+        )
+      }
+      if (!this.adapter.promoteQueuedToSteer) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'promote_to_steer is not supported by the active execution adapter'
+        )
+      }
+      try {
+        const promoted = await this.adapter.promoteQueuedToSteer(
+          sessionId,
+          queuedRunId,
+          request.targetRunId
+        )
+        return {
+          sessionId,
+          action: 'promote_to_steer',
+          promotedToRunId: promoted.runId
+        }
+      } catch (error) {
+        if (error instanceof SessionOrchestrationError) throw error
+        const msg = error instanceof Error ? error.message : String(error)
+        if (msg.includes('QUEUE_ITEM_ALREADY_DISPATCHED')) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+            `Queued item '${queuedRunId}' has already been dispatched`
+          )
+        }
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.InvalidInput, msg)
+      }
+    }
+
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.InvalidInput,
+      `Unsupported queue action '${String(request.action)}'`
+    )
+  }
+
+  /**
+   * L002: Atomically pre-validate and batch-spawn 1–20 managed sessions with batch idempotency.
+   */
+  async createThreads(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationCreateThreadsRequest
+  ): Promise<OrchestrationCreateThreadsResult> {
+    if (
+      !Array.isArray(request.threads) ||
+      request.threads.length < 1 ||
+      request.threads.length > 20
+    ) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'createThreads requires between 1 and 20 thread specifications'
+      )
+    }
+
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.batchCreateIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) {
+        return { ...cached, deduplicated: true }
+      }
+    }
+
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const callerRecord = caller.sessionId
+      ? await this.store.getSessionRecord(caller.sessionId)
+      : null
+    const inheritedCwd = caller.sessionId ? this.sessionCwdCache.get(caller.sessionId) : undefined
+    const runGroupId = caller.runGroupId ?? callerRecord?.rootRunGroupId ?? `rg_${randomUUID()}`
+
+    if (caller.kind === 'session') {
+      const nextHopDepth = caller.hopDepth + 1
+      const hopCheck = this.budgetGuard.checkHopDepth(runGroupId, nextHopDepth, {
+        sessionId: caller.sessionId
+      })
+      if (!hopCheck.allowed) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.HopDepthExceeded,
+          hopCheck.message ?? 'Delegation hop depth exceeded'
+        )
+      }
+      if (caller.sessionId) {
+        const activeChildren = await this.store.countTasksByParentAndStatus(caller.sessionId, [
+          'dispatched'
+        ])
+        const policy = this.budgetGuard.getPolicy(runGroupId)
+        if (activeChildren + request.threads.length > policy.maxConcurrentChildren) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.ConcurrentChildrenExceeded,
+            `Batch of ${request.threads.length} threads exceeds maxConcurrentChildren (${policy.maxConcurrentChildren}, active=${activeChildren})`
+          )
+        }
+      }
+    }
+
+    for (let idx = 0; idx < request.threads.length; idx += 1) {
+      const item = request.threads[idx]!
+      if (!item.title || !item.title.trim()) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `threads[${idx}].title must be non-empty`
+        )
+      }
+      const itemEnv = item.environmentId?.trim() || callerEnv || 'local'
+      if (callerEnv && itemEnv !== callerEnv) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.UnauthorizedCaller,
+          `threads[${idx}] cannot target environment '${itemEnv}' from '${callerEnv}'`
+        )
+      }
+      await this.resolveExplicitExecutor(item.executorProfileId, itemEnv)
+      if (item.permissionMode !== undefined) {
+        if (!isSessionPermissionLevel(item.permissionMode)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            `threads[${idx}] has invalid permissionMode '${String(item.permissionMode)}'`
+          )
+        }
+        assertMonotonicPermissionCeiling(
+          item.permissionMode,
+          caller.permissionCeiling,
+          `threads[${idx}]`
+        )
+      }
+      const wt = parseWorktreeSpec(item.worktree)
+      const wantsWt = wt.enabled || item.workspaceStrategy?.type === 'worktree'
+      if (item.scratch === true && (item.projectId || wantsWt)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.ScratchWorkspaceConflict,
+          `threads[${idx}] cannot combine scratch: true with projectId or worktree`
+        )
+      }
+    }
+
+    const sessions: OrchestrationSpawnSessionResult[] = []
+    for (const item of request.threads) {
+      const spawned = await this.spawnSession(caller, {
+        title: item.title,
+        executorProfileId: item.executorProfileId,
+        ...(item.model ? { model: item.model } : {}),
+        ...(item.scratch
+          ? { scratch: true }
+          : {
+              projectId:
+                item.projectId !== undefined ? item.projectId : (callerRecord?.projectId ?? null),
+              ...((item.cwd ?? inheritedCwd) ? { cwd: item.cwd ?? inheritedCwd } : {})
+            }),
+        ...(item.role ? { role: item.role } : {}),
+        ...(item.worktree !== undefined ? { worktree: item.worktree } : {}),
+        ...(item.workspaceStrategy ? { workspaceStrategy: item.workspaceStrategy } : {}),
+        ...(item.interactionMode ? { interactionMode: item.interactionMode } : {}),
+        ...(item.providerOptions ? { providerOptions: item.providerOptions } : {}),
+        ...(item.providerInstanceId ? { providerInstanceId: item.providerInstanceId } : {}),
+        ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
+        ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
+        ...(item.environmentId ? { environmentId: item.environmentId } : {})
+      })
+      sessions.push(spawned)
+    }
+
+    const result: OrchestrationCreateThreadsResult = {
+      sessions,
+      deduplicated: false
+    }
+    if (clientRequestId) {
+      rememberBounded(this.batchCreateIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+    return result
+  }
+
+  /**
+   * L003: Idempotently interrupt an active run without destroying the session or evicting warm pools.
+   */
+  async interruptSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationInterruptSessionRequest
+  ): Promise<OrchestrationInterruptSessionResult> {
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.interruptIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) return cached
+    }
+
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for interruptSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' interrupt`)
+
+    const activeRunId = target.activeRunId
+    const isWorking = target.state === 'working' && Boolean(activeRunId)
+    const requestedRunId = request.runId?.trim()
+    if (!isWorking || (requestedRunId && activeRunId !== requestedRunId)) {
+      const noOp: OrchestrationInterruptSessionResult = {
+        sessionId,
+        interrupted: false,
+        runId: activeRunId ?? null,
+        state: target.state,
+        warmPoolPreserved: true
+      }
+      if (clientRequestId) {
+        rememberBounded(this.interruptIdempotency, `${callerKey}\0${clientRequestId}`, noOp)
+      }
+      return noOp
+    }
+
+    const interrupted = this.adapter.interruptSession
+      ? await this.adapter.interruptSession(sessionId, activeRunId!, request.reason)
+      : this.adapter.cancelRun
+        ? await this.adapter.cancelRun(activeRunId!, request.reason ?? 'interrupted')
+        : false
+
+    if (interrupted) {
+      const updated = await this.store.updateSessionMetadata(sessionId, {
+        state: 'idle',
+        activeRunId: null
+      })
+      if (updated) {
+        this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+      }
+    }
+
+    const result: OrchestrationInterruptSessionResult = {
+      sessionId,
+      interrupted,
+      runId: activeRunId ?? null,
+      state: interrupted ? 'idle' : target.state,
+      warmPoolPreserved: true
+    }
+    if (clientRequestId) {
+      rememberBounded(this.interruptIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+    return result
+  }
+
+  /**
+   * L003: Stop a specific external CLI sub-workflow without interrupting the parent session.
+   */
+  async stopWorkflow(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationStopWorkflowRequest
+  ): Promise<OrchestrationStopWorkflowResult> {
+    const sessionId = request.sessionId?.trim()
+    const subagentId = request.subagentId?.trim()
+    if (!sessionId || !subagentId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId and subagentId are required for stopWorkflow'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' workflow stop`)
+
+    if (!this.adapter.stopWorkflow) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorkflowStopUnsupported,
+        `Executor '${target.executorProfileId}' does not support targeted subagent workflow cancellation`
+      )
+    }
+    const stopped = await this.adapter.stopWorkflow(sessionId, subagentId)
+    if (!stopped) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorkflowStopUnsupported,
+        `Executor '${target.executorProfileId}' could not stop subagent '${subagentId}' independently`
+      )
+    }
+    return {
+      sessionId,
+      subagentId,
+      stopped: true,
+      parentSessionInterrupted: false
+    }
+  }
+
+  /**
+   * L004: 9-action session organization state machine (0-Hz lazy snooze expiry & deferred settle).
+   */
+  async organizeSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationOrganizeSessionRequest
+  ): Promise<OrchestrationOrganizeSessionResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for organizeSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' organize`)
+
+    const now = this.clock.now()
+    const patch: UpdateOrchestrationSessionPatch = {}
+
+    switch (request.action) {
+      case 'pin':
+        patch.pinned = true
+        break
+      case 'unpin':
+        patch.pinned = false
+        break
+      case 'snooze': {
+        if (typeof request.snoozedUntil !== 'number' || !Number.isFinite(request.snoozedUntil)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'snooze requires a valid future snoozedUntil epoch timestamp'
+          )
+        }
+        if (request.snoozedUntil <= now) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'snoozedUntil must be in the future'
+          )
+        }
+        patch.snoozedUntil = Math.floor(request.snoozedUntil)
+        break
+      }
+      case 'unsnooze':
+        patch.snoozedUntil = null
+        break
+      case 'settle': {
+        const hasQueued = Boolean(await this.adapter.hasQueuedSessionInput?.(sessionId))
+        if (target.state === 'working' || hasQueued) {
+          patch.pendingSettleOnTurnEnd = true
+          patch.settled = false
+        } else {
+          patch.settled = true
+          patch.pendingSettleOnTurnEnd = false
+        }
+        break
+      }
+      case 'unsettle':
+        patch.settled = false
+        patch.pendingSettleOnTurnEnd = false
+        break
+      case 'archive':
+        patch.archived = true
+        break
+      case 'unarchive':
+        patch.archived = false
+        break
+      case 'mark_unread':
+        patch.unread = true
+        break
+      default:
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Unsupported organize action '${String(request.action)}'`
+        )
+    }
+
+    const updated = (await this.store.updateSessionMetadata(sessionId, patch)) ?? target
+    this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+
+    return {
+      sessionId: updated.sessionId,
+      action: request.action,
+      pinned: updated.pinned,
+      settled: updated.settled,
+      archived: updated.archived,
+      unread: updated.unread,
+      snoozedUntil:
+        updated.snoozedUntil !== null && updated.snoozedUntil > now ? updated.snoozedUntil : null,
+      pendingSettleOnTurnEnd: updated.pendingSettleOnTurnEnd
+    }
+  }
+
+  /**
+   * L004: Finalizes deferred `settle` on turn completion.
+   * Keeps session active if the turn failed or queued follow-ups remain.
+   */
+  async finalizeTurnOrganization(
+    sessionId: string,
+    outcome: { failed: boolean; hasQueuedInput?: boolean }
+  ): Promise<void> {
+    const record = await this.store.getSessionRecord(sessionId)
+    if (!record || !record.pendingSettleOnTurnEnd) return
+    const queued =
+      outcome.hasQueuedInput ?? Boolean(await this.adapter.hasQueuedSessionInput?.(sessionId))
+    const shouldSettle = !outcome.failed && !queued
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      settled: shouldSettle,
+      pendingSettleOnTurnEnd: false
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+    }
+  }
+
+  /**
+   * L004: Rename session or regenerate its title from initial conversation context.
+   */
+  async updateSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationUpdateSessionRequest
+  ): Promise<OrchestrationUpdateSessionResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for updateSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' update`)
+
+    let nextTitle: string
+    if (request.action === 'rename') {
+      const candidate = typeof request.title === 'string' ? request.title.trim() : ''
+      if (!candidate || candidate.length > 200) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'rename requires a non-empty title (<= 200 characters)'
+        )
+      }
+      nextTitle = redactOrchestrationText(candidate, this.getSecrets()).text
+    } else if (request.action === 'regenerate_title') {
+      const messages = await this.store.listConversationMessages(sessionId, { limitRecent: 6 })
+      const seeds = messages
+        .filter((msg) => msg.content.trim().length > 0)
+        .map((msg) => redactOrchestrationText(msg.content.trim(), this.getSecrets()).text)
+      const generated = this.adapter.generateTitle
+        ? await this.adapter.generateTitle(sessionId, seeds)
+        : null
+      if (generated && generated.trim()) {
+        nextTitle = generated.trim().slice(0, 120)
+      } else {
+        const firstUser = messages.find((msg) => msg.role === 'user' && msg.content.trim())
+        const rawFallback = firstUser?.content.trim() || target.title || 'Session'
+        const singleLine = redactOrchestrationText(rawFallback, this.getSecrets())
+          .text.replace(/\s+/g, ' ')
+          .trim()
+        nextTitle = singleLine.length > 72 ? `${singleLine.slice(0, 69)}...` : singleLine
+      }
+    } else {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Unsupported updateSession action '${String(request.action)}'`
+      )
+    }
+
+    const updated =
+      (await this.store.updateSessionMetadata(sessionId, { title: nextTitle })) ?? target
+    this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+
+    return {
+      sessionId,
+      action: request.action,
+      title: updated.title
+    }
+  }
+
+  /**
+   * L006: Forward 1–8 verified image/file attachments or orchestration artifacts across sessions.
+   */
+  async sendAttachments(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSendAttachmentsRequest
+  ): Promise<OrchestrationSendAttachmentsResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for sendAttachments'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' sendAttachments`)
+
+    const prepared = await this.validateAndPrepareAttachments(
+      target.sessionId,
+      target.executorProfileId,
+      request.attachments
+    )
+    const messageBody = request.message?.trim() || 'Forwarded attachments for review.'
+    const sendResult = await this.sendSession(caller, {
+      sessionId: target.sessionId,
+      message: messageBody,
+      mode: request.mode ?? 'auto',
+      attachments: prepared.attachments,
+      ...(request.clientRequestId ? { clientRequestId: request.clientRequestId } : {})
+    })
+    return {
+      sessionId: target.sessionId,
+      accepted: sendResult.accepted,
+      attachmentCount: prepared.attachments.length,
+      runId: sendResult.runId ?? null,
+      queueId: sendResult.queueId ?? null,
+      degradedToTextRefs: prepared.degradedToTextRefs
+    }
   }
 }

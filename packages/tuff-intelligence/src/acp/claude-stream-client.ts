@@ -212,6 +212,7 @@ export interface ClaudeStreamClientOptions {
 export class ClaudeStreamSession implements CliRuntimeSession {
   readonly protocol = 'claude-stream-json' as const
   readonly supportsSteering = false
+  readonly supportsSubagentStop = true
   private _sessionId: string
   private turnInFlight = false
 
@@ -529,6 +530,12 @@ export class ClaudeStreamSession implements CliRuntimeSession {
     if (this.client.isClosed())
       return
     await this.client.sendInterrupt()
+  }
+
+  async stopWorkflow(subagentId: string): Promise<boolean> {
+    if (this.client.isClosed())
+      return false
+    return this.client.sendStopSubagent(subagentId)
   }
 
   async close(): Promise<void> {
@@ -895,6 +902,26 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
       },
       this.label,
     )
+  }
+
+  /**
+   * Targets a specific Claude internal subagent/workflow without interrupting the parent session.
+   */
+  async sendStopSubagent(subagentId: string): Promise<boolean> {
+    const normalized = subagentId.trim()
+    if (!normalized || this.closed)
+      return false
+    const requestId = `tuff_ctrl_${this.nextControlRequestId++}`
+    await writeJsonLine(
+      this.childProcess,
+      {
+        type: 'control_request',
+        request_id: requestId,
+        request: { subtype: 'stop_subagent', subagent_id: normalized },
+      },
+      this.label,
+    )
+    return true
   }
 
   async createSession(options: CliRuntimeSessionOptions): Promise<ClaudeStreamSession> {
