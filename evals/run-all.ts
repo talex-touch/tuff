@@ -12,6 +12,7 @@ import process from 'node:process'
 import { CLI_HANDOFF_CONTINUITY_SUITE } from './cli-handoff-continuity/grader'
 import { LONG_CONTEXT_HYGIENE_SUITE } from './long-context-hygiene/grader'
 import { ORCHESTRATION_MCP_SUITE } from './orchestration-mcp-use/grader'
+import { sanitizeReportReason } from './shared/graders'
 import { createModelAdapterFromConfig } from './shared/providers'
 import { parseEvalCliArgs, runEvalSuite, writeEvalReportJson } from './shared/runner'
 import {
@@ -31,10 +32,32 @@ export const ALL_EVAL_SUITES: readonly EvalSuiteDefinition<any>[] = [
   LONG_CONTEXT_HYGIENE_SUITE,
 ]
 
-async function readCombinedBaseline(filePath: string): Promise<CombinedEvalSummaryReport> {
-  const raw = await readFile(path.resolve(filePath), 'utf8')
-  const parsed = JSON.parse(raw) as Partial<CombinedEvalSummaryReport>
-  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.suites)) {
+export async function readCombinedBaseline(filePath: string): Promise<CombinedEvalSummaryReport> {
+  const resolved = path.resolve(filePath)
+  let raw: string
+  try {
+    raw = await readFile(resolved, 'utf8')
+  }
+  catch (error) {
+    throw new Error(
+      `Unable to read baseline report file: ${sanitizeReportReason(error instanceof Error ? error.message : String(error))}`,
+    )
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  }
+  catch {
+    throw new Error('Baseline report file contains malformed JSON')
+  }
+
+  if (
+    !parsed
+    || typeof parsed !== 'object'
+    || (parsed as Partial<CombinedEvalSummaryReport>).schemaVersion !== 1
+    || !Array.isArray((parsed as Partial<CombinedEvalSummaryReport>).suites)
+  ) {
     throw new Error('Baseline file does not match CombinedEvalSummaryReport schemaVersion=1')
   }
   return parsed as CombinedEvalSummaryReport

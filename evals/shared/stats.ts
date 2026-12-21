@@ -98,6 +98,7 @@ export function computeCacheHitRate(cachedInputTokens: number, inputTokens: numb
 interface ModelPricingPerMillion {
   readonly input: number
   readonly cachedInput: number
+  readonly cacheWrite?: number
   readonly output: number
 }
 
@@ -110,9 +111,9 @@ const DEFAULT_MODEL_PRICING: ReadonlyArray<{
   { match: /gpt-4o/i, pricing: { input: 2.5, cachedInput: 1.25, output: 10.0 } },
   { match: /gpt-4\.1-mini/i, pricing: { input: 0.4, cachedInput: 0.1, output: 1.6 } },
   { match: /gpt-4\.1/i, pricing: { input: 2.0, cachedInput: 0.5, output: 8.0 } },
-  { match: /claude-.*haiku/i, pricing: { input: 0.8, cachedInput: 0.08, output: 4.0 } },
-  { match: /claude-.*sonnet/i, pricing: { input: 3.0, cachedInput: 0.3, output: 15.0 } },
-  { match: /claude-.*opus/i, pricing: { input: 15.0, cachedInput: 1.5, output: 75.0 } },
+  { match: /claude-.*haiku/i, pricing: { input: 0.8, cachedInput: 0.08, cacheWrite: 1.0, output: 4.0 } },
+  { match: /claude-.*sonnet/i, pricing: { input: 3.0, cachedInput: 0.3, cacheWrite: 3.75, output: 15.0 } },
+  { match: /claude-.*opus/i, pricing: { input: 15.0, cachedInput: 1.5, cacheWrite: 18.75, output: 75.0 } },
   { match: /gemini-2\.5-flash/i, pricing: { input: 0.15, cachedInput: 0.0375, output: 0.6 } },
   { match: /gemini-2\.5-pro/i, pricing: { input: 1.25, cachedInput: 0.3125, output: 10.0 } },
 ]
@@ -129,12 +130,21 @@ export function estimateUsageCostUsd(
   }
   const matched = DEFAULT_MODEL_PRICING.find(entry => entry.match.test(model))
   const pricing = matched?.pricing ?? { input: 1.0, cachedInput: 0.25, output: 4.0 }
-  const cached = Math.min(Math.max(0, usage.cachedInputTokens ?? 0), Math.max(0, usage.inputTokens))
-  const uncachedInput = Math.max(0, usage.inputTokens - cached)
+  const totalInput = Math.max(0, usage.inputTokens)
+  const cached = Math.min(Math.max(0, usage.cachedInputTokens ?? 0), totalInput)
+  const cacheCreation = Math.min(
+    Math.max(0, usage.cacheCreationInputTokens ?? 0),
+    Math.max(0, totalInput - cached),
+  )
+  const uncachedInput = Math.max(0, totalInput - cached - cacheCreation)
   const output = Math.max(0, usage.outputTokens)
+  const cacheWriteRate = pricing.cacheWrite ?? pricing.input
   const cost
-    = (uncachedInput * pricing.input + cached * pricing.cachedInput + output * pricing.output)
-      / 1_000_000
+    = (uncachedInput * pricing.input
+      + cached * pricing.cachedInput
+      + cacheCreation * cacheWriteRate
+      + output * pricing.output)
+    / 1_000_000
   return Number(cost.toFixed(8))
 }
 

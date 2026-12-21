@@ -68,8 +68,10 @@ nice -n 10 pnpm -C apps/core-app exec vitest run \
   scripts/agent-turn-trace-report.test.ts
 
 # 分析采集到的 NDJSON 瀑布日志并与基线对比
-node apps/core-app/scripts/agent-turn-trace-report.mjs <trace.jsonl> \
+pnpm bench:agent:trace <trace.jsonl> \
   [--baseline <base.jsonl>] [--json] [--markdown] [--out <file>]
+# 或直接调用脚本：
+# node apps/core-app/scripts/agent-turn-trace-report.mjs <trace.jsonl> [...]
 ```
 
 | 指标 | 告警阈值 | 指向的典型根因 |
@@ -78,7 +80,7 @@ node apps/core-app/scripts/agent-turn-trace-report.mjs <trace.jsonl> \
 | Multi-step `cacheHitRate` (`step >= 2`) | `< 0.70` | 系统提示词前缀漂移、工具 Schema 键序不稳定或动态时间戳前置 |
 | `warmPoolHitRate` | `< 0.90` | CLI 进程池冷启动过多、异常提前销毁或租约冲突 |
 | `toolErrorRate` | `> 0.15` | 工具参数校验歧义、路径权限边界或 MCP 后端不稳定 |
-| `mainLoopLagMaxMs` | `> 50 ms` | 主线程同步 JSON/SQLite/文件阻塞 |
+| `mainLoopLagMaxMs` P95 | `> 50 ms` | 主线程同步 JSON/SQLite/文件阻塞 |
 
 ## 4. Layer 2 — Zero-Token Deterministic Perf & Concurrency Benchmarks
 
@@ -87,7 +89,7 @@ node apps/core-app/scripts/agent-turn-trace-report.mjs <trace.jsonl> \
 共享工具位于 `apps/core-app/scripts/agent-bench-shared.ts`（CLI 解析、分位数计算、`monitorEventLoopDelay` 封装、JSON/Markdown 导出与 `--compare <baseline.json>` 退化检测）：
 
 1. **`agent-streaming-burst-benchmark.ts`**（驱动真实 `AiStreamFrameCoalescer` + `WorkspaceMessageAssembler` + `mergeMessageUpdates`/`toWireMessageUpdate` + 临时 libSQL 250ms 批量落盘）：1 / 4 / 8 并发高频流，度量 `coalesceRatio`、`throughputDeltasPerSec`、`eventLoopLagMs`（P50/P95/P99/Max）、`persistWriteMs`、`heapDeltaMiB`、`rssDeltaMiB`。
-2. **`agent-wire-hydration-benchmark.ts`**（真实迁移临时 libSQL 库，默认 `--conversations 500 --messages 10000`）：度量 `listSessions` O(1) 扩展、会话历史 hydration、侧栏父子树投影、pending-first inbox keyset 分页及 JSON wire 载荷字节数。
+2. **`agent-wire-hydration-benchmark.ts`**（真实迁移临时 libSQL 库，`--scale quick` 默认 60 会话 / 1200 消息，`--scale full` 默认 `--conversations 500 --messages 10000`）：度量 `listSessions` O(1) 扩展、会话历史 hydration、侧栏父子树投影、pending-first inbox keyset 分页及 JSON wire 载荷字节数。
 3. **`agent-idle-cpu-benchmark.ts`**（空闲 soak 窗口，默认 `--duration-ms 5000`，完整 `--duration-ms 60000`）：在空闲回环 MCP host + 空闲 libSQL 连接 + 模拟空闲会话/定时器及可选 child worker 存活状态下，度量后台 `cpuPercent`、活跃 handles 与 RSS 漂移，并在 `finally` 中严格释放句柄与子进程。
 4. **`agent-concurrency-resume-benchmark.ts`**：对 200+ 条多步中断/部分/完整 transcript 实测 `planRunResume`（`pi-agent-run-log.ts`）零非法重放；对真实 `TaskDagEngine` SQLite CAS 高并发槽位竞争验证 **0 重复派发、0 丢失唤醒** 并汇报派发延迟 P50/P95/Max。
 
@@ -98,10 +100,10 @@ node apps/core-app/scripts/agent-turn-trace-report.mjs <trace.jsonl> \
 nice -n 10 pnpm -C apps/core-app exec vitest run scripts/agent-*-benchmark.test.ts
 
 # Quick smoke 运行（按需加 --out <json> --markdown-out <md> --compare <baseline.json>）
-nice -n 10 pnpm -C apps/core-app exec tsx scripts/agent-streaming-burst-benchmark.ts --scale quick
-nice -n 10 pnpm -C apps/core-app exec tsx scripts/agent-wire-hydration-benchmark.ts --scale quick
-nice -n 10 pnpm -C apps/core-app exec tsx scripts/agent-idle-cpu-benchmark.ts --duration-ms 1500
-nice -n 10 pnpm -C apps/core-app exec tsx scripts/agent-concurrency-resume-benchmark.ts --scale quick
+nice -n 10 pnpm bench:agent:streaming --scale quick
+nice -n 10 pnpm bench:agent:wire --scale quick
+nice -n 10 pnpm bench:agent:idle --duration-ms 1500
+nice -n 10 pnpm bench:agent:concurrency --scale quick
 ```
 
 - **单测硬约束**：`.test.ts` 只断言不变式（Schema 完整性、确定性、0 重复派发、0 句柄/临时目录泄漏、指标非空），禁止写脆弱的墙钟上限断言；墙钟/吞吐回归由 `--compare <baseline.json>` 对比追踪。
@@ -127,10 +129,10 @@ nice -n 10 pnpm -C apps/core-app exec tsx scripts/agent-concurrency-resume-bench
 # CI 零成本门禁：评分器与统计单测 + TypeScript 类型检查 + 全套 --mock 冒烟
 nice -n 10 pnpm exec vitest run evals/
 nice -n 10 pnpm exec tsc --noEmit -p evals/tsconfig.json
-nice -n 10 pnpm exec tsx evals/run-all.ts --mock
+nice -n 10 pnpm eval:agent:mock
 
 # 按需真实模型评测与基线回归检查
-nice -n 10 pnpm exec tsx evals/run-all.ts \
+nice -n 10 pnpm eval:agent \
   --provider anthropic --model claude-sonnet-4-5 --trials 3 \
   --out evals/runs/sonnet-4-5.json --compare evals/runs/baseline.json --fail-on-regression
 ```
@@ -159,11 +161,11 @@ nice -n 10 pnpm exec tsx evals/run-all.ts \
 nice -n 10 pnpm exec vitest run benchmarks/agent-harness/
 
 # CLI 冒烟（产出写入 gitignored 的 benchmarks/agent-harness/runs/）
-nice -n 10 pnpm exec tsx benchmarks/agent-harness/runner.ts \
+nice -n 10 pnpm bench:agent:harness \
   --harness mock:oracle-lean,mock:oracle-bloated,mock:baseline-noop --trials 2 --tasks 4
 
 # 固定模型横向对比（按需）
-nice -n 10 pnpm exec tsx benchmarks/agent-harness/runner.ts \
+nice -n 10 pnpm bench:agent:harness \
   --harness tuff-pi,claude,codex,pi --model anthropic/claude-sonnet-4-5 --trials 3 --tasks all \
   --baseline tuff-pi --compare benchmarks/agent-harness/runs/baseline/report.json --fail-on-regression
 ```
@@ -188,9 +190,10 @@ nice -n 10 pnpm exec tsx benchmarks/agent-harness/runner.ts \
 ## 8. CI vs On-Demand Policy & Regression Rule
 
 - **CI 必跑（零 API 费用、确定性、无墙钟脆弱断言）**：
+  - 一键四层全量确定性单测：`nice -n 10 pnpm test:agent-bench`
   - Layer 1：`turn-waterfall-trace.test.ts`、`agent-turn-trace-report.test.ts` + 主进程 `typecheck:node`。
   - Layer 2：`agent-*-benchmark.test.ts`（不变式与零双派发/零泄漏校验）。
-  - Layer 3：`vitest run evals/` + `tsc --noEmit -p evals/tsconfig.json` + `tsx evals/run-all.ts --mock`。
+  - Layer 3：`vitest run evals/` + `tsc --noEmit -p evals/tsconfig.json` + `pnpm eval:agent:mock`。
   - Layer 4：`vitest run benchmarks/agent-harness/`（强制验证 12/12 任务 baseline 全败、oracle 全过、Pareto 与 Harness Tax 正确、Harbor 往返无损、HTML 合法且无路径泄漏）。
 - **按需 / 发布前 / 架构改动前后（真实模型或大规模负载）**：
   - Layer 2 `--scale full` 与 `--duration-ms 60000` soak（大库与空闲 CPU 基线更新）。

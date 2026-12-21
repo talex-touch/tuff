@@ -134,6 +134,19 @@ describe('evals/shared/stats', () => {
       )
       // 500k uncached * $3/M + 500k cached * $0.3/M + 100k output * $15/M = 1.5 + 0.15 + 1.5 = 3.15
       expect(liveCost).toBeCloseTo(3.15, 6)
+
+      const cacheWriteCost = estimateUsageCostUsd(
+        {
+          inputTokens: 1_000_000,
+          outputTokens: 100_000,
+          cachedInputTokens: 500_000,
+          cacheCreationInputTokens: 200_000,
+        },
+        'claude-sonnet-4-20250514',
+        'anthropic',
+      )
+      // 300k uncached * $3/M + 500k cached * $0.3/M + 200k cache write * $3.75/M + 100k output * $15/M = 0.9 + 0.15 + 0.75 + 1.5 = 3.30
+      expect(cacheWriteCost).toBeCloseTo(3.3, 6)
     })
 
     it('summarizes empty trial arrays without NaN or Infinity', () => {

@@ -3,8 +3,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { readCombinedBaseline } from '../run-all'
 import { composeGraderResults, gradeToolCallSequence } from './graders'
-import { MockModelAdapter } from './providers'
+import { AnthropicAdapter, MockModelAdapter } from './providers'
 import {
   executeSuiteCli,
   parseEvalCliArgs,
@@ -153,5 +154,58 @@ describe('evals/shared/runner', () => {
     const badJsonPath = path.join(dir, 'malformed.json')
     await writeFile(badJsonPath, '{ not valid json', 'utf8')
     await expect(readEvalSuiteReportJson(badJsonPath)).rejects.toThrow(/malformed JSON/)
+    await expect(readCombinedBaseline(badJsonPath)).rejects.toThrow(/malformed JSON/)
+
+    const missingPath = '/Users/alice/private/nonexistent-baseline.json'
+    try {
+      await readCombinedBaseline(missingPath)
+      expect.unreachable('readCombinedBaseline must reject missing files')
+    }
+    catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      expect(msg).toContain('Unable to read baseline report file:')
+      expect(msg).toContain('<local-user-path>')
+      expect(msg).not.toContain('/Users/alice')
+    }
+  })
+
+  it('includes Anthropic cache_creation_input_tokens in inputTokens, totalTokens, and cost', async () => {
+    const mockFetch: typeof fetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'ok' }],
+          usage: {
+            input_tokens: 1000,
+            cache_creation_input_tokens: 2000,
+            cache_read_input_tokens: 7000,
+            output_tokens: 500,
+          },
+        }),
+      }) as Response
+
+    const adapter = new AnthropicAdapter({
+      apiKey: 'test-key-not-real',
+      model: 'claude-sonnet-4-20250514',
+      fetchImpl: mockFetch,
+    })
+    const res = await adapter.completeTurn({
+      caseId: 'mini-01',
+      turnIndex: 0,
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+    })
+
+    expect(res.usage?.inputTokens).toBe(10_000)
+    expect(res.usage?.cachedInputTokens).toBe(7_000)
+    expect(res.usage?.cacheCreationInputTokens).toBe(2_000)
+    expect(res.usage?.outputTokens).toBe(500)
+    expect(res.usage?.totalTokens).toBe(10_500)
+    // (1000 * 3.0 + 7000 * 0.3 + 2000 * 3.75 + 500 * 15.0) / 1e6 = 0.0201
+    expect(res.usage?.estimatedCostUsd).toBeCloseTo(0.0201, 6)
   })
 })

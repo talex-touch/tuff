@@ -419,13 +419,15 @@ export class AnthropicAdapter implements ModelAdapter {
       }
     }
 
+    const cacheReadTokens = data.usage?.cache_read_input_tokens ?? 0
+    const cacheCreationTokens = data.usage?.cache_creation_input_tokens ?? 0
     const inputTokens
-      = (data.usage?.input_tokens ?? 0) + (data.usage?.cache_read_input_tokens ?? 0)
+      = (data.usage?.input_tokens ?? 0) + cacheReadTokens + cacheCreationTokens
     const rawUsage: EvalTokenUsage = {
       inputTokens,
       outputTokens: data.usage?.output_tokens ?? 0,
-      cachedInputTokens: data.usage?.cache_read_input_tokens ?? 0,
-      cacheCreationInputTokens: data.usage?.cache_creation_input_tokens ?? 0,
+      cachedInputTokens: cacheReadTokens,
+      cacheCreationInputTokens: cacheCreationTokens,
     }
     const usage: EvalTokenUsage = {
       ...rawUsage,
