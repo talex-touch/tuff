@@ -114,7 +114,13 @@ function normalizeTrace(value) {
 
 /** Nearest-rank percentile on a numeric array (p in [0, 100]); null for empty input. */
 export function percentile(values, p) {
-  const sorted = values.filter(isNum).sort((a, b) => a - b)
+  return percentileOfSorted(
+    values.filter(isNum).sort((a, b) => a - b),
+    p
+  )
+}
+
+function percentileOfSorted(sorted, p) {
   if (sorted.length === 0) return null
   if (p <= 0) return sorted[0]
   if (p >= 100) return sorted[sorted.length - 1]
@@ -122,14 +128,15 @@ export function percentile(values, p) {
   return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1]
 }
 
-function distribution(values) {
-  const finite = values.filter(isNum)
+/** Sorts once; no argument spreading, so arbitrarily large sample sets are safe. */
+export function distribution(values) {
+  const sorted = values.filter(isNum).sort((a, b) => a - b)
   return {
-    count: finite.length,
-    p50: percentile(finite, 50),
-    p95: percentile(finite, 95),
-    p99: percentile(finite, 99),
-    max: finite.length ? Math.max(...finite) : null
+    count: sorted.length,
+    p50: percentileOfSorted(sorted, 50),
+    p95: percentileOfSorted(sorted, 95),
+    p99: percentileOfSorted(sorted, 99),
+    max: sorted.length ? sorted[sorted.length - 1] : null
   }
 }
 

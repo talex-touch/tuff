@@ -5,6 +5,7 @@ import {
   compareMetrics,
   computeMetrics,
   diagnose,
+  distribution,
   main,
   parseArgs,
   parseTraceLines,
@@ -87,6 +88,17 @@ describe('percentile', () => {
     expect(percentile([3, 1, 2], 50)).toBe(2)
     expect(percentile([], 50)).toBeNull()
     expect(percentile([Number.NaN, null as unknown as number, 4], 50)).toBe(4)
+  })
+})
+
+describe('distribution', () => {
+  it('handles sample sets far beyond the argument-spread limit', () => {
+    const values = Array.from({ length: 300_000 }, (_, i) => (i * 7919) % 300_000)
+    const d = distribution(values)
+    expect(d.count).toBe(300_000)
+    expect(d.max).toBe(299_999)
+    expect(d.p50).toBe(149_999)
+    expect(d.p99).toBe(296_999)
   })
 })
 

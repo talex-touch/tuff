@@ -180,6 +180,8 @@ const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
 const ERROR_CODE_PREFIX_PATTERN = /^([A-Z][A-Z0-9_]{1,63})(?::|$)/
 const TURN_ID_PATTERN = /^[\w.:-]{1,128}$/
 const HOME_PATH_SEGMENT_PATTERN = /(?:^|\/)(?:Users|home|root|tmp|var|private|Volumes|mnt)\//i
+/** `user@host.tld` shapes; `@` alone stays legal for version-pinned ids like `claude-sonnet-4@20250514`. */
+const EMAIL_SHAPE_PATTERN = /[^@/]+@[^@/]*\.[a-z]{2,}/i
 
 /** Tool ids such as `file.read`, `bash`, `tuff_session_send`; CLI titles with spaces/paths collapse. */
 export function sanitizeTraceToolId(value: unknown): string {
@@ -193,6 +195,7 @@ export function sanitizeTraceIdentifier(value: unknown): string | null {
   if (!trimmed || !IDENT_PATTERN.test(trimmed)) return null
   if (trimmed.includes('..') || trimmed.includes('//')) return null
   if (HOME_PATH_SEGMENT_PATTERN.test(trimmed)) return null
+  if (EMAIL_SHAPE_PATTERN.test(trimmed) || (trimmed.match(/@/g)?.length ?? 0) > 1) return null
   return trimmed
 }
 

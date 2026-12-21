@@ -59,6 +59,10 @@ describe('turn-waterfall-trace sanitizers', () => {
     expect(sanitizeTraceIdentifier('../escape')).toBeNull()
     expect(sanitizeTraceIdentifier('C:\\models\\x')).toBeNull()
     expect(sanitizeTraceIdentifier('has space')).toBeNull()
+    expect(sanitizeTraceIdentifier('claude-sonnet-4@20250514')).toBe('claude-sonnet-4@20250514')
+    expect(sanitizeTraceIdentifier('alice@example.com')).toBeNull()
+    expect(sanitizeTraceIdentifier('provider/alice.smith@corp.co.uk')).toBeNull()
+    expect(sanitizeTraceIdentifier('a@b@c')).toBeNull()
     expect(sanitizeTraceIdentifier(42)).toBeNull()
   })
 
