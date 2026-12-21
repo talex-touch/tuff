@@ -153,19 +153,31 @@ const gridStyle = computed(() => ({
   box-sizing: border-box;
   cursor: pointer;
   color: var(--tx-text-color-regular);
-  background-color: var(--tx-fill-color-lighter);
-  // Inset ring instead of layout-shifting border so fixed 76px height never jumps on focus.
-  box-shadow: inset 0 0 0 1px var(--tx-border-color-lighter);
+  // Translucent refraction-friendly card veil over CoreBox's TxBaseSurface mask.
+  background-color: color-mix(
+    in srgb,
+    var(--tx-bg-color-overlay, var(--tx-fill-color-lighter)) 58%,
+    transparent
+  );
+  // Inset ring + top specular rim instead of layout-shifting border so fixed 76px height never jumps.
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 42%, transparent),
+    inset 0 0 0 1px var(--tx-border-color-lighter);
 
   // Hover surface change is immediate (no background-color/color transition per TuffEx rules).
   &:hover {
-    background-color: var(--tx-fill-color-light);
+    background-color: color-mix(
+      in srgb,
+      var(--tx-bg-color-overlay, var(--tx-fill-color-light)) 76%,
+      transparent
+    );
   }
 
   &.is-focused {
-    background-color: var(--tx-bg-color-overlay);
+    background-color: color-mix(in srgb, var(--tx-bg-color-overlay) 88%, transparent);
     color: var(--tx-text-color-primary);
     box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 50%, transparent),
       inset 0 0 0 1.5px var(--tx-color-primary),
       0 0 0 2px var(--tx-color-primary-light-9);
   }

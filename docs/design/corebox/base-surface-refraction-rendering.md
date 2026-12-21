@@ -6,11 +6,12 @@
 
 ## 涉及文件
 
-- `/packages/tuffex/packages/components/src/base-surface/src/TxBaseSurface.vue`
-- `/packages/tuffex/packages/components/src/base-surface/src/style/index.scss`
-- `/packages/tuffex/packages/components/src/base-surface/src/types.ts`
-- `/packages/tuffex/packages/components/src/glass-surface/src/TxGlassSurface.vue`
+- `/packages/tuffex-fx/src/base-surface/src/TxBaseSurface.vue`
+- `/packages/tuffex-fx/src/base-surface/src/style/index.scss`
+- `/packages/tuffex-fx/src/base-surface/src/types.ts`
+- `/packages/tuffex-fx/src/glass-surface/src/TxGlassSurface.vue`
 - `/packages/tuffex/packages/components/src/card/src/TxCard.vue`
+- `/apps/core-app/src/renderer/src/views/box/CoreBox.vue`（默认使用 `TxBaseSurface mode="refraction" system-backdrop`）
 
 ## 模块职责
 

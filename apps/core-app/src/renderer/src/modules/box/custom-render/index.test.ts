@@ -29,7 +29,7 @@ describe('custom-render registry', () => {
     expect(getCustomRendererVersion(DEFAULT_WIDGET_RENDERERS.CORE_PREVIEW_CARD)).toBe(
       previewVersion
     )
-    expect(getCustomRenderer(DEFAULT_WIDGET_RENDERERS.CORE_INTELLIGENCE_ANSWER)).toBeTruthy()
+    expect(getCustomRenderer(DEFAULT_WIDGET_RENDERERS.CORE_INTELLIGENCE_ANSWER)).toBeUndefined()
   })
 
   it('keeps default renderers registered when unregister is requested', () => {

@@ -39,11 +39,8 @@ export function useFocus(options: UseFocusOptions) {
     const inputFocused = inputPresent && document.activeElement === input
     const documentFocused = document.hasFocus()
     const expectedTarget = options.getExpectedTarget()
-    const panel = expectedTarget === 'flow' ? document.querySelector('.FlowSelector') : null
-    const expectedTargetPresent = expectedTarget === 'input' ? inputPresent : panel !== null
-    // These modal pickers own window-level keys while open; DOM input focus is not required.
-    const expectedTargetFocused =
-      expectedTarget === 'input' ? inputFocused : panel !== null && documentFocused
+    const expectedTargetPresent = expectedTarget === 'input' ? inputPresent : false
+    const expectedTargetFocused = expectedTarget === 'input' ? inputFocused : false
     return {
       summonId: request.summonId,
       sampleIndex: request.sampleIndex,

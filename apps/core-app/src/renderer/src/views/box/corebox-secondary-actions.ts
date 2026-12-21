@@ -12,7 +12,7 @@ export function isPluginWidgetRenderItem(item: TuffItem | null | undefined): ite
   if (!custom || !['vue', 'webcomponent', 'arrow'].includes(custom.type) || !custom.content) {
     return false
   }
-  return custom.content !== 'core-preview-card' && custom.content !== 'core-intelligence-answer'
+  return custom.content !== 'core-preview-card'
 }
 
 function getCoreBoxPluginActivationKey(activation: IProviderActivate): string | null {

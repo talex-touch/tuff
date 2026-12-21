@@ -81,13 +81,21 @@ describe('PreviewResultCard', () => {
     }
     window.addEventListener(eventName, listener)
 
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const wrapper = mount(PreviewResultCard, {
       props: { item: buildItem(payload), payload },
       global: {
-        stubs: { 'gradient-border': true, TxButton: { template: '<button><slot /></button>' } }
+        stubs: { TxButton: { template: '<button><slot /></button>' } }
       }
     })
 
+    expect(wrapper.find('.gradient-border').exists()).toBe(true)
+    expect(
+      warnSpy.mock.calls.some((args) =>
+        String(args[0] ?? '').includes('Failed to resolve component')
+      )
+    ).toBe(false)
+    warnSpy.mockRestore()
     expect(wrapper.find('[data-testid="color-swatch-card"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('sRGB')
     expect(wrapper.text()).toContain('5.71:1')
@@ -115,7 +123,7 @@ describe('PreviewResultCard', () => {
     const wrapper = mount(PreviewResultCard, {
       props: { item: buildItem(payload), payload },
       global: {
-        stubs: { 'gradient-border': true, TxButton: { template: '<button><slot /></button>' } }
+        stubs: { TxButton: { template: '<button><slot /></button>' } }
       }
     })
 

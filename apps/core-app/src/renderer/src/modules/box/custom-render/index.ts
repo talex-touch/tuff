@@ -1,9 +1,6 @@
 import { defineAsyncComponent, ref, type Component } from 'vue'
 import { DEFAULT_WIDGET_RENDERERS } from '@talex-touch/utils/plugin/widget'
 
-const CoreIntelligenceAnswer = defineAsyncComponent(
-  () => import('~/components/render/custom/CoreIntelligenceAnswer.vue')
-)
 const PreviewResultCard = defineAsyncComponent(
   () => import('~/components/render/custom/PreviewResultCard.vue')
 )
@@ -12,8 +9,7 @@ const registry = new Map<string, Component>()
 const rendererVersions = new Map<string, number>()
 const registryVersion = ref(0)
 const defaultRenderers = new Map<string, Component>([
-  [DEFAULT_WIDGET_RENDERERS.CORE_PREVIEW_CARD, PreviewResultCard],
-  [DEFAULT_WIDGET_RENDERERS.CORE_INTELLIGENCE_ANSWER, CoreIntelligenceAnswer]
+  [DEFAULT_WIDGET_RENDERERS.CORE_PREVIEW_CARD, PreviewResultCard]
 ])
 
 function bumpRendererVersion(name: string): void {
