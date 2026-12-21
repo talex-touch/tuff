@@ -1,16 +1,42 @@
 <script lang="ts" name="HomePet" setup>
 import type { PetHost } from './usePetController'
 import type { PetPose } from './pet-motion'
+import type {
+  MikoCompanionTelemetry,
+  RendererProactiveNudge
+} from '../../../../modules/miko/miko-telemetry-store'
 import { TxMiko } from '@talex-touch/tuffex-ai/miko'
+import { TxBadge } from '@talex-touch/tuffex/badge'
+import { TxButton } from '@talex-touch/tuffex/button'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { computed, onActivated, onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { createEmptyMikoTelemetry } from '../../../../modules/miko/miko-telemetry-store'
+import HomePetQuickActions from './HomePetQuickActions.vue'
 import { PET_SIZE, PET_WIDTH } from './pet-physics'
 import { stateFor } from './pet-motion'
 import { PADDLE_HALF, PADDLE_H } from './pet-games'
 import { usePetController } from './usePetController'
 
-const props = defineProps<{ host: PetHost }>()
+const props = defineProps<{
+  host: PetHost
+  activeNudge?: RendererProactiveNudge | null
+  voiceListening?: boolean
+  nudgesMuted?: boolean
+}>()
+
+const emit = defineEmits<{
+  (event: 'open-inbox', itemId?: string): void
+  (event: 'toggle-rail'): void
+  (event: 'steer-active'): void
+  (event: 'emergency-stop'): void
+  (event: 'toggle-tuffer-pause', nextPaused: boolean): void
+  (event: 'toggle-voice-ptt'): void
+  (event: 'toggle-nudge-quiet'): void
+  (event: 'expand-nudge', nudge: RendererProactiveNudge): void
+  (event: 'snooze-nudge', nudge: RendererProactiveNudge): void
+  (event: 'dismiss-nudge'): void
+}>()
 
 const { t } = useI18n()
 const reducedQuery = hasWindow() ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
@@ -20,7 +46,17 @@ const reduced = () =>
 
 const petEl = ref<HTMLElement | null>(null)
 const shadowEl = ref<HTMLElement | null>(null)
+const quickActionsOpen = ref(false)
 const pet = usePetController(props.host, (key, named) => t(key, named ?? {}), reduced)
+
+const liveTelemetry = computed<MikoCompanionTelemetry>(
+  () => props.host.telemetry?.() ?? createEmptyMikoTelemetry()
+)
+const telemetryBadgeCount = computed(() => pet.telemetryResolution.value?.badgeCount ?? 0)
+const telemetryBadgeVariant = computed(
+  () => pet.telemetryResolution.value?.badgeVariant ?? 'warning'
+)
+const isDocked = computed(() => pet.dockedMode.value || props.host.docked?.() === true)
 
 const STATUS_KEY: Record<PetPose, string> = {
   idle: 'idle',
@@ -49,7 +85,13 @@ const STATUS_KEY: Record<PetPose, string> = {
   curious: 'curious',
   bathe: 'idle',
   shake: 'idle',
-  box: 'box'
+  box: 'box',
+  error: 'error',
+  alert: 'alert',
+  hacking: 'hacking',
+  peeking: 'peeking',
+  listening: 'listening',
+  speaking: 'speaking'
 }
 
 const statusKey = computed(() => {
@@ -102,10 +144,28 @@ const paddleStyle = computed(() => ({
 
 function onKeyDown(event: KeyboardEvent): void {
   if ((event.key === 'Enter' || event.key === ' ') && event.repeat) event.preventDefault()
+  if (event.key === 'Enter') {
+    quickActionsOpen.value = !quickActionsOpen.value
+  }
 }
 
 function onClick(): void {
+  const priority = pet.telemetryResolution.value?.priorityLevel ?? 7
+  if (priority <= 4 || isDocked.value) {
+    quickActionsOpen.value = !quickActionsOpen.value
+    return
+  }
   pet.onClick()
+}
+
+function onContextMenu(event: MouseEvent): void {
+  event.preventDefault()
+  quickActionsOpen.value = !quickActionsOpen.value
+}
+
+function onPlayMiniGame(): void {
+  quickActionsOpen.value = false
+  pet.startMiniGame()
 }
 
 function onPointerDown(event: PointerEvent): void {
@@ -123,7 +183,15 @@ onMounted(() => {
 
 defineExpose({
   notifySend: (text: string) => pet.notifySend(text),
-  syncSurface: () => pet.syncSurface()
+  syncSurface: () => pet.syncSurface(),
+  syncTelemetry: () => pet.syncTelemetry(),
+  syncIdleBudget: () => pet.syncIdleBudget(),
+  openQuickActions: () => {
+    quickActionsOpen.value = true
+  },
+  closeQuickActions: () => {
+    quickActionsOpen.value = false
+  }
 })
 </script>
 
@@ -139,7 +207,8 @@ defineExpose({
       'is-purr': pet.tints.purr,
       'is-sparkle': pet.tints.sparkle,
       'is-fading': pet.tints.fading,
-      'is-paused': pet.paused.value
+      'is-paused': pet.paused.value,
+      'is-docked': isDocked
     }"
   >
     <div ref="shadowEl" class="HomePet-Shadow" aria-hidden="true" />
@@ -168,9 +237,76 @@ defineExpose({
       <i class="HomePet-Paddle" :style="paddleStyle" />
     </div>
 
-    <div v-if="pet.bubble.value" class="HomePet-Bubble" role="status">
-      {{ pet.bubble.value }}
+    <div v-if="pet.bubble.value || liveTelemetry.voiceCaption" class="HomePet-Bubble" role="status">
+      {{ liveTelemetry.voiceCaption || pet.bubble.value }}
     </div>
+
+    <div
+      v-if="activeNudge"
+      class="HomePet-Nudge"
+      role="status"
+      aria-live="polite"
+      data-testid="miko-proactive-nudge"
+    >
+      <div class="HomePet-NudgeBody">
+        <strong class="HomePet-NudgeTitle">{{ activeNudge.title }}</strong>
+        <span class="HomePet-NudgeSummary">{{ activeNudge.summary }}</span>
+      </div>
+      <div class="HomePet-NudgeActions">
+        <TxButton
+          size="sm"
+          variant="primary"
+          data-testid="miko-nudge-expand"
+          @click="emit('expand-nudge', activeNudge)"
+        >
+          {{ t('home.pet.nudge.expand') }}
+        </TxButton>
+        <TxButton
+          size="sm"
+          variant="ghost"
+          data-testid="miko-nudge-snooze"
+          @click="emit('snooze-nudge', activeNudge)"
+        >
+          {{ t('home.pet.nudge.snooze1h') }}
+        </TxButton>
+      </div>
+    </div>
+
+    <HomePetQuickActions
+      v-if="quickActionsOpen"
+      :telemetry="liveTelemetry"
+      :voice-listening="voiceListening"
+      :nudges-muted="nudgesMuted"
+      @close="quickActionsOpen = false"
+      @open-inbox="
+        (id) => {
+          quickActionsOpen = false
+          emit('open-inbox', id)
+        }
+      "
+      @toggle-rail="
+        () => {
+          quickActionsOpen = false
+          emit('toggle-rail')
+        }
+      "
+      @steer-active="
+        () => {
+          quickActionsOpen = false
+          emit('steer-active')
+        }
+      "
+      @emergency-stop="
+        () => {
+          quickActionsOpen = false
+          emit('emergency-stop')
+        }
+      "
+      @toggle-tuffer-pause="(next) => emit('toggle-tuffer-pause', next)"
+      @toggle-voice-ptt="emit('toggle-voice-ptt')"
+      @toggle-nudge-quiet="emit('toggle-nudge-quiet')"
+      @play-game="onPlayMiniGame"
+    />
 
     <button
       ref="petEl"
@@ -179,8 +315,10 @@ defineExpose({
       :class="{ 'is-flat': pet.tints.flat, 'is-shake': pet.tints.shake }"
       :style="{ width: `${PET_WIDTH}px`, height: `${PET_SIZE}px` }"
       :aria-label="ariaLabel"
+      :aria-expanded="quickActionsOpen"
       :title="tooltip"
       @click="onClick"
+      @contextmenu="onContextMenu"
       @pointerdown="onPointerDown"
       @keydown="onKeyDown"
     >
@@ -213,6 +351,19 @@ defineExpose({
       </span>
       <span v-if="pet.tints.sunny" class="HomePet-Badge is-sun" aria-hidden="true" />
       <span v-if="pet.tints.hungry" class="HomePet-Badge is-hungry" aria-hidden="true" />
+      <TxBadge
+        v-if="telemetryBadgeCount > 0"
+        class="HomePet-TelemetryBadge"
+        data-testid="miko-telemetry-badge"
+        :variant="
+          telemetryBadgeVariant === 'error'
+            ? 'error'
+            : telemetryBadgeVariant === 'warning'
+              ? 'warning'
+              : 'primary'
+        "
+        :value="telemetryBadgeCount"
+      />
       <span v-if="pet.tints.swimming" class="HomePet-Ripple" aria-hidden="true" />
       <span v-if="pet.game.value === 'juggling'" class="HomePet-Balls" aria-hidden="true">
         <i />
@@ -550,6 +701,66 @@ defineExpose({
 .HomePet.is-fading .HomePet-Button {
   opacity: 0;
   transition: opacity 0.3s ease;
+}
+
+.HomePet.is-docked .HomePet-Button {
+  left: auto;
+  top: auto;
+  right: 16px;
+  bottom: 16px;
+  transform: none !important;
+  cursor: pointer;
+}
+
+.HomePet.is-docked .HomePet-Shadow {
+  display: none;
+}
+
+.HomePet-TelemetryBadge {
+  position: absolute;
+  right: -8px;
+  top: -8px;
+  pointer-events: none;
+}
+
+.HomePet-Nudge {
+  position: absolute;
+  right: 16px;
+  bottom: 72px;
+  z-index: 18;
+  max-width: 300px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--tx-bg-color-overlay);
+  color: var(--tx-text-color-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--tx-border-color-lighter),
+    0 8px 20px rgba(0, 0, 0, 0.14);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.HomePet-NudgeBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.HomePet-NudgeTitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.HomePet-NudgeSummary {
+  font-size: 12px;
+  color: var(--tx-text-color-secondary);
+}
+
+.HomePet-NudgeActions {
+  display: flex;
+  gap: 6px;
 }
 
 @keyframes HomePet-Heart {

@@ -1,9 +1,14 @@
+import type {
+  MikoCompanionTelemetry,
+  MikoTelemetryResolution
+} from '../../../../modules/miko/miko-telemetry-store'
 import type { PetEggEvent, PetEggs } from './pet-eggs'
 import type { BreakoutState, Brick, JuggleState, PetGame } from './pet-games'
 import type { ClimbWall, PetAction, PetPose, PlayField } from './pet-motion'
 import type { PetSurface } from './pet-physics'
 import { hasDocument, hasWindow } from '@talex-touch/utils/env'
 import { computed, onScopeDispose, reactive, ref, shallowRef } from 'vue'
+import { resolveMikoTelemetryPose } from '../../../../modules/miko/miko-telemetry-store'
 import { mixHex } from './pet-color'
 import { createEggs, loadEggs, resolveVisual, saveEggs, tickEggs } from './pet-eggs'
 import {
@@ -62,6 +67,12 @@ export interface PetHost {
   head: () => HTMLElement | null
   /** Live assistant turn activity so the pet reflects work instead of napping while streaming. */
   activity?: () => PetLiveActivity
+  /** L067: Live multi-agent, Human Inbox, and Tuffer IM telemetry snapshot. */
+  telemetry?: () => MikoCompanionTelemetry | null
+  /** L067: True when operating in edge-docked mini companion mode during active conversations. */
+  docked?: () => boolean
+  /** L070: True when main-process IdleBudgetCoordinator is in background-hidden / system-suspended. */
+  idleBudgetPaused?: () => boolean
 }
 
 const STEP = 1 / 60
@@ -146,6 +157,12 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
   const tanPercent = computed(() => Math.round(eggs.value.tan))
   const heart = ref(0)
   const paused = ref(false)
+  const dockedMode = ref(false)
+  const telemetryResolution = ref<MikoTelemetryResolution | null>(null)
+  let bubbleTimer = 0
+  let sparkleTimer = 0
+  let suppressClickTimer = 0
+  const flashTimers = new Map<'shake' | 'flat' | 'puff', number>()
 
   const rects = {
     stage: null as DOMRect | null,
@@ -252,9 +269,14 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
   }
 
   function say(text: string | null, ms = 2500): void {
+    if (bubbleTimer) {
+      window.clearTimeout(bubbleTimer)
+      bubbleTimer = 0
+    }
     bubble.value = text
     if (text) {
-      window.setTimeout(() => {
+      bubbleTimer = window.setTimeout(() => {
+        bubbleTimer = 0
         if (bubble.value === text) bubble.value = null
       }, ms)
     }
@@ -276,10 +298,52 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
   }
 
   function flashTint(key: 'shake' | 'flat' | 'puff', ms: number): void {
+    const prev = flashTimers.get(key)
+    if (prev) window.clearTimeout(prev)
     tints[key] = true
-    window.setTimeout(() => {
+    const id = window.setTimeout(() => {
+      flashTimers.delete(key)
       tints[key] = false
     }, ms)
+    flashTimers.set(key, id)
+  }
+
+  function applyTelemetryPose(nowMs: number): boolean {
+    dockedMode.value = host.docked?.() === true
+    const snap = host.telemetry?.() ?? null
+    if (!snap) {
+      telemetryResolution.value = null
+      return false
+    }
+    const res = resolveMikoTelemetryPose(snap, nowMs)
+    telemetryResolution.value = res
+    if (
+      mode === 'stand' &&
+      !game.value &&
+      !dragging.value &&
+      reactionStages.length === 0 &&
+      performance.now() >= reactionUntil &&
+      poseUntil === 0
+    ) {
+      if (res.priorityLevel < 7) {
+        if (pose.value !== res.pose) setPose(res.pose)
+        return true
+      }
+      if (
+        pose.value === 'error' ||
+        pose.value === 'alert' ||
+        pose.value === 'hacking' ||
+        pose.value === 'juggle' ||
+        pose.value === 'peeking' ||
+        pose.value === 'listening' ||
+        pose.value === 'speaking' ||
+        pose.value === 'thinking' ||
+        pose.value === 'writing'
+      ) {
+        setPose('sit')
+      }
+    }
+    return false
   }
 
   function readRects(): void {
@@ -371,8 +435,10 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
       poseUntil = 0
       setPose('sit')
     }
+    const handledByTelemetry = applyTelemetryPose(tNow)
     const activity = host.activity?.() ?? 'idle'
     if (
+      !handledByTelemetry &&
       mode === 'stand' &&
       !game.value &&
       !dragging.value &&
@@ -412,10 +478,13 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
     tints.sparkle = reason === 'won'
     if (reason === 'won' || reason === 'over')
       say(t(reason === 'won' ? 'home.pet.bubble.win' : 'home.pet.bubble.over'))
-    if (reason === 'won')
-      window.setTimeout(() => {
+    if (reason === 'won') {
+      if (sparkleTimer) window.clearTimeout(sparkleTimer)
+      sparkleTimer = window.setTimeout(() => {
+        sparkleTimer = 0
         tints.sparkle = false
       }, 10_000)
+    }
     setMode('air')
     voluntary = true
     vx = 0
@@ -856,7 +925,10 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
       friday: new Date(tNow).getDay() === 5
     })
     if (belly) options = options.filter(([a]) => STILL_ACTIONS.has(a))
-    if ((host.activity?.() ?? 'idle') !== 'idle') {
+    if (
+      (host.activity?.() ?? 'idle') !== 'idle' ||
+      (telemetryResolution.value?.priorityLevel ?? 7) < 7
+    ) {
       options = options.filter(([a]) => a !== 'sleep')
     }
     if (!onComposer && !laneUsable) {
@@ -1086,6 +1158,7 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
       mounted &&
       !disposed &&
       !suspended &&
+      host.idleBudgetPaused?.() !== true &&
       document.visibilityState === 'visible' &&
       windowFocused &&
       !lowBatteryMotion
@@ -1134,6 +1207,22 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
       fadeTimer = 0
       tints.fading = false
     }
+    if (bubbleTimer) {
+      window.clearTimeout(bubbleTimer)
+      bubbleTimer = 0
+    }
+    if (sparkleTimer) {
+      window.clearTimeout(sparkleTimer)
+      sparkleTimer = 0
+    }
+    if (suppressClickTimer) {
+      window.clearTimeout(suppressClickTimer)
+      suppressClickTimer = 0
+    }
+    for (const timerId of flashTimers.values()) {
+      window.clearTimeout(timerId)
+    }
+    flashTimers.clear()
     if (wasRunning) persist()
   }
 
@@ -1254,10 +1343,13 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
     }
     press = null
     dragging.value = false
-    if (suppressClick)
-      window.setTimeout(() => {
+    if (suppressClick) {
+      if (suppressClickTimer) window.clearTimeout(suppressClickTimer)
+      suppressClickTimer = window.setTimeout(() => {
+        suppressClickTimer = 0
         suppressClick = false
       }, 0)
+    }
   }
 
   function onPointerDown(event: PointerEvent): void {
@@ -1420,6 +1512,18 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
     needRead = true
   }
 
+  function syncTelemetry(): void {
+    applyTelemetryPose(Date.now())
+  }
+
+  function syncIdleBudget(): void {
+    syncRunState()
+  }
+
+  function startMiniGame(): void {
+    startGame()
+  }
+
   function bindPet(node: HTMLElement | null): void {
     el.value = node
   }
@@ -1527,6 +1631,11 @@ export function usePetController(host: PetHost, t: Translate, reduced: () => boo
     onPointerDown,
     notifySend,
     syncSurface,
+    syncTelemetry,
+    syncIdleBudget,
+    startMiniGame,
+    dockedMode,
+    telemetryResolution,
     prints,
     fishCount,
     tanPercent,
