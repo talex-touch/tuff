@@ -1305,6 +1305,7 @@ export class SessionBusService {
     if (cached?.accepted) return cached
     const contract = await this.store.getLatestOutputContract(sessionId, runId).catch(() => null)
     if (!contract || !contract.accepted) return cached
+    if (runId?.trim() && contract.runId !== runId.trim()) return cached
     this.latestSessionOutput.set(sessionId, {
       runId: contract.runId,
       output: contract.submitted
@@ -3798,6 +3799,26 @@ export class SessionBusService {
         request.outputSchema,
         activeTasks[0]?.id ?? null
       )
+    } else if (
+      effectiveMode !== 'steer' &&
+      effectiveMode !== 'queue' &&
+      (target.state !== 'working' || requestedMode === 'restart')
+    ) {
+      // Isolate successor runs that do not declare an outputSchema from stale predecessor output
+      // BEFORE dispatching so we never introduce an async DB gap between `dispatchSession` and
+      // `updateSessionMetadata({ state: 'working' })` or race with the successor run's own output.
+      this.clearExpectedOutputSchema(target.sessionId)
+      this.latestSessionOutput.delete(target.sessionId)
+      await this.store
+        .upsertOutputContract({
+          sessionId: target.sessionId,
+          runId: null,
+          taskId: null,
+          schema: {},
+          submitted: null,
+          accepted: false
+        })
+        .catch(() => undefined)
     }
 
     const worktreeMeta = await this.resolveWorktreeMeta(target.worktreeId)
@@ -3992,8 +4013,15 @@ export class SessionBusService {
       (await this.store.getSessionRecord(sessionId))?.activeRunId ||
       null
 
-    // Persist durable output contract + task output BEFORE publishing in-memory acceptance or
-    // waking waiters so `waitSession({ untilOutput: true })` survives cold restarts.
+    // Persist task output FIRST, then mark durable output contract `accepted: true` BEFORE
+    // publishing in-memory acceptance or waking waiters so a task persistence failure NEVER leaks
+    // unpersisted output to `waitSession({ untilOutput: true })` (Cluster B Thread 19 invariant).
+    if (taskId) {
+      await this.store.updateTask(taskId, {
+        structuredOutput: parsedValue
+      })
+    }
+
     await this.store.upsertOutputContract({
       ...(contractId ? { id: contractId } : {}),
       sessionId,
@@ -4003,12 +4031,6 @@ export class SessionBusService {
       submitted: parsedValue,
       accepted: true
     })
-
-    if (taskId) {
-      await this.store.updateTask(taskId, {
-        structuredOutput: parsedValue
-      })
-    }
 
     if (currentPending) {
       currentPending.submittedOutput = parsedValue

@@ -2582,13 +2582,24 @@ export class SessionOrchestrationStore {
     submitted?: unknown | null
     accepted?: boolean
   }): Promise<OrchestrationOutputContractRecord> {
-    const now = this.clock.now()
+    const baseNow = this.clock.now()
     const redactedSubmitted =
       input.submitted !== undefined && input.submitted !== null
         ? redactOrchestrationValue(input.submitted, this.getSecrets()).value
         : null
     return await this.scheduleWrite('session-orchestration:upsert-output-contract', async () => {
       const db = this.requireDb()
+      const latestForSession = await db
+        .select({ updatedAt: orchestrationOutputContracts.updatedAt })
+        .from(orchestrationOutputContracts)
+        .where(eq(orchestrationOutputContracts.sessionId, input.sessionId))
+        .orderBy(desc(orchestrationOutputContracts.updatedAt))
+        .limit(1)
+      // Strictly monotonic `updatedAt` per session so same-ms successor runs never tie in `ORDER BY updated_at DESC`.
+      const now =
+        latestForSession[0] && latestForSession[0].updatedAt >= baseNow
+          ? latestForSession[0].updatedAt + 1
+          : baseNow
       const existing = input.id
         ? await db
             .select()
