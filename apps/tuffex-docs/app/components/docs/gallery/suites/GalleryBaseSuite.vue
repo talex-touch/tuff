@@ -1122,10 +1122,10 @@ const statusStates = computed<StatusCell[]>(() => [
               <div class="docs-gallery__block">
                 <TxForm :model="formModel" label-width="64px">
                   <TxFormItem :label="copy.formName" prop="name">
-                    <TuffInput v-model="formModel.name" :placeholder="copy.typeSomething" />
+                    <TxInput v-model="formModel.name" :placeholder="copy.typeSomething" />
                   </TxFormItem>
                   <TxFormItem :label="copy.formEmail" prop="email">
-                    <TuffInput v-model="formModel.email" placeholder="you@talex.cc" />
+                    <TxInput v-model="formModel.email" placeholder="you@talex.cc" />
                   </TxFormItem>
                 </TxForm>
               </div>
@@ -1164,10 +1164,10 @@ const statusStates = computed<StatusCell[]>(() => [
                 >
                   <template #default="{ model }">
                     <TxFormItem :label="copy.formName" prop="name">
-                      <TuffInput v-model="model.name" autocomplete="off" />
+                      <TxInput v-model="model.name" autocomplete="off" />
                     </TxFormItem>
                     <TxFormItem :label="copy.formEmail" prop="email">
-                      <TuffInput v-model="model.email" type="email" autocomplete="off" />
+                      <TxInput v-model="model.email" type="email" autocomplete="off" />
                     </TxFormItem>
                     <TxFormItem :label="copy.role" prop="role">
                       <TxSelect v-model="model.role" :options="copy.roles" />
@@ -1211,10 +1211,10 @@ const statusStates = computed<StatusCell[]>(() => [
                 >
                   <template #default="{ model }">
                     <TxFormItem :label="copy.formName" prop="name">
-                      <TuffInput v-model="model.name" autocomplete="off" />
+                      <TxInput v-model="model.name" autocomplete="off" />
                     </TxFormItem>
                     <TxFormItem :label="copy.projectKey" prop="key">
-                      <TuffInput v-model="model.key" autocomplete="off" />
+                      <TxInput v-model="model.key" autocomplete="off" />
                     </TxFormItem>
                     <TxFormItem :label="copy.visibility" prop="visibility">
                       <TxRadioGroup v-model="model.visibility" type="standard" direction="row">
@@ -1257,7 +1257,7 @@ const statusStates = computed<StatusCell[]>(() => [
                 >
                   <TxFormStep :title="copy.stepsFormTeam">
                     <TxFormItem :label="copy.formName" prop="name">
-                      <TuffInput v-model="stepsFormModel.name" autocomplete="off" />
+                      <TxInput v-model="stepsFormModel.name" autocomplete="off" />
                     </TxFormItem>
                   </TxFormStep>
                   <TxFormStep :title="copy.stepsFormPlan">
@@ -1283,9 +1283,9 @@ const statusStates = computed<StatusCell[]>(() => [
           <div class="docs-gallery__stage not-prose">
             <ClientOnly>
               <div class="docs-gallery__block docs-gallery__stack">
-                <TuffInput v-model="inputValue" :placeholder="copy.typeSomething" />
-                <TuffInput v-model="searchValue" prefix-icon="i-carbon-search" :placeholder="copy.searchPlugins" clearable />
-                <TuffInput v-model="passwordValue" type="password" prefix-icon="i-carbon-locked" :placeholder="copy.password" />
+                <TxInput v-model="inputValue" :placeholder="copy.typeSomething" />
+                <TxInput v-model="searchValue" prefix-icon="i-carbon-search" :placeholder="copy.searchPlugins" clearable />
+                <TxInput v-model="passwordValue" type="password" prefix-icon="i-carbon-locked" :placeholder="copy.password" />
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />
@@ -1400,22 +1400,22 @@ const statusStates = computed<StatusCell[]>(() => [
           <div class="docs-gallery__stage not-prose">
             <ClientOnly>
               <div class="docs-gallery__block docs-gallery__stack">
-                <TuffSelect v-model="channel" :placeholder="copy.selectChannel">
-                  <TuffSelectItem
+                <TxSelect v-model="channel" :placeholder="copy.selectChannel">
+                  <TxSelectItem
                     v-for="option in copy.channels"
                     :key="option.value"
                     :value="option.value"
                     :label="option.label"
                   />
-                </TuffSelect>
-                <TuffSelect v-model="multiChannel" multiple :placeholder="copy.selectChannel">
-                  <TuffSelectItem
+                </TxSelect>
+                <TxSelect v-model="multiChannel" multiple :placeholder="copy.selectChannel">
+                  <TxSelectItem
                     v-for="option in copy.channels"
                     :key="option.value"
                     :value="option.value"
                     :label="option.label"
                   />
-                </TuffSelect>
+                </TxSelect>
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />
@@ -1653,11 +1653,11 @@ const statusStates = computed<StatusCell[]>(() => [
           <div class="docs-gallery__stage not-prose">
             <ClientOnly>
               <div class="docs-gallery__row">
-                <TuffSwitch v-model="switchOn" :aria-label="text.switches.sync" />
-                <TuffSwitch v-model="switchOff" :aria-label="text.switches.compact" />
+                <TxSwitch v-model="switchOn" :aria-label="text.switches.sync" />
+                <TxSwitch v-model="switchOff" :aria-label="text.switches.compact" />
                 <!-- Pinned on: the ring brightens with the thumb, so it reads
                      against the active track instead of grey on grey. -->
-                <TuffSwitch :model-value="true" loading :aria-label="text.switches.backup" />
+                <TxSwitch :model-value="true" loading :aria-label="text.switches.backup" />
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />

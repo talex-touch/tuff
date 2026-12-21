@@ -1,4 +1,5 @@
 import antfu from '@antfu/eslint-config'
+import tuffexPlugin from '../../packages/eslint-plugin-tuffex/src/index.mjs'
 
 export default antfu(
   {
@@ -81,4 +82,8 @@ export default antfu(
         },
       ],
     },
+  })
+  .append({
+    files: ['src/**/*.{ts,tsx,js,jsx,vue}'],
+    ...tuffexPlugin.configs.recommended,
   })

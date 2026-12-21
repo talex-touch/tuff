@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -69,7 +69,7 @@ function submitConfirm() {
         <label class="ConsoleConfirm-Label" :for="inputId">
           {{ t('common.requireConfirmText', { text: requireText }) }}
         </label>
-        <TuffInput :id="inputId" v-model="typed" autocomplete="off" :disabled="loading" />
+        <TxInput :id="inputId" v-model="typed" autocomplete="off" :disabled="loading" />
       </div>
     </div>
     <template #footer>

@@ -6,6 +6,7 @@ import { hasWindow } from '@talex-touch/utils/env'
 import { CoreBoxEvents } from '@talex-touch/utils/transport/events'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import GradientBorder from '~/components/base/effect/GradientBorder.vue'
 
 interface ColorContrastReadout {
   ratio: number
@@ -150,7 +151,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="PreviewResultCard relative">
-    <gradient-border />
+    <GradientBorder />
 
     <div class="card-head">
       <div class="left">

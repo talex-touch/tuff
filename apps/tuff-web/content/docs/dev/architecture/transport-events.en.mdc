@@ -66,5 +66,5 @@ code: |
 
 ## 6. Related Docs
 
-- SearchEngine: `apps/nexus/content/docs/dev/architecture/search-engine.en.mdc`
-- Plugin System: `apps/nexus/content/docs/dev/architecture/plugin-system.en.mdc`
+- SearchEngine: `apps/tuff-web/content/docs/dev/architecture/search-engine.en.mdc`
+- Plugin System: `apps/tuff-web/content/docs/dev/architecture/plugin-system.en.mdc`

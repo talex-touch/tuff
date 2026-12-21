@@ -34,27 +34,106 @@
 
 .dark,
 [data-theme='dark'] {
-  /* Deep obsidian Dark palette tuned for OLED mobile calm */
-  --tx-bg-color-page: #0b0d11;
-  --tx-bg-color: #13161d;
-  --tx-bg-color-overlay: #181c26;
+  /* TDS neutral Dark palette aligned with CoreApp & TuffEx (#0a0a0a / #141414 / #1d1e1f) */
+  --tx-bg-color-page: #0a0a0a;
+  --tx-bg-color: #141414;
+  --tx-bg-color-overlay: #1d1e1f;
   --tx-surface-raised: rgba(255, 255, 255, 0.08);
-  --tx-fill-color-lighter: #1a1f2b;
-  --tx-fill-color-light: #202634;
-  --tx-border-color-light: rgba(255, 255, 255, 0.08);
-  --tx-border-color-lighter: rgba(255, 255, 255, 0.06);
-  --tx-border-color: rgba(255, 255, 255, 0.14);
-  --tx-text-color-primary: #f1f5f9;
-  --tx-text-color-regular: #cbd5e1;
-  --tx-text-color-secondary: #8b95a7;
-  --tx-text-color-placeholder: #64748b;
+  --tx-fill-color-lighter: #1d1e1f;
+  --tx-fill-color-light: #262727;
+  --tx-border-color-light: rgba(255, 255, 255, 0.1);
+  --tx-border-color-lighter: rgba(255, 255, 255, 0.07);
+  --tx-border-color: rgba(255, 255, 255, 0.16);
+  --tx-text-color-primary: #f5f5f7;
+  --tx-text-color-regular: #d1d1d6;
+  --tx-text-color-secondary: #aeaeb2;
+  --tx-text-color-placeholder: #8a8a8e;
 
-  --tm-chrome-bg: rgba(11, 13, 17, 0.84);
-  --tm-chrome-border: rgba(255, 255, 255, 0.08);
+  --tm-chrome-bg: rgba(10, 10, 10, 0.84);
+  --tm-chrome-border: rgba(255, 255, 255, 0.1);
   --tm-diff-add-bg: rgba(74, 222, 128, 0.12);
   --tm-diff-add-ink: #4ade80;
   --tm-diff-del-bg: rgba(248, 113, 113, 0.12);
   --tm-diff-del-ink: #f87171;
+}
+
+/* High-contrast light tokens (matching TuffEx html.contrast) */
+html.contrast,
+html[data-tx-contrast='high'] {
+  --tx-bg-color-page: #eef2f7;
+  --tx-bg-color: #ffffff;
+  --tx-bg-color-overlay: #ffffff;
+  --tx-surface-raised: #ffffff;
+  --tx-fill-color-lighter: #f8fafc;
+  --tx-fill-color-light: #f3f4f6;
+  --tx-border-color: #6b7280;
+  --tx-border-color-light: #94a3b8;
+  --tx-border-color-lighter: #cbd5e1;
+  --tx-text-color-primary: #111827;
+  --tx-text-color-regular: #1f2937;
+  --tx-text-color-secondary: #374151;
+  --tx-text-color-placeholder: #4b5563;
+
+  --tm-chrome-bg: rgba(255, 255, 255, 0.96);
+  --tm-chrome-border: #6b7280;
+  --tm-diff-add-bg: rgba(22, 101, 52, 0.14);
+  --tm-diff-add-ink: #166534;
+  --tm-diff-del-bg: rgba(180, 35, 24, 0.14);
+  --tm-diff-del-ink: #b42318;
+}
+
+/* High-contrast dark tokens (matching TuffEx html.dark.contrast) */
+html.dark.contrast,
+html.dark[data-tx-contrast='high'],
+html[data-theme='dark'].contrast,
+html[data-theme='dark'][data-tx-contrast='high'] {
+  --tx-bg-color-page: #000000;
+  --tx-bg-color: #05070d;
+  --tx-bg-color-overlay: #111827;
+  --tx-surface-raised: #1f2937;
+  --tx-fill-color-lighter: #0f172a;
+  --tx-fill-color-light: #111827;
+  --tx-border-color: #94a3b8;
+  --tx-border-color-light: #64748b;
+  --tx-border-color-lighter: #475569;
+  --tx-text-color-primary: #ffffff;
+  --tx-text-color-regular: #f3f4f6;
+  --tx-text-color-secondary: #d1d5db;
+  --tx-text-color-placeholder: #cbd5e1;
+
+  --tm-chrome-bg: rgba(0, 0, 0, 0.96);
+  --tm-chrome-border: #94a3b8;
+  --tm-diff-add-bg: rgba(134, 239, 172, 0.2);
+  --tm-diff-add-ink: #86efac;
+  --tm-diff-del-bg: rgba(253, 164, 175, 0.2);
+  --tm-diff-del-ink: #fda4af;
+}
+
+@media (prefers-contrast: more) {
+  html:not([data-tx-contrast='normal']) {
+    --tx-bg-color-page: #eef2f7;
+    --tx-bg-color: #ffffff;
+    --tx-bg-color-overlay: #ffffff;
+    --tx-border-color: #6b7280;
+    --tx-border-color-light: #94a3b8;
+    --tx-text-color-primary: #111827;
+    --tx-text-color-regular: #1f2937;
+    --tm-chrome-bg: rgba(255, 255, 255, 0.96);
+    --tm-chrome-border: #6b7280;
+  }
+
+  html.dark:not([data-tx-contrast='normal']),
+  html[data-theme='dark']:not([data-tx-contrast='normal']) {
+    --tx-bg-color-page: #000000;
+    --tx-bg-color: #05070d;
+    --tx-bg-color-overlay: #111827;
+    --tx-border-color: #94a3b8;
+    --tx-border-color-light: #64748b;
+    --tx-text-color-primary: #ffffff;
+    --tx-text-color-regular: #f3f4f6;
+    --tm-chrome-bg: rgba(0, 0, 0, 0.96);
+    --tm-chrome-border: #94a3b8;
+  }
 }
 
 html,
@@ -121,7 +200,7 @@ select {
   justify-content: center;
 }
 
-/* Hairline card with solid default surface */
+/* Hairline surface card */
 .tm-surface-card {
   background-color: var(--tx-bg-color);
   box-shadow: inset 0 0 0 1px var(--tx-border-color-light);

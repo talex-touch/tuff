@@ -17,7 +17,6 @@
   "transport": {
     "lan": "局域网",
     "relay": "中继",
-    "demo": "演示",
     "disconnected": "未连接",
     "connecting": "连接中…",
     "reconnecting": "重连中…",
@@ -30,7 +29,7 @@
   },
   "pairing": {
     "title": "连接你的桌面端 Tuff",
-    "subtitle": "扫描桌面端设置中的配对二维码，或直接体验交互式实时编排演示。",
+    "subtitle": "扫描桌面端设置中的配对二维码或粘贴配对链接，立即建立端到端加密会话。",
     "scanQr": "扫描二维码配对",
     "scanHint": "支持局域网低延迟直连与 E2EE 中继自动切换",
     "pasteLabel": "粘贴配对 URI 或配对码",
@@ -44,9 +43,6 @@
     "hostPubKeyLabel": "桌面主机公钥 (Base64URL)",
     "hostPubKeyPlaceholder": "粘贴主机 X25519 / P-256 公钥",
     "connectManual": "直连局域网主机",
-    "orDivider": "或者",
-    "tryDemo": "体验交互式实时演示",
-    "demoHint": "无需桌面端，体验 Lead Tuffer + Claude Code + Codex 完整审批与实时 Steer",
     "previewHost": "已识别主机：{host}",
     "previewExpired": "该配对二维码已过期，请在桌面端重新生成。",
     "errorInvalidUri": "无法解析配对链接，请确认以 tuff://pair?d= 开头。",
@@ -93,7 +89,7 @@
     "voiceNoteLabel": "语音指令",
     "voicePlay": "播放语音",
     "voicePause": "暂停语音",
-    "voiceUnavailable": "演示语音波形"
+    "voiceUnavailable": "音频不可用"
   },
   "composer": {
     "placeholder": "给 Tuff 发消息…",
@@ -107,10 +103,11 @@
     "holdToTalk": "语音输入",
     "voiceListening": "正在聆听…",
     "voiceProcessing": "正在整理语音…",
-    "voiceFallbackHint": "演示环境使用实时语音模拟识别，可随时编辑后发送。",
+    "voiceUnsupported": "当前浏览器或 WebView 不支持实时语音识别。",
+    "voicePermissionDenied": "未获得麦克风权限，请在系统设置中允许访问。",
+    "voiceError": "语音识别意外中断，请重试或直接输入文本。",
     "voiceCancel": "取消",
-    "voiceSend": "发送语音指令",
-    "voiceSampleTranscript": "请优先保证移动端首屏 60fps，并把中继房间缓冲区上限控制在 512 帧以内。"
+    "voiceSend": "发送语音指令"
   },
   "inbox": {
     "title": "人工审批箱",
@@ -205,7 +202,6 @@
     "vaultInvariant": "Secret Vault 桌面端独占保护已启用",
     "hostsTitle": "连接管理",
     "pairNewHost": "配对新的桌面主机",
-    "switchDemo": "切换到交互式实时演示",
     "unpairHost": "断开并取消配对",
     "versionLabel": "Tuff Mobile v{version} ({build})",
     "toastThemeChanged": "已切换主题",
@@ -213,7 +209,6 @@
     "toastUnpaired": "已断开当前主机连接"
   },
   "toast": {
-    "connectedDemo": "已进入交互式实时演示",
     "connectedLive": "已通过 {mode} 加密连接到 {host}",
     "replayedEvents": "回到前台 · 已无缝补齐 {count} 条实时事件",
     "steered": "已中途转向当前生成任务",

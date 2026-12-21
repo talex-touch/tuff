@@ -227,23 +227,23 @@ function resetFilters() {
           :placeholder="t('updates.all.filters.searchPlaceholder')"
         />
 
-        <TuffSelect v-model="selectedType" class="UpdatesAllSelect" :placeholder="t('updates.all.filters.type')">
-          <TuffSelectItem
+        <TxSelect v-model="selectedType" class="UpdatesAllSelect" :placeholder="t('updates.all.filters.type')">
+          <TxSelectItem
             v-for="option in typeOptions"
             :key="option.value"
             :value="option.value"
             :label="option.label"
           />
-        </TuffSelect>
+        </TxSelect>
 
-        <TuffSelect v-model="selectedTime" class="UpdatesAllSelect" :placeholder="t('updates.all.filters.timeLabel')">
-          <TuffSelectItem
+        <TxSelect v-model="selectedTime" class="UpdatesAllSelect" :placeholder="t('updates.all.filters.timeLabel')">
+          <TxSelectItem
             v-for="option in timeOptions"
             :key="option.value"
             :value="option.value"
             :label="option.label"
           />
-        </TuffSelect>
+        </TxSelect>
 
         <TxButton
           v-if="hasActiveFilters"
@@ -298,14 +298,15 @@ function resetFilters() {
         </TxCardItem>
       </div>
 
-      <TxNoData
+      <TxEmptyState
         v-else
+        variant="no-data"
         class="UpdatesAllEmpty"
         :title="t('updates.all.empty')"
         :description="t('updates.all.emptyDescription')"
         icon="i-carbon-search-locate"
         surface="card"
-        size="large"
+        size="lg"
       />
     </section>
   </main>

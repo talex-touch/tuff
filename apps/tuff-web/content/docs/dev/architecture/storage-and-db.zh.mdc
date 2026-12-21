@@ -55,5 +55,5 @@ code: |
 
 ## 5. 相关文档
 
-- 通道事件表：`apps/nexus/content/docs/dev/architecture/transport-events.zh.mdc`
-- 核心模块总览：`apps/nexus/content/docs/dev/architecture/module-map.zh.mdc`
+- 通道事件表：`apps/tuff-web/content/docs/dev/architecture/transport-events.zh.mdc`
+- 核心模块总览：`apps/tuff-web/content/docs/dev/architecture/module-map.zh.mdc`

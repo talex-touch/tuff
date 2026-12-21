@@ -47,7 +47,7 @@ code: |
 - Orchestration core: `packages/tuff-intelligence/src/graph.ts`
 - LangChain bridge: `packages/tuff-intelligence/src/langchain-bridge.ts`
 - Core-App runtime: `apps/core-app/src/main/modules/ai/intelligence-sdk.ts`
-- Nexus capability invoke/stream (no agent runtime): `apps/nexus/server/utils/tuffIntelligenceLabService.ts`
+- Nexus capability invoke/stream (no agent runtime): `apps/nexus-api/server/utils/tuffIntelligenceLabService.ts`
 
 ## Minimal Rollout Path
 

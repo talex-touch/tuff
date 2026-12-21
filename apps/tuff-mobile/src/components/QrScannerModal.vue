@@ -127,7 +127,7 @@ function onUsePaste(): void {
     :model-value="modelValue"
     :title="t('scanner.title')"
     width="min(92vw, 400px)"
-    surface="solid"
+    surface="refraction"
     :close-label="t('scanner.close')"
     @update:model-value="emit('update:modelValue', $event)"
   >

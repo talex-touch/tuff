@@ -13,7 +13,7 @@
 //   Ratings, install counts, reviews, release notes, sizes and the three
 //   community plugins are sample data, and the page says so.
 // - Every plugin is free to install: no price, plan, badge or checkout exists
-//   anywhere here (apps/nexus/AGENTS.md).
+//   anywhere here (apps/tuff-web / apps/tuffex-docs).
 // - Installing, updating and granting permissions only ever start from the
 //   reader's click. The scripted playback turns the carousel and reports that
 //   updates exist — nothing else.

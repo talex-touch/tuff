@@ -91,11 +91,11 @@ export function buildThinDivisionBoxShellHtml(options: ThinDivisionBoxShellOptio
 <meta charset="utf-8">
 <title>${safeTitle}</title>
 <style>
-:root{--bg:rgba(248,249,252,.94);--fg:#111827;--muted:#6b7280;--border:rgba(15,23,42,.08);--hover:rgba(15,23,42,.07);--pin:#2563eb}
-html.dark{--bg:rgba(24,24,27,.94);--fg:#f4f4f5;--muted:#a1a1aa;--border:rgba(255,255,255,.09);--hover:rgba(255,255,255,.1);--pin:#60a5fa}
+:root{--bg:rgba(248,249,252,.74);--rim:rgba(255,255,255,.5);--fg:#111827;--muted:#6b7280;--border:rgba(15,23,42,.08);--hover:rgba(15,23,42,.07);--pin:#2563eb}
+html.dark{--bg:rgba(20,20,20,.76);--rim:rgba(255,255,255,.1);--fg:#f4f4f5;--muted:#a1a1aa;--border:rgba(255,255,255,.09);--hover:rgba(255,255,255,.1);--pin:#60a5fa}
 *{box-sizing:border-box;user-select:none}
 html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--fg)}
-.hdr{height:${headerHeight}px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 ${leftInset}px;background:var(--bg);border-bottom:1px solid var(--border);-webkit-app-region:drag;backdrop-filter:blur(16px)}
+.hdr{height:${headerHeight}px;display:flex;align-items:center;justify-content:space-between;padding:0 12px 0 ${leftInset}px;background:var(--bg);border-bottom:1px solid var(--border);box-shadow:inset 0 1px 0 var(--rim);-webkit-app-region:drag;backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%)}
 .ttl{font-size:13px;font-weight:600;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .act{display:flex;align-items:center;gap:6px;-webkit-app-region:no-drag;flex-shrink:0}
 button{width:26px;height:26px;border:none;border-radius:7px;background:transparent;color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;line-height:1;padding:0;transition:background .12s,color .12s}

@@ -2,7 +2,7 @@
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxDrawer } from '@talex-touch/tuffex/drawer'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
@@ -600,7 +600,7 @@ async function handleSave() {
 
         <div class="console-form-grid">
           <ConsoleFormField :label="t('admin.providerName')" for-id="ai-drawer-name">
-            <TuffInput id="ai-drawer-name" v-model="form.name" />
+            <TxInput id="ai-drawer-name" v-model="form.name" />
           </ConsoleFormField>
           <ConsoleFormField
             :label="t('admin.adapterKey')"
@@ -618,7 +618,7 @@ async function handleSave() {
           :hint="isLlmAdapter ? t('admin.endpointAutoHint') : undefined"
           for-id="ai-drawer-url"
         >
-          <TuffInput id="ai-drawer-url" v-model="form.endpoint" :placeholder="endpointPlaceholder" />
+          <TxInput id="ai-drawer-url" v-model="form.endpoint" :placeholder="endpointPlaceholder" />
         </ConsoleFormField>
 
         <div v-if="form.authType === 'api_key'" class="console-form-grid">
@@ -627,7 +627,7 @@ async function handleSave() {
             :hint="t('admin.credentialHint')"
             for-id="ai-drawer-apikey"
           >
-            <TuffInput
+            <TxInput
               id="ai-drawer-apikey"
               v-model="form.apiKey"
               type="password"
@@ -638,17 +638,17 @@ async function handleSave() {
 
         <div v-else-if="form.authType === 'secret_pair'" class="console-form-grid">
           <ConsoleFormField :label="t('admin.regionLabel')" for-id="ai-drawer-region">
-            <TuffInput id="ai-drawer-region" v-model="form.region" placeholder="ap-beijing" />
+            <TxInput id="ai-drawer-region" v-model="form.region" placeholder="ap-beijing" />
           </ConsoleFormField>
           <ConsoleFormField
             :label="t('admin.secretIdLabel')"
             :hint="t('admin.secretPairHint')"
             for-id="ai-drawer-secret-id"
           >
-            <TuffInput id="ai-drawer-secret-id" v-model="form.secretId" autocomplete="off" />
+            <TxInput id="ai-drawer-secret-id" v-model="form.secretId" autocomplete="off" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.secretKeyLabel')" for-id="ai-drawer-secret-key">
-            <TuffInput
+            <TxInput
               id="ai-drawer-secret-key"
               v-model="form.secretKey"
               type="password"
@@ -699,7 +699,7 @@ async function handleSave() {
               </TxButton>
             </div>
           </div>
-          <TuffInput
+          <TxInput
             v-if="fetchedModels.length > 6"
             v-model="modelFilter"
             :placeholder="t('admin.filterModelsPlaceholder')"
@@ -736,7 +736,7 @@ async function handleSave() {
               :options="defaultModelOptions"
               searchable
             />
-            <TuffInput
+            <TxInput
               v-else
               id="ai-drawer-def-model"
               v-model="form.defaultModel"
@@ -780,7 +780,7 @@ async function handleSave() {
               :options="defaultModelOptions"
               searchable
             />
-            <TuffInput
+            <TxInput
               v-else
               id="ai-drawer-test-model"
               v-model="form.testModel"
@@ -788,7 +788,7 @@ async function handleSave() {
             />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.testPromptLabel')" for-id="ai-drawer-test-prompt">
-            <TuffInput
+            <TxInput
               id="ai-drawer-test-prompt"
               v-model="form.testPrompt"
               :placeholder="t('admin.testPromptPlaceholder')"
@@ -852,10 +852,10 @@ async function handleSave() {
             :hint="t('admin.capabilitiesHint')"
             for-id="ai-drawer-caps"
           >
-            <TuffInput id="ai-drawer-caps" v-model="form.capabilitiesText" />
+            <TxInput id="ai-drawer-caps" v-model="form.capabilitiesText" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.quotaLimitLabel')" for-id="ai-drawer-quota">
-            <TuffInput id="ai-drawer-quota" v-model="form.quotaRequestsPerDay" type="number" />
+            <TxInput id="ai-drawer-quota" v-model="form.quotaRequestsPerDay" type="number" />
           </ConsoleFormField>
         </div>
       </section>

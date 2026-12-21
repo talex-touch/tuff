@@ -63,9 +63,9 @@
     ]
   },
   "surfaceIsolation": {
-    "defaultMode": "solid",
-    "defaultScope": "chrome",
-    "chromeOnlyRefraction": true
+    "defaultMode": "refraction",
+    "defaultScope": "all",
+    "chromeOnlyRefraction": false
   },
   "components": [
     {

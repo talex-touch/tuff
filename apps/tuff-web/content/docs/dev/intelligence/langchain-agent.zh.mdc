@@ -47,7 +47,7 @@ code: |
 - 编排内核：`packages/tuff-intelligence/src/graph.ts`
 - LangChain bridge：`packages/tuff-intelligence/src/langchain-bridge.ts`
 - Core-App 运行时：`apps/core-app/src/main/modules/ai/intelligence-sdk.ts`
-- Nexus 单能力 invoke/stream（无 Agent 运行时）：`apps/nexus/server/utils/tuffIntelligenceLabService.ts`
+- Nexus 单能力 invoke/stream（无 Agent 运行时）：`apps/nexus-api/server/utils/tuffIntelligenceLabService.ts`
 
 ## 最小实施路径（建议）
 

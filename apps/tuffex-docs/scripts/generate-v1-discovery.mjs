@@ -44,13 +44,13 @@ const TOOL_DOCS = {
     exampleArgs: { name: 'TxV1GlassPanel' },
   },
   tuffex_validate_sfc: {
-    summary: 'Validate Vue SFC or JSX markup against TuffEx 1.0 closed vocabularies, CSS escape hatches, and chrome/content surface isolation.',
+    summary: 'Validate Vue SFC or JSX markup against TuffEx 1.0 closed vocabularies, CSS escape hatches, and surface policy rules.',
     exampleArgs: {
-      source: '<TxV1SurfaceProvider mode="refraction" scope="chrome"><TxCard surface="solid"><TxButton variant="solid" tone="primary">Save</TxButton></TxCard></TxV1SurfaceProvider>',
+      source: '<TxV1SurfaceProvider mode="refraction" scope="all"><TxCard><TxButton variant="solid" tone="primary">Save</TxButton></TxCard></TxV1SurfaceProvider>',
     },
   },
   tuffex_check_surface_isolation: {
-    summary: 'Audit whether markup keeps content containers solid/elevated/recessed and restricts refraction to floating chrome overlays.',
+    summary: 'Audit whether markup keeps content containers solid/elevated/recessed when opting into chrome-only refraction isolation.',
     exampleArgs: {
       source: '<TxV1SurfaceProvider mode="refraction" scope="chrome"><TxCard surface="solid" /><TxV1GlassPanel role="chrome" /></TxV1SurfaceProvider>',
     },
@@ -80,9 +80,9 @@ export function buildV1RegistryPayload(options = {}) {
     totalComponentCount: fullRegistry.totalComponentCount,
     enums: fullRegistry.enums,
     surfaceIsolation: {
-      defaultMode: 'solid',
-      defaultScope: 'chrome',
-      chromeOnlyRefraction: true,
+      defaultMode: 'refraction',
+      defaultScope: 'all',
+      chromeOnlyRefraction: false,
     },
     components: coreRegistry.components,
     verticals: fullRegistry.verticals,

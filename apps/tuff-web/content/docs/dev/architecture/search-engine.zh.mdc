@@ -126,6 +126,6 @@ code: |
 
 ## 6. 相关文档
 
-- CoreBox 窗口与 UI 行为：`apps/nexus/content/docs/dev/architecture/corebox-and-views.zh.mdc`
-- 核心模块总览：`apps/nexus/content/docs/dev/architecture/module-map.zh.mdc`
+- CoreBox 窗口与 UI 行为：`apps/tuff-web/content/docs/dev/architecture/corebox-and-views.zh.mdc`
+- 核心模块总览：`apps/tuff-web/content/docs/dev/architecture/module-map.zh.mdc`
 - Indexing Runtime V1：`docs/plan-prd/03-features/search/INDEXING-RUNTIME-V1-PLAN.md`

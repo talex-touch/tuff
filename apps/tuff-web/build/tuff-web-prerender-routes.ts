@@ -19,6 +19,7 @@ export const PUBLIC_BASE_ROUTES = [
 ] as const
 
 export const NOT_FOUND_PRERENDER_ROUTE = '/__not-found'
+export const PAIR_PRERENDER_ROUTE = '/pair'
 
 export interface MappedDocRoute {
   locale: SupportedLocale
@@ -183,6 +184,7 @@ export function createTuffWebDocPrerenderRoutes(appRoot: string): string[] {
 export function createTuffWebPrerenderRoutes(appRoot: string): string[] {
   const routes = new Set<string>([
     NOT_FOUND_PRERENDER_ROUTE,
+    PAIR_PRERENDER_ROUTE,
     ...createPublicPrerenderRoutes(),
     ...createTuffWebDocPrerenderRoutes(appRoot),
   ])

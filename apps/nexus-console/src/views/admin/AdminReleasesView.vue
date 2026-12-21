@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
@@ -478,7 +478,7 @@ onMounted(() => void loadExchange())
         <div class="console-form-stack ReleasesTab">
           <ConsoleFilterBar :active="releasesList.hasActiveFilters.value" @clear="releasesList.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="rel-q">
-              <TuffInput id="rel-q" v-model="releasesList.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="rel-q" v-model="releasesList.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
             <ConsoleFormField :label="t('admin.releaseChannel')">
               <TxSelect v-model="releasesList.filters.channel" :options="channelOptions" />
@@ -552,7 +552,7 @@ onMounted(() => void loadExchange())
         <div class="console-form-stack ReleasesTab">
           <ConsoleFilterBar :active="updatesList.hasActiveFilters.value" @clear="updatesList.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="upd-q">
-              <TuffInput id="upd-q" v-model="updatesList.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="upd-q" v-model="updatesList.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
           </ConsoleFilterBar>
           <ConsoleSection :padded="false">
@@ -622,7 +622,7 @@ onMounted(() => void loadExchange())
           <ConsoleSection :title="t('admin.exchangeTitle')" :description="t('admin.exchangeDesc')" :padded="false">
             <div class="ExchangeSearch">
               <ConsoleFormField :label="t('common.search')" for-id="fx-q">
-                <TuffInput id="fx-q" v-model="exchangeSearch" placeholder="CNY, EUR, JPY…" />
+                <TxInput id="fx-q" v-model="exchangeSearch" placeholder="CNY, EUR, JPY…" />
               </ConsoleFormField>
             </div>
             <ConsoleTable
@@ -691,14 +691,14 @@ onMounted(() => void loadExchange())
       <div class="console-form-stack">
         <div class="console-form-grid">
           <ConsoleFormField :label="t('admin.releaseTag')" for-id="rel-tag">
-            <TuffInput id="rel-tag" v-model="releaseForm.tag" :disabled="Boolean(editingRelease)" />
+            <TxInput id="rel-tag" v-model="releaseForm.tag" :disabled="Boolean(editingRelease)" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.releaseChannel')">
             <TxSelect v-model="releaseForm.channel" :options="releaseChannelSelect" />
           </ConsoleFormField>
         </div>
         <ConsoleFormField :label="t('admin.releaseName')" for-id="rel-name">
-          <TuffInput id="rel-name" v-model="releaseForm.name" />
+          <TxInput id="rel-name" v-model="releaseForm.name" />
         </ConsoleFormField>
         <ConsoleFormField :label="`${t('admin.releaseNotes')} (EN)`" for-id="rel-notes-en">
           <TxTextarea id="rel-notes-en" v-model="releaseForm.notesEn" :rows="3" />
@@ -737,10 +737,10 @@ onMounted(() => void loadExchange())
         </div>
         <div class="console-form-grid">
           <ConsoleFormField :label="`${t('admin.updateTitle')} (EN)`" for-id="upd-title-en">
-            <TuffInput id="upd-title-en" v-model="updateForm.titleEn" />
+            <TxInput id="upd-title-en" v-model="updateForm.titleEn" />
           </ConsoleFormField>
           <ConsoleFormField :label="`${t('admin.updateTitle')} (ZH)`" for-id="upd-title-zh">
-            <TuffInput id="upd-title-zh" v-model="updateForm.titleZh" />
+            <TxInput id="upd-title-zh" v-model="updateForm.titleZh" />
           </ConsoleFormField>
         </div>
         <ConsoleFormField :label="`${t('admin.updateSummary')} (EN)`" for-id="upd-summary-en">
@@ -750,7 +750,7 @@ onMounted(() => void loadExchange())
           <TxTextarea id="upd-summary-zh" v-model="updateForm.summaryZh" :rows="2" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('admin.updateLink')" for-id="upd-link">
-          <TuffInput id="upd-link" v-model="updateForm.link" />
+          <TxInput id="upd-link" v-model="updateForm.link" />
         </ConsoleFormField>
       </div>
       <template #footer>
