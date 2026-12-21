@@ -4,12 +4,24 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationEnvironmentLinksRequest,
+  OrchestrationEnvironmentLinksResult,
   OrchestrationGetWorktreeDiffRequest,
   OrchestrationGetWorktreeDiffResult,
+  OrchestrationInterruptSessionRequest,
+  OrchestrationInterruptSessionResult,
   OrchestrationListBoardRequest,
   OrchestrationListSessionsRequest,
+  OrchestrationOrganizeSessionRequest,
+  OrchestrationOrganizeSessionResult,
+  OrchestrationQueueRequest,
+  OrchestrationQueueResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
+  OrchestrationReclaimFromTerminalRequest,
+  OrchestrationReclaimFromTerminalResult,
+  OrchestrationScheduleListRequest,
+  OrchestrationScheduleListResult,
   OrchestrationSendSessionRequest,
   OrchestrationSendSessionResult,
   OrchestrationSessionSummary,
@@ -22,7 +34,11 @@ import type {
   OrchestrationTransferSessionResult,
   OrchestrationUpdateBoardRequest,
   OrchestrationUpdateBoardResult,
-  SessionOrchestrationSdk
+  OrchestrationUserMessagePayload,
+  OrchestrationWorktreeMergeRequest,
+  OrchestrationWorktreeMergeResult,
+  SessionOrchestrationSdk,
+  SessionOrchestrationV2Sdk
 } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import type { ComputedRef, MaybeRefOrGetter, Ref } from 'vue'
 import { useDeferredLoading } from '@talex-touch/tuffex/skeleton'
@@ -49,6 +65,8 @@ export interface UseSessionOrchestrationOptions {
   autoLoad?: boolean
   /** Injectable SDK for isolated unit tests. */
   sdk?: SessionOrchestrationSdk
+  /** Optional extended v2 Host SDK for queue, organize, interrupt, worktree-merge, schedules & environments. */
+  v2Sdk?: SessionOrchestrationV2Sdk
 }
 
 export interface UseSessionOrchestrationReturn {
@@ -81,6 +99,27 @@ export interface UseSessionOrchestrationReturn {
   getWorktreeDiff: (
     request: OrchestrationGetWorktreeDiffRequest
   ) => Promise<OrchestrationGetWorktreeDiffResult>
+  /** Extended Orchestration v2 controls (available when `v2Sdk` is mounted). */
+  userMessages: Readonly<Ref<OrchestrationUserMessagePayload[]>>
+  queueSession: (request: OrchestrationQueueRequest) => Promise<OrchestrationQueueResult>
+  interruptSession: (
+    request: OrchestrationInterruptSessionRequest
+  ) => Promise<OrchestrationInterruptSessionResult>
+  organizeSession: (
+    request: OrchestrationOrganizeSessionRequest
+  ) => Promise<OrchestrationOrganizeSessionResult>
+  mergeWorktree: (
+    request: OrchestrationWorktreeMergeRequest
+  ) => Promise<OrchestrationWorktreeMergeResult>
+  reclaimFromTerminal: (
+    request: OrchestrationReclaimFromTerminalRequest
+  ) => Promise<OrchestrationReclaimFromTerminalResult>
+  listSchedules: (
+    request?: OrchestrationScheduleListRequest
+  ) => Promise<OrchestrationScheduleListResult>
+  listEnvironments: (
+    request?: OrchestrationEnvironmentLinksRequest
+  ) => Promise<OrchestrationEnvironmentLinksResult>
   dispose: () => void
 }
 
@@ -132,6 +171,7 @@ export function useSessionOrchestration(
   const sessions = ref<OrchestrationSessionSummary[]>([])
   const tasks = ref<OrchestrationTaskRecord[]>([])
   const boardItems = ref<OrchestrationBoardItem[]>([])
+  const userMessages = ref<OrchestrationUserMessagePayload[]>([])
   const loading = ref(false)
   const refreshing = ref(false)
   const error = ref<string | null>(null)
@@ -352,6 +392,14 @@ export function useSessionOrchestration(
       sdk.onTaskUpdated(applyTaskUpdate),
       sdk.onBoardUpdated(applyBoardUpdate)
     ]
+    if (options.v2Sdk?.onUserMessage) {
+      pushDisposers.push(
+        options.v2Sdk.onUserMessage((payload) => {
+          if (disposed || !isEnabled.value) return
+          userMessages.value = [...userMessages.value.slice(-49), payload]
+        })
+      )
+    }
   }
 
   function buildSessionsRequest(
@@ -507,6 +555,55 @@ export function useSessionOrchestration(
     return await sdk.getWorktreeDiff(request)
   }
 
+  function requireV2Sdk(): SessionOrchestrationV2Sdk {
+    if (!options.v2Sdk) {
+      throw new Error('ORCHESTRATION_V2_SDK_UNAVAILABLE')
+    }
+    return options.v2Sdk
+  }
+
+  async function queueSession(
+    request: OrchestrationQueueRequest
+  ): Promise<OrchestrationQueueResult> {
+    return await requireV2Sdk().queue(request)
+  }
+
+  async function interruptSession(
+    request: OrchestrationInterruptSessionRequest
+  ): Promise<OrchestrationInterruptSessionResult> {
+    return await requireV2Sdk().interruptSession(request)
+  }
+
+  async function organizeSession(
+    request: OrchestrationOrganizeSessionRequest
+  ): Promise<OrchestrationOrganizeSessionResult> {
+    return await requireV2Sdk().organizeSession(request)
+  }
+
+  async function mergeWorktree(
+    request: OrchestrationWorktreeMergeRequest
+  ): Promise<OrchestrationWorktreeMergeResult> {
+    return await requireV2Sdk().worktreeMerge(request)
+  }
+
+  async function reclaimFromTerminal(
+    request: OrchestrationReclaimFromTerminalRequest
+  ): Promise<OrchestrationReclaimFromTerminalResult> {
+    return await requireV2Sdk().reclaimFromTerminal(request)
+  }
+
+  async function listSchedules(
+    request?: OrchestrationScheduleListRequest
+  ): Promise<OrchestrationScheduleListResult> {
+    return await requireV2Sdk().listSchedules(request)
+  }
+
+  async function listEnvironments(
+    request?: OrchestrationEnvironmentLinksRequest
+  ): Promise<OrchestrationEnvironmentLinksResult> {
+    return await requireV2Sdk().listEnvironments(request)
+  }
+
   function resetState(): void {
     refreshGeneration += 1
     sessionPushSeq.clear()
@@ -517,6 +614,7 @@ export function useSessionOrchestration(
     sessions.value = []
     tasks.value = []
     boardItems.value = []
+    userMessages.value = []
     loading.value = false
     refreshing.value = false
     error.value = null
@@ -587,6 +685,14 @@ export function useSessionOrchestration(
     updateBoard,
     readArtifact,
     getWorktreeDiff,
+    userMessages: computed(() => userMessages.value),
+    queueSession,
+    interruptSession,
+    organizeSession,
+    mergeWorktree,
+    reclaimFromTerminal,
+    listSchedules,
+    listEnvironments,
     dispose
   }
 }

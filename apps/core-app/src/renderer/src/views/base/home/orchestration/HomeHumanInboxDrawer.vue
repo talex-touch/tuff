@@ -140,6 +140,10 @@ function budgetReasonLabel(reason: OrchestrationInboxBudgetPayload['reason']): s
       return t('home.orchestration.inbox.budgets.reason.concurrent_children')
     case 'ping_pong':
       return t('home.orchestration.inbox.budgets.reason.ping_pong')
+    case 'token_budget':
+      return t('home.orchestration.inbox.budgets.reason.token_budget')
+    case 'cost_budget':
+      return t('home.orchestration.inbox.budgets.reason.cost_budget')
     default:
       return t('home.orchestration.inbox.budgets.reason.auto_turns')
   }

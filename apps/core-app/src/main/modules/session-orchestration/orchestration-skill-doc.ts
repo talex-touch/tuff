@@ -83,7 +83,14 @@ export function generateOrchestrationSkillDoc(options: OrchestrationSkillDocOpti
     '',
     '## 8. Hard Loop Budgets',
     `- Default limits: \`maxHopDepth=${budget.maxHopDepth}\`, \`maxAutoTurnsWithoutHuman=${budget.maxAutoTurnsWithoutHuman}\`, \`maxConcurrentChildren=${budget.maxConcurrentChildren}\`, \`pingPongGuard=${budget.maxPingPongTurns}\` empty A<->B turns.`,
-    '- Exceeding auto-turn or ping-pong limits pauses automation and routes a `budget_escalation` card to the Human Inbox until the human explicitly extends the budget.',
+    '- Exceeding auto-turn, token, cost, or ping-pong limits pauses automation and routes a `budget_escalation` card to the Human Inbox until the human explicitly extends the budget.',
+    '',
+    '## 9. Extended Orchestration v2 Controls (L001–L026)',
+    '- Queue & Turn Controls: `tuff_session_queue` (`list/read/edit/cancel/reorder/promote_to_steer`), `tuff_session_interrupt`, `tuff_workflow_stop`, `tuff_session_organize` (`pin/snooze/settle/archive/mark_unread`), `tuff_session_update`, `tuff_session_send_attachments`, `tuff_threads_create`.',
+    '- Worktree Lifecycle: `tuff_worktree_status`, `tuff_worktree_list`, `tuff_worktree_merge` (`ff-only/squash/merge/cherry-pick` with conflict preflight & clean revert).',
+    '- Schedules & Event Loops: `tuff_schedule_upsert`, `tuff_schedule_list`, `tuff_schedule_delete`, `tuff_schedule_run_now` (SQLite single next-fire timer; HMAC/filter/replay webhooks).',
+    '- HITL & Output Contracts: `tuff_send_to_user` (verbatim mid-turn progress), `tuff_pending_request` (strictly `human_question` only; never exposes approvals), durable SQLite `outputSchema` validation.',
+    '- Projects & Federated Environments: `tuff_project_{read,create,clone,update,delete}` (never deletes disk files) and `tuff_environment_{read,links,link,unlink,preferences}` (A2A federation with host-card pairing and `local-secret` token encryption).',
     ''
   ].join('\n')
 }

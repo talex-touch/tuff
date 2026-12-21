@@ -6,27 +6,57 @@ import type {
   OrchestrationAnswerInboxQuestionRequest,
   OrchestrationBudgetPolicy,
   OrchestrationCancelTaskRequest,
+  OrchestrationCreateThreadsRequest,
+  OrchestrationEnvironmentLinkRequest,
+  OrchestrationEnvironmentLinksRequest,
+  OrchestrationEnvironmentPreferencesUpdateRequest,
+  OrchestrationEnvironmentReadRequest,
+  OrchestrationEnvironmentUnlinkRequest,
   OrchestrationExtendBudgetRequest,
   OrchestrationGetCapabilitiesRequest,
   OrchestrationGetWorktreeDiffRequest,
+  OrchestrationInterruptSessionRequest,
   OrchestrationListBoardRequest,
   OrchestrationListInboxRequest,
   OrchestrationListSessionsRequest,
+  OrchestrationOrganizeSessionRequest,
+  OrchestrationPendingRequestInput,
+  OrchestrationProjectCloneRequest,
+  OrchestrationProjectCreateRequest,
+  OrchestrationProjectDeleteRequest,
+  OrchestrationProjectReadRequest,
+  OrchestrationProjectUpdateRequest,
+  OrchestrationQueueRequest,
   OrchestrationReadArtifactRequest,
+  OrchestrationReclaimFromTerminalRequest,
   OrchestrationResolvePermissionApprovalRequest,
+  OrchestrationScheduleDeleteRequest,
+  OrchestrationScheduleListRequest,
+  OrchestrationScheduleRunNowRequest,
+  OrchestrationScheduleUpsertRequest,
+  OrchestrationSendAttachmentsRequest,
   OrchestrationSendSessionRequest,
+  OrchestrationSendToUserRequest,
   OrchestrationSpawnSessionRequest,
+  OrchestrationStopWorkflowRequest,
   OrchestrationTaskUpdatedPayload,
   OrchestrationTransferSessionRequest,
   OrchestrationUpdateBoardRequest,
-  OrchestrationWithdrawInboxQuestionRequest
+  OrchestrationUpdateSessionRequest,
+  OrchestrationWithdrawInboxQuestionRequest,
+  OrchestrationWorktreeListRequest,
+  OrchestrationWorktreeMergeRequest,
+  OrchestrationWorktreeStatusRequest
 } from '@talex-touch/utils/types/session-orchestration'
 import { StorageList } from '@talex-touch/utils'
 import {
   DEFAULT_SESSION_ORCHESTRATION_SETTINGS,
   normalizeSessionOrchestrationSettings
 } from '@talex-touch/utils/common/storage/entity/app-settings'
-import { SessionOrchestrationEvents } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
+import {
+  SessionOrchestrationEvents,
+  SessionOrchestrationV2Events
+} from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import { isSessionOrchestrationEnabled } from '../../../shared/beta-features'
 import type { TalexEvents } from '../../core/eventbus/touch-event'
 import { resolveMainRuntime } from '../../core/runtime-accessor'
@@ -45,6 +75,11 @@ import {
   systemOrchestrationClock,
   type OrchestrationClock
 } from './errors'
+import { ProjectLifecycleService } from '../project/project-lifecycle-service'
+import {
+  EnvironmentFederationService,
+  type EnvironmentSecureStoreAdapter
+} from './environment-federation-service'
 import { HumanInboxService } from './human-inbox-service'
 import { OrchestrationSchedulerService } from './orchestration-scheduler'
 import { generateOrchestrationSkillDoc } from './orchestration-skill-doc'
@@ -62,6 +97,7 @@ import { WebhookTriggerService } from './webhook-trigger-service'
 
 export * from './artifact-store'
 export * from './budget-guard'
+export * from './environment-federation-service'
 export * from './errors'
 export * from './human-inbox-service'
 export * from './orchestration-scheduler'
@@ -121,6 +157,8 @@ export interface SessionOrchestrationModuleDeps {
   autoWire?: boolean
   /** Optional custom runtime wiring function (used for testing retry & fail-closed readiness). */
   wireRuntime?: (module: SessionOrchestrationModule) => Promise<{ dispose: () => void }>
+  /** Optional encrypted secure-store override for L026 environment tokens. */
+  environmentSecureStore?: EnvironmentSecureStoreAdapter
 }
 
 /**
@@ -169,8 +207,11 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   readonly taskDag: TaskDagEngine
   readonly scheduler: OrchestrationSchedulerService
   readonly webhookService: WebhookTriggerService
+  readonly projectLifecycle: ProjectLifecycleService
+  readonly environmentFederation: EnvironmentFederationService
 
   private disposers: Array<() => void> = []
+  private v2Disposers: Array<() => void> = []
   private readonly taskUpdatedListeners = new Set<
     (payload: OrchestrationTaskUpdatedPayload) => void
   >()
@@ -293,6 +334,20 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       getSecrets
     })
 
+    this.projectLifecycle = new ProjectLifecycleService({
+      getDb: () => this.store.getDatabase(),
+      scheduleWrite: (label, op) => this.store.runScheduledWrite(label, op),
+      clock,
+      getSecrets
+    })
+
+    this.environmentFederation = new EnvironmentFederationService({
+      getDb: () => this.store.getDatabase(),
+      scheduleWrite: (label, op) => this.store.runScheduledWrite(label, op),
+      secureStore: deps.environmentSecureStore,
+      clock
+    })
+
     this.wireInternalHooks()
   }
 
@@ -352,6 +407,9 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
       },
       onBoardUpdated: (payload) => {
         this.broadcastPush(SessionOrchestrationEvents.push.boardUpdated, payload)
+      },
+      onUserMessage: (payload) => {
+        this.broadcastPush(SessionOrchestrationV2Events.push.userMessage, payload)
       }
     })
 
@@ -944,6 +1002,215 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
   }
 
   /**
+   * Registers the extended v2 Host-only Session Orchestration RPC channels (`SessionOrchestrationV2Events`)
+   * separately from `onInit` so the 15-handler v1 acceptance invariant remains strictly preserved.
+   */
+  registerV2TransportHandlers(transport: SessionOrchestrationTransport): () => void {
+    for (const dispose of this.v2Disposers) dispose()
+    this.v2Disposers = []
+
+    const host = createHostHumanCaller()
+    this.v2Disposers.push(
+      transport.on(SessionOrchestrationV2Events.queue, (async (
+        payload: OrchestrationQueueRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.queueSession(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.createThreads, (async (
+        payload: OrchestrationCreateThreadsRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        await this.ensureRuntimeReady()
+        return await this.sessionBus.createThreads(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.interruptSession, (async (
+        payload: OrchestrationInterruptSessionRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.interruptSession(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.stopWorkflow, (async (
+        payload: OrchestrationStopWorkflowRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.stopWorkflow(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.organizeSession, (async (
+        payload: OrchestrationOrganizeSessionRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.organizeSession(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.updateSession, (async (
+        payload: OrchestrationUpdateSessionRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.updateSession(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.sendAttachments, (async (
+        payload: OrchestrationSendAttachmentsRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        await this.ensureRuntimeReady()
+        return await this.sessionBus.sendAttachments(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.worktreeStatus, (async (
+        payload: OrchestrationWorktreeStatusRequest | void,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.worktreeStatus(host, payload ?? undefined)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.worktreeList, (async (
+        payload: OrchestrationWorktreeListRequest | void,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.worktreeList(host, payload ?? undefined)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.worktreeMerge, (async (
+        payload: OrchestrationWorktreeMergeRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.mergeWorktree(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.reclaimFromTerminal, (async (
+        payload: OrchestrationReclaimFromTerminalRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.reclaimFromTerminal(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.listSchedules, (async (
+        payload: OrchestrationScheduleListRequest | void,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.scheduler.listSchedules(host, payload ?? undefined)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.upsertSchedule, (async (
+        payload: OrchestrationScheduleUpsertRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.scheduler.upsertSchedule(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.deleteSchedule, (async (
+        payload: OrchestrationScheduleDeleteRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.scheduler.deleteSchedule(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.runScheduleNow, (async (
+        payload: OrchestrationScheduleRunNowRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.scheduler.runScheduleNow(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.sendToUser, (async (
+        payload: OrchestrationSendToUserRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.sessionBus.sendToUser(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.pendingRequest, (async (
+        payload: OrchestrationPendingRequestInput,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.humanInbox.handlePendingRequest(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.readProject, (async (
+        payload: OrchestrationProjectReadRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.projectLifecycle.readProject(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.createProject, (async (
+        payload: OrchestrationProjectCreateRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.projectLifecycle.createProject(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.cloneProject, (async (
+        payload: OrchestrationProjectCloneRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.projectLifecycle.cloneProject(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.updateProject, (async (
+        payload: OrchestrationProjectUpdateRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.projectLifecycle.updateProject(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.deleteProject, (async (
+        payload: OrchestrationProjectDeleteRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.projectLifecycle.deleteProject(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.readEnvironment, (async (
+        payload: OrchestrationEnvironmentReadRequest | void,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.environmentFederation.readEnvironment(host, payload ?? undefined)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.listEnvironments, (async (
+        payload: OrchestrationEnvironmentLinksRequest | void,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.environmentFederation.listEnvironments(host, payload ?? undefined)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.linkEnvironment, (async (
+        payload: OrchestrationEnvironmentLinkRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.environmentFederation.linkEnvironment(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.unlinkEnvironment, (async (
+        payload: OrchestrationEnvironmentUnlinkRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.environmentFederation.unlinkEnvironment(host, payload)
+      }) as never),
+      transport.on(SessionOrchestrationV2Events.updateEnvironmentPreferences, (async (
+        payload: OrchestrationEnvironmentPreferencesUpdateRequest,
+        context: HandlerContext
+      ) => {
+        assertHostOwned(context)
+        return await this.environmentFederation.updateEnvironmentPreferences(host, payload)
+      }) as never)
+    )
+
+    return () => {
+      for (const dispose of this.v2Disposers) dispose()
+      this.v2Disposers = []
+    }
+  }
+
+  /**
    * Non-blocking module init: ZERO serial `await` on startup critical path.
    * Deferred expired-artifact maintenance runs asynchronously only when enabled and not idle-paused.
    */
@@ -985,6 +1252,8 @@ export class SessionOrchestrationModule extends BaseModule<TalexEvents> {
     this.taskUpdatedListeners.clear()
     for (const dispose of this.disposers) dispose()
     this.disposers = []
+    for (const dispose of this.v2Disposers) dispose()
+    this.v2Disposers = []
     this.transport = null
     return this.budgetPersistQueue
   }

@@ -997,6 +997,34 @@ export function wireSessionOrchestrationRuntime(
     revokeSessionToken(sessionId: string): void {
       aiOrchestrator.revokeSessionOrchestrationEndpoint?.(sessionId)
       mcpHost.revokeOrchestrationSessionTokens(sessionId)
+    },
+
+    async getProjectConfig(projectId: string) {
+      return await sessionOrchestration.projectLifecycle.getProjectConfigById(projectId)
+    },
+
+    async getDefaultStartFromOrigin(environmentId?: string) {
+      return await sessionOrchestration.environmentFederation.getDefaultStartFromOrigin(
+        environmentId
+      )
+    },
+
+    async inspectWorktreeStatus(worktreeId: string) {
+      try {
+        const st = await worktreeManager.inspectWorktree(worktreeId)
+        const lease = worktreeManager.getLease(worktreeId)
+        return {
+          worktreeId: st.worktreeId,
+          worktreePath: st.worktreePath,
+          branch: st.branchName,
+          projectRoot: lease?.repoRoot ?? null,
+          dirty: st.dirty,
+          ahead: 0,
+          behind: 0
+        }
+      } catch {
+        return null
+      }
     }
   }
 
@@ -1242,6 +1270,161 @@ export function wireSessionOrchestrationRuntime(
 
     getOrchestrationGuide: () => {
       return sessionOrchestration.getGuideDoc()
+    },
+
+    // Extended Orchestration v2 MCP Dispatcher Methods (L001–L026)
+    queueSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.queueSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    createThreads: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.createThreads(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    interruptSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.interruptSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    stopWorkflow: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.stopWorkflow(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    organizeSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.organizeSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    updateSession: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.updateSession(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    sendAttachments: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.sendAttachments(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    worktreeStatus: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.worktreeStatus(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    worktreeList: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.worktreeList(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    worktreeMerge: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.mergeWorktree(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    upsertSchedule: async (caller, input) => {
+      return await sessionOrchestration.scheduler.upsertSchedule(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    listSchedules: async (caller, input) => {
+      return await sessionOrchestration.scheduler.listSchedules(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    deleteSchedule: async (caller, input) => {
+      return await sessionOrchestration.scheduler.deleteSchedule(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    runScheduleNow: async (caller, input) => {
+      return await sessionOrchestration.scheduler.runScheduleNow(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    sendToUser: async (caller, input) => {
+      return await sessionOrchestration.sessionBus.sendToUser(toSessionCallerContext(caller), input)
+    },
+    pendingRequest: async (caller, input) => {
+      return await sessionOrchestration.humanInbox.handlePendingRequest(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    readProject: async (caller, input) => {
+      return await sessionOrchestration.projectLifecycle.readProject(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    createProject: async (caller, input) => {
+      return await sessionOrchestration.projectLifecycle.createProject(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    cloneProject: async (caller, input) => {
+      return await sessionOrchestration.projectLifecycle.cloneProject(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    updateProject: async (caller, input) => {
+      return await sessionOrchestration.projectLifecycle.updateProject(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    deleteProject: async (caller, input) => {
+      return await sessionOrchestration.projectLifecycle.deleteProject(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    readEnvironment: async (caller, input) => {
+      return await sessionOrchestration.environmentFederation.readEnvironment(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    listEnvironments: async (caller, input) => {
+      return await sessionOrchestration.environmentFederation.listEnvironments(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    linkEnvironment: async (caller, input) => {
+      return await sessionOrchestration.environmentFederation.linkEnvironment(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    unlinkEnvironment: async (caller, input) => {
+      return await sessionOrchestration.environmentFederation.unlinkEnvironment(
+        toSessionCallerContext(caller),
+        input
+      )
+    },
+    updateEnvironmentPreferences: async (caller, input) => {
+      return await sessionOrchestration.environmentFederation.updateEnvironmentPreferences(
+        toSessionCallerContext(caller),
+        input
+      )
     }
   }
 
@@ -1648,7 +1831,14 @@ export async function wireDefaultSessionOrchestrationRuntime(
       .reconcileOnStartup({
         getRunRecord: (runId) => aiOrchestratorStore.getOrchestratorRun(runId),
         isLiveConfirmation: (confirmationId) =>
-          toolGatewayModule.hasPendingConfirmation(confirmationId)
+          toolGatewayModule.hasPendingConfirmation(confirmationId),
+        reapOrphanWorktrees: async (opts) => {
+          const reaped = await gitWorktreeManager.reapOrphans(opts)
+          return {
+            removedPaths: reaped.reapedIds,
+            preservedDirtyPaths: reaped.skippedDirtyIds
+          }
+        }
       })
       .catch((error) => {
         wiringLog.warn('Session orchestration startup reconciliation failed', {

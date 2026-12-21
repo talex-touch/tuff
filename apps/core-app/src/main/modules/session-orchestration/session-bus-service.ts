@@ -54,6 +54,8 @@ import {
   type OrchestrationSendMode,
   type OrchestrationSendSessionRequest,
   type OrchestrationSendSessionResult,
+  type OrchestrationSendToUserRequest,
+  type OrchestrationSendToUserResult,
   type OrchestrationSessionRole,
   type OrchestrationSessionState,
   type OrchestrationSessionSummary,
@@ -68,6 +70,7 @@ import {
   type OrchestrationTransferSessionResult,
   type OrchestrationUpdateSessionRequest,
   type OrchestrationUpdateSessionResult,
+  type OrchestrationUserMessagePayload,
   type OrchestrationWaitSessionRequest,
   type OrchestrationWaitSessionResult,
   type OrchestrationUpdateBoardRequest,
@@ -314,6 +317,7 @@ export interface SessionExecutionAdapter {
 export interface SessionBusHooks {
   onSessionUpdated?: (payload: OrchestrationSessionUpdatedPayload) => void
   onBoardUpdated?: (payload: OrchestrationBoardUpdatedPayload) => void
+  onUserMessage?: (payload: OrchestrationUserMessagePayload) => void
 }
 
 export interface SessionBusServiceOptions {
@@ -1241,14 +1245,78 @@ export class SessionBusService {
     taskId: string | null = null,
     runId: string | null = null
   ): void {
+    const normalizedRunId = runId?.trim() || null
     this.latestSessionOutput.delete(sessionId)
     this.pendingOutputSchemas.set(sessionId, {
       schema,
       taskId,
-      runId: runId?.trim() || null,
+      runId: normalizedRunId,
       submittedOutput: null,
       accepted: false
     })
+    // L024: Durably persist output contract in SQLite so retries & waitSession survive restarts.
+    void this.store
+      .upsertOutputContract({
+        sessionId,
+        runId: normalizedRunId,
+        taskId,
+        schema,
+        accepted: false
+      })
+      .catch(() => undefined)
+  }
+
+  /**
+   * L024: Awaits SQLite durability for an expected output schema contract.
+   */
+  async registerExpectedOutputSchemaDurable(
+    sessionId: string,
+    schema: Record<string, unknown>,
+    taskId: string | null = null,
+    runId: string | null = null
+  ): Promise<void> {
+    const normalizedRunId = runId?.trim() || null
+    this.latestSessionOutput.delete(sessionId)
+    this.pendingOutputSchemas.set(sessionId, {
+      schema,
+      taskId,
+      runId: normalizedRunId,
+      submittedOutput: null,
+      accepted: false
+    })
+    await this.store.upsertOutputContract({
+      sessionId,
+      runId: normalizedRunId,
+      taskId,
+      schema,
+      accepted: false
+    })
+  }
+
+  /**
+   * L024: Hydrates accepted submitted output from SQLite `orchestration_output_contracts`
+   * when the in-memory hot cache misses (e.g. after cold process restart).
+   */
+  async getSubmittedOutputForSessionDurable(
+    sessionId: string,
+    runId?: string | null
+  ): Promise<{ accepted: boolean; output: unknown | null } | null> {
+    const cached = this.getSubmittedOutputForSession(sessionId, runId)
+    if (cached?.accepted) return cached
+    const contract = await this.store.getLatestOutputContract(sessionId, runId).catch(() => null)
+    if (!contract || !contract.accepted) return cached
+    this.latestSessionOutput.set(sessionId, {
+      runId: contract.runId,
+      output: contract.submitted
+    })
+    if (contract.runId) {
+      this.rememberRunOwner(contract.runId, sessionId)
+      rememberBounded(this.acceptedOutputByRunId, contract.runId, {
+        sessionId,
+        output: contract.submitted
+      })
+    }
+    return { accepted: true, output: contract.submitted }
   }
 
   clearExpectedOutputSchema(sessionId: string): void {
@@ -3279,7 +3347,8 @@ export class SessionBusService {
       throwIfAborted()
       if (
         request.untilOutput &&
-        this.getSubmittedOutputForSession(sessionId, explicitRunId)?.accepted
+        (await awaitWithAbort(this.getSubmittedOutputForSessionDurable(sessionId, explicitRunId)))
+          ?.accepted
       ) {
         return false
       }
@@ -3355,7 +3424,9 @@ export class SessionBusService {
     const latestSummary = await awaitWithAbort(this.buildSessionSummary(latest))
     const effectiveState = latestSummary.state
     const waitingHuman = effectiveState === 'waiting_human'
-    const output = this.getSubmittedOutputForSession(sessionId, explicitRunId)
+    const output = await awaitWithAbort(
+      this.getSubmittedOutputForSessionDurable(sessionId, explicitRunId)
+    )
     const settled = !waitingHuman && (!active || Boolean(request.untilOutput && output?.accepted))
     const reportedRunId = explicitRunId ?? latest.activeRunId ?? observedRunId
     const adapterSummary = this.adapter.getLatestAssistantSummary
@@ -3722,7 +3793,7 @@ export class SessionBusService {
         statuses: ['dispatched', 'waiting_human'],
         limit: 1
       })
-      this.registerExpectedOutputSchema(
+      await this.registerExpectedOutputSchemaDurable(
         target.sessionId,
         request.outputSchema,
         activeTasks[0]?.id ?? null
@@ -3821,9 +3892,10 @@ export class SessionBusService {
   }
 
   /**
-   * Validates structured JSON output against the active session/task `outputSchema`.
-   * Returns `{ accepted: false, validationErrors }` with exact field paths on mismatch so the
-   * model can retry without erroneously marking the task completed.
+   * L024: Validates structured JSON output (object OR JSON string <= 200,000 chars) against the
+   * durable SQLite `orchestration_output_contracts` / task `outputSchema`.
+   * Returns `{ accepted: false, validationErrors }` with exact JSON Pointer paths on mismatch
+   * WITHOUT destroying the active contract so retry works across turns and cold restarts.
    */
   async submitOutput(
     caller: OrchestrationCallerContext,
@@ -3840,6 +3912,20 @@ export class SessionBusService {
     const pending = this.pendingOutputSchemas.get(sessionId)
     let schema = pending?.schema ?? null
     let taskId = pending?.taskId ?? null
+    let contractId: string | undefined
+    let contractRunId: string | null = pending?.runId ?? null
+
+    if (!schema) {
+      const durable = await this.store
+        .getLatestOutputContract(sessionId, caller.runId?.trim() || null)
+        .catch(() => null)
+      if (durable?.schema && Object.keys(durable.schema).length > 0) {
+        schema = durable.schema
+        taskId = durable.taskId ?? taskId
+        contractId = durable.id
+        contractRunId = durable.runId ?? contractRunId
+      }
+    }
 
     if (!schema) {
       const tasks = await this.store.listTasks({
@@ -3861,7 +3947,36 @@ export class SessionBusService {
       )
     }
 
-    const validationErrors = validateJsonSchema(schema, request.json)
+    // L024: Accept either a parsed JS value or a serialized JSON string (<= 200,000 chars).
+    let parsedValue: unknown = request.json
+    if (typeof request.json === 'string') {
+      if (request.json.length > 200_000) {
+        return {
+          accepted: false,
+          validationErrors: [
+            {
+              path: '$',
+              message: `Structured output JSON string exceeds 200,000 character limit (received ${request.json.length})`
+            }
+          ]
+        }
+      }
+      try {
+        parsedValue = JSON.parse(request.json)
+      } catch (error) {
+        return {
+          accepted: false,
+          validationErrors: [
+            {
+              path: '$',
+              message: `Invalid JSON string: ${error instanceof Error ? error.message : String(error)}`
+            }
+          ]
+        }
+      }
+    }
+
+    const validationErrors = validateJsonSchema(schema, parsedValue)
     if (validationErrors.length > 0) {
       return {
         accepted: false,
@@ -3869,24 +3984,34 @@ export class SessionBusService {
       }
     }
 
-    // Persist task output BEFORE publishing in-memory acceptance or waking waiters so a
-    // persistence failure never leaks unpersisted output to `waitSession({ untilOutput: true })`.
-    if (taskId) {
-      await this.store.updateTask(taskId, {
-        structuredOutput: request.json
-      })
-    }
-
     const currentPending = this.pendingOutputSchemas.get(sessionId)
     const effectiveRunId =
       caller.runId?.trim() ||
       currentPending?.runId ||
-      pending?.runId ||
+      contractRunId ||
       (await this.store.getSessionRecord(sessionId))?.activeRunId ||
       null
 
+    // Persist durable output contract + task output BEFORE publishing in-memory acceptance or
+    // waking waiters so `waitSession({ untilOutput: true })` survives cold restarts.
+    await this.store.upsertOutputContract({
+      ...(contractId ? { id: contractId } : {}),
+      sessionId,
+      runId: effectiveRunId,
+      taskId,
+      schema,
+      submitted: parsedValue,
+      accepted: true
+    })
+
+    if (taskId) {
+      await this.store.updateTask(taskId, {
+        structuredOutput: parsedValue
+      })
+    }
+
     if (currentPending) {
-      currentPending.submittedOutput = request.json
+      currentPending.submittedOutput = parsedValue
       currentPending.accepted = true
       if (effectiveRunId) currentPending.runId = effectiveRunId
     } else {
@@ -3894,26 +4019,95 @@ export class SessionBusService {
         schema,
         taskId,
         runId: effectiveRunId,
-        submittedOutput: request.json,
+        submittedOutput: parsedValue,
         accepted: true
       })
     }
 
     this.latestSessionOutput.set(sessionId, {
       runId: effectiveRunId,
-      output: request.json
+      output: parsedValue
     })
     if (effectiveRunId) {
       this.rememberRunOwner(effectiveRunId, sessionId)
       rememberBounded(this.acceptedOutputByRunId, effectiveRunId, {
         sessionId,
-        output: request.json
+        output: parsedValue
       })
     }
 
     for (const wake of this.waiters) wake()
 
     return { accepted: true }
+  }
+
+  /**
+   * L023: Delivers a verbatim, redacted mid-turn progress message directly to the Host UI user
+   * without ending the active turn or altering session state.
+   */
+  async sendToUser(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSendToUserRequest
+  ): Promise<OrchestrationSendToUserResult> {
+    const sessionId = caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        'sendToUser requires an authenticated caller sessionId'
+      )
+    }
+
+    const rawMessage = typeof request.message === 'string' ? request.message.trim() : ''
+    if (!rawMessage) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sendToUser message must be non-empty'
+      )
+    }
+    if (rawMessage.length > 4_000) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `sendToUser message exceeds 4,000 character limit (received ${rawMessage.length})`
+      )
+    }
+
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+
+    const scrub = redactOrchestrationText(rawMessage, this.getSecrets())
+    const deliveredAt = this.clock.now()
+    const appended = await this.store.appendConversationMessage(sessionId, {
+      role: 'assistant',
+      content: scrub.text,
+      status: 'complete',
+      meta: {
+        orchestrationVerbatimUserMessage: true,
+        deliveredAt
+      }
+    })
+
+    try {
+      this.hooks.onUserMessage?.({
+        sessionId,
+        messageId: appended.id,
+        message: scrub.text,
+        deliveredAt
+      })
+    } catch {
+      // Broadcast errors must not derail the active turn.
+    }
+
+    return {
+      sessionId,
+      messageId: appended.id,
+      deliveredAt,
+      redacted: scrub.redacted
+    }
   }
 
   async transferSession(
