@@ -44,5 +44,41 @@
       "quotaCritical95": "配额即将耗尽（已用 95%）",
       "quotaExceeded": "配额已超限"
     }
+  },
+  "settings": {
+    "diagnostics": {
+      "agentHarness": {
+        "title": "Agent Harness 性能遥测",
+        "description": "零 PII 的单轮瀑布耗时、缓存命中率、热池效率与瓶颈告警诊断。",
+        "refresh": "刷新",
+        "exportNdjson": "导出脱敏 NDJSON",
+        "exportSuccess": "已导出 {count} 条脱敏轮次轨迹。",
+        "exportFailed": "导出轮次轨迹失败：{reason}",
+        "loadFailed": "加载性能诊断数据失败：{reason}",
+        "alertsHeader": "检测到 {count} 项瓶颈告警",
+        "thresholdLabel": "目标 {target}",
+        "executorFilter": "执行器",
+        "allExecutors": "全部",
+        "recentTurnsTitle": "近期轮次",
+        "emptyTurns": "当前筛选条件下暂无近期 Agent 轮次记录。",
+        "waterfallBarLabel": "轮次各阶段瀑布耗时分布",
+        "metrics": {
+          "interStepGapP95": "步间空隙 (P95)",
+          "multiStepCacheHit": "多步缓存命中率",
+          "warmPoolHit": "热池命中率",
+          "toolErrorRate": "工具错误率",
+          "mainLoopLagP95": "主线程延迟 (P95)"
+        },
+        "table": {
+          "executor": "执行器",
+          "turns": "轮次数",
+          "ttftP95": "首字延迟 (P95)",
+          "interStepGapP95": "步间空隙 (P95)",
+          "cacheHit": "缓存命中",
+          "warmPool": "热池命中",
+          "toolError": "工具错误率"
+        }
+      }
+    }
   }
 }

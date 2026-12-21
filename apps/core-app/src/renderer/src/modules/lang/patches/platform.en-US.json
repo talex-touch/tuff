@@ -44,5 +44,41 @@
       "quotaCritical95": "Quota nearly exhausted (95% used)",
       "quotaExceeded": "Quota limit exceeded"
     }
+  },
+  "settings": {
+    "diagnostics": {
+      "agentHarness": {
+        "title": "Agent Harness Telemetry",
+        "description": "Zero-PII per-turn waterfall latency, cache hit rate, warm-pool efficiency, and bottleneck alerts.",
+        "refresh": "Refresh",
+        "exportNdjson": "Export Anonymized NDJSON",
+        "exportSuccess": "Exported {count} anonymized turn traces.",
+        "exportFailed": "Failed to export turn traces: {reason}",
+        "loadFailed": "Failed to load harness diagnostics: {reason}",
+        "alertsHeader": "{count} active bottleneck alerts",
+        "thresholdLabel": "Target {target}",
+        "executorFilter": "Executor",
+        "allExecutors": "All",
+        "recentTurnsTitle": "Recent Turns",
+        "emptyTurns": "No recent agent turns recorded for this filter.",
+        "waterfallBarLabel": "Turn phase waterfall breakdown",
+        "metrics": {
+          "interStepGapP95": "Inter-Step Gap (P95)",
+          "multiStepCacheHit": "Multi-Step Cache Hit",
+          "warmPoolHit": "Warm Pool Hit Rate",
+          "toolErrorRate": "Tool Error Rate",
+          "mainLoopLagP95": "Main Loop Lag (P95)"
+        },
+        "table": {
+          "executor": "Executor",
+          "turns": "Turns",
+          "ttftP95": "TTFT (P95)",
+          "interStepGapP95": "Inter-Step Gap (P95)",
+          "cacheHit": "Cache Hit",
+          "warmPool": "Warm Pool",
+          "toolError": "Tool Error"
+        }
+      }
+    }
   }
 }

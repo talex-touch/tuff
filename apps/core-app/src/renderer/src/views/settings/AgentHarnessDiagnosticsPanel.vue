@@ -238,12 +238,12 @@ onMounted(() => {
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <TxButton size="sm" variant="outline" :disabled="loading" @click="refresh">
+        <TxButton size="sm" variant="secondary" :disabled="loading" @click="refresh">
           {{ t('settings.diagnostics.agentHarness.refresh') }}
         </TxButton>
         <TxButton
           size="sm"
-          variant="soft"
+          variant="flat"
           :disabled="exporting || !snapshot || snapshot.sampleCount === 0"
           @click="handleExportNdjson"
         >
@@ -322,8 +322,8 @@ onMounted(() => {
         <TxButton
           v-for="exec in executorOptions"
           :key="exec"
-          size="xs"
-          :variant="selectedExecutor === exec ? 'solid' : 'ghost'"
+          size="sm"
+          :variant="selectedExecutor === exec ? 'primary' : 'ghost'"
           @click="selectedExecutor = exec"
         >
           {{ exec === 'all' ? t('settings.diagnostics.agentHarness.allExecutors') : exec }}
