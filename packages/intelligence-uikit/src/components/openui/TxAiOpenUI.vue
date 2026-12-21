@@ -1,7 +1,8 @@
 <script setup lang="ts">
+/* eslint-disable vue/custom-event-name-casing -- kebab-case emits match Vue template conventions (`@ask-fix`, `@state-change`) */
 import type { ActionPlan, ASTNode, ElementNode, EvaluationContext, ParseResult } from '@openuidev/lang-core'
 import type { VNodeChild } from 'vue'
-import type { OpenUIAction } from './context'
+import type { OpenUIAction, OpenUIParseDiagnostic } from './context'
 import { ACTION_STEPS, createStore, createStreamingParser, evaluate } from '@openuidev/lang-core'
 import { computed, defineComponent, h, onBeforeUnmount, onErrorCaptured, provide, ref, shallowRef, toRef, watch } from 'vue'
 import { OPENUI_CONTEXT } from './context'
@@ -14,10 +15,15 @@ const props = withDefaults(defineProps<{
   streaming?: boolean
   labels?: Record<string, string>
   allowRemoteImages?: boolean
+  initialState?: Record<string, unknown>
   resolveImage?: (query: string) => Promise<string | null>
-}>(), { streaming: false, labels: () => ({}), allowRemoteImages: false })
+}>(), { streaming: false, labels: () => ({}), allowRemoteImages: false, initialState: undefined })
 
-const emit = defineEmits<{ action: [event: OpenUIAction] }>()
+const emit = defineEmits<{
+  'action': [event: OpenUIAction]
+  'ask-fix': [payload: { error: string; content: string; diagnostics: OpenUIParseDiagnostic[] }]
+  'state-change': [state: Record<string, unknown>]
+}>()
 const sessionRemoteImagesAllowed = ref(false)
 const effectiveAllowRemoteImages = computed(() => props.allowRemoteImages || sessionRemoteImagesAllowed.value)
 
@@ -27,6 +33,7 @@ const store = createStore()
 const stateBridge = createReactiveStoreBridge(store)
 const result = shallowRef<ParseResult | null>(null)
 const error = ref('')
+const parseDiagnostics = ref<OpenUIParseDiagnostic[]>([])
 
 const functions: NonNullable<EvaluationContext['functions']> = {}
 for (const [name, definition] of Object.entries(library.functions)) {
@@ -159,10 +166,32 @@ function renderNode(node: unknown, path = 'root'): VNodeChild {
   })
 }
 
+function writeTrackedState(name: string, value: unknown, options?: { pristine?: boolean }) {
+  stateBridge.set(name, value, options)
+  const snapshot: Record<string, unknown> = {}
+  const declared = result.value?.stateDeclarations ?? {}
+  for (const key of Object.keys(declared)) {
+    snapshot[key] = store.get(key)
+  }
+  snapshot[name] = store.get(name)
+  emit('state-change', snapshot)
+}
+
+function handleAskFix() {
+  const details = parseDiagnostics.value.length > 0
+    ? parseDiagnostics.value.map(d => `[${d.code}] ${d.message}`).join('\n')
+    : (error.value || 'OpenUI render failure')
+  emit('ask-fix', {
+    error: details,
+    content: props.content,
+    diagnostics: [...parseDiagnostics.value],
+  })
+}
+
 provide(OPENUI_CONTEXT, {
   store,
   readState: name => stateBridge.get(name),
-  writeState: (name, value, options) => stateBridge.set(name, value, options),
+  writeState: writeTrackedState,
   evaluateProps,
   renderNode,
   streaming: toRef(props, 'streaming'),
@@ -180,17 +209,45 @@ provide(OPENUI_CONTEXT, {
 
 watch(() => [props.content, props.streaming] as const, ([content, streaming]) => {
   error.value = ''
+  parseDiagnostics.value = []
   try {
     const parsed = parser.set(content, !streaming)
-    stateBridge.initialize(parsed.stateDeclarations, {})
+    stateBridge.initialize(parsed.stateDeclarations, props.initialState ?? {})
     result.value = parsed
-    if (!streaming && (parsed.meta.errors.length || parsed.meta.incomplete || parsed.meta.unresolved.length))
+    if (!streaming && (parsed.meta.errors.length || parsed.meta.incomplete || parsed.meta.unresolved.length)) {
+      const diags: OpenUIParseDiagnostic[] = []
+      for (const errItem of parsed.meta.errors) {
+        const message = typeof errItem === 'string'
+          ? errItem
+          : (errItem && typeof errItem === 'object' && 'message' in errItem ? String(errItem.message) : String(errItem))
+        const line = errItem && typeof errItem === 'object' && 'line' in errItem && typeof errItem.line === 'number'
+          ? errItem.line
+          : undefined
+        diags.push({ code: 'parse_error', message, ...(line !== undefined ? { line } : {}) })
+      }
+      if (parsed.meta.unresolved.length > 0) {
+        diags.push({
+          code: 'unresolved_symbol',
+          message: `Unresolved references: ${parsed.meta.unresolved.join(', ')}`,
+        })
+      }
+      if (parsed.meta.incomplete) {
+        diags.push({
+          code: 'truncated_stream',
+          message: 'OpenUI program appears truncated before completion.',
+        })
+      }
+      parseDiagnostics.value = diags
       notice(props.labels.parseError ?? 'Some parts of this answer could not be rendered.')
+    }
   }
-  catch {
+  catch (caught) {
     result.value = null
-    if (!streaming)
+    if (!streaming) {
+      const msg = caught instanceof Error ? caught.message : String(caught)
+      parseDiagnostics.value = [{ code: 'parse_exception', message: msg }]
       notice(props.labels.parseError ?? 'This answer could not be rendered.')
+    }
   }
 }, { immediate: true })
 
@@ -201,7 +258,9 @@ const Tree = defineComponent({
   setup: () => () => renderNode(root.value),
 })
 
-onErrorCaptured(() => {
+onErrorCaptured((caught) => {
+  const msg = caught instanceof Error ? caught.message : String(caught)
+  parseDiagnostics.value = [...parseDiagnostics.value, { code: 'render_error', message: msg }]
   notice(props.labels.renderError ?? 'Some parts of this answer could not be rendered.')
   return false
 })
@@ -214,8 +273,24 @@ onBeforeUnmount(() => {
 <template>
   <div class="tx-ai-openui" :aria-busy="streaming">
     <Tree />
-    <p v-if="error" class="tx-ai-openui__notice" role="status" aria-live="polite">
-      {{ error }}
-    </p>
+    <div v-if="error" class="tx-ai-openui__notice-bar">
+      <p class="tx-ai-openui__notice" role="status" aria-live="polite">
+        {{ error }}
+      </p>
+      <ul v-if="parseDiagnostics.length > 0 && !streaming" class="tx-ai-openui__diagnostics" data-testid="openui-diagnostics">
+        <li v-for="(diag, idx) in parseDiagnostics.slice(0, 4)" :key="idx">
+          <code>[{{ diag.code }}]</code> {{ diag.message }}
+        </li>
+      </ul>
+      <button
+        v-if="!streaming && content.trim().length > 0"
+        type="button"
+        class="tx-ai-openui__image-btn"
+        data-testid="openui-ask-fix"
+        @click="handleAskFix"
+      >
+        {{ labels.askFix ?? 'Ask AI to fix' }}
+      </button>
+    </div>
   </div>
 </template>
