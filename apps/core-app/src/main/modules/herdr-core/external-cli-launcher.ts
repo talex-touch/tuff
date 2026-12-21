@@ -79,6 +79,9 @@ export interface ExternalCliLaunchSpec {
   readonly displayName: string
   readonly lookup: CliExecutableLookup
   readonly buildResumeArgs?: (nativeSessionId: string) => string[]
+  /** Version-gated resume flags for CLIs that added native resume in newer releases (L014). */
+  readonly minResumeVersion?: string
+  readonly buildVersionedResumeArgs?: (nativeSessionId: string) => string[]
 }
 
 /**
@@ -134,21 +137,27 @@ const EXTERNAL_CLI_SPECS: Readonly<Record<HerdrNormalizedExternalCliKind, Extern
       provider: 'opencode',
       command: 'opencode',
       displayName: 'OpenCode',
-      lookup: buildLookupForProvider('opencode')
+      lookup: buildLookupForProvider('opencode'),
+      minResumeVersion: '0.4.0',
+      buildVersionedResumeArgs: (nativeSessionId) => ['--session', nativeSessionId]
     },
     gemini: {
       kind: 'gemini',
       provider: 'gemini',
       command: 'gemini',
       displayName: 'Gemini CLI',
-      lookup: buildLookupForProvider('gemini')
+      lookup: buildLookupForProvider('gemini'),
+      minResumeVersion: '0.2.0',
+      buildVersionedResumeArgs: (nativeSessionId) => ['--resume', nativeSessionId]
     },
     kiro: {
       kind: 'kiro',
       provider: 'kiro',
       command: 'kiro-cli',
       displayName: 'Kiro',
-      lookup: buildLookupForProvider('kiro')
+      lookup: buildLookupForProvider('kiro'),
+      minResumeVersion: '1.0.0',
+      buildVersionedResumeArgs: (nativeSessionId) => ['--resume', nativeSessionId]
     },
     cursor: {
       kind: 'cursor',
@@ -236,10 +245,30 @@ export interface ZeroInterferenceCliArgv {
   nativeSessionId?: string
 }
 
+function compareSemverTuple(actual: string, minimum: string): number {
+  const parse = (raw: string): [number, number, number] | null => {
+    const match = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(raw.trim())
+    if (!match) return null
+    return [
+      Number.parseInt(match[1]!, 10),
+      Number.parseInt(match[2]!, 10),
+      match[3] ? Number.parseInt(match[3], 10) : 0
+    ]
+  }
+  const a = parse(actual)
+  const b = parse(minimum)
+  if (!a || !b) return -1
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! !== b[i]!) return a[i]! - b[i]!
+  }
+  return 0
+}
+
 export function buildZeroInterferenceCliArgv(options: {
   kind: string
   executablePath?: string | null
   nativeSessionId?: string | null
+  cliVersion?: string | null
 }): ZeroInterferenceCliArgv {
   const spec = getExternalCliLaunchSpec(options.kind)
   const nativeSessionId = validateNativeSessionId(options.nativeSessionId)
@@ -247,8 +276,19 @@ export function buildZeroInterferenceCliArgv(options: {
   if (!executable || executable.includes('\0')) {
     throw new Error('HERDR_EXTERNAL_CLI_COMMAND_INVALID')
   }
-  const resumeArgs =
-    nativeSessionId && spec.buildResumeArgs ? spec.buildResumeArgs(nativeSessionId) : []
+  let resumeArgs: string[] = []
+  if (nativeSessionId) {
+    if (spec.buildResumeArgs) {
+      resumeArgs = spec.buildResumeArgs(nativeSessionId)
+    } else if (
+      spec.buildVersionedResumeArgs &&
+      spec.minResumeVersion &&
+      typeof options.cliVersion === 'string' &&
+      compareSemverTuple(options.cliVersion, spec.minResumeVersion) >= 0
+    ) {
+      resumeArgs = spec.buildVersionedResumeArgs(nativeSessionId)
+    }
+  }
   const resumed = resumeArgs.length > 0
   return {
     kind: spec.kind,

@@ -17,6 +17,7 @@ export const DEFAULT_DELTA_HANDOFF_MAX_BYTES = 16 * 1024
 export const DEFAULT_DELTA_OVERHEAD_RESERVE_BYTES = 4608
 export const UNSYNCED_HANDOFF_WATERMARK_SEQ = -1
 export const DEFAULT_HANDOFF_OBJECTIVE_MAX_BYTES = 2 * 1024
+export const DEFAULT_HANDOFF_CONTRACT_MAX_BYTES = 2 * 1024
 export const DEFAULT_HANDOFF_GIT_DIGEST_MAX_BYTES = 4 * 1024
 export const DEFAULT_PORTABLE_TOOL_SUMMARY_MAX_BYTES = 4 * 1024
 export const DEFAULT_DELTA_TOOL_SUMMARY_MAX_BYTES = 3 * 1024
@@ -310,6 +311,25 @@ export interface CliHandoffWindow {
   deltaExceedsBudget: boolean
 }
 
+/**
+ * Priority-preserved structured execution contract carried across mid-session provider handoffs (L015).
+ * Allocated a dedicated 2 KiB redact-before-truncate section BEFORE transcript/tool trimming so
+ * output schema requirements, linked artifacts, active board claims, and plan steps survive switches.
+ */
+export interface HandoffContractEnvelope {
+  activeOutputSchema?: Record<string, unknown> | null
+  linkedArtifactIds?: readonly string[]
+  activeBoardClaims?: ReadonlyArray<{
+    key: string
+    status: string
+    claimRepoBranch?: string | null
+  }>
+  acpPlanEntries?: ReadonlyArray<{
+    content: string
+    status?: string
+  }>
+}
+
 export interface BuildCliHandoffPromptInput {
   mode: Exclude<CliHandoffMode, 'none'>
   /** Full conversation history (used to preserve the original objective in portable mode). */
@@ -322,6 +342,7 @@ export interface BuildCliHandoffPromptInput {
   /** True when re-hydrating a cold session for the SAME CLI runtime (not a cross-CLI switch). */
   isSameRuntimeRecovery?: boolean
   gitStateDigest?: string | null
+  contractEnvelope?: HandoffContractEnvelope | null
   dynamicSecrets?: readonly string[]
   maxBytes?: number
 }
@@ -974,6 +995,72 @@ export function buildCliHandoffPrompt(
         if (boundedObj !== safeObj.text) anyTruncated = true
         sections.push(`Original objective:\n${boundedObj}`)
       }
+    }
+  }
+
+  // 1.5. Priority-preserved Active Execution Contract Envelope (L015, 2 KiB redact-before-truncate).
+  if (input.contractEnvelope) {
+    const contractParts: string[] = []
+    if (input.contractEnvelope.activeOutputSchema) {
+      const safeSchema = sanitizeHandoffText(
+        JSON.stringify(input.contractEnvelope.activeOutputSchema),
+        dynamicSecrets
+      )
+      if (safeSchema.redacted) anyRedacted = true
+      if (safeSchema.text) {
+        contractParts.push(
+          `Required outputSchema (submit via tuff_session_submit_output): ${safeSchema.text}`
+        )
+      }
+    }
+    if (
+      Array.isArray(input.contractEnvelope.linkedArtifactIds) &&
+      input.contractEnvelope.linkedArtifactIds.length > 0
+    ) {
+      const safeIds = input.contractEnvelope.linkedArtifactIds
+        .map((id) => sanitizeHandoffText(id, dynamicSecrets))
+        .map((res) => {
+          if (res.redacted) anyRedacted = true
+          return res.text
+        })
+        .filter(Boolean)
+      if (safeIds.length > 0) {
+        contractParts.push(`Linked artifactIds: ${safeIds.join(', ')}`)
+      }
+    }
+    if (
+      Array.isArray(input.contractEnvelope.activeBoardClaims) &&
+      input.contractEnvelope.activeBoardClaims.length > 0
+    ) {
+      const claimLines = input.contractEnvelope.activeBoardClaims.map((claim) => {
+        const raw = `${claim.key} [${claim.status}]${claim.claimRepoBranch ? ` claim=${claim.claimRepoBranch}` : ''}`
+        const safe = sanitizeHandoffText(raw, dynamicSecrets)
+        if (safe.redacted) anyRedacted = true
+        return safe.text
+      })
+      contractParts.push(`Active board claims: ${claimLines.join('; ')}`)
+    }
+    if (
+      Array.isArray(input.contractEnvelope.acpPlanEntries) &&
+      input.contractEnvelope.acpPlanEntries.length > 0
+    ) {
+      const planLines = input.contractEnvelope.acpPlanEntries.map((entry) => {
+        const raw = `[${entry.status || 'pending'}] ${entry.content}`
+        const safe = sanitizeHandoffText(raw, dynamicSecrets)
+        if (safe.redacted) anyRedacted = true
+        return safe.text
+      })
+      contractParts.push(`Active plan:\n${planLines.join('\n')}`)
+    }
+    if (contractParts.length > 0) {
+      const contractBudget = Math.min(
+        DEFAULT_HANDOFF_CONTRACT_MAX_BYTES,
+        Math.floor(maxBytes * 0.25)
+      )
+      const joined = contractParts.join('\n')
+      const bounded = boundedUtf8Head(joined, contractBudget)
+      if (bounded !== joined) anyTruncated = true
+      sections.push(`Active orchestration contract:\n${bounded}`)
     }
   }
 

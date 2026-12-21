@@ -42,6 +42,8 @@ import {
   type OrchestrationQueueResult,
   type OrchestrationReadSessionRequest,
   type OrchestrationReadSessionResult,
+  type OrchestrationReclaimFromTerminalRequest,
+  type OrchestrationReclaimFromTerminalResult,
   type OrchestrationSearchSessionsResult,
   type OrchestrationSearchSessionsRequest,
   type OrchestrationScheduleCreateRequest,
@@ -288,6 +290,18 @@ export interface SessionExecutionAdapter {
   ) => Promise<{ runId: string; queueId: string }>
   interruptSession?: (sessionId: string, runId: string, reason?: string) => Promise<boolean>
   stopWorkflow?: (sessionId: string, subagentId: string) => Promise<boolean>
+  configureLiveSession?: (options: {
+    sessionId: string
+    interactionMode?: 'default' | 'plan'
+    providerOptions?: Record<string, unknown>
+    providerInstanceId?: string | null
+    permissionCeiling: SessionPermissionLevel
+  }) => Promise<void>
+  reclaimFromTerminal?: (options: { sessionId: string; kind: string; force?: boolean }) => Promise<{
+    reclaimed: boolean
+    importedMessages: number
+    syncedThroughMessageSeq: number | null
+  }>
   generateTitle?: (sessionId: string, seedMessages: readonly string[]) => Promise<string | null>
   cloneAttachmentsToSession?: (
     targetSessionId: string,
@@ -738,6 +752,66 @@ export function validateExplicitExecutorProfile(
  * Enforces strict monotonic permission ceiling (`read-only < review < workspace-write < full`).
  * Fail-closed with `PERMISSION_ESCALATION_FORBIDDEN` whenever `requested > callerCeiling`.
  */
+const PRIVILEGED_PROVIDER_OPTION_KEYS = new Set([
+  'dangerouslyskippermissions',
+  'dangerously_skip_permissions',
+  'skippermissions',
+  'bypasspermissions',
+  'unsafe',
+  'sandboxmode',
+  'sandbox_mode',
+  'approvalpolicy',
+  'approval_policy',
+  'permissionmode',
+  'permission_mode'
+])
+
+/**
+ * Prevents `providerOptions` from bypassing a session's monotonic `permissionCeiling` (L012).
+ */
+export function assertProviderOptionsWithinCeiling(
+  providerOptions: Record<string, unknown>,
+  permissionCeiling: SessionPermissionLevel
+): void {
+  for (const [rawKey, value] of Object.entries(providerOptions)) {
+    const key = rawKey.trim().toLowerCase()
+    if (!PRIVILEGED_PROVIDER_OPTION_KEYS.has(key)) continue
+    if (permissionCeiling === 'full') continue
+    if (
+      key.includes('dangerously') ||
+      key.includes('skip') ||
+      key.includes('bypass') ||
+      key === 'unsafe'
+    ) {
+      if (value === true || String(value).toLowerCase() === 'true') {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+          `providerOptions.${rawKey} cannot bypass permissionCeiling '${permissionCeiling}'`
+        )
+      }
+    }
+    if (key.includes('permission') || key.includes('sandbox') || key.includes('approval')) {
+      const normalized = String(value ?? '')
+        .trim()
+        .toLowerCase()
+      if (
+        normalized === 'full' ||
+        normalized === 'danger-full-access' ||
+        normalized === 'never' ||
+        normalized === 'bypass' ||
+        normalized === 'dontask' ||
+        (normalized === 'workspace-write' &&
+          comparePermissionLevel('workspace-write', permissionCeiling) > 0)
+      ) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+          `providerOptions.${rawKey}='${String(value)}' exceeds permissionCeiling '${permissionCeiling}'`
+        )
+      }
+    }
+  }
+}
+
 export function assertMonotonicPermissionCeiling(
   requested: SessionPermissionLevel,
   callerCeiling: SessionPermissionLevel,
@@ -1503,8 +1577,62 @@ export class SessionBusService {
       )
     }
     const environmentId = callerEnv || requestedEnv || 'local'
-    const executors = await this.adapter.listExecutors(environmentId)
-    return {
+    const rawExecutors = await this.adapter.listExecutors(environmentId)
+    const searchNeedle = request?.search?.trim().toLocaleLowerCase() ?? ''
+    const includeFullCatalog = request?.includeFullCatalog === true
+    const secrets = this.getSecrets()
+
+    const defaultOptionsSchema: Record<
+      string,
+      { type: string; enum?: string[]; description?: string }
+    > = {
+      interactionMode: {
+        type: 'string',
+        enum: ['default', 'plan'],
+        description: 'Execution interaction mode (plan enforces read-only planning)'
+      },
+      reasoningEffort: {
+        type: 'string',
+        enum: ['auto', 'low', 'medium', 'high', 'max'],
+        description: 'Reasoning effort level'
+      }
+    }
+
+    const enriched: SessionExecutorDescriptor[] = rawExecutors.map((exec) => ({
+      ...exec,
+      label: redactOrchestrationText(exec.label, secrets).text,
+      providerInstanceId: exec.providerInstanceId ?? 'default',
+      optionsSchema: exec.optionsSchema ?? defaultOptionsSchema,
+      models: exec.models.map((m) => redactOrchestrationText(m, secrets).text)
+    }))
+
+    const filtered = searchNeedle
+      ? enriched.filter((exec) => {
+          const haystacks = [
+            exec.profileId,
+            exec.label,
+            exec.executorKind,
+            exec.providerInstanceId ?? '',
+            ...exec.models,
+            ...Object.keys(exec.optionsSchema ?? {})
+          ]
+          return haystacks.some((field) => field.toLocaleLowerCase().includes(searchNeedle))
+        })
+      : enriched
+
+    // Compact mode (L013): strictly bound serialized snapshot <= 8 KiB when includeFullCatalog !== true.
+    let executors = filtered.map((exec) =>
+      includeFullCatalog
+        ? exec
+        : {
+            ...exec,
+            models: exec.models.slice(0, 6)
+          }
+    )
+
+    const buildSnapshot = (
+      list: SessionExecutorDescriptor[]
+    ): OrchestrationCapabilitiesSnapshot => ({
       protocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
       guideResourceUri: ORCHESTRATION_GUIDE_RESOURCE_URI,
       guideSummary: ORCHESTRATION_GUIDE_SUMMARY,
@@ -1513,9 +1641,23 @@ export class SessionBusService {
       defaultLeadExecutorProfileId: this.getDefaultLeadExecutorProfileIdFn(),
       callerPermissionCeiling: caller.permissionCeiling,
       budgetPolicy: this.budgetGuard.getPolicy(caller.runGroupId),
-      executors,
+      executors: list,
       generatedAt: this.clock.now()
+    })
+
+    let snapshot = buildSnapshot(executors)
+    if (!includeFullCatalog && Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > 8192) {
+      executors = executors.map((exec) => ({
+        ...exec,
+        models: exec.models.slice(0, 2),
+        optionsSchema: undefined
+      }))
+      snapshot = {
+        ...buildSnapshot(executors),
+        guideSummary: sliceBoundedUtf16(ORCHESTRATION_GUIDE_SUMMARY, 0, 512, 512).content
+      }
     }
+    return snapshot
   }
 
   async spawnSession(
@@ -3225,10 +3367,40 @@ export class SessionBusService {
       )
     }
     this.assertSessionAccessible(session, caller, `session '${sessionId}' configure`)
+
+    // L012 security invariant: providerOptions MUST NEVER escalate beyond session.permissionCeiling.
+    if (request.providerOptions !== undefined) {
+      if (
+        !request.providerOptions ||
+        typeof request.providerOptions !== 'object' ||
+        Array.isArray(request.providerOptions)
+      ) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'providerOptions must be a plain object'
+        )
+      }
+      assertProviderOptionsWithinCeiling(request.providerOptions, session.permissionCeiling)
+    }
+
+    if (
+      request.interactionMode !== undefined &&
+      request.interactionMode !== 'default' &&
+      request.interactionMode !== 'plan'
+    ) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Invalid interactionMode '${String(request.interactionMode)}'`
+      )
+    }
+
     const hasUpdates =
       request.executorProfileId !== undefined ||
       request.model !== undefined ||
-      request.reasoningEffort !== undefined
+      request.reasoningEffort !== undefined ||
+      request.interactionMode !== undefined ||
+      request.providerOptions !== undefined ||
+      request.providerInstanceId !== undefined
     if (!hasUpdates) {
       const summary = await this.buildSessionSummaryForExactRecord(session)
       return {
@@ -3236,6 +3408,9 @@ export class SessionBusService {
         executorProfileId: session.executorProfileId,
         model: session.model,
         reasoningEffort: session.reasoningEffort,
+        interactionMode: session.interactionMode,
+        providerOptions: session.providerOptions,
+        providerInstanceId: session.providerInstanceId,
         permissionCeiling: session.permissionCeiling
       }
     }
@@ -3254,6 +3429,15 @@ export class SessionBusService {
     if (request.reasoningEffort !== undefined) {
       patch.reasoningEffort = request.reasoningEffort
     }
+    if (request.interactionMode !== undefined) {
+      patch.interactionMode = request.interactionMode
+    }
+    if (request.providerOptions !== undefined) {
+      patch.providerOptions = { ...request.providerOptions }
+    }
+    if (request.providerInstanceId !== undefined) {
+      patch.providerInstanceId = request.providerInstanceId?.trim() || null
+    }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (!updated) {
       throw new SessionOrchestrationError(
@@ -3261,6 +3445,22 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
+
+    if (
+      this.adapter.configureLiveSession &&
+      (request.interactionMode !== undefined ||
+        request.providerOptions !== undefined ||
+        request.providerInstanceId !== undefined)
+    ) {
+      await this.adapter.configureLiveSession({
+        sessionId,
+        interactionMode: updated.interactionMode,
+        providerOptions: updated.providerOptions,
+        providerInstanceId: updated.providerInstanceId,
+        permissionCeiling: updated.permissionCeiling
+      })
+    }
+
     const summary = await this.buildSessionSummaryForExactRecord(updated)
     this.emitSessionUpdated(summary, 'updated')
     return {
@@ -3268,7 +3468,63 @@ export class SessionBusService {
       executorProfileId: updated.executorProfileId,
       model: updated.model,
       reasoningEffort: updated.reasoningEffort,
+      interactionMode: updated.interactionMode,
+      providerOptions: updated.providerOptions,
+      providerInstanceId: updated.providerInstanceId,
       permissionCeiling: updated.permissionCeiling
+    }
+  }
+
+  /**
+   * L014: Reclaims a previously terminal-handed-off session back to the Tuff orchestration
+   * control plane, syncing incremental terminal transcript entries & advancing watermarks.
+   */
+  async reclaimFromTerminal(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationReclaimFromTerminalRequest
+  ): Promise<OrchestrationReclaimFromTerminalResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for reclaimFromTerminal'
+      )
+    }
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' reclaim`)
+
+    let importedMessages = 0
+    let syncedThroughMessageSeq: number | null = null
+    if (this.adapter.reclaimFromTerminal) {
+      const reclaimed = await this.adapter.reclaimFromTerminal({
+        sessionId,
+        kind: session.executorKind,
+        force: request.force === true
+      })
+      importedMessages = reclaimed.importedMessages
+      syncedThroughMessageSeq = reclaimed.syncedThroughMessageSeq
+    }
+
+    await this.clearSessionHandedOff(sessionId)
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+    return {
+      sessionId,
+      reclaimed: true,
+      importedMessages,
+      syncedThroughMessageSeq,
+      state: 'idle'
     }
   }
 

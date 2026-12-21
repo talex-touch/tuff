@@ -103,6 +103,7 @@ import {
   resolveCliHandoffWindow,
   UNSYNCED_HANDOFF_WATERMARK_SEQ
 } from './portable-handoff'
+import { DEFAULT_WARM_POOL_MAX_SESSIONS } from './warm-pool-governor'
 
 const cliHostLog = createLogger('Intelligence').child('CliAgentRuntimeHost')
 
@@ -3478,6 +3479,88 @@ export class CliAgentRuntimeHost {
     run.controller.abort()
     void run.session.cancel().catch(() => undefined)
     return true
+  }
+
+  /**
+   * L012: Applies `interactionMode` (`default` | `plan`) and validated `providerOptions`
+   * onto any live pooled ACP / external CLI session for `conversationId`, without ever
+   * breaching `permissionCeiling`.
+   */
+  async applySessionConfiguration(params: {
+    conversationId: string
+    interactionMode?: 'default' | 'plan'
+    providerOptions?: Record<string, unknown>
+    permissionCeiling: CliRuntimePermissionMode
+  }): Promise<{ appliedMode: boolean; appliedOptionKeys: string[] }> {
+    let appliedMode = false
+    const appliedOptionKeys: string[] = []
+    for (const pooled of this.pooledSessions.values()) {
+      if (pooled.conversationId !== params.conversationId) continue
+      if (params.interactionMode && typeof pooled.session.setMode === 'function') {
+        await pooled.session.setMode(params.interactionMode)
+        appliedMode = true
+      }
+      if (params.providerOptions && typeof pooled.session.setConfigOption === 'function') {
+        for (const [key, value] of Object.entries(params.providerOptions)) {
+          if (typeof value === 'string' || typeof value === 'boolean') {
+            pooled.configOptions = await pooled.session.setConfigOption(key, value)
+            appliedOptionKeys.push(key)
+          }
+        }
+      }
+    }
+    return { appliedMode, appliedOptionKeys }
+  }
+
+  /**
+   * L013: Enforces the cross-protocol global warm-pool session ceiling (`maxPooledSessions = 8`),
+   * evicting dead clients first and then the oldest idle sessions while never evicting active runs.
+   */
+  async enforceWarmPoolCap(maxPooledSessions = DEFAULT_WARM_POOL_MAX_SESSIONS): Promise<string[]> {
+    const evicted: string[] = []
+    for (const [key, entry] of Array.from(this.pooledSessions.entries())) {
+      if (entry.client.isClosed()) {
+        this.pooledSessions.delete(key)
+        if (entry.idleTimer) clearTimeout(entry.idleTimer)
+        evicted.push(key)
+      }
+    }
+    while (this.pooledSessions.size > maxPooledSessions) {
+      let oldestIdle: PooledCliSession | null = null
+      for (const candidate of this.pooledSessions.values()) {
+        if (candidate.inUse) continue
+        if (!oldestIdle || candidate.lastUsedAt < oldestIdle.lastUsedAt) {
+          oldestIdle = candidate
+        }
+      }
+      if (!oldestIdle) break
+      this.pooledSessions.delete(oldestIdle.key)
+      if (oldestIdle.idleTimer) clearTimeout(oldestIdle.idleTimer)
+      await oldestIdle.session.close().catch(() => undefined)
+      if (oldestIdle.ownsClient) {
+        await oldestIdle.client.close().catch(() => undefined)
+      }
+      evicted.push(oldestIdle.key)
+    }
+    return evicted
+  }
+
+  getWarmPoolGovernanceSnapshot(): {
+    total: number
+    inUse: number
+    idle: number
+    maxPooledSessions: number
+  } {
+    let inUse = 0
+    for (const entry of this.pooledSessions.values()) {
+      if (entry.inUse) inUse += 1
+    }
+    return {
+      total: this.pooledSessions.size,
+      inUse,
+      idle: this.pooledSessions.size - inUse,
+      maxPooledSessions: DEFAULT_WARM_POOL_MAX_SESSIONS
+    }
   }
 }
 
