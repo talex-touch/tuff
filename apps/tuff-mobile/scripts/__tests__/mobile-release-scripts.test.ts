@@ -126,6 +126,7 @@ describe('prepare-native overlays', () => {
     const patchedManifest = patchAndroidManifestXml(manifest)
     expect(patchedManifest).toContain('android.permission.CAMERA')
     expect(patchedManifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
+    expect(patchedManifest).toContain('android:allowBackup="false"')
     expect(patchedManifest).toContain('android:scheme="tuff" android:host="pair"')
     expect(patchedManifest).toContain('android:host="tuff.tagzxia.com"')
     expect(patchAndroidManifestXml(patchedManifest)).toBe(patchedManifest)

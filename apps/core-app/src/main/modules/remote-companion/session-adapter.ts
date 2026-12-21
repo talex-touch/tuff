@@ -44,7 +44,7 @@ export interface RemoteCompanionSessionAdapter {
   quickCapture(content: string, title?: string): Promise<unknown>
 }
 
-function toCompanionStatus(
+export function toCompanionStatus(
   state: OrchestrationSessionSummary['state']
 ): CompanionSessionSummary['status'] {
   if (state === 'working') return 'working'
@@ -54,7 +54,7 @@ function toCompanionStatus(
   return 'idle'
 }
 
-function mapSession(session: OrchestrationSessionSummary): CompanionSessionSummary {
+export function mapSession(session: OrchestrationSessionSummary): CompanionSessionSummary {
   return {
     id: session.sessionId,
     title: session.title,

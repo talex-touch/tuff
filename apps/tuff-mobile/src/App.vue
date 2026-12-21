@@ -2,7 +2,8 @@
 import type { TabBarItem, TabBarValue } from '@talex-touch/tuffex/tab-bar'
 import { TxTabBar } from '@talex-touch/tuffex/tab-bar'
 import { TxToastHost } from '@talex-touch/tuffex/toast'
-import { computed, onMounted } from 'vue'
+import { TxSurfaceProvider } from '@talex-touch/tuffex-fx/surface-provider'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import NewSessionSheet from '@/components/NewSessionSheet.vue'
@@ -10,7 +11,8 @@ import QuickCaptureSheet from '@/components/QuickCaptureSheet.vue'
 import SessionsDrawer from '@/components/SessionsDrawer.vue'
 import SettingsSheet from '@/components/SettingsSheet.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
-import { triggerHapticImpact } from '@/platform/native-bridge'
+import { subscribeNativeAppUrlOpen, triggerHapticImpact } from '@/platform/native-bridge'
+import { extractPairingUriFromUrl } from '@/protocol/pairing'
 import { useCompanionStore } from '@/stores/companion'
 
 const store = useCompanionStore()
@@ -67,8 +69,30 @@ async function handleTabChange(next: TabBarValue): Promise<void> {
   await router.push({ name: 'session', params: { id: sid || undefined } })
 }
 
+let disposeAppUrlOpen: (() => void) | null = null
+
+async function handleNativeDeepLink(rawUrl: string): Promise<void> {
+  const extracted = extractPairingUriFromUrl(rawUrl)
+  if (!extracted)
+    return
+  try {
+    const sessionId = await store.connectFromDeepLink(rawUrl)
+    if (sessionId) {
+      await router.replace({ name: 'session', params: { id: sessionId } })
+      return
+    }
+  }
+  catch {
+    // Fall through to pairing screen with URI prefilled and error visible.
+  }
+  await router.replace({ name: 'pair', query: { pairUri: extracted.uri } })
+}
+
 onMounted(async () => {
   await store.hydratePersistedState()
+  disposeAppUrlOpen = subscribeNativeAppUrlOpen((url) => {
+    void handleNativeDeepLink(url)
+  })
   try {
     const autoSessionId = await store.connectFromUrlQuery()
     if (autoSessionId) {
@@ -83,34 +107,41 @@ onMounted(async () => {
   if (!store.isPaired && route.name !== 'pair')
     await router.replace({ name: 'pair' })
 })
+
+onBeforeUnmount(() => {
+  disposeAppUrlOpen?.()
+  disposeAppUrlOpen = null
+})
 </script>
 
 <template>
-  <div class="tm-shell">
-    <TxToastHost position="top-center" :offset="14" />
+  <TxSurfaceProvider mode="refraction">
+    <div class="tm-shell">
+      <TxToastHost position="top-center" :offset="14" />
 
-    <RouterView v-slot="{ Component }">
-      <Transition name="tm-view" mode="out-in">
-        <component :is="Component" />
-      </Transition>
-    </RouterView>
+      <RouterView v-slot="{ Component }">
+        <Transition name="tm-view" mode="out-in">
+          <component :is="Component" />
+        </Transition>
+      </RouterView>
 
-    <TxTabBar
-      v-if="showTabBar"
-      :model-value="activeTab"
-      :items="tabItems"
-      fixed
-      safe-area-bottom
-      indicator="pill"
-      size="md"
-      data-testid="mobile-tab-bar"
-      @change="handleTabChange"
-    />
+      <TxTabBar
+        v-if="showTabBar"
+        :model-value="activeTab"
+        :items="tabItems"
+        fixed
+        safe-area-bottom
+        indicator="pill"
+        size="md"
+        data-testid="mobile-tab-bar"
+        @change="handleTabChange"
+      />
 
-    <!-- Global Mobile Overlays (always mounted & toggled via visible prop) -->
-    <SessionsDrawer />
-    <QuickCaptureSheet />
-    <SettingsSheet />
-    <NewSessionSheet />
-  </div>
+      <!-- Global Mobile Overlays (always mounted & toggled via visible prop) -->
+      <SessionsDrawer />
+      <QuickCaptureSheet />
+      <SettingsSheet />
+      <NewSessionSheet />
+    </div>
+  </TxSurfaceProvider>
 </template>

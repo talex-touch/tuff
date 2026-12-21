@@ -123,7 +123,6 @@ export function patchAndroidManifestXml(manifestXml) {
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.CAMERA',
     'android.permission.RECORD_AUDIO',
-    'android.permission.POST_NOTIFICATIONS',
   ]
   for (const perm of requiredPermissions) {
     if (!out.includes(perm)) {
@@ -137,6 +136,12 @@ export function patchAndroidManifestXml(manifestXml) {
     out = out.replace(
       /<application\b/,
       '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+    )
+  }
+  if (!out.includes('android:allowBackup')) {
+    out = out.replace(
+      /<application\b/,
+      '<application\n        android:allowBackup="false"',
     )
   }
   if (!out.includes('android:scheme="tuff"')) {
@@ -200,7 +205,7 @@ function generateIosAppIcon(mobileRoot) {
   }
   const targetPng = join(iconDir, 'AppIcon-512@2x.png')
   try {
-    execFileSync('magick', ['-background', '#0b0d11', '-density', '384', svgPath, '-resize', '1024x1024', targetPng], {
+    execFileSync('magick', ['-background', '#0a0a0a', '-density', '384', svgPath, '-resize', '1024x1024', targetPng], {
       stdio: 'ignore',
     })
     return

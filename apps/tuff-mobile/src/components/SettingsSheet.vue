@@ -76,12 +76,6 @@ async function goPair(): Promise<void> {
   await router.push({ name: 'pair' })
 }
 
-async function switchToDemo(): Promise<void> {
-  store.settingsOpen = false
-  const sid = await store.connectDemo()
-  await router.push({ name: 'session', params: { id: sid } })
-}
-
 async function unpair(): Promise<void> {
   store.settingsOpen = false
   store.disconnectAndUnpair()
@@ -94,7 +88,7 @@ async function unpair(): Promise<void> {
     v-model:visible="visible"
     direction="bottom"
     size="84%"
-    surface="solid"
+    surface="refraction"
     :title="t('settings.title')"
     :show-footer="false"
     :close-label="t('scanner.close')"
@@ -219,9 +213,6 @@ async function unpair(): Promise<void> {
         </div>
         <TxButton variant="secondary" size="md" block @click="goPair">
           {{ t('settings.pairNewHost') }}
-        </TxButton>
-        <TxButton v-if="store.transportMode !== 'demo'" variant="ghost" size="md" block @click="switchToDemo">
-          {{ t('settings.switchDemo') }}
         </TxButton>
         <TxButton v-if="store.activeHost" variant="danger" plain size="md" block @click="unpair">
           {{ t('settings.unpairHost') }}

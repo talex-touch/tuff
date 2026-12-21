@@ -44,6 +44,8 @@ export interface CompanionEngineOptions {
     publicKeyB64: string
     fingerprint: string
     transport: CompanionSocketTransport
+    deviceName?: string
+    devicePlatform?: string
   }) => void
   onDeviceDisconnected?: (device: { fingerprint: string }) => void
   onLog?: (message: string, meta?: Record<string, unknown>) => void
@@ -119,6 +121,18 @@ function rpcError(id: string, code: string, message: string): CompanionRpcRespon
 function getString(params: Record<string, unknown>, key: string): string {
   const value = params[key]
   return typeof value === 'string' ? value.trim() : ''
+}
+
+function sanitizeHelloMeta(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  let stripped = ''
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code >= 0x20 && code !== 0x7f) stripped += value[i]
+  }
+  const cleaned = stripped.trim()
+  if (!cleaned) return undefined
+  return cleaned.slice(0, maxLength)
 }
 
 export class BoundedCompanionEventRing {
@@ -384,10 +398,14 @@ export function createCompanionSessionEngine(
             publicKeyB64: options.hostKeyPair.publicKeyB64
           }
           socket.sendText(JSON.stringify(ack))
+          const deviceName = sanitizeHelloMeta(hello.deviceName, 80)
+          const devicePlatform = sanitizeHelloMeta(hello.devicePlatform, 32)
           options.onDevicePaired?.({
             publicKeyB64: hello.publicKeyB64,
             fingerprint,
-            transport
+            transport,
+            ...(deviceName ? { deviceName } : {}),
+            ...(devicePlatform ? { devicePlatform } : {})
           })
         })
         .catch(() => reject(1008, 'handshake rejected'))

@@ -4,7 +4,6 @@
   "NSMicrophoneUsageDescription": "Hold to dictate voice instructions to your desktop Tuff agents.",
   "NSSpeechRecognitionUsageDescription": "Transcribe voice instructions before sending end-to-end encrypted messages to Tuff Desktop.",
   "NSLocalNetworkUsageDescription": "Connect directly over local Wi-Fi to your paired Tuff Desktop host with low-latency E2EE.",
-  "NSFaceIDUsageDescription": "Protect paired E2EE host credentials and verify sensitive session actions.",
   "NSBonjourServices": [
     "_tuff-companion._tcp"
   ],

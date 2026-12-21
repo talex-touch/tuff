@@ -30,6 +30,8 @@ vi.mock('../../utils/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 }))
 
+import { AgentWorkspaceEvents } from '@talex-touch/utils/transport/sdk/domains/agent-workspace'
+import { SessionOrchestrationEvents } from '@talex-touch/utils/transport/sdk/domains/session-orchestration'
 import {
   deriveCompanionSessionKey,
   encryptCompanionFrame,
@@ -38,12 +40,20 @@ import {
   parsePairingUri,
   RemoteCompanionClient,
   type CompanionHello,
-  type CompanionHelloAck
+  type CompanionHelloAck,
+  type CompanionStreamEvent
 } from '@talex-touch/utils/remote-companion'
 import type { OrchestrationInboxItem } from '@talex-touch/utils/types/session-orchestration'
+import {
+  createTestCompanionAdapter,
+  startTestCompanionHost,
+  TEST_INBOX_APPROVAL_ID,
+  TEST_INBOX_SECRET_VAULT_ID,
+  TEST_LEAD_SESSION_ID,
+  type TestCompanionHost
+} from './__tests__/test-host-harness'
 import { startCompanionServer, type CompanionServerHandle } from './companion-server'
 import { COMPANION_WS_MAX_BUFFER_BYTES, upgradeCompanionWebSocket } from './companion-websocket'
-import { createDemoHostAdapter, createDemoHostServer, type DemoHost } from './demo-host-server'
 import { RemoteCompanionModule } from './index'
 import { assertHostOwned } from './security'
 import {
@@ -53,7 +63,7 @@ import {
 } from './session-adapter'
 
 describe('remote companion loopback host', () => {
-  let demo: DemoHost | null = null
+  let host: TestCompanionHost | null = null
   let extraServer: CompanionServerHandle | null = null
   let extraModule: RemoteCompanionModule | null = null
 
@@ -62,13 +72,18 @@ describe('remote companion loopback host', () => {
     extraModule = null
     await extraServer?.close()
     extraServer = null
-    await demo?.server.close()
-    demo = null
+    await host?.server.close()
+    host = null
   })
 
   it('performs E2EE handshake, cursor replay, steer, inbox resolution, and secret fail-closed', async () => {
-    demo = await createDemoHostServer(0)
-    const client = new RemoteCompanionClient({ pairing: demo.pairing, reconnect: false })
+    host = await startTestCompanionHost({ port: 0 })
+    const client = new RemoteCompanionClient({
+      pairing: host.pairing,
+      reconnect: false,
+      deviceName: 'Test iPhone',
+      devicePlatform: 'ios'
+    })
     const events: string[] = []
     client.onEvent('*', (event) => events.push(event.type))
     await Promise.race([
@@ -79,10 +94,10 @@ describe('remote companion loopback host', () => {
     ])
 
     const sessions = await client.listSessions()
-    expect(sessions[0]?.id).toBe('demo-session')
+    expect(sessions[0]?.id).toBe(TEST_LEAD_SESSION_ID)
     await client.request('sessions.send', {
-      sessionId: 'demo-session',
-      message: 'steer this demo',
+      sessionId: TEST_LEAD_SESSION_ID,
+      message: 'steer this session',
       mode: 'steer'
     })
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -93,16 +108,16 @@ describe('remote companion loopback host', () => {
     expect(lastSeq).toBeGreaterThan(0)
 
     const inbox = await client.request<Array<{ id: string }>>('inbox.list', { status: 'pending' })
-    expect(inbox[0]?.id).toBe('demo-inbox-approval')
+    expect(inbox[0]?.id).toBe(TEST_INBOX_APPROVAL_ID)
     const resolved = await client.request<{ status: string }>('inbox.resolve', {
-      inboxItemId: 'demo-inbox-approval',
+      inboxItemId: TEST_INBOX_APPROVAL_ID,
       approved: true
     })
     expect(resolved.status).toBe('answered')
     await expect(
       client.request('inbox.resolve', {
         kind: 'secret_vault_handoff',
-        inboxItemId: 'secret-vault-handoff'
+        inboxItemId: TEST_INBOX_SECRET_VAULT_ID
       })
     ).rejects.toThrow('DESKTOP_ONLY_SECRET_VAULT')
 
@@ -299,7 +314,7 @@ describe('remote companion loopback host', () => {
           ...opts,
           bindAddress: '127.0.0.1',
           advertisedHost: '127.0.0.1',
-          adapter: createDemoHostAdapter(() => {})
+          adapter: createTestCompanionAdapter(() => {})
         })
     })
 
@@ -389,7 +404,7 @@ describe('remote companion loopback host', () => {
       platform: 'darwin',
       hostKeyPair,
       port: 0,
-      adapter: createDemoHostAdapter(() => {}),
+      adapter: createTestCompanionAdapter(() => {}),
       pairing: { roomId, pairingCode, expiresAt: Date.now() + 60_000 }
     })
 
@@ -538,7 +553,7 @@ describe('remote companion loopback host', () => {
           ...opts,
           bindAddress: '127.0.0.1',
           advertisedHost: '127.0.0.1',
-          adapter: createDemoHostAdapter(() => {})
+          adapter: createTestCompanionAdapter(() => {})
         })
     })
 
@@ -568,5 +583,234 @@ describe('remote companion loopback host', () => {
     await extraModule.setRelayEnabled(false)
     expect(relayCloseSpy).toHaveBeenCalledTimes(1)
     expect(extraModule.getState().relayEndpoint).toBeNull()
+  })
+
+  it('streams real desktop orchestration, workspace deltas, and redacted inbox updates over E2EE and disposes cleanly', async () => {
+    const configStore = new Map<string, unknown>()
+    const secretStore = new Map<string, string>()
+    const originalBroadcast = vi.fn()
+    const fakeTransport = {
+      on: vi.fn(() => () => {}),
+      broadcast: originalBroadcast
+    }
+
+    extraModule = new RemoteCompanionModule({
+      transport: fakeTransport,
+      resolveRootPath: () => '/tmp/remote-companion-live-stream-test',
+      listenPortOverride: 0,
+      adapter: createTestCompanionAdapter(() => {}),
+      storage: {
+        waitForReady: async () => {},
+        getConfig: (key) => configStore.get(key),
+        saveConfigDurable: async (key, value) => {
+          configStore.set(key, value)
+          return { success: true }
+        }
+      },
+      secureStore: {
+        isAvailable: () => true,
+        getValue: async (_root, key) => secretStore.get(key) ?? null,
+        setValue: async (_root, key, value) => {
+          if (value === null) secretStore.delete(key)
+          else secretStore.set(key, value)
+          return true
+        }
+      },
+      startServer: (opts) =>
+        startCompanionServer({
+          ...opts,
+          bindAddress: '127.0.0.1',
+          advertisedHost: '127.0.0.1'
+        })
+    })
+
+    // Disabled by default -> transport.broadcast stays untouched
+    expect(fakeTransport.broadcast).toBe(originalBroadcast)
+
+    await extraModule.setEnabled(true)
+    // Enabled -> transport.broadcast is wrapped cleanly
+    expect(fakeTransport.broadcast).not.toBe(originalBroadcast)
+
+    const active = await extraModule.createPairing()
+    const pairing = parsePairingUri(active.uri)
+
+    const client = new RemoteCompanionClient({
+      pairing,
+      reconnect: false,
+      deviceName: 'Alex iPhone 16 Pro',
+      devicePlatform: 'ios'
+    })
+    const received: CompanionStreamEvent[] = []
+    client.onEvent('*', (event) => received.push(event))
+    await client.connect()
+
+    // Device metadata from CompanionHello is persisted on PairedMobileDevice
+    const state = extraModule.getState()
+    expect(state.pairedDevices).toHaveLength(1)
+    expect(state.pairedDevices[0]?.name).toBe('Alex iPhone 16 Pro')
+    expect(state.pairedDevices[0]?.platform).toBe('ios')
+
+    // 1. Real desktop SessionOrchestrationEvents.push.sessionUpdated
+    fakeTransport.broadcast(SessionOrchestrationEvents.push.sessionUpdated, {
+      reason: 'state_changed',
+      session: {
+        sessionId: 'sess-real-1',
+        title: 'Live Desktop Task',
+        projectId: 'proj-core',
+        role: 'lead',
+        parentSessionId: null,
+        rootRunGroupId: null,
+        executorProfileId: 'default-pi',
+        executorKind: 'pi',
+        state: 'working',
+        activeTaskId: null,
+        activeRunId: null,
+        worktreeBranch: 'task/live-stream',
+        pendingInboxCount: 0,
+        updatedAt: Date.now()
+      }
+    })
+
+    // 2. Real desktop AgentWorkspaceEvents.messageUpdate (thinking + text + tool + complete)
+    fakeTransport.broadcast(AgentWorkspaceEvents.messageUpdate, {
+      conversationId: 'sess-real-1',
+      turnId: 'turn-1',
+      seq: 1,
+      update: {
+        type: 'message_update',
+        stream: 'delta',
+        deltaThinking: 'Checking live bus',
+        message: {
+          id: 'msg-real-1',
+          role: 'assistant',
+          content: '',
+          createdAt: new Date().toISOString(),
+          status: 'streaming'
+        }
+      }
+    })
+    fakeTransport.broadcast(AgentWorkspaceEvents.messageUpdate, {
+      conversationId: 'sess-real-1',
+      turnId: 'turn-1',
+      seq: 2,
+      update: {
+        type: 'message_update',
+        stream: 'delta',
+        deltaText: 'Streaming directly from desktop.',
+        message: {
+          id: 'msg-real-1',
+          role: 'assistant',
+          content: '',
+          createdAt: new Date().toISOString(),
+          status: 'streaming'
+        }
+      }
+    })
+    fakeTransport.broadcast(AgentWorkspaceEvents.messageUpdate, {
+      conversationId: 'sess-real-1',
+      turnId: 'turn-1',
+      seq: 3,
+      update: {
+        type: 'message_update',
+        message: {
+          id: 'msg-real-1',
+          role: 'assistant',
+          content: 'Streaming directly from desktop.',
+          createdAt: new Date().toISOString(),
+          status: 'complete',
+          host: {
+            parts: [
+              {
+                type: 'tool_call',
+                id: 'tc-real-1',
+                name: 'workspace.read',
+                status: 'done',
+                output: 'ok'
+              }
+            ]
+          }
+        }
+      }
+    })
+
+    // 3. Real desktop Human Inbox push — BOTH regular item AND Secret Vault item (must be redacted!)
+    fakeTransport.broadcast(SessionOrchestrationEvents.push.inboxUpdated, {
+      reason: 'created',
+      pendingCount: 2,
+      item: {
+        id: 'inbox-live-vault',
+        sessionId: 'sess-real-1',
+        taskId: 'task-99',
+        kind: 'permission_approval',
+        status: 'pending',
+        payload: {
+          toolName: 'vault.run',
+          workspaceRoot: '/Users/alice/top-secret',
+          summary: 'SUPER_SECRET_TOKEN_XYZ'
+        },
+        answer: null,
+        createdAt: Date.now(),
+        resolvedAt: null
+      }
+    })
+    fakeTransport.broadcast(SessionOrchestrationEvents.push.inboxUpdated, {
+      reason: 'answered',
+      pendingCount: 1,
+      item: {
+        id: 'inbox-live-perm',
+        sessionId: 'sess-real-1',
+        taskId: null,
+        kind: 'permission_approval',
+        status: 'answered',
+        payload: { toolName: 'shell.exec', risk: 'execute', summary: 'Run tests' },
+        answer: { approved: true, answeredBy: 'human' },
+        createdAt: Date.now(),
+        resolvedAt: Date.now()
+      }
+    })
+
+    // Wait for encrypted E2EE frames to arrive
+    const deadline = Date.now() + 3_000
+    while (received.length < 7 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }
+
+    // Original desktop broadcast still received every call untouched
+    expect(originalBroadcast).toHaveBeenCalledTimes(6)
+
+    // Verify monotonic sequence numbers and mapped companion events
+    const seqs = received.map((evt) => evt.seq)
+    for (let i = 1; i < seqs.length; i += 1) {
+      expect(seqs[i]).toBeGreaterThan(seqs[i - 1]!)
+    }
+    expect(received.map((evt) => evt.type)).toEqual(
+      expect.arrayContaining([
+        'status_change',
+        'thinking_delta',
+        'message_delta',
+        'tool_call',
+        'tool_result',
+        'message_complete',
+        'inbox_created',
+        'inbox_resolved'
+      ])
+    )
+
+    // Verify P1 #6 Secret Vault redaction on live inbox_created push
+    const vaultEvent = received.find((evt) => evt.type === 'inbox_created')
+    expect(vaultEvent?.payload.item).toMatchObject({
+      id: 'inbox-live-vault',
+      sessionTitle: 'Live Desktop Task',
+      kind: 'secret_vault_handoff',
+      desktopOnly: true
+    })
+    expect(JSON.stringify(vaultEvent)).not.toContain('SUPER_SECRET_TOKEN_XYZ')
+    expect(JSON.stringify(vaultEvent)).not.toContain('/Users/alice/top-secret')
+
+    client.close()
+
+    // Disabling cleanly restores original transport.broadcast with zero leaks
+    await extraModule.setEnabled(false)
+    expect(fakeTransport.broadcast).toBe(originalBroadcast)
   })
 })

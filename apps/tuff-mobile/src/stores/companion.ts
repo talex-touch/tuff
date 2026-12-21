@@ -32,6 +32,7 @@ import {
   triggerHapticNotification,
 } from '@/platform/native-bridge'
 import {
+  extractPairingUriFromUrl,
   formatHostKeyFingerprint,
   isPairingExpired,
   parsePairingUri,
@@ -39,7 +40,6 @@ import {
 import { CompanionProtocolError } from '@/protocol/types'
 import {
   buildManualLanPairingPayload,
-  DemoCompanionClient,
   LiveCompanionClient,
   type CompanionTransportClient,
 } from '@/services/companion-client'
@@ -135,8 +135,11 @@ export const useCompanionStore = defineStore('companion', () => {
       const rawHosts = await secureStorageGet(HOSTS_STORAGE_KEY)
       if (rawHosts) {
         const list = JSON.parse(rawHosts) as PairedHostRecord[]
-        if (Array.isArray(list))
-          pairedHosts.value = list
+        if (Array.isArray(list)) {
+          pairedHosts.value = list.filter(
+            host => host && (host.mode === 'lan' || host.mode === 'relay') && Boolean(host.hostPublicKeyB64),
+          )
+        }
       }
     }
     catch (error) {
@@ -212,7 +215,7 @@ export const useCompanionStore = defineStore('companion', () => {
     })
   }
 
-  async function bootstrapConnectedHost(hostInfo: CompanionHostInfo, payload?: PairingPayload): Promise<string> {
+  async function bootstrapConnectedHost(hostInfo: CompanionHostInfo, payload: PairingPayload): Promise<string> {
     activeHost.value = hostInfo
     transportMode.value = hostInfo.transportMode
     latencyMs.value = hostInfo.latencyMs ?? null
@@ -223,12 +226,12 @@ export const useCompanionStore = defineStore('companion', () => {
       hostId: hostInfo.hostId,
       hostName: hostInfo.hostName,
       platform: hostInfo.platform,
-      lanUrl: payload?.lanUrl ?? hostInfo.lanUrl,
-      relayUrl: payload?.relayUrl ?? hostInfo.relayUrl,
-      relayToken: payload?.relayToken,
-      roomId: payload?.roomId ?? hostInfo.roomId,
-      hostPublicKeyB64: payload?.hostPublicKeyB64 ?? 'demo-key',
-      pairingCode: payload?.pairingCode ?? '000000',
+      lanUrl: payload.lanUrl ?? hostInfo.lanUrl,
+      relayUrl: payload.relayUrl ?? hostInfo.relayUrl,
+      relayToken: payload.relayToken,
+      roomId: payload.roomId ?? hostInfo.roomId,
+      hostPublicKeyB64: payload.hostPublicKeyB64,
+      pairingCode: payload.pairingCode,
       keyFingerprint: hostInfo.keyFingerprint,
       mode: hostInfo.transportMode,
       pairedAt: Date.now(),
@@ -250,24 +253,6 @@ export const useCompanionStore = defineStore('companion', () => {
     else
       pairedHosts.value[idx] = { ...pairedHosts.value[idx], ...record }
     void persistHosts()
-  }
-
-  async function connectDemo(silentToast = false): Promise<string> {
-    const demoClient = new DemoCompanionClient()
-    attachClient(demoClient)
-    const info = await demoClient.connect()
-    const notesSnapshot = demoClient.getQuickNotesSnapshot?.()
-    if (Array.isArray(notesSnapshot))
-      quickNotes.value = notesSnapshot as QuickCaptureNote[]
-
-    const sessionId = await bootstrapConnectedHost(info)
-    if (!silentToast) {
-      toast({
-        title: i18n.global.t('toast.connectedDemo'),
-        variant: 'success',
-      })
-    }
-    return sessionId
   }
 
   async function connectLive(
@@ -301,26 +286,36 @@ export const useCompanionStore = defineStore('companion', () => {
     }
   }
 
+  async function connectFromDeepLink(
+    rawUrl: string,
+    opts: { silentToast?: boolean } = {},
+  ): Promise<string | null> {
+    const extracted = extractPairingUriFromUrl(rawUrl)
+    if (!extracted || !extracted.autoConnect)
+      return null
+
+    const payload = parsePairingUri(extracted.uri)
+    if (isPairingExpired(payload)) {
+      const error = new CompanionProtocolError(
+        'PAIRING_PAYLOAD_EXPIRED',
+        'Pairing URI has expired. Generate a fresh QR code on desktop.',
+      )
+      lastError.value = error.message
+      throw error
+    }
+    return connectLive(payload, opts)
+  }
+
   async function connectFromUrlQuery(): Promise<string | null> {
     if (!hasWindow())
       return null
+
+    const fromPairingQuery = await connectFromDeepLink(window.location.href, { silentToast: true })
+    if (fromPairingQuery !== null)
+      return fromPairingQuery
+
     const params = new URLSearchParams(window.location.search)
-    if (params.get('demo') === '1' || params.get('demo') === 'true')
-      return connectDemo(true)
-
     const autoConnect = params.get('autoConnect') === '1' || params.get('autoConnect') === 'true'
-    const pairUri = params.get('pairUri')?.trim()
-    if (pairUri && autoConnect) {
-      const payload = parsePairingUri(pairUri)
-      if (isPairingExpired(payload)) {
-        throw new CompanionProtocolError(
-          'PAIRING_PAYLOAD_EXPIRED',
-          'Pairing URI has expired. Generate a fresh QR code on desktop.',
-        )
-      }
-      return connectLive(payload, { silentToast: true })
-    }
-
     const hostUrl = params.get('host')?.trim()
     const code = params.get('code')?.trim() ?? ''
     const hostPub = params.get('pub')?.trim() || ''
@@ -842,8 +837,8 @@ export const useCompanionStore = defineStore('companion', () => {
     hydratePersistedState,
     setTransportPreference,
     setHapticsEnabled,
-    connectDemo,
     connectLive,
+    connectFromDeepLink,
     connectFromUrlQuery,
     refreshWorkspace,
     selectSession,

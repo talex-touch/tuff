@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
     <linearGradient id="tuff-bg-lg" x1="54" y1="42" x2="468" y2="480" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#151923" />
-      <stop offset="100%" stop-color="#0b0d11" />
+      <stop offset="0%" stop-color="#1d1e1f" />
+      <stop offset="100%" stop-color="#0a0a0a" />
     </linearGradient>
     <linearGradient id="tuff-accent-lg" x1="128" y1="118" x2="394" y2="394" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38bdf8" />

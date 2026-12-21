@@ -105,6 +105,69 @@ export function parsePairingUri(rawInput: string, options: ParsePairingUriOption
   return parsed
 }
 
+export interface ExtractedPairingQuery {
+  uri: string
+  autoConnect: boolean
+}
+
+/**
+ * Extracts a canonical pairing URI from either:
+ * - Direct deep link / universal link (`tuff://pair?d=...` or `https://tuff.tagzxia.com/pair?d=...`)
+ * - App URL / query string containing `?d=<base64url>` (e.g. `/pair?d=...`)
+ * - App URL / query string containing `?pairUri=<encoded-uri>` (auto-connects only with `autoConnect=1|true`)
+ */
+export function extractPairingUriFromUrl(urlOrSearch: string): ExtractedPairingQuery | null {
+  const trimmed = urlOrSearch.trim()
+  if (!trimmed)
+    return null
+
+  let parsedUrl: URL
+  try {
+    if (trimmed.startsWith('?')) {
+      parsedUrl = new URL(`https://tuff.tagzxia.com/pair${trimmed}`)
+    }
+    else if (trimmed.startsWith('/')) {
+      parsedUrl = new URL(`https://tuff.tagzxia.com${trimmed}`)
+    }
+    else {
+      parsedUrl = new URL(trimmed)
+    }
+  }
+  catch {
+    return null
+  }
+
+  const params = parsedUrl.searchParams
+  const rawAutoConnect = params.get('autoConnect')?.trim().toLowerCase()
+  const explicitDisableAutoConnect = rawAutoConnect === '0' || rawAutoConnect === 'false'
+  const explicitEnableAutoConnect = rawAutoConnect === '1' || rawAutoConnect === 'true'
+
+  const pairUri = params.get('pairUri')?.trim()
+  if (pairUri) {
+    return {
+      uri: pairUri,
+      autoConnect: explicitEnableAutoConnect,
+    }
+  }
+
+  const encodedData = params.get('d')?.trim()
+  if (encodedData) {
+    const isCanonicalScheme = parsedUrl.protocol === 'tuff:' && parsedUrl.hostname === 'pair'
+    const isOfficialUniversalLink = parsedUrl.protocol === 'https:'
+      && parsedUrl.hostname === 'tuff.tagzxia.com'
+      && (parsedUrl.pathname === '/pair' || parsedUrl.pathname === '/pair/')
+    const canonicalUri = isCanonicalScheme || isOfficialUniversalLink
+      ? `${parsedUrl.protocol}//${parsedUrl.host}${parsedUrl.pathname === '/' ? '' : parsedUrl.pathname}?d=${encodeURIComponent(encodedData)}`
+      : `tuff://pair?d=${encodeURIComponent(encodedData)}`
+    return {
+      uri: canonicalUri,
+      autoConnect: !explicitDisableAutoConnect,
+    }
+  }
+
+  return null
+}
+
 export function isPairingExpired(payload: PairingPayload, now = Date.now()): boolean {
   return payload.expiresAt <= now
 }

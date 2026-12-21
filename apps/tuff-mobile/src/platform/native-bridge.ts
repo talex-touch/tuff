@@ -20,10 +20,9 @@ interface CapacitorPluginHandle {
   setStyle?: (options: { style: string }) => Promise<void>
   setBackgroundColor?: (options: { color: string }) => Promise<void>
   addListener?: (event: string, listener: (payload: Record<string, unknown>) => void) => Promise<{ remove: () => Promise<void> }> | { remove: () => void }
+  getLaunchUrl?: () => Promise<{ url?: string } | null>
+  requestPermissions?: () => Promise<{ camera?: string }>
   scan?: (options?: Record<string, unknown>) => Promise<{ barcodes?: Array<{ rawValue?: string }> }>
-  requestPermissions?: () => Promise<{ receive?: string }>
-  register?: () => Promise<void>
-  verifyIdentity?: (options?: Record<string, unknown>) => Promise<void>
   get?: (options: { key: string }) => Promise<{ value: string | null }>
   set?: (options: { key: string, value: string }) => Promise<void>
   remove?: (options: { key: string }) => Promise<void>
@@ -126,7 +125,7 @@ export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
     return
   try {
     await statusBar.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })
-    await statusBar.setBackgroundColor?.({ color: isDark ? '#0b0d11' : '#f8f9fb' })
+    await statusBar.setBackgroundColor?.({ color: isDark ? '#0a0a0a' : '#f8f9fb' })
   }
   catch {
     // Ignore when running outside native container.
@@ -228,11 +227,71 @@ export function subscribeNativeAppResume(onResume: () => void): () => void {
   }
 }
 
+export function subscribeNativeAppUrlOpen(onUrl: (url: string) => void): () => void {
+  const app = getPlugin('App')
+  if (!app?.addListener && !app?.getLaunchUrl)
+    return () => {}
+
+  let disposed = false
+  let cleanup: (() => void) | null = null
+  let lastHandledUrl = ''
+
+  const deliver = (rawUrl: unknown): void => {
+    if (disposed || typeof rawUrl !== 'string')
+      return
+    const trimmed = rawUrl.trim()
+    if (!trimmed || trimmed === lastHandledUrl)
+      return
+    lastHandledUrl = trimmed
+    onUrl(trimmed)
+  }
+
+  try {
+    const maybePromise = app.addListener?.('appUrlOpen', (payload) => {
+      deliver(payload.url)
+    })
+    if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
+      void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+        if (disposed) {
+          void handle.remove()
+          return
+        }
+        cleanup = () => { void handle.remove() }
+      }).catch(() => {})
+    }
+    else if (maybePromise && typeof (maybePromise as { remove: () => void }).remove === 'function') {
+      cleanup = () => (maybePromise as { remove: () => void }).remove()
+    }
+  }
+  catch {
+    // Ignore native App plugin listener failures.
+  }
+
+  if (typeof app.getLaunchUrl === 'function') {
+    void app.getLaunchUrl()
+      .then((res) => {
+        deliver(res?.url)
+      })
+      .catch(() => {})
+  }
+
+  return () => {
+    disposed = true
+    cleanup?.()
+    cleanup = null
+  }
+}
+
 export async function scanNativeQrCode(): Promise<string | null> {
   const scanner = getPlugin('BarcodeScanner')
   if (!scanner?.scan)
     return null
   try {
+    if (typeof scanner.requestPermissions === 'function') {
+      const perms = await scanner.requestPermissions()
+      if (perms?.camera && perms.camera !== 'granted' && perms.camera !== 'limited')
+        return null
+    }
     const res = await scanner.scan({ formats: ['QR_CODE'] })
     const raw = res?.barcodes?.[0]?.rawValue?.trim()
     return raw || null
@@ -242,34 +301,9 @@ export async function scanNativeQrCode(): Promise<string | null> {
   }
 }
 
-export async function requestNativePushPermissions(): Promise<boolean> {
-  const push = getPlugin('PushNotifications')
-  if (!push?.requestPermissions)
-    return false
-  try {
-    const res = await push.requestPermissions()
-    if (res.receive === 'granted') {
-      await push.register?.()
-      return true
-    }
-    return false
-  }
-  catch {
-    return false
-  }
-}
-
-export async function verifyBiometricIdentity(reason: string): Promise<boolean> {
-  const bio = getPlugin('NativeBiometric')
-  if (!bio?.verifyIdentity)
-    return true
-  try {
-    await bio.verifyIdentity({ reason })
-    return true
-  }
-  catch {
-    return false
-  }
+function isSecureStorageMissingKeyError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /does not exist|not found/i.test(message)
 }
 
 function requireNativeSecureStorage(): CapacitorPluginHandle {
@@ -281,9 +315,9 @@ function requireNativeSecureStorage(): CapacitorPluginHandle {
 
 /**
  * Reads persisted companion state.
- * - Native Capacitor container: strictly uses `SecureStoragePlugin` and FAILS CLOSED
- *   with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if unavailable or failing (never falls back
- *   to plaintext `Preferences` or `localStorage`).
+ * - Native Capacitor container: strictly uses `SecureStoragePlugin` (`capacitor-secure-storage-plugin`)
+ *   and FAILS CLOSED with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if unavailable or failing (never falls
+ *   back to plaintext `Preferences` or `localStorage`). Missing keys return `null`.
  * - Web/PWA browser mode: explicitly scoped to browser `localStorage`.
  */
 export async function secureStorageGet(key: string): Promise<string | null> {
@@ -293,7 +327,9 @@ export async function secureStorageGet(key: string): Promise<string | null> {
       const res = await secure.get!({ key })
       return res?.value ?? null
     }
-    catch {
+    catch (error) {
+      if (isSecureStorageMissingKeyError(error))
+        return null
       throw new NativeSecureStorageError()
     }
   }

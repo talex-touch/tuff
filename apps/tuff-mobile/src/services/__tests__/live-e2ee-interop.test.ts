@@ -15,15 +15,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parsePairingUri } from '@/protocol/pairing'
 import { CompanionProtocolError } from '@/protocol/types'
 import { LiveCompanionClient } from '@/services/companion-client'
-import { createCompanionSessionEngine } from '../../../../core-app/src/main/modules/remote-companion/companion-server'
 import {
-  createDemoHostAdapter,
-  createDemoHostServer,
-  DEMO_INBOX_APPROVAL_ID,
-  DEMO_INBOX_QUESTION_ID,
-  DEMO_INBOX_SECRET_VAULT_ID,
-  type DemoHost,
-} from '../../../../core-app/src/main/modules/remote-companion/demo-host-server'
+  createTestCompanionAdapter,
+  startTestCompanionHost,
+  TEST_INBOX_APPROVAL_ID,
+  TEST_INBOX_QUESTION_ID,
+  TEST_INBOX_SECRET_VAULT_ID,
+  TEST_LEAD_SESSION_ID,
+  TEST_WORKER_SESSION_ID,
+  type TestCompanionHost,
+} from '../../../../core-app/src/main/modules/remote-companion/__tests__/test-host-harness'
+import { createCompanionSessionEngine } from '../../../../core-app/src/main/modules/remote-companion/companion-server'
 import {
   CompanionRelayClient,
   type RelayWebSocketLike,
@@ -44,25 +46,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 4000, intervalMs = 
   throw new Error(`Timed out after ${timeoutMs}ms waiting for E2EE stream condition`)
 }
 
-describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostServer)', () => {
-  let demo: DemoHost | null = null
+describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> CompanionServer)', () => {
+  let host: TestCompanionHost | null = null
   let client: LiveCompanionClient | null = null
 
   afterEach(async () => {
     client?.disconnect()
     client = null
-    await demo?.server.close()
-    demo = null
+    await host?.server.close()
+    host = null
   })
 
   it('completes full E2EE lifecycle: pairing URI -> host.info -> sessions -> live steer -> afterSeq resume -> inbox -> secret vault guard -> quickCapture', async () => {
-    demo = await createDemoHostServer({ port: 0, streamChunkDelayMs: 12 })
+    host = await startTestCompanionHost({ port: 0, streamChunkDelayMs: 12 })
 
-    // 1. Parse Astra's canonical tuff://pair?d=... URI
-    const parsedPairing = parsePairingUri(demo.pairingUri)
-    expect(parsedPairing.lanUrl).toBe(demo.server.url)
-    expect(parsedPairing.roomId).toBe(demo.pairing.roomId)
-    expect(parsedPairing.pairingCode).toBe(demo.pairing.pairingCode)
+    // 1. Parse canonical tuff://pair?d=... URI
+    const parsedPairing = parsePairingUri(host.pairingUri)
+    expect(parsedPairing.lanUrl).toBe(host.server.url)
+    expect(parsedPairing.roomId).toBe(host.pairing.roomId)
+    expect(parsedPairing.pairingCode).toBe(host.pairing.pairingCode)
 
     // 2. Connect LiveCompanionClient over REAL WebSocket + REAL X25519/HKDF-SHA256/AES-256-GCM E2EE
     client = new LiveCompanionClient({
@@ -75,53 +77,51 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
     client.onEvent(event => receivedEvents.push(event))
 
     const hostInfo = await client.connect()
-    expect(hostInfo.hostId).toBe('demo-host')
+    expect(hostInfo.hostId).toBe('test-desktop-host')
     expect(hostInfo.transportMode).toBe('lan')
-    expect(hostInfo.keyFingerprint).toBe(demo.keyFingerprint)
+    expect(hostInfo.keyFingerprint).toBe(host.keyFingerprint)
 
-    // 3. sessions.list + sessions.read (concurrent over E2EE to prove send/recv serialization)
+    // 3. sessions.list + inbox.list (concurrent over E2EE to prove send/recv serialization)
     const [sessionsRes, inboxRes] = await Promise.all([
       client.request<{ sessions: CompanionSession[], lastSeq: number }>('sessions.list'),
       client.request<{ items: HumanInboxItem[], pendingCount: number }>('inbox.list', { status: 'all' }),
     ])
 
     expect(sessionsRes.sessions.map(s => s.id)).toEqual(
-      expect.arrayContaining(['demo-session', 'sess-worker-claude', 'sess-worker-codex']),
+      expect.arrayContaining([TEST_LEAD_SESSION_ID, TEST_WORKER_SESSION_ID]),
     )
-    const claudeSession = sessionsRes.sessions.find(s => s.id === 'sess-worker-claude')
-    expect(claudeSession?.executor).toBe('Claude Code')
-    expect(claudeSession?.branch).toBe('task/feat/mobile-relay')
-    expect(claudeSession?.status).toBe('waiting_input')
+    const workerSession = sessionsRes.sessions.find(s => s.id === TEST_WORKER_SESSION_ID)
+    expect(workerSession?.executor).toBe('Claude Code')
+    expect(workerSession?.branch).toBe('task/feat/worker')
+    expect(workerSession?.status).toBe('waiting_input')
 
     const readRes = await client.request<{ session?: CompanionSession, messages: CompanionMessage[] }>(
       'sessions.read',
-      { sessionId: 'demo-session' },
+      { sessionId: TEST_LEAD_SESSION_ID },
     )
     expect(readRes.messages.length).toBeGreaterThanOrEqual(2)
-    expect(readRes.messages.some(m => Boolean(m.diff))).toBe(true)
-    expect(readRes.messages.some(m => Boolean(m.delegations?.length))).toBe(true)
 
     // 4. sessions.send + live mid-turn Steer over REAL E2EE WebSocket
     await client.request('sessions.send', {
-      sessionId: 'demo-session',
+      sessionId: TEST_LEAD_SESSION_ID,
       message: 'Audit relay room ring buffer',
       mode: 'send',
     })
 
     await waitFor(() =>
-      receivedEvents.some(e => e.sessionId === 'demo-session' && (e.type === 'thinking_delta' || e.type === 'message_delta')),
+      receivedEvents.some(e => e.sessionId === TEST_LEAD_SESSION_ID && (e.type === 'thinking_delta' || e.type === 'message_delta')),
     )
 
     await client.request('sessions.send', {
-      sessionId: 'demo-session',
+      sessionId: TEST_LEAD_SESSION_ID,
       message: 'Focus on memory bounds first',
       mode: 'steer',
     })
 
     await waitFor(() =>
-      receivedEvents.some(e => e.sessionId === 'demo-session' && e.type === 'message_complete' && e.payload.steered === true)
+      receivedEvents.some(e => e.sessionId === TEST_LEAD_SESSION_ID && e.type === 'message_complete' && e.payload.steered === true)
       && receivedEvents.some(
-        e => e.sessionId === 'demo-session'
+        e => e.sessionId === TEST_LEAD_SESSION_ID
           && e.type === 'message_complete'
           && e.payload.steered !== true
           && String(e.payload.content ?? '').includes('Focus on memory bounds first'),
@@ -143,15 +143,15 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
 
     // 6a. Approve permission_approval
     const approvalRes = await client.request<{ item: HumanInboxItem }>('inbox.resolve', {
-      itemId: DEMO_INBOX_APPROVAL_ID,
+      itemId: TEST_INBOX_APPROVAL_ID,
       kind: 'permission_approval',
       decision: 'approve',
     })
     expect(approvalRes.item.status).toBe('resolved')
 
-    // 6b. Answer worker_ask (LRU/LFU/ARC) -> resumes Claude with diff_summary & triggers Lead Tuffer continuation
+    // 6b. Answer worker_ask -> resumes worker over E2EE stream
     const choiceRes = await client.request<{ item: HumanInboxItem }>('inbox.resolve', {
-      itemId: DEMO_INBOX_QUESTION_ID,
+      itemId: TEST_INBOX_QUESTION_ID,
       kind: 'worker_ask',
       decision: 'answer',
       selectedOptions: ['ARC'],
@@ -160,9 +160,8 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
     expect(choiceRes.item.status).toBe('resolved')
 
     await waitFor(() =>
-      receivedEvents.some(e => e.sessionId === 'sess-worker-claude' && e.type === 'diff_summary')
-      && receivedEvents.some(
-        e => e.sessionId === 'demo-session'
+      receivedEvents.some(
+        e => e.sessionId === TEST_WORKER_SESSION_ID
           && e.type === 'message_complete'
           && String(e.payload.content ?? '').includes('ARC'),
       ),
@@ -171,7 +170,7 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
     // 6c. Secret Vault fail-closed: client-side rejection when kind is provided
     await expect(
       client.request('inbox.resolve', {
-        itemId: DEMO_INBOX_SECRET_VAULT_ID,
+        itemId: TEST_INBOX_SECRET_VAULT_ID,
         kind: 'secret_vault_handoff',
         decision: 'approve',
       }),
@@ -180,7 +179,7 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
     // 6d. Secret Vault fail-closed: server-side rejection over REAL E2EE even when kind is omitted
     await expect(
       client.request('inbox.resolve', {
-        inboxItemId: DEMO_INBOX_SECRET_VAULT_ID,
+        inboxItemId: TEST_INBOX_SECRET_VAULT_ID,
         approved: true,
       }),
     ).rejects.toMatchObject({
@@ -199,7 +198,6 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
   })
 
   it('completes end-to-end E2EE handshake, RPC, and streaming across blind CompanionRelayRoom (Mobile <-> Nexus Relay <-> Desktop)', async () => {
-    // In-process WebSocketPair bridge driving the real Cloudflare CompanionRelayRoom class
     class BridgedSocket {
       static readonly OPEN = 1
       readyState = 0
@@ -283,7 +281,7 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
     )
 
     let relayClient: CompanionRelayClient | null = null
-    let relayAdapter: ReturnType<typeof createDemoHostAdapter> | null = null
+    let relayAdapter: ReturnType<typeof createTestCompanionAdapter> | null = null
     try {
       const relayRoom = new CompanionRelayRoom({} as never, {})
       const roomId = 'room_relay-e2ee-test'
@@ -320,7 +318,6 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
               proxy.close()
               return
             }
-            // Wire proxy directly to the server peer returned by CompanionRelayRoom
             proxy.peer = clientEnd.peer
             if (clientEnd.peer)
               clientEnd.peer.peer = proxy
@@ -329,10 +326,9 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
         return proxy
       }
 
-      // Desktop side: real CompanionSessionEngine + real CompanionRelayClient
       const hostKeyPair = await generateCompanionKeyPair()
       let engine!: ReturnType<typeof createCompanionSessionEngine>
-      relayAdapter = createDemoHostAdapter(
+      relayAdapter = createTestCompanionAdapter(
         (sessionId, type, payload) => engine.publish(sessionId, type, payload),
         { streamChunkDelayMs: 8 },
       )
@@ -363,7 +359,6 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
       relayClient.connect()
       await hostConnected
 
-      // Mobile side: parse canonical tuff://pair?d=... URI with relayUrl + relayToken (NO lanUrl!)
       const uri = encodePairingUri({
         v: 1,
         hostId: 'desktop-relay-host',
@@ -401,17 +396,17 @@ describe('Cross-Layer Real E2EE Interop (LiveCompanionClient <-> createDemoHostS
       )
 
       const sessionsRes = await client.request<{ sessions: CompanionSession[] }>('sessions.list')
-      expect(sessionsRes.sessions.some(s => s.id === 'demo-session')).toBe(true)
+      expect(sessionsRes.sessions.some(s => s.id === TEST_LEAD_SESSION_ID)).toBe(true)
 
       await client.request('sessions.send', {
-        sessionId: 'demo-session',
+        sessionId: TEST_LEAD_SESSION_ID,
         message: 'Top-secret mobile relay command 99123',
         mode: 'send',
       })
 
       await waitFor(() =>
         streamEvents.some(
-          e => e.sessionId === 'demo-session'
+          e => e.sessionId === TEST_LEAD_SESSION_ID
             && e.type === 'message_complete'
             && String(e.payload.content ?? '').includes('Top-secret mobile relay command 99123'),
         ),

@@ -58,11 +58,6 @@ async function openSession(sessionId: string): Promise<void> {
 async function switchHost(host: PairedHostRecord): Promise<void> {
   await triggerHapticImpact('light', store.hapticsEnabled)
   store.drawerOpen = false
-  if (host.mode === 'demo') {
-    const sid = await store.connectDemo()
-    await router.push({ name: 'session', params: { id: sid } })
-    return
-  }
   try {
     const sid = await store.connectLive({
       v: 1,
@@ -71,6 +66,7 @@ async function switchHost(host: PairedHostRecord): Promise<void> {
       platform: host.platform,
       lanUrl: host.lanUrl,
       relayUrl: host.relayUrl,
+      relayToken: host.relayToken,
       roomId: host.roomId,
       hostPublicKeyB64: host.hostPublicKeyB64,
       pairingCode: host.pairingCode,
@@ -109,7 +105,7 @@ async function openPair(): Promise<void> {
     v-model:visible="visible"
     direction="left"
     size="84%"
-    surface="solid"
+    surface="refraction"
     :mobile-adapt="false"
     :show-header="false"
     :show-footer="false"
