@@ -1103,19 +1103,23 @@ export async function startCompanionServer(
     response.end(JSON.stringify({ ok: false, error: 'NOT_FOUND' }))
   })
 
+  const upgradedSockets = new Set<import('node:net').Socket>()
   server.on('upgrade', (request, socket, head) => {
+    const netSocket = socket as import('node:net').Socket
     const path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     if (path !== '/companion') {
-      socket.destroy()
+      netSocket.destroy()
       return
     }
+    upgradedSockets.add(netSocket)
+    netSocket.once('close', () => {
+      upgradedSockets.delete(netSocket)
+    })
     try {
-      engine.attachSocket(
-        upgradeCompanionWebSocket(request, socket as import('node:net').Socket, head),
-        'lan'
-      )
+      engine.attachSocket(upgradeCompanionWebSocket(request, netSocket, head), 'lan')
     } catch {
-      socket.destroy()
+      upgradedSockets.delete(netSocket)
+      netSocket.destroy()
     }
   })
 
@@ -1151,6 +1155,10 @@ export async function startCompanionServer(
     closeAllClients: () => engine.closeAllClients(),
     async close() {
       engine.closeAllClients()
+      for (const rawSocket of upgradedSockets) {
+        rawSocket.destroy()
+      }
+      upgradedSockets.clear()
       server.closeAllConnections?.()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }

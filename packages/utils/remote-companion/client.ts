@@ -198,8 +198,6 @@ export class RemoteCompanionClient {
   }
 
   private async connectTo(url: string): Promise<void> {
-    const socket = this.webSocketFactory(url)
-    this.socket = socket
     this.sendSeq = 0
     this.replayGuard = new CompanionReplayGuard()
     this.sendChain = Promise.resolve()
@@ -224,14 +222,20 @@ export class RemoteCompanionClient {
         : undefined
     this.pendingAuthContext = useDeviceIdentity ? authNonce! : this.pairing.pairingCode
 
+    const socket = this.webSocketFactory(url)
+    this.socket = socket
+
     await new Promise<void>((resolve, reject) => {
       let settled = false
+      let helloSent = false
       const finish = (error?: Error): void => {
         if (settled) return
         settled = true
         error ? reject(error) : resolve()
       }
       const onOpen = (): void => {
+        if (helloSent) return
+        helloSent = true
         const hello: CompanionHello = {
           kind: 'hello',
           v: 1,
@@ -271,6 +275,11 @@ export class RemoteCompanionClient {
       socket.addEventListener('message', onMessage)
       socket.addEventListener('error', onError)
       socket.addEventListener('close', onClose)
+      if (socket.readyState === 1) {
+        onOpen()
+      } else if (socket.readyState >= 2) {
+        onClose()
+      }
     })
     await this.subscribe(this.lastEventSeq)
   }

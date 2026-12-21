@@ -130,7 +130,9 @@ export function startCompanionMdnsAdvertiser(
       active = false
     })
     socket.bind(0, () => {
+      if (!socket) return
       active = true
+      socket.unref()
       sendPacket(120)
     })
     timer = setInterval(() => sendPacket(120), 45_000)
@@ -154,15 +156,27 @@ export function startCompanionMdnsAdvertiser(
         timer = null
       }
       if (socket) {
-        sendPacket(0) // Goodbye packet (TTL=0)
+        const wasActive = active
+        if (wasActive) {
+          sendPacket(0) // Goodbye packet (TTL=0)
+        }
         const closing = socket
         socket = null
         active = false
         await new Promise<void>((resolve) => {
-          try {
-            closing.close(() => resolve())
-          } catch {
+          let settled = false
+          const finish = (): void => {
+            if (settled) return
+            settled = true
+            clearTimeout(fallbackTimer)
             resolve()
+          }
+          const fallbackTimer = setTimeout(finish, 200)
+          fallbackTimer.unref?.()
+          try {
+            closing.close(finish)
+          } catch {
+            finish()
           }
         })
       }

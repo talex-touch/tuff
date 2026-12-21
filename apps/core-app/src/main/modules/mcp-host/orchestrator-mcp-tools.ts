@@ -93,6 +93,29 @@ import {
 } from '@talex-touch/utils/types/session-orchestration'
 
 import {
+  DEVOPS_MCP_TOOLS,
+  T3_TO_TUFF_DEVOPS_TOOL_MAP,
+  createDevOpsToolDispatcher,
+  type DevOpsToolDispatcherDeps
+} from '../ai/devops/devops-mcp-tools'
+import {
+  INTELLIGENCE_UI_MCP_TOOLS,
+  INTELLIGENCE_UI_UPSTREAM_ALIASES,
+  createIntelligenceUiToolDispatcher,
+  type IntelligenceUiToolDispatcherDeps
+} from '../ai/intelligence-ui/preview-mcp-tools'
+import {
+  TUFFER_MIKO_MCP_TOOLS,
+  createTufferMikoMcpDispatcher,
+  type TufferMikoToolRuntimeHandlers
+} from '../ai/tuffer-miko/miko-mcp-tools'
+import {
+  SECRET_MCP_TOOLS,
+  T3_TO_TUFF_SECRET_TOOL_MAP,
+  createSecretExtensionDispatcher,
+  type SecretExtensionDispatcherDeps
+} from '../secret-vault/secret-mcp-tools'
+import {
   executeOrchestrationV2McpTool,
   isOrchestrationV2McpTool,
   isOrchestrationV2ToolRoleRestricted,
@@ -103,10 +126,14 @@ import {
 } from './orchestrator-mcp-tools-v2'
 
 export {
+  DEVOPS_MCP_TOOLS,
+  INTELLIGENCE_UI_MCP_TOOLS,
   isOrchestrationV2McpTool,
   ORCHESTRATION_V2_MCP_TOOL_NAMES,
   ORCHESTRATION_V2_MCP_TOOL_SPECS,
+  SECRET_MCP_TOOLS,
   selectOrchestrationV2McpToolSpecs,
+  TUFFER_MIKO_MCP_TOOLS,
   type OrchestrationMcpV2Dispatcher
 }
 
@@ -841,6 +868,14 @@ export interface OrchestrationToolExposureContext {
   includeProjectTools?: boolean
   /** Expose federated environment tools (`tuff_environment_read/links/link/unlink/preferences_update`). */
   includeEnvironmentTools?: boolean
+  /** Expose Domain 2 Intelligence UI & live preview/device/theme/attachment MCP tools. */
+  includeIntelligenceUiTools?: boolean
+  /** Expose Domain 3 Tuffer/Miko bridge, trace, memory sync, and federated skills MCP tools. */
+  includeTufferMikoTools?: boolean
+  /** Expose Domain 5 DevOps PR/CI/Issue/Guide/Preferences MCP tools. */
+  includeDevOpsTools?: boolean
+  /** Expose Domain 5 Secret Vault extension MCP tools (`tuff_vault_request_secret`, `tuff_vault_http`). */
+  includeSecretVaultTools?: boolean
   /**
    * Optional allowlist of external domain IDs registered via {@link registerExternalOrchestrationTools}
    * (or `true` for all registered external domains). Omitted by default so the 6-core surface stays minimal.
@@ -848,6 +883,174 @@ export interface OrchestrationToolExposureContext {
   includeExternalDomains?: boolean | readonly string[]
   /** Expose all registered orchestration tool schemas. */
   includeAll?: boolean
+}
+
+export type BuiltinOrchestrationDomainId =
+  | 'intelligence-ui'
+  | 'tuffer-miko'
+  | 'devops'
+  | 'secret-vault'
+
+export const BUILTIN_DOMAIN_MCP_TOOL_PACKS: Readonly<
+  Record<BuiltinOrchestrationDomainId, readonly McpToolDescriptor[]>
+> = Object.freeze({
+  'intelligence-ui': INTELLIGENCE_UI_MCP_TOOLS,
+  'tuffer-miko': TUFFER_MIKO_MCP_TOOLS,
+  devops: DEVOPS_MCP_TOOLS,
+  'secret-vault': SECRET_MCP_TOOLS
+})
+
+export const ORCHESTRATION_DOMAIN_MCP_TOOL_SPECS: readonly McpToolDescriptor[] = [
+  ...INTELLIGENCE_UI_MCP_TOOLS,
+  ...TUFFER_MIKO_MCP_TOOLS,
+  ...DEVOPS_MCP_TOOLS,
+  ...SECRET_MCP_TOOLS
+]
+
+const BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID = new Map<string, BuiltinOrchestrationDomainId>()
+for (const [domainId, specs] of Object.entries(BUILTIN_DOMAIN_MCP_TOOL_PACKS) as Array<
+  [BuiltinOrchestrationDomainId, readonly McpToolDescriptor[]]
+>) {
+  for (const spec of specs) {
+    BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.set(spec.name, domainId)
+  }
+}
+
+/**
+ * Authoritative 1-to-1 mapping from all 91 upstream T3 MCP tool names to Tuff's
+ * canonical registered MCP tool names across Orchestration (v1+v2), Intelligence UI,
+ * DevOps, and Secret Vault.
+ */
+export const UPSTREAM_T3_TO_TUFF_MCP_TOOL_MAP: Readonly<Record<string, string>> = Object.freeze({
+  // Intelligence UI, Preview, Device, Theme, Attachments (24 unique + t3_thread_send_attachments)
+  ...INTELLIGENCE_UI_UPSTREAM_ALIASES,
+  // DevOps PR / CI / Guide / Issue / Preferences (26 unique + t3_environment_preferences_update)
+  ...T3_TO_TUFF_DEVOPS_TOOL_MAP,
+  // Secret Vault (1)
+  ...T3_TO_TUFF_SECRET_TOOL_MAP,
+  // Orchestration v1 (15)
+  orchestrator_capabilities: 'tuff_orch_capabilities',
+  delegate_task: 'tuff_task_delegate',
+  task_status: 'tuff_task_status',
+  task_cancel: 'tuff_task_cancel',
+  t3_thread_launch: 'tuff_session_spawn',
+  t3_project_list: 'tuff_project_list',
+  t3_thread_list: 'tuff_session_list',
+  t3_thread_search: 'tuff_session_search',
+  t3_thread_read: 'tuff_session_read',
+  t3_thread_send: 'tuff_session_send',
+  t3_thread_wait: 'tuff_session_wait',
+  t3_thread_configure: 'tuff_session_configure',
+  t3_submit_output: 'tuff_session_submit_output',
+  t3_thread_transfer: 'tuff_session_transfer',
+  t3_worktree_handoff: 'tuff_worktree_handoff',
+  // Orchestration v2 (25; preserves canonical v2 ownership for thread attachments & env preferences)
+  t3_queue: 'tuff_session_queue',
+  create_threads: 'tuff_sessions_create',
+  t3_thread_interrupt: 'tuff_session_interrupt',
+  t3_workflow_stop: 'tuff_workflow_stop',
+  t3_thread_organize: 'tuff_session_organize',
+  t3_thread_update: 'tuff_session_update',
+  t3_thread_send_attachments: 'tuff_session_send_attachments',
+  t3_worktree_status: 'tuff_worktree_status',
+  t3_worktree_list: 'tuff_worktree_list',
+  schedule_task: 'tuff_schedule_upsert',
+  list_scheduled_tasks: 'tuff_schedule_list',
+  delete_scheduled_task: 'tuff_schedule_delete',
+  run_scheduled_task_now: 'tuff_schedule_run_now',
+  send_to_user: 'tuff_send_to_user',
+  t3_pending_request: 'tuff_pending_request',
+  t3_project_read: 'tuff_project_read',
+  t3_project_create: 'tuff_project_create',
+  t3_project_clone: 'tuff_project_clone',
+  t3_project_update: 'tuff_project_update',
+  t3_project_delete: 'tuff_project_delete',
+  t3_environment_read: 'tuff_environment_read',
+  t3_environment_links: 'tuff_environment_links',
+  t3_environment_link: 'tuff_environment_link',
+  t3_environment_unlink: 'tuff_environment_unlink',
+  t3_environment_preferences_update: 'tuff_environment_preferences_update'
+})
+
+export interface BuiltinDomainMcpDispatchersDeps {
+  readonly intelligenceUi?: IntelligenceUiToolDispatcherDeps
+  readonly tufferMiko?: TufferMikoToolRuntimeHandlers
+  readonly devops?: DevOpsToolDispatcherDeps
+  readonly secretVault?: SecretExtensionDispatcherDeps
+}
+
+/**
+ * Registers live runtime dispatchers for the 4 integrated domain MCP packs
+ * (`intelligence-ui`, `tuffer-miko`, `devops`, `secret-vault`) through
+ * {@link registerExternalOrchestrationTools}, returning a single disposer.
+ */
+export function registerBuiltinDomainMcpTools(deps: BuiltinDomainMcpDispatchersDeps): () => void {
+  const disposers: Array<() => void> = []
+  try {
+    if (deps.intelligenceUi) {
+      const dispatcher = createIntelligenceUiToolDispatcher(deps.intelligenceUi)
+      disposers.push(
+        registerExternalOrchestrationTools(
+          'intelligence-ui',
+          INTELLIGENCE_UI_MCP_TOOLS.map((spec) => ({
+            spec,
+            execute: async (args, caller) =>
+              await dispatcher.dispatch(spec.name, args, {
+                threadId: caller.callerSessionId,
+                runId: caller.callerRunId
+              })
+          }))
+        )
+      )
+    }
+    if (deps.tufferMiko) {
+      const dispatcher = createTufferMikoMcpDispatcher(deps.tufferMiko)
+      disposers.push(
+        registerExternalOrchestrationTools(
+          'tuffer-miko',
+          TUFFER_MIKO_MCP_TOOLS.map((spec) => ({
+            spec,
+            execute: async (args) => await dispatcher.dispatch(spec.name, args)
+          }))
+        )
+      )
+    }
+    if (deps.devops) {
+      const dispatcher = createDevOpsToolDispatcher(deps.devops)
+      disposers.push(
+        registerExternalOrchestrationTools(
+          'devops',
+          DEVOPS_MCP_TOOLS.map((spec) => ({
+            spec,
+            execute: async (args) => await dispatcher.dispatch(spec.name, args)
+          }))
+        )
+      )
+    }
+    if (deps.secretVault) {
+      const dispatcher = createSecretExtensionDispatcher(deps.secretVault)
+      disposers.push(
+        registerExternalOrchestrationTools(
+          'secret-vault',
+          SECRET_MCP_TOOLS.map((spec) => ({
+            spec,
+            execute: async (args, _caller, signal) =>
+              await dispatcher.dispatch(spec.name, args, signal)
+          }))
+        )
+      )
+    }
+  } catch (error) {
+    for (const dispose of disposers.reverse()) {
+      dispose()
+    }
+    throw error
+  }
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      dispose()
+    }
+  }
 }
 
 export interface ExternalOrchestrationToolRegistration {
@@ -978,10 +1181,24 @@ function isExternalDomainIncluded(
   return false
 }
 
+function isBuiltinDomainIncluded(
+  domainId: BuiltinOrchestrationDomainId,
+  context?: OrchestrationToolExposureContext | null
+): boolean {
+  if (!context) return false
+  if (isExternalDomainIncluded(domainId, context)) return true
+  if (domainId === 'intelligence-ui') return context.includeIntelligenceUiTools === true
+  if (domainId === 'tuffer-miko') return context.includeTufferMikoTools === true
+  if (domainId === 'devops') return context.includeDevOpsTools === true
+  if (domainId === 'secret-vault') return context.includeSecretVaultTools === true
+  return false
+}
+
 export function isOrchestrationMcpTool(name: string): boolean {
   return (
     ORCHESTRATION_TOOL_NAME_SET.has(name) ||
     isOrchestrationV2McpTool(name) ||
+    BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.has(name) ||
     EXTERNAL_ORCHESTRATION_TOOLS.has(name)
   )
 }
@@ -1019,11 +1236,19 @@ export function selectOrchestrationMcpToolSpecs(
   context?: OrchestrationToolExposureContext | null
 ): McpToolDescriptor[] {
   if (context?.includeAll === true) {
-    return [
+    const merged: McpToolDescriptor[] = [
       ...ORCHESTRATION_MCP_TOOL_SPECS,
       ...ORCHESTRATION_V2_MCP_TOOL_SPECS,
-      ...listRegisteredExternalOrchestrationTools()
+      ...ORCHESTRATION_DOMAIN_MCP_TOOL_SPECS
     ]
+    const seen = new Set(merged.map((spec) => spec.name))
+    for (const spec of listRegisteredExternalOrchestrationTools()) {
+      if (!seen.has(spec.name)) {
+        seen.add(spec.name)
+        merged.push(spec)
+      }
+    }
+    return merged
   }
   const allowed = new Set<string>(ORCHESTRATION_CORE_TOOL_NAMES)
   if (context?.hasOutputSchema) {
@@ -1055,8 +1280,31 @@ export function selectOrchestrationMcpToolSpecs(
   }
   const builtInSelected = ORCHESTRATION_MCP_TOOL_SPECS.filter((spec) => allowed.has(spec.name))
   const v2Selected = selectOrchestrationV2McpToolSpecs(context)
-  const externalSelected: McpToolDescriptor[] = []
+  const domainSelected: McpToolDescriptor[] = []
+  const selectedNames = new Set<string>([
+    ...builtInSelected.map((spec) => spec.name),
+    ...v2Selected.map((spec) => spec.name)
+  ])
+  for (const [domainId, specs] of Object.entries(BUILTIN_DOMAIN_MCP_TOOL_PACKS) as Array<
+    [BuiltinOrchestrationDomainId, readonly McpToolDescriptor[]]
+  >) {
+    if (!isBuiltinDomainIncluded(domainId, context)) continue
+    for (const spec of specs) {
+      const registered = EXTERNAL_ORCHESTRATION_TOOLS.get(spec.name)
+      if (
+        registered?.registration.roleRestricted &&
+        !(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+      ) {
+        continue
+      }
+      if (!selectedNames.has(spec.name)) {
+        selectedNames.add(spec.name)
+        domainSelected.push(spec)
+      }
+    }
+  }
   for (const record of EXTERNAL_ORCHESTRATION_TOOLS.values()) {
+    if (selectedNames.has(record.registration.spec.name)) continue
     if (!isExternalDomainIncluded(record.domainId, context)) continue
     if (
       record.registration.roleRestricted &&
@@ -1064,9 +1312,10 @@ export function selectOrchestrationMcpToolSpecs(
     ) {
       continue
     }
-    externalSelected.push(record.registration.spec)
+    selectedNames.add(record.registration.spec.name)
+    domainSelected.push(record.registration.spec)
   }
-  return [...builtInSelected, ...v2Selected, ...externalSelected]
+  return [...builtInSelected, ...v2Selected, ...domainSelected]
 }
 
 export const ORCHESTRATION_GUIDE_RESOURCE_DESCRIPTOR: McpResourceDescriptor = {
@@ -1994,6 +2243,18 @@ export async function executeOrchestrationMcpTool(
       }
     } catch (error) {
       return formatDispatcherError(name, error)
+    }
+  }
+
+  const builtinDomainId = BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.get(name)
+  if (builtinDomainId) {
+    return {
+      isError: true,
+      output: JSON.stringify({
+        error: SessionOrchestrationErrorCode.Disabled,
+        domainId: builtinDomainId,
+        message: `Domain MCP tool "${name}" (${builtinDomainId}) has no live runtime dispatcher bound yet.`
+      })
     }
   }
 

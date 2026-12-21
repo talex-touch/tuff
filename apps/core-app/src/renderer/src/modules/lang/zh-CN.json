@@ -2825,9 +2825,54 @@
             "hop_depth": "委派链深度触达上限",
             "auto_turns": "连续自动唤醒轮数触达上限",
             "concurrent_children": "并行子会话数触达上限",
-            "ping_pong": "检测到无进展往返循环熔断"
+            "ping_pong": "检测到无进展往返循环熔断",
+            "token_budget": "已达 Token 预算上限",
+            "cost_budget": "已达费用上限"
           }
+        },
+        "pairing": {
+          "title": "远程执行环境配对",
+          "confirm": "确认并链接环境",
+          "reject": "忽略",
+          "noChatSecretHint": "请直接在宿主界面确认凭据，切勿在对话中发送令牌。"
         }
+      },
+      "badges": {
+        "pinned": "已置顶",
+        "settled": "已收敛",
+        "planMode": "规划模式",
+        "waitingChildren": "等待子任务"
+      },
+      "actions": {
+        "interrupt": "中断",
+        "pin": "置顶",
+        "unpin": "取消置顶",
+        "settle": "标记收敛",
+        "archive": "归档",
+        "mergeWorktree": "合并 Worktree",
+        "reclaimTerminal": "从终端接回",
+        "schedules": "定时任务",
+        "environments": "远程环境"
+      },
+      "queue": {
+        "title": "排队消息",
+        "promoteToSteer": "立即转向",
+        "edit": "编辑",
+        "cancel": "移除"
+      },
+      "schedules": {
+        "title": "定时与事件触发器",
+        "runNow": "立即执行",
+        "delete": "删除",
+        "empty": "暂无启用的定时任务"
+      },
+      "environments": {
+        "title": "执行环境联邦",
+        "local": "本地工作站",
+        "online": "在线",
+        "offline": "离线",
+        "pending": "待配对",
+        "unlink": "解除链接"
       }
     },
     "greeting": "今天想做点什么？",
@@ -3055,7 +3100,23 @@
       "askFix": "让 AI 修复",
       "inspectSource": "查看源码",
       "imagePreview": "图片预览",
-      "askFixPrompt": "交互视图「{title}」在沙箱中运行出错：{error}。请修复 HTML/CSS/JS 并重新渲染。"
+      "askFixPrompt": "交互视图「{title}」在沙箱中运行出错：{error}。请修复 HTML/CSS/JS 并重新渲染。",
+      "dockCanvas": "在右侧画布打开",
+      "detachWindow": "分离为悬浮窗",
+      "pinCorebox": "钉选到 CoreBox",
+      "exportPng": "导出 PNG",
+      "exportPdf": "导出 PDF",
+      "statusSuspended": "已休眠",
+      "suspendedTitle": "离屏交互视图已暂停",
+      "suspendedMessage": "卡片离开可视区域后已自动休眠以节省内存，您的交互状态已完整保留。",
+      "resumeView": "恢复交互视图",
+      "actionConfirmTitle": "确认交互动作",
+      "actionConfirmRead": "允许此交互视图通过 {capability} 读取数据？",
+      "actionConfirmMutate": "允许此交互视图执行变更操作 {capability}？每次写/执行动作均需人工确认。",
+      "actionDenied": "用户已拒绝该动作",
+      "remoteImageBlocked": "远程图片已被沙箱策略拦截",
+      "remoteImageAllowOnce": "加载图片",
+      "remoteImageAllowSession": "本会话允许"
     },
     "modelName": "Tuff 智能",
     "titleGen": {
@@ -3148,7 +3209,13 @@
         "thinking": "思考中",
         "writing": "敲键盘",
         "curious": "好奇",
-        "box": "生闷气"
+        "box": "生闷气",
+        "error": "需要处理异常",
+        "alert": "等待人工确认",
+        "hacking": "多任务并行编码",
+        "peeking": "收到新 IM 消息",
+        "listening": "正在聆听",
+        "speaking": "语音播报中"
       },
       "trait": {
         "sunny": "晒黑了",
@@ -3178,6 +3245,27 @@
         "breakout": "砖块 {score} · 命 {lives} · 最佳 {best}",
         "juggle": "颠球 {score}",
         "hint": "打字或按 Esc 结束"
+      },
+      "quickActions": {
+        "title": "Miko 快捷操作",
+        "close": "关闭快捷面板",
+        "inboxHeading": "待处理审批与提问",
+        "openInbox": "打开人工收件箱",
+        "workersHeading": "{count} 个执行中的子任务",
+        "openRail": "编排侧栏",
+        "steer": "快捷插话",
+        "emergencyStop": "紧急停止",
+        "pauseIm": "暂停 IM 调度",
+        "resumeIm": "恢复 IM 调度",
+        "talkToMiko": "对 Miko 说话",
+        "stopVoice": "停止聆听",
+        "quietNudges": "静默 1 小时",
+        "unmuteNudges": "恢复提醒",
+        "playGame": "逗 Miko 玩"
+      },
+      "nudge": {
+        "expand": "展开查看",
+        "snooze1h": "静默 1 小时"
       }
     },
     "runStatus": {
@@ -3737,7 +3825,14 @@
       "captureLoadingPartial": "页面仍在加载，已将当前可用上下文抓取到对话。",
       "captureCrossOriginFallback": "受跨域限制无法读取正文，已将网址和标题抓取到对话。",
       "captureMetadataOnlyFallback": "无法读取页面正文，已将网址和标题抓取到对话。",
-      "captureSuccess": "已将页面上下文抓取到对话。"
+      "captureSuccess": "已将页面上下文抓取到对话。",
+      "canvasLiveInteractive": "活态交互视图",
+      "canvasViewArtboards": "画板总览",
+      "devicePanel": "设备仿真",
+      "previewTabs": "预览标签页",
+      "previewOwnerUser": "由您控制",
+      "previewOwnerAgent": "由 AI 控制",
+      "previewRecording": "正在录制预览"
     },
     "tdsLint": {
       "title": "TDS 视觉检查",
@@ -3754,6 +3849,13 @@
       "sendToAi": "发送给 AI 修复",
       "autoFixToggle": "出错自动修复（单轮）",
       "autoFixHint": "仅在出现错误时对每版画板自动发起一次修复"
+    },
+    "openui": {
+      "askFix": "让 AI 修复",
+      "diagnosticsTitle": "渲染诊断信息",
+      "copyCode": "复制",
+      "exportCsv": "导出 CSV",
+      "exportPng": "导出 PNG"
     }
   },
   "settingsNav": {
@@ -8905,6 +9007,40 @@
         "desc": "用于区分不同 herdr-core 会话实例，默认为 default。",
         "placeholder": "default"
       }
+    },
+    "diagnostics": {
+      "agentHarness": {
+        "title": "Agent Harness 性能遥测",
+        "description": "零 PII 的单轮瀑布耗时、缓存命中率、热池效率与瓶颈告警诊断。",
+        "refresh": "刷新",
+        "exportNdjson": "导出脱敏 NDJSON",
+        "exportSuccess": "已导出 {count} 条脱敏轮次轨迹。",
+        "exportFailed": "导出轮次轨迹失败：{reason}",
+        "loadFailed": "加载性能诊断数据失败：{reason}",
+        "alertsHeader": "检测到 {count} 项瓶颈告警",
+        "thresholdLabel": "目标 {target}",
+        "executorFilter": "执行器",
+        "allExecutors": "全部",
+        "recentTurnsTitle": "近期轮次",
+        "emptyTurns": "当前筛选条件下暂无近期 Agent 轮次记录。",
+        "waterfallBarLabel": "轮次各阶段瀑布耗时分布",
+        "metrics": {
+          "interStepGapP95": "步间空隙 (P95)",
+          "multiStepCacheHit": "多步缓存命中率",
+          "warmPoolHit": "热池命中率",
+          "toolErrorRate": "工具错误率",
+          "mainLoopLagP95": "主线程延迟 (P95)"
+        },
+        "table": {
+          "executor": "执行器",
+          "turns": "轮次数",
+          "ttftP95": "首字延迟 (P95)",
+          "interStepGapP95": "步间空隙 (P95)",
+          "cacheHit": "缓存命中",
+          "warmPool": "热池命中",
+          "toolError": "工具错误率"
+        }
+      }
     }
   },
   "setupPermissions": {
@@ -11924,7 +12060,8 @@
       "relayToggleFailed": "端到端加密云中继更新失败",
       "portFailed": "端口保存失败",
       "pairingFailed": "生成配对会话失败",
-      "revokeFailed": "撤销已配对设备失败"
+      "revokeFailed": "撤销已配对设备失败",
+      "rotateKeyFailed": "轮换主机身份密钥失败"
     },
     "failures": {
       "secureStoreUnavailable": "本地加密存储不可用，无法保存伴侣密钥。",
@@ -11934,6 +12071,80 @@
       "listenFailed": "移动端伴侣监听启动失败。",
       "deviceNotFound": "该配对设备已不存在。",
       "pairingUnavailable": "请先启用移动端伴侣，再生成配对二维码。"
+    },
+    "rotateHostKey": "轮换主机密钥",
+    "rotateHostKeyConfirm": "主机身份密钥已轮换，原有移动设备需重新扫码配对。",
+    "mdnsActive": "局域网 Bonjour 发现已启用 ({service})",
+    "pushActive": "零知识推送就绪"
+  },
+  "platform": {
+    "devops": {
+      "prBadgeOpen": "PR 进行中",
+      "prBadgeMerged": "PR 已合并",
+      "prBadgeClosed": "PR 已关闭",
+      "prHeadMoved": "PR 头部提交已变化，请刷新后再审批或合并。",
+      "prWatching": "正在监听 PR 检查与评审",
+      "prGuideTitle": "PR 审阅导览",
+      "prGuideDisabled": "PR 审阅导览已在设置中关闭。",
+      "preflightPassed": "推送前策略预检通过",
+      "preflightFailed": "推送前策略预检未通过",
+      "issueLinked": "已关联 Issue"
+    },
+    "secretVault": {
+      "requestSecretCardTitle": "提供所需凭据",
+      "openSignInPage": "打开登录 / 配置页面",
+      "deliverySecretRef": "一次性内存引用",
+      "deliveryFile": "一次性 0600 临时文件（用后覆写销毁）",
+      "askpassTitle": "系统提权认证请求",
+      "httpProxyTitle": "零明文 HTTP 请求代理",
+      "biometricFallback": "当前环境不支持生物识别，请手动确认。"
+    },
+    "harnessDiagnostics": {
+      "title": "Agent Harness 性能遥测",
+      "subtitle": "零 PII 的单轮瀑布耗时、缓存命中率与瓶颈诊断。",
+      "exportAnonymized": "导出脱敏 NDJSON",
+      "emptyState": "暂无近期 Agent 轮次记录。",
+      "interStepGap": "步间空隙 (P95)",
+      "cacheHitRate": "多步缓存命中率",
+      "warmPoolHitRate": "热池命中率",
+      "toolErrorRate": "工具错误率",
+      "mainLoopLag": "主线程延迟 (P95)",
+      "bottleneckAlert": "触发瓶颈告警阈值"
+    },
+    "syncGovernance": {
+      "conflictDetected": "检测到云同步冲突，已保留本地与云端快照待处理",
+      "resolveKeepLocal": "保留本地",
+      "resolveAcceptRemote": "采用云端",
+      "resolveMerge": "合并更改",
+      "deviceEvictedNotice": "由于设备上限或不活跃，已有设备被移出云同步。",
+      "keyRotated": "云同步加密密钥已完成轮换。",
+      "quotaWarn80": "配额使用已超过 80%",
+      "quotaCritical95": "配额即将耗尽（已用 95%）",
+      "quotaExceeded": "配额已超限"
+    }
+  },
+  "tufferMiko": {
+    "wizard": {
+      "title": "接入 Tuffer IM 与 MikoBot",
+      "step1Title": "选择运行模式",
+      "step1LocalSidecar": "托管本地 MikoBot Sidecar（uv / venv）",
+      "step1RemotePairing": "通过 nbpc1 加密回执配对远端 MikoBot",
+      "step2Title": "扫码绑定 IM 渠道",
+      "step2EncryptedNotice": "所有凭证直写 local-secret 加密库，零明文落盘。",
+      "step3Title": "管理员配对校验",
+      "step3PairInstruction": "在 IM 客户端发送 /pair {code} 完成管理员绑定。",
+      "refreshQr": "刷新二维码",
+      "verifyLoopback": "验证回环连通"
+    },
+    "diagnostics": {
+      "title": "Tuffer × Miko 跨栈诊断中心",
+      "correlationLabel": "链路追踪 ID",
+      "stageIngress": "IM 入站路由",
+      "stageQueue": "Tuffer Link 队列",
+      "stageBridge": "A2A / MCP 桥接",
+      "stageDelivery": "Tuff 编排与投递",
+      "exportSanitized": "导出脱敏诊断包",
+      "rollbackGuard": "自愈配置回滚守卫"
     }
   }
 }

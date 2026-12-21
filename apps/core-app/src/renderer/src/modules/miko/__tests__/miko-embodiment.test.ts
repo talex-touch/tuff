@@ -398,25 +398,27 @@ describe('L070: HomePet IdleBudgetCoordinator 0 Hz soak & proactive nudge dedupl
     petWrap.unmount()
   })
 
-  it('maintains 100% key parity between tuffer-miko.en-US.json and tuffer-miko.zh-CN.json patches and covers all static keys in HomePet & HomePetQuickActions', () => {
+  it('maintains 100% key parity between merged en-US.json and zh-CN.json and covers all static keys in HomePet & HomePetQuickActions', () => {
     const langDir = path.resolve(__dirname, '../../lang')
     const baseEn = flattenKeys(JSON.parse(readFileSync(path.join(langDir, 'en-US.json'), 'utf8')))
-    const patchEn = flattenKeys(
-      JSON.parse(readFileSync(path.join(langDir, 'patches/tuffer-miko.en-US.json'), 'utf8'))
-    )
-    const patchZh = flattenKeys(
-      JSON.parse(readFileSync(path.join(langDir, 'patches/tuffer-miko.zh-CN.json'), 'utf8'))
-    )
+    const baseZh = flattenKeys(JSON.parse(readFileSync(path.join(langDir, 'zh-CN.json'), 'utf8')))
 
-    expect([...patchEn].filter((k) => !patchZh.has(k))).toEqual([])
-    expect([...patchZh].filter((k) => !patchEn.has(k))).toEqual([])
+    const mikoKeysEn = [...baseEn].filter(
+      (k) => k.startsWith('tufferMiko.') || k.startsWith('home.pet.')
+    )
+    const mikoKeysZh = [...baseZh].filter(
+      (k) => k.startsWith('tufferMiko.') || k.startsWith('home.pet.')
+    )
+    expect(mikoKeysEn.length).toBeGreaterThanOrEqual(41)
+    expect(mikoKeysEn.filter((k) => !baseZh.has(k))).toEqual([])
+    expect(mikoKeysZh.filter((k) => !baseEn.has(k))).toEqual([])
 
-    const mergedEn = new Set([...baseEn, ...patchEn])
     const petDir = path.resolve(__dirname, '../../../views/base/home/pet')
     for (const file of ['HomePet.vue', 'HomePetQuickActions.vue']) {
       const src = readFileSync(path.join(petDir, file), 'utf8')
       for (const m of src.matchAll(/\bt\(\s*'([a-z][\w.]*\.[\w.]+)'/gi)) {
-        expect(mergedEn.has(m[1]!)).toBe(true)
+        expect(baseEn.has(m[1]!)).toBe(true)
+        expect(baseZh.has(m[1]!)).toBe(true)
       }
     }
   })

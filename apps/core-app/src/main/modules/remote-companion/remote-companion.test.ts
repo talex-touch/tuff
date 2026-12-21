@@ -828,6 +828,7 @@ describe('remote companion loopback host', () => {
     extraModule = new RemoteCompanionModule({
       resolveRootPath: () => '/tmp/remote-companion-persist-id-test',
       listenPortOverride: 0,
+      enableMdns: false,
       storage: {
         waitForReady: async () => {},
         getConfig: (key) => configStore.get(key),

@@ -9,7 +9,7 @@ import type { EvalToolDefinition } from '../shared/types'
  * of every tool name, risk level, surface set, required properties, and property keys.
  */
 
-export type GatewayToolSurface = 'workspace' | 'headless'
+export type GatewayToolSurface = 'home-ui' | 'workspace' | 'headless'
 export type GatewayToolRisk = 'read' | 'write' | 'execute'
 
 export interface EvalUnifiedGatewayToolSpec extends EvalToolDefinition {
@@ -17,6 +17,7 @@ export interface EvalUnifiedGatewayToolSpec extends EvalToolDefinition {
   readonly risk: GatewayToolRisk
   readonly surfaces: readonly GatewayToolSurface[]
   readonly vaultOwned?: boolean
+  readonly uiRender?: boolean
 }
 
 const PATH_SCHEMA: Record<string, unknown> = {
@@ -31,7 +32,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Search this machine\'s indexed files via CoreBox search. Returns matching file names and absolute paths.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -47,7 +48,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Read a UTF-8 text file from this machine by absolute path. Refuses directories, binary files, sensitive credential paths, and files over 256 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -62,7 +63,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Create a new UTF-8 text file on this machine. Never overwrites an existing file; maximum 1 MiB.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -78,7 +79,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Open a file or folder in the system default application. Always asks the user first.',
     risk: 'execute',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -88,12 +89,98 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     },
   },
   {
+    name: 'tuff_render_ui',
+    label: 'Tuff: render intelligent UI',
+    description:
+      'Render a declarative native OpenUI / Intelligence UI component tree (dashboards, KPIs, comparisons, cards, metrics) inline in the interactive conversation.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Title of the UI card or dashboard' },
+        spec: {
+          type: 'string',
+          description: 'OpenUI Lang DSL specification defining the component tree',
+        },
+      },
+      required: ['spec'],
+    },
+  },
+  {
+    name: 'tuff_render_sandbox_ui',
+    label: 'Tuff: render sandboxed interactive UI',
+    description:
+      'Render a bespoke interactive HTML/CSS/JS UI inside an isolated opaque-origin sandbox.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        initialHeight: { type: 'number' },
+        placeholderMessages: { type: 'array', items: { type: 'string' } },
+        css: { type: 'string' },
+        html: { type: 'string' },
+        jsFunctions: { type: 'string' },
+        jsExpressions: { type: 'array', items: { type: 'string' } },
+        mode: { type: 'string', enum: ['inline', 'canvas'] },
+        description: { type: 'string' },
+      },
+      required: ['html'],
+    },
+  },
+  {
+    name: 'tuff_render_form',
+    label: 'Tuff: render form',
+    description:
+      'Show an interactive form in the conversation to collect structured input. Answers arrive later as the user message.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        submitLabel: { type: 'string' },
+        fields: { type: 'array' },
+      },
+      required: ['fields'],
+    },
+  },
+  {
+    name: 'tuff_render_chart',
+    label: 'Tuff: render chart',
+    description:
+      'Render a declarative chart (bar, line, area, pie, doughnut, scatter, radar, funnel, gauge, heatmap) inline in the conversation.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string' },
+        title: { type: 'string' },
+        labels: { type: 'array', items: { type: 'string' } },
+        series: { type: 'array' },
+        xLabel: { type: 'string' },
+        yLabel: { type: 'string' },
+        stacked: { type: 'boolean' },
+        showValues: { type: 'boolean' },
+      },
+      required: ['type', 'labels', 'series'],
+    },
+  },
+  {
     name: 'tuff_list_features',
     label: 'Tuff: list plugin features',
     description:
       'List the features exposed by installed Tuff plugins as tab-separated plugin/feature/title/opens_ui/description rows.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {},
@@ -105,7 +192,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Invoke one feature exposed by an installed Tuff plugin using plugin and feature IDs from tuff_list_features.',
     risk: 'execute',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -122,7 +209,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Read an active imported or linked skill by ID. Accepts IDs only and never arbitrary paths.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -137,7 +224,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'List live (or all) herdr-core terminal sessions and connected remote machines, including address, machine, cwd, foreground process, and OSC 7501 status.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,7 +245,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Read the current screen text and optional scrollback history from a herdr-core terminal session (local or remote). Output is truncated at 64 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -180,7 +267,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Read a UTF-8 text file via herdr-core on the local machine or a connected remote machine. Output is truncated at 64 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -199,7 +286,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Paste text and submit Enter in a live herdr-core terminal session. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -226,7 +313,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Atomically write UTF-8 text content to a file via herdr-core locally or on a connected remote machine. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -244,7 +331,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Apply atomic exact-match search/replace edits to a UTF-8 text file via herdr-core. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -273,7 +360,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Launch a new persistent terminal or agent template via herdr-core locally or on a connected remote machine. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -300,7 +387,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Execute a non-interactive one-shot command via herdr-core locally or on a connected remote machine. Output is truncated at 64 KiB. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -327,7 +414,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Control a herdr-core terminal session: interrupt, kill, rm, keep-on, or keep-off. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -348,7 +435,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'List registered logical secret key names, labels, sensitivity tiers, and approval policies in Tuff Secret Vault. Strictly zero-plaintext.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -361,7 +448,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Check whether 1-8 logical secret keys are ready in Tuff Secret Vault. Missing keys open a dedicated secure prompt on the desktop; never returns plaintext.',
     risk: 'write',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -388,7 +475,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Execute a command directly (shell: false) with authorized Tuff Secret Vault keys injected into child environment variables. Returns stream-redacted bounded output, never plaintext secrets.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -415,7 +502,7 @@ export const EVAL_UNIFIED_GATEWAY_TOOL_SPECS: readonly EvalUnifiedGatewayToolSpe
     description:
       'Atomically write bound Tuff Secret Vault keys into a workspace-contained, .gitignore-covered .env file. Never returns secret values.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
