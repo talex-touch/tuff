@@ -82,6 +82,7 @@ import {
 import { withExecutableDirOnPath } from '../providers/cli/cli-executable'
 import { PI_CLI_PROVIDER_ID } from '../providers/pi-cli-runtime'
 import { projectRunFailureDetail } from '../run-failure-detail'
+import { measureToolOutput, turnWaterfall } from '../turn-waterfall-trace'
 import { gitWorktreeManager, isGitWorktreeError } from '../worktree'
 import {
   CLI_DRIVER_REGISTRY,
@@ -1966,6 +1967,7 @@ export class CliAgentRuntimeHost {
     }
 
     try {
+      const approvalStartedAt = turnWaterfall.now()
       const decision: CliPermissionDecisionWithOption = await this.onPermissionRequest(
         permissionReq,
         {
@@ -1976,6 +1978,11 @@ export class CliAgentRuntimeHost {
           workspace: activeRun.workspace,
           signal: activeRun.controller.signal
         }
+      )
+      turnWaterfall.addToolApprovalWait(
+        activeRun.runId,
+        permissionReq.toolCallId,
+        turnWaterfall.now() - approvalStartedAt
       )
       if (decision.cancelled || activeRun.controller.signal.aborted) {
         return { outcome: { outcome: 'cancelled' } } satisfies AcpPermissionRequestResult
@@ -2040,6 +2047,7 @@ export class CliAgentRuntimeHost {
     }
 
     const risk = resolveCliPermissionRisk(req.kind, req.riskHint, req.toolName)
+    const approvalStartedAt = turnWaterfall.now()
     try {
       const decision = await this.onPermissionRequest(
         {
@@ -2055,6 +2063,11 @@ export class CliAgentRuntimeHost {
           workspace: activeRun.workspace,
           signal: activeRun.controller.signal
         }
+      )
+      turnWaterfall.addToolApprovalWait(
+        activeRun.runId,
+        req.toolCallId,
+        turnWaterfall.now() - approvalStartedAt
       )
       if (activeRun.controller.signal.aborted) {
         return { approved: false, cancelled: true, reason: 'Run was aborted' }
@@ -2146,6 +2159,7 @@ export class CliAgentRuntimeHost {
     let deltaHandoffDroppedContent = false
     let runError: unknown = null
     let auditErrorCode: string | undefined
+    let warmPoolHit = false
 
     const releaseCurrentNativeLease = (): void => {
       releaseNativeLease?.()
@@ -2360,6 +2374,7 @@ export class CliAgentRuntimeHost {
           existingPooled.inUse = true
           existingPooled.lastUsedAt = Date.now()
           pooledEntry = existingPooled
+          warmPoolHit = true
           session = existingPooled.session
           activeSessionClient = existingPooled.client
           attachClientHealthWatch(existingPooled.client)
@@ -2541,12 +2556,16 @@ export class CliAgentRuntimeHost {
           }
           session = claudeResult.session
         } else {
+          const liveClientsBefore = new Set(
+            Array.from(this.persistentClients.values(), (live) => live.client)
+          )
           const entry = await this.ensurePersistentClient(driver, {
             mcpServers,
             strictMcpServers: hasAutomationPolicy,
             ...(clientCapabilities ? { clientCapabilities } : {})
           })
           if (this.generation !== runGen) throw createRunInterruptedError()
+          warmPoolHit = liveClientsBefore.has(entry.client)
           retainedPersistentClient = entry.client
           sessionClient = entry.client
           activeSessionClient = entry.client
@@ -2664,6 +2683,13 @@ export class CliAgentRuntimeHost {
       this.activeRuns.set(runId, activeRun)
       if (session.sessionId) {
         this.sessionToRunId.set(session.sessionId, runId)
+      }
+      if (workspace?.turnId) {
+        turnWaterfall.bindRun(workspace.turnId, runId)
+        turnWaterfall.markRuntimeReady(runId, {
+          runtimeReadyMs: turnWaterfall.now() - startedAt,
+          warmPoolHit
+        })
       }
 
       let currentConfigOptions = readSessionConfigOptions(session)
@@ -2828,11 +2854,15 @@ export class CliAgentRuntimeHost {
           .catch(() => undefined)
       }
 
+      turnWaterfall.beginStep(runId, 1)
       for await (const rawEvent of session.promptStream(promptContent, {
         signal: controller.signal
       })) {
         if (controller.signal.aborted) break
         const event = rawEvent as ExtendedCliRuntimeStreamEvent
+        if (event.type === 'thinking' || event.type === 'delta' || event.type === 'tool_call') {
+          turnWaterfall.markStepFirstToken(runId)
+        }
 
         const observedNativeId = getSessionNativeId(session)
         if (observedNativeId && observedNativeId !== currentNativeSessionId) {
@@ -2880,6 +2910,7 @@ export class CliAgentRuntimeHost {
           if (!startedToolCalls.has(toolCallId)) {
             startedToolCalls.set(toolCallId, toolName)
             toolCallCount += 1
+            turnWaterfall.beginTool(runId, toolCallId, toolName)
             await this.onEvent?.({
               runId,
               type: 'tool_execution_start',
@@ -2899,6 +2930,13 @@ export class CliAgentRuntimeHost {
           const toolName = startedToolCalls.get(toolCallId) ?? event.toolCall.toolName
           if (!endedToolCalls.has(toolCallId)) {
             endedToolCalls.add(toolCallId)
+            const normalizedResult = normalizeToolResultPayload(result, this.sanitizeToolOutput)
+            if (turnWaterfall.isRunTraced(runId)) {
+              turnWaterfall.endTool(runId, toolCallId, {
+                isError: isError === true,
+                ...measureToolOutput(normalizedResult)
+              })
+            }
             await this.onEvent?.({
               runId,
               type: 'tool_execution_end',
@@ -2906,7 +2944,7 @@ export class CliAgentRuntimeHost {
               payload: {
                 toolCallId,
                 toolName,
-                result: normalizeToolResultPayload(result, this.sanitizeToolOutput),
+                result: normalizedResult,
                 isError: isError === true
               }
             })
@@ -2949,6 +2987,7 @@ export class CliAgentRuntimeHost {
       }
 
       // Capture final native session id (some CLIs emit it only on completion/init).
+      turnWaterfall.endStepLlm(runId, usage)
       const finalNativeId = getSessionNativeId(session)
       if (finalNativeId) {
         currentNativeSessionId = finalNativeId
@@ -3058,6 +3097,7 @@ export class CliAgentRuntimeHost {
       )
     } finally {
       if (timeoutTimer) clearTimeout(timeoutTimer)
+      turnWaterfall.endStepLlm(runId)
       runDetachClientHealthWatch()
       herdrBridge?.dispose()
       this.activeRuns.delete(runId)

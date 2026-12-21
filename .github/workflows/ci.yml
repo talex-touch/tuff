@@ -303,6 +303,9 @@ jobs:
       - name: Run repo-root tooling tests
         run: pnpm test:scripts
 
+      - name: Run agent eval grader and harness sandbox tests
+        run: pnpm test:agent-bench:root
+
       - name: Build tuffex packages for PR quality tests
         run: pnpm run tuffex:build:all
 

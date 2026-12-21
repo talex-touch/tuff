@@ -131,6 +131,7 @@ export class WorkspaceMessageAssembler {
   private committed = { contentLength: 0, partsLength: 0, textLength: 0 }
   private readonly startedAt = Date.now()
   private firstTokenAt: number | undefined
+  private rawDeltas = 0
   private content = ''
   private meta: Record<string, unknown>
   private status: StoredConversationMessage['status'] = 'streaming'
@@ -174,6 +175,14 @@ export class WorkspaceMessageAssembler {
 
   get hasApprovalSuspendedTools(): boolean {
     return this.approvalSuspendedToolIds.size > 0
+  }
+
+  /** Turn waterfall telemetry: time-to-first-token and raw (pre-coalescing) delta count. */
+  get streamTiming(): { ttftMs: number | undefined; rawDeltas: number } {
+    return {
+      ttftMs: this.firstTokenAt === undefined ? undefined : this.firstTokenAt - this.startedAt,
+      rawDeltas: this.rawDeltas
+    }
   }
 
   /**
@@ -249,6 +258,7 @@ export class WorkspaceMessageAssembler {
 
   delta(delta: string): void {
     if (!delta) return
+    this.rawDeltas += 1
     this.settleSuspendedApprovalTools()
     this.closeReasoning()
     this.markFirstToken()
@@ -377,6 +387,7 @@ export class WorkspaceMessageAssembler {
         return
       }
       case 'reasoning-delta': {
+        this.rawDeltas += 1
         this.settleSuspendedApprovalTools()
         this.markFirstToken()
         const span = this.openReasoning ?? this.openReasoningSpan()

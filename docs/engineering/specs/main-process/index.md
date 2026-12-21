@@ -42,6 +42,19 @@ Electron main-process (apps/core-app/src/main) coding contracts.
   SQLite (`0060`) & `StreamSecretRedactor`-scrubbed Artifact bounds (2 MiB file /
   256 MiB LRU / 64 KiB read), and hard loop budgets (`maxHopDepth`,
   `maxAutoTurnsWithoutHuman`, `maxConcurrentChildren`, `pingPongGuard`).
+- [agent-harness-benchmark-eval.md](agent-harness-benchmark-eval.md) — 4-layer
+  Agent Harness benchmark & eval contract: Layer 1 zero-PII per-turn waterfall
+  telemetry (`turn-waterfall-trace.ts`, 200-turn ring + opt-in
+  `TUFF_TURN_TRACE_FILE` NDJSON + `agent-turn-trace-report.mjs` bottleneck
+  thresholds), Layer 2 zero-token deterministic benchmarks (`agent-*-benchmark.ts`:
+  streaming burst coalescer, libSQL wire/hydration O(1) scale, idle-CPU/handle
+  soak, `planRunResume` & `TaskDagEngine` CAS contention), Layer 3 model-facing
+  evals (`evals/`, 5 suites / 35 cases against real Tuff contracts with
+  `pass@k` / `pass^k`), Layer 4 controlled-variable harness benchmark
+  (`benchmarks/agent-harness/`, 12 isolated git-sandbox tasks with hidden
+  verifiers, Pareto Frontier / Harness Tax HTML, and Harbor / Terminal-Bench
+  interoperability), plus cross-layer privacy, fails-before-fix regression, and
+  CI vs on-demand policy.
 
 - [voice-session-contracts.md](voice-session-contracts.md) — single main-owned dictation session, Rust audio boundary, active-target delivery, clipboard recovery, and plugin/renderer reuse.
 - [database-write-contracts.md](database-write-contracts.md) — single-writer-per-file

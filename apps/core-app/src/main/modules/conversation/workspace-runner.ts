@@ -72,6 +72,7 @@ import {
 } from '../ai/cli-runtime'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
 import { resolveProviderApiFamily } from '../ai/pi-history-sanitizer'
+import { turnWaterfall, type TurnTraceStatus } from '../ai/turn-waterfall-trace'
 import { getLocalAiCliSessionForConversation } from '../local-ai-cli/session-store'
 import { resolveConversationWorkspaceRoot } from '../local-ai-cli/workspace-root'
 import { getProject } from '../project/project-store'
@@ -666,6 +667,19 @@ export class ConversationWorkspaceRunner {
 
   private launchSlotExecution(slot: ExecutionSlot): void {
     const turnId = slot.turn?.input.id
+    if (slot.turn && turnId) {
+      const settings = slot.turn.input.settings
+      turnWaterfall.begin({
+        turnId,
+        conversationId: slot.conversationId,
+        executor:
+          settings.mode === 'agent' ? (resolveCliProfileKind(settings.profileId) ?? 'pi') : 'chat',
+        provider: settings.providerId,
+        model: settings.model,
+        admittedAt: slot.turn.input.createdAt,
+        recovered: Boolean(slot.turn.recovery)
+      })
+    }
     const orchestrated = turnId ? this.orchestratedTurns.get(turnId) : undefined
     if (orchestrated?.onStarted && turnId) {
       try {
@@ -1233,6 +1247,7 @@ export class ConversationWorkspaceRunner {
 
   private emit(slot: ExecutionSlot, update: MessageUpdateEvent): void {
     if (!slot.turn || slot.ended) return
+    turnWaterfall.recordStreamFrame(slot.turn.input.id)
     this.options.onMessageUpdate({
       conversationId: slot.conversationId,
       turnId: slot.turn.input.id,
@@ -1274,11 +1289,13 @@ export class ConversationWorkspaceRunner {
     const snapshot = slot.assembler.snapshot()
     const turnId = slot.turn.input.id
     slot.pendingWrites = slot.pendingWrites.then(async () => {
+      const writeStartedAt = turnWaterfall.now()
       await this.service.mutateMessages(slot.conversationId, turnId, (messages) => {
         const index = messages.findIndex((message) => message.id === snapshot.id)
         if (index < 0) throw new Error('WORKSPACE_STALE_TURN')
         messages[index] = snapshot
       })
+      turnWaterfall.recordPersist(turnId, turnWaterfall.now() - writeStartedAt)
     })
     await slot.pendingWrites
   }
@@ -1332,6 +1349,7 @@ export class ConversationWorkspaceRunner {
     payload: IntelligenceChatPayload,
     options: IntelligenceInvokeOptions & { signal?: AbortSignal }
   ) {
+    const prepStartedAt = turnWaterfall.now()
     const prepared = await intelligenceContextExecutionService.prepareWorkspaceTurn(
       payload,
       options,
@@ -1341,6 +1359,7 @@ export class ConversationWorkspaceRunner {
         sessionId: slot.context.package?.sessionId
       }
     )
+    turnWaterfall.addContextPrep(slot.turn!.input.id, turnWaterfall.now() - prepStartedAt)
     await this.projectContext(slot, {
       type: 'start',
       capabilityId: 'text.chat',
@@ -1727,6 +1746,7 @@ export class ConversationWorkspaceRunner {
           if (slot.ended) return
           if (run.status === 'pending_approval') {
             slot.pendingApproval = true
+            turnWaterfall.markApprovalPending(turn.input.id)
             if (slot.assembler?.suspendOpenToolsForApproval()) {
               this.snapshot(slot)
             }
@@ -1992,6 +2012,7 @@ export class ConversationWorkspaceRunner {
     const output = slot.assembler!.snapshot().content
     await this.service.finishTurn(slot.conversationId, turnId, 'idle')
     slot.ended = true
+    this.finishTurnTrace(slot, 'completed')
     this.slots.delete(slot.conversationId)
     this.settleOrchestratedTurn(turnId, {
       status: 'completed',
@@ -2022,12 +2043,29 @@ export class ConversationWorkspaceRunner {
     const output = slot.assembler.snapshot().content
     await this.service.finishTurn(slot.conversationId, turnId, outcome)
     slot.ended = true
+    this.finishTurnTrace(slot, outcome, code)
     this.slots.delete(slot.conversationId)
     this.settleOrchestratedTurn(turnId, {
       status: outcome,
       runId,
       output,
       error: detail ?? code
+    })
+  }
+
+  /** Closes the turn's waterfall span (no-op when untraced). Reads metadata only, never text. */
+  private finishTurnTrace(slot: ExecutionSlot, status: TurnTraceStatus, errorCode?: string): void {
+    const turnId = slot.turn?.input.id
+    if (!turnId || !turnWaterfall.isTurnActive(turnId)) return
+    const meta = slot.assembler?.snapshot().meta
+    const timing = slot.assembler?.streamTiming
+    turnWaterfall.finish(turnId, {
+      status,
+      errorCode,
+      provider: typeof meta?.provider === 'string' ? meta.provider : undefined,
+      model: typeof meta?.model === 'string' ? meta.model : undefined,
+      ttftMs: timing?.ttftMs,
+      rawDeltas: timing?.rawDeltas
     })
   }
 
@@ -2075,6 +2113,7 @@ export class ConversationWorkspaceRunner {
     if (!approved) return this.pause(request.conversationId)
     slot.pendingApproval = false
     slot.assembler?.markApprovalResumed()
+    turnWaterfall.markApprovalResolved(slot.turn!.input.id)
     await this.service.patchExecution(request.conversationId, slot.turn!.input.id, {
       status: 'running',
       pendingRun: null
@@ -2341,6 +2380,7 @@ export class ConversationWorkspaceRunner {
         if (!slot.ended) {
           await this.persist(slot, true).catch(() => undefined)
           slot.ended = true
+          this.finishTurnTrace(slot, 'interrupted', 'WORKSPACE_TURN_INTERRUPTED')
         }
         clearTimeout(slot.frameTimer)
         slot.frameTimer = undefined

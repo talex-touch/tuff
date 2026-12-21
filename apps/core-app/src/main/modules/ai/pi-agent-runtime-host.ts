@@ -83,6 +83,7 @@ import {
 } from './pi-history-sanitizer'
 import { AiStreamFrameCoalescer } from './ai-stream-coalescer'
 import { PiModelStreamBuffer } from './pi-model-stream-buffer'
+import { measureToolOutput, turnWaterfall, type TurnStepUsage } from './turn-waterfall-trace'
 import {
   createApprovalRequiredError,
   createInterruptedToolCallError,
@@ -1101,10 +1102,19 @@ export class PiAgentRuntimeHost {
     workspace?: PiWorkspaceAuthority,
     options?: PiExecuteRuntimeOptions
   ): Promise<PiRuntimeRunResult> {
+    const readyStartedAt = turnWaterfall.now()
+    const warmWorker = this.ready && Boolean(this.child)
     await this.start()
     if (!this.child) throw new Error('Pi runtime is unavailable')
     if (this.activeRuns.has(payload.run.id)) {
       throw new Error(`Run ${payload.run.id} is already active`)
+    }
+    if (workspace?.turnId) {
+      turnWaterfall.bindRun(workspace.turnId, payload.run.id)
+      turnWaterfall.markRuntimeReady(payload.run.id, {
+        runtimeReadyMs: turnWaterfall.now() - readyStartedAt,
+        warmPoolHit: warmWorker
+      })
     }
 
     const timeoutMs = Math.max(
@@ -1388,6 +1398,8 @@ export class PiAgentRuntimeHost {
     }
 
     context.textStreamedByHost = false
+    turnWaterfall.beginStep(request.runId, request.step)
+    let stepUsage: TurnStepUsage | undefined
     let response: PiRuntimeModelResponse
     try {
       await context.workspace?.assertAuthority()
@@ -1517,6 +1529,9 @@ export class PiAgentRuntimeHost {
           streamOptions
         )) {
           if (context.controller.signal.aborted) break
+          if (event.type === 'delta' || event.type === 'part') {
+            turnWaterfall.markStepFirstToken(request.runId)
+          }
 
           if (event.type === 'start') {
             if (event.provider) providerName = event.provider
@@ -1619,6 +1634,7 @@ export class PiAgentRuntimeHost {
       await context.pendingEvents
 
       const resolvedResponseFamily = resolveTargetProviderApiFamily(providerName, modelName)
+      stepUsage = { promptTokens, completionTokens, cacheReadTokens }
       response = {
         requestId: request.requestId,
         runId: request.runId,
@@ -1646,6 +1662,7 @@ export class PiAgentRuntimeHost {
         error: MODEL_REQUEST_FAILED
       }
     }
+    turnWaterfall.endStepLlm(request.runId, stepUsage)
     this.post({ type: 'model.response', payload: response })
   }
 
@@ -1659,6 +1676,7 @@ export class PiAgentRuntimeHost {
       if (!context) throw new Error('Run not found')
       let operation = context.toolCalls.get(request.toolCallId)
       if (!operation) {
+        turnWaterfall.beginTool(request.runId, request.toolCallId, request.toolId)
         operation = this.executeToolCall(context, request)
         context.toolCalls.set(request.toolCallId, operation)
       }
@@ -1674,6 +1692,13 @@ export class PiAgentRuntimeHost {
         error: isPiRuntimeControlError(error) ? error.message : projectRuntimeToolFailure(error),
         ...(failureReason ? { failureReason } : {})
       }
+    }
+    if (turnWaterfall.isRunTraced(request.runId)) {
+      turnWaterfall.endTool(request.runId, request.toolCallId, {
+        isError: typeof response.error === 'string',
+        errorCode: response.error ?? null,
+        ...measureToolOutput(response.error ?? response.output)
+      })
     }
     if (!controlError) {
       this.post({ type: 'tool.response', payload: response })
@@ -1936,11 +1961,17 @@ export class PiAgentRuntimeHost {
       if (hasMatchingGrant || !isInteractiveApprovalRun) {
         await this.consumeApproval(context, request, approval, fingerprint)
       } else {
+        const approvalStartedAt = turnWaterfall.now()
         const inlineFailure = await this.requestInlineToolConfirmation(
           context,
           request,
           definition.name,
           requiredPermissions
+        )
+        turnWaterfall.addToolApprovalWait(
+          request.runId,
+          request.toolCallId,
+          turnWaterfall.now() - approvalStartedAt
         )
         if (inlineFailure) return inlineFailure
       }

@@ -187,6 +187,8 @@ export const COVERAGE = [
     command: 'test-command: pnpm test',
   },
   { root: 'scripts', workflow: '.github/workflows/ci.yml', command: 'pnpm test:scripts' },
+  { root: 'evals', workflow: '.github/workflows/ci.yml', command: 'pnpm test:agent-bench:root' },
+  { root: 'benchmarks/agent-harness', workflow: '.github/workflows/ci.yml', command: 'pnpm test:agent-bench:root' },
 ]
 
 /**
