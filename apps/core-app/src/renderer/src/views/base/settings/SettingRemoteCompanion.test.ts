@@ -14,7 +14,8 @@ const companionSdk = vi.hoisted(() => ({
   setRelayEnabled: vi.fn(),
   setPort: vi.fn(),
   createPairing: vi.fn(),
-  revokeDevice: vi.fn()
+  revokeDevice: vi.fn(),
+  rotateHostKey: vi.fn()
 }))
 
 const a2aHost = vi.hoisted(() => ({

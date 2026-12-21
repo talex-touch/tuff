@@ -1,19 +1,23 @@
 <script setup lang="ts">
+import type { RemoteAsrBridge } from '@/composables/useVoiceInput'
 import type { MessageAttachment, MessageVoiceClip, SendMessageMode } from '@/protocol/types'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useVoiceInput } from '@/composables/useVoiceInput'
+import { captureNativeCameraPhoto, triggerHapticImpact, triggerHapticNotification } from '@/platform/native-bridge'
 import VoiceOverlay from './VoiceOverlay.vue'
 
 const props = withDefaults(defineProps<{
   streaming?: boolean
   disabled?: boolean
   keyboardOpen?: boolean
+  remoteAsr?: () => RemoteAsrBridge | null
 }>(), {
   streaming: false,
   disabled: false,
   keyboardOpen: false,
+  remoteAsr: undefined,
 })
 
 const emit = defineEmits<{
@@ -22,12 +26,19 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
-const voice = useVoiceInput()
+const voice = useVoiceInput({ remoteAsr: props.remoteAsr })
 
 const draft = ref('')
 const attachments = ref<MessageAttachment[]>([])
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+
+// Push-to-Talk hold gesture state (L091)
+const pttHolding = ref(false)
+const pttSlideCancel = ref(false)
+let pttStartY = 0
+let pttHoldTimer: ReturnType<typeof setTimeout> | null = null
+let pttWasHold = false
 
 const hasPayload = computed(() => draft.value.trim().length > 0 || attachments.value.length > 0)
 
@@ -80,15 +91,25 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
-function openImagePicker(): void {
+function openFilePicker(): void {
   fileInputRef.value?.click()
 }
 
-function onFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file)
+async function captureCameraPhoto(): Promise<void> {
+  const photo = await captureNativeCameraPhoto()
+  if (!photo) {
+    openFilePicker()
     return
+  }
+  const binary = atob(photo.base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1)
+    bytes[i] = binary.charCodeAt(i)
+  const file = new File([bytes], photo.name, { type: photo.mimeType })
+  attachBlobFile(file)
+}
+
+function attachBlobFile(file: File): void {
   const previewUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : undefined
   attachments.value.push({
     id: `att-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
@@ -96,7 +117,21 @@ function onFileChange(event: Event): void {
     mimeType: file.type || 'image/png',
     previewUrl,
     sizeBytes: file.size,
+    file,
+    uploadStatus: 'local',
   })
+}
+
+function onFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = input.files
+  if (!files || files.length === 0)
+    return
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i]
+    if (file)
+      attachBlobFile(file)
+  }
   input.value = ''
 }
 
@@ -107,12 +142,60 @@ function removeAttachment(id: string): void {
 }
 
 onBeforeUnmount(() => {
+  if (pttHoldTimer)
+    clearTimeout(pttHoldTimer)
   for (const item of attachments.value)
     revokePreviewUrl(item.previewUrl)
 })
 
 function startVoice(): void {
+  if (pttWasHold) {
+    pttWasHold = false
+    return
+  }
   voice.start(locale.value)
+}
+
+function onVoicePointerDown(event: PointerEvent): void {
+  if (props.disabled)
+    return
+  pttStartY = event.clientY
+  pttSlideCancel.value = false
+  pttWasHold = false
+  if (pttHoldTimer)
+    clearTimeout(pttHoldTimer)
+  pttHoldTimer = setTimeout(() => {
+    pttHolding.value = true
+    pttWasHold = true
+    void triggerHapticImpact('medium', true)
+    voice.start(locale.value)
+  }, 240)
+}
+
+function onVoicePointerMove(event: PointerEvent): void {
+  if (!pttHolding.value)
+    return
+  pttSlideCancel.value = pttStartY - event.clientY >= 64
+}
+
+function onVoicePointerUp(): void {
+  if (pttHoldTimer) {
+    clearTimeout(pttHoldTimer)
+    pttHoldTimer = null
+  }
+  if (!pttHolding.value)
+    return
+  const shouldCancel = pttSlideCancel.value
+  pttHolding.value = false
+  pttSlideCancel.value = false
+  if (shouldCancel) {
+    void triggerHapticNotification('warning', true)
+    voice.cancel()
+    return
+  }
+  if (voice.transcript.value.trim()) {
+    sendVoice()
+  }
 }
 
 function sendVoice(): void {
@@ -137,6 +220,16 @@ function sendVoice(): void {
     }"
     data-testid="mobile-composer"
   >
+    <!-- Push-to-Talk slide-up hint banner -->
+    <div
+      v-if="pttHolding"
+      class="mb-2 px-3 py-1.5 rounded-xl text-center text-xs font-medium"
+      :class="pttSlideCancel ? 'bg-[var(--tx-color-danger)] text-white' : 'bg-tx-primary-soft text-tx-brand'"
+      data-testid="ptt-status-pill"
+    >
+      {{ pttSlideCancel ? t('composer.pttReleaseCancel') : t('composer.pttSlideCancel') }}
+    </div>
+
     <!-- Attachment preview chips -->
     <div v-if="attachments.length > 0" class="flex items-center gap-2 mb-2 overflow-x-auto pb-0.5">
       <div
@@ -145,12 +238,12 @@ function sendVoice(): void {
         class="inline-flex items-center gap-1.5 pl-1.5 pr-1 py-1 rounded-xl bg-tx-base ring-tx-line text-xs text-tx-primary shrink-0"
       >
         <img
-          v-if="item.previewUrl"
+          v-if="item.previewUrl && item.mimeType?.startsWith('image/')"
           :src="item.previewUrl"
           :alt="item.name"
           class="w-6 h-6 rounded-lg object-cover"
         >
-        <span v-else class="i-carbon-image text-sm text-tx-subtle" aria-hidden="true" />
+        <span v-else :class="item.mimeType?.startsWith('image/') ? 'i-carbon-image' : 'i-carbon-document'" class="text-sm text-tx-subtle" aria-hidden="true" />
         <span class="max-w-[120px] truncate">{{ item.name }}</span>
         <button
           type="button"
@@ -168,7 +261,8 @@ function sendVoice(): void {
       <input
         ref="fileInputRef"
         type="file"
-        accept="image/*"
+        accept="image/*,.pdf,.txt,.md,.json,.csv,.log"
+        multiple
         class="hidden"
         @change="onFileChange"
       >
@@ -178,9 +272,10 @@ function sendVoice(): void {
         class="tm-touch-target w-11 h-11 rounded-xl border-0 bg-transparent text-tx-subtle cursor-pointer tm-pressable tm-hover-surface shrink-0"
         :aria-label="t('composer.attachImage')"
         :disabled="disabled"
-        @click="openImagePicker"
+        @click="openFilePicker"
+        @contextmenu.prevent="captureCameraPhoto"
       >
-        <span class="i-carbon-image text-lg" aria-hidden="true" />
+        <span class="i-carbon-attachment text-lg" aria-hidden="true" />
       </button>
 
       <textarea
@@ -203,11 +298,15 @@ function sendVoice(): void {
         :disabled="disabled"
         data-testid="composer-voice-btn"
         @click="startVoice"
+        @pointerdown="onVoicePointerDown"
+        @pointermove="onVoicePointerMove"
+        @pointerup="onVoicePointerUp"
+        @pointercancel="onVoicePointerUp"
       >
         <span class="i-carbon-microphone text-lg" aria-hidden="true" />
       </button>
 
-      <!-- Mid-turn Queue secondary pill when streaming & user typed text -->
+      <!-- Mid-turn Queue & Restart secondary pills when streaming & user typed text (L081) -->
       <TxButton
         v-if="streaming && hasPayload"
         variant="ghost"

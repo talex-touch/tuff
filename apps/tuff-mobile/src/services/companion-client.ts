@@ -11,6 +11,7 @@ import type {
   CompanionRpcResponse,
   CompanionSession,
   CompanionStreamEvent,
+  CompanionThemeSyncState,
   CompanionTransportMode,
   CompanionTransportPreference,
   HumanInboxItem,
@@ -33,10 +34,13 @@ import {
 import { CompanionProtocolError } from '@/protocol/types'
 import {
   CompanionE2EESession,
+  type CompanionDeviceIdentityKeyPair,
   deriveSharedAesKey,
   detectCurveFromPublicKey,
+  generateAuthNonce,
   generateE2EEKeyPair,
   isE2EEFrame,
+  signDeviceChallenge,
 } from './e2ee'
 
 export interface CompanionConnectionStatus {
@@ -61,6 +65,9 @@ export interface LiveCompanionOptions {
   transportPreference?: CompanionTransportPreference
   connectTimeoutMs?: number
   rpcTimeoutMs?: number
+  deviceId?: string
+  deviceIdentity?: CompanionDeviceIdentityKeyPair
+  authMode?: 'pairing' | 'device_identity'
   deviceName?: string
   devicePlatform?: string
   webSocketFactory?: (url: string) => WebSocket
@@ -84,7 +91,7 @@ function assertInboxResolveAllowed(method: CompanionRpcMethod, params?: Record<s
   }
 }
 
-function normalizeSessionStatus(rawStatus: unknown): SessionStatus {
+export function normalizeSessionStatus(rawStatus: unknown): SessionStatus {
   switch (rawStatus) {
     case 'idle':
     case 'running':
@@ -107,6 +114,8 @@ function normalizeSessionStatus(rawStatus: unknown): SessionStatus {
 
 function mapExecutorToProfileId(executor: unknown): string {
   const normalized = String(executor ?? '').toLowerCase()
+  if (normalized.startsWith('profile:') || normalized === 'default-pi')
+    return String(executor)
   if (normalized.includes('claude'))
     return 'profile:cli:claude'
   if (normalized.includes('codex'))
@@ -124,6 +133,8 @@ function normalizeExecutor(raw: Record<string, unknown>, role: SessionRole): Ses
     return 'Claude Code'
   if (kind.includes('codex'))
     return 'Codex'
+  if (kind.includes('omp'))
+    return 'OMP'
   if (kind.includes('pi') || !kind)
     return role === 'lead' ? 'Pi · Lead' : 'Pi'
   return String(raw.executorKind ?? raw.executorProfileId)
@@ -166,10 +177,20 @@ function normalizeSession(raw: Record<string, unknown>): CompanionSession {
     title: String(raw.title ?? 'Session'),
     role,
     executor,
+    ...(typeof raw.executorProfileId === 'string' ? { executorProfileId: raw.executorProfileId } : {}),
+    ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
+    ...(typeof raw.reasoningEffort === 'string' ? { reasoningEffort: raw.reasoningEffort } : {}),
     ...(branch ? { branch } : {}),
     ...(worktree ? { worktree } : {}),
+    ...(typeof raw.worktreeId === 'string' ? { worktreeId: raw.worktreeId } : {}),
+    ...(typeof raw.worktreeDirty === 'boolean' ? { worktreeDirty: raw.worktreeDirty } : {}),
+    ...(typeof raw.projectId === 'string' ? { projectId: raw.projectId } : {}),
     status,
     ...(typeof raw.parentSessionId === 'string' && raw.parentSessionId ? { parentSessionId: raw.parentSessionId } : {}),
+    ...(typeof raw.taskId === 'string' && raw.taskId ? { taskId: raw.taskId } : {}),
+    ...(typeof raw.runGroupId === 'string' && raw.runGroupId ? { runGroupId: raw.runGroupId } : {}),
+    ...(Array.isArray(raw.dependsOn) ? { dependsOn: raw.dependsOn.map(String) } : {}),
+    ...(typeof raw.hopDepth === 'number' ? { hopDepth: raw.hopDepth } : {}),
     ...(summary ? { summary } : {}),
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : Date.now(),
     ...(typeof raw.unreadCount === 'number' ? { unreadCount: raw.unreadCount } : {}),
@@ -205,7 +226,7 @@ function normalizeInboxRisk(raw: Record<string, unknown>): 'read' | 'write' | 'e
   return undefined
 }
 
-function normalizeInboxItem(
+export function normalizeInboxItem(
   raw: Record<string, unknown>,
   lookupSession: (sessionId: string) => CompanionSession | undefined,
 ): HumanInboxItem {
@@ -224,12 +245,31 @@ function normalizeInboxItem(
         }))
     : undefined
 
+  // Preserve authoritative resolvedBy from desktop vs mobile (L087).
+  const serverResolvedBy: 'mobile' | 'desktop' =
+    raw.resolvedBy === 'desktop'
+      ? 'desktop'
+      : raw.resolvedBy === 'mobile'
+        ? 'mobile'
+        : isRecord(raw.resolution) && raw.resolution.resolvedBy === 'desktop'
+          ? 'desktop'
+          : 'mobile'
+
   const resolution = isRecord(raw.resolution)
-    ? (raw.resolution as unknown as HumanInboxItem['resolution'])
+    ? {
+        ...(raw.resolution as unknown as NonNullable<HumanInboxItem['resolution']>),
+        resolvedBy: serverResolvedBy,
+      }
     : status === 'resolved'
       ? {
-          decision: rawStatus === 'withdrawn' ? ('deny' as const) : (kind === 'permission_approval' ? ('approve' as const) : ('answer' as const)),
-          resolvedBy: 'mobile' as const,
+          decision: rawStatus === 'withdrawn'
+            ? ('deny' as const)
+            : kind === 'permission_approval'
+              ? ('approve' as const)
+              : kind === 'budget_extension'
+                ? ('extend_budget' as const)
+                : ('answer' as const),
+          resolvedBy: serverResolvedBy,
         }
       : undefined
 
@@ -238,22 +278,24 @@ function normalizeInboxItem(
     : typeof raw.command === 'string'
       ? raw.command
       : undefined
+  const cwd = typeof raw.cwd === 'string' && raw.cwd.trim() ? raw.cwd.trim() : undefined
   const toolName = typeof raw.toolName === 'string'
     ? raw.toolName
     : kind === 'permission_approval'
-      ? 'shell.exec'
+      ? (commandInput || 'shell.exec')
       : undefined
   const risk = normalizeInboxRisk(raw)
   const question = typeof raw.question === 'string'
     ? raw.question
     : kind === 'worker_ask'
-      ? String(raw.title ?? '')
+      ? String(raw.summary || raw.title || '')
       : undefined
   const allowCustom = typeof raw.allowCustom === 'boolean'
     ? raw.allowCustom
     : kind === 'worker_ask'
       ? true
       : undefined
+  const multiple = typeof raw.multiple === 'boolean' ? raw.multiple : undefined
 
   return {
     id: String(raw.id ?? ''),
@@ -271,11 +313,14 @@ function normalizeInboxItem(
     summary: String(raw.summary ?? ''),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
     ...(typeof raw.resolvedAt === 'number' ? { resolvedAt: raw.resolvedAt } : {}),
+    ...(typeof raw.expiresAt === 'number' ? { expiresAt: raw.expiresAt } : {}),
     ...(toolName ? { toolName } : {}),
     ...(commandInput ? { commandInput } : {}),
+    ...(cwd ? { cwd } : {}),
     ...(risk ? { risk } : {}),
     ...(question ? { question } : {}),
     ...(options && options.length > 0 ? { options } : {}),
+    ...(multiple !== undefined ? { multiple } : {}),
     ...(allowCustom !== undefined ? { allowCustom } : {}),
     ...(typeof raw.vaultKeyName === 'string' ? { vaultKeyName: raw.vaultKeyName } : {}),
     ...(typeof raw.desktopOnlyReason === 'string' ? { desktopOnlyReason: raw.desktopOnlyReason } : {}),
@@ -290,15 +335,6 @@ interface PendingRpc {
   startedAt: number
 }
 
-/**
- * Live WebSocket + E2EE Companion Client speaking the canonical
- * `@talex-touch/utils/remote-companion` protocol:
- * - X25519 / P-256 ECDH + HKDF-SHA256 (`tuff:remote-companion:v1:<roomId>:<pairingCode>`)
- * - AES-256-GCM frames with JSON AAD `{"v":1,"seq":...,"sender":...}`
- * - `hello` -> `hello_ack` MITM-pinned handshake
- * - `rpc_request` / `rpc_response` + `{ kind: 'stream_event', event }`
- * - Direct LAN WebSocket with automatic LAN -> E2EE Relay failover & foreground `afterSeq` resume.
- */
 export class LiveCompanionClient implements CompanionTransportClient {
   private readonly payload: PairingPayload
   private readonly preference: CompanionTransportPreference
@@ -306,6 +342,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private readonly rpcTimeoutMs: number
   private readonly deviceName: string
   private readonly devicePlatform: string
+  private readonly deviceIdentity?: CompanionDeviceIdentityKeyPair
+  private assignedDeviceId?: string
+  private authMode: 'pairing' | 'device_identity'
   private readonly wsFactory: (url: string) => WebSocket
 
   private ws: WebSocket | null = null
@@ -318,9 +357,11 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private intentionallyClosed = false
   private reconnectAttempts = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private sendChain: Promise<void> = Promise.resolve()
   private recvChain: Promise<void> = Promise.resolve()
   private replayCollector: CompanionStreamEvent[] | null = null
+  private pendingAuthContext = ''
 
   private readonly sessionCache = new Map<string, CompanionSession>()
   private readonly pendingRpcs = new Map<string, PendingRpc>()
@@ -328,10 +369,13 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private readonly statusListeners = new Set<(status: CompanionConnectionStatus) => void>()
 
   constructor(options: LiveCompanionOptions) {
-    this.payload = options.payload
+    this.payload = { ...options.payload }
     this.preference = options.transportPreference ?? 'auto'
     this.connectTimeoutMs = options.connectTimeoutMs ?? 4500
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 12_000
+    this.assignedDeviceId = options.deviceId?.trim() || undefined
+    this.deviceIdentity = options.deviceIdentity
+    this.authMode = options.authMode ?? (this.assignedDeviceId && this.deviceIdentity ? 'device_identity' : 'pairing')
     const detectedPlatform = options.devicePlatform?.trim() || detectMobilePlatform()
     this.devicePlatform = detectedPlatform
     this.deviceName = options.deviceName?.trim()
@@ -347,8 +391,21 @@ export class LiveCompanionClient implements CompanionTransportClient {
     return this.activeTransport
   }
 
+  getDeviceId(): string | undefined {
+    return this.assignedDeviceId
+  }
+
   getLastSeq(): number {
     return this.lastSeq
+  }
+
+  updateRelayCredentials(next: { roomId?: string, relayUrl?: string, relayToken?: string }): void {
+    if (next.roomId)
+      this.payload.roomId = next.roomId
+    if (next.relayUrl)
+      this.payload.relayUrl = next.relayUrl
+    if (next.relayToken)
+      this.payload.relayToken = next.relayToken
   }
 
   async connect(): Promise<CompanionHostInfo> {
@@ -374,6 +431,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
         this.latencyMs = Math.max(1, Math.round(performance.now() - started))
         hostInfo.transportMode = candidate.mode
         hostInfo.latencyMs = this.latencyMs
+        if (this.assignedDeviceId)
+          hostInfo.deviceId = this.assignedDeviceId
 
         // Subscribe to live stream events immediately so server pushes frames over E2EE.
         const sub = await this.sendRawRpc<Record<string, unknown>>('sessions.subscribe', {
@@ -386,6 +445,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
             : 0
         if (latestSeq > this.lastSeq)
           this.lastSeq = latestSeq
+
+        if (candidate.mode === 'relay')
+          this.startHeartbeat()
 
         this.emitStatus('connected', candidate.mode, this.latencyMs)
         return hostInfo
@@ -404,6 +466,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
   disconnect(): void {
     this.intentionallyClosed = true
     this.clearReconnectTimer()
+    this.clearHeartbeat()
     this.rejectAllPending(new CompanionProtocolError('DISCONNECTED', 'Companion client disconnected.'))
     this.teardownSocket()
     this.emitStatus('disconnected', null, null)
@@ -540,12 +603,16 @@ export class LiveCompanionClient implements CompanionTransportClient {
           ? 'steer'
           : params.mode === 'queue'
             ? 'queue'
-            : 'send'
+            : params.mode === 'restart'
+              ? 'restart'
+              : 'send'
         return {
           ...params,
           sessionId: String(params.sessionId ?? ''),
           message,
           mode,
+          ...(Array.isArray(params.attachmentIds) ? { attachmentIds: params.attachmentIds } : {}),
+          ...(typeof params.clientRequestId === 'string' ? { clientRequestId: params.clientRequestId } : {}),
         }
       }
 
@@ -558,6 +625,16 @@ export class LiveCompanionClient implements CompanionTransportClient {
           ...params,
           title: String(params.title ?? '').trim() || 'Mobile session',
           executorProfileId,
+          ...(typeof params.model === 'string' && params.model.trim() ? { model: params.model.trim() } : {}),
+          ...(typeof params.reasoningEffort === 'string' && params.reasoningEffort.trim()
+            ? { reasoningEffort: params.reasoningEffort.trim() }
+            : {}),
+          ...(typeof params.projectId === 'string' && params.projectId.trim() ? { projectId: params.projectId.trim() } : {}),
+          ...(params.workspaceStrategy === 'new_worktree' || params.workspaceStrategy === 'reuse'
+            ? { workspaceStrategy: params.workspaceStrategy }
+            : {}),
+          ...(typeof params.branch === 'string' && params.branch.trim() ? { branch: params.branch.trim() } : {}),
+          ...(typeof params.baseRef === 'string' && params.baseRef.trim() ? { baseRef: params.baseRef.trim() } : {}),
           ...(initialPrompt ? { initialPrompt } : {}),
         }
       }
@@ -581,7 +658,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
         const inboxItemId = String(params.inboxItemId ?? params.itemId ?? '').trim()
         const approved = typeof params.approved === 'boolean'
           ? params.approved
-          : params.decision === 'approve'
+          : params.decision === 'approve' || params.decision === 'extend_budget'
         const wireKind = params.kind === 'worker_ask'
           ? 'human_question'
           : params.kind === 'budget_extension'
@@ -592,10 +669,12 @@ export class LiveCompanionClient implements CompanionTransportClient {
         return {
           inboxItemId,
           approved,
+          ...(typeof params.remember === 'boolean' ? { remember: params.remember } : {}),
           ...(Array.isArray(params.selectedOptions) ? { selectedOptions: params.selectedOptions } : {}),
           ...(typeof params.text === 'string' && params.text.trim() ? { text: params.text.trim() } : {}),
           ...(wireKind ? { kind: wireKind } : {}),
           ...(typeof params.additionalAutoTurns === 'number' ? { additionalAutoTurns: params.additionalAutoTurns } : {}),
+          ...(typeof params.biometricVerifiedAt === 'number' ? { biometricVerifiedAt: params.biometricVerifiedAt } : {}),
         }
       }
 
@@ -611,7 +690,11 @@ export class LiveCompanionClient implements CompanionTransportClient {
             : undefined
         return {
           content,
+          tags,
           ...(title ? { title } : {}),
+          ...(typeof params.sessionId === 'string' && params.sessionId ? { sessionId: params.sessionId } : {}),
+          ...(Array.isArray(params.attachmentIds) ? { attachmentIds: params.attachmentIds } : {}),
+          ...(typeof params.clientRequestId === 'string' ? { clientRequestId: params.clientRequestId } : {}),
         }
       }
 
@@ -644,9 +727,16 @@ export class LiveCompanionClient implements CompanionTransportClient {
         return { sessions, lastSeq }
       }
 
+      case 'sessions.search': {
+        const rawList = isRecord(raw) && Array.isArray(raw.sessions) ? raw.sessions : []
+        return {
+          sessions: rawList.filter(isRecord).map(item => normalizeSession(item)),
+        }
+      }
+
       case 'sessions.read': {
         if (!isRecord(raw))
-          return { messages: [], lastSeq: this.lastSeq }
+          return { messages: [], lastSeq: this.lastSeq, hasMore: false }
         const sessionId = String(raw.sessionId ?? requestParams.sessionId ?? '')
         const session = isRecord(raw.session)
           ? normalizeSession(raw.session)
@@ -678,6 +768,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
         return {
           ...(session ? { session } : {}),
           messages,
+          hasMore: Boolean(raw.hasMore),
+          ...(typeof raw.nextCursor === 'string' ? { nextCursor: raw.nextCursor } : {}),
           lastSeq: typeof raw.lastSeq === 'number' ? raw.lastSeq : this.lastSeq,
           ...(typeof raw.content === 'string' ? { content: raw.content } : {}),
         }
@@ -725,6 +817,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
               : undefined,
             text: typeof requestParams.text === 'string' ? requestParams.text : undefined,
             remember: typeof requestParams.remember === 'boolean' ? requestParams.remember : undefined,
+            additionalAutoTurns: typeof requestParams.additionalAutoTurns === 'number'
+              ? requestParams.additionalAutoTurns
+              : undefined,
             resolvedBy: 'mobile',
           }
         }
@@ -788,7 +883,15 @@ export class LiveCompanionClient implements CompanionTransportClient {
       }
       else {
         try {
-          relay = buildRelayWebSocketUrl(rawRelay, this.payload.roomId, relayToken)
+          const baseRelay = buildRelayWebSocketUrl(rawRelay, this.payload.roomId, relayToken)
+          if (this.assignedDeviceId) {
+            const parsed = new URL(baseRelay)
+            parsed.searchParams.set('deviceId', this.assignedDeviceId)
+            relay = parsed.toString()
+          }
+          else {
+            relay = baseRelay
+          }
         }
         catch (error) {
           configError = error instanceof CompanionProtocolError
@@ -818,6 +921,23 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private async openTransportSocket(url: string, mode: 'lan' | 'relay'): Promise<void> {
     const curve = detectCurveFromPublicKey(this.payload.hostPublicKeyB64)
     const localKeyPair = await generateE2EEKeyPair(curve)
+
+    const useDeviceIdentity =
+      this.authMode === 'device_identity' && Boolean(this.assignedDeviceId && this.deviceIdentity)
+    const authNonce = this.deviceIdentity ? generateAuthNonce(16) : undefined
+    const authTimestamp = this.deviceIdentity ? Date.now() : undefined
+    const authSignatureB64 =
+      this.deviceIdentity && authNonce && authTimestamp
+        ? await signDeviceChallenge(this.deviceIdentity.privateKey, {
+            hostId: this.payload.hostId,
+            roomId: this.payload.roomId,
+            deviceId: this.assignedDeviceId || 'pending',
+            ephemeralPublicKeyB64: localKeyPair.publicKeyB64,
+            timestamp: authTimestamp,
+            nonce: authNonce,
+          })
+        : undefined
+    this.pendingAuthContext = useDeviceIdentity ? authNonce! : this.payload.pairingCode
 
     this.e2eeSession = null
     this.sendChain = Promise.resolve()
@@ -855,12 +975,22 @@ export class LiveCompanionClient implements CompanionTransportClient {
           kind: 'hello',
           v: 1,
           roomId: this.payload.roomId,
-          pairingCode: this.payload.pairingCode,
+          pairingCode: useDeviceIdentity ? '' : this.payload.pairingCode,
           curve: localKeyPair.curve,
           publicKeyB64: localKeyPair.publicKeyB64,
           sender: 'mobile',
           deviceName: this.deviceName,
           devicePlatform: this.devicePlatform,
+          authMode: useDeviceIdentity ? 'device_identity' : 'pairing',
+          ...(this.assignedDeviceId ? { deviceId: this.assignedDeviceId } : {}),
+          ...(this.deviceIdentity
+            ? {
+                identityPublicKeyB64: this.deviceIdentity.publicKeyB64,
+                authTimestamp,
+                authNonce,
+                authSignatureB64,
+              }
+            : {}),
         }
         try {
           ws.send(JSON.stringify(hello))
@@ -875,8 +1005,11 @@ export class LiveCompanionClient implements CompanionTransportClient {
       }
 
       ws.onmessage = (event) => {
+        const text = decodeSocketData(event.data)
+        if (text.trim() === '{"kind":"pong"}')
+          return
         if (!handshakeComplete) {
-          void this.handleHandshakeAck(event.data, localKeyPair)
+          void this.handleHandshakeAck(text, localKeyPair)
             .then(() => {
               handshakeComplete = true
               finish()
@@ -886,10 +1019,11 @@ export class LiveCompanionClient implements CompanionTransportClient {
             })
           return
         }
-        this.recvChain = this.recvChain.then(() => this.handleIncomingMessage(event.data))
+        this.recvChain = this.recvChain.then(() => this.handleIncomingMessage(text))
       }
 
       ws.onclose = () => {
+        this.clearHeartbeat()
         if (!settled) {
           finish(new CompanionProtocolError('SOCKET_CLOSED', `WebSocket closed during ${mode} handshake.`))
           return
@@ -903,10 +1037,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
   }
 
   private async handleHandshakeAck(
-    rawData: unknown,
+    text: string,
     localKeyPair: Awaited<ReturnType<typeof generateE2EEKeyPair>>,
   ): Promise<void> {
-    const text = decodeSocketData(rawData)
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -927,26 +1060,36 @@ export class LiveCompanionClient implements CompanionTransportClient {
       )
     }
 
+    if (typeof ack.deviceId === 'string' && ack.deviceId.trim()) {
+      this.assignedDeviceId = ack.deviceId.trim()
+      if (this.deviceIdentity)
+        this.authMode = 'device_identity'
+    }
+    if (typeof ack.relayMobileToken === 'string' && ack.relayMobileToken.trim()) {
+      this.payload.relayToken = ack.relayMobileToken.trim()
+    }
+    if (typeof ack.relayRoomId === 'string' && ack.relayRoomId.trim()) {
+      this.payload.roomId = ack.relayRoomId.trim()
+    }
+
     const sharedAes = await deriveSharedAesKey(
       localKeyPair,
       ack.publicKeyB64,
       this.payload.roomId,
-      this.payload.pairingCode,
+      this.pendingAuthContext,
     )
     this.e2eeSession = new CompanionE2EESession(sharedAes, 'mobile')
   }
 
-  private async handleIncomingMessage(rawData: unknown): Promise<void> {
+  private async handleIncomingMessage(text: string): Promise<void> {
     try {
       if (!this.e2eeSession)
         return
-      const text = decodeSocketData(rawData)
       const parsed = JSON.parse(text) as unknown
       if (!isE2EEFrame(parsed))
         return
       const decoded = await this.e2eeSession.decryptJson<Record<string, unknown>>(parsed)
 
-      // RPC response envelope (`kind === 'rpc_response'` or `{ id, ok }`)
       if (
         (decoded.kind === 'rpc_response' || typeof decoded.ok === 'boolean')
         && typeof decoded.id === 'string'
@@ -967,13 +1110,20 @@ export class LiveCompanionClient implements CompanionTransportClient {
         return
       }
 
-      // Stream event envelope (`{ kind: 'stream_event', event }` or flat stream event)
       const rawEvent = decoded.kind === 'stream_event' && isRecord(decoded.event)
         ? decoded.event
         : decoded
       const evt = this.normalizeEvent(rawEvent)
       if (!evt)
         return
+
+      if (evt.type === 'relay_token_renewed') {
+        this.updateRelayCredentials({
+          roomId: typeof evt.payload.roomId === 'string' ? evt.payload.roomId : undefined,
+          relayUrl: typeof evt.payload.relayUrl === 'string' ? evt.payload.relayUrl : undefined,
+          relayToken: typeof evt.payload.relayToken === 'string' ? evt.payload.relayToken : undefined,
+        })
+      }
 
       if (evt.seq > this.lastSeq)
         this.lastSeq = evt.seq
@@ -1025,14 +1175,19 @@ export class LiveCompanionClient implements CompanionTransportClient {
         : typeof remote?.publicKeyFingerprint === 'string' && remote.publicKeyFingerprint
           ? remote.publicKeyFingerprint
           : fallbackFingerprint
+      const theme = isRecord(remote?.theme)
+        ? (remote.theme as unknown as CompanionThemeSyncState)
+        : undefined
       return {
         hostId: typeof remote?.hostId === 'string' && remote.hostId ? remote.hostId : this.payload.hostId,
         hostName: typeof remote?.hostName === 'string' && remote.hostName ? remote.hostName : this.payload.hostName,
         platform: typeof remote?.platform === 'string' && remote.platform ? remote.platform : this.payload.platform,
-        appVersion: typeof remote?.appVersion === 'string' && remote.appVersion ? remote.appVersion : '2.4.17',
+        appVersion: typeof remote?.appVersion === 'string' && remote.appVersion ? remote.appVersion : '2.4.18',
         protocolVersion: 1,
         transportMode: this.activeTransport,
         keyFingerprint: remoteFingerprint,
+        ...(typeof remote?.deviceId === 'string' ? { deviceId: remote.deviceId } : {}),
+        ...(theme ? { theme } : {}),
         lanUrl: this.payload.lanUrl,
         relayUrl: this.payload.relayUrl,
         roomId: this.payload.roomId,
@@ -1044,7 +1199,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
         hostId: this.payload.hostId,
         hostName: this.payload.hostName,
         platform: this.payload.platform,
-        appVersion: '2.4.17',
+        appVersion: '2.4.18',
         protocolVersion: 1,
         transportMode: this.activeTransport,
         keyFingerprint: fallbackFingerprint,
@@ -1053,6 +1208,27 @@ export class LiveCompanionClient implements CompanionTransportClient {
         roomId: this.payload.roomId,
         connectedAt: Date.now(),
       }
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.clearHeartbeat()
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WS_OPEN) {
+        try {
+          this.ws.send('{"kind":"ping"}')
+        }
+        catch {
+          // Ignore send errors; close event drives reconnect.
+        }
+      }
+    }, 25_000)
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
     }
   }
 
@@ -1080,6 +1256,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
   }
 
   private teardownSocket(): void {
+    this.clearHeartbeat()
     if (this.ws) {
       try {
         this.ws.onopen = null
@@ -1140,7 +1317,6 @@ export function buildManualLanPairingPayload(
       'A valid Host Public Key is required for E2EE manual LAN pairing.',
     )
   }
-  // Validates curve length (32B X25519 or 65B P-256) eagerly before attempting connection.
   detectCurveFromPublicKey(cleanKey)
   return {
     v: 1,

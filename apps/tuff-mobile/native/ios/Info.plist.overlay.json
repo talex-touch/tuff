@@ -1,11 +1,17 @@
 {
   "ITSAppUsesNonExemptEncryption": false,
-  "NSCameraUsageDescription": "Scan Tuff Desktop QR pairing codes to establish an end-to-end encrypted companion session.",
+  "NSCameraUsageDescription": "Scan Tuff Desktop QR pairing codes and capture screenshots or photos for your desktop workspace.",
+  "NSPhotoLibraryUsageDescription": "Select photos or screenshots to upload end-to-end encrypted to your paired Tuff Desktop agent.",
+  "NSFaceIDUsageDescription": "Authenticate with Face ID before approving high-risk shell commands, budget extensions, or worktree merges.",
   "NSMicrophoneUsageDescription": "Hold to dictate voice instructions to your desktop Tuff agents.",
   "NSSpeechRecognitionUsageDescription": "Transcribe voice instructions before sending end-to-end encrypted messages to Tuff Desktop.",
   "NSLocalNetworkUsageDescription": "Connect directly over local Wi-Fi to your paired Tuff Desktop host with low-latency E2EE.",
   "NSBonjourServices": [
     "_tuff-companion._tcp"
+  ],
+  "NSSupportsLiveActivities": true,
+  "UIBackgroundModes": [
+    "remote-notification"
   ],
   "UIStatusBarStyle": "UIStatusBarStyleLightContent",
   "UIViewControllerBasedStatusBarAppearance": true,

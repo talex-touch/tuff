@@ -23,10 +23,42 @@ const REQUIRED_DIST_FILES = [
   'sw.js',
   '_headers',
   '_redirects',
+  '.well-known/apple-app-site-association',
+  '.well-known/assetlinks.json',
   'icons/icon-192.svg',
   'icons/icon-512.svg',
   'icons/apple-touch-icon.svg',
 ]
+
+const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
+export function verifyCapacitorPluginLock(mobileRoot = MOBILE_ROOT) {
+  const errors = []
+  const lockPath = join(mobileRoot, 'native/capacitor-plugins.lock.json')
+  if (!existsSync(lockPath)) {
+    return { ok: false, errors: ['Missing native/capacitor-plugins.lock.json'] }
+  }
+  try {
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+    const allEntries = [
+      ...Object.entries(lock.common ?? {}),
+      ...Object.entries(lock.platforms?.ios ?? {}),
+      ...Object.entries(lock.platforms?.android ?? {}),
+    ]
+    if (allEntries.length === 0) {
+      errors.push('capacitor-plugins.lock.json contains no pinned packages')
+    }
+    for (const [pkg, version] of allEntries) {
+      if (typeof version !== 'string' || !EXACT_SEMVER_RE.test(version)) {
+        errors.push(`Non-pinned Capacitor plugin version for ${pkg}: "${String(version)}"`)
+      }
+    }
+  }
+  catch (err) {
+    errors.push(`Invalid capacitor-plugins.lock.json: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  return { ok: errors.length === 0, errors }
+}
 
 export function verifyMobileDistBundle(distDir = join(MOBILE_ROOT, 'dist')) {
   const errors = []
@@ -89,8 +121,10 @@ function main() {
 
   if (checkBundle || !checkSecrets) {
     const bundle = verifyMobileDistBundle()
+    const pluginLock = verifyCapacitorPluginLock()
     result.bundle = bundle
-    if (!bundle.ok) {
+    result.pluginLock = pluginLock
+    if (!bundle.ok || !pluginLock.ok) {
       result.ok = false
     }
   }

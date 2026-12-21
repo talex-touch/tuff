@@ -23,9 +23,13 @@ export interface PairedMobileDevice {
   id: string
   name: string
   publicKeyFingerprint: string
+  /** Persistent device identity public key (ECDSA-P256 raw base64url) for post-expiry reconnect & revocation. */
+  identityPublicKeyB64?: string
+  identityFingerprint?: string
   platform: CompanionDevicePlatform | (string & {})
   transport: CompanionDeviceTransport | null
   connected?: boolean
+  pushRegistered?: boolean
   pairedAt: number
   lastSeenAt?: number
   revokedAt?: number
@@ -50,6 +54,7 @@ export interface RemoteCompanionState {
   port: number
   endpoint: string | null
   relayEndpoint: string | null
+  mdnsServiceName?: string | null
   hostId: string
   hostName: string
   keyFingerprint: string
@@ -86,7 +91,11 @@ export const RemoteCompanionEvents = {
   revokeDevice: defineEvent('remote-companion')
     .module('api')
     .event('revoke-device')
-    .define<{ deviceId: string }, RemoteCompanionState>()
+    .define<{ deviceId: string }, RemoteCompanionState>(),
+  rotateHostKey: defineEvent('remote-companion')
+    .module('api')
+    .event('rotate-host-key')
+    .define<void, RemoteCompanionState>()
 } as const
 
 export interface RemoteCompanionSdk {
@@ -97,6 +106,7 @@ export interface RemoteCompanionSdk {
   setPort(port: number): Promise<RemoteCompanionState>
   createPairing(expiresInMs?: number): Promise<ActivePairingSession>
   revokeDevice(deviceId: string): Promise<RemoteCompanionState>
+  rotateHostKey(): Promise<RemoteCompanionState>
 }
 
 export function createRemoteCompanionSdk(transport: Pick<ITuffTransport, 'send'>): RemoteCompanionSdk {
@@ -111,6 +121,7 @@ export function createRemoteCompanionSdk(transport: Pick<ITuffTransport, 'send'>
         RemoteCompanionEvents.createPairing,
         expiresInMs === undefined ? undefined : { expiresInMs }
       ),
-    revokeDevice: (deviceId) => transport.send(RemoteCompanionEvents.revokeDevice, { deviceId })
+    revokeDevice: (deviceId) => transport.send(RemoteCompanionEvents.revokeDevice, { deviceId }),
+    rotateHostKey: () => transport.send(RemoteCompanionEvents.rotateHostKey, undefined)
   }
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_capture"
+        android:enabled="true"
+        android:shortcutShortLabel="Quick Capture">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tuff://action/capture" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice_command"
+        android:enabled="true"
+        android:shortcutShortLabel="Ask Tuff">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tuff://action/voice" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="human_inbox"
+        android:enabled="true"
+        android:shortcutShortLabel="Human Inbox">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tuff://action/inbox" />
+    </shortcut>
+</shortcuts>

@@ -122,8 +122,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate iOS Info.plist overlay JSON and ExportOptions template
+      - name: Validate iOS Info.plist overlay JSON, Universal Links, native bridges & ExportOptions template
         run: |
           node -e "JSON.parse(require('node:fs').readFileSync('apps/tuff-mobile/native/ios/Info.plist.overlay.json','utf8'))"
+          node -e "JSON.parse(require('node:fs').readFileSync('apps/tuff-mobile/native/capacitor-plugins.lock.json','utf8'))"
+          node -e "JSON.parse(require('node:fs').readFileSync('apps/tuff-mobile/public/.well-known/apple-app-site-association','utf8'))"
+          node -e "JSON.parse(require('node:fs').readFileSync('apps/tuff-mobile/public/.well-known/assetlinks.json','utf8'))"
+          test -f apps/tuff-mobile/native/ios/TuffCompanionPlugin.swift
+          test -f apps/tuff-mobile/native/ios/TuffLiveActivityWidget.swift
+          test -f apps/tuff-mobile/native/ios/TuffAppIntents.swift
+          test -f apps/tuff-mobile/native/android/TuffCompanionPlugin.kt
           plutil -lint apps/tuff-mobile/native/ios/ExportOptions.plist.template
           xcodebuild -version

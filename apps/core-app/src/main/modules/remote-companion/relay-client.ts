@@ -78,6 +78,7 @@ export class CompanionRelayClient {
   private socket: RelayWebSocketLike | null = null
   private closed = false
   private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private pingTimer: ReturnType<typeof setInterval> | null = null
   private attempt = 0
 
   constructor(private readonly options: CompanionRelayClientOptions) {}
@@ -97,6 +98,8 @@ export class CompanionRelayClient {
     this.closed = true
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
+    if (this.pingTimer) clearInterval(this.pingTimer)
+    this.pingTimer = null
     this.socket?.close(1000, 'relay client closed')
     this.socket = null
   }
@@ -119,11 +122,23 @@ export class CompanionRelayClient {
 
     socket.addEventListener('open', () => {
       this.attempt = 0
+      if (this.pingTimer) clearInterval(this.pingTimer)
+      this.pingTimer = setInterval(() => {
+        if (this.socket === socket && socket.readyState === 1) {
+          try {
+            socket.send('{"kind":"ping"}')
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 25_000)
+      this.pingTimer.unref?.()
       this.options.onStateChange?.('connected')
       this.options.onSocketOpen?.(wrapped.adapter)
     })
     socket.addEventListener('message', (event) => {
       const text = decodeRelayData(event.data)
+      if (text.trim() === '{"kind":"pong"}') return
       this.options.onFrame?.(text)
       wrapped.dispatchMessage(text)
     })
@@ -131,6 +146,10 @@ export class CompanionRelayClient {
       this.options.onStateChange?.('failed')
     })
     socket.addEventListener('close', () => {
+      if (this.pingTimer) {
+        clearInterval(this.pingTimer)
+        this.pingTimer = null
+      }
       if (this.socket === socket) this.socket = null
       wrapped.dispatchClose()
       this.options.onStateChange?.('disconnected')

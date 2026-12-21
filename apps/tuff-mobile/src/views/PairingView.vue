@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { NativeDiscoveredLanHost } from '@/platform/native-bridge'
 import type { PairingPayload } from '@/protocol/types'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxInput } from '@talex-touch/tuffex/input'
+import { TxSwitch } from '@talex-touch/tuffex/switch'
 import { TxTag } from '@talex-touch/tuffex/tag'
 import { TxMiko } from '@talex-touch/tuffex-ai/miko'
 import { TxTouchSurface } from '@talex-touch/tuffex-fx/touch-surface'
@@ -12,9 +14,10 @@ import { useRoute, useRouter } from 'vue-router'
 import QrScannerModal from '@/components/QrScannerModal.vue'
 import { useTheme } from '@/composables/useMobileTheme'
 import { setAppLocale } from '@/i18n'
-import { triggerHapticImpact } from '@/platform/native-bridge'
+import { discoverNativeLanHosts, isNativeApp, triggerHapticImpact } from '@/platform/native-bridge'
 import { extractPairingUriFromUrl, isPairingExpired, parsePairingUri } from '@/protocol/pairing'
 import { buildManualLanPairingPayload } from '@/services/companion-client'
+import { isPwaRememberBrowserEnabled, setPwaRememberBrowser } from '@/services/pwa-credential-store'
 import { useCompanionStore } from '@/stores/companion'
 import '@talex-touch/tuffex-ai/miko/style.css'
 import '@talex-touch/tuffex-fx/touch-surface/style.css'
@@ -35,6 +38,14 @@ const manualRoomId = ref('')
 const connecting = ref(false)
 const errorMessage = ref('')
 const pasteInputWrapperRef = ref<HTMLElement | null>(null)
+const pwaRemember = ref(isPwaRememberBrowserEnabled())
+const lanHosts = ref<NativeDiscoveredLanHost[]>([])
+const showPwaRemember = computed(() => !isNativeApp())
+
+async function togglePwaRemember(next: boolean): Promise<void> {
+  pwaRemember.value = next
+  await setPwaRememberBrowser(next)
+}
 
 function hydratePairingInputFromQuery(): void {
   const queryPairUri = typeof route.query.pairUri === 'string' ? route.query.pairUri.trim() : ''
@@ -54,15 +65,21 @@ function hydratePairingInputFromQuery(): void {
     pairingInput.value = extracted.uri
 }
 
-onMounted(() => {
+onMounted(async () => {
   hydratePairingInputFromQuery()
   if (store.lastError && !errorMessage.value)
     errorMessage.value = store.lastError
+  lanHosts.value = await discoverNativeLanHosts()
 })
 
 watch(() => route.fullPath, () => {
   hydratePairingInputFromQuery()
 })
+
+function selectDiscoveredLanHost(host: NativeDiscoveredLanHost): void {
+  showManualLan.value = true
+  manualLanUrl.value = host.lanUrl
+}
 
 function formatPlatformLabel(platform: string): string {
   const normalized = platform.trim().toLowerCase()
@@ -229,6 +246,30 @@ async function connectManualLan(): Promise<void> {
         </div>
       </div>
 
+      <!-- Discovered LAN Hosts via Bonjour / mDNS (L075) -->
+      <section v-if="lanHosts.length > 0" class="tm-surface-card p-3.5 space-y-2" data-testid="pair-discovered-lan-hosts">
+        <div class="text-xs font-semibold text-tx-subtle">
+          {{ t('pairing.discoveredLanHosts') }}
+        </div>
+        <button
+          v-for="host in lanHosts"
+          :key="host.lanUrl"
+          type="button"
+          class="w-full min-h-[44px] px-3 py-2 rounded-xl bg-tx-recessed border-0 text-left flex items-center justify-between gap-2 cursor-pointer tm-pressable"
+          @click="selectDiscoveredLanHost(host)"
+        >
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-tx-primary truncate">
+              {{ host.hostName }}
+            </div>
+            <div class="text-[11px] font-mono text-tx-subtle truncate">
+              {{ host.lanUrl }}
+            </div>
+          </div>
+          <TxTag :label="t('transport.lan')" color="var(--tx-color-success)" variant="soft" size="sm" pill />
+        </button>
+      </section>
+
       <!-- Primary QR Scan Surface -->
       <TxTouchSurface surface="base" class="rounded-2xl">
         <button
@@ -276,6 +317,21 @@ async function connectManualLan(): Promise<void> {
             variant="soft"
             size="sm"
             pill
+          />
+        </div>
+
+        <!-- Opt-in PWA Encrypted Persistence Switch (L078) -->
+        <div
+          v-if="showPwaRemember"
+          class="tm-surface-recessed px-3 py-2 flex items-center justify-between gap-2"
+          data-testid="pair-pwa-remember"
+        >
+          <span class="text-xs text-tx-regular">{{ t('settings.pwaRememberTitle') }}</span>
+          <TxSwitch
+            :model-value="pwaRemember"
+            size="small"
+            :aria-label="t('settings.pwaRememberTitle')"
+            @update:model-value="togglePwaRemember"
           />
         </div>
 

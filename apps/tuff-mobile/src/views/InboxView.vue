@@ -26,6 +26,10 @@ const { t } = useI18n()
 
 const activeFilter = ref<'pending' | 'resolved'>('pending')
 const customOpenMap = ref<Record<string, boolean>>({})
+const swipeOffsetMap = ref<Record<string, number>>({})
+const swipeStartXMap = new Map<string, number>()
+
+const BUDGET_TURN_PRESETS = [5, 10, 20]
 
 const filteredItems = computed(() => {
   return activeFilter.value === 'pending'
@@ -64,7 +68,7 @@ function buildApprovalQuestions(item: HumanInboxItem): ApprovalQuestion[] {
     {
       id: item.id,
       question: item.question || item.title,
-      type: 'radio',
+      type: item.multiple ? 'check' : 'radio',
       allowCustom: true,
       customPlaceholder: t('inbox.customPlaceholder'),
       options: (item.options ?? []).map(opt => ({
@@ -103,8 +107,62 @@ async function handleApprovalSubmit(item: HumanInboxItem, answers: ApprovalAnswe
     kind: item.kind,
     decision: 'answer',
     selectedOptions: first.values.length > 0 ? first.values : undefined,
-    text: first.custom || first.values[0],
+    text: first.custom || first.values.join(', '),
   })
+}
+
+async function handleBudgetExtend(item: HumanInboxItem, turns: number): Promise<void> {
+  await store.resolveInboxItem({
+    itemId: item.id,
+    kind: 'budget_extension',
+    decision: 'extend_budget',
+    additionalAutoTurns: turns,
+    text: `+${turns} turns`,
+  })
+}
+
+async function handleBudgetDeny(item: HumanInboxItem): Promise<void> {
+  await store.resolveInboxItem({
+    itemId: item.id,
+    kind: 'budget_extension',
+    decision: 'deny',
+  })
+}
+
+function canSwipeQuickApprove(item: HumanInboxItem): boolean {
+  // Strictly disable swipe quick-approve for high-risk shell exec & secret vault handoffs (L085/L095).
+  return item.status === 'pending'
+    && item.kind === 'permission_approval'
+    && item.risk !== 'execute'
+}
+
+function onCardTouchStart(item: HumanInboxItem, event: TouchEvent): void {
+  if (!canSwipeQuickApprove(item))
+    return
+  const touch = event.touches[0]
+  if (touch)
+    swipeStartXMap.set(item.id, touch.clientX)
+}
+
+function onCardTouchMove(item: HumanInboxItem, event: TouchEvent): void {
+  const startX = swipeStartXMap.get(item.id)
+  const touch = event.touches[0]
+  if (startX === undefined || !touch)
+    return
+  const dx = Math.max(-96, Math.min(96, touch.clientX - startX))
+  swipeOffsetMap.value = { ...swipeOffsetMap.value, [item.id]: dx }
+}
+
+function onCardTouchEnd(item: HumanInboxItem): void {
+  const dx = swipeOffsetMap.value[item.id] ?? 0
+  swipeStartXMap.delete(item.id)
+  swipeOffsetMap.value = { ...swipeOffsetMap.value, [item.id]: 0 }
+  if (!canSwipeQuickApprove(item))
+    return
+  if (dx >= 78)
+    void handleToolConfirm(item, 'approve', { remember: false })
+  else if (dx <= -78)
+    void handleToolConfirm(item, 'deny', { remember: false })
 }
 
 function toggleCustomCard(itemId: string): void {
@@ -123,8 +181,14 @@ function formatResolution(item: HumanInboxItem): string {
   if (res.decision === 'deny')
     return t('inbox.resolvedDeny')
   if (res.decision === 'extend_budget')
-    return t('inbox.resolvedExtend')
-  return t('inbox.resolvedAnswer', { value: res.selectedOptions?.[0] || res.text || '' })
+    return res.additionalAutoTurns ? `${t('inbox.resolvedExtend')} (+${res.additionalAutoTurns})` : t('inbox.resolvedExtend')
+  return t('inbox.resolvedAnswer', { value: res.selectedOptions?.join(', ') || res.text || '' })
+}
+
+function formatResolvedSource(item: HumanInboxItem): string {
+  if (item.resolution?.resolvedBy === 'desktop')
+    return t('inbox.resolvedOnDesktop')
+  return t('inbox.resolvedOnMobile')
 }
 
 async function openSourceSession(sessionId: string): Promise<void> {
@@ -224,125 +288,200 @@ async function returnToStream(): Promise<void> {
 
         <!-- Inbox Items List -->
         <TransitionGroup v-else name="tm-inbox" tag="div" class="space-y-3.5">
-        <article
-          v-for="item in filteredItems"
-          :key="item.id"
-          class="space-y-2"
-          :data-testid="`inbox-card-${item.id}`"
-        >
-          <!-- Source Session Context Strip -->
-          <div class="flex items-center justify-between gap-2 px-1">
-            <div class="flex items-center gap-1.5 min-w-0 text-xs text-tx-subtle">
-              <span class="font-semibold text-tx-primary shrink-0">{{ item.executor }}</span>
-              <span v-if="item.branch" class="font-mono truncate opacity-80">· {{ item.branch }}</span>
-            </div>
-            <button
-              type="button"
-              class="min-h-[44px] min-w-[44px] px-2 bg-transparent border-0 text-xs font-medium text-tx-brand cursor-pointer shrink-0"
-              @click="openSourceSession(item.sessionId)"
-            >
-              {{ t('inbox.viewSession') }}
-            </button>
-          </div>
-
-          <!-- Pending Card Variants -->
-          <template v-if="item.status === 'pending'">
-            <!-- 1. Permission Approval (TxToolConfirmation) -->
-            <TxToolConfirmation
-              v-if="item.kind === 'permission_approval'"
-              :tool-name="item.toolName || item.title"
-              :summary="item.summary"
-              :input="item.commandInput"
-              :risk="item.risk || 'execute'"
-              :allow-label="t('inbox.allow')"
-              :deny-label="t('inbox.deny')"
-              :remember-label="t('inbox.remember')"
-              :risk-labels="riskLabels"
-              @approve="handleToolConfirm(item, 'approve', $event)"
-              @deny="handleToolConfirm(item, 'deny', $event)"
-            />
-
-            <!-- 2. Worker Ask / Choice Card (TxChoiceCard + optional TxApprovalCard custom answer) -->
-            <div v-else-if="item.kind === 'worker_ask' || item.kind === 'budget_extension'" class="space-y-2">
-              <TxChoiceCard
-                v-if="!customOpenMap[item.id]"
-                :steps="buildChoiceSteps(item)"
-                :select-advance-delay="0"
-                @select="handleChoiceSelect(item, $event)"
-              />
-
-              <TxApprovalCard
-                v-else
-                :questions="buildApprovalQuestions(item)"
-                :dismissible="false"
-                :send-label="t('inbox.customSubmit')"
-                :custom-placeholder="t('inbox.customPlaceholder')"
-                @submit="handleApprovalSubmit(item, $event)"
-              />
-
-              <div v-if="item.allowCustom" class="flex justify-end px-1">
-                <button
-                  type="button"
-                  class="min-h-[44px] px-2 bg-transparent border-0 text-xs text-tx-subtle cursor-pointer"
-                  @click="toggleCustomCard(item.id)"
-                >
-                  {{ t('inbox.customToggle') }}
-                </button>
+          <article
+            v-for="item in filteredItems"
+            :key="item.id"
+            class="space-y-2 transition-transform duration-150"
+            :style="swipeOffsetMap[item.id] ? { transform: `translateX(${swipeOffsetMap[item.id]}px)` } : undefined"
+            :data-testid="`inbox-card-${item.id}`"
+            @touchstart.passive="onCardTouchStart(item, $event)"
+            @touchmove.passive="onCardTouchMove(item, $event)"
+            @touchend.passive="onCardTouchEnd(item)"
+          >
+            <!-- Source Session Context Strip -->
+            <div class="flex items-center justify-between gap-2 px-1">
+              <div class="flex items-center gap-1.5 min-w-0 text-xs text-tx-subtle">
+                <span class="font-semibold text-tx-primary shrink-0">{{ item.executor }}</span>
+                <span v-if="item.branch" class="font-mono truncate opacity-80">· {{ item.branch }}</span>
               </div>
+              <button
+                type="button"
+                class="min-h-[44px] min-w-[44px] px-2 bg-transparent border-0 text-xs font-medium text-tx-brand cursor-pointer shrink-0"
+                @click="openSourceSession(item.sessionId)"
+              >
+                {{ t('inbox.viewSession') }}
+              </button>
             </div>
 
-            <!-- 3. Secret Vault Handoff — STRICTLY DESKTOP-ONLY SAFETY CARD -->
-            <section
-              v-else-if="item.kind === 'secret_vault_handoff'"
-              class="tm-surface-card p-4 space-y-3"
-              data-testid="secret-vault-guard-card"
-            >
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="w-8 h-8 rounded-xl bg-tx-warning-soft text-tx-warning flex items-center justify-center shrink-0">
-                    <span class="i-carbon-locked text-base" aria-hidden="true" />
+            <!-- Pending Card Variants -->
+            <template v-if="item.status === 'pending'">
+              <!-- 1. Permission Approval (TxToolConfirmation + cwd & biometric lock badge for L085) -->
+              <div v-if="item.kind === 'permission_approval'" class="space-y-1.5">
+                <div
+                  v-if="item.cwd || item.risk === 'execute'"
+                  class="flex items-center justify-between gap-2 px-2 py-1 rounded-xl bg-tx-recessed text-[11px]"
+                >
+                  <span v-if="item.cwd" class="font-mono text-tx-subtle truncate" data-testid="inbox-cwd-badge">
+                    {{ item.cwd }}
                   </span>
+                  <span v-else class="text-tx-subtle">{{ t('inbox.highRiskNote') }}</span>
+                  <TxTag
+                    v-if="item.risk === 'execute'"
+                    :label="t('inbox.biometricRequired')"
+                    color="var(--tx-color-danger)"
+                    variant="soft"
+                    size="sm"
+                    pill
+                    data-testid="inbox-biometric-badge"
+                  />
+                </div>
+                <TxToolConfirmation
+                  :tool-name="item.toolName || item.title"
+                  :summary="item.summary"
+                  :input="item.commandInput"
+                  :risk="item.risk || 'execute'"
+                  :allow-label="t('inbox.allow')"
+                  :deny-label="t('inbox.deny')"
+                  :remember-label="t('inbox.remember')"
+                  :risk-labels="riskLabels"
+                  @approve="handleToolConfirm(item, 'approve', $event)"
+                  @deny="handleToolConfirm(item, 'deny', $event)"
+                />
+              </div>
+
+              <!-- 2. Dedicated Budget Extension Card with +5/+10/+20 turns + biometric lock (L085) -->
+              <section
+                v-else-if="item.kind === 'budget_extension'"
+                class="tm-surface-card p-4 space-y-3"
+                data-testid="budget-extension-card"
+              >
+                <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="text-sm font-semibold text-tx-primary truncate">
+                    <div class="text-sm font-semibold text-tx-primary">
                       {{ item.title }}
                     </div>
-                    <div v-if="item.vaultKeyName" class="text-[11px] font-mono text-tx-subtle truncate">
-                      {{ item.vaultKeyName }}
+                    <p class="text-xs text-tx-subtle mt-1 mb-0 leading-relaxed">
+                      {{ item.summary }}
+                    </p>
+                  </div>
+                  <TxTag
+                    :label="t('inbox.biometricRequired')"
+                    color="var(--tx-color-warning)"
+                    variant="soft"
+                    size="sm"
+                    pill
+                  />
+                </div>
+
+                <div class="grid grid-cols-3 gap-2">
+                  <TxButton
+                    v-for="turns in BUDGET_TURN_PRESETS"
+                    :key="turns"
+                    variant="primary"
+                    size="md"
+                    block
+                    :data-testid="`budget-extend-${turns}`"
+                    @click="handleBudgetExtend(item, turns)"
+                  >
+                    +{{ turns }} {{ t('inbox.turnsUnit') }}
+                  </TxButton>
+                </div>
+
+                <TxButton variant="danger" plain size="sm" block @click="handleBudgetDeny(item)">
+                  {{ t('inbox.deny') }}
+                </TxButton>
+              </section>
+
+              <!-- 3. Worker Ask / Multi-select Choice Card (L087) -->
+              <div v-else-if="item.kind === 'worker_ask'" class="space-y-2">
+                <TxChoiceCard
+                  v-if="!customOpenMap[item.id] && !item.multiple"
+                  :steps="buildChoiceSteps(item)"
+                  :select-advance-delay="0"
+                  @select="handleChoiceSelect(item, $event)"
+                />
+
+                <TxApprovalCard
+                  v-else
+                  :questions="buildApprovalQuestions(item)"
+                  :dismissible="false"
+                  :send-label="t('inbox.customSubmit')"
+                  :custom-placeholder="t('inbox.customPlaceholder')"
+                  @submit="handleApprovalSubmit(item, $event)"
+                />
+
+                <div v-if="item.allowCustom && !item.multiple" class="flex justify-end px-1">
+                  <button
+                    type="button"
+                    class="min-h-[44px] px-2 bg-transparent border-0 text-xs text-tx-subtle cursor-pointer"
+                    @click="toggleCustomCard(item.id)"
+                  >
+                    {{ t('inbox.customToggle') }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- 4. Secret Vault Handoff — STRICTLY DESKTOP-ONLY SAFETY CARD (Zero interactive buttons!) -->
+              <section
+                v-else-if="item.kind === 'secret_vault_handoff'"
+                class="tm-surface-card p-4 space-y-3"
+                data-testid="secret-vault-guard-card"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-xl bg-tx-warning-soft text-tx-warning flex items-center justify-center shrink-0">
+                      <span class="i-carbon-locked text-base" aria-hidden="true" />
+                    </span>
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold text-tx-primary truncate">
+                        {{ item.title }}
+                      </div>
+                      <div v-if="item.vaultKeyName" class="text-[11px] font-mono text-tx-subtle truncate">
+                        {{ item.vaultKeyName }}
+                      </div>
                     </div>
                   </div>
+                  <TxStatusBadge :text="t('inbox.vaultBadge')" status="warning" size="sm" />
                 </div>
-                <TxStatusBadge :text="t('inbox.vaultBadge')" status="warning" size="sm" />
-              </div>
 
-              <p class="text-xs text-tx-regular m-0 leading-relaxed">
-                {{ item.desktopOnlyReason || t('inbox.vaultDesc') }}
+                <p class="text-xs text-tx-regular m-0 leading-relaxed">
+                  {{ item.desktopOnlyReason || t('inbox.vaultDesc') }}
+                </p>
+
+                <div class="tm-surface-recessed px-3 py-2 flex items-center gap-2 text-xs text-tx-subtle">
+                  <span class="i-carbon-laptop text-sm shrink-0 text-tx-primary" aria-hidden="true" />
+                  <span>{{ t('inbox.vaultActionNote') }}</span>
+                </div>
+              </section>
+            </template>
+
+            <!-- Resolved Item Summary Card -->
+            <section v-else class="tm-surface-card p-3.5 space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-sm font-semibold text-tx-primary truncate">{{ item.title }}</span>
+                <div class="flex items-center gap-1 shrink-0">
+                  <TxTag
+                    :label="formatResolvedSource(item)"
+                    color="var(--tx-color-info)"
+                    variant="soft"
+                    size="sm"
+                    pill
+                  />
+                  <TxTag
+                    :label="formatResolution(item)"
+                    :color="item.resolution?.decision === 'deny' ? 'var(--tx-color-danger)' : 'var(--tx-color-success)'"
+                    variant="soft"
+                    size="sm"
+                    pill
+                  />
+                </div>
+              </div>
+              <p class="text-xs text-tx-subtle m-0 leading-relaxed">
+                {{ item.summary }}
               </p>
-
-              <div class="tm-surface-recessed px-3 py-2 flex items-center gap-2 text-xs text-tx-subtle">
-                <span class="i-carbon-laptop text-sm shrink-0 text-tx-primary" aria-hidden="true" />
-                <span>{{ t('inbox.vaultActionNote') }}</span>
-              </div>
             </section>
-          </template>
-
-          <!-- Resolved Item Summary Card -->
-          <section v-else class="tm-surface-card p-3.5 space-y-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-sm font-semibold text-tx-primary truncate">{{ item.title }}</span>
-              <TxTag
-                :label="formatResolution(item)"
-                :color="item.resolution?.decision === 'deny' ? 'var(--tx-color-danger)' : 'var(--tx-color-success)'"
-                variant="soft"
-                size="sm"
-                pill
-              />
-            </div>
-            <p class="text-xs text-tx-subtle m-0 leading-relaxed">
-              {{ item.summary }}
-            </p>
-          </section>
-        </article>
-      </TransitionGroup>
+          </article>
+        </TransitionGroup>
       </TxMotionTransition>
     </div>
   </section>
