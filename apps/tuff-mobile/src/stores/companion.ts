@@ -1,3 +1,4 @@
+import type { AppLocale } from '@/i18n'
 import type {
   CompanionConnectionState,
   CompanionHostInfo,
@@ -18,11 +19,10 @@ import type {
   SendMessageMode,
   SessionExecutor,
 } from '@/protocol/types'
-import { toast } from '@talex-touch/tuffex/utils'
-import { hasWindow } from '@talex-touch/utils/env'
-import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
-import { i18n } from '@/i18n'
+import type { CompanionTransportClient } from '@/services/companion-client'
+import type { ThemeMode } from '@/theme/tokens'
+import { create } from 'zustand'
+import { detectDefaultLocale, translate } from '@/i18n'
 import {
   NATIVE_SECURE_STORAGE_UNAVAILABLE,
   NativeSecureStorageError,
@@ -38,188 +38,268 @@ import {
 } from '@/protocol/pairing'
 import { CompanionProtocolError } from '@/protocol/types'
 import {
-  buildManualLanPairingPayload,
   DemoCompanionClient,
   LiveCompanionClient,
-  type CompanionTransportClient,
 } from '@/services/companion-client'
 
-const HOSTS_STORAGE_KEY = 'tuff-mobile-paired-hosts-v1'
-const PREFS_STORAGE_KEY = 'tuff-mobile-prefs-v1'
+const HOSTS_STORAGE_KEY = 'tuff_mobile_paired_hosts_v1'
+const PREFS_STORAGE_KEY = 'tuff_mobile_prefs_v1'
 
 interface PersistedPrefs {
   transportPreference: CompanionTransportPreference
   hapticsEnabled: boolean
+  themeMode: ThemeMode
+  locale: AppLocale
   activeHostId?: string | null
 }
 
-export const useCompanionStore = defineStore('companion', () => {
-  const connectionState = ref<CompanionConnectionState>('disconnected')
-  const transportMode = ref<CompanionTransportMode | null>(null)
-  const transportPreference = ref<CompanionTransportPreference>('auto')
-  const latencyMs = ref<number | null>(null)
-  const lastError = ref<string | null>(null)
-  const hapticsEnabled = ref(true)
+export type ToastVariant = 'default' | 'success' | 'info' | 'warning' | 'danger'
 
-  const activeHost = ref<CompanionHostInfo | null>(null)
-  const pairedHosts = ref<PairedHostRecord[]>([])
+export interface ToastNotice {
+  id: number
+  title: string
+  variant: ToastVariant
+}
 
-  const sessions = ref<CompanionSession[]>([])
-  const activeSessionId = ref<string>('')
-  const messagesBySession = ref<Record<string, CompanionMessage[]>>({})
-  const loadingSession = ref(false)
+export interface CompanionStoreState {
+  // Connection & host
+  connectionState: CompanionConnectionState
+  transportMode: CompanionTransportMode | null
+  transportPreference: CompanionTransportPreference
+  latencyMs: number | null
+  lastError: string | null
+  hapticsEnabled: boolean
+  themeMode: ThemeMode
+  locale: AppLocale
 
-  const inboxItems = ref<HumanInboxItem[]>([])
-  const quickNotes = ref<QuickCaptureNote[]>([])
-  const lastSeq = ref(0)
+  activeHost: CompanionHostInfo | null
+  pairedHosts: PairedHostRecord[]
 
-  // Global mobile overlays owned by the app shell
-  const drawerOpen = ref(false)
-  const quickCaptureOpen = ref(false)
-  const settingsOpen = ref(false)
-  const newSessionOpen = ref(false)
+  // Sessions & messages
+  sessions: CompanionSession[]
+  activeSessionId: string
+  messagesBySession: Record<string, CompanionMessage[]>
+  loadingSession: boolean
 
-  let client: CompanionTransportClient | null = null
-  let unsubEvents: (() => void) | null = null
-  let unsubStatus: (() => void) | null = null
-  const activeStreamMsgIdBySession = new Map<string, string>()
+  // Human inbox & quick capture
+  inboxItems: HumanInboxItem[]
+  quickNotes: QuickCaptureNote[]
+  lastSeq: number
 
-  const isConnected = computed(() => connectionState.value === 'connected' && activeHost.value !== null)
-  const isPaired = computed(() => activeHost.value !== null)
+  // UI feedback
+  toast: ToastNotice | null
 
-  const leadSessions = computed(() => sessions.value.filter(s => s.role === 'lead'))
-  const workerSessions = computed(() => sessions.value.filter(s => s.role === 'worker'))
-  const recentSessions = computed(() => sessions.value.filter(s => s.role === 'recent'))
+  // Actions
+  showToast: (title: string, variant?: ToastVariant) => void
+  dismissToast: () => void
+  hydratePersistedState: () => Promise<void>
+  setTransportPreference: (next: CompanionTransportPreference) => void
+  setHapticsEnabled: (enabled: boolean) => void
+  setThemeMode: (mode: ThemeMode) => void
+  setLocale: (locale: AppLocale) => void
+  connectDemo: (silentToast?: boolean) => Promise<string>
+  connectLive: (payload: PairingPayload, opts?: { silentToast?: boolean }) => Promise<string>
+  connectByUri: (rawUri: string) => Promise<string>
+  refreshWorkspace: () => Promise<void>
+  selectSession: (sessionId: string) => Promise<void>
+  resumeForeground: () => Promise<void>
+  sendMessage: (
+    content: string,
+    mode?: SendMessageMode,
+    extras?: { attachments?: MessageAttachment[], voiceClip?: MessageVoiceClip },
+  ) => Promise<void>
+  cancelGeneration: () => Promise<void>
+  createSession: (opts: {
+    title?: string
+    executor: SessionExecutor
+    branch?: string
+    prompt?: string
+  }) => Promise<CompanionSession | null>
+  resolveInboxItem: (params: InboxResolveParams) => Promise<HumanInboxItem>
+  captureQuickNote: (text: string, tags?: string[], linkActiveSession?: boolean) => Promise<QuickCaptureNote | null>
+  disconnectAndUnpair: (hostId?: string) => void
+  applyStreamEvent: (event: CompanionStreamEvent) => void
+  resetForTesting: () => void
+}
 
-  const activeSession = computed<CompanionSession | null>(() => {
-    return sessions.value.find(s => s.id === activeSessionId.value) ?? sessions.value[0] ?? null
-  })
+let activeClient: CompanionTransportClient | null = null
+let unsubEvents: (() => void) | null = null
+let unsubStatus: (() => void) | null = null
+let toastTimer: ReturnType<typeof setTimeout> | null = null
+let toastSeq = 0
+const activeStreamMsgIdBySession = new Map<string, string>()
 
-  const activeMessages = computed<CompanionMessage[]>(() => {
-    const id = activeSession.value?.id
-    if (!id)
-      return []
-    return messagesBySession.value[id] ?? []
-  })
+function cleanupClient(): void {
+  unsubEvents?.()
+  unsubEvents = null
+  unsubStatus?.()
+  unsubStatus = null
+  activeClient?.disconnect()
+  activeClient = null
+  activeStreamMsgIdBySession.clear()
+}
 
-  const isActiveSessionStreaming = computed(() => {
-    const sess = activeSession.value
-    if (!sess)
-      return false
-    if (sess.status === 'streaming')
-      return true
-    return activeMessages.value.some(m => m.streaming)
-  })
+function recalcSessionBadges(
+  sessions: CompanionSession[],
+  inboxItems: HumanInboxItem[],
+): CompanionSession[] {
+  return sessions.map(s => ({
+    ...s,
+    pendingInboxCount: inboxItems.filter(i => i.sessionId === s.id && i.status === 'pending').length,
+  }))
+}
 
-  const pendingInboxItems = computed(() => inboxItems.value.filter(i => i.status === 'pending'))
-  const resolvedInboxItems = computed(() => inboxItems.value.filter(i => i.status === 'resolved'))
-  const pendingInboxCount = computed(() => pendingInboxItems.value.length)
-
-  const activeSessionPendingInboxCount = computed(() => {
-    const id = activeSession.value?.id
-    if (!id)
-      return 0
-    return pendingInboxItems.value.filter(i => i.sessionId === id).length
-  })
-
-  async function hydratePersistedState(): Promise<void> {
-    try {
-      const rawPrefs = await secureStorageGet(PREFS_STORAGE_KEY)
-      if (rawPrefs) {
-        const parsed = JSON.parse(rawPrefs) as Partial<PersistedPrefs>
-        if (parsed.transportPreference === 'auto' || parsed.transportPreference === 'lan' || parsed.transportPreference === 'relay')
-          transportPreference.value = parsed.transportPreference
-        if (typeof parsed.hapticsEnabled === 'boolean')
-          hapticsEnabled.value = parsed.hapticsEnabled
-      }
-      const rawHosts = await secureStorageGet(HOSTS_STORAGE_KEY)
-      if (rawHosts) {
-        const list = JSON.parse(rawHosts) as PairedHostRecord[]
-        if (Array.isArray(list))
-          pairedHosts.value = list
-      }
-    }
-    catch (error) {
-      if (error instanceof NativeSecureStorageError) {
-        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
-        throw error
-      }
-      // Ignore corrupt persisted storage in web/PWA mode.
-    }
+function resolveStreamMessageId(sessionId: string, payload: Record<string, unknown>, finalize = false): string {
+  const explicit = typeof payload.messageId === 'string' && payload.messageId.trim()
+    ? payload.messageId.trim()
+    : ''
+  if (explicit) {
+    if (finalize)
+      activeStreamMsgIdBySession.delete(sessionId)
+    else
+      activeStreamMsgIdBySession.set(sessionId, explicit)
+    return explicit
   }
+  const existing = activeStreamMsgIdBySession.get(sessionId)
+  if (existing) {
+    if (finalize)
+      activeStreamMsgIdBySession.delete(sessionId)
+    return existing
+  }
+  const generated = `msg-stream-${sessionId}-${Date.now()}`
+  if (!finalize)
+    activeStreamMsgIdBySession.set(sessionId, generated)
+  return generated
+}
 
-  async function persistPrefs(): Promise<void> {
+function mutateMessageMap(
+  messagesBySession: Record<string, CompanionMessage[]>,
+  sessionId: string,
+  messageId: string,
+  updater: (msg: CompanionMessage) => CompanionMessage,
+  payload: Record<string, unknown> = {},
+): Record<string, CompanionMessage[]> {
+  const existingList = messagesBySession[sessionId] ?? []
+  const exists = existingList.some(m => m.id === messageId)
+  const baseList: CompanionMessage[] = exists
+    ? existingList
+    : [
+        ...existingList,
+        {
+          id: messageId,
+          sessionId,
+          role: 'assistant',
+          authorName: typeof payload.authorName === 'string' ? payload.authorName : undefined,
+          executor: typeof payload.executor === 'string' ? payload.executor : undefined,
+          content: '',
+          reasoning: '',
+          streaming: true,
+          createdAt: Date.now(),
+        },
+      ]
+  return {
+    ...messagesBySession,
+    [sessionId]: baseList.map(m => (m.id === messageId ? updater(m) : m)),
+  }
+}
+
+function createInitialData() {
+  return {
+    connectionState: 'disconnected' as CompanionConnectionState,
+    transportMode: null as CompanionTransportMode | null,
+    transportPreference: 'auto' as CompanionTransportPreference,
+    latencyMs: null as number | null,
+    lastError: null as string | null,
+    hapticsEnabled: true,
+    themeMode: 'dark' as ThemeMode,
+    locale: detectDefaultLocale(),
+    activeHost: null as CompanionHostInfo | null,
+    pairedHosts: [] as PairedHostRecord[],
+    sessions: [] as CompanionSession[],
+    activeSessionId: '',
+    messagesBySession: {} as Record<string, CompanionMessage[]>,
+    loadingSession: false,
+    inboxItems: [] as HumanInboxItem[],
+    quickNotes: [] as QuickCaptureNote[],
+    lastSeq: 0,
+    toast: null as ToastNotice | null,
+  }
+}
+
+export const useCompanionStore = create<CompanionStoreState>((set, get) => {
+  const t = (key: string, params?: Record<string, string | number>) =>
+    translate(get().locale, key, params)
+
+  const persistPrefs = async () => {
+    const s = get()
     const payload: PersistedPrefs = {
-      transportPreference: transportPreference.value,
-      hapticsEnabled: hapticsEnabled.value,
-      activeHostId: activeHost.value?.hostId ?? null,
+      transportPreference: s.transportPreference,
+      hapticsEnabled: s.hapticsEnabled,
+      themeMode: s.themeMode,
+      locale: s.locale,
+      activeHostId: s.activeHost?.hostId ?? null,
     }
     try {
       await secureStorageSet(PREFS_STORAGE_KEY, JSON.stringify(payload))
     }
     catch (error) {
       if (error instanceof NativeSecureStorageError) {
-        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
+        set({ lastError: NATIVE_SECURE_STORAGE_UNAVAILABLE })
         return
       }
       throw error
     }
   }
 
-  async function persistHosts(): Promise<void> {
+  const persistHosts = async () => {
     try {
-      await secureStorageSet(HOSTS_STORAGE_KEY, JSON.stringify(pairedHosts.value))
+      // Keep last 4 hosts so Keychain/Keystore entry stays well below 2 KiB limits.
+      const trimmed = get().pairedHosts.slice(0, 4)
+      await secureStorageSet(HOSTS_STORAGE_KEY, JSON.stringify(trimmed))
     }
     catch (error) {
       if (error instanceof NativeSecureStorageError) {
-        lastError.value = NATIVE_SECURE_STORAGE_UNAVAILABLE
+        set({ lastError: NATIVE_SECURE_STORAGE_UNAVAILABLE })
         return
       }
       throw error
     }
   }
 
-  function setTransportPreference(next: CompanionTransportPreference): void {
-    transportPreference.value = next
-    void persistPrefs()
-  }
-
-  function setHapticsEnabled(enabled: boolean): void {
-    hapticsEnabled.value = enabled
-    void persistPrefs()
-  }
-
-  function cleanupClient(): void {
-    unsubEvents?.()
-    unsubEvents = null
-    unsubStatus?.()
-    unsubStatus = null
-    client?.disconnect()
-    client = null
-  }
-
-  function attachClient(nextClient: CompanionTransportClient): void {
+  const attachClient = (nextClient: CompanionTransportClient) => {
     cleanupClient()
-    client = nextClient
+    activeClient = nextClient
     unsubStatus = nextClient.onStatusChange((status) => {
-      connectionState.value = status.state
-      transportMode.value = status.transportMode
-      latencyMs.value = status.latencyMs
-      lastError.value = status.error ?? null
+      set({
+        connectionState: status.state,
+        transportMode: status.transportMode,
+        latencyMs: status.latencyMs,
+        lastError: status.error ?? null,
+      })
     })
     unsubEvents = nextClient.onEvent((event) => {
-      applyStreamEvent(event)
+      get().applyStreamEvent(event)
     })
   }
 
-  async function bootstrapConnectedHost(hostInfo: CompanionHostInfo, payload?: PairingPayload): Promise<string> {
-    activeHost.value = hostInfo
-    transportMode.value = hostInfo.transportMode
-    latencyMs.value = hostInfo.latencyMs ?? null
-    connectionState.value = 'connected'
-    lastError.value = null
+  const upsertInboxItem = (item: HumanInboxItem) => {
+    set((state) => {
+      const idx = state.inboxItems.findIndex(i => i.id === item.id)
+      const nextInbox = idx === -1
+        ? [item, ...state.inboxItems]
+        : state.inboxItems.map((existing, i) => (i === idx ? item : existing))
+      return {
+        inboxItems: nextInbox,
+        sessions: recalcSessionBadges(state.sessions, nextInbox),
+      }
+    })
+  }
 
-    upsertPairedHost({
+  const bootstrapConnectedHost = async (
+    hostInfo: CompanionHostInfo,
+    payload?: PairingPayload,
+  ): Promise<string> => {
+    const record: PairedHostRecord = {
       hostId: hostInfo.hostId,
       hostName: hostInfo.hostName,
       platform: hostInfo.platform,
@@ -234,626 +314,623 @@ export const useCompanionStore = defineStore('companion', () => {
       pairedAt: Date.now(),
       lastConnectedAt: Date.now(),
       latencyMs: hostInfo.latencyMs,
-    })
+    }
 
-    await refreshWorkspace()
-    const targetSessionId = leadSessions.value[0]?.id ?? sessions.value[0]?.id ?? ''
+    set((state) => {
+      const idx = state.pairedHosts.findIndex(h => h.hostId === record.hostId)
+      const nextHosts = idx === -1
+        ? [record, ...state.pairedHosts]
+        : state.pairedHosts.map((h, i) => (i === idx ? { ...h, ...record } : h))
+      return {
+        activeHost: hostInfo,
+        transportMode: hostInfo.transportMode,
+        latencyMs: hostInfo.latencyMs ?? null,
+        connectionState: 'connected',
+        lastError: null,
+        pairedHosts: nextHosts,
+      }
+    })
+    void persistHosts()
+
+    await get().refreshWorkspace()
+    const { sessions } = get()
+    const lead = sessions.find(s => s.role === 'lead')
+    const targetSessionId = lead?.id ?? sessions[0]?.id ?? ''
     if (targetSessionId)
-      await selectSession(targetSessionId)
+      await get().selectSession(targetSessionId)
     return targetSessionId
   }
 
-  function upsertPairedHost(record: PairedHostRecord): void {
-    const idx = pairedHosts.value.findIndex(h => h.hostId === record.hostId)
-    if (idx === -1)
-      pairedHosts.value.unshift(record)
-    else
-      pairedHosts.value[idx] = { ...pairedHosts.value[idx], ...record }
-    void persistHosts()
-  }
+  return {
+    ...createInitialData(),
 
-  async function connectDemo(silentToast = false): Promise<string> {
-    const demoClient = new DemoCompanionClient()
-    attachClient(demoClient)
-    const info = await demoClient.connect()
-    const notesSnapshot = demoClient.getQuickNotesSnapshot?.()
-    if (Array.isArray(notesSnapshot))
-      quickNotes.value = notesSnapshot as QuickCaptureNote[]
-
-    const sessionId = await bootstrapConnectedHost(info)
-    if (!silentToast) {
-      toast({
-        title: i18n.global.t('toast.connectedDemo'),
-        variant: 'success',
-      })
-    }
-    return sessionId
-  }
-
-  async function connectLive(
-    payload: PairingPayload,
-    opts: { silentToast?: boolean } = {},
-  ): Promise<string> {
-    const liveClient = new LiveCompanionClient({
-      payload,
-      transportPreference: transportPreference.value,
-    })
-    attachClient(liveClient)
-    try {
-      const info = await liveClient.connect()
-      if (!info.keyFingerprint)
-        info.keyFingerprint = formatHostKeyFingerprint(payload.hostPublicKeyB64)
-      const sessionId = await bootstrapConnectedHost(info, payload)
-      if (!opts.silentToast) {
-        const modeLabel = i18n.global.t(`transport.${info.transportMode}`)
-        toast({
-          title: i18n.global.t('toast.connectedLive', { mode: modeLabel, host: info.hostName }),
-          variant: 'success',
-        })
+    showToast(title, variant = 'default') {
+      if (toastTimer) {
+        clearTimeout(toastTimer)
+        toastTimer = null
       }
+      const id = ++toastSeq
+      set({ toast: { id, title, variant } })
+      toastTimer = setTimeout(() => {
+        if (get().toast?.id === id)
+          set({ toast: null })
+      }, 2800)
+    },
+
+    dismissToast() {
+      if (toastTimer) {
+        clearTimeout(toastTimer)
+        toastTimer = null
+      }
+      set({ toast: null })
+    },
+
+    async hydratePersistedState() {
+      try {
+        const rawPrefs = await secureStorageGet(PREFS_STORAGE_KEY)
+        if (rawPrefs) {
+          const parsed = JSON.parse(rawPrefs) as Partial<PersistedPrefs>
+          set((state) => ({
+            transportPreference:
+              parsed.transportPreference === 'auto'
+              || parsed.transportPreference === 'lan'
+              || parsed.transportPreference === 'relay'
+                ? parsed.transportPreference
+                : state.transportPreference,
+            hapticsEnabled:
+              typeof parsed.hapticsEnabled === 'boolean'
+                ? parsed.hapticsEnabled
+                : state.hapticsEnabled,
+            themeMode:
+              parsed.themeMode === 'system'
+              || parsed.themeMode === 'light'
+              || parsed.themeMode === 'dark'
+                ? parsed.themeMode
+                : state.themeMode,
+            locale:
+              parsed.locale === 'zh-CN' || parsed.locale === 'en-US'
+                ? parsed.locale
+                : state.locale,
+          }))
+        }
+        const rawHosts = await secureStorageGet(HOSTS_STORAGE_KEY)
+        if (rawHosts) {
+          const list = JSON.parse(rawHosts) as PairedHostRecord[]
+          if (Array.isArray(list))
+            set({ pairedHosts: list })
+        }
+      }
+      catch (error) {
+        if (error instanceof NativeSecureStorageError) {
+          set({ lastError: NATIVE_SECURE_STORAGE_UNAVAILABLE })
+          throw error
+        }
+        // Ignore corrupt JSON entries safely.
+      }
+    },
+
+    setTransportPreference(next) {
+      set({ transportPreference: next })
+      void persistPrefs()
+    },
+
+    setHapticsEnabled(enabled) {
+      set({ hapticsEnabled: enabled })
+      void persistPrefs()
+    },
+
+    setThemeMode(mode) {
+      set({ themeMode: mode })
+      void persistPrefs()
+      get().showToast(t('settings.toastThemeChanged'), 'default')
+    },
+
+    setLocale(locale) {
+      set({ locale })
+      void persistPrefs()
+      get().showToast(translate(locale, 'settings.toastLangChanged'), 'default')
+    },
+
+    async connectDemo(silentToast = false) {
+      const demoClient = new DemoCompanionClient()
+      attachClient(demoClient)
+      const info = await demoClient.connect()
+      const notesSnapshot = demoClient.getQuickNotesSnapshot?.()
+      if (Array.isArray(notesSnapshot))
+        set({ quickNotes: notesSnapshot as QuickCaptureNote[] })
+
+      const sessionId = await bootstrapConnectedHost(info)
+      if (!silentToast)
+        get().showToast(t('toast.connectedDemo'), 'success')
       return sessionId
-    }
-    catch (error) {
-      cleanupClient()
-      connectionState.value = 'error'
-      lastError.value = error instanceof Error ? error.message : String(error)
-      throw error
-    }
-  }
+    },
 
-  async function connectFromUrlQuery(): Promise<string | null> {
-    if (!hasWindow())
-      return null
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('demo') === '1' || params.get('demo') === 'true')
-      return connectDemo(true)
+    async connectLive(payload, opts = {}) {
+      const liveClient = new LiveCompanionClient({
+        payload,
+        transportPreference: get().transportPreference,
+      })
+      attachClient(liveClient)
+      try {
+        const info = await liveClient.connect()
+        if (!info.keyFingerprint)
+          info.keyFingerprint = formatHostKeyFingerprint(payload.hostPublicKeyB64)
+        const sessionId = await bootstrapConnectedHost(info, payload)
+        if (!opts.silentToast) {
+          const modeLabel = t(`transport.${info.transportMode}`)
+          get().showToast(
+            t('toast.connectedLive', { mode: modeLabel, host: info.hostName }),
+            'success',
+          )
+        }
+        return sessionId
+      }
+      catch (error) {
+        cleanupClient()
+        set({
+          connectionState: 'error',
+          lastError: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+      }
+    },
 
-    const autoConnect = params.get('autoConnect') === '1' || params.get('autoConnect') === 'true'
-    const pairUri = params.get('pairUri')?.trim()
-    if (pairUri && autoConnect) {
-      const payload = parsePairingUri(pairUri)
+    async connectByUri(rawUri) {
+      const payload = parsePairingUri(rawUri)
       if (isPairingExpired(payload)) {
         throw new CompanionProtocolError(
           'PAIRING_PAYLOAD_EXPIRED',
-          'Pairing URI has expired. Generate a fresh QR code on desktop.',
+          t('pairing.previewExpired'),
         )
       }
-      return connectLive(payload, { silentToast: true })
-    }
+      return get().connectLive(payload)
+    },
 
-    const hostUrl = params.get('host')?.trim()
-    const code = params.get('code')?.trim() ?? ''
-    const hostPub = params.get('pub')?.trim() || ''
-    const roomId = params.get('room')?.trim() || undefined
+    async refreshWorkspace() {
+      if (!activeClient)
+        return
+      const [sessRes, inboxRes] = await Promise.all([
+        activeClient.request<{ sessions: CompanionSession[], lastSeq?: number }>('sessions.list'),
+        activeClient.request<{ items: HumanInboxItem[] }>('inbox.list', { status: 'all' }),
+      ])
+      const nextInbox = inboxRes.items ?? []
+      const nextSessions = recalcSessionBadges(sessRes.sessions ?? [], nextInbox)
+      set((state) => ({
+        sessions: nextSessions,
+        inboxItems: nextInbox,
+        lastSeq: typeof sessRes.lastSeq === 'number' && sessRes.lastSeq > state.lastSeq
+          ? sessRes.lastSeq
+          : state.lastSeq,
+      }))
+    },
 
-    if (hostUrl && hostPub && autoConnect) {
-      const payload = buildManualLanPairingPayload(hostUrl, code, hostPub, roomId)
-      return connectLive(payload, { silentToast: true })
-    }
-    return null
-  }
+    async selectSession(sessionId) {
+      if (!activeClient || !sessionId)
+        return
+      set({ activeSessionId: sessionId, loadingSession: true })
+      try {
+        const res = await activeClient.request<{
+          session?: CompanionSession
+          messages?: CompanionMessage[]
+          lastSeq?: number
+        }>('sessions.read', { sessionId })
 
-  async function refreshWorkspace(): Promise<void> {
-    if (!client)
-      return
-    const [sessRes, inboxRes] = await Promise.all([
-      client.request<{ sessions: CompanionSession[], lastSeq?: number }>('sessions.list'),
-      client.request<{ items: HumanInboxItem[] }>('inbox.list', { status: 'all' }),
-    ])
-    sessions.value = sessRes.sessions ?? []
-    if (typeof sessRes.lastSeq === 'number' && sessRes.lastSeq > lastSeq.value)
-      lastSeq.value = sessRes.lastSeq
-    inboxItems.value = inboxRes.items ?? []
-  }
-
-  async function selectSession(sessionId: string): Promise<void> {
-    if (!client || !sessionId)
-      return
-    activeSessionId.value = sessionId
-    loadingSession.value = true
-    try {
-      const res = await client.request<{
-        session?: CompanionSession
-        messages?: CompanionMessage[]
-        lastSeq?: number
-      }>('sessions.read', { sessionId })
-
-      if (res.session) {
-        const idx = sessions.value.findIndex(s => s.id === res.session!.id)
-        if (idx !== -1)
-          sessions.value[idx] = res.session
-        else
-          sessions.value.unshift(res.session)
-      }
-      messagesBySession.value = {
-        ...messagesBySession.value,
-        [sessionId]: res.messages ?? [],
-      }
-      if (typeof res.lastSeq === 'number' && res.lastSeq > lastSeq.value)
-        lastSeq.value = res.lastSeq
-    }
-    finally {
-      loadingSession.value = false
-    }
-  }
-
-  async function resumeForeground(): Promise<void> {
-    if (!client || !activeHost.value)
-      return
-    try {
-      const res = await client.resumeForeground(lastSeq.value)
-      if (res.events.length > 0) {
-        for (const evt of res.events)
-          applyStreamEvent(evt)
-        toast({
-          title: i18n.global.t('toast.replayedEvents', { count: res.events.length }),
-          variant: 'info',
+        set((state) => {
+          let nextSessions = state.sessions
+          if (res.session) {
+            const idx = state.sessions.findIndex(s => s.id === res.session!.id)
+            nextSessions = idx !== -1
+              ? state.sessions.map((s, i) => (i === idx ? res.session! : s))
+              : [res.session, ...state.sessions]
+          }
+          return {
+            sessions: recalcSessionBadges(nextSessions, state.inboxItems),
+            messagesBySession: {
+              ...state.messagesBySession,
+              [sessionId]: res.messages ?? [],
+            },
+            lastSeq: typeof res.lastSeq === 'number' && res.lastSeq > state.lastSeq
+              ? res.lastSeq
+              : state.lastSeq,
+          }
         })
       }
-    }
-    catch {
-      // Reconnect scheduler handles transient offline wakes.
-    }
-  }
-
-  async function sendMessage(
-    content: string,
-    mode: SendMessageMode = 'send',
-    extras: { attachments?: MessageAttachment[], voiceClip?: MessageVoiceClip } = {},
-  ): Promise<void> {
-    const session = activeSession.value
-    if (!client || !session)
-      return
-
-    await triggerHapticImpact(mode === 'steer' ? 'medium' : 'light', hapticsEnabled.value)
-
-    const res = await client.request<{ userMessage?: CompanionMessage }>('sessions.send', {
-      sessionId: session.id,
-      message: content || extras.voiceClip?.transcript || '[Attachment]',
-      content,
-      mode,
-      attachments: extras.attachments,
-      voiceClip: extras.voiceClip,
-    })
-
-    const userMsg: CompanionMessage = res.userMessage ?? {
-      id: `msg-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-      sessionId: session.id,
-      role: 'user',
-      content: content || extras.voiceClip?.transcript || '[Voice Note]',
-      steered: mode === 'steer',
-      attachments: extras.attachments,
-      voiceClip: extras.voiceClip,
-      createdAt: Date.now(),
-    }
-    const existing = messagesBySession.value[session.id] ?? []
-    if (!existing.some(m => m.id === userMsg.id)) {
-      messagesBySession.value = {
-        ...messagesBySession.value,
-        [session.id]: [...existing, userMsg],
+      finally {
+        set({ loadingSession: false })
       }
-    }
+    },
 
-    if (mode === 'steer') {
-      toast({
-        title: i18n.global.t('toast.steered'),
-        variant: 'info',
-      })
-    }
-  }
-
-  async function cancelGeneration(): Promise<void> {
-    const session = activeSession.value
-    if (!client || !session)
-      return
-    await triggerHapticImpact('medium', hapticsEnabled.value)
-    await client.request('sessions.cancel', { sessionId: session.id })
-    toast({
-      title: i18n.global.t('toast.stopped'),
-      variant: 'default',
-    })
-  }
-
-  async function createSession(opts: {
-    title?: string
-    executor: SessionExecutor
-    branch?: string
-    prompt?: string
-  }): Promise<CompanionSession | null> {
-    if (!client)
-      return null
-    const res = await client.request<{ session: CompanionSession }>('sessions.create', opts)
-    if (res.session) {
-      sessions.value = [res.session, ...sessions.value.filter(s => s.id !== res.session.id)]
-      await selectSession(res.session.id)
-      toast({
-        title: i18n.global.t('toast.sessionCreated', { title: res.session.title }),
-        variant: 'success',
-      })
-      return res.session
-    }
-    return null
-  }
-
-  async function resolveInboxItem(params: InboxResolveParams): Promise<HumanInboxItem> {
-    if (!client)
-      throw new CompanionProtocolError('NOT_CONNECTED', 'Not connected to any host.')
-
-    const target = inboxItems.value.find(i => i.id === params.itemId)
-    if (target?.kind === 'secret_vault_handoff' || params.kind === 'secret_vault_handoff') {
-      await triggerHapticNotification('error', hapticsEnabled.value)
-      toast({
-        title: i18n.global.t('inbox.toastVaultBlocked'),
-        variant: 'danger',
-      })
-      throw new CompanionProtocolError(
-        'DESKTOP_ONLY_SECRET_VAULT',
-        'DESKTOP_ONLY_SECRET_VAULT: Secret Vault handoffs are desktop-only and cannot be resolved on mobile.',
-      )
-    }
-
-    // Optimistic state update for snappy mobile responsiveness
-    const previousSnapshot: HumanInboxItem | null = target
-      ? (JSON.parse(JSON.stringify(target)) as HumanInboxItem)
-      : null
-    if (target) {
-      target.status = 'resolved'
-      target.resolvedAt = Date.now()
-      target.resolution = {
-        decision: params.decision,
-        selectedOptions: params.selectedOptions,
-        text: params.text,
-        remember: params.remember,
-        resolvedBy: 'mobile',
+    async resumeForeground() {
+      const { activeHost, lastSeq } = get()
+      if (!activeClient || !activeHost)
+        return
+      try {
+        const res = await activeClient.resumeForeground(lastSeq)
+        if (res.events.length > 0) {
+          for (const evt of res.events)
+            get().applyStreamEvent(evt)
+          get().showToast(
+            t('toast.replayedEvents', { count: res.events.length }),
+            'info',
+          )
+        }
       }
-    }
+      catch {
+        // Reconnect scheduler handles transient offline wakes.
+      }
+    },
 
-    try {
-      const res = await client.request<{ item: HumanInboxItem }>('inbox.resolve', {
-        ...params,
-        kind: target?.kind ?? params.kind,
+    async sendMessage(content, mode = 'send', extras = {}) {
+      const state = get()
+      const session = state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0]
+      if (!activeClient || !session)
+        return
+
+      await triggerHapticImpact(mode === 'steer' ? 'medium' : 'light', state.hapticsEnabled)
+
+      const res = await activeClient.request<{ userMessage?: CompanionMessage }>('sessions.send', {
+        sessionId: session.id,
+        message: content || extras.voiceClip?.transcript || '[Attachment]',
+        content,
+        mode,
+        attachments: extras.attachments,
+        voiceClip: extras.voiceClip,
       })
-      if (res.item)
-        upsertInboxItem(res.item)
-      await triggerHapticNotification(params.decision === 'deny' ? 'warning' : 'success', hapticsEnabled.value)
 
-      if (params.decision === 'approve') {
-        toast({ title: i18n.global.t('inbox.toastApproved'), variant: 'success' })
-      }
-      else if (params.decision === 'deny') {
-        toast({ title: i18n.global.t('inbox.toastDenied'), variant: 'warning' })
-      }
-      else {
-        toast({
-          title: i18n.global.t('inbox.toastAnswered', { executor: target?.executor || 'Agent' }),
-          variant: 'success',
-        })
-      }
-
-      return res.item
-    }
-    catch (error) {
-      if (previousSnapshot)
-        upsertInboxItem(previousSnapshot)
-      await triggerHapticNotification('error', hapticsEnabled.value)
-      throw error
-    }
-  }
-
-  async function captureQuickNote(text: string, tags: string[] = [], linkActiveSession = true): Promise<QuickCaptureNote | null> {
-    if (!client)
-      return null
-    const clean = text.trim()
-    if (!clean)
-      return null
-
-    const res = await client.request<{ note: QuickCaptureNote, notes?: QuickCaptureNote[] }>('notes.quickCapture', {
-      content: clean,
-      text: clean,
-      tags,
-      sessionId: linkActiveSession ? activeSession.value?.id : undefined,
-    })
-
-    if (res.notes) {
-      quickNotes.value = res.notes
-    }
-    else if (res.note) {
-      quickNotes.value = [res.note, ...quickNotes.value]
-    }
-    await triggerHapticNotification('success', hapticsEnabled.value)
-    toast({
-      title: i18n.global.t('capture.toastSaved'),
-      variant: 'success',
-    })
-    return res.note ?? null
-  }
-
-  function disconnectAndUnpair(hostId?: string): void {
-    const targetId = hostId ?? activeHost.value?.hostId
-    if (targetId) {
-      pairedHosts.value = pairedHosts.value.filter(h => h.hostId !== targetId)
-      void persistHosts()
-    }
-    if (!hostId || hostId === activeHost.value?.hostId) {
-      cleanupClient()
-      activeHost.value = null
-      sessions.value = []
-      activeSessionId.value = ''
-      messagesBySession.value = {}
-      inboxItems.value = []
-      lastSeq.value = 0
-      connectionState.value = 'disconnected'
-      transportMode.value = null
-      latencyMs.value = null
-      toast({
-        title: i18n.global.t('settings.toastUnpaired'),
-        variant: 'default',
-      })
-    }
-  }
-
-  function upsertInboxItem(item: HumanInboxItem): void {
-    const idx = inboxItems.value.findIndex(i => i.id === item.id)
-    if (idx === -1)
-      inboxItems.value = [item, ...inboxItems.value]
-    else
-      inboxItems.value = inboxItems.value.map((existing, i) => (i === idx ? item : existing))
-    recalculateSessionBadges()
-  }
-
-  function recalculateSessionBadges(): void {
-    sessions.value = sessions.value.map(s => ({
-      ...s,
-      pendingInboxCount: inboxItems.value.filter(i => i.sessionId === s.id && i.status === 'pending').length,
-    }))
-  }
-
-  function ensureAssistantMessage(sessionId: string, messageId: string, payload: Record<string, unknown>): CompanionMessage {
-    const list = messagesBySession.value[sessionId] ?? []
-    let msg = list.find(m => m.id === messageId)
-    if (!msg) {
-      msg = {
-        id: messageId,
-        sessionId,
-        role: 'assistant',
-        authorName: typeof payload.authorName === 'string' ? payload.authorName : undefined,
-        executor: typeof payload.executor === 'string' ? payload.executor : undefined,
-        content: '',
-        reasoning: '',
-        streaming: true,
+      const userMsg: CompanionMessage = res.userMessage ?? {
+        id: `msg-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        sessionId: session.id,
+        role: 'user',
+        content: content || extras.voiceClip?.transcript || '[Voice Note]',
+        steered: mode === 'steer',
+        attachments: extras.attachments,
+        voiceClip: extras.voiceClip,
         createdAt: Date.now(),
       }
-      messagesBySession.value = {
-        ...messagesBySession.value,
-        [sessionId]: [...list, msg],
+
+      set((prev) => {
+        const existing = prev.messagesBySession[session.id] ?? []
+        if (existing.some(m => m.id === userMsg.id))
+          return prev
+        return {
+          messagesBySession: {
+            ...prev.messagesBySession,
+            [session.id]: [...existing, userMsg],
+          },
+        }
+      })
+
+      if (mode === 'steer')
+        get().showToast(t('toast.steered'), 'info')
+    },
+
+    async cancelGeneration() {
+      const state = get()
+      const session = state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0]
+      if (!activeClient || !session)
+        return
+      await triggerHapticImpact('medium', state.hapticsEnabled)
+      await activeClient.request('sessions.cancel', { sessionId: session.id })
+      get().showToast(t('toast.stopped'), 'default')
+    },
+
+    async createSession(opts) {
+      if (!activeClient)
+        return null
+      const res = await activeClient.request<{ session: CompanionSession }>('sessions.create', opts)
+      if (res.session) {
+        set((state) => ({
+          sessions: [res.session, ...state.sessions.filter(s => s.id !== res.session.id)],
+        }))
+        await get().selectSession(res.session.id)
+        get().showToast(t('toast.sessionCreated', { title: res.session.title }), 'success')
+        return res.session
       }
-    }
-    return msg
-  }
+      return null
+    },
 
-  function mutateMessage(sessionId: string, messageId: string, updater: (msg: CompanionMessage) => CompanionMessage, payload: Record<string, unknown> = {}): void {
-    ensureAssistantMessage(sessionId, messageId, payload)
-    const list = messagesBySession.value[sessionId] ?? []
-    messagesBySession.value = {
-      ...messagesBySession.value,
-      [sessionId]: list.map(m => (m.id === messageId ? updater(m) : m)),
-    }
-  }
+    async resolveInboxItem(params) {
+      if (!activeClient)
+        throw new CompanionProtocolError('NOT_CONNECTED', 'Not connected to any host.')
 
-  function resolveStreamMessageId(sessionId: string, payload: Record<string, unknown>, finalize = false): string {
-    const explicit = typeof payload.messageId === 'string' && payload.messageId.trim()
-      ? payload.messageId.trim()
-      : ''
-    if (explicit) {
-      if (finalize)
-        activeStreamMsgIdBySession.delete(sessionId)
-      else
-        activeStreamMsgIdBySession.set(sessionId, explicit)
-      return explicit
-    }
-    const existing = activeStreamMsgIdBySession.get(sessionId)
-    if (existing) {
-      if (finalize)
-        activeStreamMsgIdBySession.delete(sessionId)
-      return existing
-    }
-    const generated = `msg-stream-${sessionId}-${Date.now()}`
-    if (!finalize)
-      activeStreamMsgIdBySession.set(sessionId, generated)
-    return generated
-  }
-
-  function applyStreamEvent(event: CompanionStreamEvent): void {
-    if (event.seq > 0 && event.seq <= lastSeq.value)
-      return
-    if (event.seq > lastSeq.value)
-      lastSeq.value = event.seq
-
-    const { sessionId, type, payload } = event
-
-    switch (type) {
-      case 'thinking_delta': {
-        const messageId = resolveStreamMessageId(sessionId, payload)
-        const delta = String(payload.delta ?? payload.text ?? '')
-        mutateMessage(sessionId, messageId, m => ({
-          ...m,
-          reasoning: `${m.reasoning ?? ''}${delta}`,
-          streaming: true,
-        }), payload)
-        break
+      const state = get()
+      const target = state.inboxItems.find(i => i.id === params.itemId)
+      if (target?.kind === 'secret_vault_handoff' || params.kind === 'secret_vault_handoff') {
+        await triggerHapticNotification('error', state.hapticsEnabled)
+        get().showToast(t('inbox.toastVaultBlocked'), 'danger')
+        throw new CompanionProtocolError(
+          'DESKTOP_ONLY_SECRET_VAULT',
+          'DESKTOP_ONLY_SECRET_VAULT: Secret Vault handoffs are desktop-only and cannot be resolved on mobile.',
+        )
       }
 
-      case 'message_delta': {
-        const messageId = resolveStreamMessageId(sessionId, payload)
-        const delta = String(payload.delta ?? payload.text ?? '')
-        mutateMessage(sessionId, messageId, m => ({
-          ...m,
-          content: `${m.content}${delta}`,
-          streaming: true,
-        }), payload)
-        break
+      const previousSnapshot: HumanInboxItem | null = target
+        ? (JSON.parse(JSON.stringify(target)) as HumanInboxItem)
+        : null
+
+      if (target) {
+        upsertInboxItem({
+          ...target,
+          status: 'resolved',
+          resolvedAt: Date.now(),
+          resolution: {
+            decision: params.decision,
+            selectedOptions: params.selectedOptions,
+            text: params.text,
+            remember: params.remember,
+            resolvedBy: 'mobile',
+          },
+        })
       }
 
-      case 'message_complete': {
-        const messageId = resolveStreamMessageId(sessionId, payload, true)
-        const finalContent = typeof payload.content === 'string'
-          ? payload.content
-          : typeof payload.text === 'string'
-            ? payload.text
-            : undefined
-        mutateMessage(sessionId, messageId, m => ({
-          ...m,
-          content: finalContent !== undefined ? finalContent : m.content,
-          streaming: false,
-          steered: typeof payload.steered === 'boolean' ? payload.steered : m.steered,
-          steerDirective: typeof payload.steerDirective === 'string' ? payload.steerDirective : m.steerDirective,
-          reasoningDurationMs: typeof payload.reasoningDurationMs === 'number' ? payload.reasoningDurationMs : m.reasoningDurationMs,
-        }), payload)
-        break
-      }
+      try {
+        const res = await activeClient.request<{ item: HumanInboxItem }>('inbox.resolve', {
+          ...params,
+          kind: target?.kind ?? params.kind,
+        })
+        if (res.item)
+          upsertInboxItem(res.item)
+        await triggerHapticNotification(
+          params.decision === 'deny' ? 'warning' : 'success',
+          get().hapticsEnabled,
+        )
 
-      case 'tool_call': {
-        const messageId = String(payload.messageId || '')
-        const toolCall = payload.toolCall as MessageToolCall | undefined
-        if (!messageId || !toolCall)
-          return
-        mutateMessage(sessionId, messageId, (m) => {
-          const prev = m.toolCalls ?? []
-          const exists = prev.some(t => t.id === toolCall.id)
-          return {
-            ...m,
-            toolCalls: exists
-              ? prev.map(t => (t.id === toolCall.id ? { ...t, ...toolCall } : t))
-              : [...prev, toolCall],
+        if (params.decision === 'approve')
+          get().showToast(t('inbox.toastApproved'), 'success')
+        else if (params.decision === 'deny')
+          get().showToast(t('inbox.toastDenied'), 'warning')
+        else
+          get().showToast(t('inbox.toastAnswered', { executor: target?.executor || 'Agent' }), 'success')
+
+        return res.item
+      }
+      catch (error) {
+        if (previousSnapshot)
+          upsertInboxItem(previousSnapshot)
+        await triggerHapticNotification('error', get().hapticsEnabled)
+        throw error
+      }
+    },
+
+    async captureQuickNote(text, tags = [], linkActiveSession = true) {
+      if (!activeClient)
+        return null
+      const clean = text.trim()
+      if (!clean)
+        return null
+      const state = get()
+      const activeSession = state.sessions.find(s => s.id === state.activeSessionId) ?? state.sessions[0]
+      const res = await activeClient.request<{ note: QuickCaptureNote, notes?: QuickCaptureNote[] }>(
+        'notes.quickCapture',
+        {
+          content: clean,
+          text: clean,
+          tags,
+          sessionId: linkActiveSession ? activeSession?.id : undefined,
+        },
+      )
+      if (res.notes)
+        set({ quickNotes: res.notes })
+      else if (res.note)
+        set(prev => ({ quickNotes: [res.note, ...prev.quickNotes] }))
+
+      await triggerHapticNotification('success', get().hapticsEnabled)
+      get().showToast(t('capture.toastSaved'), 'success')
+      return res.note ?? null
+    },
+
+    disconnectAndUnpair(hostId) {
+      const state = get()
+      const targetId = hostId ?? state.activeHost?.hostId
+      if (targetId) {
+        set(prev => ({ pairedHosts: prev.pairedHosts.filter(h => h.hostId !== targetId) }))
+        void persistHosts()
+      }
+      if (!hostId || hostId === state.activeHost?.hostId) {
+        cleanupClient()
+        set({
+          activeHost: null,
+          sessions: [],
+          activeSessionId: '',
+          messagesBySession: {},
+          inboxItems: [],
+          lastSeq: 0,
+          connectionState: 'disconnected',
+          transportMode: null,
+          latencyMs: null,
+        })
+        get().showToast(t('settings.toastUnpaired'), 'default')
+      }
+    },
+
+    applyStreamEvent(event) {
+      const currentLastSeq = get().lastSeq
+      if (event.seq > 0 && event.seq <= currentLastSeq)
+        return
+      if (event.seq > currentLastSeq)
+        set({ lastSeq: event.seq })
+
+      const { sessionId, type, payload } = event
+
+      switch (type) {
+        case 'thinking_delta': {
+          const messageId = resolveStreamMessageId(sessionId, payload)
+          const delta = String(payload.delta ?? payload.text ?? '')
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              m => ({ ...m, reasoning: `${m.reasoning ?? ''}${delta}`, streaming: true }),
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'message_delta': {
+          const messageId = resolveStreamMessageId(sessionId, payload)
+          const delta = String(payload.delta ?? payload.text ?? '')
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              m => ({ ...m, content: `${m.content}${delta}`, streaming: true }),
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'message_complete': {
+          const messageId = resolveStreamMessageId(sessionId, payload, true)
+          const finalContent = typeof payload.content === 'string'
+            ? payload.content
+            : typeof payload.text === 'string'
+              ? payload.text
+              : undefined
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              m => ({
+                ...m,
+                content: finalContent !== undefined ? finalContent : m.content,
+                streaming: false,
+                steered: typeof payload.steered === 'boolean' ? payload.steered : m.steered,
+                steerDirective: typeof payload.steerDirective === 'string' ? payload.steerDirective : m.steerDirective,
+                reasoningDurationMs: typeof payload.reasoningDurationMs === 'number'
+                  ? payload.reasoningDurationMs
+                  : m.reasoningDurationMs,
+              }),
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'tool_call': {
+          const messageId = String(payload.messageId || '')
+          const toolCall = payload.toolCall as MessageToolCall | undefined
+          if (!messageId || !toolCall)
+            return
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              (m) => {
+                const prev = m.toolCalls ?? []
+                const exists = prev.some(tc => tc.id === toolCall.id)
+                return {
+                  ...m,
+                  toolCalls: exists
+                    ? prev.map(tc => (tc.id === toolCall.id ? { ...tc, ...toolCall } : tc))
+                    : [...prev, toolCall],
+                }
+              },
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'tool_result': {
+          const messageId = String(payload.messageId || '')
+          const toolCallId = String(payload.toolCallId || '')
+          if (!messageId || !toolCallId)
+            return
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              m => ({
+                ...m,
+                toolCalls: (m.toolCalls ?? []).map(tc => (tc.id === toolCallId
+                  ? {
+                      ...tc,
+                      status: (payload.status as MessageToolCall['status']) ?? 'done',
+                      output: typeof payload.output === 'string' ? payload.output : tc.output,
+                      error: typeof payload.error === 'string' ? payload.error : tc.error,
+                      durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : tc.durationMs,
+                    }
+                  : tc)),
+              }),
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'diff_summary': {
+          const messageId = String(payload.messageId || '')
+          const diff = payload.diff as DiffSummaryPayload | undefined
+          if (!messageId || !diff)
+            return
+          set(state => ({
+            messagesBySession: mutateMessageMap(
+              state.messagesBySession,
+              sessionId,
+              messageId,
+              m => ({ ...m, diff }),
+              payload,
+            ),
+          }))
+          break
+        }
+
+        case 'status_change': {
+          set(state => ({
+            sessions: state.sessions.map(s => (s.id === sessionId
+              ? {
+                  ...s,
+                  status: (payload.status as CompanionSession['status']) ?? s.status,
+                  summary: typeof payload.summary === 'string' ? payload.summary : s.summary,
+                  updatedAt: event.timestamp,
+                }
+              : s)),
+          }))
+          break
+        }
+
+        case 'inbox_created':
+        case 'inbox_resolved': {
+          const item = payload.item as HumanInboxItem | undefined
+          if (item) {
+            upsertInboxItem(item)
           }
-        }, payload)
-        break
-      }
-
-      case 'tool_result': {
-        const messageId = String(payload.messageId || '')
-        const toolCallId = String(payload.toolCallId || '')
-        if (!messageId || !toolCallId)
-          return
-        mutateMessage(sessionId, messageId, m => ({
-          ...m,
-          toolCalls: (m.toolCalls ?? []).map(t => (t.id === toolCallId
-            ? {
-                ...t,
-                status: (payload.status as MessageToolCall['status']) ?? 'done',
-                output: typeof payload.output === 'string' ? payload.output : t.output,
-                error: typeof payload.error === 'string' ? payload.error : t.error,
-                durationMs: typeof payload.durationMs === 'number' ? payload.durationMs : t.durationMs,
-              }
-            : t)),
-        }), payload)
-        break
-      }
-
-      case 'diff_summary': {
-        const messageId = String(payload.messageId || '')
-        const diff = payload.diff as DiffSummaryPayload | undefined
-        if (!messageId || !diff)
-          return
-        mutateMessage(sessionId, messageId, m => ({
-          ...m,
-          diff,
-        }), payload)
-        break
-      }
-
-      case 'status_change': {
-        sessions.value = sessions.value.map(s => (s.id === sessionId
-          ? {
-              ...s,
-              status: (payload.status as CompanionSession['status']) ?? s.status,
-              summary: typeof payload.summary === 'string' ? payload.summary : s.summary,
-              updatedAt: event.timestamp,
+          else if (type === 'inbox_resolved' && typeof payload.inboxItemId === 'string') {
+            const target = get().inboxItems.find(i => i.id === payload.inboxItemId)
+            if (target) {
+              upsertInboxItem({
+                ...target,
+                status: 'resolved',
+                resolvedAt: event.timestamp,
+              })
             }
-          : s))
-        break
-      }
-
-      case 'inbox_created':
-      case 'inbox_resolved': {
-        const item = payload.item as HumanInboxItem | undefined
-        if (item) {
-          upsertInboxItem(item)
-        }
-        else if (type === 'inbox_resolved' && typeof payload.inboxItemId === 'string') {
-          const target = inboxItems.value.find(i => i.id === payload.inboxItemId)
-          if (target) {
-            upsertInboxItem({
-              ...target,
-              status: 'resolved',
-              resolvedAt: event.timestamp,
-            })
           }
+          break
         }
-        break
+
+        case 'error': {
+          const msg = typeof payload.message === 'string' ? payload.message : 'Host stream error'
+          set({ lastError: msg })
+          get().showToast(msg, 'danger')
+          break
+        }
       }
+    },
 
-      case 'error': {
-        const msg = typeof payload.message === 'string' ? payload.message : 'Host stream error'
-        lastError.value = msg
-        toast({ title: msg, variant: 'danger' })
-        break
+    resetForTesting() {
+      cleanupClient()
+      if (toastTimer) {
+        clearTimeout(toastTimer)
+        toastTimer = null
       }
-    }
-  }
-
-  return {
-    // State
-    connectionState,
-    transportMode,
-    transportPreference,
-    latencyMs,
-    lastError,
-    hapticsEnabled,
-    activeHost,
-    pairedHosts,
-    sessions,
-    activeSessionId,
-    messagesBySession,
-    loadingSession,
-    inboxItems,
-    quickNotes,
-    lastSeq,
-    drawerOpen,
-    quickCaptureOpen,
-    settingsOpen,
-    newSessionOpen,
-
-    // Getters
-    isConnected,
-    isPaired,
-    leadSessions,
-    workerSessions,
-    recentSessions,
-    activeSession,
-    activeMessages,
-    isActiveSessionStreaming,
-    pendingInboxItems,
-    resolvedInboxItems,
-    pendingInboxCount,
-    activeSessionPendingInboxCount,
-
-    // Actions
-    hydratePersistedState,
-    setTransportPreference,
-    setHapticsEnabled,
-    connectDemo,
-    connectLive,
-    connectFromUrlQuery,
-    refreshWorkspace,
-    selectSession,
-    resumeForeground,
-    sendMessage,
-    cancelGeneration,
-    createSession,
-    resolveInboxItem,
-    captureQuickNote,
-    disconnectAndUnpair,
-    applyStreamEvent,
+      set(createInitialData())
+    },
   }
 })

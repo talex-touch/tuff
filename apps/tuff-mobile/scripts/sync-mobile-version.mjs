@@ -100,35 +100,45 @@ export function applyMobileVersion(mobileRoot, info, options = {}) {
     }
   }
 
-  // iOS Xcode project.pbxproj
-  const pbxprojPath = join(mobileRoot, 'ios/App/App.xcodeproj/project.pbxproj')
-  if (existsSync(pbxprojPath)) {
-    const prev = readFileSync(pbxprojPath, 'utf8')
-    const next = prev
-      .replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${info.marketingVersion};`)
-      .replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, `CURRENT_PROJECT_VERSION = ${info.buildNumber};`)
-    if (next !== prev) {
-      writeFileSync(pbxprojPath, next, 'utf8')
-      updated.push(pbxprojPath)
+  // iOS Xcode project.pbxproj (supports both Expo `ios/Tuff.xcodeproj` and legacy `ios/App/App.xcodeproj`)
+  const pbxprojCandidates = [
+    join(mobileRoot, 'ios/Tuff.xcodeproj/project.pbxproj'),
+    join(mobileRoot, 'ios/App/App.xcodeproj/project.pbxproj'),
+  ]
+  for (const pbxprojPath of pbxprojCandidates) {
+    if (existsSync(pbxprojPath)) {
+      const prev = readFileSync(pbxprojPath, 'utf8')
+      const next = prev
+        .replace(/MARKETING_VERSION = [^;]+;/g, `MARKETING_VERSION = ${info.marketingVersion};`)
+        .replace(/CURRENT_PROJECT_VERSION = [^;]+;/g, `CURRENT_PROJECT_VERSION = ${info.buildNumber};`)
+      if (next !== prev) {
+        writeFileSync(pbxprojPath, next, 'utf8')
+        updated.push(pbxprojPath)
+      }
     }
   }
 
   // iOS Info.plist
-  const plistPath = join(mobileRoot, 'ios/App/App/Info.plist')
-  if (existsSync(plistPath)) {
-    const prev = readFileSync(plistPath, 'utf8')
-    const next = prev
-      .replace(
-        /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/g,
-        `$1${info.marketingVersion}$2`,
-      )
-      .replace(
-        /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/g,
-        `$1${info.buildNumber}$2`,
-      )
-    if (next !== prev) {
-      writeFileSync(plistPath, next, 'utf8')
-      updated.push(plistPath)
+  const plistCandidates = [
+    join(mobileRoot, 'ios/Tuff/Info.plist'),
+    join(mobileRoot, 'ios/App/App/Info.plist'),
+  ]
+  for (const plistPath of plistCandidates) {
+    if (existsSync(plistPath)) {
+      const prev = readFileSync(plistPath, 'utf8')
+      const next = prev
+        .replace(
+          /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/g,
+          `$1${info.marketingVersion}$2`,
+        )
+        .replace(
+          /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/g,
+          `$1${info.buildNumber}$2`,
+        )
+      if (next !== prev) {
+        writeFileSync(plistPath, next, 'utf8')
+        updated.push(plistPath)
+      }
     }
   }
 

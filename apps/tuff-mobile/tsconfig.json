@@ -1,32 +1,34 @@
 {
+  "extends": "expo/tsconfig.base",
   "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
     "strict": true,
-    "noImplicitAny": true,
-    "skipLibCheck": true,
-    "lib": ["DOM", "DOM.Iterable", "ESNext"],
-    "jsx": "preserve",
+    "target": "ES2022",
+    "moduleResolution": "bundler",
+    "jsx": "react-native",
     "resolveJsonModule": true,
-    "isolatedModules": true,
-    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["src/*"],
+      "@talex-touch/utils/remote-companion": ["../../packages/utils/remote-companion/index.ts"]
     }
   },
   "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
     "src/**/*.ts",
-    "src/**/*.d.ts",
-    "src/**/*.vue",
-    "capacitor.config.ts"
+    "src/**/*.tsx",
+    "app.config.ts",
+    ".expo/types/**/*.ts",
+    "expo-env.d.ts"
   ],
   "exclude": [
-    "dist",
     "node_modules",
-    "src/**/*.test.ts"
+    "android",
+    "ios",
+    "dist",
+    "src/**/__tests__/**",
+    "scripts/**/__tests__/**"
   ]
 }

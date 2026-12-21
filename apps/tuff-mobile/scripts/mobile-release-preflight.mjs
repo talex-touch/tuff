@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
@@ -9,49 +9,38 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 const MOBILE_ROOT = resolve(__dirname, '..')
 
-const FORBIDDEN_HEAVY_MARKERS = [
-  'THREE.WebGLRenderer',
-  'echartsInstance',
-  'xterm-screen',
-  'cm-editor',
-  'mermaidAPI',
+const REQUIRED_EXPO_FILES = [
+  'app.config.ts',
+  'babel.config.js',
+  'metro.config.js',
+  'app/_layout.tsx',
+  'app/(tabs)/_layout.tsx',
+  'assets/icon.png',
+  'assets/adaptive-icon.png',
+  'assets/splash-icon.png',
 ]
 
-const REQUIRED_DIST_FILES = [
-  'index.html',
-  'manifest.webmanifest',
-  'sw.js',
-  '_headers',
-  '_redirects',
-  'icons/icon-192.svg',
-  'icons/icon-512.svg',
-  'icons/apple-touch-icon.svg',
-]
-
-export function verifyMobileDistBundle(distDir = join(MOBILE_ROOT, 'dist')) {
+export function verifyExpoMobileConfig(mobileRoot = MOBILE_ROOT) {
   const errors = []
-  for (const rel of REQUIRED_DIST_FILES) {
-    if (!existsSync(join(distDir, rel))) {
-      errors.push(`Missing required dist file: ${rel}`)
+  for (const rel of REQUIRED_EXPO_FILES) {
+    if (!existsSync(join(mobileRoot, rel))) {
+      errors.push(`Missing required Expo mobile file: ${rel}`)
     }
   }
 
-  const assetsDir = join(distDir, '_mobile')
-  if (!existsSync(assetsDir)) {
-    errors.push('Missing dist/_mobile assets directory')
-  }
-  else {
-    const jsFiles = readdirSync(assetsDir).filter(name => name.endsWith('.js'))
-    if (jsFiles.length === 0) {
-      errors.push('No JS bundles found in dist/_mobile')
+  const tabsLayoutPath = join(mobileRoot, 'app/(tabs)/_layout.tsx')
+  if (existsSync(tabsLayoutPath)) {
+    const content = readFileSync(tabsLayoutPath, 'utf8')
+    if (!content.includes('expo-router/native-tabs')) {
+      errors.push('app/(tabs)/_layout.tsx must use native bottom tabs (expo-router/native-tabs)')
     }
-    for (const file of jsFiles) {
-      const content = readFileSync(join(assetsDir, file), 'utf8')
-      for (const marker of FORBIDDEN_HEAVY_MARKERS) {
-        if (content.includes(marker)) {
-          errors.push(`Heavy desktop dependency marker "${marker}" leaked into mobile chunk ${file}`)
-        }
-      }
+  }
+
+  const pkgPath = join(mobileRoot, 'package.json')
+  if (existsSync(pkgPath)) {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+    if (pkg.main !== 'expo-router/entry') {
+      errors.push(`package.json main must be "expo-router/entry", got "${String(pkg.main)}"`)
     }
   }
 
@@ -64,7 +53,6 @@ export function auditReleaseSecrets(env = process.env) {
   const iosSigning = ['IOS_DIST_CERT_P12_BASE64', 'IOS_DIST_CERT_PASSWORD', 'IOS_PROVISIONING_PROFILE_BASE64']
   const ascUpload = ['APPLE_API_KEY_ID', 'APPLE_API_ISSUER', 'APPLE_API_KEY_CONTENT']
   const androidSigning = ['ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD']
-  const pwaDeploy = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']
 
   return {
     iosTestFlightReady: [...iosSigning, ...ascUpload].every(has),
@@ -73,24 +61,22 @@ export function auditReleaseSecrets(env = process.env) {
     androidSignedReady: androidSigning.every(has),
     missingAndroidSigning: androidSigning.filter(k => !has(k)),
     androidPlayReady: has('ANDROID_PLAY_SERVICE_ACCOUNT_JSON'),
-    pwaDeployReady: pwaDeploy.every(has),
-    missingPwaDeploy: pwaDeploy.filter(k => !has(k)),
   }
 }
 
 function main() {
   const argv = process.argv.slice(2)
-  const checkBundle = argv.includes('--check-bundle')
+  const checkConfig = argv.includes('--check-config')
   const checkSecrets = argv.includes('--check-secrets')
   const requireIos = argv.includes('--require-ios')
   const requireAndroid = argv.includes('--require-android')
 
   const result = { ok: true }
 
-  if (checkBundle || !checkSecrets) {
-    const bundle = verifyMobileDistBundle()
-    result.bundle = bundle
-    if (!bundle.ok) {
+  if (checkConfig || !checkSecrets) {
+    const config = verifyExpoMobileConfig()
+    result.config = config
+    if (!config.ok) {
       result.ok = false
     }
   }

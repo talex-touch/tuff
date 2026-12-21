@@ -11,7 +11,7 @@ packages:
   - 'apps/tuffex-docs' # Standalone TuffEx component docs (Nuxt pure SSG)
   - 'apps/reverse-proxy-design' # Nexus trust-boundary design publication
   - 'apps/tuff-analyse' # Internal Vite analysis dashboard
-  - 'apps/tuff-mobile' # Standalone Vite + Vue 3 + Capacitor Mobile Companion App
+  - 'apps/tuff-mobile' # Standalone Expo + React Native Mobile Companion App
   - 'plugins/*' # Official & example plugins
 
   # --- Exclusions ---
@@ -26,6 +26,9 @@ packages:
   - '!apps/**/.dist-cf/**' # Cloudflare Workers Static Assets staging
   - '!apps/**/.dist-cf-domain/**' # Cloudflare Workers standalone domain staging
   - '!apps/**/.nuxt/**' # Nuxt dev cache
+  - '!apps/**/.expo/**' # Expo build/type cache
+  - '!apps/tuff-mobile/android/**' # Expo prebuild Android output
+  - '!apps/tuff-mobile/ios/**' # Expo prebuild iOS output
   - '!apps/**/.vitepress/**'
   - '!packages/**/dist/**'
   - '!packages/**/.vitepress/**'

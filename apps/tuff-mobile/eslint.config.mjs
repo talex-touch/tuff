@@ -1,0 +1,50 @@
+import antfu from '@antfu/eslint-config'
+
+export default antfu(
+  {
+    ignores: [
+      '.expo/**',
+      'dist/**',
+      'ios/**',
+      'android/**',
+      'expo-env.d.ts',
+    ],
+    react: false,
+    vue: false,
+    formatters: false,
+    stylistic: false,
+    markdown: false,
+    jsonc: false,
+    yaml: false,
+    toml: false,
+    regexp: false,
+    unicorn: false,
+    test: false,
+    lessOpinionated: true,
+  },
+)
+  .append({
+    rules: {
+      'antfu/if-newline': 'off',
+      'import/consistent-type-specifier-style': 'off',
+      'no-undef': 'off',
+      'no-console': 'off',
+      'no-unused-vars': 'off',
+      'node/prefer-global/process': 'off',
+      'object-shorthand': 'off',
+      'perfectionist/sort-exports': 'off',
+      'perfectionist/sort-imports': 'off',
+      'perfectionist/sort-named-exports': 'off',
+      'perfectionist/sort-named-imports': 'off',
+      'prefer-template': 'off',
+      'prefer-const': 'off',
+      'react/no-array-index-key': 'off',
+      'react-hooks/exhaustive-deps': 'off',
+      'react-hooks/set-state-in-effect': 'off',
+      'react-refresh/only-export-components': 'off',
+      'ts/no-require-imports': 'off',
+      'ts/no-unused-vars': 'off',
+      'ts/no-use-before-define': 'off',
+      'unused-imports/no-unused-vars': 'off',
+    },
+  })

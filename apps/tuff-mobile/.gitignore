@@ -1,8 +1,12 @@
+/.expo/
 /dist/
 /ios/
 /android/
-/.capacitor/
+/web-build/
 *.ipa
 *.apk
 *.aab
 *.xcarchive
+*.jks
+*.keystore
+expo-env.d.ts

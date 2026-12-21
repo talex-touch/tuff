@@ -1,114 +1,65 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   NATIVE_SECURE_STORAGE_UNAVAILABLE,
+  NativeSecureStorageError,
   secureStorageGet,
   secureStorageRemove,
   secureStorageSet,
-  subscribeNativeAppResume,
-  subscribeNativeKeyboard,
-} from '@/platform/native-bridge'
+  setHapticsAdapterForTesting,
+  setSecureStoreAdapterForTesting,
+  triggerHapticImpact,
+  triggerHapticNotification,
+} from '../native-bridge'
 
-describe('native-bridge security & listener lifecycle', () => {
+describe('Expo native-bridge', () => {
   afterEach(() => {
-    delete (window as unknown as { Capacitor?: unknown }).Capacitor
-    window.localStorage.clear()
+    setSecureStoreAdapterForTesting(null)
+    setHapticsAdapterForTesting(null)
   })
 
-  it('fails closed in native Capacitor mode when SecureStoragePlugin is absent (never falls back to Preferences or localStorage)', async () => {
-    const prefsGet = vi.fn().mockResolvedValue({ value: 'plaintext-leak' })
-    const prefsSet = vi.fn().mockResolvedValue(undefined)
-    const prefsRemove = vi.fn().mockResolvedValue(undefined)
-
-    ;(window as unknown as { Capacitor?: unknown }).Capacitor = {
-      isNativePlatform: () => true,
-      getPlatform: () => 'ios',
-      Plugins: {
-        Preferences: { get: prefsGet, set: prefsSet, remove: prefsRemove },
-      },
-    }
-
-    await expect(secureStorageSet('hosts', 'secret-token')).rejects.toMatchObject({
-      code: NATIVE_SECURE_STORAGE_UNAVAILABLE,
-    })
-    await expect(secureStorageGet('hosts')).rejects.toMatchObject({
-      code: NATIVE_SECURE_STORAGE_UNAVAILABLE,
-    })
-    await expect(secureStorageRemove('hosts')).rejects.toMatchObject({
-      code: NATIVE_SECURE_STORAGE_UNAVAILABLE,
+  it('reads, writes, and deletes values through expo-secure-store adapter', async () => {
+    const map = new Map<string, string>()
+    setSecureStoreAdapterForTesting({
+      getItemAsync: async key => map.get(key) ?? null,
+      setItemAsync: async (key, value) => { map.set(key, value) },
+      deleteItemAsync: async (key) => { map.delete(key) },
     })
 
-    expect(prefsSet).not.toHaveBeenCalled()
-    expect(prefsGet).not.toHaveBeenCalled()
-    expect(prefsRemove).not.toHaveBeenCalled()
-    expect(window.localStorage.getItem('hosts')).toBeNull()
+    await secureStorageSet('tuff_key', 'secret-value')
+    expect(await secureStorageGet('tuff_key')).toBe('secret-value')
+    await secureStorageRemove('tuff_key')
+    expect(await secureStorageGet('tuff_key')).toBeNull()
   })
 
-  it('fails closed in native Capacitor mode when SecureStoragePlugin throws', async () => {
-    ;(window as unknown as { Capacitor?: unknown }).Capacitor = {
-      isNativePlatform: () => true,
-      getPlatform: () => 'android',
-      Plugins: {
-        SecureStoragePlugin: {
-          get: vi.fn().mockRejectedValue(new Error('keystore locked')),
-          set: vi.fn().mockRejectedValue(new Error('keystore locked')),
-          remove: vi.fn().mockRejectedValue(new Error('keystore locked')),
-        },
-      },
-    }
+  it('fails closed with NATIVE_SECURE_STORAGE_UNAVAILABLE when SecureStore throws', async () => {
+    setSecureStoreAdapterForTesting({
+      getItemAsync: async () => { throw new Error('Keychain locked') },
+      setItemAsync: async () => { throw new Error('Keychain locked') },
+      deleteItemAsync: async () => { throw new Error('Keychain locked') },
+    })
 
-    await expect(secureStorageSet('hosts', 'val')).rejects.toMatchObject({
+    await expect(secureStorageGet('k')).rejects.toThrowError(NativeSecureStorageError)
+    await expect(secureStorageSet('k', 'v')).rejects.toMatchObject({
       code: NATIVE_SECURE_STORAGE_UNAVAILABLE,
     })
-    await expect(secureStorageGet('hosts')).rejects.toMatchObject({
+    await expect(secureStorageRemove('k')).rejects.toMatchObject({
       code: NATIVE_SECURE_STORAGE_UNAVAILABLE,
     })
-    expect(window.localStorage.getItem('hosts')).toBeNull()
   })
 
-  it('uses localStorage cleanly in non-native web/PWA mode', async () => {
-    await secureStorageSet('web-key', 'web-value')
-    expect(await secureStorageGet('web-key')).toBe('web-value')
-    await secureStorageRemove('web-key')
-    expect(await secureStorageGet('web-key')).toBeNull()
-  })
+  it('delegates haptics when enabled and skips when disabled', async () => {
+    const impactAsync = vi.fn(async () => {})
+    const notificationAsync = vi.fn(async () => {})
+    setHapticsAdapterForTesting({ impactAsync, notificationAsync })
 
-  it('removes late-resolving async Capacitor listener handles when disposed early', async () => {
-    const kbResolvers: Array<(handle: { remove: () => Promise<void> }) => void> = []
-    let appResolver!: (handle: { remove: () => Promise<void> }) => void
-    const kbRemoved = vi.fn().mockResolvedValue(undefined)
-    const appRemoved = vi.fn().mockResolvedValue(undefined)
+    await triggerHapticImpact('medium', false)
+    await triggerHapticNotification('success', false)
+    expect(impactAsync).not.toHaveBeenCalled()
+    expect(notificationAsync).not.toHaveBeenCalled()
 
-    ;(window as unknown as { Capacitor?: unknown }).Capacitor = {
-      isNativePlatform: () => true,
-      Plugins: {
-        Keyboard: {
-          addListener: () => new Promise<{ remove: () => Promise<void> }>((resolve) => {
-            kbResolvers.push(resolve)
-          }),
-        },
-        App: {
-          addListener: () => new Promise<{ remove: () => Promise<void> }>((resolve) => {
-            appResolver = resolve
-          }),
-        },
-      },
-    }
-
-    const disposeKb = subscribeNativeKeyboard(() => {})
-    const disposeApp = subscribeNativeAppResume(() => {})
-
-    // Dispose BEFORE the async Capacitor addListener promises settle
-    disposeKb()
-    disposeApp()
-
-    for (const resolve of kbResolvers)
-      resolve({ remove: kbRemoved })
-    appResolver({ remove: appRemoved })
-
-    await Promise.resolve()
-    await Promise.resolve()
-
-    expect(kbRemoved).toHaveBeenCalledTimes(kbResolvers.length)
-    expect(appRemoved).toHaveBeenCalledTimes(1)
+    await triggerHapticImpact('heavy', true)
+    await triggerHapticNotification('warning', true)
+    expect(impactAsync).toHaveBeenCalledWith('heavy')
+    expect(notificationAsync).toHaveBeenCalledWith('warning')
   })
 })

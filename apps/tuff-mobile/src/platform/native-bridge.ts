@@ -1,5 +1,3 @@
-import { hasNavigator, hasWindow } from '@talex-touch/utils/env'
-
 export type HapticImpactStyle = 'light' | 'medium' | 'heavy'
 export type HapticNotificationType = 'success' | 'warning' | 'error'
 
@@ -8,343 +6,167 @@ export const NATIVE_SECURE_STORAGE_UNAVAILABLE = 'NATIVE_SECURE_STORAGE_UNAVAILA
 export class NativeSecureStorageError extends Error {
   readonly code = NATIVE_SECURE_STORAGE_UNAVAILABLE
 
-  constructor(message = 'Native secure storage plugin is unavailable; refusing insecure fallback.') {
+  constructor(message = 'Native secure storage is unavailable; refusing insecure fallback.') {
     super(message)
     this.name = 'NativeSecureStorageError'
   }
 }
 
-interface CapacitorPluginHandle {
-  impact?: (options: { style: string }) => Promise<void>
-  notification?: (options: { type: string }) => Promise<void>
-  setStyle?: (options: { style: string }) => Promise<void>
-  setBackgroundColor?: (options: { color: string }) => Promise<void>
-  addListener?: (event: string, listener: (payload: Record<string, unknown>) => void) => Promise<{ remove: () => Promise<void> }> | { remove: () => void }
-  scan?: (options?: Record<string, unknown>) => Promise<{ barcodes?: Array<{ rawValue?: string }> }>
-  requestPermissions?: () => Promise<{ receive?: string }>
-  register?: () => Promise<void>
-  verifyIdentity?: (options?: Record<string, unknown>) => Promise<void>
-  get?: (options: { key: string }) => Promise<{ value: string | null }>
-  set?: (options: { key: string, value: string }) => Promise<void>
-  remove?: (options: { key: string }) => Promise<void>
+export interface SecureStoreAdapter {
+  getItemAsync: (key: string) => Promise<string | null>
+  setItemAsync: (key: string, value: string) => Promise<void>
+  deleteItemAsync: (key: string) => Promise<void>
 }
 
-interface CapacitorGlobal {
-  isNativePlatform?: () => boolean
-  getPlatform?: () => string
-  Plugins?: Record<string, CapacitorPluginHandle | undefined>
+export interface HapticsAdapter {
+  impactAsync: (style: string) => Promise<void>
+  notificationAsync: (type: string) => Promise<void>
 }
 
-function getCapacitor(): CapacitorGlobal | null {
-  if (!hasWindow())
-    return null
-  const cap = (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor
-  return cap ?? null
+let customSecureStoreAdapter: SecureStoreAdapter | null = null
+let customHapticsAdapter: HapticsAdapter | null = null
+
+export function setSecureStoreAdapterForTesting(adapter: SecureStoreAdapter | null): void {
+  customSecureStoreAdapter = adapter
 }
 
-function getPlugin(name: string): CapacitorPluginHandle | null {
-  const plugins = getCapacitor()?.Plugins
-  if (!plugins)
-    return null
-  return plugins[name] ?? null
+export function setHapticsAdapterForTesting(adapter: HapticsAdapter | null): void {
+  customHapticsAdapter = adapter
 }
 
-export function isNativeApp(): boolean {
+async function resolveSecureStore(): Promise<SecureStoreAdapter> {
+  if (customSecureStoreAdapter)
+    return customSecureStoreAdapter
   try {
-    return Boolean(getCapacitor()?.isNativePlatform?.())
+    const mod = await import('expo-secure-store')
+    if (
+      typeof mod.getItemAsync === 'function'
+      && typeof mod.setItemAsync === 'function'
+      && typeof mod.deleteItemAsync === 'function'
+    ) {
+      return {
+        getItemAsync: mod.getItemAsync,
+        setItemAsync: mod.setItemAsync,
+        deleteItemAsync: mod.deleteItemAsync,
+      }
+    }
   }
   catch {
-    return false
+    // Fall through to fail-closed error below.
   }
-}
-
-export function detectMobilePlatform(): 'ios' | 'android' | 'web' {
-  const capPlatform = getCapacitor()?.getPlatform?.()
-  if (capPlatform === 'ios' || capPlatform === 'android')
-    return capPlatform
-  if (hasNavigator()) {
-    const ua = navigator.userAgent || ''
-    if (/iPhone|iPad|iPod/i.test(ua))
-      return 'ios'
-    if (/Android/i.test(ua))
-      return 'android'
-  }
-  return 'web'
+  throw new NativeSecureStorageError()
 }
 
 export async function triggerHapticImpact(style: HapticImpactStyle = 'light', enabled = true): Promise<void> {
   if (!enabled)
     return
-  const haptics = getPlugin('Haptics')
-  if (haptics?.impact) {
+  if (customHapticsAdapter) {
     try {
-      await haptics.impact({ style: style.toUpperCase() })
-      return
+      await customHapticsAdapter.impactAsync(style)
     }
     catch {
-      // Fall through to web vibration fallback.
+      // Ignore haptics failure.
     }
+    return
   }
-  if (hasNavigator() && typeof navigator.vibrate === 'function') {
-    const ms = style === 'heavy' ? 24 : style === 'medium' ? 14 : 8
-    try {
-      navigator.vibrate(ms)
+  try {
+    const Haptics = await import('expo-haptics')
+    const map = {
+      light: Haptics.ImpactFeedbackStyle.Light,
+      medium: Haptics.ImpactFeedbackStyle.Medium,
+      heavy: Haptics.ImpactFeedbackStyle.Heavy,
     }
-    catch {
-      // Ignore restricted vibration calls.
-    }
+    await Haptics.impactAsync(map[style])
+  }
+  catch {
+    // Ignore when haptics are unsupported in current runtime.
   }
 }
 
 export async function triggerHapticNotification(type: HapticNotificationType, enabled = true): Promise<void> {
   if (!enabled)
     return
-  const haptics = getPlugin('Haptics')
-  if (haptics?.notification) {
+  if (customHapticsAdapter) {
     try {
-      await haptics.notification({ type: type.toUpperCase() })
-      return
+      await customHapticsAdapter.notificationAsync(type)
     }
     catch {
-      // Fall through to web vibration fallback.
+      // Ignore haptics failure.
     }
-  }
-  if (hasNavigator() && typeof navigator.vibrate === 'function') {
-    const pattern = type === 'error' ? [18, 40, 24] : type === 'warning' ? [14, 30, 14] : [10]
-    try {
-      navigator.vibrate(pattern)
-    }
-    catch {
-      // Ignore restricted vibration calls.
-    }
-  }
-}
-
-export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
-  const statusBar = getPlugin('StatusBar')
-  if (!statusBar)
     return
+  }
   try {
-    await statusBar.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })
-    await statusBar.setBackgroundColor?.({ color: isDark ? '#0b0d11' : '#f8f9fb' })
+    const Haptics = await import('expo-haptics')
+    const map = {
+      success: Haptics.NotificationFeedbackType.Success,
+      warning: Haptics.NotificationFeedbackType.Warning,
+      error: Haptics.NotificationFeedbackType.Error,
+    }
+    await Haptics.notificationAsync(map[type])
   }
   catch {
-    // Ignore when running outside native container.
+    // Ignore when haptics are unsupported in current runtime.
   }
-}
-
-export function subscribeNativeKeyboard(onHeightChange: (heightPx: number) => void): () => void {
-  const keyboard = getPlugin('Keyboard')
-  if (!keyboard?.addListener)
-    return () => {}
-
-  let disposed = false
-  const removers: Array<() => void> = []
-  const register = (event: string, handler: (payload: Record<string, unknown>) => void) => {
-    try {
-      const maybePromise = keyboard.addListener?.(event, handler)
-      if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
-        void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
-          if (disposed) {
-            void handle.remove()
-            return
-          }
-          removers.push(() => { void handle.remove() })
-        }).catch(() => {})
-      }
-      else if (maybePromise && typeof (maybePromise as { remove: () => void }).remove === 'function') {
-        removers.push(() => (maybePromise as { remove: () => void }).remove())
-      }
-    }
-    catch {
-      // Ignore listener setup failure.
-    }
-  }
-
-  register('keyboardWillShow', (payload) => {
-    if (disposed)
-      return
-    const h = Number(payload.keyboardHeight ?? 0)
-    if (Number.isFinite(h))
-      onHeightChange(Math.max(0, h))
-  })
-  register('keyboardDidShow', (payload) => {
-    if (disposed)
-      return
-    const h = Number(payload.keyboardHeight ?? 0)
-    if (Number.isFinite(h))
-      onHeightChange(Math.max(0, h))
-  })
-  register('keyboardWillHide', () => {
-    if (!disposed)
-      onHeightChange(0)
-  })
-  register('keyboardDidHide', () => {
-    if (!disposed)
-      onHeightChange(0)
-  })
-
-  return () => {
-    disposed = true
-    for (const remove of removers)
-      remove()
-    removers.length = 0
-  }
-}
-
-export function subscribeNativeAppResume(onResume: () => void): () => void {
-  const app = getPlugin('App')
-  if (!app?.addListener)
-    return () => {}
-
-  let disposed = false
-  let cleanup: (() => void) | null = null
-  try {
-    const maybePromise = app.addListener('appStateChange', (payload) => {
-      if (!disposed && payload.isActive === true)
-        onResume()
-    })
-    if (maybePromise && typeof (maybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
-      void (maybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
-        if (disposed) {
-          void handle.remove()
-          return
-        }
-        cleanup = () => { void handle.remove() }
-      }).catch(() => {})
-    }
-    else if (maybePromise && typeof (maybePromise as { remove: () => void }).remove === 'function') {
-      cleanup = () => (maybePromise as { remove: () => void }).remove()
-    }
-  }
-  catch {
-    // Ignore native App plugin failures.
-  }
-
-  return () => {
-    disposed = true
-    cleanup?.()
-    cleanup = null
-  }
-}
-
-export async function scanNativeQrCode(): Promise<string | null> {
-  const scanner = getPlugin('BarcodeScanner')
-  if (!scanner?.scan)
-    return null
-  try {
-    const res = await scanner.scan({ formats: ['QR_CODE'] })
-    const raw = res?.barcodes?.[0]?.rawValue?.trim()
-    return raw || null
-  }
-  catch {
-    return null
-  }
-}
-
-export async function requestNativePushPermissions(): Promise<boolean> {
-  const push = getPlugin('PushNotifications')
-  if (!push?.requestPermissions)
-    return false
-  try {
-    const res = await push.requestPermissions()
-    if (res.receive === 'granted') {
-      await push.register?.()
-      return true
-    }
-    return false
-  }
-  catch {
-    return false
-  }
-}
-
-export async function verifyBiometricIdentity(reason: string): Promise<boolean> {
-  const bio = getPlugin('NativeBiometric')
-  if (!bio?.verifyIdentity)
-    return true
-  try {
-    await bio.verifyIdentity({ reason })
-    return true
-  }
-  catch {
-    return false
-  }
-}
-
-function requireNativeSecureStorage(): CapacitorPluginHandle {
-  const secure = getPlugin('SecureStoragePlugin')
-  if (!secure?.get || !secure?.set || !secure?.remove)
-    throw new NativeSecureStorageError()
-  return secure
 }
 
 /**
- * Reads persisted companion state.
- * - Native Capacitor container: strictly uses `SecureStoragePlugin` and FAILS CLOSED
- *   with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if unavailable or failing (never falls back
- *   to plaintext `Preferences` or `localStorage`).
- * - Web/PWA browser mode: explicitly scoped to browser `localStorage`.
+ * Reads persisted companion state from iOS Keychain / Android Keystore via `expo-secure-store`.
+ * Strictly FAILS CLOSED with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if native secure storage fails
+ * (never falls back to unencrypted AsyncStorage or plaintext files).
  */
 export async function secureStorageGet(key: string): Promise<string | null> {
-  if (isNativeApp()) {
-    const secure = requireNativeSecureStorage()
-    try {
-      const res = await secure.get!({ key })
-      return res?.value ?? null
-    }
-    catch {
-      throw new NativeSecureStorageError()
-    }
-  }
-  if (!hasWindow())
-    return null
+  const store = await resolveSecureStore()
   try {
-    return window.localStorage.getItem(key)
+    return await store.getItemAsync(key)
   }
-  catch {
-    return null
+  catch (error) {
+    if (error instanceof NativeSecureStorageError)
+      throw error
+    throw new NativeSecureStorageError()
   }
 }
 
 export async function secureStorageSet(key: string, value: string): Promise<void> {
-  if (isNativeApp()) {
-    const secure = requireNativeSecureStorage()
-    try {
-      await secure.set!({ key, value })
-      return
-    }
-    catch {
-      throw new NativeSecureStorageError()
-    }
-  }
-  if (!hasWindow())
-    return
+  const store = await resolveSecureStore()
   try {
-    window.localStorage.setItem(key, value)
+    await store.setItemAsync(key, value)
   }
-  catch {
-    // Ignore browser quota or storage restrictions.
+  catch (error) {
+    if (error instanceof NativeSecureStorageError)
+      throw error
+    throw new NativeSecureStorageError()
   }
 }
 
 export async function secureStorageRemove(key: string): Promise<void> {
-  if (isNativeApp()) {
-    const secure = requireNativeSecureStorage()
-    try {
-      await secure.remove!({ key })
-      return
-    }
-    catch {
-      throw new NativeSecureStorageError()
-    }
-  }
-  if (!hasWindow())
-    return
+  const store = await resolveSecureStore()
   try {
-    window.localStorage.removeItem(key)
+    await store.deleteItemAsync(key)
+  }
+  catch (error) {
+    if (error instanceof NativeSecureStorageError)
+      throw error
+    throw new NativeSecureStorageError()
+  }
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    const Clipboard = await import('expo-clipboard')
+    await Clipboard.setStringAsync(text)
+    return true
   }
   catch {
-    // Ignore browser storage errors.
+    return false
+  }
+}
+
+export async function readTextFromClipboard(): Promise<string> {
+  try {
+    const Clipboard = await import('expo-clipboard')
+    return (await Clipboard.getStringAsync()) ?? ''
+  }
+  catch {
+    return ''
   }
 }

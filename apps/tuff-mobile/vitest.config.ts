@@ -1,17 +1,17 @@
 import { fileURLToPath, URL } from 'node:url'
-import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
-  plugins: [vue()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@talex-touch/utils/remote-companion': fileURLToPath(
+        new URL('../../packages/utils/remote-companion/index.ts', import.meta.url),
+      ),
     },
   },
   test: {
-    environment: 'jsdom',
-    execArgv: ['--no-experimental-webstorage'],
+    environment: 'node',
     include: ['src/**/*.test.ts', 'scripts/**/*.test.ts'],
     clearMocks: true,
     restoreMocks: true,

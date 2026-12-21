@@ -1,51 +1,48 @@
-import { hasDocument, hasNavigator, hasWindow } from '@talex-touch/utils/env'
-import { createI18n } from 'vue-i18n'
 import enUS from './en-US.json'
 import zhCN from './zh-CN.json'
 
-export type SupportedLocale = 'zh-CN' | 'en-US'
+export type AppLocale = 'zh-CN' | 'en-US'
 
-const LOCALE_STORAGE_KEY = 'tuff-mobile-locale'
-
-function detectInitialLocale(): SupportedLocale {
-  if (hasWindow()) {
-    try {
-      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY)
-      if (saved === 'zh-CN' || saved === 'en-US')
-        return saved
-    }
-    catch {
-      // Ignore storage failures.
-    }
-  }
-  if (hasNavigator()) {
-    const lang = (navigator.language || '').toLowerCase()
-    if (lang.startsWith('zh'))
-      return 'zh-CN'
-  }
-  return 'en-US'
+const DICTS: Record<AppLocale, Record<string, unknown>> = {
+  'zh-CN': zhCN,
+  'en-US': enUS,
 }
 
-export const i18n = createI18n({
-  legacy: false,
-  locale: detectInitialLocale(),
-  fallbackLocale: 'en-US',
-  messages: {
-    'zh-CN': zhCN,
-    'en-US': enUS,
-  },
-})
-
-export function setAppLocale(locale: SupportedLocale): void {
-  i18n.global.locale.value = locale
-  if (hasDocument())
-    document.documentElement.lang = locale
-  if (hasWindow()) {
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale)
-    }
-    catch {
-      // Ignore storage errors.
-    }
+function resolvePath(dict: Record<string, unknown>, key: string): string | null {
+  const parts = key.split('.')
+  let cursor: unknown = dict
+  for (const part of parts) {
+    if (!cursor || typeof cursor !== 'object' || Array.isArray(cursor))
+      return null
+    cursor = (cursor as Record<string, unknown>)[part]
   }
+  return typeof cursor === 'string' ? cursor : null
+}
+
+export function translate(
+  locale: AppLocale,
+  key: string,
+  params?: Record<string, string | number>,
+): string {
+  const template = resolvePath(DICTS[locale], key)
+    ?? resolvePath(DICTS['en-US'], key)
+    ?? key
+  if (!params)
+    return template
+  return template.replace(/\{(\w+)\}/g, (_match, name: string) => {
+    const value = params[name]
+    return value === undefined ? `{${name}}` : String(value)
+  })
+}
+
+export function detectDefaultLocale(): AppLocale {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().locale?.toLowerCase() ?? ''
+    if (resolved.startsWith('zh'))
+      return 'zh-CN'
+  }
+  catch {
+    // Fallback to zh-CN when Intl locale is unavailable.
+  }
+  return 'zh-CN'
 }
