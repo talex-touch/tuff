@@ -1,4 +1,4 @@
-import type { IPluginFeature } from '@talex-touch/utils/plugin'
+import { PluginStatus, type IPluginFeature } from '@talex-touch/utils/plugin'
 import type { TouchWindow } from '../../../core/touch-window'
 import type { TouchPlugin } from '../../plugin/plugin'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -662,10 +662,14 @@ describe('PluginViewController', () => {
       undefined,
       feature
     )
+    controller.enableClipboardMonitoring(0b0111)
+    plugin.status = PluginStatus.ACTIVE
     const view = mocks.createdViews[0]!
     view.webContents.emit('destroyed')
 
     expect(controller.hasView()).toBe(false)
     expect(controller.getAttachedPlugin()).toBeNull()
+    expect(controller.getClipboardAllowedTypes()).toBe(0)
+    expect(plugin.status).toBe(PluginStatus.ENABLED)
   })
 })

@@ -379,7 +379,10 @@ export class PluginViewController {
     }
     view.webContents.once('destroyed', () => {
       if (this.uiView === view) {
+        this.clearAttachedPluginLifecycle(this.attachedPlugin)
         this.clearEscapeHandling()
+        this.inputAllowed = false
+        this.clipboardAllowedTypes = 0
         this.uiView = null
         this.attachedPlugin = null
         this.attachedFeature = null
@@ -484,6 +487,9 @@ export class PluginViewController {
 
     this.uiView.webContents.addListener('dom-ready', () => {
       if (this.uiView !== view) {
+        if (plugin && injections?.styles) {
+          void getLiveViewWebContents(view)?.insertCSS(injections.styles)
+        }
         return
       }
       this.uiViewDomReady = true
@@ -548,7 +554,11 @@ export class PluginViewController {
       }
 
       this.uiView.webContents.once('did-finish-load', () => {
-        if (this.uiView !== view || this.attachedPlugin !== plugin) {
+        if (
+          attachGeneration !== this.attachGeneration ||
+          this.uiView !== view ||
+          this.attachedPlugin !== plugin
+        ) {
           return
         }
         this.sendChannelMessageToUIView(CoreBoxEvents.input.change.toEventName(), {
@@ -567,7 +577,11 @@ export class PluginViewController {
 
     if (!query && plugin) {
       this.uiView.webContents.once('did-finish-load', () => {
-        if (this.uiView !== view || this.attachedPlugin !== plugin) {
+        if (
+          attachGeneration !== this.attachGeneration ||
+          this.uiView !== view ||
+          this.attachedPlugin !== plugin
+        ) {
           return
         }
         this.broadcastCoreBoxUiResume(plugin.name, {
@@ -599,20 +613,7 @@ export class PluginViewController {
         return
       }
 
-      if (this.attachedPlugin && hasBoxToolPluginManager()) {
-        const plugin = this.attachedPlugin
-        getBoxItemManager().clear(plugin.name)
-        pluginViewLog.debug(`Cleared BoxItemManager items for plugin: ${plugin.name}`)
-
-        if (plugin.status === PluginStatus.ACTIVE) {
-          plugin.status = PluginStatus.ENABLED
-          this.broadcastPluginMessage(
-            plugin.name,
-            PluginEvents.lifecycleSignal.inactive.toEventName(),
-            undefined
-          )
-        }
-      }
+      this.clearAttachedPluginLifecycle(this.attachedPlugin)
 
       this.applyMetaOverlayBlurToView(view, false)
       const webContents = getLiveViewWebContents(view)
@@ -880,6 +881,23 @@ export class PluginViewController {
       normalizedQuery.text = ''
     }
     return normalizedQuery
+  }
+
+  private clearAttachedPluginLifecycle(plugin: TouchPlugin | null): void {
+    if (!plugin || !hasBoxToolPluginManager()) {
+      return
+    }
+    getBoxItemManager().clear(plugin.name)
+    pluginViewLog.debug(`Cleared BoxItemManager items for plugin: ${plugin.name}`)
+
+    if (plugin.status === PluginStatus.ACTIVE) {
+      plugin.status = PluginStatus.ENABLED
+      this.broadcastPluginMessage(
+        plugin.name,
+        PluginEvents.lifecycleSignal.inactive.toEventName(),
+        undefined
+      )
+    }
   }
 
   private clearEscapeFallbackTimer(): void {
