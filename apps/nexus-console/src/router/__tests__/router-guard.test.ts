@@ -61,7 +61,7 @@ describe('console router guards & route inventory', () => {
   it('allows admin users into all /admin/* views', async () => {
     setSessionUserForTest(ADMIN_ACCOUNT)
     const router = createConsoleRouter(createMemoryHistory())
-    for (const adminPath of ['/admin', '/admin/users', '/admin/store', '/admin/releases', '/admin/ai']) {
+    for (const adminPath of ['/admin', '/admin/users', '/admin/store', '/admin/releases', '/admin/ai', '/admin/audits']) {
       await router.push(adminPath)
       expect(router.currentRoute.value.path).toBe(adminPath)
     }
@@ -136,6 +136,7 @@ describe('console router guards & route inventory', () => {
       '/admin/store',
       '/admin/releases',
       '/admin/ai',
+      '/admin/audits',
     ]
     for (const p of expected)
       expect(paths).toContain(p)
@@ -149,7 +150,6 @@ describe('console router guards & route inventory', () => {
       '/admin/emergency',
       '/admin/governance',
       '/admin/risk',
-      '/admin/audits',
       '/admin/analytics/docs',
       '/admin/release-evidence',
       '/admin/oob',

@@ -17,7 +17,7 @@ import ConsolePageShell from '@/components/ConsolePageShell.vue'
 import ConsoleSection from '@/components/ConsoleSection.vue'
 import ConsoleTable from '@/components/ConsoleTable.vue'
 import { sliceClientPage, useConsoleList } from '@/composables/useConsoleList'
-import { formatDateTime } from '@/utils/format'
+import { formatBytes, formatDateTime } from '@/utils/format'
 
 const { t, locale } = useI18n()
 
@@ -44,7 +44,9 @@ const deviceList = useConsoleList<ConnectedDevice, { q: string }>({
     const q = filters.q.toLowerCase()
     const rows = q
       ? devicesCache.value.filter(d =>
-          `${d.name ?? ''} ${d.deviceName ?? ''} ${d.platform ?? ''}`.toLowerCase().includes(q),
+          `${d.name ?? ''} ${d.deviceName ?? ''} ${d.platform ?? ''} ${d.syncStatus ?? ''} ${d.evictionReason ?? ''}`
+            .toLowerCase()
+            .includes(q),
         )
       : devicesCache.value
     return sliceClientPage(rows, page, limit)
@@ -53,11 +55,48 @@ const deviceList = useConsoleList<ConnectedDevice, { q: string }>({
 
 const deviceColumns = computed<DataTableColumn<ConnectedDevice>[]>(() => [
   { key: 'name', title: t('auth.deviceName'), minWidth: 160 },
-  { key: 'platform', title: t('dashboard.devicePlatformCol'), minWidth: 110 },
-  { key: 'trusted', title: t('dashboard.deviceTrustCol'), minWidth: 110 },
+  { key: 'platform', title: t('dashboard.devicePlatformCol'), minWidth: 100 },
+  { key: 'trusted', title: t('dashboard.deviceTrustCol'), minWidth: 100 },
+  { key: 'syncHealth', title: t('dashboard.deviceSyncHealthCol'), minWidth: 170 },
+  { key: 'lastSyncedAt', title: t('dashboard.deviceLastSyncedCol'), minWidth: 150 },
+  { key: 'quotaShare', title: t('dashboard.deviceQuotaCol'), minWidth: 130 },
   { key: 'lastSeenAt', title: t('dashboard.deviceLastSeenCol'), minWidth: 150 },
   { key: 'actions', title: t('common.actions'), type: 'actions', align: 'right', minWidth: 220 },
 ])
+
+function resolveSyncBadgeStatus(device: ConnectedDevice): 'success' | 'warning' | 'danger' | 'muted' {
+  const status = (device.syncStatus || (device.revokedAt ? 'evicted' : 'never')).toLowerCase()
+  if (status === 'healthy')
+    return 'success'
+  if (status === 'stale')
+    return 'warning'
+  if (status === 'error' || status === 'evicted')
+    return 'danger'
+  return 'muted'
+}
+
+function resolveSyncStatusLabel(device: ConnectedDevice): string {
+  const status = (device.syncStatus || (device.revokedAt ? 'evicted' : 'never')).toLowerCase()
+  if (status === 'healthy')
+    return t('dashboard.syncStatusHealthy')
+  if (status === 'stale')
+    return t('dashboard.syncStatusStale')
+  if (status === 'error')
+    return t('dashboard.syncStatusError')
+  if (status === 'evicted')
+    return t('dashboard.syncStatusEvicted')
+  return t('dashboard.syncStatusNever')
+}
+
+function formatDeviceQuota(device: ConnectedDevice): string {
+  if (device.quotaUsedBytes == null && device.quotaSharePercent == null)
+    return '—'
+  const bytesText = formatBytes(device.quotaUsedBytes ?? 0)
+  if (typeof device.quotaSharePercent === 'number' && Number.isFinite(device.quotaSharePercent)) {
+    return `${bytesText} (${device.quotaSharePercent.toFixed(1)}%)`
+  }
+  return bytesText
+}
 
 function openRename(device: ConnectedDevice) {
   renameTarget.value = device
@@ -169,6 +208,30 @@ async function refreshAll() {
             size="sm"
           />
         </template>
+        <template #cell-syncHealth="{ row }">
+          <div class="DeviceSyncHealth">
+            <TxStatusBadge
+              :text="resolveSyncStatusLabel(row)"
+              :status="resolveSyncBadgeStatus(row)"
+              size="sm"
+            />
+            <span v-if="typeof row.syncCursor === 'number'" class="console-muted console-mono">
+              {{ t('dashboard.deviceSyncCursor', { cursor: row.syncCursor }) }}
+            </span>
+            <span v-if="row.evictionReason" class="console-muted">
+              {{ t('dashboard.deviceEvictionReason', { reason: row.evictionReason }) }}
+            </span>
+            <span v-else-if="row.syncErrorCode" class="console-muted console-mono">
+              {{ t('dashboard.deviceSyncError', { code: row.syncErrorCode }) }}
+            </span>
+          </div>
+        </template>
+        <template #cell-lastSyncedAt="{ row }">
+          {{ row.lastSyncedAt ? formatDateTime(row.lastSyncedAt, locale) : t('dashboard.deviceNeverSynced') }}
+        </template>
+        <template #cell-quotaShare="{ row }">
+          <span class="console-mono">{{ formatDeviceQuota(row) }}</span>
+        </template>
         <template #cell-lastSeenAt="{ row }">
           {{ formatDateTime(row.lastSeenAt || row.createdAt, locale) }}
         </template>
@@ -223,5 +286,12 @@ async function refreshAll() {
 .DevicesFilterWrap {
   padding: 14px 20px;
   border-bottom: 1px solid var(--tx-border-color-lighter);
+}
+
+.DeviceSyncHealth {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 </style>

@@ -1,7 +1,10 @@
 import { defineEventHandler, getQuery, readBody } from 'h3'
-import { logAdminAudit } from '../../../utils/adminAuditStore'
+import { logAdminAudit, purgeExpiredAdminAudits } from '../../../utils/adminAuditStore'
 import { requireAdminOrApiKey } from '../../../utils/auth'
 import { runTelemetryRetention } from '../../../utils/telemetryRetentionStore'
+
+const DEFAULT_AUDIT_RETENTION_DAYS = 90
+const MAX_AUDIT_RETENTION_DAYS = 3650
 
 function readBoolean(value: unknown, fallback: boolean): boolean {
   if (typeof value === 'boolean')
@@ -37,8 +40,21 @@ export default defineEventHandler(async (event) => {
     dryRun: readBoolean(payload.dryRun ?? query.dryRun, true),
   })
 
+  const rawAuditRetentionDays = readNumber(payload.auditRetentionDays ?? query.auditRetentionDays)
+  const auditRetentionDays = rawAuditRetentionDays && rawAuditRetentionDays > 0
+    ? Math.min(Math.floor(rawAuditRetentionDays), MAX_AUDIT_RETENTION_DAYS)
+    : DEFAULT_AUDIT_RETENTION_DAYS
+  const auditCutoffIso = new Date(
+    Date.now() - auditRetentionDays * 24 * 60 * 60 * 1000,
+  ).toISOString()
+  const adminAudits = await purgeExpiredAdminAudits(event, auditCutoffIso, {
+    dryRun: result.dryRun,
+    batchLimit: result.batchLimit,
+  })
+
   const deletedTotal = result.tables.reduce((sum, table) => sum + table.deleted, 0)
     + (result.receipts?.deleted ?? 0)
+    + adminAudits.deleted
   await logAdminAudit(event, {
     adminUserId: userId,
     action: 'maintenance.telemetry_retention.run',
@@ -51,6 +67,7 @@ export default defineEventHandler(async (event) => {
       deletedTotal,
       telemetryRetentionDays: result.telemetryRetentionDays,
       governanceRetentionDays: result.governanceRetentionDays,
+      auditRetentionDays,
       batchLimit: result.batchLimit,
       tables: result.tables.map(table => ({
         table: table.table,
@@ -58,6 +75,7 @@ export default defineEventHandler(async (event) => {
         matched: table.matched,
         deleted: table.deleted,
       })),
+      adminAudits,
       ...(result.receipts
         ? {
             receipts: {
@@ -72,6 +90,10 @@ export default defineEventHandler(async (event) => {
   })
 
   return {
-    result,
+    result: {
+      ...result,
+      auditRetentionDays,
+      adminAudits,
+    },
   }
 })

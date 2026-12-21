@@ -31,7 +31,6 @@ describe('nexus-api route & architecture contract guard', () => {
       'admin/emergency/',
       'admin/oob/',
       'admin/risk/',
-      'admin/audits/',
       'admin/release-evidence/',
       'admin/doc-comments/',
       'admin/telemetry/ip-blocks',
@@ -167,6 +166,8 @@ describe('nexus-api route & architecture contract guard', () => {
       'admin-bootstrap/promote.post.ts',
       'admin/exchange/history.get.ts',
       'admin/maintenance/retention.post.ts',
+      'admin/audits.get.ts',
+      'admin/audits/export.get.ts',
       'admin/users/[id]/deletion.post.ts',
       'internal/maintenance/[task].post.ts',
     ]
