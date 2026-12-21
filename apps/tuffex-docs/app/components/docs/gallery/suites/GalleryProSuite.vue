@@ -1118,7 +1118,7 @@ const activeBaseSurfaceMeta = computed(() =>
                     {{ resizeWide ? 200 : 110 }}px
                   </div>
                 </TxResizeBox>
-                <TuffSwitch v-model="resizeWide" :aria-label="text.widen" />
+                <TxSwitch v-model="resizeWide" :aria-label="text.widen" />
               </div>
               <template #fallback>
                 <div class="docs-gallery__ph" />

@@ -69,5 +69,5 @@ code: |
 
 ## 8. 相关文档
 
-- CoreBox 行为：`apps/nexus/content/docs/dev/architecture/corebox-and-views.zh.mdc`
-- 通道事件表：`apps/nexus/content/docs/dev/architecture/transport-events.zh.mdc`
+- CoreBox 行为：`apps/tuff-web/content/docs/dev/architecture/corebox-and-views.zh.mdc`
+- 通道事件表：`apps/tuff-web/content/docs/dev/architecture/transport-events.zh.mdc`

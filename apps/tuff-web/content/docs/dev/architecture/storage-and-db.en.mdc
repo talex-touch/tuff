@@ -55,5 +55,5 @@ code: |
 
 ## 5. Related Docs
 
-- IPC event map: `apps/nexus/content/docs/dev/architecture/transport-events.en.mdc`
-- Module overview: `apps/nexus/content/docs/dev/architecture/module-map.en.mdc`
+- IPC event map: `apps/tuff-web/content/docs/dev/architecture/transport-events.en.mdc`
+- Module overview: `apps/tuff-web/content/docs/dev/architecture/module-map.en.mdc`

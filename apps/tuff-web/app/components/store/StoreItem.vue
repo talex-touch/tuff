@@ -53,8 +53,7 @@ function viewDetails(event: MouseEvent | KeyboardEvent) {
 
 <template>
   <TxCard
-    variant="solid"
-    background="mask"
+    surface="refraction"
     shadow="soft"
     :radius="20"
     :padding="18"

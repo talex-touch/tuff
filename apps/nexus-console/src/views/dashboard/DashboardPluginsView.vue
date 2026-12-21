@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
@@ -327,7 +327,7 @@ function statusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' 
 
     <ConsoleFilterBar :active="pluginList.hasActiveFilters.value" @clear="pluginList.clearFilters()">
       <ConsoleFormField :label="t('common.search')" for-id="plugins-search">
-        <TuffInput id="plugins-search" v-model="pluginList.filters.q" :placeholder="t('common.search')" />
+        <TxInput id="plugins-search" v-model="pluginList.filters.q" :placeholder="t('common.search')" />
       </ConsoleFormField>
       <ConsoleFormField :label="t('common.status')">
         <TxSelect v-model="pluginList.filters.status" :options="statusOptions" />
@@ -440,20 +440,20 @@ function statusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' 
     >
       <div class="console-form-stack">
         <ConsoleFormField v-if="!editingPlugin" :label="t('dashboard.pluginSlug')" for-id="plg-slug">
-          <TuffInput id="plg-slug" v-model="pluginForm.slug" />
+          <TxInput id="plg-slug" v-model="pluginForm.slug" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('dashboard.pluginName')" for-id="plg-name">
-          <TuffInput id="plg-name" v-model="pluginForm.name" />
+          <TxInput id="plg-name" v-model="pluginForm.name" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('dashboard.pluginSummary')" for-id="plg-summary">
           <TxTextarea id="plg-summary" v-model="pluginForm.summary" :rows="3" />
         </ConsoleFormField>
         <div class="console-form-grid">
           <ConsoleFormField :label="t('dashboard.pluginCategory')" for-id="plg-category">
-            <TuffInput id="plg-category" v-model="pluginForm.category" />
+            <TxInput id="plg-category" v-model="pluginForm.category" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('dashboard.pluginHomepage')" for-id="plg-homepage">
-            <TuffInput id="plg-homepage" v-model="pluginForm.homepage" />
+            <TxInput id="plg-homepage" v-model="pluginForm.homepage" />
           </ConsoleFormField>
         </div>
         <ConsoleFormField :label="t('dashboard.iconFile')" for-id="plg-icon">
@@ -493,7 +493,7 @@ function statusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' 
 
         <div class="console-form-grid">
           <ConsoleFormField :label="t('dashboard.versionNumber')" for-id="ver-num">
-            <TuffInput id="ver-num" v-model="versionForm.version" placeholder="1.0.0" />
+            <TxInput id="ver-num" v-model="versionForm.version" placeholder="1.0.0" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('dashboard.versionChannel')">
             <TxSelect v-model="versionForm.channel" :options="channelOptions" />
@@ -507,10 +507,10 @@ function statusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' 
         </ConsoleFormField>
         <div class="console-form-grid">
           <ConsoleFormField :label="t('dashboard.publisherSignature')" for-id="ver-sig">
-            <TuffInput id="ver-sig" v-model="versionForm.publisherSignature" />
+            <TxInput id="ver-sig" v-model="versionForm.publisherSignature" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('dashboard.publisherPublicKey')" for-id="ver-pub">
-            <TuffInput id="ver-pub" v-model="versionForm.publisherPublicKey" />
+            <TxInput id="ver-pub" v-model="versionForm.publisherPublicKey" />
           </ConsoleFormField>
         </div>
       </div>
@@ -538,7 +538,7 @@ function statusTone(status: string): 'success' | 'warning' | 'danger' | 'muted' 
     >
       <div class="console-form-stack">
         <ConsoleFormField :label="t('dashboard.keyLabel')" for-id="skey-label">
-          <TuffInput id="skey-label" v-model="signingKeyForm.keyId" placeholder="pub-key-2026" />
+          <TxInput id="skey-label" v-model="signingKeyForm.keyId" placeholder="pub-key-2026" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('dashboard.publicKeyLabel')" for-id="skey-pem">
           <TxTextarea id="skey-pem" v-model="signingKeyForm.publicKeyPem" :rows="4" />

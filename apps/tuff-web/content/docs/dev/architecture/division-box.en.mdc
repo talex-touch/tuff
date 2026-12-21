@@ -50,5 +50,5 @@ code: |
 
 ## 6. Related Docs
 
-- IPC event list: `apps/nexus/content/docs/dev/architecture/ipc-events-detail.en.mdc`
-- CoreBox system: `apps/nexus/content/docs/dev/architecture/corebox-system.en.mdc`
+- IPC event list: `apps/tuff-web/content/docs/dev/architecture/ipc-events-detail.en.mdc`
+- CoreBox system: `apps/tuff-web/content/docs/dev/architecture/corebox-system.en.mdc`

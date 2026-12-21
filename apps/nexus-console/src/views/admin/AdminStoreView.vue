@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
@@ -293,7 +293,7 @@ async function moderateReview(review: AdminStoreReviewItem, status: 'approved' |
         <div class="console-form-stack StoreTabPanel">
           <ConsoleFilterBar :active="pluginQueue.hasActiveFilters.value" @clear="pluginQueue.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="store-plugins-q">
-              <TuffInput id="store-plugins-q" v-model="pluginQueue.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="store-plugins-q" v-model="pluginQueue.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
             <ConsoleFormField :label="t('common.status')">
               <TxSelect v-model="pluginQueue.filters.status" :options="pluginStatusOptions" />
@@ -423,7 +423,7 @@ async function moderateReview(review: AdminStoreReviewItem, status: 'approved' |
         <div class="console-form-stack StoreTabPanel">
           <ConsoleFilterBar :active="waiversQueue.hasActiveFilters.value" @clear="waiversQueue.clearFilters()">
             <ConsoleFormField :label="t('common.search')" for-id="store-waivers-q">
-              <TuffInput id="store-waivers-q" v-model="waiversQueue.filters.q" :placeholder="t('common.search')" />
+              <TxInput id="store-waivers-q" v-model="waiversQueue.filters.q" :placeholder="t('common.search')" />
             </ConsoleFormField>
           </ConsoleFilterBar>
           <ConsoleSection :padded="false">
@@ -516,7 +516,7 @@ async function moderateReview(review: AdminStoreReviewItem, status: 'approved' |
     >
       <div class="console-form-stack">
         <ConsoleFormField :label="t('admin.waiverArtifactCol')" for-id="waiver-sha">
-          <TuffInput id="waiver-sha" v-model="waiverForm.artifactSha256" placeholder="64-char hex SHA-256" />
+          <TxInput id="waiver-sha" v-model="waiverForm.artifactSha256" placeholder="64-char hex SHA-256" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('admin.waiverRuleCol')">
           <TxSelect v-model="waiverForm.ruleId" :options="waiverRuleOptions" />
@@ -526,10 +526,10 @@ async function moderateReview(review: AdminStoreReviewItem, status: 'approved' |
         </ConsoleFormField>
         <div class="console-form-grid">
           <ConsoleFormField :label="t('admin.waiverExpiresDaysLabel')" for-id="waiver-days">
-            <TuffInput id="waiver-days" v-model="waiverForm.expiresInDays" type="number" />
+            <TxInput id="waiver-days" v-model="waiverForm.expiresInDays" type="number" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('admin.waiverTicketLabel')" for-id="waiver-ticket">
-            <TuffInput id="waiver-ticket" v-model="waiverForm.ticket" />
+            <TxInput id="waiver-ticket" v-model="waiverForm.ticket" />
           </ConsoleFormField>
         </div>
       </div>

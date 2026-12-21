@@ -126,6 +126,6 @@ code: |
 
 ## 6. Related Docs
 
-- CoreBox behavior: `apps/nexus/content/docs/dev/architecture/corebox-and-views.en.mdc`
-- Module overview: `apps/nexus/content/docs/dev/architecture/module-map.en.mdc`
+- CoreBox behavior: `apps/tuff-web/content/docs/dev/architecture/corebox-and-views.en.mdc`
+- Module overview: `apps/tuff-web/content/docs/dev/architecture/module-map.en.mdc`
 - Indexing Runtime V1: `docs/plan-prd/03-features/search/INDEXING-RUNTIME-V1-PLAN.md`

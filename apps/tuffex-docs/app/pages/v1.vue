@@ -101,17 +101,17 @@ const allVerticalComponents: readonly TxV1VerticalComponentMeta[] = fullRegistry
 // ---------------------------------------------------------------------------
 const themeMode = ref<'dark' | 'light'>('dark')
 const surfaceMode = ref<TxSurfaceMode>('refraction')
-const surfaceScope = ref<TxSurfaceScope>('chrome')
-const selectedChromePreset = ref('chrome')
+const surfaceScope = ref<TxSurfaceScope>('all')
+const selectedChromePreset = ref('refraction')
 
 const surfaceModeItems = [
-  { value: 'solid', label: 'solid' },
   { value: 'refraction', label: 'refraction' },
+  { value: 'solid', label: 'solid' },
 ] as const
 
 const surfaceScopeItems = [
-  { value: 'chrome', label: 'scope: chrome' },
   { value: 'all', label: 'scope: all' },
+  { value: 'chrome', label: 'scope: chrome' },
 ] as const
 
 const themeItems = [
@@ -135,9 +135,9 @@ function setThemeMode(next: string): void {
 }
 
 const chromeSelectOptions = [
-  { value: 'chrome', label: 'Chrome overlays only (recommended)' },
-  { value: 'solid', label: 'Solid opaque fallback' },
-  { value: 'refraction', label: 'Refraction via @talex-touch/tuffex-v1-fx' },
+  { value: 'refraction', label: 'All surfaces refraction (default)' },
+  { value: 'chrome', label: 'Chrome overlays only (opt-in isolation)' },
+  { value: 'solid', label: 'Solid opaque opt-out' },
 ] as const
 
 const surfaceIsolationReport = computed(() => {
@@ -196,14 +196,14 @@ const aiMessages = ref<DemoChatTurn[]>([
     id: 'msg-1',
     role: 'user',
     author: 'Engineer',
-    text: 'Validate whether TxCard stays solid when refraction is enabled for chrome overlays.',
+    text: 'Verify how TuffEx 1.0 surfaces resolve with default refraction and opt-in chrome isolation.',
     timestamp: '07:10',
   },
   {
     id: 'msg-2',
     role: 'assistant',
     author: 'TuffEx Guardrail Agent',
-    text: 'Verified via tuffex_check_surface_isolation: content containers (TxCard, TxStatCard, TxV1TerminalFrame) remain opaque solid while floating chrome (TxSelect, TxPopover, TxV1GlassPanel role="chrome") upgrades to refraction.',
+    text: 'Verified via tuffex_check_surface_isolation: default surface is refraction (scope="all") when @talex-touch/tuffex-v1-fx is registered, with graceful solid fallback when unregistered and opt-in scope="chrome" isolation.',
     timestamp: '07:10',
     status: 'complete',
   },
@@ -260,8 +260,8 @@ const injectXssDemo = ref(true)
 const sampleCodeSnippet = `import { TxV1SurfaceProvider, TxV1GlassPanel } from '@talex-touch/tuffex-v1-fx'
 import { TxCard, TxButton } from '@talex-touch/tuffex-v1-vue'
 
-// Chrome adopts refraction; content containers stay opaque solid.
-export const surfacePolicy = { mode: 'refraction', scope: 'chrome' } as const`
+// Refraction is enabled by default across all surfaces; opt into scope: 'chrome' for opaque content cards.
+export const surfacePolicy = { mode: 'refraction', scope: 'all' } as const`
 
 const markdownDemoSource = computed(() => {
   const base = [
@@ -311,20 +311,23 @@ function appendTerminalLog(): void {
 const markupPresets = [
   {
     id: 'valid',
-    label: 'Valid Solid + Chrome',
-    source: `<TxV1SurfaceProvider mode="refraction" scope="chrome">
-  <TxCard surface="solid">
+    label: 'Default Refraction (All)',
+    source: `<TxV1SurfaceProvider mode="refraction" scope="all">
+  <TxCard>
     <TxHeading :level="2">TuffEx 1.0</TxHeading>
     <TxButton variant="solid" tone="primary" size="md">Launch</TxButton>
   </TxCard>
 </TxV1SurfaceProvider>`,
   },
   {
-    id: 'surface-violation',
-    label: 'Illegal Card Refraction',
-    source: `<TxCard surface="refraction">
-  <TxHeading :level="2">Content must stay solid</TxHeading>
-</TxCard>`,
+    id: 'chrome-isolation',
+    label: 'Opt-In Chrome Isolation',
+    source: `<TxV1SurfaceProvider mode="refraction" scope="chrome">
+  <TxCard surface="solid">
+    <TxHeading :level="2">Opaque content card</TxHeading>
+  </TxCard>
+  <TxV1GlassPanel role="chrome" />
+</TxV1SurfaceProvider>`,
   },
   {
     id: 'escape-hatch',
@@ -337,7 +340,7 @@ const markupPresets = [
   {
     id: 'verticals',
     label: 'L2 Vertical Composition',
-    source: `<TxV1SurfaceProvider mode="refraction" scope="chrome">
+    source: `<TxV1SurfaceProvider mode="refraction" scope="all">
   <TxV1GlassPanel role="chrome" blur="lg">
     <TxV1TerminalFrame title="Build" status="success" />
   </TxV1GlassPanel>
@@ -358,7 +361,7 @@ const defaultMcpArgsByTool: Record<string, string> = {
   tuffex_get_component: JSON.stringify({ name: 'TxV1GlassPanel' }, null, 2),
   tuffex_validate_sfc: JSON.stringify({ source: '<TxCard surface="refraction" />' }, null, 2),
   tuffex_check_surface_isolation: JSON.stringify({
-    source: '<TxV1SurfaceProvider mode="refraction" scope="chrome"><TxCard surface="solid" /><TxV1GlassPanel role="chrome" /></TxV1SurfaceProvider>',
+    source: '<TxV1SurfaceProvider mode="refraction" scope="all"><TxCard /><TxV1GlassPanel role="chrome" /></TxV1SurfaceProvider>',
   }, null, 2),
 }
 
@@ -639,12 +642,12 @@ const migrationRows = [
         <section class="v1-section">
           <div class="v1-section__head">
             <TxHeading :level="2">
-              1. Structural Surface Isolation (solid vs refraction · chrome)
+              1. Surface Policy &amp; Optical Refraction (default refraction · opt-in chrome isolation)
             </TxHeading>
             <TxText size="sm" tone="neutral">
-              Toggle <code>solid</code> / <code>refraction</code> and <code>scope: chrome</code> / <code>all</code>
-              in the top bar. Watch content containers stay opaque <code>solid</code> under <code>scope="chrome"</code>
-              while floating chrome upgrades via the L1 inversion registry.
+              Default surface is <code>refraction</code> with <code>scope: all</code>. Toggle <code>refraction</code> /
+              <code>solid</code> and <code>scope: all</code> / <code>chrome</code> in the top bar to compare full-surface
+              refraction against opt-in opaque content isolation.
             </TxText>
           </div>
 
@@ -661,13 +664,13 @@ const migrationRows = [
                     </TxBadge>
                   </div>
                   <TxText size="sm" tone="neutral">
-                    Primary content surfaces reject global chrome refraction so body text and tables preserve WCAG AA
-                    contrast.
+                    Adopts default <code>refraction</code> under <code>scope="all"</code> and cleanly degrades to opaque
+                    <code>solid</code> when unregistered or when opting into <code>scope="chrome"</code>.
                   </TxText>
                   <TxV1GlassPanel role="content" padding="md">
                     <TxText size="xs">
-                      <code>TxV1GlassPanel role="content"</code> also stays opaque <code>solid</code> under
-                      <code>scope="chrome"</code>.
+                      <code>TxV1GlassPanel role="content"</code> renders <code>{{ surfaceIsolationReport.resolved.contentGlassPanel }}</code>
+                      under the active provider configuration.
                     </TxText>
                   </TxV1GlassPanel>
                 </TxCard>

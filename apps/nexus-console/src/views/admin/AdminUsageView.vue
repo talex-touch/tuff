@@ -137,7 +137,7 @@ onMounted(() => void loadUsage())
           <span class="UsageTrend-Label">{{ point.date.slice(5) }}</span>
         </div>
       </div>
-      <TxEmptyState v-else variant="no-data" size="small" :title="t('common.noData')" description="" />
+      <TxEmptyState v-else variant="no-data" size="sm" :title="t('common.noData')" description="" />
     </ConsoleSection>
 
     <div class="UsageGrid">
@@ -204,7 +204,7 @@ onMounted(() => void loadUsage())
             </div>
           </div>
         </div>
-        <TxEmptyState v-else variant="no-data" size="small" :title="t('common.noData')" description="" />
+        <TxEmptyState v-else variant="no-data" size="sm" :title="t('common.noData')" description="" />
       </ConsoleSection>
 
       <!-- Panel 4: Top Feature Usage -->
@@ -228,7 +228,7 @@ onMounted(() => void loadUsage())
             </div>
           </div>
         </div>
-        <TxEmptyState v-else variant="no-data" size="small" :title="t('common.noData')" description="" />
+        <TxEmptyState v-else variant="no-data" size="sm" :title="t('common.noData')" description="" />
       </ConsoleSection>
 
       <!-- Panel 6: Crash / Error Rate by Version -->

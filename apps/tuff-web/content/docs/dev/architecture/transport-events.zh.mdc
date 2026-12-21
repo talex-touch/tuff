@@ -66,5 +66,5 @@ code: |
 
 ## 6. 相关文档
 
-- SearchEngine：`apps/nexus/content/docs/dev/architecture/search-engine.zh.mdc`
-- Plugin System：`apps/nexus/content/docs/dev/architecture/plugin-system.zh.mdc`
+- SearchEngine：`apps/tuff-web/content/docs/dev/architecture/search-engine.zh.mdc`
+- Plugin System：`apps/tuff-web/content/docs/dev/architecture/plugin-system.zh.mdc`

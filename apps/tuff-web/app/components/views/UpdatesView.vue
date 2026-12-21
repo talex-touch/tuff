@@ -329,14 +329,15 @@ function getDownloadLabel(asset: { platform: string, arch: string }) {
             </div>
           </TxEdgeFadeMask>
 
-          <TxNoData
+          <TxEmptyState
             v-else
+            variant="no-data"
             class="UpdateNewsEmpty"
             :title="t('updates.news.empty')"
             description=""
             icon="i-carbon-notification-off"
             align="start"
-            size="small"
+            size="sm"
           />
         </section>
 
