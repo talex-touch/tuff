@@ -1744,5 +1744,11 @@ describe('HomeSideCanvasPane', () => {
       expect(scriptEl.getAttribute('src')).toMatch(/^blob:app:\/\/tuff\/canvas-script-\d+$/)
       expect(scriptEl.textContent).toBe('')
     }
+
+    // L035: Live interactive sandbox bar is available and opens a live TxAiSandboxUI bridge
+    expect(wrapper.find('[data-testid="canvas-live-sandbox-bar"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="canvas-toggle-live-sandbox"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="canvas-live-sandbox-stage"]').exists()).toBe(true)
   })
 })

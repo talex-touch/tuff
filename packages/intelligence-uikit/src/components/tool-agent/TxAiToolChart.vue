@@ -1,8 +1,10 @@
 <script setup lang="ts">
+/* eslint-disable vue/custom-event-name-casing -- kebab-case emits match Vue template conventions (`@export-csv`, `@draft-change`) */
 import { TxButton } from '@talex-touch/tuffex/button'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { TxFlipOverlay } from '@talex-touch/tuffex-fx/flip-overlay'
 import type { TxAiToolChartSpec } from '../../types'
+import { serializeChartToCsv } from '../intelligence-ui/export-serializers'
 
 defineOptions({ name: 'TxAiToolChart' })
 
@@ -25,12 +27,35 @@ const props = withDefaults(
      */
     animate?: boolean
     motion?: "none" | "fade"
+    initialDraft?: { labels: string[]; series: Array<{ name?: string; values: number[] }> } | null
     labels?: Record<string, string>
   }>(),
-  { animate: false, motion: 'fade', labels: () => ({}) }
+  { animate: false, motion: 'fade', initialDraft: null, labels: () => ({}) }
 )
 
-const chartLabels = computed(() => ({ line: 'Line', bar: 'Bar', area: 'Area', edit: 'Edit data', done: 'Done', label: 'Label', remove: 'Remove row', addPlaceholder: 'New label', add: 'Add row', failed: 'Unable to render chart', close: 'Close', ...props.labels }))
+const emit = defineEmits<{
+  'draft-change': [draft: { labels: string[]; series: Array<{ name?: string; values: number[] }> } | null]
+  'export-csv': [payload: { csv: string; filename: string }]
+  'export-png': [payload: { dataUrl: string; filename: string }]
+  'pin-corebox': [spec: TxAiToolChartSpec]
+}>()
+
+const chartLabels = computed(() => ({
+  line: 'Line',
+  bar: 'Bar',
+  area: 'Area',
+  edit: 'Edit data',
+  done: 'Done',
+  label: 'Label',
+  remove: 'Remove row',
+  addPlaceholder: 'New label',
+  add: 'Add row',
+  failed: 'Unable to render chart',
+  close: 'Close',
+  exportCsv: 'Export CSV',
+  exportPng: 'Export PNG',
+  ...props.labels,
+}))
 const editButton = ref<HTMLElement | null>(null)
 
 const hostRef = ref<HTMLElement | null>(null)
@@ -40,6 +65,7 @@ const chart = shallowRef<{
   setOption: (option: unknown, notMerge?: boolean) => void
   resize: () => void
   dispose: () => void
+  getDataURL?: (opts?: { type?: string; pixelRatio?: number; backgroundColor?: string }) => string
 } | null>(null)
 const failed = ref(false)
 let disposed = false
@@ -52,8 +78,15 @@ let observer: ResizeObserver | null = null
 // an exploration layer on top.
 // ============================================================================
 
-/** Matches ECharts' default palette order, for the series chips. */
-const SERIES_COLORS = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272']
+/** Semantic CSS variables resolved at runtime from TuffEx / T3 chart tokens. */
+const SERIES_COLOR_TOKENS = [
+  'var(--chart-1, var(--tx-color-primary))',
+  'var(--chart-2, var(--tx-color-success))',
+  'var(--chart-3, var(--tx-color-warning))',
+  'var(--chart-4, var(--tx-color-danger))',
+  'var(--chart-5, var(--tx-color-primary-light-3))',
+  'var(--chart-6, var(--tx-color-info))',
+] as const
 
 const CARTESIAN = new Set(['bar', 'line', 'area', 'scatter'])
 
@@ -74,10 +107,27 @@ function toggleSeries(index: number): void {
 /** Drives the data-editing dialog, which flips open from the toolbar button. */
 const editing = ref(false)
 
-/** The editable copy; created lazily so an untouched chart carries no fork. */
+/** The editable copy; initialized from `initialDraft` when persisted across virtualization. */
 const draft = ref<{ labels: string[]; series: Array<{ name?: string; values: number[] }> } | null>(
-  null
+  props.initialDraft
+    ? {
+        labels: [...props.initialDraft.labels],
+        series: props.initialDraft.series.map(entry => ({ ...entry, values: [...entry.values] })),
+      }
+    : null,
 )
+
+function publishDraft(): void {
+  emit(
+    'draft-change',
+    draft.value
+      ? {
+          labels: [...draft.value.labels],
+          series: draft.value.series.map(entry => ({ ...entry, values: [...entry.values] })),
+        }
+      : null,
+  )
+}
 
 function ensureDraft(): NonNullable<typeof draft.value> {
   draft.value ??= {
@@ -96,12 +146,14 @@ function addRow(): void {
   data.labels.push(label)
   for (const entry of data.series) entry.values.push(0)
   newLabel.value = ''
+  publishDraft()
 }
 
 function removeRow(index: number): void {
   const data = ensureDraft()
   data.labels.splice(index, 1)
   for (const entry of data.series) entry.values.splice(index, 1)
+  publishDraft()
 }
 
 function setCell(seriesIndex: number, rowIndex: number, raw: string): void {
@@ -109,10 +161,12 @@ function setCell(seriesIndex: number, rowIndex: number, raw: string): void {
   const data = ensureDraft()
   const entry = data.series[seriesIndex]
   if (entry) entry.values[rowIndex] = Number.isFinite(numeric) ? numeric : 0
+  publishDraft()
 }
 
 function setLabel(rowIndex: number, raw: string): void {
   ensureDraft().labels[rowIndex] = raw
+  publishDraft()
 }
 
 /** What actually renders: draft over spec, minus hidden series, view applied. */
@@ -126,6 +180,30 @@ const effectiveSpec = computed<TxAiToolChartSpec>(() => {
   }
 })
 
+function chartExportSlug(): string {
+  const raw = (props.spec.title || 'chart').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  return raw || 'chart'
+}
+
+function handleExportCsv(): void {
+  const csv = serializeChartToCsv(effectiveSpec.value)
+  emit('export-csv', { csv, filename: `${chartExportSlug()}.csv` })
+}
+
+function handleExportPng(): void {
+  const instance = chart.value
+  if (!instance || typeof instance.getDataURL !== 'function') return
+  try {
+    const dataUrl = instance.getDataURL({ type: 'png', pixelRatio: 2 })
+    if (dataUrl) {
+      emit('export-png', { dataUrl, filename: `${chartExportSlug()}.png` })
+    }
+  }
+  catch (error) {
+    void error
+  }
+}
+
 /** The rows the edit table shows — always the full, unfiltered data. */
 const tableSeries = computed(() => (draft.value ?? props.spec).series)
 const tableLabels = computed(() => (draft.value ?? props.spec).labels)
@@ -135,6 +213,7 @@ interface ChartInk {
   primary: string
   secondary: string
   hairline: string
+  palette: string[]
 }
 
 function buildOption(
@@ -149,6 +228,7 @@ function buildOption(
       : {}
   const common = {
     animation: animate,
+    color: ink.palette,
     backgroundColor: 'transparent',
     textStyle: { color: ink.secondary },
     ...(spec.title
@@ -294,13 +374,32 @@ function isDark(): boolean {
   return document.documentElement.classList.contains('dark')
 }
 
+function readCssVar(style: CSSStyleDeclaration, names: readonly string[]): string {
+  for (const name of names) {
+    const val = style.getPropertyValue(name).trim()
+    if (val) return val
+  }
+  return ''
+}
+
 function readInk(host: HTMLElement): ChartInk {
   const style = getComputedStyle(host)
+  const paletteCandidates: Array<readonly string[]> = [
+    ['--chart-1', '--tx-color-primary', '--shell-primary'],
+    ['--chart-2', '--tx-color-success', '--shell-success'],
+    ['--chart-3', '--tx-color-warning', '--shell-warning'],
+    ['--chart-4', '--tx-color-danger', '--shell-danger'],
+    ['--chart-5', '--tx-color-primary-light-3', '--tx-color-primary'],
+    ['--chart-6', '--tx-color-info', '--shell-text-secondary'],
+  ]
+  const palette = paletteCandidates
+    .map(names => readCssVar(style, names))
+    .filter(Boolean)
   return {
-    primary:
-      style.getPropertyValue('--shell-text-primary').trim() || (isDark() ? '#f5f5f7' : '#1c1c1e'),
-    secondary: style.getPropertyValue('--shell-text-secondary').trim() || '#6b7280',
-    hairline: style.getPropertyValue('--shell-border').trim() || (isDark() ? '#333335' : '#e4e4e7')
+    primary: readCssVar(style, ['--tx-text-color-primary', '--shell-text-primary']) || style.color || 'currentColor',
+    secondary: readCssVar(style, ['--tx-text-color-secondary', '--shell-text-secondary']) || style.color || 'currentColor',
+    hairline: readCssVar(style, ['--tx-border-color-light', '--shell-border']) || 'currentColor',
+    palette: palette.length > 0 ? palette : ['currentColor'],
   }
 }
 
@@ -414,7 +513,7 @@ onBeforeUnmount(() => {
         >
           <span
             class="tx-ai-tool-chart-ChipDot"
-            :style="{ background: SERIES_COLORS[index % SERIES_COLORS.length] }"
+            :style="{ background: SERIES_COLOR_TOKENS[index % SERIES_COLOR_TOKENS.length] }"
           />
           <span>{{ entry.name || `#${index + 1}` }}</span>
         </button>
@@ -433,6 +532,26 @@ onBeforeUnmount(() => {
             {{ chartLabels[option] }}
           </button>
         </div>
+        <button
+          class="tx-ai-tool-chart-ExportBtn"
+          type="button"
+          data-testid="chart-export-csv"
+          :aria-label="chartLabels.exportCsv"
+          @click="handleExportCsv"
+        >
+          <span class="i-ri-file-excel-2-line" aria-hidden="true" />
+          <span>CSV</span>
+        </button>
+        <button
+          class="tx-ai-tool-chart-ExportBtn"
+          type="button"
+          data-testid="chart-export-png"
+          :aria-label="chartLabels.exportPng"
+          @click="handleExportPng"
+        >
+          <span class="i-ri-image-line" aria-hidden="true" />
+          <span>PNG</span>
+        </button>
         <button
           ref="editButton"
           class="tx-ai-tool-chart-Edit"
@@ -632,7 +751,8 @@ onBeforeUnmount(() => {
   }
 }
 
-.tx-ai-tool-chart-Edit {
+.tx-ai-tool-chart-Edit,
+.tx-ai-tool-chart-ExportBtn {
   display: inline-flex;
   gap: 5px;
   align-items: center;

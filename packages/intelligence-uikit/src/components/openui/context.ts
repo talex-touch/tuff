@@ -7,6 +7,12 @@ export interface OpenUIAction {
   context?: string
 }
 
+export interface OpenUIParseDiagnostic {
+  code: 'parse_error' | 'unresolved_symbol' | 'truncated_stream' | 'parse_exception' | 'render_error'
+  message: string
+  line?: number
+}
+
 export interface OpenUIContext {
   store: Store
   /** Fine-grained reactive state read; tracks only the requested `$var` key. */

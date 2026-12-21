@@ -8,8 +8,12 @@ export interface SandboxGuestBootstrapOptions {
   nonce: string
   initialTheme: SandboxUiThemeSnapshot
   hasUserScript: boolean
-  /** Names of top-level functions declared in `spec.jsFunctions` eligible for safe click delegation. */
+  /** Names of top-level functions declared in `spec.jsFunctions` eligible for safe event delegation. */
   declaredClickFunctions?: readonly string[]
+  /** Action IDs declared in `spec.actions` eligible for `window.tuffUI.invokeAction`. */
+  declaredActionIds?: readonly string[]
+  /** Require transient `navigator.userActivation.isActive` or delegated user gesture on bridge RPCs. */
+  enforceUserActivation?: boolean
   /** Retained widget state hydrated into `window.tuffUI` BEFORE user scripts execute on reload. */
   initialState?: Record<string, unknown>
 }
@@ -27,6 +31,8 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     initialTheme: options.initialTheme,
     hasUserScript: options.hasUserScript,
     declaredClickFunctions: options.declaredClickFunctions ?? [],
+    declaredActionIds: options.declaredActionIds ?? [],
+    enforceUserActivation: options.enforceUserActivation !== false,
     initialState: options.initialState ?? {},
     promptTimeoutMs: PROMPT_ACTION_TIMEOUT_MS
   })
@@ -45,6 +51,29 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     if (typeof fnName === 'string' && fnName && !FORBIDDEN_KEYS[fnName]) {
       ALLOWED_CLICK_FNS[fnName] = true;
     }
+  }
+  var ALLOWED_ACTIONS = Object.create(null);
+  for (var ai0 = 0; ai0 < CFG.declaredActionIds.length; ai0++) {
+    var aid = CFG.declaredActionIds[ai0];
+    if (typeof aid === 'string' && aid && !FORBIDDEN_KEYS[aid]) {
+      ALLOWED_ACTIONS[aid] = true;
+    }
+  }
+  var activeGestureDepth = 0;
+
+  function hasTransientUserActivation() {
+    if (activeGestureDepth > 0) return true;
+    if (typeof navigator !== 'undefined' && navigator.userActivation) {
+      return navigator.userActivation.isActive === true;
+    }
+    return false;
+  }
+
+  function requireUserActivation(apiName) {
+    if (!CFG.enforceUserActivation) return true;
+    if (hasTransientUserActivation()) return true;
+    post('activationBlocked', { api: apiName });
+    return false;
   }
 
   var currentTheme = CFG.initialTheme;
@@ -187,12 +216,17 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       var style = window.getComputedStyle(docEl);
       padTop = parseFloat(style.paddingTop) || 0;
       padBottom = parseFloat(style.paddingBottom) || 0;
-    } catch (_) {}
+    } catch (_) {
+      padTop = 0;
+      padBottom = 0;
+    }
 
     var bodyRectHeight = 0;
     try {
       bodyRectHeight = body.getBoundingClientRect().height || 0;
-    } catch (_) {}
+    } catch (_) {
+      bodyRectHeight = 0;
+    }
 
     var contentHeight = Math.max(body.scrollHeight || 0, Math.ceil(bodyRectHeight));
     var total = Math.ceil(contentHeight + padTop + padBottom);
@@ -258,10 +292,13 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       if (pending) {
         delete pendingActions[data.requestId];
         if (pending.timer) clearTimeout(pending.timer);
-        pending.resolve({
+        var resPayload = {
           ok: Boolean(data.ok),
           error: typeof data.error === 'string' ? data.error : undefined
-        });
+        };
+        if ('data' in data) resPayload.data = data.data;
+        if (typeof data.errorCode === 'string') resPayload.errorCode = data.errorCode;
+        pending.resolve(resPayload);
       }
       return;
     }
@@ -299,7 +336,9 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
           writable: true,
           value: interceptEnterFullscreen
         });
-      } catch (_) {}
+      } catch (defineErr) {
+        void defineErr;
+      }
     }
   }
   if (typeof Document !== 'undefined' && Document.prototype) {
@@ -311,16 +350,22 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
           writable: true,
           value: interceptExitFullscreen
         });
-      } catch (_) {}
+      } catch (defineErr) {
+        void defineErr;
+      }
     }
   }
 
   // Host bridge API (window.tuffUI + OIU-compatible window.Websandbox).
   var tuffUI = Object.freeze({
     sendPrompt: function (input) {
+      if (!requireUserActivation('sendPrompt')) {
+        return Promise.resolve({ ok: false, error: 'sendPrompt requires explicit user activation.' });
+      }
       var text = typeof input === 'string'
         ? input
         : (input && typeof input === 'object' && typeof input.text === 'string' ? input.text : '');
+      var attachState = Boolean(input && typeof input === 'object' && input.attachState === true);
       var trimmed = text.trim();
       if (!trimmed) {
         return Promise.resolve({ ok: false, error: 'Prompt text must be non-empty.' });
@@ -334,10 +379,40 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
           }
         }, CFG.promptTimeoutMs);
         pendingActions[requestId] = { resolve: resolve, timer: timer };
-        post('sendPrompt', { text: trimmed, requestId: requestId });
+        var payload = { text: trimmed, requestId: requestId };
+        if (attachState) payload.state = Object.assign({}, stateStore);
+        post('sendPrompt', payload);
+      });
+    },
+    invokeAction: function (input, maybeArgs) {
+      if (!requireUserActivation('invokeAction')) {
+        return Promise.resolve({ ok: false, errorCode: 'NOT_USER_ACTIVATED', error: 'invokeAction requires explicit user activation.' });
+      }
+      var actionId = typeof input === 'string'
+        ? input.trim()
+        : (input && typeof input === 'object' && typeof input.actionId === 'string' ? input.actionId.trim() : '');
+      var args = typeof input === 'string'
+        ? (maybeArgs && typeof maybeArgs === 'object' ? maybeArgs : {})
+        : (input && typeof input === 'object' && input.args && typeof input.args === 'object' ? input.args : {});
+      if (!actionId || FORBIDDEN_KEYS[actionId] || !ALLOWED_ACTIONS[actionId]) {
+        return Promise.resolve({ ok: false, errorCode: 'NOT_DECLARED', error: 'Action is not declared in this card allowlist.' });
+      }
+      var requestId = 'act-' + (++actionSeq);
+      return new Promise(function (resolve) {
+        var timer = setTimeout(function () {
+          if (pendingActions[requestId]) {
+            delete pendingActions[requestId];
+            resolve({ ok: false, errorCode: 'TIMED_OUT', error: 'Action request timed out.' });
+          }
+        }, CFG.promptTimeoutMs);
+        pendingActions[requestId] = { resolve: resolve, timer: timer };
+        post('invokeAction', { actionId: actionId, args: args, requestId: requestId, userActivated: true });
       });
     },
     openLink: function (input) {
+      if (!requireUserActivation('openLink')) {
+        return Promise.resolve({ ok: false, error: 'openLink requires explicit user activation.' });
+      }
       var raw = typeof input === 'string'
         ? input
         : (input && typeof input === 'object' && typeof input.url === 'string' ? input.url : '');
@@ -415,7 +490,44 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     window.Websandbox = websandboxCompat;
   }
 
-  // T3 Anchor Interception + safe declared-function click delegation + Image click-to-lightbox.
+  function invokeDelegatedHandler(delegateEl, fnAttr, argsAttr, event) {
+    var fnName = delegateEl.getAttribute(fnAttr) || '';
+    if (!fnName || !ALLOWED_CLICK_FNS[fnName] || FORBIDDEN_KEYS[fnName]) return false;
+    var fn = window[fnName];
+    if (typeof fn !== 'function') return false;
+    var args = [];
+    var rawArgs = delegateEl.getAttribute(argsAttr);
+    if (rawArgs) {
+      try {
+        var parsed = JSON.parse(rawArgs);
+        if (Array.isArray(parsed)) {
+          for (var ai = 0; ai < parsed.length; ai++) {
+            var item = parsed[ai];
+            if (item && typeof item === 'object' && item.__tuffRef === 'this') {
+              args.push(delegateEl);
+            } else if (item && typeof item === 'object' && item.__tuffRef === 'event') {
+              args.push(event);
+            } else {
+              args.push(item);
+            }
+          }
+        }
+      } catch (parseErr) {
+        reportError(parseErr, 'runtime');
+      }
+    }
+    activeGestureDepth += 1;
+    try {
+      fn.apply(delegateEl, args);
+    } catch (err) {
+      reportError(err, 'runtime');
+    } finally {
+      activeGestureDepth -= 1;
+    }
+    return true;
+  }
+
+  // T3 Anchor Interception + safe declared-function event delegation + Image click-to-lightbox.
   document.addEventListener('click', function (event) {
     var target = event && event.target;
     if (!target || typeof target.closest !== 'function') return;
@@ -439,36 +551,7 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     // 2. Safe click delegation for rewritten declared jsFunctions handlers (no unsafe-inline).
     var delegateEl = target.closest('[data-tuff-click-fn]');
     if (delegateEl) {
-      var fnName = delegateEl.getAttribute('data-tuff-click-fn') || '';
-      if (fnName && ALLOWED_CLICK_FNS[fnName] && !FORBIDDEN_KEYS[fnName]) {
-        var fn = window[fnName];
-        if (typeof fn === 'function') {
-          var args = [];
-          var rawArgs = delegateEl.getAttribute('data-tuff-click-args');
-          if (rawArgs) {
-            try {
-              var parsed = JSON.parse(rawArgs);
-              if (Array.isArray(parsed)) {
-                for (var ai = 0; ai < parsed.length; ai++) {
-                  var item = parsed[ai];
-                  if (item && typeof item === 'object' && item.__tuffRef === 'this') {
-                    args.push(delegateEl);
-                  } else if (item && typeof item === 'object' && item.__tuffRef === 'event') {
-                    args.push(event);
-                  } else {
-                    args.push(item);
-                  }
-                }
-              }
-            } catch (_) {}
-          }
-          try {
-            fn.apply(delegateEl, args);
-          } catch (err) {
-            reportError(err, 'runtime');
-          }
-        }
-      }
+      invokeDelegatedHandler(delegateEl, 'data-tuff-click-fn', 'data-tuff-click-args', event);
       return;
     }
 
@@ -484,6 +567,34 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     }
   }, true);
 
+  document.addEventListener('input', function (event) {
+    var target = event && event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    var delegateEl = target.closest('[data-tuff-input-fn]');
+    if (delegateEl) {
+      invokeDelegatedHandler(delegateEl, 'data-tuff-input-fn', 'data-tuff-input-args', event);
+    }
+  }, true);
+
+  document.addEventListener('change', function (event) {
+    var target = event && event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    var delegateEl = target.closest('[data-tuff-change-fn]');
+    if (delegateEl) {
+      invokeDelegatedHandler(delegateEl, 'data-tuff-change-fn', 'data-tuff-change-args', event);
+    }
+  }, true);
+
+  document.addEventListener('submit', function (event) {
+    var target = event && event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    var delegateEl = target.closest('[data-tuff-submit-fn]');
+    if (delegateEl) {
+      event.preventDefault();
+      invokeDelegatedHandler(delegateEl, 'data-tuff-submit-fn', 'data-tuff-submit-args', event);
+    }
+  }, true);
+
   // Forward Escape from focused guest iframe so host expanded modals/lightboxes can dismiss.
   document.addEventListener('keydown', function (event) {
     if (event && event.key === 'Escape' && !event.defaultPrevented) {
@@ -495,7 +606,9 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
   if (typeof ResizeObserver === 'function' && document.body) {
     try {
       new ResizeObserver(scheduleMeasure).observe(document.body);
-    } catch (_) {}
+    } catch (obsErr) {
+      void obsErr;
+    }
   }
   window.addEventListener('resize', scheduleMeasure);
   window.addEventListener('load', scheduleMeasure);
@@ -517,8 +630,8 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       writable: false,
       value: function (nonceArg) {
         if (nonceArg !== NONCE) return;
-        try { delete window.__tuffUiCompleteUserScript; } catch (_) {}
-        try { delete window.__tuffUiReportError; } catch (_) {}
+        try { delete window.__tuffUiCompleteUserScript; } catch (delErr) { void delErr; }
+        try { delete window.__tuffUiReportError; } catch (delErr2) { void delErr2; }
         signalReadyOnce();
       }
     });

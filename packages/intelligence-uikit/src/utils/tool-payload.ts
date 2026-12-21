@@ -12,6 +12,10 @@ import {
   UI_RESULT_PREFIX,
   WIDGET_RESULT_PREFIX,
 } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
+import {
+  extractStreamingOpenUiSpec,
+  normalizeVersionedUiSpec,
+} from '../components/intelligence-ui/schema-version'
 import type { TxAiToolChartSpec } from '../types'
 
 /** Only settled tool results can become interactive faces (except streaming sandbox UI). */
@@ -37,7 +41,7 @@ export type TxAiToolFace =
   | { kind: 'chart'; spec: TxAiToolChartSpec }
   | { kind: 'form'; spec: FormSpec }
   | { kind: 'widget'; spec: WidgetSpec }
-  | { kind: 'openui'; title?: string; spec: string }
+  | { kind: 'openui'; title?: string; spec: string; streaming?: boolean; schemaVersion?: string }
   | { kind: 'sandbox-ui'; spec: SandboxUiSpec | null; streaming: PartialSandboxUiState | null }
 
 /** Built-in names and result envelopes share the agent-tools public protocol. */
@@ -62,9 +66,24 @@ export function toolFaceOf(tool: AiToolCallPart): TxAiToolFace | null {
   }
   if (tool.name === 'tuff_render_ui' || tool.output?.startsWith(UI_RESULT_PREFIX)) {
     const parsed = parseToolResult<UiSpec>(tool, UI_RESULT_PREFIX)
-    if (parsed && typeof parsed.spec === 'string' && parsed.spec.trim().length > 0) {
-      const title = typeof parsed.title === 'string' && parsed.title.trim().length > 0 ? parsed.title.trim() : undefined
-      return { kind: 'openui', title, spec: parsed.spec }
+    const normalized = parsed ? normalizeVersionedUiSpec(parsed) : null
+    if (normalized) {
+      return { kind: 'openui', title: normalized.title, spec: normalized.spec }
+    }
+    if (tool.name === 'tuff_render_ui' && (tool.status === 'running' || tool.status === 'pending')) {
+      const rawArgs = extractSandboxStreamingArgs(tool)
+      if (rawArgs.trim().length > 0) {
+        const partial = extractStreamingOpenUiSpec(rawArgs)
+        if (partial.hasSpec) {
+          return {
+            kind: 'openui',
+            title: partial.title,
+            spec: partial.spec,
+            streaming: true,
+            schemaVersion: partial.schemaVersion,
+          }
+        }
+      }
     }
   }
   if (tool.name === 'tuff_render_sandbox_ui' || tool.output?.startsWith(SANDBOX_UI_RESULT_PREFIX)) {
