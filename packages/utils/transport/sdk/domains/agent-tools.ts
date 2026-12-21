@@ -1,4 +1,6 @@
+import type { SandboxUiSpec } from '../../../intelligence/intelligence-ui/types'
 import type { ITuffTransport } from '../../types'
+import { SANDBOX_UI_RESULT_PREFIX } from '../../../intelligence/intelligence-ui/types'
 import { defineEvent } from '../../event/builder'
 
 /** Maximum confirmation wait; Main may shorten it, but awaiting callers must outlive it. */
@@ -51,6 +53,14 @@ export interface UiSpec {
   title?: string
   spec: string
 }
+
+/**
+ * Marks a tool result as a sandboxed Intelligence UI (HTML/CSS/JS) document.
+ * Both sides read it: main writes the validated envelope, renderer mounts it
+ * inside an opaque-origin sandbox frame.
+ */
+export { SANDBOX_UI_RESULT_PREFIX }
+export type { SandboxUiSpec }
 
 
 /** Matches `WIDGET_SANDBOX_SOURCE_MAX_CHARS`, the plugin widget source ceiling. */

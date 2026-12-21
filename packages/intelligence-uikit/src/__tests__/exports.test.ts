@@ -16,6 +16,7 @@ import install, {
   normalizeComposerAttachments,
   parseToolResult,
   partitionAssistantSegments,
+  sandboxUiPrompt,
   splitTurnModelLabel,
   summarizeWorkingSegments,
   toMessageSegments,
@@ -35,6 +36,7 @@ import install, {
   TxAiMessageRail,
   TxAiRichBlock,
   TxAiRunStatus,
+  TxAiSandboxUI,
   TxAiSuggestion,
   TxAiThinking,
   TxAiTokenMenu,
@@ -58,8 +60,9 @@ describe('intelligence-uikit exports', () => {
       TxAiComposerSendIsland, TxAiRunStatus, TxAiContextMeter, TxAiVoiceDraft,
       TxAiTokenMenu, TxAiSuggestion, TxAiMarkdown, TxAiCodeBlock, TxAiRichBlock,
       TxAiThinking, TxAiTurnFooter, TxAiErrorBlock, TxAiToolCall,
-      TxAiToolChart, TxAiToolForm, TxAiToolWidget, TxAiWorkingPanel,
+      TxAiToolChart, TxAiToolForm, TxAiToolWidget, TxAiSandboxUI, TxAiWorkingPanel,
     ]) expect(component).toBeTruthy()
+    expect(sandboxUiPrompt).toBeTypeOf('function')
   })
 
   it('exports the documented helpers from the root and the side-effect-free utils entry', () => {
@@ -89,5 +92,6 @@ describe('intelligence-uikit exports', () => {
     expect(app.component).toHaveBeenCalledWith('TxAiMarkdown', TxAiMarkdown)
     expect(app.component).toHaveBeenCalledWith('TxAiAssistantTurn', TxAiAssistantTurn)
     expect(app.component).toHaveBeenCalledWith('TxAiToolForm', TxAiToolForm)
+    expect(app.component).toHaveBeenCalledWith('TxAiSandboxUI', TxAiSandboxUI)
   })
 })

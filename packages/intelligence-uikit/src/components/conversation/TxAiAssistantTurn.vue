@@ -1,9 +1,11 @@
 <script setup lang="ts">
 /* eslint-disable vue/custom-event-name-casing -- kebab-case is the form templates listen to (`@form-submit`) */
+import type { SandboxUiSpec } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { TxAiAssistantTurnProps, TxAiSegment } from '../../types'
-import { computed, reactive, ref, useSlots } from 'vue'
+import type { TxAiToolFace } from '../../utils/tool-payload'
+import { computed, getCurrentInstance, provide, reactive, ref, useSlots } from 'vue'
 import { TxChainOfThought } from '@talex-touch/tuffex-ai/chain-of-thought'
 import { TxStreamElement } from '@talex-touch/tuffex-ai/stream-element'
 import { TxToolCallCard } from '@talex-touch/tuffex-ai/tool-call-card'
@@ -11,6 +13,8 @@ import { TxTextMorph } from '@talex-touch/tuffex-fx/text-morph'
 import { TxThinkingOrb } from '@talex-touch/tuffex-ai/thinking-orb'
 import { toolFaceOf } from '../../utils/tool-payload'
 import { formatToolCallOutput, partitionAssistantSegments } from '../../utils/working-segments'
+import { SANDBOX_UI_EXTERNAL_EXPAND_KEY } from '../intelligence-ui/types'
+import TxAiSandboxUI from '../intelligence-ui/TxAiSandboxUI.vue'
 import TxAiToolChart from '../tool-agent/TxAiToolChart.vue'
 import TxAiToolForm from '../tool-agent/TxAiToolForm.vue'
 import TxAiToolWidget from '../tool-agent/TxAiToolWidget.vue'
@@ -49,6 +53,12 @@ const emit = defineEmits<{
   'retry': []
   'error-action': []
   'openui-action': [event: OpenUIAction]
+  'sandbox-ui-send-prompt': [text: string]
+  'sandbox-ui-open-link': [url: string]
+  'sandbox-ui-copy': [text: string]
+  'sandbox-ui-expand': [payload: { spec: SandboxUiSpec; title: string }]
+  'sandbox-ui-ask-fix': [payload: { error: string; spec: SandboxUiSpec }]
+  'sandbox-ui-image-click': [payload: { src: string; alt?: string }]
 }>()
 defineSlots<{
   /** When present overrides tools; hasToolFace optionally restricts the override. */
@@ -58,6 +68,13 @@ defineSlots<{
   default?: () => unknown
 }>()
 const slots = useSlots()
+const instance = getCurrentInstance()
+const hasExternalSandboxExpand = computed(() => {
+  const vnodeProps = instance?.vnode.props
+  return Boolean(vnodeProps && (typeof vnodeProps.onSandboxUiExpand === 'function' || Array.isArray(vnodeProps.onSandboxUiExpand)))
+})
+provide(SANDBOX_UI_EXTERNAL_EXPAND_KEY, hasExternalSandboxExpand)
+
 const chainOpen = reactive(new Map<string, boolean>())
 const toolOpen = reactive(new Map<string, boolean>())
 const workingOpen = ref<boolean | undefined>(undefined)
@@ -66,6 +83,11 @@ const workingRowOpen = reactive(new Map<string, boolean>())
 const toolFaces = computed(() => new Map(props.segments.flatMap(segment =>
   segment.kind === 'tool' ? [[segment.id, toolFaceOf(segment.part)] as const] : [],
 )))
+
+function faceOf<K extends TxAiToolFace['kind']>(id: string, kind: K): Extract<TxAiToolFace, { kind: K }> | null {
+  const face = toolFaces.value.get(id)
+  return face && face.kind === kind ? (face as Extract<TxAiToolFace, { kind: K }>) : null
+}
 
 function isExternalToolPart(part: AiToolCallPart): boolean {
   if (slots.tool && (!props.hasToolFace || props.hasToolFace(part))) return true
@@ -167,30 +189,63 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
         <span class="tx-ai-turn__steer-text">{{ segment.text }}</span>
       </div>
       <slot v-else-if="$slots.tool && (!hasToolFace || hasToolFace(segment.part))" name="tool" :segment="segment" />
-      <div v-else-if="toolFaces.get(segment.id) && (toolFaces.get(segment.id)?.kind !== 'widget' || widgetSandbox)" class="tx-ai-turn__face">
+      <div
+        v-else-if="toolFaces.get(segment.id) && (toolFaces.get(segment.id)?.kind !== 'widget' || widgetSandbox)"
+        class="tx-ai-turn__face"
+        :class="{ 'tx-ai-turn__face--sandbox': toolFaces.get(segment.id)?.kind === 'sandbox-ui' }"
+      >
         <TxAiToolChart
-          v-if="toolFaces.get(segment.id)?.kind === 'chart'"
+          v-if="faceOf(segment.id, 'chart')"
           v-bind="chartProps"
-          :spec="(toolFaces.get(segment.id) as Extract<ReturnType<typeof toolFaceOf>, { kind: 'chart' }>).spec"
+          :spec="faceOf(segment.id, 'chart')!.spec"
           :animate="streaming"
           :motion="motion === 'none' ? 'none' : 'fade'"
         />
         <TxAiToolForm
-          v-else-if="toolFaces.get(segment.id)?.kind === 'form'"
+          v-else-if="faceOf(segment.id, 'form')"
           v-bind="formProps"
-          :spec="(toolFaces.get(segment.id) as Extract<ReturnType<typeof toolFaceOf>, { kind: 'form' }>).spec"
+          :spec="faceOf(segment.id, 'form')!.spec"
           :submitted="submittedForms?.has(segment.part.id) || segment.part.submitted === true"
           :initial-values="formDrafts?.get(segment.part.id)"
           @submit="emit('form-submit', segment.part, $event)"
           @change="emit('form-change', segment.part, $event)"
         />
         <TxAiToolWidget
-          v-else-if="widgetSandbox && toolFaces.get(segment.id)?.kind === 'widget'"
+          v-else-if="widgetSandbox && faceOf(segment.id, 'widget')"
           v-bind="widgetProps"
-          :source="(toolFaces.get(segment.id) as Extract<ReturnType<typeof toolFaceOf>, { kind: 'widget' }>).spec.source"
-          :title="(toolFaces.get(segment.id) as Extract<ReturnType<typeof toolFaceOf>, { kind: 'widget' }>).spec.title"
+          :source="faceOf(segment.id, 'widget')!.spec.source"
+          :title="faceOf(segment.id, 'widget')!.spec.title"
           :fallback="segment.part.output"
           :sandbox="widgetSandbox"
+        />
+        <div v-else-if="faceOf(segment.id, 'openui')" class="tx-ai-turn__openui-face">
+          <p v-if="faceOf(segment.id, 'openui')!.title" class="tx-ai-turn__openui-title">
+            {{ faceOf(segment.id, 'openui')!.title }}
+          </p>
+          <TxAiOpenUI
+            class="tx-ai-turn__openui"
+            :content="faceOf(segment.id, 'openui')!.spec"
+            :streaming="false"
+            :labels="openuiLabels"
+            :resolve-image="resolveOpenuiImage"
+            @action="emit('openui-action', $event)"
+          />
+        </div>
+        <TxAiSandboxUI
+          v-else-if="faceOf(segment.id, 'sandbox-ui')"
+          :spec="faceOf(segment.id, 'sandbox-ui')!.spec"
+          :streaming="faceOf(segment.id, 'sandbox-ui')!.streaming"
+          :runtime="sandboxUiRuntime"
+          :handlers="sandboxUiHandlers"
+          mode="inline"
+          :title="faceOf(segment.id, 'sandbox-ui')!.spec?.title ?? faceOf(segment.id, 'sandbox-ui')!.streaming?.title"
+          :labels="sandboxUiLabels"
+          @send-prompt="emit('sandbox-ui-send-prompt', $event)"
+          @open-link="emit('sandbox-ui-open-link', $event)"
+          @copy="emit('sandbox-ui-copy', $event)"
+          @expand="emit('sandbox-ui-expand', $event)"
+          @ask-fix="emit('sandbox-ui-ask-fix', $event)"
+          @image-click="emit('sandbox-ui-image-click', $event)"
         />
         <button v-if="showToolPayload" class="tx-ai-turn__payload" type="button" @click="emit('payload', segment.part)">
           <span class="i-ri-braces-line" aria-hidden="true" />{{ payloadLabel }}
@@ -225,6 +280,9 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
 <style scoped>
 .tx-ai-turn { --tx-ai-turn-gap: 10px; display: flex; flex-direction: column; gap: var(--tx-ai-turn-gap); width: 100%; min-width: 0; }
 .tx-ai-turn__face { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 14px; box-sizing: border-box; border-radius: var(--tx-border-radius-large, 12px); box-shadow: inset 0 0 0 1px var(--tx-border-color-light); background: var(--tx-bg-color); }
+.tx-ai-turn__face--sandbox { padding: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.tx-ai-turn__openui-face { display: flex; flex-direction: column; gap: 8px; width: 100%; min-width: 0; }
+.tx-ai-turn__openui-title { margin: 0; color: var(--tx-text-color-primary); font-size: 13px; font-weight: 600; }
 .tx-ai-turn__payload { display: inline-flex; align-items: center; align-self: flex-start; gap: 5px; padding: 2px 6px; border: none; border-radius: 4px; background: transparent; color: var(--tx-text-color-secondary); font: inherit; font-size: 12px; cursor: pointer; }
 .tx-ai-turn__payload:hover { background: var(--tx-fill-color-light); }
 .tx-ai-turn__payload:focus-visible { outline: 2px solid var(--tx-color-primary); outline-offset: 2px; }

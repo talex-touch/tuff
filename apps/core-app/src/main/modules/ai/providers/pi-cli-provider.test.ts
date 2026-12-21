@@ -728,6 +728,91 @@ describe('PiCliProvider retries inside one run', () => {
       result: 'Checking. and then'
     })
   })
+
+  it('streams toolcall_start + contentIndex-only toolcall_delta chunks + toolcall_end without duplicating tool-start', async () => {
+    const chunks = [
+      '{"title":"Orbit ',
+      'Sim","initialHeight":360,',
+      '"placeholderMessages":["Building orbit..."],',
+      '"css":".stage{padding:8px}",',
+      '"html":"<div class=\\"sta',
+      'ge\\">ready</div>"}'
+    ]
+    await writeStub(`
+      const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+      const chunks = ${JSON.stringify(chunks)}
+      emit({
+        type: 'message_update',
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0 },
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'call_sandbox_live', name: 'tuff_render_sandbox_ui', arguments: {} }]
+        }
+      })
+      for (const delta of chunks) {
+        emit({
+          type: 'message_update',
+          assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta }
+        })
+      }
+      emit({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: {
+            type: 'toolCall',
+            id: 'call_sandbox_live',
+            name: 'tuff_render_sandbox_ui',
+            arguments: JSON.parse(chunks.join(''))
+          }
+        }
+      })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse' } })
+      emit({
+        type: 'message_end',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_sandbox_live',
+          toolName: 'tuff_render_sandbox_ui',
+          content: [{ type: 'text', text: 'tuff:sandbox-ui:{"title":"Orbit Sim","html":"<div class=\\"stage\\">ready</div>"}' }],
+          isError: false
+        }
+      })
+      emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'Ready.' } })
+      emit({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop' } })
+      emit({ type: 'agent_settled' })
+    `)
+
+    const partEvents: NonNullable<IntelligenceStreamChunk['partEvent']>[] = []
+    for await (const chunk of provider().chatStream(userTurn(), {})) {
+      if (chunk.partEvent) partEvents.push(chunk.partEvent)
+    }
+
+    const starts = partEvents.filter((event) => event.kind === 'tool-start')
+    expect(starts).toEqual([
+      { kind: 'tool-start', callId: 'call_sandbox_live', name: 'tuff_render_sandbox_ui' }
+    ])
+
+    const deltas = partEvents.filter((event) => event.kind === 'tool-input-delta')
+    expect(deltas).toEqual(
+      chunks.map((delta) => ({
+        kind: 'tool-input-delta',
+        callId: 'call_sandbox_live',
+        delta
+      }))
+    )
+    expect(deltas.map((event) => event.delta).join('')).toBe(chunks.join(''))
+
+    const ends = partEvents.filter((event) => event.kind === 'tool-input-end')
+    expect(ends).toEqual([
+      {
+        kind: 'tool-input-end',
+        callId: 'call_sandbox_live',
+        input: JSON.parse(chunks.join(''))
+      }
+    ])
+  })
 })
 
 describe('PiCliProvider.embedding', () => {

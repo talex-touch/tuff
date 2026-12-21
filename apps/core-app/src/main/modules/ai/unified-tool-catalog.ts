@@ -28,7 +28,7 @@ import {
 
 const catalogLog = createLogger('Intelligence').child('UnifiedToolCatalog')
 
-export type UnifiedToolSurface = 'workspace' | 'headless'
+export type UnifiedToolSurface = 'home-ui' | 'workspace' | 'headless'
 
 export interface UnifiedGatewayToolSpec {
   readonly name: string
@@ -38,6 +38,12 @@ export interface UnifiedGatewayToolSpec {
   readonly risk: ToolRisk
   readonly surfaces: readonly UnifiedToolSurface[]
   readonly vaultOwned?: boolean
+  /**
+   * True for structured UI render tools whose envelopes are already validated
+   * and bounded by `tool-registry.ts` and must never be mid-JSON truncated by
+   * the 64 KiB text-output cap.
+   */
+  readonly uiRender?: boolean
 }
 
 export interface UnifiedToolSpec extends PiRuntimeToolSpec {
@@ -103,9 +109,14 @@ const PATH_SCHEMA: JsonSchema = {
 
 /**
  * Hand-written surface-safe specifications for `tool-gateway` and `secret-vault` tools bridged into
- * `PiAgentRuntimeHost`. UI-only legacy render tools (`tuff_render_*`) and duplicate MCP client
- * proxy tools (`tuff_mcp_*`) are excluded by construction: Pi workspace uses OpenUI and native
- * `mcp.listTools` / `mcp.call` governance.
+ * `PiAgentRuntimeHost`.
+ *
+ * - Interactive UI render tools (`tuff_render_sandbox_ui`, `tuff_render_ui`, `tuff_render_form`,
+ *   `tuff_render_chart`) are exposed ONLY on interactive UI surfaces (`home-ui`, `workspace`),
+ *   NEVER on `headless` runs, UI-less subagents, or external MCP clients (`mcp-host-tools.ts`).
+ * - Legacy `tuff_render_widget` and duplicate MCP client proxy tools (`tuff_mcp_*`) remain
+ *   excluded by construction: Pi workspace uses Track A/B Intelligence UI and native
+ *   `mcp.listTools` / `mcp.call` governance.
  */
 export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
   {
@@ -114,7 +125,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       "Search this machine's indexed files via CoreBox search. Returns matching file names and absolute paths.",
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -130,7 +141,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Read a UTF-8 text file from this machine by absolute path. Refuses directories, binary files, sensitive credential paths, and files over 256 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,7 +156,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Create a new UTF-8 text file on this machine. Never overwrites an existing file; maximum 1 MiB.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -161,7 +172,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Open a file or folder in the system default application. Always asks the user first.',
     risk: 'execute',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -171,12 +182,196 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     }
   },
   {
+    name: 'tuff_render_ui',
+    label: 'Tuff: render intelligent UI',
+    description:
+      'Render a declarative native OpenUI / Intelligence UI component tree (dashboards, KPIs, comparisons, cards, metrics) inline in the interactive conversation.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Title of the UI card or dashboard' },
+        spec: {
+          type: 'string',
+          description: 'OpenUI Lang DSL specification defining the component tree'
+        }
+      },
+      required: ['spec']
+    }
+  },
+  {
+    name: 'tuff_render_sandbox_ui',
+    label: 'Tuff: render sandboxed interactive UI',
+    description:
+      'Render a bespoke interactive HTML/CSS/JS UI inside an isolated opaque-origin sandbox ' +
+      '(calculators, simulations, interactive algorithms, custom SVG/Canvas diagrams). ' +
+      'Emit fields in exact streaming order: title, initialHeight, placeholderMessages, css, ' +
+      'html, jsFunctions, jsExpressions.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Concise sentence-case title for the interactive surface'
+        },
+        initialHeight: {
+          type: 'number',
+          description:
+            'Estimated rendered height in pixels (e.g. 240-560) to reserve layout space before render'
+        },
+        placeholderMessages: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '2-4 short status strings cycled while the UI streams in'
+        },
+        css: {
+          type: 'string',
+          description:
+            'Complete CSS stylesheet upfront using semantic theme tokens (no <style> tags, no 100vh/height:100% on html/body)'
+        },
+        html: {
+          type: 'string',
+          description:
+            'Body fragment HTML markup only (no <!DOCTYPE>, <html>, <head>, <style>, or <script> tags)'
+        },
+        jsFunctions: {
+          type: 'string',
+          description: 'Named JavaScript function declarations executed in classic global scope'
+        },
+        jsExpressions: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Short synchronous initialization statements executed sequentially (wire interactivity with addEventListener; no top-level await or DOMContentLoaded)'
+        },
+        mode: {
+          type: 'string',
+          enum: ['inline', 'canvas'],
+          description: 'Presentation mode: inline (default) or expanded canvas pane'
+        },
+        description: {
+          type: 'string',
+          description: 'Optional short summary of what the interactive surface does'
+        }
+      },
+      required: ['html']
+    }
+  },
+  {
+    name: 'tuff_render_form',
+    label: 'Tuff: render form',
+    description:
+      'Show an interactive form in the conversation to collect structured input. Answers arrive later as the user message.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Form title' },
+        description: { type: 'string', description: 'One line describing what the form is for' },
+        submitLabel: { type: 'string', description: 'Label for the submit button' },
+        fields: {
+          type: 'array',
+          description: 'Up to 20 fields; every key must be unique',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: 'Identifier the answer comes back under' },
+              label: { type: 'string', description: 'Caption shown above the field' },
+              type: {
+                type: 'string',
+                description: 'text | textarea | number | select | checkbox'
+              },
+              options: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Choices; required for select, ignored otherwise'
+              },
+              required: { type: 'boolean', description: 'Blocks submission while empty' },
+              placeholder: { type: 'string', description: 'Hint shown in the empty field' },
+              default: {
+                type: 'string',
+                description:
+                  'Pre-filled value matching the field type (string; digits for number, "true" or "false" for checkbox)'
+              }
+            },
+            required: ['key', 'label', 'type']
+          }
+        }
+      },
+      required: ['fields']
+    }
+  },
+  {
+    name: 'tuff_render_chart',
+    label: 'Tuff: render chart',
+    description:
+      'Render a declarative chart (bar, line, area, pie, doughnut, scatter, radar, funnel, gauge, heatmap) inline in the conversation.',
+    risk: 'read',
+    surfaces: ['home-ui', 'workspace'],
+    uiRender: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: [
+            'bar',
+            'line',
+            'area',
+            'pie',
+            'doughnut',
+            'scatter',
+            'radar',
+            'funnel',
+            'gauge',
+            'heatmap'
+          ],
+          description: 'Chart type'
+        },
+        title: { type: 'string', description: 'Chart title' },
+        labels: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Category labels (1-200 entries)'
+        },
+        series: {
+          type: 'array',
+          description: 'One or more numeric data series aligned with labels',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Series legend label' },
+              values: {
+                type: 'array',
+                items: { type: 'number' },
+                description: 'Numeric values matching labels length'
+              }
+            },
+            required: ['values']
+          }
+        },
+        xLabel: { type: 'string', description: 'Optional X-axis caption' },
+        yLabel: { type: 'string', description: 'Optional Y-axis caption' },
+        stacked: { type: 'boolean', description: 'Stack bar/area series' },
+        showValues: { type: 'boolean', description: 'Display numeric values on marks' }
+      },
+      required: ['type', 'labels', 'series']
+    }
+  },
+  {
     name: 'tuff_list_features',
     label: 'Tuff: list plugin features',
     description:
       'List the features exposed by installed Tuff plugins as tab-separated plugin/feature/title/opens_ui/description rows.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {}
@@ -188,7 +383,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Invoke one feature exposed by an installed Tuff plugin using plugin and feature IDs from tuff_list_features.',
     risk: 'execute',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -205,7 +400,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Read an active imported or linked skill by ID. Accepts IDs only and never arbitrary paths.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -220,7 +415,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'List live (or all) herdr-core terminal sessions and connected remote machines, including address, machine, cwd, foreground process, and OSC 7501 status.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -241,7 +436,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Read the current screen text and optional scrollback history from a herdr-core terminal session (local or remote). Output is truncated at 64 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -263,7 +458,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Read a UTF-8 text file via herdr-core on the local machine or a connected remote machine. Output is truncated at 64 KiB.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -282,7 +477,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Paste text and submit Enter in a live herdr-core terminal session. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -309,7 +504,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Atomically write UTF-8 text content to a file via herdr-core locally or on a connected remote machine. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -327,7 +522,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Apply atomic exact-match search/replace edits to a UTF-8 text file via herdr-core. Always asks the user every time.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -356,7 +551,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Launch a new persistent terminal or agent template via herdr-core locally or on a connected remote machine. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -383,7 +578,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Execute a non-interactive one-shot command via herdr-core locally or on a connected remote machine. Output is truncated at 64 KiB. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -410,7 +605,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Control a herdr-core terminal session: interrupt, kill, rm, keep-on, or keep-off. Always asks the user every time.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     inputSchema: {
       type: 'object',
       properties: {
@@ -431,7 +626,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'List registered logical secret key names, labels, sensitivity tiers, and approval policies in Tuff Secret Vault. Strictly zero-plaintext.',
     risk: 'read',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -444,7 +639,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Check whether 1-8 logical secret keys are ready in Tuff Secret Vault. Missing keys open a dedicated secure prompt on the desktop; never returns plaintext.',
     risk: 'write',
-    surfaces: ['workspace'],
+    surfaces: ['home-ui', 'workspace'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -471,7 +666,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Execute a command directly (shell: false) with authorized Tuff Secret Vault keys injected into child environment variables. Returns stream-redacted bounded output, never plaintext secrets.',
     risk: 'execute',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -498,7 +693,7 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
     description:
       'Atomically write bound Tuff Secret Vault keys into a workspace-contained, .gitignore-covered .env file. Never returns secret values.',
     risk: 'write',
-    surfaces: ['workspace', 'headless'],
+    surfaces: ['home-ui', 'workspace', 'headless'],
     vaultOwned: true,
     inputSchema: {
       type: 'object',
@@ -922,7 +1117,9 @@ export class UnifiedToolCatalog {
       return {
         success: true,
         isError: false,
-        output: this.truncate(result.output)
+        // Structured UI render envelopes are already validated and bounded by
+        // `tool-registry.ts`; slicing them at 64 KiB would corrupt JSON.
+        output: spec.uiRender ? result.output : this.truncate(result.output)
       }
     } catch (error) {
       const projection = projectToolError(error)

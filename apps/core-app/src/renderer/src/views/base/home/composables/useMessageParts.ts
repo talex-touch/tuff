@@ -1,11 +1,21 @@
 import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
+import type { SandboxUiSpec } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
-import type { OpenUIAction, TxAiSegment, TxAiWorkingLabels } from '@talex-touch/intelligence-uikit'
+import type {
+  OpenUIAction,
+  TxAiSandboxUiLabels,
+  TxAiSegment,
+  TxAiWorkingLabels
+} from '@talex-touch/intelligence-uikit'
 import {
   describeToolCallError,
   rollThinkingVerb,
   toMessageSegments
 } from '@talex-touch/intelligence-uikit/utils'
+import {
+  isAllowedExternalUrl,
+  SANDBOX_UI_MAX_PROMPT_CHARS
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
@@ -123,6 +133,45 @@ export function useMessageParts(options: MessagePartsOptions) {
       const text = action.params?.text
       if (typeof text === 'string') void navigator.clipboard.writeText(text).catch(() => {})
     }
+  }
+
+  /**
+   * Typed host bridge callbacks for `TxAiSandboxUI` (`tuff_render_sandbox_ui`).
+   * Routes prompts through `options.submit` (returning its Promise and preserving any unsent
+   * composer draft), external links exclusively through `options.openExternal` after strict
+   * `http:`/`https:` validation, and clipboard copies through `navigator.clipboard`.
+   */
+  async function handleSandboxUiSendPrompt(text: string): Promise<void> {
+    const trimmed = typeof text === 'string' ? text.trim() : ''
+    if (!trimmed || trimmed.length > SANDBOX_UI_MAX_PROMPT_CHARS) {
+      throw new Error('Prompt text must be non-empty and within the allowed length.')
+    }
+    try {
+      await options.submit(trimmed, undefined)
+    } catch (error) {
+      options.onSubmitError(error)
+      throw error
+    }
+  }
+
+  function handleSandboxUiOpenLink(url: string): void {
+    if (!isAllowedExternalUrl(url)) return
+    void options.openExternal(url.trim()).catch(() => {})
+  }
+
+  async function handleSandboxUiCopy(text: string): Promise<void> {
+    if (typeof text !== 'string') return
+    await navigator.clipboard.writeText(text)
+  }
+
+  function handleSandboxUiAskFix(payload: { error: string; spec: SandboxUiSpec }): void {
+    const title = payload.spec.title?.trim() || t('home.sandboxUi.untitled')
+    const error = (payload.error || t('home.sandboxUi.errorTitle')).trim().slice(0, 600)
+    const prompt = t('home.sandboxUi.askFixPrompt', { title, error }).slice(
+      0,
+      SANDBOX_UI_MAX_PROMPT_CHARS
+    )
+    void options.submit(prompt, undefined).catch(options.onSubmitError)
   }
 
   /**
@@ -248,6 +297,44 @@ export function useMessageParts(options: MessagePartsOptions) {
     },
     blockedLabel: (directive: string) => t('home.widget.blocked', { directive })
   }))
+  const sandboxUiLabels = computed<TxAiSandboxUiLabels>(() => ({
+    aiGenerated: t('home.sandboxUi.aiGenerated'),
+    untitled: t('home.sandboxUi.untitled'),
+    statusPlaceholder: t('home.sandboxUi.statusPlaceholder'),
+    statusStreaming: t('home.sandboxUi.statusStreaming'),
+    statusLoading: t('home.sandboxUi.statusLoading'),
+    statusSandboxed: t('home.sandboxUi.statusSandboxed'),
+    statusBlocked: t('home.sandboxUi.statusBlocked'),
+    statusTimedOut: t('home.sandboxUi.statusTimedOut'),
+    statusError: t('home.sandboxUi.statusError'),
+    buildingPlaceholder: t('home.sandboxUi.buildingPlaceholder'),
+    streamingPreview: t('home.sandboxUi.streamingPreview'),
+    expand: t('home.sandboxUi.expand'),
+    collapse: t('home.sandboxUi.collapse'),
+    close: t('home.sandboxUi.close'),
+    zoomIn: t('home.sandboxUi.zoomIn'),
+    zoomOut: t('home.sandboxUi.zoomOut'),
+    zoomReset: t('home.sandboxUi.zoomReset'),
+    reload: t('home.sandboxUi.reload'),
+    viewSource: t('home.sandboxUi.viewSource'),
+    viewRendered: t('home.sandboxUi.viewRendered'),
+    exportHtml: t('home.sandboxUi.exportHtml'),
+    copiedHtml: t('home.sandboxUi.copiedHtml'),
+    tabHtml: t('home.sandboxUi.tabHtml'),
+    tabCss: t('home.sandboxUi.tabCss'),
+    tabJs: t('home.sandboxUi.tabJs'),
+    tabStandalone: t('home.sandboxUi.tabStandalone'),
+    copyCode: t('home.sandboxUi.copyCode'),
+    copiedCode: t('home.sandboxUi.copiedCode'),
+    errorTitle: t('home.sandboxUi.errorTitle'),
+    blockedTitle: t('home.sandboxUi.blockedTitle'),
+    timedOutTitle: t('home.sandboxUi.timedOutTitle'),
+    timedOutMessage: t('home.sandboxUi.timedOutMessage'),
+    noRuntimeTitle: t('home.sandboxUi.noRuntimeTitle'),
+    noRuntimeMessage: t('home.sandboxUi.noRuntimeMessage'),
+    askFix: t('home.sandboxUi.askFix'),
+    inspectSource: t('home.sandboxUi.inspectSource')
+  }))
   const footerLabels = computed(() => ({
     copy: t('home.copy'),
     copied: t('home.copied'),
@@ -262,6 +349,7 @@ export function useMessageParts(options: MessagePartsOptions) {
     chartProps,
     formProps,
     widgetProps,
+    sandboxUiLabels,
     footerLabels,
     thinkingVerbFor,
     segmentsOf,
@@ -269,6 +357,10 @@ export function useMessageParts(options: MessagePartsOptions) {
     formDrafts,
     submitForm,
     handleOpenUIAction,
+    handleSandboxUiSendPrompt,
+    handleSandboxUiOpenLink,
+    handleSandboxUiCopy,
+    handleSandboxUiAskFix,
     showToolPayload,
     payloadFor,
     payloadJson,

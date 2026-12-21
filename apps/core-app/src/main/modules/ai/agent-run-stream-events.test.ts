@@ -90,6 +90,131 @@ describe('createAgentRunStreamMapper', () => {
     })
   })
 
+  it('forwards toolcall_start and toolcall_delta to tool-start and tool-input-delta without duplicating tool-start on tool_execution_start', () => {
+    const mapper = createAgentRunStreamMapper('agent.run', identity)
+    const run = (type: string, payload: Record<string, unknown>) =>
+      mapper.map({ runId: 'run_1', type, payload })
+
+    const startEvents = run('message_update', {
+      assistantMessageEvent: {
+        type: 'toolcall_start',
+        contentIndex: 1,
+        // Mirrors Pi worker's single-element `started.content` array for contentIndex > 0.
+        partial: {
+          content: [
+            {
+              type: 'toolCall',
+              id: 'call_ui_1',
+              name: 'tuff_render_sandbox_ui',
+              arguments: {}
+            }
+          ]
+        }
+      }
+    })
+    expect(startEvents).toEqual([
+      {
+        type: 'part',
+        capabilityId: 'agent.run',
+        partEvent: { kind: 'tool-start', callId: 'call_ui_1', name: 'tuff_render_sandbox_ui' }
+      }
+    ])
+
+    const delta1 = run('message_update', {
+      assistantMessageEvent: {
+        type: 'toolcall_delta',
+        contentIndex: 1,
+        delta: '{"title":"Orbit",'
+      }
+    })
+    const delta2 = run('message_update', {
+      assistantMessageEvent: {
+        type: 'toolcall_delta',
+        contentIndex: 1,
+        delta: '"html":"<canvas></canvas>"}'
+      }
+    })
+    expect(delta1.map((event) => event.partEvent)).toEqual([
+      { kind: 'tool-input-delta', callId: 'call_ui_1', delta: '{"title":"Orbit",' }
+    ])
+    expect(delta2.map((event) => event.partEvent)).toEqual([
+      { kind: 'tool-input-delta', callId: 'call_ui_1', delta: '"html":"<canvas></canvas>"}' }
+    ])
+
+    expect(
+      run('message_update', {
+        assistantMessageEvent: { type: 'toolcall_end', contentIndex: 1 }
+      })
+    ).toEqual([])
+
+    // tool_execution_start emits only tool-input-end since tool-start already streamed.
+    const execStart = run('tool_execution_start', {
+      toolCallId: 'call_ui_1',
+      toolName: 'tuff_render_sandbox_ui',
+      args: { title: 'Orbit', html: '<canvas></canvas>' }
+    })
+    expect(execStart.map((event) => event.partEvent)).toEqual([
+      {
+        kind: 'tool-input-end',
+        callId: 'call_ui_1',
+        input: { title: 'Orbit', html: '<canvas></canvas>' }
+      }
+    ])
+
+    const execEnd = run('tool_execution_end', {
+      toolCallId: 'call_ui_1',
+      toolName: 'tuff_render_sandbox_ui',
+      result: {
+        content: [
+          {
+            type: 'text',
+            text: 'tuff:sandbox-ui:{"title":"Orbit","html":"<canvas></canvas>"}'
+          }
+        ]
+      },
+      isError: false
+    })
+    expect(execEnd.map((event) => event.partEvent)).toEqual([
+      {
+        kind: 'tool-result',
+        callId: 'call_ui_1',
+        name: 'tuff_render_sandbox_ui',
+        output: 'tuff:sandbox-ui:{"title":"Orbit","html":"<canvas></canvas>"}',
+        isError: false
+      }
+    ])
+  })
+
+  it('forwards flat toolcall_start and toolcall_delta events directly', () => {
+    const mapper = createAgentRunStreamMapper('agent.run', identity)
+    expect(
+      mapper.map({
+        runId: 'run_2',
+        type: 'toolcall_start',
+        payload: { contentIndex: 0, toolCallId: 'flat_1', toolName: 'tuff_render_sandbox_ui' }
+      })
+    ).toEqual([
+      {
+        type: 'part',
+        capabilityId: 'agent.run',
+        partEvent: { kind: 'tool-start', callId: 'flat_1', name: 'tuff_render_sandbox_ui' }
+      }
+    ])
+    expect(
+      mapper.map({
+        runId: 'run_2',
+        type: 'toolcall_delta',
+        payload: { contentIndex: 0, delta: '{"html":"<div/>"}' }
+      })
+    ).toEqual([
+      {
+        type: 'part',
+        capabilityId: 'agent.run',
+        partEvent: { kind: 'tool-input-delta', callId: 'flat_1', delta: '{"html":"<div/>"}' }
+      }
+    ])
+  })
+
   it('ignores events that carry no usable payload', () => {
     const mapper = createAgentRunStreamMapper('agent.run', identity)
     expect(mapper.map({ runId: 'r', type: 'message_update', payload: {} })).toEqual([])

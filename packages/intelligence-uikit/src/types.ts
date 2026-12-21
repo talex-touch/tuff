@@ -1,5 +1,7 @@
 import type { Ref } from 'vue'
+import type { SandboxUiBridgeHandlers, SandboxUiRuntimeFactory } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
+import type { TxAiSandboxUiLabels, TxAiSandboxUiProps } from './components/intelligence-ui/types'
 
 import type {
   AiAttachment,
@@ -670,7 +672,15 @@ export interface TxAiAssistantTurnProps {
   openuiLabels?: Record<string, string>
   /** Host lookup for OpenUI `SearchImage`; resolve a query to an image URL, or null. */
   resolveOpenuiImage?: (query: string) => Promise<string | null>
+  /** Host runtime factory for `tuff_render_sandbox_ui` surfaces. */
+  sandboxUiRuntime?: SandboxUiRuntimeFactory | null
+  /** Optional host bridge callbacks returning promises for `TxAiSandboxUI`. */
+  sandboxUiHandlers?: SandboxUiBridgeHandlers
+  /** Localized wording overrides for `TxAiSandboxUI`. */
+  sandboxUiLabels?: TxAiSandboxUiLabels
 }
+
+export type { TxAiSandboxUiLabels, TxAiSandboxUiProps }
 
 export function toTuffexChatMessage(
   message: TxAiMessageModel,

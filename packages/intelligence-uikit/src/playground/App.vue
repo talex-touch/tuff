@@ -86,6 +86,7 @@ const {
       <nav class="uikit-mockup__routes" aria-label="Additional playgrounds">
         <a href="/turn">Turn playground</a>
         <a href="/openui">OpenUI playground</a>
+        <a href="/sandbox-ui">Sandbox UI playground</a>
       </nav>
 
       <TxAiAgentBadge

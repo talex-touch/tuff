@@ -3,6 +3,8 @@ import type { ConversationMessage } from './useHomeConversation'
 import {
   CHART_RESULT_PREFIX,
   FORM_RESULT_PREFIX,
+  SANDBOX_UI_RESULT_PREFIX,
+  UI_RESULT_PREFIX,
   WIDGET_RESULT_PREFIX
 } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 
@@ -44,8 +46,11 @@ export interface PreviewArtifact {
 
 export interface PreviewWidget {
   id: string
-  /** `sandbox` is a widget the model wrote itself, run in an isolated frame. */
-  kind: 'chart' | 'form' | 'sandbox'
+  /**
+   * `sandbox` is a legacy widget (`tuff_render_widget`), `openui` is a native OpenUI tool card
+   * (`tuff_render_ui`), and `sandbox-ui` is a TuffIntelligenceUI sandboxed view (`tuff_render_sandbox_ui`).
+   */
+  kind: 'chart' | 'form' | 'sandbox' | 'openui' | 'sandbox-ui'
   title?: string
   messageIndex: number
 }
@@ -218,6 +223,24 @@ function collectWidget(tool: AiToolCallPart, messageIndex: number, into: Preview
       id: tool.id,
       kind: 'sandbox',
       title: readSpecTitle(output, WIDGET_RESULT_PREFIX),
+      messageIndex
+    })
+    return
+  }
+  if (output.startsWith(UI_RESULT_PREFIX)) {
+    into.push({
+      id: tool.id,
+      kind: 'openui',
+      title: readSpecTitle(output, UI_RESULT_PREFIX) ?? readArg(tool, 'title'),
+      messageIndex
+    })
+    return
+  }
+  if (output.startsWith(SANDBOX_UI_RESULT_PREFIX)) {
+    into.push({
+      id: tool.id,
+      kind: 'sandbox-ui',
+      title: readSpecTitle(output, SANDBOX_UI_RESULT_PREFIX) ?? readArg(tool, 'title'),
       messageIndex
     })
   }

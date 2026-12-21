@@ -14,12 +14,14 @@ import { INTELLIGENCE_HOME_SURFACE } from '@talex-touch/utils/types/intelligence
 import {
   buildTdsDirectedDesignPrompt,
   openUIPrompt,
+  sandboxUiPrompt,
   shouldInjectTdsDesignPrompt
 } from '@talex-touch/intelligence-uikit/openui-prompt'
 import { createLogger } from '../../utils/logger'
 import { aiImportedConfigRuntime } from './ai-imported-config-runtime'
 
 const HOME_OPENUI_PROMPT = openUIPrompt()
+const HOME_SANDBOX_UI_PROMPT = sandboxUiPrompt()
 const homeInjectionLog = createLogger('Intelligence').child('HomeInjection')
 
 function resolveHomeTdsDesignPrompt(
@@ -127,12 +129,12 @@ export async function applyHomeConversationInjection(
   const tdsDesignPrompt = includeTdsDesignPrompt
     ? resolveHomeTdsDesignPrompt(latestUserText, options)
     : ''
-  const injection = [skillsInjection, HOME_OPENUI_PROMPT, tdsDesignPrompt]
+  const injection = [skillsInjection, HOME_OPENUI_PROMPT, HOME_SANDBOX_UI_PROMPT, tdsDesignPrompt]
     .filter(Boolean)
     .join('\n\n')
 
   homeInjectionLog.info(
-    `Injected ${injection.length} chars of Home skills/rules and OpenUI context (${HOME_OPENUI_PROMPT.length} OpenUI chars${tdsDesignPrompt ? `, ${tdsDesignPrompt.length} TDS design chars` : ''})`
+    `Injected ${injection.length} chars of Home skills/rules and Intelligence UI context (${HOME_OPENUI_PROMPT.length} OpenUI chars, ${HOME_SANDBOX_UI_PROMPT.length} SandboxUI chars${tdsDesignPrompt ? `, ${tdsDesignPrompt.length} TDS design chars` : ''})`
   )
   // Leading, so a system part the caller supplied itself still reads as the more specific
   // instruction. Providers that take a single system prompt (the pi CLI) concatenate the system

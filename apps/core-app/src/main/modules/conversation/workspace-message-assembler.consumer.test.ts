@@ -1,7 +1,12 @@
 import type { AiMessagePart } from '@talex-touch/tuffex-ai/ai-elements'
 import type { StoredConversationMessage } from './conversation-store'
+import {
+  formatSandboxUiEnvelope,
+  parseSandboxUiEnvelope,
+  SANDBOX_UI_RESULT_PREFIX
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WorkspaceMessageAssembler } from './workspace-message-assembler'
+import { UI_PART_TEXT_LIMIT, WorkspaceMessageAssembler } from './workspace-message-assembler'
 
 // Keep the real runtime sanitizer. Only its unused Electron/tool/network host boundaries are
 // isolated, using the neighboring runtime-host test convention; no module registry escapes a file.
@@ -683,5 +688,194 @@ describe('WorkspaceMessageAssembler durable consumer output', () => {
     )
     expect(settledTool).toMatchObject({ status: 'done', output: 'chunk a\nchunk b\n' })
     expect((settledTool as { logs?: string }).logs).toBeUndefined()
+  })
+
+  it('preserves >8 KiB and >16 KiB UI render payloads across streaming logs, input, and settled output while capping non-UI CLI output at 8 KiB', () => {
+    const htmlPayload = `<section>${'<div class="cell">42</div>'.repeat(900)}</section>`
+    expect(Buffer.byteLength(htmlPayload, 'utf8')).toBeGreaterThan(20 * 1024)
+
+    const spec = {
+      title: 'Large Interactive Matrix',
+      initialHeight: 420,
+      css: '.cell { padding: 4px; }',
+      html: htmlPayload
+    }
+    const serializedArgs = JSON.stringify(spec)
+    const envelope = formatSandboxUiEnvelope(spec)
+
+    // 1. Streaming tool-input-delta (> 16 KiB) stays intact in snapshot logs.
+    assembler.part({ kind: 'tool-start', callId: 'ui-1', name: 'tuff_render_sandbox_ui' })
+    assembler.part({
+      kind: 'tool-input-delta',
+      callId: 'ui-1',
+      delta: serializedArgs.slice(0, 12_000)
+    })
+    assembler.part({
+      kind: 'tool-input-delta',
+      callId: 'ui-1',
+      delta: serializedArgs.slice(12_000)
+    })
+    const streamingTool = persisted().meta.parts.find(
+      (part) => part.type === 'tool-call' && part.id === 'ui-1'
+    )
+    expect(streamingTool?.type).toBe('tool-call')
+    if (streamingTool?.type === 'tool-call') {
+      expect(streamingTool.logs).toBe(serializedArgs)
+      expect(streamingTool.logs?.endsWith('\n[truncated]')).toBe(false)
+    }
+
+    // 2. Settled input & output (> 20 KiB) remain uncorrupted valid JSON.
+    assembler.part({ kind: 'tool-input-end', callId: 'ui-1', input: spec })
+    assembler.part({
+      kind: 'tool-result',
+      callId: 'ui-1',
+      name: 'tuff_render_sandbox_ui',
+      output: envelope,
+      isError: false
+    })
+
+    // 3. Non-UI CLI output > 8 KiB is still capped at 8 KiB with explicit truncation notice.
+    const cliText = 'stdout line\n'.repeat(1500)
+    assembler.part({ kind: 'tool-start', callId: 'cli-1', name: 'bash' })
+    assembler.part({
+      kind: 'tool-result',
+      callId: 'cli-1',
+      name: 'bash',
+      output: cliText,
+      isError: false
+    })
+
+    const savedParts = persisted().meta.parts
+    const uiTool = savedParts.find((part) => part.type === 'tool-call' && part.id === 'ui-1')
+    const cliTool = savedParts.find((part) => part.type === 'tool-call' && part.id === 'cli-1')
+    if (uiTool?.type !== 'tool-call' || cliTool?.type !== 'tool-call') {
+      throw new Error('Expected tool-call parts')
+    }
+
+    expect(JSON.parse(uiTool.input!)).toEqual(spec)
+    expect(uiTool.output).toBe(envelope)
+    expect(parseSandboxUiEnvelope(uiTool.output!)).toEqual(spec)
+
+    expect(cliTool.output?.endsWith('\n[truncated]')).toBe(true)
+    expect(Buffer.byteLength(cliTool.output!, 'utf8')).toBeLessThanOrEqual(8192)
+  })
+
+  it('never corrupts JSON when a UI envelope or UI input exceeds UI_PART_TEXT_LIMIT', () => {
+    const oversizedHtml = `<main>${'z'.repeat(UI_PART_TEXT_LIMIT + 1024)}</main>`
+    const oversizedEnvelope = `${SANDBOX_UI_RESULT_PREFIX}${JSON.stringify({ html: oversizedHtml })}`
+
+    assembler.part({ kind: 'tool-start', callId: 'ui-big', name: 'tuff_render_sandbox_ui' })
+    assembler.part({
+      kind: 'tool-input-end',
+      callId: 'ui-big',
+      input: { html: oversizedHtml }
+    })
+    assembler.part({
+      kind: 'tool-result',
+      callId: 'ui-big',
+      name: 'tuff_render_sandbox_ui',
+      output: oversizedEnvelope,
+      isError: false
+    })
+
+    const uiTool = persisted().meta.parts.find(
+      (part) => part.type === 'tool-call' && part.id === 'ui-big'
+    )
+    if (uiTool?.type !== 'tool-call') throw new Error('Expected tool-call part')
+
+    // Input falls back to valid bounded JSON metadata rather than sliced JSON.
+    expect(() => JSON.parse(uiTool.input!)).not.toThrow()
+    expect(JSON.parse(uiTool.input!)).toMatchObject({ truncated: true })
+    // Output transitions cleanly to a bounded error instead of emitting half-sliced JSON.
+    expect(uiTool.status).toBe('error')
+    expect(uiTool.output).toBeUndefined()
+    expect(uiTool.error).toContain('UI_PAYLOAD_TOO_LARGE')
+  })
+
+  it('preserves StreamSecretRedactor scrubbing on both >8 KiB UI envelopes (without breaking JSON) and non-UI outputs', () => {
+    const secret = 'sk_live_"quote\\slash_secret_987654321'
+    const baseMessage: StoredConversationMessage = {
+      id: 'assistant-sec',
+      role: 'assistant',
+      content: '',
+      status: 'streaming',
+      seq: 2,
+      createdAt: 1,
+      meta: { conversationId: 'thread-sec' }
+    }
+    const redactingAssembler = new WorkspaceMessageAssembler(baseMessage, 'turn-sec', {
+      secrets: [secret]
+    })
+
+    const htmlWithSecret = `<div data-pad="${'p'.repeat(12 * 1024)}">leaked=${secret}</div>`
+    const envelope = formatSandboxUiEnvelope({
+      title: 'Secret Test UI',
+      html: htmlWithSecret
+    })
+
+    redactingAssembler.part({
+      kind: 'tool-start',
+      callId: 'ui-sec',
+      name: 'tuff_render_sandbox_ui'
+    })
+    // Split secret across two streaming deltas to verify cross-chunk redaction.
+    const rawDelta = JSON.stringify({ title: 'Secret Test UI', html: htmlWithSecret })
+    const splitAt = rawDelta.indexOf('slash_secret')
+    redactingAssembler.part({
+      kind: 'tool-input-delta',
+      callId: 'ui-sec',
+      delta: rawDelta.slice(0, splitAt)
+    })
+    redactingAssembler.part({
+      kind: 'tool-input-delta',
+      callId: 'ui-sec',
+      delta: rawDelta.slice(splitAt)
+    })
+    const duringStream = JSON.parse(JSON.stringify(redactingAssembler.snapshot())) as {
+      meta: { parts: AiMessagePart[] }
+    }
+    const streamingUi = duringStream.meta.parts[0]
+    if (streamingUi?.type !== 'tool-call') throw new Error('Expected tool-call part')
+    expect(streamingUi.logs).not.toContain('987654321')
+    expect(streamingUi.logs).toContain('[REDACTED]')
+
+    redactingAssembler.part({
+      kind: 'tool-result',
+      callId: 'ui-sec',
+      name: 'tuff_render_sandbox_ui',
+      output: envelope,
+      isError: false
+    })
+
+    redactingAssembler.part({ kind: 'tool-start', callId: 'cli-sec', name: 'bash' })
+    redactingAssembler.part({
+      kind: 'tool-result',
+      callId: 'cli-sec',
+      name: 'bash',
+      output: `prefix ${secret} ${'x'.repeat(10 * 1024)}`,
+      isError: false
+    })
+
+    const saved = JSON.parse(JSON.stringify(redactingAssembler.snapshot())) as {
+      meta: { parts: AiMessagePart[] }
+    }
+    const uiPart = saved.meta.parts.find((p) => p.type === 'tool-call' && p.id === 'ui-sec')
+    const cliPart = saved.meta.parts.find((p) => p.type === 'tool-call' && p.id === 'cli-sec')
+    if (uiPart?.type !== 'tool-call' || cliPart?.type !== 'tool-call') {
+      throw new Error('Expected tool-call parts')
+    }
+
+    expect(uiPart.output).not.toContain('987654321')
+    expect(uiPart.output).toContain('[REDACTED]')
+    // JSON structure remains valid and parseable via parseSandboxUiEnvelope!
+    const parsedUi = parseSandboxUiEnvelope(uiPart.output!)
+    expect(parsedUi).not.toBeNull()
+    expect(parsedUi?.html).toContain('leaked=[REDACTED]')
+    expect(parsedUi?.html.length).toBeGreaterThan(12 * 1024)
+
+    expect(cliPart.output).not.toContain('987654321')
+    expect(cliPart.output).toContain('[REDACTED]')
+    expect(cliPart.output?.endsWith('\n[truncated]')).toBe(true)
+    expect(Buffer.byteLength(cliPart.output!, 'utf8')).toBeLessThanOrEqual(8192)
   })
 })

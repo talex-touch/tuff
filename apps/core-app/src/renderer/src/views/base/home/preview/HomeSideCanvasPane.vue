@@ -24,7 +24,15 @@ import type { TdsThemePack } from '~/modules/tds-theme'
 import type { InMemoryCanvasSession } from './canvas-session-cache'
 import { TxPopover } from '@talex-touch/tuffex/popover'
 import { isElectronRenderer } from '@talex-touch/utils/env'
+import {
+  parseSandboxUiEnvelope,
+  SANDBOX_UI_RESULT_PREFIX
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  buildSideCanvasSandboxHtml,
+  captureHostThemeSnapshot
+} from '~/modules/intelligence-ui-sandbox'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import {
@@ -278,6 +286,40 @@ function collectConversationFrames(messages: ConversationMessage[]): ExtractedFe
         artifactNamesById,
         collected
       )
+    }
+
+    for (const part of message.parts ?? []) {
+      if (
+        part.type !== 'tool-call' ||
+        part.status !== 'done' ||
+        typeof part.output !== 'string' ||
+        !part.output.startsWith(SANDBOX_UI_RESULT_PREFIX)
+      ) {
+        continue
+      }
+      const spec = parseSandboxUiEnvelope(part.output)
+      if (!spec) continue
+      const source = buildSideCanvasSandboxHtml(spec, captureHostThemeSnapshot())
+      const title =
+        spec.title?.trim() ||
+        (() => {
+          kindCounters.html += 1
+          return t('home.sidePanel.canvasHtmlFrameFallback', { index: kindCounters.html })
+        })()
+      const inferred =
+        spec.mode === 'canvas'
+          ? { deviceId: 'desktop-hd', showShell: true }
+          : inferDevicePresetForHtml(title, source)
+      collected.push({
+        id: `${message.id}:sandbox-ui:${part.id}`,
+        title,
+        kind: 'html',
+        source,
+        deviceId: inferred.deviceId,
+        showShell: inferred.showShell,
+        ...(spec.initialHeight !== undefined ? { height: spec.initialHeight } : {}),
+        sourceRef: `message:${message.id}`
+      })
     }
   }
 

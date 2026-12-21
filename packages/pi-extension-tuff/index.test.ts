@@ -222,6 +222,68 @@ describe('conversation widget tools', () => {
     expect(form.description).toContain('never assume what was filled')
     expect(form.description).toContain('do not re-render the same form')
   })
+
+  it('registers tuff_render_sandbox_ui with the OIU 6-field ordered schema and keeps existing UI tools intact', async () => {
+    const tools = await loadTools()
+    const names = tools.map(tool => tool.name)
+    expect(names).toEqual(
+      expect.arrayContaining([
+        'tuff_render_ui',
+        'tuff_render_sandbox_ui',
+        'tuff_render_widget',
+        'tuff_render_form',
+      ]),
+    )
+
+    const sandboxTool = tools.find(tool => tool.name === 'tuff_render_sandbox_ui')!
+    expect(sandboxTool.execute).toHaveLength(2)
+    expect(sandboxTool.parameters.required).toEqual(['html'])
+    expect(Object.keys(sandboxTool.parameters.properties ?? {})).toEqual([
+      'title',
+      'initialHeight',
+      'placeholderMessages',
+      'css',
+      'html',
+      'jsFunctions',
+      'jsExpressions',
+      'mode',
+      'description',
+    ])
+    expect(
+      (sandboxTool.parameters.properties?.mode as { enum?: string[] } | undefined)?.enum,
+    ).toEqual(['inline', 'canvas'])
+  })
+
+  it('forwards tuff_render_sandbox_ui (toolCallId, params) verbatim to the gateway', async () => {
+    const envelope = 'tuff:sandbox-ui:{"title":"Calc","html":"<main>42</main>"}'
+    const fetchMock = vi.fn(async () => gatewayResponse({ output: envelope, isError: false }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const sandboxTool = (await loadTools()).find(tool => tool.name === 'tuff_render_sandbox_ui')!
+    const params = {
+      title: 'Calc',
+      initialHeight: 320,
+      placeholderMessages: ['Preparing layout...'],
+      css: '.calc { display: grid; }',
+      html: '<main class="calc">42</main>',
+      jsFunctions: 'function init() {}',
+      jsExpressions: ['init()'],
+      mode: 'inline',
+      description: 'Interactive calculator',
+    }
+    const result = await sandboxTool.execute('call-sandbox-1', params) as ToolResultBlock
+
+    expect(result).toEqual({
+      content: [{ type: 'text', text: envelope }],
+      isError: false,
+    })
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({
+      tool: 'tuff_render_sandbox_ui',
+      callId: 'call-sandbox-1',
+      args: params,
+    })
+  })
 })
 
 describe('plugin feature tools', () => {

@@ -20,6 +20,7 @@ import type {
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { buildSandboxedFrameSrcdoc } from '~/components/tds-canvas/canvas-geometry'
 
 enableAutoUnmount(afterEach)
 
@@ -1665,6 +1666,83 @@ describe('HomeSideCanvasPane', () => {
       autoWrapper.unmount()
     } finally {
       vi.useRealTimers()
+    }
+  })
+
+  it('extracts settled tuff_render_sandbox_ui tool outputs as Side Canvas frames compatible with blob script rewriting and script-src blob: CSP', async () => {
+    const messages: ConversationMessage[] = [
+      {
+        id: 'assistant-sandbox-ui',
+        role: 'assistant',
+        content: '',
+        status: 'complete',
+        parts: [
+          {
+            type: 'tool-call',
+            id: 'call-sandbox-1',
+            name: 'tuff_render_sandbox_ui',
+            status: 'done',
+            output: `tuff:sandbox-ui:${JSON.stringify({
+              title: 'Orbital Mechanics Sandbox',
+              initialHeight: 420,
+              css: '.orbit { color: var(--primary); }',
+              html: '<div class="orbit">Sun + Earth</div>',
+              jsFunctions: 'function initOrbit() { window.__orbitReady = true; }',
+              jsExpressions: ['initOrbit();'],
+              mode: 'canvas'
+            })}`
+          }
+        ]
+      }
+    ]
+
+    const wrapper = mount(HomeSideCanvasPane, {
+      props: {
+        messages,
+        conversationId: 'conv-sandbox-ui-canvas',
+        active: true
+      }
+    })
+    await flushPromises()
+
+    const canvas = wrapper.findComponent(TdsDesignCanvasStub)
+    const frames = canvas.props('frames') as TdsCanvasFrame[]
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({
+      id: 'assistant-sandbox-ui:sandbox-ui:call-sandbox-1',
+      title: 'Orbital Mechanics Sandbox',
+      kind: 'html',
+      deviceId: 'desktop-hd',
+      height: 420,
+      sourceRef: 'message:assistant-sandbox-ui'
+    })
+    expect(frames[0]?.source).toContain('Sun + Earth')
+    expect(frames[0]?.source).toContain('script-src blob:')
+    expect(frames[0]?.source).not.toMatch(/script-src[^;"]*'unsafe-inline'/)
+
+    // Verify end-to-end compatibility with TdsDesignCanvas's `buildSandboxedFrameSrcdoc(..., { rewriteInlineScripts: true })`
+    let seq = 0
+    const createdBlobs: string[] = []
+    const outerDoc = buildSandboxedFrameSrcdoc(frames[0]!.source, 'html', '', {
+      rewriteInlineScripts: true,
+      createScriptBlobUrl: () => {
+        const url = `blob:app://tuff/canvas-script-${++seq}`
+        createdBlobs.push(url)
+        return url
+      }
+    })
+    const outerParsed = new DOMParser().parseFromString(outerDoc, 'text/html')
+    const innerSrcdoc = outerParsed.querySelector('iframe')?.getAttribute('srcdoc') ?? ''
+    expect(innerSrcdoc).toContain('script-src blob:')
+    expect(innerSrcdoc).not.toMatch(/script-src[^;"]*'unsafe-inline'/)
+
+    const innerParsed = new DOMParser().parseFromString(innerSrcdoc, 'text/html')
+    const innerScripts = [...innerParsed.querySelectorAll('script')]
+    expect(innerScripts.length).toBeGreaterThanOrEqual(2)
+    expect(createdBlobs.length).toBe(innerScripts.length)
+    for (const scriptEl of innerScripts) {
+      expect(scriptEl.getAttribute('src')).toMatch(/^blob:app:\/\/tuff\/canvas-script-\d+$/)
+      expect(scriptEl.textContent).toBe('')
     }
   })
 })

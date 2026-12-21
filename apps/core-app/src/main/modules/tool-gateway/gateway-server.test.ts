@@ -219,6 +219,40 @@ describe('tool gateway', () => {
     expect(audits.map((event) => event.phase)).toEqual(['call', 'decision', 'result'])
   })
 
+  it('accepts >256 KiB tool payloads up to the 1 MiB ceiling and rejects oversized bodies cleanly', async () => {
+    const execute = vi.fn(async (args: Record<string, unknown>) => ({
+      output: `len:${String(args.html ?? '').length}`,
+      isError: false
+    }))
+    handle = await startToolGateway({
+      tools: new Map([
+        ['tuff_render_sandbox_ui', echoTool({ name: 'tuff_render_sandbox_ui', execute })]
+      ]),
+      confirm: async () => ({ approved: true, remember: false })
+    })
+
+    const escapedMaxHtml = `<pre>${'\\'.repeat(512 * 1024 - 11)}</pre>`
+    const ok = await invoke(handle, {
+      tool: 'tuff_render_sandbox_ui',
+      args: { html: escapedMaxHtml }
+    })
+    expect(ok).toMatchObject({
+      status: 200,
+      json: { isError: false, output: `len:${escapedMaxHtml.length}` }
+    })
+
+    const oversizedHtml = 'x'.repeat(1536 * 1024 + 1024)
+    const rejected = await invoke(handle, {
+      tool: 'tuff_render_sandbox_ui',
+      args: { html: oversizedHtml }
+    })
+    expect(rejected).toMatchObject({
+      status: 200,
+      json: { isError: true, code: 'TOOL_INPUT_INVALID' }
+    })
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
   it('answers a denial to the model instead of failing the request', async () => {
     const execute = vi.fn(async () => ({ output: 'ran', isError: false }))
     handle = await startToolGateway({

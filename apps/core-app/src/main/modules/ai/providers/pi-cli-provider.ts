@@ -66,6 +66,7 @@ import {
   CODEX_CLI_ORIGIN,
   CODEX_CLI_PROFILE_ID,
   CODEX_CLI_PROVIDER_ID,
+  createPiCliLineParserState,
   CURSOR_CLI_ORIGIN,
   CURSOR_CLI_PROFILE_ID,
   CURSOR_CLI_PROVIDER_ID,
@@ -172,6 +173,7 @@ type PiCliRuntimeOptions = IntelligenceInvokeOptions & {
  */
 function createPiLineParser(): (line: string) => CliLineEvent | null {
   let protocolChecked = false
+  const parserState = createPiCliLineParserState()
   return (line) => {
     if (!protocolChecked) {
       const protocolVersion = readPiSessionProtocolVersion(line)
@@ -187,7 +189,7 @@ function createPiLineParser(): (line: string) => CliLineEvent | null {
         }
       }
     }
-    return parsePiCliLine(line)
+    return parsePiCliLine(line, parserState)
   }
 }
 

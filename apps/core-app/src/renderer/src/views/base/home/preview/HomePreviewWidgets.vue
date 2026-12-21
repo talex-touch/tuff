@@ -23,13 +23,17 @@ const { t } = useI18n()
 const KIND_ICON: Record<PreviewWidget['kind'], string> = {
   chart: 'i-ri-line-chart-line',
   form: 'i-ri-survey-line',
-  sandbox: 'i-ri-sparkling-2-line'
+  sandbox: 'i-ri-sparkling-2-line',
+  openui: 'i-ri-layout-grid-line',
+  'sandbox-ui': 'i-ri-window-2-line'
 }
 
 const KIND_LABEL: Record<PreviewWidget['kind'], string> = {
   chart: 'home.preview.chart',
   form: 'home.preview.form',
-  sandbox: 'home.preview.sandboxWidget'
+  sandbox: 'home.preview.sandboxWidget',
+  openui: 'home.preview.openUi',
+  'sandbox-ui': 'home.preview.sandboxUi'
 }
 </script>
 

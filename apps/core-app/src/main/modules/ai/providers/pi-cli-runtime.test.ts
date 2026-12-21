@@ -17,6 +17,7 @@ import {
   CLI_PROFILE_PROVIDER_MAP,
   CODEX_CLI_PROFILE_ID,
   CODEX_CLI_PROVIDER_ID,
+  createPiCliStreamLineParser,
   CURSOR_CLI_ORIGIN,
   CURSOR_CLI_PROFILE_ID,
   CURSOR_CLI_PROVIDER_ID,
@@ -155,8 +156,13 @@ describe('buildPiPrompt', () => {
     const prompt = buildPiPrompt([{ role: 'user', content: 'hi' }], { toolsGranted: true })
     expect(prompt.systemPrompt).not.toContain('no tools')
     expect(prompt.systemPrompt).toContain('tuff_render_')
+    expect(prompt.systemPrompt).toContain('tuff_render_sandbox_ui')
+    expect(prompt.systemPrompt).toContain('SANDBOXED UI GENERATION ORDER')
     // The announce-then-render contract the widget UX depends on.
     expect(prompt.systemPrompt).toContain('Announce')
+
+    const toolless = buildPiPrompt([{ role: 'user', content: 'hi' }], { toolsGranted: false })
+    expect(toolless.systemPrompt).not.toContain('tuff_render_sandbox_ui')
   })
 
   it('renders prior turns with role labels because pi cannot take assistant turns as arguments', () => {
@@ -477,6 +483,122 @@ describe('parsePiCliLine part events (shapes from a live pi 0.83 run)', () => {
           toolCall: { type: 'toolCall', name: 'read' }
         })
       )
+    ).toBeNull()
+  })
+
+  it('streams tool-start and tool-input-delta via stateful contentIndex correlation without duplicating tool-start at toolcall_end', () => {
+    const parseLine = createPiCliStreamLineParser()
+
+    const startLine = JSON.stringify({
+      type: 'message_update',
+      assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0 },
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'call_sandbox_1',
+            name: 'tuff_render_sandbox_ui',
+            arguments: {}
+          }
+        ]
+      }
+    })
+    expect(parseLine(startLine)).toEqual({
+      partEvent: {
+        kind: 'tool-start',
+        callId: 'call_sandbox_1',
+        name: 'tuff_render_sandbox_ui'
+      }
+    })
+
+    // Subsequent toolcall_delta carries only contentIndex + delta on the wire.
+    expect(
+      parseLine(update({ type: 'toolcall_delta', contentIndex: 0, delta: '{"title":"Calc",' }))
+    ).toEqual({
+      partEvent: {
+        kind: 'tool-input-delta',
+        callId: 'call_sandbox_1',
+        delta: '{"title":"Calc",'
+      }
+    })
+    expect(
+      parseLine(update({ type: 'toolcall_delta', contentIndex: 0, delta: '"html":"<p>42</p>"}' }))
+    ).toEqual({
+      partEvent: {
+        kind: 'tool-input-delta',
+        callId: 'call_sandbox_1',
+        delta: '"html":"<p>42</p>"}'
+      }
+    })
+
+    // toolcall_end emits only tool-input-end because tool-start was already sent.
+    expect(
+      parseLine(
+        update({
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: {
+            type: 'toolCall',
+            id: 'call_sandbox_1',
+            name: 'tuff_render_sandbox_ui',
+            arguments: { title: 'Calc', html: '<p>42</p>' }
+          }
+        })
+      )
+    ).toEqual({
+      partEvent: {
+        kind: 'tool-input-end',
+        callId: 'call_sandbox_1',
+        input: { title: 'Calc', html: '<p>42</p>' }
+      }
+    })
+  })
+
+  it('tracks parallel toolcall contentIndexes independently and clears them on retry/new message', () => {
+    const parseLine = createPiCliStreamLineParser()
+
+    expect(
+      parseLine(
+        update({
+          type: 'toolcall_start',
+          contentIndex: 0,
+          partial: { content: [{ type: 'toolCall', id: 'c0', name: 'tuff_render_sandbox_ui' }] }
+        })
+      )
+    ).toEqual({
+      partEvent: { kind: 'tool-start', callId: 'c0', name: 'tuff_render_sandbox_ui' }
+    })
+    expect(
+      parseLine(
+        update({
+          type: 'toolcall_start',
+          contentIndex: 1,
+          partial: { content: [{ type: 'toolCall', id: 'c1', name: 'tuff_search_files' }] }
+        })
+      )
+    ).toEqual({
+      partEvent: { kind: 'tool-start', callId: 'c1', name: 'tuff_search_files' }
+    })
+    expect(
+      parseLine(update({ type: 'toolcall_delta', contentIndex: 1, delta: '{"query":"a"}' }))
+    ).toEqual({
+      partEvent: { kind: 'tool-input-delta', callId: 'c1', delta: '{"query":"a"}' }
+    })
+    expect(
+      parseLine(update({ type: 'toolcall_delta', contentIndex: 0, delta: '{"html":"<b/>"}' }))
+    ).toEqual({
+      partEvent: { kind: 'tool-input-delta', callId: 'c0', delta: '{"html":"<b/>"}' }
+    })
+
+    // Retry resets the map so stale contentIndexes do not bleed into the next attempt.
+    expect(
+      parseLine('{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":100}')
+    ).toMatchObject({
+      partEvent: { kind: 'text-reset' }
+    })
+    expect(
+      parseLine(update({ type: 'toolcall_delta', contentIndex: 0, delta: '{"stale":true}' }))
     ).toBeNull()
   })
 })
