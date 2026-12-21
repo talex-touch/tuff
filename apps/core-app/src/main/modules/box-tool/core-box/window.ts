@@ -84,6 +84,7 @@ export class WindowManager {
   private readonly pluginViewController = new PluginViewController({
     headerHeight: COREBOX_HEADER_HEIGHT,
     getCurrentWindow: () => this.current,
+    getCurrentBounds: (browserWindow) => this.boundsController.getCurrentBounds(browserWindow),
     getTransport: () => this.getTransport(),
     getAppSettingConfig: () => this.getAppSettingConfig(),
     applyThemeToView: (view) => this.themeController.applyToView(view),
@@ -96,7 +97,9 @@ export class WindowManager {
     defaultWidth: COREBOX_WIDTH,
     minHeight: COREBOX_MIN_HEIGHT,
     animationRetargetTolerance: COREBOX_ANIMATION_RETARGET_TOLERANCE,
-    syncOverlayBounds: () => metaOverlayManager.updateBounds()
+    syncOverlayBounds: () => metaOverlayManager.updateBounds(),
+    syncPluginViewBounds: (browserWindow, bounds) =>
+      this.pluginViewController.resizeToWindow(browserWindow, bounds)
   })
 
   private readonly focusPolicy = new CoreBoxFocusPolicy()
@@ -535,8 +538,15 @@ export class WindowManager {
     // app the user was in, and every later query answers "Touch".
     captureForegroundAppSnapshot()
     this.focusPolicy.clearPendingBlurHide()
-    this.boundsController.stopAnimation()
-    this.updatePosition(window, targetScreen)
+    // Preserve any in-flight resize animation on an already-visible window (e.g. enterUIMode()
+    // calling expand() followed by trigger(true) -> show()); hidden windows still snap immediately
+    // inside boundsController.updatePosition().
+    const effectiveScreen =
+      targetScreen ??
+      (!triggeredByShortcut && window.window.isVisible() && this.boundsController.isAnimating()
+        ? this.getDisplayForWindow(window)
+        : undefined)
+    this.updatePosition(window, effectiveScreen)
 
     const shouldFocus =
       triggeredByShortcut || coreBoxManager.isUIMode || this.pluginViewController.hasView()

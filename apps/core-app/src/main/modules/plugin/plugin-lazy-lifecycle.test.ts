@@ -265,6 +265,7 @@ describe('TouchPlugin lazy dormant activation, dynamic feature cache, idle hiber
     expect(plugin.status).toBe(PluginStatus.ENABLED)
     expect(plugin.runtimeState).toBe('hibernated')
     expect(stopActivation).toHaveBeenCalledTimes(1)
+    expect(viewCacheReleaseMock).toHaveBeenCalledWith('touch-intelligence')
     expect(plugin.getFeature('custom-ai-1')).not.toBeNull()
     expect(runtimeStates).toEqual(['warming', 'running', 'hibernated'])
 

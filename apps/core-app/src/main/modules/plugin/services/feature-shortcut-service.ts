@@ -178,6 +178,17 @@ export async function triggerFeatureShortcut(id: string): Promise<boolean> {
     coreBoxManager.syncActivationState?.([activation])
     coreBoxManager.trigger(true, { triggeredByShortcut: true })
     try {
+      if (typeof (plugin as TouchPlugin).ensureRuntimeActive === 'function') {
+        const ready = await (plugin as TouchPlugin).ensureRuntimeActive()
+        if (!ready) {
+          await coreBoxManager.searchEngine?.deactivateProviders?.()
+          coreBoxManager.syncActivationState?.(null)
+          featureShortcutLog.warn(
+            `Feature shortcut ignored, plugin runtime failed to activate: ${target.pluginName}`
+          )
+          return false
+        }
+      }
       const loaded = await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
       if (loaded === null) {
         await coreBoxManager.searchEngine?.deactivateProviders?.()

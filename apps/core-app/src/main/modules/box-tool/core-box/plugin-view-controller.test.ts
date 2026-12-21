@@ -100,6 +100,11 @@ const mocks = vi.hoisted(() => {
       nextWebContentsId = 100
       this.exitUIMode.mockClear()
       this.buildWebPreferences.mockClear()
+      this.createNavigationPolicy.mockReset()
+      this.createNavigationPolicy.mockResolvedValue({})
+      this.installNavigationPolicy.mockReset()
+      this.closePluginWebContents.mockClear()
+      this.ensureOverlayOnTop.mockClear()
       this.viewCacheGet.mockReset()
       this.viewCacheSet.mockClear()
       this.viewCacheRelease.mockClear()
@@ -114,6 +119,10 @@ const mocks = vi.hoisted(() => {
     },
     exitUIMode: vi.fn(),
     buildWebPreferences: vi.fn((...args: unknown[]) => ({ __opts: args[1] })),
+    createNavigationPolicy: vi.fn(async (..._args: unknown[]) => ({})),
+    installNavigationPolicy: vi.fn((..._args: unknown[]) => undefined),
+    closePluginWebContents: vi.fn((..._args: unknown[]) => undefined),
+    ensureOverlayOnTop: vi.fn((..._args: unknown[]) => undefined),
     viewCacheGet: vi.fn(),
     viewCacheSet: vi.fn(),
     viewCacheRelease: vi.fn(),
@@ -186,10 +195,12 @@ vi.mock('../item-sdk', () => ({
 
 vi.mock('../ports/plugin-host-port', () => ({
   buildBoxToolPluginViewWebPreferences: (...args: unknown[]) => mocks.buildWebPreferences(...args),
-  closeBoxToolPluginWebContents: vi.fn(),
-  createBoxToolPluginViewNavigationPolicy: vi.fn(async () => ({})),
+  closeBoxToolPluginWebContents: (...args: unknown[]) => mocks.closePluginWebContents(...args),
+  createBoxToolPluginViewNavigationPolicy: (...args: unknown[]) =>
+    mocks.createNavigationPolicy(...args),
   hasBoxToolPluginManager: vi.fn(() => true),
-  installBoxToolPluginViewNavigationPolicy: vi.fn(),
+  installBoxToolPluginViewNavigationPolicy: (...args: unknown[]) =>
+    mocks.installNavigationPolicy(...args),
   registerBoxToolPluginWebContents: vi.fn(() => 'token'),
   resolveBoxToolPluginInjections: vi.fn(() => null),
   resolveBoxToolPluginViewSecurityProfile: vi.fn(() => ({
@@ -209,7 +220,7 @@ vi.mock('./manager', () => ({
 
 vi.mock('./meta-overlay', () => ({
   metaOverlayManager: {
-    ensureOnTop: vi.fn()
+    ensureOnTop: (...args: unknown[]) => mocks.ensureOverlayOnTop(...args)
   }
 }))
 
@@ -499,6 +510,105 @@ describe('PluginViewController', () => {
       })
     )
 
+    controller.detach()
+  })
+
+  it('does not poison uiView when navigation policy installation throws, allowing recovery on retry', async () => {
+    const { controller, host } = createController()
+    const plugin = createPlugin('clipboard-history')
+    const feature = {
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+
+    mocks.installNavigationPolicy.mockImplementationOnce(() => {
+      throw new Error('Failed to register protocol: tfile')
+    })
+
+    await expect(
+      controller.attach('file:///plugins/clipboard-history/index.html', plugin, undefined, feature)
+    ).rejects.toThrow('Failed to register protocol: tfile')
+
+    expect(controller.hasView()).toBe(false)
+    expect(host.addChildView).not.toHaveBeenCalled()
+    expect(mocks.closePluginWebContents).toHaveBeenCalledTimes(1)
+
+    await controller.attach(
+      'file:///plugins/clipboard-history/index.html',
+      plugin,
+      undefined,
+      feature
+    )
+    expect(controller.hasView()).toBe(true)
+    expect(host.addChildView).toHaveBeenCalledTimes(1)
+    expect(mocks.createdViews.at(-1)?.webContents.loadURL).toHaveBeenCalledWith(
+      'file:///plugins/clipboard-history/index.html'
+    )
+    controller.detach()
+  })
+
+  it('ensures MetaOverlay stays on top on cache hit and aborts stale in-flight attach after detach', async () => {
+    const { controller, host } = createController()
+    const plugin = createPlugin('clipboard-history')
+    const feature = {
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+
+    const cachedView = mocks.makeView()
+    mocks.viewCacheGet.mockReturnValueOnce({
+      view: cachedView,
+      plugin,
+      feature,
+      url: 'file:///plugins/clipboard-history/index.html'
+    })
+
+    await controller.attach(
+      'file:///plugins/clipboard-history/index.html',
+      plugin,
+      undefined,
+      feature
+    )
+    expect(mocks.ensureOverlayOnTop).toHaveBeenCalledTimes(1)
+    controller.detach()
+
+    host.addChildView.mockClear()
+    const deferred = Promise.withResolvers<object>()
+    mocks.createNavigationPolicy.mockReturnValueOnce(deferred.promise)
+
+    const pendingAttach = controller.attach(
+      'file:///plugins/clipboard-history/index.html',
+      plugin,
+      undefined,
+      feature
+    )
+    controller.detach()
+    deferred.resolve({})
+    await pendingAttach
+
+    expect(controller.hasView()).toBe(false)
+    expect(host.addChildView).not.toHaveBeenCalled()
+  })
+
+  it('replaces the attached view when attaching a different plugin feature', async () => {
+    const { controller, host } = createController()
+    const pluginA = createPlugin('plugin-a')
+    const pluginB = createPlugin('plugin-b')
+    const featureA = {
+      id: 'a',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+    const featureB = {
+      id: 'b',
+      interaction: { type: 'webcontent', path: '/', showInput: true }
+    } as IPluginFeature
+
+    await controller.attach('file:///plugins/plugin-a/index.html', pluginA, undefined, featureA)
+    expect(controller.getAttachedPlugin()?.name).toBe('plugin-a')
+
+    await controller.attach('file:///plugins/plugin-b/index.html', pluginB, undefined, featureB)
+    expect(host.removeChildView).toHaveBeenCalledTimes(1)
+    expect(controller.getAttachedPlugin()?.name).toBe('plugin-b')
     controller.detach()
   })
 })

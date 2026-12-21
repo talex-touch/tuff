@@ -910,6 +910,15 @@ export class TouchPlugin implements ITouchPlugin {
         })
       },
       closeRetainedActivationResources: () => this.closeRetainedActivationResources(),
+      releaseCachedViews: () => {
+        try {
+          viewCacheManager.releasePlugin(this.name)
+        } catch (error: unknown) {
+          this.logger.warn('Failed to evict cached UI views during hibernate()', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+      },
       abortFeatureControllers: () => this.abortFeatureControllers(),
       activateIsolatedRuntime: (opts) => this.activateIsolatedRuntime(opts),
       logInfo: (message) => this.logger.info(message)
@@ -1245,6 +1254,13 @@ export class TouchPlugin implements ITouchPlugin {
     this.pluginLifecycle = null
     this.setRuntimeState('dormant')
     this.abortFeatureControllers()
+    try {
+      viewCacheManager.releasePlugin(this.name)
+    } catch (error: unknown) {
+      this.logger.warn('Failed to evict cached UI views after runtime crash', {
+        error: error instanceof Error ? error.message : String(error)
+      })
+    }
 
     if (this.status === PluginStatus.LOADING) return
     if (this.status !== PluginStatus.ENABLED && this.status !== PluginStatus.ACTIVE) return

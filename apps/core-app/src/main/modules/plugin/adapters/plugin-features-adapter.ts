@@ -890,9 +890,20 @@ export class PluginFeaturesAdapter implements ISearchProvider<ProviderContext> {
 
       try {
         if (typeof (plugin as TouchPlugin).ensureRuntimeActive === 'function') {
-          await (plugin as TouchPlugin).ensureRuntimeActive()
+          const ready = await (plugin as TouchPlugin).ensureRuntimeActive()
+          if (!ready) {
+            pluginFeaturesLog.warn(
+              `[PluginFeaturesAdapter] webcontent feature aborted, plugin runtime failed to activate: ${pluginName}`
+            )
+            this.engine.deactivateProvider(`${this.id}:${pluginName}`)
+            return null
+          }
         }
-        await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+        const loaded = await PluginViewLoader.loadPluginView(plugin as TouchPlugin, feature, query)
+        if (loaded === null) {
+          this.engine.deactivateProvider(`${this.id}:${pluginName}`)
+          return null
+        }
       } catch (error) {
         pluginFeaturesLog.error('[PluginFeaturesAdapter] webcontent feature execute failed:', error)
         this.engine.deactivateProvider(`${this.id}:${pluginName}`)

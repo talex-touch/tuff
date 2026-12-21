@@ -318,4 +318,38 @@ describe('feature-shortcut-service', () => {
       })
     ])
   })
+
+  it('wakes dormant webcontent plugins via ensureRuntimeActive before loading the view and rolls back if activation fails', async () => {
+    const feature = createFeature({
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/history', showInput: true }
+    })
+    const plugin = registerMockPlugin('clipboard-history', [feature]) as ITouchPlugin & {
+      ensureRuntimeActive: ReturnType<typeof vi.fn>
+    }
+    const callOrder: string[] = []
+    plugin.ensureRuntimeActive = vi.fn(async () => {
+      callOrder.push('ensureRuntimeActive')
+      return true
+    })
+    mocks.loadPluginView.mockImplementationOnce(async () => {
+      callOrder.push('loadPluginView')
+      return {}
+    })
+
+    const ok = await triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    expect(ok).toBe(true)
+    expect(callOrder).toEqual(['ensureRuntimeActive', 'loadPluginView'])
+
+    mocks.deactivateProviders.mockClear()
+    mocks.syncActivationState.mockClear()
+    mocks.loadPluginView.mockClear()
+    plugin.ensureRuntimeActive.mockResolvedValueOnce(false)
+
+    const failed = await triggerFeatureShortcut('feature.clipboard-history.clipboard-history')
+    expect(failed).toBe(false)
+    expect(mocks.loadPluginView).not.toHaveBeenCalled()
+    expect(mocks.deactivateProviders).toHaveBeenCalledTimes(1)
+    expect(mocks.syncActivationState).toHaveBeenLastCalledWith(null)
+  })
 })

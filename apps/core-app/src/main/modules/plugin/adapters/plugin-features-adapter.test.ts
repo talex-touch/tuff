@@ -1052,4 +1052,58 @@ describe('plugin feature command matching', () => {
       ;(pluginModule.pluginManager!.plugins as Map<string, ITouchPlugin>).clear()
     }
   })
+
+  it('aborts webcontent execution and deactivates provider when ensureRuntimeActive returns false', async () => {
+    const adapter = createAdapter()
+    const deactivateProvider = vi.fn()
+    const activateProviders = vi.fn()
+    adapter.attach({
+      activateProviders,
+      deactivateProvider,
+      getActivationState: vi.fn(() => null)
+    })
+
+    const webFeature = {
+      ...createFeature(),
+      id: 'clipboard-history',
+      interaction: { type: 'webcontent', path: '/', allowInput: true, showInput: true }
+    } as IPluginFeature
+    const ensureRuntimeActive = vi.fn(async () => false)
+    const plugin = {
+      ...createPlugin(),
+      name: 'clipboard-history',
+      displayName: 'Clipboard History',
+      status: PluginStatus.ENABLED,
+      issues: [],
+      getFeature: (id: string) => (id === 'clipboard-history' ? webFeature : null),
+      ensureRuntimeActive
+    } as unknown as ITouchPlugin
+    ;(pluginModule.pluginManager!.plugins as Map<string, ITouchPlugin>).set(plugin.name, plugin)
+    vi.mocked(PluginViewLoader.loadPluginView).mockClear()
+
+    try {
+      const result = await adapter.onExecute({
+        item: {
+          id: 'clipboard-history/clipboard-history',
+          source: { type: 'plugin', id: 'plugin-features', name: 'Clipboard History' },
+          kind: 'feature',
+          render: { mode: 'default', basic: { title: 'Clipboard History' } },
+          meta: { pluginName: 'clipboard-history', featureId: 'clipboard-history' }
+        },
+        searchResult: {
+          items: [],
+          duration: 1,
+          sources: [],
+          query: { text: '' }
+        }
+      })
+
+      expect(ensureRuntimeActive).toHaveBeenCalledTimes(1)
+      expect(PluginViewLoader.loadPluginView).not.toHaveBeenCalled()
+      expect(deactivateProvider).toHaveBeenCalledWith('plugin-features:clipboard-history')
+      expect(result).toBeNull()
+    } finally {
+      ;(pluginModule.pluginManager!.plugins as Map<string, ITouchPlugin>).clear()
+    }
+  })
 })

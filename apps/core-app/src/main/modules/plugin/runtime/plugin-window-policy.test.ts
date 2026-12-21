@@ -301,4 +301,112 @@ describe('plugin window policy', () => {
       })
     ).rejects.toMatchObject({ code: 'PLUGIN_WINDOW_REMOTE_URL_DENIED' })
   })
+
+  it('supports multiple concurrent views sharing one persistent plugin session without blocking or double-registering tfile', async () => {
+    const root = await createPluginRoot()
+    const entry = await fs.realpath(path.join(root, 'index.html'))
+    const assetA = path.join(root, 'a.js')
+    const assetB = path.join(root, 'b.js')
+    await fs.writeFile(assetA, 'export const a = 1')
+    await fs.writeFile(assetB, 'export const b = 2')
+
+    const policyA = await createPluginViewNavigationPolicy({
+      pluginRoot: root,
+      targetUrl: pathToFileURL(entry).href
+    })
+    const policyB = await createPluginViewNavigationPolicy({
+      pluginRoot: root,
+      targetUrl: pathToFileURL(entry).href
+    })
+
+    let protocolRegistered = false
+    const handle = vi.fn(() => {
+      if (protocolRegistered) {
+        throw new Error('Failed to register protocol: tfile')
+      }
+      protocolRegistered = true
+    })
+    const unhandle = vi.fn(() => {
+      protocolRegistered = false
+    })
+    const downloadListeners = new Set<(...args: unknown[]) => void>()
+    let beforeRequest:
+      | ((
+          details: { url: string; webContentsId?: number },
+          callback: (result: { cancel: boolean }) => void
+        ) => void)
+      | undefined
+    const sharedSession = {
+      protocol: { handle, unhandle },
+      on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+        if (event === 'will-download') downloadListeners.add(handler)
+      }),
+      removeListener: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+        if (event === 'will-download') downloadListeners.delete(handler)
+      }),
+      setPermissionCheckHandler: vi.fn(),
+      setPermissionRequestHandler: vi.fn(),
+      webRequest: {
+        onBeforeRequest: vi.fn((_filter: unknown, handler: typeof beforeRequest) => {
+          beforeRequest = handler
+        })
+      }
+    }
+
+    const createMockWebContents = (id: number) => {
+      const onceListeners = new Map<string, (...args: unknown[]) => void>()
+      return {
+        id,
+        on: vi.fn(),
+        once: vi.fn((event: string, handler: (...args: unknown[]) => void) =>
+          onceListeners.set(event, handler)
+        ),
+        setWindowOpenHandler: vi.fn(),
+        session: sharedSession,
+        emitOnce: (event: string) => onceListeners.get(event)?.()
+      }
+    }
+
+    const viewA = createMockWebContents(42)
+    const viewB = createMockWebContents(43)
+
+    installPluginViewNavigationPolicy(viewA as never, policyA)
+    expect(() => installPluginViewNavigationPolicy(viewB as never, policyB)).not.toThrow()
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect(downloadListeners.size).toBe(1)
+
+    const resultA = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetA).href, webContentsId: 42 }, resultA)
+    expect(resultA).toHaveBeenCalledWith({ cancel: false })
+
+    const resultB = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetB).href, webContentsId: 43 }, resultB)
+    expect(resultB).toHaveBeenCalledWith({ cancel: false })
+
+    const foreignResult = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetA).href, webContentsId: 99 }, foreignResult)
+    expect(foreignResult).toHaveBeenCalledWith({ cancel: true })
+
+    // Destroying viewA revokes viewA while keeping viewB and shared tfile/download guards active.
+    viewA.emitOnce('destroyed')
+    expect(unhandle).not.toHaveBeenCalled()
+    expect(downloadListeners.size).toBe(1)
+
+    const revokedA = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetA).href, webContentsId: 42 }, revokedA)
+    expect(revokedA).toHaveBeenCalledWith({ cancel: true })
+
+    const survivingB = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetB).href, webContentsId: 43 }, survivingB)
+    expect(survivingB).toHaveBeenCalledWith({ cancel: false })
+
+    // Destroying the last view on the session cleans up the shared protocol and download guard.
+    viewB.emitOnce('destroyed')
+    expect(unhandle).toHaveBeenCalledTimes(1)
+    expect(downloadListeners.size).toBe(0)
+
+    const revokedB = vi.fn()
+    beforeRequest?.({ url: pathToFileURL(assetB).href, webContentsId: 43 }, revokedB)
+    expect(revokedB).toHaveBeenCalledWith({ cancel: true })
+  })
 })

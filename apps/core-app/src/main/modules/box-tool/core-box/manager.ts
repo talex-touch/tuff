@@ -53,6 +53,7 @@ export class CoreBoxManager {
   private _isUIMode: boolean = false // Rename to private property
   private currentFeature: IPluginFeature | null = null
   private currentPluginName: string | null = null
+  private uiModeSessionId: number = 0
   private readonly pollingService = PollingService.getInstance()
   private readonly visibilityListeners = new Set<(visible: boolean) => void>()
 
@@ -277,15 +278,25 @@ export class CoreBoxManager {
     feature?: IPluginFeature,
     query?: TuffQueryBase
   ): void {
+    const sessionId = ++this.uiModeSessionId
     this._isUIMode = true
     this.currentFeature = feature || null
     this.currentPluginName = plugin?.name || null
     this.expand({ length: 10 })
-    windowManager.attachUIView(url, plugin, query, feature)
+    void Promise.resolve(windowManager.attachUIView(url, plugin, query, feature)).catch((error) => {
+      coreBoxManagerLog.error('Failed to attach UI view during enterUIMode', {
+        meta: { plugin: plugin?.name, featureId: feature?.id },
+        error
+      })
+      if (this._isUIMode && this.uiModeSessionId === sessionId) {
+        this.exitUIMode()
+      }
+    })
     this.trigger(true)
   }
 
   public exitUIMode(): void {
+    this.uiModeSessionId += 1
     const runtime = getCoreBoxRuntimeOrNull()
     if (runtime?.app.isQuitting === true) {
       this._isUIMode = false

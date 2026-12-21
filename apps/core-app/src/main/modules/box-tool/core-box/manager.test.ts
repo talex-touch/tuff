@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   hide: vi.fn(),
   shrink: vi.fn(),
   expand: vi.fn(),
+  attachUIView: vi.fn(),
+  detachUIView: vi.fn(),
   mainRuntime: null as null | {
     app: {
       window: {
@@ -108,8 +110,8 @@ vi.mock('./window', () => ({
     hide: mocks.hide,
     shrink: mocks.shrink,
     expand: mocks.expand,
-    attachUIView: vi.fn(),
-    detachUIView: vi.fn(),
+    attachUIView: mocks.attachUIView,
+    detachUIView: mocks.detachUIView,
     get current() {
       return mocks.currentWindow
     }
@@ -246,5 +248,22 @@ describe('CoreBoxManager polling pressure', () => {
     coreBoxManager.trigger(true)
 
     expect(mocks.show).toHaveBeenCalledWith(false, undefined, undefined)
+  })
+
+  it('rolls back UI mode cleanly if attachUIView rejects during enterUIMode', async () => {
+    mocks.attachUIView.mockRejectedValueOnce(new Error('attach failed'))
+    const { coreBoxManager } = await import('./manager')
+
+    coreBoxManager.enterUIMode('file:///plugins/clipboard-history/index.html', {
+      name: 'clipboard-history'
+    } as never)
+    expect(coreBoxManager.isUIMode).toBe(true)
+
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(coreBoxManager.isUIMode).toBe(false)
+    expect(mocks.detachUIView).toHaveBeenCalledTimes(1)
+    expect(mocks.shrink).toHaveBeenCalledTimes(1)
   })
 })

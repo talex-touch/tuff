@@ -211,4 +211,53 @@ describe('tfile preview grant consumption', () => {
     expect(okResponse.status).toBe(200)
     expect(await okResponse.text()).toBe('<svg></svg>')
   })
+
+  it('ref-counts concurrent registrations on the same shared session without double-handling', async () => {
+    const rootA = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tfile-shared-a-')))
+    const rootB = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'tfile-shared-b-')))
+    cleanup.push(() => fs.rm(rootA, { recursive: true, force: true }))
+    cleanup.push(() => fs.rm(rootB, { recursive: true, force: true }))
+
+    const fileA = path.join(rootA, 'a.txt')
+    const fileB = path.join(rootB, 'b.txt')
+    await fs.writeFile(fileA, 'alpha')
+    await fs.writeFile(fileB, 'beta')
+
+    let activeHandler: ((request: { url: string }) => Promise<Response>) | null = null
+    const handle = vi.fn(
+      (_scheme: string, callback: (request: { url: string }) => Promise<Response>) => {
+        if (activeHandler) {
+          throw new Error('Failed to register protocol: tfile')
+        }
+        activeHandler = callback
+      }
+    )
+    const unhandle = vi.fn(() => {
+      activeHandler = null
+    })
+    const sharedSession = { protocol: { handle, unhandle } } as unknown as Session
+
+    vi.mocked(net.fetch).mockImplementation(
+      async (fileUrl) => new Response(await fs.readFile(fileURLToPath(String(fileUrl))))
+    )
+
+    const releaseA = registerTfileProtocolForSession(sharedSession, [rootA])
+    const releaseB = registerTfileProtocolForSession(sharedSession, [rootB])
+    cleanup.push(() => {
+      releaseB()
+      releaseA()
+    })
+
+    expect(handle).toHaveBeenCalledTimes(1)
+    expect(unhandle).not.toHaveBeenCalled()
+    expect(await (await activeHandler!({ url: `tfile://${fileA}` })).text()).toBe('alpha')
+    expect(await (await activeHandler!({ url: `tfile://${fileB}` })).text()).toBe('beta')
+
+    releaseA()
+    expect(unhandle).not.toHaveBeenCalled()
+    expect(await (await activeHandler!({ url: `tfile://${fileB}` })).text()).toBe('beta')
+
+    releaseB()
+    expect(unhandle).toHaveBeenCalledTimes(1)
+  })
 })

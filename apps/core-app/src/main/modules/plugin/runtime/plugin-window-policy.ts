@@ -553,6 +553,14 @@ export function isPluginViewResourceAllowed(
   return Boolean(targetPath && isPathInside(policy.pluginRoot, targetPath))
 }
 
+interface PluginSessionPolicyRegistry {
+  policiesByWebContentsId: Map<number, PluginViewNavigationPolicy>
+  denyDownload: (event: Electron.Event) => void
+  releaseTfileProtocol: (() => void) | null
+}
+
+const pluginSessionPolicyRegistries = new WeakMap<Electron.Session, PluginSessionPolicyRegistry>()
+
 export function installPluginViewNavigationPolicy(
   webContents: Electron.WebContents,
   policy: PluginViewNavigationPolicy
@@ -575,25 +583,58 @@ export function installPluginViewNavigationPolicy(
   })
 
   const pluginSession = webContents.session
-  const releaseTfileProtocol =
-    typeof pluginSession.protocol?.handle === 'function'
-      ? registerTfileProtocolForSession(pluginSession)
-      : null
-  pluginSession.setPermissionCheckHandler(() => false)
-  pluginSession.setPermissionRequestHandler((_requestingWebContents, _permission, callback) => {
-    callback(false)
-  })
-  pluginSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-    const ownedRequest = details.webContentsId === ownerWebContentsId
-    callback({ cancel: !ownedRequest || !isPluginViewResourceAllowed(policy, details.url) })
-  })
-
-  const denyDownload = (event: Electron.Event): void => {
-    event.preventDefault()
+  let registry = pluginSessionPolicyRegistries.get(pluginSession)
+  if (!registry) {
+    const policiesByWebContentsId = new Map<number, PluginViewNavigationPolicy>()
+    const denyDownload = (event: Electron.Event): void => {
+      event.preventDefault()
+    }
+    let releaseTfileProtocol: (() => void) | null = null
+    try {
+      releaseTfileProtocol =
+        typeof pluginSession.protocol?.handle === 'function'
+          ? registerTfileProtocolForSession(pluginSession)
+          : null
+      pluginSession.setPermissionCheckHandler(() => false)
+      pluginSession.setPermissionRequestHandler((_requestingWebContents, _permission, callback) => {
+        callback(false)
+      })
+      pluginSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+        const ownerPolicy =
+          typeof details.webContentsId === 'number'
+            ? policiesByWebContentsId.get(details.webContentsId)
+            : undefined
+        callback({
+          cancel: !ownerPolicy || !isPluginViewResourceAllowed(ownerPolicy, details.url)
+        })
+      })
+      pluginSession.on('will-download', denyDownload)
+    } catch (error) {
+      releaseTfileProtocol?.()
+      throw error
+    }
+    registry = {
+      policiesByWebContentsId,
+      denyDownload,
+      releaseTfileProtocol
+    }
+    pluginSessionPolicyRegistries.set(pluginSession, registry)
   }
-  pluginSession.on('will-download', denyDownload)
+
+  registry.policiesByWebContentsId.set(ownerWebContentsId, policy)
+
   webContents.once('destroyed', () => {
-    releaseTfileProtocol?.()
-    pluginSession.removeListener('will-download', denyDownload)
+    const currentRegistry = pluginSessionPolicyRegistries.get(pluginSession)
+    if (!currentRegistry) return
+    if (currentRegistry.policiesByWebContentsId.get(ownerWebContentsId) === policy) {
+      currentRegistry.policiesByWebContentsId.delete(ownerWebContentsId)
+    }
+    if (currentRegistry.policiesByWebContentsId.size === 0) {
+      pluginSessionPolicyRegistries.delete(pluginSession)
+      currentRegistry.releaseTfileProtocol?.()
+      if (typeof pluginSession.removeListener === 'function') {
+        pluginSession.removeListener('will-download', currentRegistry.denyDownload)
+      }
+    }
   })
 }
