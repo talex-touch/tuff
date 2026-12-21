@@ -30,6 +30,12 @@ export type PetPose =
   | 'bathe'
   | 'shake'
   | 'box'
+  | 'error'
+  | 'alert'
+  | 'hacking'
+  | 'peeking'
+  | 'listening'
+  | 'speaking'
 
 const POSE_STATE: Record<PetPose, MikoState> = {
   idle: 'idle',
@@ -58,7 +64,13 @@ const POSE_STATE: Record<PetPose, MikoState> = {
   curious: 'curious',
   bathe: 'bathing',
   shake: 'idle',
-  box: 'box'
+  box: 'box',
+  error: 'error',
+  alert: 'alert',
+  hacking: 'hacking',
+  peeking: 'peeking',
+  listening: 'curious',
+  speaking: 'cheering'
 }
 
 export function stateFor(pose: PetPose): MikoState {
