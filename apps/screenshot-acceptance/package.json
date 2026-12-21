@@ -5,8 +5,9 @@
   "description": "Standalone launcher for the Tuff screenshot acceptance pipeline.",
   "main": "main.cjs",
   "scripts": {
-    "start": "electron .",
-    "dev": "electron ."
+    "start": "electron . --mode manual",
+    "dev": "electron . --mode manual",
+    "qa:headless": "node qa-runner.cjs --headless-qa"
   },
   "devDependencies": {
     "electron": "^43.8.13"
