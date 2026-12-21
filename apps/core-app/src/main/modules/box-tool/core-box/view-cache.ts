@@ -16,6 +16,8 @@ export interface RelinquishedCachedView {
   lastUsedAt: number
   usageCount: number
   webContentsId: number
+  activationKey?: string
+  activationGeneration?: number
 }
 
 interface CachedView extends RelinquishedCachedView {
@@ -109,6 +111,45 @@ export class ViewCacheManager {
     return useAliveWebContents(view)
   }
 
+  private readActivationSnapshot(plugin: TouchPlugin): {
+    activationKey?: string
+    activationGeneration?: number
+  } {
+    if (typeof plugin.getActivationIdentity !== 'function') {
+      return {}
+    }
+    const identity = plugin.getActivationIdentity()
+    if (!identity || typeof identity !== 'object') {
+      return {}
+    }
+    return {
+      activationKey: typeof identity.key === 'string' ? identity.key : undefined,
+      activationGeneration:
+        typeof identity.activationGeneration === 'number'
+          ? identity.activationGeneration
+          : undefined
+    }
+  }
+
+  private isActivationCurrent(cached: CachedView, plugin: TouchPlugin): boolean {
+    const current = this.readActivationSnapshot(plugin)
+    if (
+      cached.activationGeneration !== undefined &&
+      current.activationGeneration !== undefined &&
+      cached.activationGeneration !== current.activationGeneration
+    ) {
+      return false
+    }
+    if (
+      cached.activationKey !== undefined &&
+      current.activationKey !== undefined &&
+      cached.activationKey !== current.activationKey
+    ) {
+      return false
+    }
+    return true
+  }
+
   private isCachedAlive(cached: CachedView | null | undefined): boolean {
     if (!cached) return false
 
@@ -172,6 +213,12 @@ export class ViewCacheManager {
       return null
     }
 
+    if (!this.isActivationCurrent(cached, plugin)) {
+      log.debug(`Evicting cached view with stale activation identity: ${key}`)
+      this.removeEntry(key, { close: true })
+      return null
+    }
+
     cached.lastUsedAt = Date.now()
     cached.usageCount++
     log.debug(`Cache hit: ${key} (usage: ${cached.usageCount})`)
@@ -212,6 +259,7 @@ export class ViewCacheManager {
     }
 
     const dispose = this.attachLifecycle(key, webContents)
+    const activation = this.readActivationSnapshot(plugin)
 
     this.cache.set(key, {
       view,
@@ -221,6 +269,7 @@ export class ViewCacheManager {
       lastUsedAt: Date.now(),
       usageCount: 1,
       webContentsId: webContents.id,
+      ...activation,
       dispose
     })
 
@@ -252,7 +301,9 @@ export class ViewCacheManager {
       url: cached.url,
       lastUsedAt: cached.lastUsedAt,
       usageCount: cached.usageCount,
-      webContentsId: cached.webContentsId
+      webContentsId: cached.webContentsId,
+      activationKey: cached.activationKey,
+      activationGeneration: cached.activationGeneration
     }
     this.removeEntry(key, { close: false })
     log.debug(`Relinquished cached view without closing: ${key}`)

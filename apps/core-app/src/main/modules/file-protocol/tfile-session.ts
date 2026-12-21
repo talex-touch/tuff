@@ -127,105 +127,133 @@ export function configureTfileProtocolAdditionalAllowedRoots(roots: string[]): (
   return configureAdditionalAllowedLocalFileRoots(roots)
 }
 
+interface SessionTfileRegistrationState {
+  registrations: Map<symbol, string[]>
+}
+
+const sessionTfileRegistrations = new WeakMap<Electron.Session, SessionTfileRegistrationState>()
+
 export function registerTfileProtocolForSession(
   targetSession: Electron.Session,
   additionalAllowedRoots: string[] = []
 ): () => void {
-  const resolveAllowedRoots = (): string[] => [
-    ...getAllowedLocalFileRoots(),
-    ...getAdditionalAllowedLocalFileRoots(),
-    ...additionalAllowedRoots
-  ]
-  targetSession.protocol.handle(FILE_SCHEMA, async (request) => {
-    const extractedPath = extractAbsolutePath(request.url)
-    if (!extractedPath) {
-      fileProtocolLog.warn('Rejected non-canonical tfile URL', {
-        meta: { scheme: FILE_SCHEMA }
-      })
-      return new Response('Bad Request', { status: 400 })
+  const token = Symbol('tfile-session-registration')
+  const existing = sessionTfileRegistrations.get(targetSession)
+  if (existing) {
+    existing.registrations.set(token, additionalAllowedRoots)
+  } else {
+    const state: SessionTfileRegistrationState = {
+      registrations: new Map([[token, additionalAllowedRoots]])
     }
-    const filePath = normalizeDarwinUsersPath(extractedPath)
-    const normalizedPath = normalizeAbsolutePath(filePath)
-    let previewGrantAuthorized =
-      normalizedPath !== null && isTfilePreviewGrantAuthorized(request.url, normalizedPath)
-    if (previewGrantAuthorized && normalizedPath) {
-      try {
-        // A canonical grant must not start following a replacement file/directory symlink.
-        const stat = await fs.lstat(normalizedPath)
-        const canonical = normalizeAbsolutePath(await fs.realpath(normalizedPath))
-        previewGrantAuthorized =
-          stat.isFile() &&
-          canonical === normalizedPath &&
-          isTfilePreviewGrantAuthorized(request.url, normalizedPath)
-      } catch {
-        previewGrantAuthorized = false
+    const resolveAllowedRoots = (): string[] => {
+      const registeredRoots: string[] = []
+      for (const roots of state.registrations.values()) {
+        registeredRoots.push(...roots)
       }
+      return [
+        ...getAllowedLocalFileRoots(),
+        ...getAdditionalAllowedLocalFileRoots(),
+        ...registeredRoots
+      ]
     }
-    let targetPath = normalizedPath
-    let rootAuthorized = false
-    if (normalizedPath && !hasTfilePreviewGrant(request.url)) {
-      // Re-resolve allowed roots per request so plugins installed live after startup (e.g. via
-      // NPM Store) immediately have their `assets/` and `public/` directories servable without
-      // requiring an app restart.
-      const allowedRoots = resolveAllowedRoots()
-      if (isAllowedLocalFilePath(normalizedPath, allowedRoots)) {
-        const canonical =
-          typeof resolveCanonicalLocalFilePath === 'function'
-            ? await resolveCanonicalLocalFilePath(normalizedPath)
-            : { canonicalPath: normalizedPath, exists: false }
-        if (canonical) {
-          const canonicalRoots =
-            typeof canonicalizeLocalFileRoots === 'function'
-              ? await canonicalizeLocalFileRoots(allowedRoots)
-              : allowedRoots
-          if (isAllowedLocalFilePath(canonical.canonicalPath, canonicalRoots)) {
-            targetPath = canonical.canonicalPath
-            rootAuthorized = true
+    targetSession.protocol.handle(FILE_SCHEMA, async (request) => {
+      const extractedPath = extractAbsolutePath(request.url)
+      if (!extractedPath) {
+        fileProtocolLog.warn('Rejected non-canonical tfile URL', {
+          meta: { scheme: FILE_SCHEMA }
+        })
+        return new Response('Bad Request', { status: 400 })
+      }
+      const filePath = normalizeDarwinUsersPath(extractedPath)
+      const normalizedPath = normalizeAbsolutePath(filePath)
+      let previewGrantAuthorized =
+        normalizedPath !== null && isTfilePreviewGrantAuthorized(request.url, normalizedPath)
+      if (previewGrantAuthorized && normalizedPath) {
+        try {
+          // A canonical grant must not start following a replacement file/directory symlink.
+          const stat = await fs.lstat(normalizedPath)
+          const canonical = normalizeAbsolutePath(await fs.realpath(normalizedPath))
+          previewGrantAuthorized =
+            stat.isFile() &&
+            canonical === normalizedPath &&
+            isTfilePreviewGrantAuthorized(request.url, normalizedPath)
+        } catch {
+          previewGrantAuthorized = false
+        }
+      }
+      let targetPath = normalizedPath
+      let rootAuthorized = false
+      if (normalizedPath && !hasTfilePreviewGrant(request.url)) {
+        // Re-resolve allowed roots per request so plugins installed live after startup (e.g. via
+        // NPM Store) immediately have their `assets/` and `public/` directories servable without
+        // requiring an app restart.
+        const allowedRoots = resolveAllowedRoots()
+        if (isAllowedLocalFilePath(normalizedPath, allowedRoots)) {
+          const canonical =
+            typeof resolveCanonicalLocalFilePath === 'function'
+              ? await resolveCanonicalLocalFilePath(normalizedPath)
+              : { canonicalPath: normalizedPath, exists: false }
+          if (canonical) {
+            const canonicalRoots =
+              typeof canonicalizeLocalFileRoots === 'function'
+                ? await canonicalizeLocalFileRoots(allowedRoots)
+                : allowedRoots
+            if (isAllowedLocalFilePath(canonical.canonicalPath, canonicalRoots)) {
+              targetPath = canonical.canonicalPath
+              rootAuthorized = true
+            }
           }
         }
       }
-    }
-    if (
-      !targetPath ||
-      (hasTfilePreviewGrant(request.url) && !previewGrantAuthorized) ||
-      (!rootAuthorized && !previewGrantAuthorized)
-    ) {
-      if (shouldLogPathOnce(filePath)) {
-        fileProtocolLog.warn(`Blocked path: ${filePath}`)
+      if (
+        !targetPath ||
+        (hasTfilePreviewGrant(request.url) && !previewGrantAuthorized) ||
+        (!rootAuthorized && !previewGrantAuthorized)
+      ) {
+        if (shouldLogPathOnce(filePath)) {
+          fileProtocolLog.warn(`Blocked path: ${filePath}`)
+        }
+        return new Response('Forbidden', { status: 403 })
       }
-      return new Response('Forbidden', { status: 403 })
-    }
 
-    const fileUrl = url.pathToFileURL(targetPath).toString()
+      const fileUrl = url.pathToFileURL(targetPath).toString()
 
-    try {
-      const response = await net.fetch(fileUrl, { bypassCustomProtocolHandlers: true })
-      if (!previewGrantAuthorized || !isTfileReadbackGrant(request.url)) return response
-      const headers = new Headers(response.headers)
-      headers.set('Access-Control-Allow-Origin', '*')
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers
-      })
-    } catch (error) {
-      if (shouldLogPathOnce(targetPath)) {
-        fileProtocolLog.error('tfile request error', {
-          meta: {
-            filePath: targetPath,
-            fileUrl
-          },
-          error: error instanceof Error ? error.message : String(error)
+      try {
+        const response = await net.fetch(fileUrl, { bypassCustomProtocolHandlers: true })
+        if (!previewGrantAuthorized || !isTfileReadbackGrant(request.url)) return response
+        const headers = new Headers(response.headers)
+        headers.set('Access-Control-Allow-Origin', '*')
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers
         })
+      } catch (error) {
+        if (shouldLogPathOnce(targetPath)) {
+          fileProtocolLog.error('tfile request error', {
+            meta: {
+              filePath: targetPath,
+              fileUrl
+            },
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+        return new Response('File not found', { status: 404 })
       }
-      return new Response('File not found', { status: 404 })
-    }
-  })
+    })
+    sessionTfileRegistrations.set(targetSession, state)
+  }
 
   let released = false
   return () => {
     if (released) return
     released = true
-    targetSession.protocol.unhandle(FILE_SCHEMA)
+    const current = sessionTfileRegistrations.get(targetSession)
+    if (!current) return
+    current.registrations.delete(token)
+    if (current.registrations.size === 0) {
+      sessionTfileRegistrations.delete(targetSession)
+      targetSession.protocol.unhandle(FILE_SCHEMA)
+    }
   }
 }

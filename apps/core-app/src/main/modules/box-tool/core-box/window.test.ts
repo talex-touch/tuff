@@ -1248,4 +1248,80 @@ describe('WindowManager CoreBox compact bounds', () => {
       vi.useRealTimers()
     }
   })
+
+  it('preserves an in-flight animated expand when show() is called on a visible window and syncs attached plugin view bounds', () => {
+    vi.useFakeTimers()
+    try {
+      const manager = new WindowManager()
+      const currentBounds = { x: 600, y: 260, width: COREBOX_WIDTH, height: 116 }
+      const browserWindow = {
+        ...createHiddenCoreBoxWindow(),
+        isVisible: vi.fn(() => true),
+        getBounds: vi.fn(() => ({ ...currentBounds })),
+        getSize: vi.fn(() => [currentBounds.width, currentBounds.height]),
+        setBounds: vi.fn((next: typeof currentBounds) => {
+          Object.assign(currentBounds, next)
+        })
+      }
+      manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
+
+      const pluginViewController = Reflect.get(manager, 'pluginViewController') as {
+        resizeToWindow: (
+          win: Electron.BrowserWindow,
+          bounds?: Pick<Electron.Rectangle, 'width' | 'height'>
+        ) => void
+      }
+      const resizeSpy = vi.spyOn(pluginViewController, 'resizeToWindow')
+
+      mocks.getMainConfig.mockReturnValue({ animation: { coreBoxResize: true } })
+      manager.expand({ length: 10 }, true)
+      expect(manager.isResizing()).toBe(true)
+      expect(manager.getSettledHeight()).toBe(600)
+
+      // enterUIMode() calls trigger(true) -> windowManager.show(false) right after expand().
+      // This must NOT cancel the 600px expand animation or snap back to the pre-expand 116px height.
+      manager.show(false)
+      expect(manager.isResizing()).toBe(true)
+      expect(manager.getSettledHeight()).toBe(600)
+      expect(browserWindow.setBounds).not.toHaveBeenCalledWith(
+        expect.objectContaining({ height: 116 }),
+        false
+      )
+
+      vi.advanceTimersByTime(240)
+      expect(manager.isResizing()).toBe(false)
+      expect(manager.getSettledHeight()).toBe(600)
+      expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+        expect.objectContaining({ width: COREBOX_WIDTH, height: 600 }),
+        false
+      )
+      expect(browserWindow.setMinimumSize).toHaveBeenLastCalledWith(COREBOX_WIDTH, 600)
+      expect(resizeSpy).toHaveBeenLastCalledWith(
+        browserWindow,
+        expect.objectContaining({ width: COREBOX_WIDTH, height: 600 })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps expanded target height during hidden show() even when getSize() reports stale height', () => {
+    const manager = new WindowManager()
+    const browserWindow = createHiddenCoreBoxWindow()
+    browserWindow.getSize = vi.fn(() => [COREBOX_WIDTH, 116])
+    manager.windows = [{ window: browserWindow } as unknown as WindowManager['windows'][number]]
+
+    mocks.getMainConfig.mockReturnValue({ animation: { coreBoxResize: true } })
+    manager.expand({ length: 10 }, true)
+    expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: COREBOX_WIDTH, height: 600 }),
+      false
+    )
+
+    manager.show(true)
+    expect(browserWindow.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: COREBOX_WIDTH, height: 600 }),
+      false
+    )
+  })
 })

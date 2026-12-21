@@ -97,6 +97,38 @@ describe('ViewCacheManager ownership transfer', () => {
     expect(manager.get(plugin as never, feature as never)?.view).toBe(cachedView)
     expect(cachedView.webContents.close).not.toHaveBeenCalled()
   })
+
+  it('evicts and closes a cached view when plugin activation identity changes', () => {
+    let activation = {
+      name: 'clipboard-history',
+      pluginInstanceId: 'inst-1',
+      activationGeneration: 1,
+      key: 'key-1'
+    }
+    const versionedPlugin = {
+      name: 'clipboard-history',
+      getActivationIdentity: () => activation
+    }
+    const view = createView(205)
+
+    manager.set(
+      versionedPlugin as never,
+      view,
+      'file:///plugins/clipboard-history/index.html',
+      feature as never
+    )
+    expect(manager.get(versionedPlugin as never, feature as never)?.view).toBe(view)
+
+    activation = {
+      name: 'clipboard-history',
+      pluginInstanceId: 'inst-1',
+      activationGeneration: 2,
+      key: 'key-2'
+    }
+
+    expect(manager.get(versionedPlugin as never, feature as never)).toBeNull()
+    expect(view.webContents.close).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('ViewCacheManager capacity enforcement', () => {

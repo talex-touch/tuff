@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const {
   transportMock,
   coreBoxExitUIModeMock,
+  coreBoxState,
   viewCacheReleaseMock,
   boxItemClearMock,
   widgetReleaseMock
@@ -49,6 +50,10 @@ const {
       sendToPlugin: vi.fn(async () => undefined)
     },
     coreBoxExitUIModeMock: vi.fn(),
+    coreBoxState: {
+      isUIMode: false,
+      currentPluginName: null as string | null
+    },
     viewCacheReleaseMock: vi.fn(),
     boxItemClearMock: vi.fn(),
     widgetReleaseMock: vi.fn(async () => undefined)
@@ -97,7 +102,13 @@ vi.mock('../box-tool/core-box', () => ({
 
 vi.mock('../box-tool/core-box/manager', () => ({
   CoreBoxManager: {
-    getInstance: () => ({ exitUIMode: coreBoxExitUIModeMock })
+    getInstance: () => ({
+      get isUIMode() {
+        return coreBoxState.isUIMode
+      },
+      getCurrentPluginName: () => coreBoxState.currentPluginName,
+      exitUIMode: coreBoxExitUIModeMock
+    })
   }
 }))
 
@@ -129,6 +140,8 @@ describe('TouchPlugin lazy dormant activation, dynamic feature cache, idle hiber
 
   beforeEach(() => {
     vi.clearAllMocks()
+    coreBoxState.isUIMode = false
+    coreBoxState.currentPluginName = null
     TouchPlugin.setTransport(transportMock as never)
   })
 
@@ -265,6 +278,7 @@ describe('TouchPlugin lazy dormant activation, dynamic feature cache, idle hiber
     expect(plugin.status).toBe(PluginStatus.ENABLED)
     expect(plugin.runtimeState).toBe('hibernated')
     expect(stopActivation).toHaveBeenCalledTimes(1)
+    expect(viewCacheReleaseMock).toHaveBeenCalledWith('touch-intelligence')
     expect(plugin.getFeature('custom-ai-1')).not.toBeNull()
     expect(runtimeStates).toEqual(['warming', 'running', 'hibernated'])
 
@@ -296,5 +310,46 @@ describe('TouchPlugin lazy dormant activation, dynamic feature cache, idle hiber
     expect(startActivation).toHaveBeenCalledTimes(1)
     expect(plugin.runtimeState).toBe('running')
     expect(plugin.canHibernate(Date.now() + PLUGIN_IDLE_HIBERNATION_MS * 2)).toBe(false)
+  })
+
+  it('exits UI mode before releasing cached views on crash only when this plugin owns CoreBox UI mode', async () => {
+    const plugin = await createFixturePlugin({ name: 'clipboard-history' })
+    let onCrashCallback: ((diagnostic: { code: string }) => void) | undefined
+    const startActivation = vi.fn(
+      async (params: { onCrash?: (diagnostic: { code: string }) => void }) => {
+        onCrashCallback = params.onCrash
+        return {
+          activation: plugin.getActivationIdentity(),
+          host: {},
+          lifecycle: {}
+        }
+      }
+    )
+    TouchPlugin.setCapabilities({
+      runtimeService: { startActivation, stopActivation: vi.fn(async () => undefined) }
+    } as never)
+
+    await plugin.enable({ lazy: false })
+    expect(onCrashCallback).toBeDefined()
+
+    // Another plugin owns UI mode -> must NOT exit its UI mode.
+    coreBoxState.isUIMode = true
+    coreBoxState.currentPluginName = 'other-plugin'
+    onCrashCallback?.({ code: 'PLUGIN_RUNTIME_CRASH' })
+    expect(coreBoxExitUIModeMock).not.toHaveBeenCalled()
+    expect(viewCacheReleaseMock).toHaveBeenCalledWith('clipboard-history')
+
+    // Re-enable and crash while this plugin owns UI mode -> MUST exit UI mode before releasing cache.
+    coreBoxExitUIModeMock.mockClear()
+    viewCacheReleaseMock.mockClear()
+    await plugin.enable({ lazy: false })
+    coreBoxState.isUIMode = true
+    coreBoxState.currentPluginName = 'clipboard-history'
+    onCrashCallback?.({ code: 'PLUGIN_RUNTIME_CRASH' })
+    expect(coreBoxExitUIModeMock).toHaveBeenCalledTimes(1)
+    expect(viewCacheReleaseMock).toHaveBeenCalledWith('clipboard-history')
+    expect(coreBoxExitUIModeMock.mock.invocationCallOrder[0]).toBeLessThan(
+      viewCacheReleaseMock.mock.invocationCallOrder[0]
+    )
   })
 })
