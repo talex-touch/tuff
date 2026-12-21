@@ -9,6 +9,8 @@ import type {
 import {
   BROWSER_MAX_FRAME_BYTES,
   BROWSER_PROTOCOL_VERSION,
+  BROWSER_QA_SNAPSHOT_MAX_BYTES,
+  BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
 } from '../../../packages/utils/transport/sdk/domains/browser-connection'
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -141,6 +143,28 @@ export function parseServerMessage(value: unknown): BrowserConnectionServerMessa
     return { type: 'refresh' }
   if (value.type === 'cookies' && id(value.requestId) && cookieFilter(value.filter))
     return { type: 'cookies', requestId: value.requestId, filter: value.filter }
+  if (
+    value.type === 'qa-snapshot'
+    && value.protocolVersion === BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION
+    && id(value.requestId)
+    && id(value.grantId)
+    && integer(value.tabId)
+    && integer(value.expiresAt)
+    && Number(value.expiresAt) > 0
+    && integer(value.maxBytes)
+    && Number(value.maxBytes) > 0
+    && Number(value.maxBytes) <= BROWSER_QA_SNAPSHOT_MAX_BYTES
+  ) {
+    return {
+      type: 'qa-snapshot',
+      protocolVersion: 2,
+      requestId: value.requestId,
+      grantId: value.grantId,
+      tabId: value.tabId,
+      expiresAt: value.expiresAt,
+      maxBytes: value.maxBytes,
+    }
+  }
   if (value.type === 'error' && text(value.error, 4096))
     return { type: 'error', error: value.error }
   throw new Error('invalidMessage')

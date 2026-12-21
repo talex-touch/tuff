@@ -78,7 +78,29 @@ function createHarness() {
         httpOnly: true,
         sameSite: 'lax' as const
       }
-    ])
+    ]),
+    grantQaSnapshot: vi.fn(async () => ({
+      grantId: 'grant-1',
+      profileId: 'p1',
+      tabId: 7,
+      issuedAt: 1000,
+      expiresAt: 61000,
+      confirmedBy: 'host-user' as const
+    })),
+    requestTabQaSnapshot: vi.fn(async () => ({
+      protocolVersion: 2 as const,
+      profileId: 'p1',
+      tabId: 7,
+      capturedAt: 1010,
+      url: 'https://example.com/',
+      title: 'Example',
+      viewport: { width: 1280, height: 720, devicePixelRatio: 2 },
+      consoleEntries: [],
+      networkFailures: [],
+      domSummary: [],
+      redactedFieldCount: 0,
+      truncated: false
+    }))
   }
   const installer = {
     install: vi.fn(async () => state.installation),
@@ -128,6 +150,29 @@ describe('browser connection renderer sender authority', () => {
       ]
     })
     expect(harness.manager.getCookies).toHaveBeenCalledWith('p1', filter)
+    harness.unregister()
+  })
+
+  it('routes grantQaSnapshot and requestTabQaSnapshot only for authenticated owner', async () => {
+    const harness = createHarness()
+    const grant = await harness.transport.dispatch(
+      BrowserConnectionEvents.grantQaSnapshot,
+      { profileId: 'p1', tabId: 7, ttlMs: 30_000, confirmedBy: 'host-user' },
+      harness.context
+    )
+    expect(grant.grantId).toBe('grant-1')
+    expect(harness.manager.grantQaSnapshot).toHaveBeenCalledWith('p1', 7, {
+      ttlMs: 30_000,
+      confirmedBy: 'host-user'
+    })
+
+    const snapshot = await harness.transport.dispatch(
+      BrowserConnectionEvents.requestTabQaSnapshot,
+      { profileId: 'p1', tabId: 7, grantId: 'grant-1' },
+      harness.context
+    )
+    expect(snapshot.protocolVersion).toBe(2)
+    expect(harness.manager.requestTabQaSnapshot).toHaveBeenCalledWith('p1', 7, 'grant-1')
     harness.unregister()
   })
 
@@ -190,8 +235,24 @@ describe('browser connection renderer sender authority', () => {
     await expect(
       harness.transport.dispatch(BrowserConnectionEvents.getState, undefined, context)
     ).rejects.toThrow('BROWSER_HOST_ONLY')
+    await expect(
+      harness.transport.dispatch(
+        BrowserConnectionEvents.grantQaSnapshot,
+        { profileId: 'p1', tabId: 7 },
+        context
+      )
+    ).rejects.toThrow('BROWSER_HOST_ONLY')
+    await expect(
+      harness.transport.dispatch(
+        BrowserConnectionEvents.requestTabQaSnapshot,
+        { profileId: 'p1', tabId: 7, grantId: 'grant-1' },
+        context
+      )
+    ).rejects.toThrow('BROWSER_HOST_ONLY')
     expect(harness.manager.beginPairing).not.toHaveBeenCalled()
     expect(harness.manager.getState).toHaveBeenCalledTimes(0)
+    expect(harness.manager.grantQaSnapshot).not.toHaveBeenCalled()
+    expect(harness.manager.requestTabQaSnapshot).not.toHaveBeenCalled()
     harness.unregister()
   })
 })

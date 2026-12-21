@@ -2,11 +2,24 @@ import type {
   BrowserBookmarkCommand,
   BrowserBookmarkExpectation,
   BrowserChromeTabCommand,
+  BrowserQaConsoleEntry,
+  BrowserQaDomNodeSummary,
+  BrowserQaNetworkFailure,
+  BrowserTabQaSnapshotPayload,
   ChromeBookmarkNode,
   ChromeCookieFilter,
   ChromeCookieRecord,
   ChromeTab
 } from '@talex-touch/utils/transport/sdk/domains/browser-connection'
+import {
+  BROWSER_QA_SNAPSHOT_MAX_BYTES,
+  BROWSER_QA_SNAPSHOT_MAX_CONSOLE_ENTRIES,
+  BROWSER_QA_SNAPSHOT_MAX_DOM_NODES,
+  BROWSER_QA_SNAPSHOT_MAX_NETWORK_FAILURES,
+  BROWSER_QA_SNAPSHOT_MAX_TTL_MS,
+  BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION
+} from '@talex-touch/utils/transport/sdk/domains/browser-connection'
+import { Buffer } from 'node:buffer'
 import { isAllowedBrowserUrl } from '../browser/policy'
 
 export function object(value: unknown): Record<string, unknown> {
@@ -243,4 +256,225 @@ export function validateCookieRecord(input: unknown): ChromeCookieRecord {
       : {}),
     ...(typeof obj.storeId === 'string' ? { storeId: text(obj.storeId, 128) } : {})
   }
+}
+
+const QA_SENSITIVE_QUERY_KEYS = new Set([
+  'token',
+  'access_token',
+  'id_token',
+  'refresh_token',
+  'auth',
+  'authorization',
+  'cookie',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'api_key',
+  'apikey',
+  'session',
+  'session_id',
+  'sid',
+  'code'
+])
+
+const QA_SENSITIVE_TEXT_PATTERNS: RegExp[] = [
+  /(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic|token|digest)\s+[^\s;,]+/gi,
+  /(?:set-)?cookie\s*[:=]\s*[^\r\n]+/gi,
+  /\bbearer\s+[a-z0-9._~+/-]{8,}=*/gi,
+  /\b(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9]{16,}\b/gi,
+  /\bsk-[a-z0-9_-]{16,}\b/gi
+]
+
+function sanitizeQaHostUrl(raw: string): { url: string; redacted: number } {
+  if (!isAllowedBrowserUrl(raw)) throw new Error('BROWSER_URL_BLOCKED')
+  const parsed = new URL(raw)
+  let redacted = 0
+  if (parsed.username || parsed.password) {
+    parsed.username = ''
+    parsed.password = ''
+    redacted += 1
+  }
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    if (QA_SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+      parsed.searchParams.set(key, '[REDACTED]')
+      redacted += 1
+    }
+  }
+  parsed.hash = ''
+  return { url: parsed.toString(), redacted }
+}
+
+function sanitizeQaHostText(raw: string, maximum: number): { value: string; redacted: number } {
+  let clean = text(raw, Math.max(maximum * 2, 4096))
+  let redacted = 0
+  for (const pattern of QA_SENSITIVE_TEXT_PATTERNS) {
+    clean = clean.replace(pattern, () => {
+      redacted += 1
+      return '[REDACTED]'
+    })
+  }
+  return { value: clean.length > maximum ? clean.slice(0, maximum) : clean, redacted }
+}
+
+export function validateQaSnapshotGrantInput(
+  input: {
+    tabId: unknown
+    ttlMs?: unknown
+    confirmedBy?: unknown
+  },
+  tabs: ChromeTab[]
+): { tabId: number; ttlMs: number; confirmedBy: 'host-user' | 'extension-click' } {
+  const tabId = integer(input.tabId)
+  if (!tabs.some((tab) => tab.id === tabId)) throw new Error('BROWSER_TAB_NOT_FOUND')
+  const ttlMs = input.ttlMs === undefined ? BROWSER_QA_SNAPSHOT_MAX_TTL_MS : integer(input.ttlMs, 1)
+  if (ttlMs > BROWSER_QA_SNAPSHOT_MAX_TTL_MS) throw new Error('BROWSER_QA_GRANT_TTL_INVALID')
+  const confirmedBy = input.confirmedBy ?? 'host-user'
+  if (confirmedBy !== 'host-user' && confirmedBy !== 'extension-click')
+    throw new Error('BROWSER_QA_CONFIRMATION_INVALID')
+  return { tabId, ttlMs, confirmedBy }
+}
+
+export function validateQaSnapshotPayload(
+  input: unknown,
+  expectedTabId: number
+): BrowserTabQaSnapshotPayload {
+  const obj = object(input)
+  if (obj.incognito === true) throw new Error('BROWSER_QA_INCOGNITO_DENIED')
+  if (obj.protocolVersion !== BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION)
+    throw new Error('BROWSER_QA_PROTOCOL_VERSION')
+  const tabId = integer(obj.tabId)
+  if (tabId !== expectedTabId) throw new Error('BROWSER_QA_TAB_MISMATCH')
+  const byteSize = Buffer.byteLength(JSON.stringify(obj), 'utf8')
+  if (byteSize > BROWSER_QA_SNAPSHOT_MAX_BYTES) throw new Error('BROWSER_QA_SNAPSHOT_TOO_LARGE')
+
+  const sanitizedUrl = sanitizeQaHostUrl(text(obj.url, 4096))
+  const sanitizedTitle = sanitizeQaHostText(text(obj.title, 1024), 512)
+  let redactedFieldCount =
+    (typeof obj.redactedFieldCount === 'number' &&
+    Number.isSafeInteger(obj.redactedFieldCount) &&
+    obj.redactedFieldCount >= 0
+      ? obj.redactedFieldCount
+      : 0) +
+    sanitizedUrl.redacted +
+    sanitizedTitle.redacted
+
+  // Reject or count explicit forbidden top-level secret fields if a compromised peer attempts to attach them.
+  if ('cookies' in obj || 'cookie' in obj || 'authorization' in obj || 'password' in obj) {
+    redactedFieldCount += 1
+  }
+
+  const viewportObj = object(obj.viewport)
+  const viewport = {
+    width: integer(viewportObj.width),
+    height: integer(viewportObj.height),
+    devicePixelRatio:
+      typeof viewportObj.devicePixelRatio === 'number' &&
+      Number.isFinite(viewportObj.devicePixelRatio) &&
+      viewportObj.devicePixelRatio > 0 &&
+      viewportObj.devicePixelRatio <= 16
+        ? viewportObj.devicePixelRatio
+        : 1,
+    ...(viewportObj.scrollX === undefined ? {} : { scrollX: integer(viewportObj.scrollX) }),
+    ...(viewportObj.scrollY === undefined ? {} : { scrollY: integer(viewportObj.scrollY) })
+  }
+
+  if (!Array.isArray(obj.consoleEntries)) throw new Error('BROWSER_QA_SNAPSHOT_INVALID')
+  const consoleEntries: BrowserQaConsoleEntry[] = []
+  for (const rawEntry of obj.consoleEntries.slice(0, BROWSER_QA_SNAPSHOT_MAX_CONSOLE_ENTRIES)) {
+    const entry = object(rawEntry)
+    if (entry.level !== 'error' && entry.level !== 'warn') continue
+    const msg = sanitizeQaHostText(text(entry.message, 2048), 1024)
+    redactedFieldCount += msg.redacted
+    const src =
+      entry.source === undefined ? undefined : sanitizeQaHostText(text(entry.source, 1024), 512)
+    if (src) redactedFieldCount += src.redacted
+    consoleEntries.push({
+      level: entry.level,
+      message: msg.value,
+      ...(src && src.value ? { source: src.value } : {}),
+      ...(entry.line === undefined ? {} : { line: integer(entry.line) }),
+      timestamp: integer(entry.timestamp)
+    })
+  }
+
+  if (!Array.isArray(obj.networkFailures)) throw new Error('BROWSER_QA_SNAPSHOT_INVALID')
+  const networkFailures: BrowserQaNetworkFailure[] = []
+  for (const rawFailure of obj.networkFailures.slice(0, BROWSER_QA_SNAPSHOT_MAX_NETWORK_FAILURES)) {
+    const failure = object(rawFailure)
+    if ('headers' in failure || 'authorization' in failure || 'cookie' in failure) {
+      redactedFieldCount += 1
+    }
+    const safeUrl = sanitizeQaHostUrl(text(failure.url, 4096))
+    redactedFieldCount += safeUrl.redacted
+    const errText =
+      failure.errorText === undefined
+        ? undefined
+        : sanitizeQaHostText(text(failure.errorText, 1024), 512)
+    if (errText) redactedFieldCount += errText.redacted
+    networkFailures.push({
+      url: safeUrl.url,
+      method: text(failure.method, 16).toUpperCase(),
+      ...(failure.status === undefined ? {} : { status: integer(failure.status) }),
+      ...(errText && errText.value ? { errorText: errText.value } : {}),
+      ...(failure.resourceType === undefined
+        ? {}
+        : { resourceType: text(failure.resourceType, 64) }),
+      timestamp: integer(failure.timestamp)
+    })
+  }
+
+  if (!Array.isArray(obj.domSummary)) throw new Error('BROWSER_QA_SNAPSHOT_INVALID')
+  const domSummary: BrowserQaDomNodeSummary[] = []
+  for (const rawNode of obj.domSummary.slice(0, BROWSER_QA_SNAPSHOT_MAX_DOM_NODES)) {
+    const node = object(rawNode)
+    const tag = text(node.tag, 32).toLowerCase()
+    const inputType = typeof node.inputType === 'string' ? node.inputType.toLowerCase() : ''
+    const autocomplete =
+      typeof node.autocomplete === 'string' ? node.autocomplete.toLowerCase() : ''
+    if (
+      (tag === 'input' && inputType === 'password') ||
+      autocomplete.includes('password') ||
+      autocomplete.includes('one-time-code') ||
+      autocomplete.includes('cc-')
+    ) {
+      redactedFieldCount += 1
+      continue
+    }
+    const label =
+      node.label === undefined ? undefined : sanitizeQaHostText(text(node.label, 512), 256)
+    const nodeText =
+      node.text === undefined ? undefined : sanitizeQaHostText(text(node.text, 512), 256)
+    if (label) redactedFieldCount += label.redacted
+    if (nodeText) redactedFieldCount += nodeText.redacted
+    domSummary.push({
+      tag,
+      ...(node.role === undefined ? {} : { role: text(node.role, 64) }),
+      ...(label && label.value ? { label: label.value } : {}),
+      ...(nodeText && nodeText.value ? { text: nodeText.value } : {}),
+      ...(node.testId === undefined ? {} : { testId: text(node.testId, 128) }),
+      ...(typeof node.disabled === 'boolean' ? { disabled: node.disabled } : {})
+    })
+  }
+
+  const sanitizedPayload: BrowserTabQaSnapshotPayload = {
+    protocolVersion: BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION,
+    tabId,
+    capturedAt: integer(obj.capturedAt),
+    url: sanitizedUrl.url,
+    title: sanitizedTitle.value,
+    viewport,
+    consoleEntries,
+    networkFailures,
+    domSummary,
+    redactedFieldCount,
+    truncated:
+      Boolean(obj.truncated) ||
+      obj.consoleEntries.length > BROWSER_QA_SNAPSHOT_MAX_CONSOLE_ENTRIES ||
+      obj.networkFailures.length > BROWSER_QA_SNAPSHOT_MAX_NETWORK_FAILURES ||
+      obj.domSummary.length > BROWSER_QA_SNAPSHOT_MAX_DOM_NODES
+  }
+  if (Buffer.byteLength(JSON.stringify(sanitizedPayload), 'utf8') > BROWSER_QA_SNAPSHOT_MAX_BYTES)
+    throw new Error('BROWSER_QA_SNAPSHOT_TOO_LARGE')
+  return sanitizedPayload
 }

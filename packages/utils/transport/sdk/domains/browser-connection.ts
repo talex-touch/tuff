@@ -4,7 +4,13 @@ import { defineEvent } from '../../event/builder'
 export const BROWSER_CONNECTION_DOMAIN = 'browser-connection'
 export const BROWSER_CONNECTION_EVENT_PREFIX = `${BROWSER_CONNECTION_DOMAIN}:`
 export const BROWSER_PROTOCOL_VERSION = 1
+export const BROWSER_QA_SNAPSHOT_PROTOCOL_VERSION = 2
 export const BROWSER_MAX_FRAME_BYTES = 768 * 1024
+export const BROWSER_QA_SNAPSHOT_MAX_BYTES = 256 * 1024
+export const BROWSER_QA_SNAPSHOT_MAX_TTL_MS = 60_000
+export const BROWSER_QA_SNAPSHOT_MAX_CONSOLE_ENTRIES = 50
+export const BROWSER_QA_SNAPSHOT_MAX_NETWORK_FAILURES = 50
+export const BROWSER_QA_SNAPSHOT_MAX_DOM_NODES = 200
 export const BROWSER_CONNECTION_MAX_SNAPSHOT_NODES = 100_000
 export const BROWSER_CONNECTION_MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 export const BROWSER_NATIVE_HOST_NAME = 'com.talex.tuff.browser'
@@ -69,6 +75,60 @@ export interface ChromeCookieFilter {
   domain?: string
   domains?: string[]
   url?: string
+}
+export interface BrowserQaViewport {
+  width: number
+  height: number
+  devicePixelRatio: number
+  scrollX?: number
+  scrollY?: number
+}
+export interface BrowserQaConsoleEntry {
+  level: 'error' | 'warn'
+  message: string
+  source?: string
+  line?: number
+  timestamp: number
+}
+export interface BrowserQaNetworkFailure {
+  url: string
+  method: string
+  status?: number
+  errorText?: string
+  resourceType?: string
+  timestamp: number
+}
+export interface BrowserQaDomNodeSummary {
+  tag: string
+  role?: string
+  label?: string
+  text?: string
+  testId?: string
+  disabled?: boolean
+}
+export interface BrowserTabQaSnapshotPayload {
+  protocolVersion: 2
+  tabId: number
+  capturedAt: number
+  url: string
+  title: string
+  viewport: BrowserQaViewport
+  consoleEntries: BrowserQaConsoleEntry[]
+  networkFailures: BrowserQaNetworkFailure[]
+  domSummary: BrowserQaDomNodeSummary[]
+  redactedFieldCount: number
+  truncated: boolean
+}
+export interface BrowserTabQaSnapshot extends BrowserTabQaSnapshotPayload {
+  profileId: string
+}
+export interface BrowserQaSnapshotGrant {
+  grantId: string
+  profileId: string
+  tabId: number
+  issuedAt: number
+  expiresAt: number
+  confirmedBy: 'host-user' | 'extension-click'
 }
 export interface BrowserConnectedProfile {
   id: string
@@ -141,6 +201,16 @@ export type BrowserConnectionClientMessage =
       cookies?: ChromeCookieRecord[]
       error?: string
     }
+  | {
+      type: 'qa-snapshot-result'
+      protocolVersion: 2
+      requestId: string
+      grantId: string
+      tabId: number
+      ok: boolean
+      snapshot?: BrowserTabQaSnapshotPayload
+      error?: string
+    }
   | { type: 'error'; error: string }
 export type BrowserConnectionServerMessage =
   /** Injected by the trusted native helper, never emitted by the TCP server. */
@@ -152,6 +222,15 @@ export type BrowserConnectionServerMessage =
   | { type: 'tab'; requestId: string; command: BrowserChromeTabCommand }
   | { type: 'refresh' }
   | { type: 'cookies'; requestId: string; filter: ChromeCookieFilter }
+  | {
+      type: 'qa-snapshot'
+      protocolVersion: 2
+      requestId: string
+      grantId: string
+      tabId: number
+      expiresAt: number
+      maxBytes: number
+    }
   | { type: 'error'; error: string }
 
 const api = defineEvent(BROWSER_CONNECTION_DOMAIN).module('profiles')
@@ -184,6 +263,15 @@ export const BrowserConnectionEvents = {
       { profileId: string; filter: ChromeCookieFilter; confirmationPassword?: string },
       { importedCount: number; domains: string[] }
     >(),
+  grantQaSnapshot: api
+    .event('grant-qa-snapshot')
+    .define<
+      { profileId: string; tabId: number; ttlMs?: number; confirmedBy?: 'host-user' | 'extension-click' },
+      BrowserQaSnapshotGrant
+    >(),
+  requestTabQaSnapshot: api
+    .event('request-qa-snapshot')
+    .define<{ profileId: string; tabId: number; grantId: string }, BrowserTabQaSnapshot>(),
   changed: defineEvent('browser-connection').module('push').event('changed').define<BrowserConnectionState, void>(),
   tabsChanged: defineEvent('browser-connection')
     .module('push')
@@ -219,6 +307,23 @@ export function createBrowserConnectionSdk(transport: Pick<ITuffTransport, 'send
         profileId,
         filter,
         confirmationPassword
+      }),
+    grantQaSnapshot: (
+      profileId: string,
+      tabId: number,
+      options?: { ttlMs?: number; confirmedBy?: 'host-user' | 'extension-click' }
+    ) =>
+      transport.send(BrowserConnectionEvents.grantQaSnapshot, {
+        profileId,
+        tabId,
+        ...(options?.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+        ...(options?.confirmedBy !== undefined ? { confirmedBy: options.confirmedBy } : {})
+      }),
+    requestTabQaSnapshot: (profileId: string, tabId: number, grantId: string) =>
+      transport.send(BrowserConnectionEvents.requestTabQaSnapshot, {
+        profileId,
+        tabId,
+        grantId
       }),
     onChanged: (listener: (state: BrowserConnectionState) => void) =>
       transport.on(BrowserConnectionEvents.changed, listener),
