@@ -151,17 +151,41 @@ async function startIdleWorker(dir: string): Promise<WorkerHandle> {
       resolve()
     })
   })
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('idle worker did not start')), 10_000)
-    child.once('error', (error) => {
-      clearTimeout(timer)
-      reject(error)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        child.off('error', onError)
+        child.off('exit', onExit)
+        child.off('message', onReady)
+      }
+      const onError = (error: Error): void => {
+        cleanup()
+        reject(error)
+      }
+      const onExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+        cleanup()
+        reject(new Error(`idle worker exited before ready (code=${code}, signal=${signal})`))
+      }
+      const onReady = (): void => {
+        cleanup()
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error('idle worker did not start'))
+      }, 10_000)
+      child.once('error', onError)
+      child.once('exit', onExit)
+      child.once('message', onReady)
     })
-    child.once('message', () => {
-      clearTimeout(timer)
-      resolve()
-    })
-  })
+  } catch (error) {
+    if (!closed) {
+      child.kill('SIGKILL')
+      await withTimeout(closedPromise, 2_000, undefined)
+    }
+    throw error
+  }
   return {
     child,
     report: () =>

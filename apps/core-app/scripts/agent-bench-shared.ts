@@ -18,7 +18,7 @@
 import type { Client } from '@libsql/client'
 import type { LibSQLDatabase } from 'drizzle-orm/libsql'
 import type { IntervalHistogram } from 'node:perf_hooks'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import Module from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -622,12 +622,19 @@ export function compareReports(
       const before = previous.metrics[metric]
       if (typeof value !== 'number' || typeof before !== 'number') continue
       const direction = metricDirection(metric)
-      const deltaPct = before === 0 ? (value === 0 ? 0 : null) : ((value - before) / before) * 100
+      const denom = Math.abs(before)
+      const deltaPct = denom === 0 ? (value === 0 ? 0 : null) : ((value - before) / denom) * 100
       let verdict: ComparisonRow['verdict'] = 'info'
       if (direction !== 'info') {
         const worse = direction === 'lower' ? value - before : before - value
         const pct =
-          before === 0 ? (worse > 0 ? Number.POSITIVE_INFINITY : 0) : (worse / before) * 100
+          denom === 0
+            ? worse > 0
+              ? Number.POSITIVE_INFINITY
+              : worse < 0
+                ? Number.NEGATIVE_INFINITY
+                : 0
+            : (worse / denom) * 100
         if (Math.abs(value - before) <= absoluteFloor) verdict = 'unchanged'
         else if (pct > tolerancePct) verdict = 'regression'
         else if (pct < -tolerancePct) verdict = 'improvement'
@@ -744,17 +751,27 @@ export function renderMarkdown(report: BenchReport, comparison?: ComparisonResul
   return `${lines.join('\n')}\n`
 }
 
+const stripTrailingSep = (value: string): string => value.replace(/[\\/]+$/, '')
+const MACOS_USER_TMP_RE = /\/(?:private\/)?var\/folders\/[^/\s"'`]+\/[^/\s"'`]+\/T(?=[/\s"'`]|$)/g
+
 /** Replaces the home and temp directories so no local user path is ever persisted. */
 export function scrubReportText(text: string): string {
   let scrubbed = text
-  const replacements: Array<[string, string]> = [
-    [os.tmpdir(), '<tmp>'],
-    [os.homedir(), '<home>']
-  ]
-  for (const [needle, replacement] of replacements) {
-    if (needle && needle.length > 1) scrubbed = scrubbed.split(needle).join(replacement)
+  const tmpRaw = stripTrailingSep(os.tmpdir())
+  const replacements: Array<[string, string]> = []
+  try {
+    const tmpReal = stripTrailingSep(realpathSync(os.tmpdir()))
+    if (tmpReal && tmpReal !== tmpRaw) replacements.push([tmpReal, '<tmp>'])
+  } catch {
+    // Ignore if tmpdir cannot be resolved.
   }
-  return scrubbed
+  if (tmpRaw) replacements.push([tmpRaw, '<tmp>'])
+  const home = stripTrailingSep(os.homedir())
+  if (home) replacements.push([home, '<home>'])
+  for (const [needle, replacement] of replacements) {
+    if (needle.length > 1) scrubbed = scrubbed.split(needle).join(replacement)
+  }
+  return scrubbed.replace(MACOS_USER_TMP_RE, '<tmp>')
 }
 
 export function loadBaselineReport(file: string): BenchReport {

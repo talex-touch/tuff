@@ -1,4 +1,5 @@
 import os from 'node:os'
+import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   assertBenchReportShape,
@@ -175,11 +176,34 @@ describe('agent bench shared report pipeline', () => {
       createReport('demo', 'quick', {}, [
         { id: 's', label: 's', metrics, invariants: { ok: true } }
       ])
-    const baseline = make({ 'lagMs.p95': 10, throughputDeltasPerSec: 1000, rawDeltas: 5 })
-    const current = make({ 'lagMs.p95': 20, throughputDeltasPerSec: 2000, rawDeltas: 9 })
+    const baseline = make({
+      'lagMs.p95': 10,
+      throughputDeltasPerSec: 1000,
+      rawDeltas: 5,
+      heapDeltaMiB: -6.79,
+      rssDeltaMiB: -1.77
+    })
+    const current = make({
+      'lagMs.p95': 20,
+      throughputDeltasPerSec: 2000,
+      rawDeltas: 9,
+      heapDeltaMiB: -1.77,
+      rssDeltaMiB: -6.79
+    })
     const comparison = compareReports(baseline, current, 15)
-    expect(comparison.regressions.map((row) => row.metric)).toEqual(['lagMs.p95'])
-    expect(comparison.improvements.map((row) => row.metric)).toEqual(['throughputDeltasPerSec'])
+    expect(comparison.regressions.map((row) => row.metric)).toEqual(['lagMs.p95', 'heapDeltaMiB'])
+    expect(comparison.improvements.map((row) => row.metric)).toEqual([
+      'throughputDeltasPerSec',
+      'rssDeltaMiB'
+    ])
+    expect(comparison.rows.find((row) => row.metric === 'heapDeltaMiB')?.deltaPct).toBeCloseTo(
+      73.9,
+      1
+    )
+    expect(comparison.rows.find((row) => row.metric === 'rssDeltaMiB')?.deltaPct).toBeCloseTo(
+      -283.6,
+      1
+    )
     expect(comparison.rows.find((row) => row.metric === 'rawDeltas')?.verdict).toBe('info')
   })
 
@@ -191,5 +215,8 @@ describe('agent bench shared report pipeline', () => {
     expect(failing.ok).toBe(false)
     expect(failing.failures).toEqual(['s: holds'])
     expect(scrubReportText(`${os.homedir()}/secret/file`)).toBe('<home>/secret/file')
+    expect(scrubReportText(path.join(os.tmpdir(), 'bench.json'))).toBe('<tmp>/bench.json')
+    expect(scrubReportText(path.resolve(os.tmpdir()))).toBe('<tmp>')
+    expect(scrubReportText('/var/folders/aa/bb123/T/run/idle.json')).toBe('<tmp>/run/idle.json')
   })
 })
