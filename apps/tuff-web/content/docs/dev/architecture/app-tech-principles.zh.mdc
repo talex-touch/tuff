@@ -52,16 +52,13 @@
   - `scripts/`：构建/调试脚本。
   - 关键文件：`electron.vite.config.ts`、`electron-builder.yml`、`dev-app-update.yml`、`drizzle.config.ts`、`tsconfig*.json`、`package.json`。
 
-### apps/nexus（文档站 / 开发者中心）
-- **内容与页面**
-  - `content/`：文档内容（`docs/`、`app/`）。
-  - `app/`：Nuxt App 目录与页面。
-  - `server/`：服务端 API 与中间层。
-  - `public/`：公共静态资源。
-  - `i18n/`：多语言资源与配置。
-  - `types/`：类型定义。
-- **关键配置**
-  - `nuxt.config.ts`、`content.config.ts`、`i18n.config.ts`、`uno.config.ts`、`sentry.*.config.ts`、`package.json`、`SETUP.md`、`README.md`。
+### Web 与云端架构（2-Worker Razor 拓扑）
+- **Worker 1（`tuff-nexus-api`，`tuff.tagzxia.com/*`）**：
+  - `apps/tuff-web/`（本地 `:3220`）：纯静态 SSG 官网与产品/SDK 文档（`content/`、`app/`、`i18n/`、`nuxt.config.ts`）。
+  - `apps/nexus-console/`（本地 `:3420`）：纯 Vite + Vue 3 SPA，承接登录鉴权、设备授权、用户面板与管理后台（`src/`、`vite.config.ts`）。
+  - `apps/nexus-api/`（本地 `:3201`）：独立 Nitro/H3 Cloudflare Workers API 后端（`server/`、`wrangler.jsonc`、统一静态产物 `.dist-cf-unified/`）。
+- **Worker 2（`tuffex-docs`，`tuffex.tagzxia.com`）**：
+  - `apps/tuffex-docs/`（本地 `:3210`）：独立纯静态 SSG TuffEx 组件文档站（`content/`、`app/`、`wrangler.jsonc`、`.dist-cf/`）。
 
 ### packages/utils（共享工具包）
 - **能力分层**

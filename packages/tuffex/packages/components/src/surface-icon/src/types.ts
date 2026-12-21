@@ -49,9 +49,9 @@ export interface SurfaceIconProps {
   radius?: number | string
   /** Semantic color tone for tinted surfaces and subtle specular tinting. @default 'neutral' */
   tone?: SurfaceIconTone
-  /** Switchable surface material backing the icon tile (always rides inside built-in `TxTouchSurface`). @default 'solid' */
+  /** Switchable surface material backing the icon tile (always rides inside built-in `TxTouchSurface`). @default 'refraction' */
   surface?: SurfaceIconSurface
-  /** `TxSurfaceLayer` mode when `surface="base"`. @default 'solid' */
+  /** `TxSurfaceLayer` mode when `surface="base"`. @default 'refraction' */
   surfaceMode?: TxBaseSurfaceMode
   /** Optional flow-light variant forwarded when an FX renderer is registered. @default false */
   flowLight?: TxFlowLightVariant | false

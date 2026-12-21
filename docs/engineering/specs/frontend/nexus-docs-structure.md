@@ -1,6 +1,10 @@
 # Nexus Docs Page Structure
 
-> The page shape every doc under `apps/nexus/content/docs/` follows, and the sidebar information architecture above it. Adopted 2026-09-25 on the user's instruction to migrate the docs to the reference site's structure (component page = hero → preview/code → short labelled sections; sidebar = Getting Started / Integrations / Components / Blocks / …). Read before writing or restructuring any docs page.
+> The page shape every doc under `apps/tuffex-docs/content/docs/` (TuffEx component & concept docs) and `apps/tuff-web/content/docs/` (Tuff product, guide, and SDK docs) follows, and the sidebar information architecture above it. Adopted 2026-09-25 and aligned to the live **2-Worker Razor topology**:
+> - **Worker 1 (`tuff-nexus-api`, `tuff.tagzxia.com/*`)**: unified Cloudflare Worker (`apps/nexus-api/wrangler.jsonc`, `.dist-cf-unified/`) serving `apps/tuff-web` (dev `:3220`, public pages + product/SDK docs) + `apps/nexus-console` (dev `:3420`, Auth/Dashboard/Admin SPA) + `apps/nexus-api` (dev `:3201`, `/api/*`).
+> - **Worker 2 (`tuffex-docs`, `tuffex.tagzxia.com`)**: standalone pure-SSG Cloudflare Worker (`apps/tuffex-docs/wrangler.jsonc`, `.dist-cf/`) serving `apps/tuffex-docs` (dev `:3210`).
+>
+> Read before writing or restructuring any docs page.
 
 ---
 
@@ -55,35 +59,35 @@ A page renders only the sections it has content for, but never reorders them. **
 
 ## 5. Sidebar information architecture
 
-Reference site → ours, top to bottom (`DocsSidebar.vue`, `docsSidebar.*` i18n):
+Docs are split cleanly across the two static sites (`DocsSidebar.vue`):
 
-| Group | 中文 | Contents |
-| --- | --- | --- |
-| Getting Started | 开始使用 | `guide/index`, `guide/start`, `dev/getting-started/*` |
-| Guide | 使用指南 | `guide/features/**`, `guide/scenes/**`, `guide/tips/**` |
-| Integrations | 集成 | `dev/api/**`, `dev/extensions/**`, `dev/intelligence/**` |
-| Components | 组件 | the tuffex suites (concepts / base / pro / ai / data / flow) |
-| Blocks | 模块 | the templates suite |
-| Design | 设计基础 | `foundations`, `theming`, `icons`, `accessibility`, `utils`, `sound` |
-| Developer | 开发者 | `dev/architecture/**`, `dev/tools/**`, `dev/reference/**`, `dev/release/**` |
+- **`apps/tuff-web` (Product, Guide & Developer SDK docs — Worker 1 `tuff-nexus-api`)**:
+  - `guide` (`guide/index`, `guide/start`, `guide/features/**`, `guide/scenes/**`, `guide/tips/**`)
+  - `dev` (`dev/getting-started/*`, `dev/api/**`, `dev/extensions/**`, `dev/intelligence/**`, `dev/architecture/**`, `dev/tools/**`, `dev/reference/**`, `dev/release/**`)
+- **`apps/tuffex-docs` (TuffEx UI Library docs — Worker 2 `tuffex-docs`)**:
+  - `concepts` (Design concepts manual: geometry, surfaces, color, typography, motion, AI)
+  - `templates` (Blocks / page-level templates)
+  - Component suites: `base`, `pro`, `ai`, `data`, `flow`, `motion`
 
-Order inside a group is fixed by `SECTION_ORDER` in `DocsSidebar.vue`; a page that is not listed there falls back to title order.
+Order inside each group is fixed by the site's build-time navigation builder (`apps/tuffex-docs/build/tuffex-nav-builder.ts` / `apps/tuff-web/build/tuff-web-nav-builder.ts`) and `DocsSidebar.vue`; pages not listed explicitly fall back to title order.
 
 ## 6. Gates
 
 ```bash
-# Component docs (apps/tuffex-docs)
+# Worker 2 — TuffEx component docs (apps/tuffex-docs, dev :3210)
 node apps/tuffex-docs/scripts/checks/check-doc-parity.mjs
 node apps/tuffex-docs/scripts/checks/check-mdc-fences.mjs
 node apps/tuffex-docs/scripts/checks/check-demo-registry.mjs
-pnpm -C apps/tuffex-docs exec vitest run
+nice -n 10 pnpm -C apps/tuffex-docs exec vitest run
 
-# Nexus product/guide docs (apps/nexus)
-cd apps/nexus
-node build/check-doc-translation-parity.mjs && node build/check-mdc-fences.mjs
+# Worker 1 — Tuff product/guide/SDK docs & public web (apps/tuff-web, dev :3220)
+nice -n 10 pnpm -C apps/tuff-web test
+
+# Worker 1 — Auth/Dashboard/Admin console SPA (apps/nexus-console, dev :3420)
+nice -n 10 pnpm -C apps/nexus-console test
 ```
 
-`check-doc-parity.mjs` enforces 1:1 zh/en pairing and identical heading-depth sequences across `apps/tuffex-docs/content/docs/`, and `vitest run` compiles every `.mdc` page to a valid Vue SFC.
+`check-doc-parity.mjs` enforces 1:1 zh/en pairing and identical heading-depth sequences across `apps/tuffex-docs/content/docs/`, and both `apps/tuffex-docs` and `apps/tuff-web` Vitest suites compile every `.mdc` page to a valid Vue 3 SFC.
 
 ## 7. Wrong vs Correct
 

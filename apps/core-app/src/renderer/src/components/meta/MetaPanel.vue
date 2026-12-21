@@ -159,12 +159,22 @@ watch(
   );
   overflow: hidden;
   border-radius: 12px;
-  background: var(--tx-bg-color);
+  // Refraction-aligned translucent surface with specular rim; backdrop blur applies only when
+  // hosted inline inside CoreBox DOM (a transparent child WebContentsView cannot sample views
+  // underneath on macOS — electron#45206).
+  background: color-mix(in srgb, var(--tx-bg-color-overlay, var(--tx-bg-color)) 90%, transparent);
   // A ring, not a border, next to a shadow (tuffex-design-rules).
   box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--tx-bg-color-overlay, #fff) 35%, transparent),
     0 0 0 1px var(--tx-border-color-lighter),
     var(--tx-elevation-4);
   transform-origin: bottom right;
+}
+
+:global(.CoreBoxMetaDrawer) .MetaPanel {
+  background: color-mix(in srgb, var(--tx-bg-color-overlay, var(--tx-bg-color)) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
 }
 
 .MetaPanel-Header {

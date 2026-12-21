@@ -28,7 +28,7 @@ const props = withDefaults(
     fullscreen?: boolean
     /** Accessible label for the header's close button. @default 'Close' */
     closeLabel?: string
-    /** Material of the panel. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+    /** Material of the panel. Inherits `<TxSurfaceProvider>` when omitted. @default 'refraction' */
     surface?: TxBaseSurfaceMode
     /** Colour laid under the material; follows the theme by default. */
     surfaceColor?: string

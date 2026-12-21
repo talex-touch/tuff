@@ -93,9 +93,9 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 Current source-of-truth export modules: **119**.
 
-`@talex-touch/tuffex` is the Layer 1 default install (**Base + Layout Kit**, zero heavy dependencies, ESM-only, default `solid` surface). Specialized domains live in mutually independent Layer 2 packages:
+`@talex-touch/tuffex` is the Layer 1 default install (**Base + Layout Kit**, zero heavy dependencies, ESM-only, default `refraction` surface with automatic `solid` fallback when FX is unregistered). Specialized domains live in mutually independent Layer 2 packages:
 
-- `@talex-touch/tuffex-fx` (49 modules + `<TxSurfaceProvider mode="refraction">` opt-in refraction/glass renderer, `gsap`, optional `three`)
+- `@talex-touch/tuffex-fx` (49 modules + `<TxSurfaceProvider mode="refraction">` / `registerTuffexFxSurface()` optical refraction/glass renderer, `gsap`, optional `three`)
 - `@talex-touch/tuffex-ai` (37 modules: chat, agents, streaming markdown/text, reasoning, tool-call, approval)
 - `@talex-touch/tuffex-charts` (3 modules: `charts`, `spark-chart`, `motion-metric`, `d3-*`, optional `echarts`)
 - `@talex-touch/tuffex-editors` (2 modules: `code-editor`, `markdown-editor`, `@codemirror/*`)

@@ -48,11 +48,12 @@ export function registerTuffexFxSurface(): () => void {
 export const registerTuffexFx = registerTuffexFxSurface
 
 /**
- * Opt-in FX-enabled `<TxSurfaceProvider>` from `@talex-touch/tuffex-fx`.
+ * FX-enabled `<TxSurfaceProvider>` from `@talex-touch/tuffex-fx`.
  *
- * Mounting `<TxSurfaceProvider mode="refraction">` automatically registers the
- * refraction/glass renderer so descendant Layer 1 containers (`TxCard`,
- * `TxDialog`, `TxModal`, `TxDrawer`, etc.) upgrade seamlessly without Layer 1
+ * Default surface mode across TuffEx is `'refraction'`. Mounting `<TxSurfaceProvider>`
+ * (or calling `registerTuffexFxSurface()` once at app entry) automatically registers the
+ * refraction/glass renderer so descendant Layer 1 containers (`TxCard`, `TxSection`,
+ * `TxDialog`, `TxModal`, `TxDrawer`, etc.) render live refraction without Layer 1
  * statically importing `@talex-touch/tuffex-fx`.
  */
 export const TxSurfaceProvider = defineComponent({

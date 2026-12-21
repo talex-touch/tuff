@@ -135,7 +135,7 @@ function handleBulkDelete() {
     </template>
 
     <template #filters>
-      <TxSection surface="solid" padded>
+      <TxSection padded>
         <div class="flex flex-wrap items-end justify-between gap-3">
           <div class="min-w-0 flex-1">
             <TxGrid variant="2-1" gap="md">
@@ -183,7 +183,6 @@ function handleBulkDelete() {
 
     <TxSection
       :title="`All items (${filteredRows.length})`"
-      surface="solid"
       padded
     >
       <template #actions>

@@ -101,6 +101,7 @@ export type TxFxComponentName
     | 'text-transformer'
 
 export const TX_SURFACE_PROVIDER_KEY: InjectionKey<ComputedRef<TxSurfaceConfig>> = Symbol('TxSurfaceProvider')
+const TX_SURFACE_EXPLICIT_KEY: InjectionKey<ComputedRef<boolean>> = Symbol('TxSurfaceProviderExplicit')
 
 // Reactive registry version counters so late renderer registration (e.g. async
 // plugin install or dynamic FX loading) upgrades already-mounted containers.
@@ -222,9 +223,10 @@ export function resetTxFxComponents(): void {
 }
 
 /**
- * Vue surface context provider. Descendant TuffEx containers (`TxCard`, `TxDialog`,
- * `TxModal`, `TxDrawer`, etc.) automatically inherit its `mode` and `fx` options.
- * When absent, all containers default cleanly to `'solid'`.
+ * Vue surface context provider. Descendant TuffEx containers (`TxCard`, `TxSection`,
+ * `TxDialog`, `TxModal`, `TxDrawer`, etc.) automatically inherit its `mode` and `fx` options.
+ * When absent, all containers default to `'refraction'` (degrading cleanly to `'solid'`
+ * when no FX renderer from `@talex-touch/tuffex-fx` is registered).
  */
 export const TxSurfaceProvider = defineComponent({
   name: 'TxSurfaceProvider',
@@ -248,6 +250,7 @@ export const TxSurfaceProvider = defineComponent({
   },
   setup(props, { slots }) {
     const parent = inject(TX_SURFACE_PROVIDER_KEY, null)
+    const parentExplicit = inject(TX_SURFACE_EXPLICIT_KEY, null)
 
     const resolvedConfig = computed<TxSurfaceConfig>(() => {
       const normalizedMode = props.mode !== undefined
@@ -264,7 +267,10 @@ export const TxSurfaceProvider = defineComponent({
       )
     })
 
+    const hasExplicitMode = computed<boolean>(() => props.mode !== undefined || (parentExplicit?.value ?? false))
+
     provide(TX_SURFACE_PROVIDER_KEY, resolvedConfig)
+    provide(TX_SURFACE_EXPLICIT_KEY, hasExplicitMode)
 
     return () => slots.default?.()
   },
@@ -278,7 +284,7 @@ export interface UseTxSurfaceOptions {
 }
 
 export interface UseTxSurfaceReturn {
-  /** Active inherited provider config (defaults to `{ mode: 'solid', fallbackMode: 'solid' }`). */
+  /** Active inherited provider config (defaults to `{ mode: 'refraction', fallbackMode: 'solid' }`). */
   config: ComputedRef<TxSurfaceConfig>
   /** Requested canonical surface mode before FX renderer degradation check. */
   requestedMode: ComputedRef<TxSurfaceMode>
@@ -310,15 +316,24 @@ export function normalizeSurfaceFxOptions(
 
 /**
  * Resolves a container's surface mode against an explicit local prop and any
- * enclosing `<TxSurfaceProvider>`. Defaults to `'solid'` with zero FX coupling.
+ * enclosing `<TxSurfaceProvider>`. Defaults to `'refraction'` and degrades cleanly
+ * to `'solid'` without console warning noise when no FX renderer is registered.
  */
 export function useTxSurface(
   localMode?: MaybeRefOrGetter<TxSurfaceModeInput | undefined>,
   options: UseTxSurfaceOptions = {},
 ): UseTxSurfaceReturn {
   const injected = inject(TX_SURFACE_PROVIDER_KEY, null)
+  const injectedExplicit = inject(TX_SURFACE_EXPLICIT_KEY, null)
 
   const config = computed<TxSurfaceConfig>(() => injected?.value ?? TX_DEFAULT_SURFACE_CONFIG)
+
+  const isExplicitRequest = computed<boolean>(() => {
+    const local = toValue(localMode)
+    if (typeof local === 'string' && local.length > 0)
+      return true
+    return injectedExplicit?.value ?? false
+  })
 
   const rawMode = computed<TxSurfaceModeInput>(() => {
     const local = toValue(localMode)
@@ -348,7 +363,7 @@ export function useTxSurface(
 
   if (options.warnOnDegrade !== false) {
     watchEffect(() => {
-      if (degraded.value)
+      if (degraded.value && isExplicitRequest.value)
         warnDegradedOnce(requestedMode.value, mode.value, options.componentName)
     })
   }
@@ -389,14 +404,15 @@ export function toRendererSurfaceMode(mode: TxSurfaceMode): string {
 }
 
 /**
- * Lightweight universal surface layer for Layer 1 containers (`TxCard`, `TxModal`,
- * `TxDrawer`, `TxDialog`, `TxImagePreview`, `TxCommandPalette`, `TxSurfaceIcon`).
+ * Lightweight universal surface layer for Layer 1 containers (`TxCard`, `TxSection`,
+ * `TxModal`, `TxDrawer`, `TxDialog`, `TxImagePreview`, `TxCommandPalette`, `TxSurfaceIcon`).
  *
- * - Default `'solid'` (and `'elevated'`, `'recessed'`, `'plain'`, `'mask'`) renders a
+ * - Default `'refraction'` (and other optical FX modes: `'glass'`, `'blur'`, `'acrylic'`, `'mica'`)
+ *   dynamically delegates to the renderer registered via `registerTxSurfaceRenderer()`,
+ *   or degrades cleanly to a pure semantic `'solid'` surface when unregistered (quietly on
+ *   implicit default, with a deduped dev warning on explicit caller opt-in).
+ * - Core modes (`'solid'`, `'elevated'`, `'recessed'`, `'plain'`, `'mask'`) render a
  *   zero-overhead semantic CSS `<div>` with NO `backdrop-filter` and NO SVG filter.
- * - Optical FX modes (`'refraction'`, `'glass'`, `'blur'`, `'acrylic'`, `'mica'`)
- *   dynamically delegate to the renderer registered via `registerTxSurfaceRenderer()`,
- *   or degrade cleanly to a pure semantic surface with a dev warning when unregistered.
  */
 export const TxSurfaceLayer = defineComponent({
   name: 'TxSurfaceLayer',

@@ -56,7 +56,7 @@ function formatTime(ts: number): string {
     v-model:visible="visible"
     direction="bottom"
     size="78%"
-    surface="solid"
+    surface="refraction"
     :title="t('capture.title')"
     :show-footer="false"
     :close-label="t('scanner.close')"

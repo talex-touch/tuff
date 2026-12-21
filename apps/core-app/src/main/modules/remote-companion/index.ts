@@ -42,9 +42,14 @@ import {
   type CompanionServerHandle,
   type CompanionSessionEngine
 } from './companion-server'
+import { attachDesktopLiveEventBridge, type CompanionLiveEventPublish } from './live-event-bridge'
 import { CompanionRelayClient, type CompanionRelayClientOptions } from './relay-client'
 import { assertHostOwned } from './security'
-import { createOrchestrationSessionAdapter } from './session-adapter'
+import {
+  createOrchestrationSessionAdapter,
+  type RemoteCompanionSessionAdapter
+} from './session-adapter'
+import { sessionOrchestrationModule } from '../session-orchestration'
 import {
   DEFAULT_REMOTE_COMPANION_SETTINGS,
   normalizeRemoteCompanionSettings,
@@ -70,6 +75,7 @@ export interface ProvisionedRelayRoom {
 
 export interface RemoteCompanionTransport {
   on: (event: unknown, handler: (payload: never, context: never) => unknown) => () => void
+  broadcast?: (event: unknown, payload: unknown) => void
 }
 
 export interface RemoteCompanionModuleDeps {
@@ -90,10 +96,12 @@ export interface RemoteCompanionModuleDeps {
       purpose: string
     ) => Promise<boolean>
   }
+  adapter?: RemoteCompanionSessionAdapter
   startServer?: typeof startCompanionServer
   createEngine?: typeof createCompanionSessionEngine
   provisionRelayRoom?: () => Promise<ProvisionedRelayRoom>
   createRelayClient?: (options: CompanionRelayClientOptions) => CompanionRelayClient
+  subscribeLiveEvents?: (publish: CompanionLiveEventPublish) => () => void
   listenPortOverride?: number
 }
 
@@ -198,12 +206,19 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   static key: symbol = Symbol.for('RemoteCompanion')
 
   private readonly deps: Required<
-    Omit<RemoteCompanionModuleDeps, 'transport' | 'listenPortOverride'>
+    Omit<
+      RemoteCompanionModuleDeps,
+      'transport' | 'listenPortOverride' | 'adapter' | 'subscribeLiveEvents'
+    >
   > & {
     transport?: RemoteCompanionTransport
+    adapter?: RemoteCompanionSessionAdapter
+    subscribeLiveEvents?: (publish: CompanionLiveEventPublish) => () => void
     listenPortOverride?: number
   }
+  private runtimeTransport: RemoteCompanionTransport | null = null
   private disposers: Array<() => void> = []
+  private liveEventDisposer: (() => void) | null = null
   private settings: RemoteCompanionSettings = { ...DEFAULT_REMOTE_COMPANION_SETTINGS }
   private server: CompanionServerHandle | null = null
   private relayOnlyEngine: CompanionSessionEngine | null = null
@@ -234,12 +249,15 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         setValue: (rootPath, key, value, purpose) =>
           setSecureStoreValue(rootPath, key, value, purpose)
       },
+      adapter: deps.adapter,
       startServer: deps.startServer ?? startCompanionServer,
       createEngine: deps.createEngine ?? createCompanionSessionEngine,
       provisionRelayRoom: deps.provisionRelayRoom ?? defaultProvisionRelayRoom,
       createRelayClient: deps.createRelayClient ?? ((opts) => new CompanionRelayClient(opts)),
+      subscribeLiveEvents: deps.subscribeLiveEvents,
       listenPortOverride: deps.listenPortOverride
     }
+    this.runtimeTransport = deps.transport ?? null
   }
 
   private get activeEngine(): CompanionSessionEngine | null {
@@ -411,13 +429,13 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
       hostName: os.hostname() || 'Tuff Desktop',
       platform: getPlatform(),
       hostKeyPair: this.hostKeyPair!,
-      adapter: createOrchestrationSessionAdapter(),
+      adapter: this.deps.adapter ?? createOrchestrationSessionAdapter(),
       isDeviceRevoked: (fingerprint) =>
         this.pairedDevices.some(
           (device) =>
             device.publicKeyFingerprint === fingerprint && typeof device.revokedAt === 'number'
         ),
-      onDevicePaired: ({ publicKeyB64, fingerprint, transport }) => {
+      onDevicePaired: ({ publicKeyB64, fingerprint, transport, deviceName, devicePlatform }) => {
         const normalizedFp = fingerprint || formatKeyFingerprint(publicKeyB64)
         const existing = this.pairedDevices.find(
           (device) => device.publicKeyFingerprint === normalizedFp
@@ -427,15 +445,17 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
             this.activeEngine?.disconnectDevice(normalizedFp)
             return
           }
+          if (deviceName) existing.name = deviceName
+          if (devicePlatform) existing.platform = devicePlatform
           existing.lastSeenAt = Date.now()
           existing.transport = transport
           existing.connected = true
         } else {
           this.pairedDevices.push({
             id: randomUUID(),
-            name: 'Mobile device',
+            name: deviceName || 'Mobile device',
             publicKeyFingerprint: normalizedFp,
-            platform: 'unknown',
+            platform: devicePlatform || 'unknown',
             transport,
             connected: true,
             pairedAt: Date.now(),
@@ -457,6 +477,35 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
     }
   }
 
+  private ensureLiveEventBridge(): void {
+    if (this.liveEventDisposer || !this.settings.enabled || !this.activeEngine) return
+    const publish: CompanionLiveEventPublish = (sessionId, type, payload) => {
+      this.activeEngine?.publish(sessionId, type, payload)
+    }
+    if (this.deps.subscribeLiveEvents) {
+      this.liveEventDisposer = this.deps.subscribeLiveEvents(publish)
+      return
+    }
+    this.liveEventDisposer = attachDesktopLiveEventBridge({
+      transport: this.runtimeTransport,
+      publish,
+      onTaskUpdated:
+        typeof sessionOrchestrationModule?.onTaskUpdated === 'function'
+          ? (listener) => sessionOrchestrationModule.onTaskUpdated(listener)
+          : undefined,
+      onError: (message, error) =>
+        remoteCompanionLog.warn(message, {
+          error: error instanceof Error ? error.message : String(error)
+        })
+    })
+  }
+
+  private stopLiveEventBridge(): void {
+    const dispose = this.liveEventDisposer
+    this.liveEventDisposer = null
+    dispose?.()
+  }
+
   private async syncTransports(): Promise<void> {
     if (!this.settings.enabled || !this.hostKeyPair) return
     if (this.settings.lanEnabled) {
@@ -474,6 +523,8 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         this.relayOnlyEngine = null
       }
     }
+    if (this.activeEngine) this.ensureLiveEventBridge()
+    else this.stopLiveEventBridge()
   }
 
   private async ensureLoaded(): Promise<void> {
@@ -588,6 +639,7 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
   }
 
   private async stopAllTransports(): Promise<void> {
+    this.stopLiveEventBridge()
     this.stopRelayClient()
     this.activePairing = null
     if (this.relayOnlyEngine) {
@@ -608,6 +660,7 @@ export class RemoteCompanionModule extends BaseModule<TalexEvents> {
         ? (resolveMainRuntime(ctx, 'RemoteCompanionModule.onInit')
             .transport as unknown as RemoteCompanionTransport)
         : null)
+    this.runtimeTransport = transport
     if (!transport) return
     this.disposers.push(
       transport.on(RemoteCompanionEvents.getState, (async (

@@ -20,6 +20,11 @@
     background-color: var(--tx-color-surface-recessed);
   }
 
+  [data-tx-component="terminal-frame"][data-surface="refraction"] {
+    background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 82%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+  }
+
   [data-tx-component="terminal-frame"] > [data-tx-part="header"] {
     display: flex;
     align-items: center;

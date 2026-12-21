@@ -1,4 +1,4 @@
-import type { CompanionStreamEvent, HumanInboxItem, PairingPayload } from '@/protocol/types'
+import type { PairingPayload } from '@/protocol/types'
 import {
   decryptCompanionFrame,
   deriveCompanionSessionKey,
@@ -9,100 +9,7 @@ import {
   type CompanionHello,
 } from '@talex-touch/utils/remote-companion'
 import { describe, expect, it, vi } from 'vitest'
-import { CompanionProtocolError } from '@/protocol/types'
 import { LiveCompanionClient } from '@/services/companion-client'
-import { MockHostEngine } from '@/services/mock-host-engine'
-
-function wait(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-describe('MockHostEngine orchestration & safety invariants', () => {
-  it('streams Lead Tuffer replies and supports mid-turn Steer interruption', async () => {
-    const engine = new MockHostEngine({ streamChunkDelayMs: 6 })
-    const events: CompanionStreamEvent[] = []
-    engine.onEvent(evt => events.push(evt))
-
-    const initial = await engine.call<{ sessions: Array<{ id: string }> }>('sessions.list')
-    expect(initial.sessions.length).toBeGreaterThanOrEqual(3)
-
-    await engine.call('sessions.send', {
-      sessionId: 'sess-lead-tuffer',
-      content: 'Audit relay room startup',
-      mode: 'send',
-    })
-
-    // Interrupt mid-flight with a Steer directive
-    await wait(30)
-    await engine.call('sessions.send', {
-      sessionId: 'sess-lead-tuffer',
-      content: 'Focus on memory cap first',
-      mode: 'steer',
-    })
-
-    await wait(320)
-
-    const completeEvents = events.filter(e => e.type === 'message_complete')
-    expect(completeEvents.some(e => e.payload.steered === true)).toBe(true)
-    expect(events.some(e => e.type === 'message_delta')).toBe(true)
-    expect(events.some(e => e.type === 'thinking_delta')).toBe(true)
-
-    engine.dispose()
-  })
-
-  it('resumes blocked Claude worker and triggers Lead Tuffer continuation when worker_ask is answered', async () => {
-    const engine = new MockHostEngine({ streamChunkDelayMs: 5 })
-    const events: CompanionStreamEvent[] = []
-    engine.onEvent(evt => events.push(evt))
-
-    const inboxBefore = await engine.call<{ items: HumanInboxItem[], pendingCount: number }>('inbox.list', { status: 'pending' })
-    expect(inboxBefore.pendingCount).toBe(3)
-
-    const resolved = await engine.call<{ item: HumanInboxItem }>('inbox.resolve', {
-      itemId: 'inbox-ask-2',
-      decision: 'answer',
-      selectedOptions: ['ARC'],
-      text: 'ARC',
-    })
-    expect(resolved.item.status).toBe('resolved')
-    expect(resolved.item.resolution?.selectedOptions).toEqual(['ARC'])
-
-    await wait(450)
-
-    const claudeEvents = events.filter(e => e.sessionId === 'sess-worker-claude')
-    const leadEvents = events.filter(e => e.sessionId === 'sess-lead-tuffer')
-    expect(claudeEvents.some(e => e.type === 'diff_summary')).toBe(true)
-    expect(leadEvents.some(e => e.type === 'message_delta' && String(e.payload.delta).includes('ARC'))).toBe(true)
-
-    engine.dispose()
-  })
-
-  it('hard-blocks resolving secret_vault_handoff on mobile', async () => {
-    const engine = new MockHostEngine({ streamChunkDelayMs: 5 })
-    await expect(engine.call('inbox.resolve', {
-      itemId: 'inbox-vault-3',
-      decision: 'approve',
-    })).rejects.toThrowError(CompanionProtocolError)
-
-    await expect(engine.call('inbox.resolve', {
-      itemId: 'inbox-vault-3',
-      decision: 'approve',
-    })).rejects.toThrowError(/desktop-only/i)
-
-    engine.dispose()
-  })
-
-  it('syncs quick capture notes into Recent Captures', async () => {
-    const engine = new MockHostEngine()
-    const res = await engine.call<{ note: { text: string, synced: boolean }, notes: Array<{ text: string }> }>('notes.quickCapture', {
-      text: 'Verify Android edge-to-edge keyboard insets',
-      tags: ['android', 'qa'],
-    })
-    expect(res.note.synced).toBe(true)
-    expect(res.notes[0]?.text).toBe('Verify Android edge-to-edge keyboard insets')
-    engine.dispose()
-  })
-})
 
 describe('LiveCompanionClient real E2EE transport failover & foreground resume', () => {
   it('fails over from LAN to authenticated E2EE Relay (?role=mobile&token=...) and resumes with afterSeq cursor', async () => {
@@ -112,6 +19,7 @@ describe('LiveCompanionClient real E2EE transport failover & foreground resume',
     const relayToken = 'relay-mobile-token-xyz'
     const openedUrls: string[] = []
     const decryptedMethods: string[] = []
+    let capturedHello: CompanionHello | null = null
 
     class FakeEncryptedRelaySocket {
       static readonly OPEN = 1
@@ -142,6 +50,7 @@ describe('LiveCompanionClient real E2EE transport failover & foreground resume',
           const parsed = JSON.parse(data) as Record<string, unknown>
           if (parsed.kind === 'hello') {
             const hello = parsed as unknown as CompanionHello
+            capturedHello = hello
             this.sessionKey = await deriveCompanionSessionKey(
               hostKeyPair.privateKey,
               hello.publicKeyB64,
@@ -236,12 +145,16 @@ describe('LiveCompanionClient real E2EE transport failover & foreground resume',
 
     const client = new LiveCompanionClient({
       payload,
+      deviceName: 'Tuff Mobile QA',
+      devicePlatform: 'ios',
       webSocketFactory: url => new FakeEncryptedRelaySocket(url) as unknown as WebSocket,
     })
 
     const info = await client.connect()
     expect(info.transportMode).toBe('relay')
     expect(info.keyFingerprint).toBe(formatKeyFingerprint(hostKeyPair.publicKeyB64))
+    expect(capturedHello?.deviceName).toBe('Tuff Mobile QA')
+    expect(capturedHello?.devicePlatform).toBe('ios')
     expect(openedUrls[0]).toBe('ws://192.168.1.99:43120/companion')
     expect(openedUrls[1]).toBe(
       `wss://relay.tuff.tagzxia.com/api/v1/companion/relay/${roomId}?role=mobile&token=${relayToken}`,

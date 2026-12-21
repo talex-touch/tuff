@@ -59,9 +59,9 @@ export interface SurfaceMenuProps {
   iconSize?: number
   /** Preserves original SVG colors on the trigger icon. @default false */
   colorful?: boolean
-  /** Trigger surface material forwarded to `TxSurfaceIcon`. @default 'solid' */
+  /** Trigger surface material forwarded to `TxSurfaceIcon`. @default 'refraction' */
   surface?: SurfaceIconSurface
-  /** Surface mode when `surface="base"`. @default 'solid' */
+  /** Surface mode when `surface="base"`. @default 'refraction' */
   surfaceMode?: TxBaseSurfaceMode
   /** Enables built-in liquid touch physics on the trigger. @default true */
   touch?: boolean
@@ -118,7 +118,7 @@ export interface SurfaceMenuProps {
   maxHeight?: number
   /** Optional animation override (pass `{ type: 'none' }` to disable spring morphing). */
   animation?: BaseAnchorAnimationOptions
-  /** Panel surface material. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+  /** Panel surface material. Inherits `<TxSurfaceProvider>` when omitted. @default 'refraction' */
   panelBackground?: SurfaceMenuPanelBackground
   /** Panel border style. @default 'solid' */
   panelVariant?: 'solid' | 'dashed' | 'plain'

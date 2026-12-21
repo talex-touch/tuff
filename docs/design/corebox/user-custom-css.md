@@ -1,53 +1,7 @@
-# 用户自定义 CSS 约定与安全限制
+# 用户自定义 CSS 约定与安全限制（已归档 / Superseded）
 
-## 背景
+> **状态**：已移除（Superseded）。此文档曾描述的 `sanitizeUserCss.ts` 与向 `LayoutShell.vue` / `CoreBox.vue` 注入用户原始 `<style>` 的机制已移除，当前运行时不再支持任意用户自定义 CSS 注入。
 
-本项目允许用户在 **Layout Atom** 与 **CoreBox Theme** 中输入自定义 CSS，以便高级用户进行更自由的样式组合。
+## 当前约束
 
-为避免显而易见的高风险注入，本项目使用“保守拦截”的轻量 sanitizer。
-
-## Sanitizer 实现
-
-- `sanitizeUserCss`：`/apps/core-app/src/renderer/src/modules/style/sanitizeUserCss.ts`
-
-### 阻止的内容（直接返回空字符串）
-
-- `@import`
-- `url(`
-- `expression(`
-- 任意 `<` / `>`（防止 HTML 注入）
-- `</style>` / `<script>` / `</script>`
-- 长度超过上限（默认 8000）
-
-## 使用约定
-
-### Layout
-
-自定义 CSS 注入点：`LayoutShell.vue`。\n
-建议选择器以 `.AppLayout-Container` 为根，例如：\n
-
-```css
-.AppLayout-Container[data-variant='custom'] .AppLayout-Header {
-  backdrop-filter: blur(12px);
-}
-```
-
-### CoreBox
-
-自定义 CSS 注入点：`CoreBox.vue`。\n
-建议选择器以 `.CoreBox-Wrapper` 为根，例如：\n
-
-```css
-.CoreBox-Wrapper .BoxItem:hover {
-  transform: scale(1.02);
-}
-```
-
-## 注意事项
-
-该 sanitizer 不是严格的安全沙箱。\n
-若未来需要更强的隔离能力，应考虑：\n
-- 对 CSS 做 AST 解析并强制前缀作用域\n
-- 仅支持“声明块”型配置（不允许任意 selector）\n
-- 将样式注入限定到 shadow root 等更强隔离方式
-
+- 样式统一通过语义令牌（`--tx-*` / `--shell-*`）与主题模式（Light / Dark / Contrast）控制，以确保可访问性对比度、CSP 策略和打包态一致性。

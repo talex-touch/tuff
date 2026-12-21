@@ -158,7 +158,7 @@ flowchart TD
 
 ## 5. 材质、动效与排版硬性准则
 
-1. **默认表面材质为 `refraction`**：`TxBaseSurface` 与弹出面板默认 `refraction`、`refractionRenderer="css"`（需要色散位移时显式启用 `svg`）；切换至 `flat` / `plain` / `mask` / `blur` / `glass` / `acrylic` / `mica` **须由用户明确确认**。
+1. **默认表面材质为 `refraction`**：`TxBaseSurface`、容器组件（`TxCard` / `TxSection` / `TxModal` / `TxDrawer` / `TxDialog`）与弹出面板默认 `refraction`、`refractionRenderer="css"`（需要色散位移时显式启用 `svg`；未注册 `@talex-touch/tuffex-fx` 时无崩溃平滑降级为 `solid`）；切换至 `solid` / `flat` / `plain` / `mask` / `blur` / `glass` / `acrylic` / `mica` **须由用户明确确认**。
 2. **运动降级非对称时钟与低频锁相**：窗口移动/缩放时 **0ms** 分层退让，静止 **140ms** 后分阶段恢复；常驻指示动画统一挂载 `live-animation-clock`（90ms 阶跃网格），禁止在透明窗体上编写无门控的 60–120fps 无限 CSS 动画。
 3. **13–14px 生产力字阶与瞬时悬停**：正文 13px、控件值 14px、辅助 12px、微标签 11px；正文不改 `letter-spacing`、禁用 `font-weight: 700`；`:hover` 的颜色变化不加 `transition`。
 4. **零自定义覆盖样式与沙箱零外链**：业务页只消费 `--shell-*` / `--tx-*` 与 TDS Core 36 原语；设计画布与样机导出均坚持严格零网络 CSP 沙箱，禁止注入外链资源。

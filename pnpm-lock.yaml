@@ -833,9 +833,6 @@ importers:
       '@talex-touch/utils':
         specifier: workspace:*
         version: link:../../packages/utils
-      '@vueuse/core':
-        specifier: catalog:frontend
-        version: 14.4.0(vue@3.5.45(typescript@5.9.3))
       pinia:
         specifier: catalog:frontend
         version: 3.0.4(typescript@5.9.3)(vue@3.5.45(typescript@5.9.3))

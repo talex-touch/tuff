@@ -132,7 +132,7 @@ export interface ImagePreviewProps {
   minimap?: boolean
   /** How far a page turn and the flight out of `origin` overshoot before they settle, 0 to 1. @default 0.2 */
   bounce?: number
-  /** The material behind the picture. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+  /** The material behind the picture. Inherits `<TxSurfaceProvider>` when omitted. @default 'refraction' */
   maskSurface?: TxBaseSurfaceMode
   /** The colour of that material. @default 'rgb(10, 10, 12)' */
   maskColor?: string
@@ -140,7 +140,7 @@ export interface ImagePreviewProps {
   maskOpacity?: number
   /** How far that material blurs the page behind it (px). @default 12 */
   maskBlur?: number
-  /** The material of the buttons, the toolbar and the menu. @default 'solid' */
+  /** The material of the buttons, the toolbar and the menu. @default 'refraction' */
   controlSurface?: TxBaseSurfaceMode
   /** The colour of that material. @default 'rgb(64, 64, 70)' */
   controlColor?: string

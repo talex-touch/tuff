@@ -12,11 +12,11 @@ Kumo states its rules against Tailwind utilities (`text-kumo-subtle`, `ring-kumo
 - 业务页面（无论 Nexus 控制台、Tuff 桌面端还是插件界面）必须保持组件纯净度，**尽量不要编写任何局部自定义 CSS 样式**，所有布局、间距、排版与视觉层统一使用 TuffEx 原生组件和设计令牌（`--tx-*` tokens）。
 - **防异化准则**：此准则旨在确保后续其他 AI Agent、子系统或外部接入时，有明确、坚实的原生契约可循，禁止随意 hack 覆写样式导致全局视觉系统割裂。
 
-### 2. 默认 Surface 材质为 `solid`（语义纯底 + 1px 内描边），`refraction` 需通过 `<TxSurfaceProvider>` 按需开启
+### 2. 默认 Surface 材质为 `refraction`（琉光/折射），未注册 FX 时平滑降级为 `solid`
 
-- 所有带有材质/背景层（Surface）的容器组件（包括但不限于卡片 `TxCard`、弹窗 `TxModal` / `TxDialog`、抽屉 `TxDrawer`、Dropdown / Popover / Select / CommandPalette 等），在未包裹 Provider 时默认 `surface` 材质**一律为 `solid`**（纯语义背景色 `--tx-bg-color-overlay` + `1px` inset ring，零 `backdrop-filter`、零 SVG 滤镜、零 `@talex-touch/tuffex-fx` 静态耦合）。
-- **按需启用琉光/折射（Opt-in Refraction）**：需要在桌面端或视觉展示页开启 `refraction` 材质时，在应用根节点包裹 `<TxSurfaceProvider mode="refraction">`，并在应用入口注册 `@talex-touch/tuffex-fx` 的渲染器（`registerBaseSurfaceRenderer()`）。所有后代容器组件将自动通过 Vue `provide`/`inject` 反转层升级为 `refraction`，业务组件与基础包无需直接导入 FX 包。
-- **未注册 FX 时的平滑降级**：若显式传入 `surface="refraction"`（或遗留 `background="refraction"`）但宿主未安装/未注册 `@talex-touch/tuffex-fx`，组件自动无崩溃降级为 CSS `solid` 表面并在开发环境输出一次性告警。
+- 所有带有材质/背景层（Surface）的容器组件（包括但不限于 `TxCard`、`TxSection`、`TxModal` / `TxDialog`、`TxDrawer`、Dropdown / Popover / Select / CommandPalette / SurfaceMenu 等），默认 `surface` 材质**一律为 `refraction`**（`refractionRenderer="css"`，默认通过 `@talex-touch/tuffex-core` 的 `TX_DEFAULT_SURFACE_MODE = 'refraction'` 锁定）。
+- **光学渲染器注册（无 Layer 1 -> Layer 2 静态耦合）**：宿主应用在入口调用 `@talex-touch/tuffex-fx` 的 `registerTuffexFxSurface()` 或在根节点包裹 `<TxSurfaceProvider mode="refraction">` 后，所有后代容器组件自动通过反转层呈现真实 `refraction` 材质；若局部或整页需要纯实色表面，可通过 `<TxSurfaceProvider mode="solid">` 或单组件 `surface="solid"` 显式覆写（切换偏离默认 `refraction` 须由用户明确确认）。
+- **未注册 FX 时的静默平滑降级**：若宿主未安装或未注册 `@talex-touch/tuffex-fx`，隐式默认 `refraction` 自动按 `fallbackMode: 'solid'` 无崩溃降级为纯语义 CSS `solid` 表面（`--tx-bg-color-overlay` + `1px` inset ring），且不在测试/纯基础包宿主中刷屏告警；仅当调用方显式指定 `surface="refraction"` 或 `<TxSurfaceProvider mode="refraction">` 却未注册 FX 时在开发环境输出一次性去重告警。
 
 ---
 

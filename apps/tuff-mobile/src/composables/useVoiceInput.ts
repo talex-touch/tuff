@@ -1,6 +1,8 @@
 import type { MessageVoiceClip } from '@/protocol/types'
-import { hasWindow } from '@talex-touch/utils/env'
+import { hasNavigator, hasWindow } from '@talex-touch/utils/env'
 import { onBeforeUnmount, ref } from 'vue'
+
+export type VoiceInputError = 'unsupported' | 'permission-denied' | 'recognition-error' | null
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string
@@ -29,97 +31,175 @@ interface SpeechRecognitionLike {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike
 
+function resolveSpeechRecognitionCtor(): SpeechRecognitionCtor | undefined {
+  if (!hasWindow())
+    return undefined
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor
+    webkitSpeechRecognition?: SpeechRecognitionCtor
+  }
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition
+}
+
+export function isVoiceRecognitionSupported(): boolean {
+  return Boolean(resolveSpeechRecognitionCtor())
+}
+
 export function useVoiceInput() {
   const active = ref(false)
-  const state = ref<'idle' | 'listening' | 'processing'>('idle')
+  const state = ref<'idle' | 'listening' | 'processing' | 'error'>('idle')
   const transcript = ref('')
-  const level = ref(0.18)
-  const simulated = ref(false)
+  const level = ref(0)
+  const error = ref<VoiceInputError>(null)
   const durationMs = ref(0)
 
   let recognition: SpeechRecognitionLike | null = null
-  let levelTimer: ReturnType<typeof setInterval> | null = null
-  let simTimer: ReturnType<typeof setTimeout> | null = null
+  let durationTimer: ReturnType<typeof setInterval> | null = null
+  let meterRaf = 0
+  let audioContext: AudioContext | null = null
+  let mediaStream: MediaStream | null = null
   let startedAt = 0
   let peaks: number[] = []
 
-  function clearTimers(): void {
-    if (levelTimer) {
-      clearInterval(levelTimer)
-      levelTimer = null
+  function stopAudioMeter(): void {
+    if (meterRaf) {
+      cancelAnimationFrame(meterRaf)
+      meterRaf = 0
     }
-    if (simTimer) {
-      clearTimeout(simTimer)
-      simTimer = null
+    if (mediaStream) {
+      for (const track of mediaStream.getTracks())
+        track.stop()
+      mediaStream = null
+    }
+    if (audioContext) {
+      void audioContext.close().catch(() => {})
+      audioContext = null
     }
   }
 
-  function start(locale: string, sampleTranscript: string): void {
+  function clearTimers(): void {
+    if (durationTimer) {
+      clearInterval(durationTimer)
+      durationTimer = null
+    }
+    stopAudioMeter()
+  }
+
+  function startRealAudioMeter(): void {
+    if (!hasWindow() || !hasNavigator() || !navigator.mediaDevices?.getUserMedia)
+      return
+    const AudioCtx = (window as unknown as { AudioContext?: typeof AudioContext, webkitAudioContext?: typeof AudioContext }).AudioContext
+      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtx)
+      return
+
+    void navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+      .then((stream) => {
+        if (!active.value || state.value !== 'listening') {
+          for (const track of stream.getTracks())
+            track.stop()
+          return
+        }
+        mediaStream = stream
+        const ctx = new AudioCtx()
+        audioContext = ctx
+        const source = ctx.createMediaStreamSource(stream)
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 256
+        source.connect(analyser)
+        const data = new Uint8Array(analyser.fftSize)
+        let lastPeakAt = 0
+
+        const sample = () => {
+          if (!active.value || state.value !== 'listening' || !audioContext)
+            return
+          analyser.getByteTimeDomainData(data)
+          let sumSq = 0
+          for (let i = 0; i < data.length; i++) {
+            const norm = (data[i]! - 128) / 128
+            sumSq += norm * norm
+          }
+          const rms = Math.min(1, Math.sqrt(sumSq / data.length) * 2.6)
+          const rounded = Number(rms.toFixed(2))
+          level.value = rounded
+          const now = Date.now()
+          if (now - lastPeakAt >= 120 && peaks.length < 36) {
+            peaks.push(rounded)
+            lastPeakAt = now
+          }
+          meterRaf = requestAnimationFrame(sample)
+        }
+        meterRaf = requestAnimationFrame(sample)
+      })
+      .catch(() => {
+        // Real mic amplitude meter is optional; SpeechRecognition continues without synthetic waveform.
+      })
+  }
+
+  function start(locale: string): void {
     cancel()
     active.value = true
-    state.value = 'listening'
     transcript.value = ''
-    simulated.value = false
+    error.value = null
     durationMs.value = 0
+    level.value = 0
     startedAt = Date.now()
     peaks = []
 
-    levelTimer = setInterval(() => {
-      const elapsed = Date.now() - startedAt
-      durationMs.value = elapsed
-      const synthetic = 0.24 + Math.abs(Math.sin(elapsed / 210)) * 0.56 + (Math.random() * 0.14)
-      level.value = Math.min(1, Number(synthetic.toFixed(2)))
-      if (peaks.length < 36)
-        peaks.push(level.value)
-    }, 110)
-
-    const SpeechCtor = hasWindow()
-      ? ((window as unknown as { SpeechRecognition?: SpeechRecognitionCtor, webkitSpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition
-        ?? (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition)
-      : undefined
-
-    if (SpeechCtor) {
-      try {
-        const rec = new SpeechCtor()
-        rec.lang = locale
-        rec.continuous = true
-        rec.interimResults = true
-        rec.onresult = (event) => {
-          let combined = ''
-          for (let i = 0; i < event.results.length; i++) {
-            const text = event.results[i]?.[0]?.transcript ?? ''
-            combined += text
-          }
-          transcript.value = combined.trim()
-        }
-        rec.onerror = () => {
-          activateSimulatedFallback(sampleTranscript)
-        }
-        rec.start()
-        recognition = rec
-        return
-      }
-      catch {
-        // Fall through to simulated capture below.
-      }
+    const SpeechCtor = resolveSpeechRecognitionCtor()
+    if (!SpeechCtor) {
+      state.value = 'error'
+      error.value = 'unsupported'
+      return
     }
 
-    activateSimulatedFallback(sampleTranscript)
-  }
-
-  function activateSimulatedFallback(sampleTranscript: string): void {
-    simulated.value = true
-    const words = sampleTranscript.split('')
-    let idx = 0
-    const step = () => {
-      if (!active.value)
-        return
-      idx = Math.min(words.length, idx + Math.max(2, Math.ceil(words.length / 12)))
-      transcript.value = words.slice(0, idx).join('')
-      if (idx < words.length)
-        simTimer = setTimeout(step, 140)
+    try {
+      const rec = new SpeechCtor()
+      rec.lang = locale
+      rec.continuous = true
+      rec.interimResults = true
+      rec.onresult = (event) => {
+        let combined = ''
+        for (let i = 0; i < event.results.length; i++) {
+          const text = event.results[i]?.[0]?.transcript ?? ''
+          combined += text
+        }
+        transcript.value = combined.trim()
+      }
+      rec.onerror = (event) => {
+        const code = event?.error ?? ''
+        clearTimers()
+        recognition = null
+        level.value = 0
+        state.value = 'error'
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+          error.value = 'permission-denied'
+        }
+        else {
+          error.value = 'recognition-error'
+        }
+      }
+      rec.onend = () => {
+        if (state.value === 'listening') {
+          clearTimers()
+          level.value = 0
+          state.value = 'idle'
+        }
+      }
+      state.value = 'listening'
+      durationTimer = setInterval(() => {
+        durationMs.value = Date.now() - startedAt
+      }, 150)
+      rec.start()
+      recognition = rec
+      startRealAudioMeter()
     }
-    simTimer = setTimeout(step, 260)
+    catch {
+      clearTimers()
+      recognition = null
+      state.value = 'error'
+      error.value = 'recognition-error'
+    }
   }
 
   function finish(): { transcript: string, voiceClip: MessageVoiceClip } | null {
@@ -136,14 +216,13 @@ export function useVoiceInput() {
     clearTimers()
 
     const finalTranscript = transcript.value.trim()
-    const elapsed = Math.max(1200, Date.now() - startedAt)
-    const clipPeaks = peaks.length >= 8
-      ? peaks
-      : [0.22, 0.45, 0.72, 0.58, 0.84, 0.66, 0.42, 0.76, 0.52, 0.34, 0.64, 0.38]
+    const elapsed = Math.max(0, Date.now() - startedAt)
+    const recordedPeaks = [...peaks]
 
     active.value = false
     state.value = 'idle'
-    level.value = 0.12
+    error.value = null
+    level.value = 0
 
     if (!finalTranscript)
       return null
@@ -152,7 +231,7 @@ export function useVoiceInput() {
       transcript: finalTranscript,
       voiceClip: {
         durationMs: elapsed,
-        peaks: clipPeaks,
+        peaks: recordedPeaks,
         transcript: finalTranscript,
       },
     }
@@ -169,9 +248,11 @@ export function useVoiceInput() {
     clearTimers()
     active.value = false
     state.value = 'idle'
+    error.value = null
     transcript.value = ''
-    level.value = 0.12
+    level.value = 0
     durationMs.value = 0
+    peaks = []
   }
 
   onBeforeUnmount(() => cancel())
@@ -181,8 +262,9 @@ export function useVoiceInput() {
     state,
     transcript,
     level,
-    simulated,
+    error,
     durationMs,
+    supported: isVoiceRecognitionSupported,
     start,
     finish,
     cancel,

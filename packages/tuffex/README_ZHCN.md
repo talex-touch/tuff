@@ -89,9 +89,9 @@ import { createToastManager, useVibrate } from '@talex-touch/tuffex/utils'
 
 当前源码导出模块总数：**119**。
 
-`@talex-touch/tuffex` 为 Layer 1 默认安装包（**基础组件 + Layout Kit**，零重依赖，纯 ESM，默认 `solid` 实色表面）。专有领域组件拆分至相互独立的 Layer 2 包：
+`@talex-touch/tuffex` 为 Layer 1 默认安装包（**基础组件 + Layout Kit**，零重依赖，纯 ESM，默认 `refraction` 琉光表面，未注册 FX 时平滑降级为 `solid`）。专有领域组件拆分至相互独立的 Layer 2 包：
 
-- `@talex-touch/tuffex-fx`（49 模块 + `<TxSurfaceProvider mode="refraction">` 折射/琉光按需注入，`gsap`、可选 `three`）
+- `@talex-touch/tuffex-fx`（49 模块 + `<TxSurfaceProvider mode="refraction">` / `registerTuffexFxSurface()` 折射/琉光渲染器，`gsap`、可选 `three`）
 - `@talex-touch/tuffex-ai`（37 模块：对话、智能体、流式 Markdown/文本、推理与工具调用）
 - `@talex-touch/tuffex-charts`（3 模块：`charts`、`spark-chart`、`motion-metric`，`d3-*`、可选 `echarts`）
 - `@talex-touch/tuffex-editors`（2 模块：`code-editor`、`markdown-editor`，`@codemirror/*`）

@@ -64,7 +64,7 @@
               "parts": [
                 "root"
               ],
-              "description": "Registers the L2 optical refraction renderer with L1 and scopes chrome-only refraction context.",
+              "description": "Registers the L2 optical refraction renderer with L1 and provides refraction surface context (default scope=\"all\", optional scope=\"chrome\" isolation).",
               "since": "1.0.0-alpha.0"
             },
             {
@@ -85,7 +85,7 @@
                   "tone"
                 ]
               },
-              "description": "Token-driven perimeter highlight frame that keeps its content surface solid under chrome refraction.",
+              "description": "Token-driven perimeter highlight frame defaulting to refraction (stays solid when opted into scope=\"chrome\" isolation).",
               "since": "1.0.0-alpha.0"
             },
             {
@@ -111,7 +111,7 @@
                   "lg"
                 ]
               },
-              "description": "Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.",
+              "description": "Optical refraction glass panel supporting both default refraction and opt-in chrome-vs-content isolation with solid degradation when FX is unregistered.",
               "since": "1.0.0-alpha.0"
             }
           ]
@@ -170,7 +170,7 @@
                 "lg"
               ]
             },
-            "description": "Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.",
+            "description": "Optical refraction glass panel supporting both default refraction and opt-in chrome-vs-content isolation with solid degradation when FX is unregistered.",
             "since": "1.0.0-alpha.0"
           },
           "enums": {
@@ -227,8 +227,8 @@
     },
     {
       "name": "tuffex_validate_sfc",
-      "description": "Validate Vue SFC, React TSX, or HTML Web Component markup against TuffEx 1.0 zero-CSS, semantic token, enum, and chrome/content isolation rules.",
-      "summary": "Validate Vue SFC or JSX markup against TuffEx 1.0 closed vocabularies, CSS escape hatches, and chrome/content surface isolation.",
+      "description": "Validate Vue SFC, React TSX, or HTML Web Component markup against TuffEx 1.0 zero-CSS, semantic token, and closed enum rules (default surface is refraction).",
+      "summary": "Validate Vue SFC or JSX markup against TuffEx 1.0 closed vocabularies, CSS escape hatches, and surface policy rules.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -249,7 +249,7 @@
         "request": {
           "name": "tuffex_validate_sfc",
           "arguments": {
-            "source": "<TxV1SurfaceProvider mode=\"refraction\" scope=\"chrome\"><TxCard surface=\"solid\"><TxButton variant=\"solid\" tone=\"primary\">Save</TxButton></TxCard></TxV1SurfaceProvider>"
+            "source": "<TxV1SurfaceProvider mode=\"refraction\" scope=\"all\"><TxCard><TxButton variant=\"solid\" tone=\"primary\">Save</TxButton></TxCard></TxV1SurfaceProvider>"
           }
         },
         "response": {
@@ -261,8 +261,8 @@
     },
     {
       "name": "tuffex_check_surface_isolation",
-      "description": "Audit whether a markup snippet keeps content containers solid/elevated/recessed and restricts refraction to chrome overlays.",
-      "summary": "Audit whether markup keeps content containers solid/elevated/recessed and restricts refraction to floating chrome overlays.",
+      "description": "Opt-in audit checking whether a markup snippet follows scope=\"chrome\" surface isolation (keeping content containers solid/elevated/recessed and restricting refraction to chrome overlays).",
+      "summary": "Audit whether markup keeps content containers solid/elevated/recessed when opting into chrome-only refraction isolation.",
       "inputSchema": {
         "type": "object",
         "required": [

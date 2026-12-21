@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { TxTag } from '@talex-touch/tuffex/tag'
@@ -119,7 +119,7 @@ async function confirmAction() {
 
     <ConsoleFilterBar :active="userList.hasActiveFilters.value" @clear="userList.clearFilters()">
       <ConsoleFormField :label="t('common.search')" for-id="admin-users-search">
-        <TuffInput
+        <TxInput
           id="admin-users-search"
           v-model="userList.filters.q"
           :placeholder="t('admin.searchUsersPlaceholder')"

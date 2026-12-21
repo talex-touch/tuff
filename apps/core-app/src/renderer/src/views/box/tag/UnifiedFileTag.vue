@@ -10,7 +10,7 @@ import { AppEvents } from '@talex-touch/utils/transport/events'
 
 /**
  * Unified file tag component that handles both FILE mode and clipboard files
- * Uses ClipboardFileTag's visual style for consistency
+ * Unified file tag displaying clipboard or file-mode attachments in CoreBox.
  */
 const props = defineProps<{
   /** Direct file paths (FILE mode) */

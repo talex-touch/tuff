@@ -31,7 +31,11 @@ export interface TxSurfaceProviderProps {
   children?: ReactNode
 }
 
-export function TxSurfaceProvider({ mode = 'solid', scope = 'chrome', children }: TxSurfaceProviderProps) {
+export function TxSurfaceProvider({
+  mode = DEFAULT_SURFACE_CONFIG.mode,
+  scope = DEFAULT_SURFACE_CONFIG.scope,
+  children,
+}: TxSurfaceProviderProps) {
   const value = useMemo<TxSurfaceProviderConfig>(() => ({ mode, scope }), [mode, scope])
   return createElement(TxSurfaceContext.Provider, { value }, children)
 }

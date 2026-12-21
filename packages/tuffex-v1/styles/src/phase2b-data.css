@@ -119,6 +119,12 @@
     box-shadow: inset 0 0 0 var(--tx-ring-width) var(--tx-color-border-subtle);
   }
 
+  [data-tx-component="stat-card"][data-surface="refraction"] {
+    background-color: color-mix(in oklch, var(--tx-color-surface-chrome) 78%, transparent);
+    backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: inset 0 0 0 var(--tx-ring-width) color-mix(in oklch, var(--tx-color-border-strong) 65%, transparent);
+  }
+
   [data-tx-component="stat-card"] [data-tx-part="label"] {
     color: var(--tx-color-text-secondary);
     font-size: var(--tx-font-size-caption);

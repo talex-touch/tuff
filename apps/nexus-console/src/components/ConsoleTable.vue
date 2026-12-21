@@ -2,7 +2,6 @@
 import type { DataTableColumn, DataTableHeaderSlotProps, DataTableRowKey } from '@talex-touch/tuffex/data-table'
 import { TxDataTable } from '@talex-touch/tuffex/data-table'
 import { TxEmptyState } from '@talex-touch/tuffex/empty-state'
-import { TxErrorState } from '@talex-touch/tuffex/error-state'
 import { TxPagination } from '@talex-touch/tuffex/pagination'
 import { useDeferredLoading } from '@talex-touch/tuffex/skeleton'
 import { computed } from 'vue'
@@ -103,9 +102,10 @@ function headerScope(scope: unknown): DataTableHeaderSlotProps<Row> {
         <slot :name="name" v-bind="headerScope(scope)" />
       </template>
       <template #empty>
-        <TxErrorState
+        <TxEmptyState
           v-if="error"
-          size="small"
+          variant="error"
+          size="sm"
           :title="t('common.loadFailed')"
           :description="error"
           :primary-action="{ label: t('common.retry'), variant: 'flat' }"
@@ -114,7 +114,7 @@ function headerScope(scope: unknown): DataTableHeaderSlotProps<Row> {
         <TxEmptyState
           v-else-if="filtered"
           variant="search-empty"
-          size="small"
+          size="sm"
           :title="filteredEmptyTitle || t('common.noMatches')"
           :description="t('common.noMatchesHint')"
           :primary-action="{ label: t('common.clearFilters'), variant: 'flat' }"
@@ -123,7 +123,7 @@ function headerScope(scope: unknown): DataTableHeaderSlotProps<Row> {
         <TxEmptyState
           v-else
           variant="no-data"
-          size="small"
+          size="sm"
           :title="emptyTitle || t('common.noData')"
           description=""
         />

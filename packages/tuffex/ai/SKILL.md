@@ -4,7 +4,7 @@ description: >-
   Build product UIs with TuffEx (@talex-touch/tuffex) and its modular packages.
   Trigger when writing Vue pages, forms, tables, drawers, settings, or AI views
   consuming TuffEx. Enforces CLI discovery, Layout Kit, semantic tokens, default
-  solid surfaces, canonical prop vocabularies, and zero custom CSS.
+  refraction surfaces, canonical prop vocabularies, and zero custom CSS.
 ---
 
 # Building Product UIs with TuffEx
@@ -32,7 +32,7 @@ Install `@talex-touch/tuffex` by default (Base + Layout Kit, zero heavy deps). A
 | Package | Scope |
 | --- | --- |
 | `@talex-touch/tuffex` | Layout Kit, cards, buttons, forms, tables, modals, drawers, empty states |
-| `@talex-touch/tuffex-fx` | Opt-in refraction (`TxSurfaceProvider`), glass/liquid/motion/3D/mockups |
+| `@talex-touch/tuffex-fx` | Optical refraction renderer (`registerTuffexFxSurface` / `TxSurfaceProvider`), glass/liquid/motion/3D/mockups |
 | `@talex-touch/tuffex-ai` | Chat, streaming markdown/text, tool calls, reasoning, approval cards |
 | `@talex-touch/tuffex-charts` | D3 charts, spark charts, metric plots |
 | `@talex-touch/tuffex-editors` | CodeMirror 6 code editor, rich markdown editor |
@@ -40,18 +40,18 @@ Install `@talex-touch/tuffex` by default (Base + Layout Kit, zero heavy deps). A
 
 Layer 2 packages never import each other; never deep-import internal files across packages.
 
-## 3. Surfaces: Default `solid`, Opt-In `refraction`
+## 3. Surfaces: Default `refraction` (Automatic `solid` Fallback)
 
-Containers (`TxCard`, `TxSection`, `TxModal`, `TxDrawer`) default to `solid` (semantic `--tx-*` fill + 1px inset ring, zero `backdrop-filter`/SVG cost). Enable refraction only via `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.
+All surface containers (`TxCard`, `TxSection`, `TxModal`, `TxDrawer`, `TxDialog`, `TxPopover`, `TxSelect`, `TxDropdownMenu`, `TxCommandPalette`) default to `refraction` (`TX_DEFAULT_SURFACE_MODE = 'refraction'`). Call `registerTuffexFxSurface()` at app entry or wrap the root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx` for live optical refraction; hosts without `@talex-touch/tuffex-fx` registered degrade gracefully and silently to semantic `solid` (`fallbackMode: 'solid'`). Override to `solid` only when explicitly confirmed.
 
 ```vue
-<!-- Good: solid default everywhere; provider opt-in for refraction -->
+<!-- Good: default refraction everywhere with FX registered at app root -->
 <TxSurfaceProvider mode="refraction">
   <TxCard shadow="none" size="md">...</TxCard>
 </TxSurfaceProvider>
 
-<!-- Avoid: per-component legacy refraction override -->
-<TxCard background="refraction">...</TxCard>
+<!-- Good: explicit override when an opaque surface is required -->
+<TxCard surface="solid" shadow="none" size="md">...</TxCard>
 ```
 
 ## 4. Zero Custom CSS: Layout Kit + `presetTuffex()`
@@ -69,7 +69,7 @@ Semantic utilities (auto-adapt across light, dark, and high-contrast themes):
   <template #header>
     <TxPageHeader title="API tokens" description="Manage workspace credentials." />
   </template>
-  <TxSection title="Active keys" surface="solid" padded>
+  <TxSection title="Active keys" padded>
     <TxGrid variant="2up" gap="md">
       <TxField label="Token name" for-id="tok-name" required>
         <TxInput id="tok-name" v-model="name" />

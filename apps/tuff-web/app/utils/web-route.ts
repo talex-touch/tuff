@@ -116,12 +116,12 @@ export function isExternalAppPath(rawPath: string | null | undefined): boolean {
 
 /**
  * Only unprefixed public pages should emit the pre-paint zh locale redirect script.
- * Never emit on `/__not-found` (`404.html`) or external console/API paths to avoid
- * 404 <-> `_redirects` redirect loops.
+ * Never emit on `/__not-found` (`404.html`), `/pair` (mobile universal link preserving `?d=...`),
+ * or external console/API paths to avoid redirect loops or dropping pairing tokens.
  */
 export function shouldEmitRootLocaleRedirect(rawPath: string | null | undefined): boolean {
   const clean = stripTrailingSlash((rawPath || '/').split(/[?#]/, 1)[0] || '/')
-  if (clean === '/__not-found' || isExternalAppPath(clean))
+  if (clean === '/__not-found' || clean === '/pair' || isExternalAppPath(clean))
     return false
   return !hasExplicitLocalePrefix(clean)
 }

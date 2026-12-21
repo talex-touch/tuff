@@ -114,6 +114,8 @@ export interface CompanionHello {
   curve: 'X25519' | 'P-256'
   publicKeyB64: string
   sender: CompanionSender
+  deviceName?: string
+  devicePlatform?: string
 }
 
 export interface CompanionHelloAck {

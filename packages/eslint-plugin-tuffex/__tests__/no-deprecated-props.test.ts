@@ -2,15 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { lintTsx, lintVue } from './helpers'
 
 describe('tuffex/no-deprecated-props', () => {
-  it('allows canonical TxSize, solid surfaces, TxSurfaceProvider mode="refraction", and non-TuffEx elements', () => {
+  it('allows canonical TxSize, refraction/solid surfaces, TxSurfaceProvider, and non-TuffEx elements', () => {
     const validVue = `
 <template>
   <TxSurfaceProvider mode="refraction">
-    <TxCard size="md" surface="solid">
-      <TxButton size="sm">Save</TxButton>
-      <TxEmptyState size="lg" preset="no-data" />
-      <input size="small" />
-      <CustomBox size="medium" background="refraction" />
+    <TxCard size="md" surface="refraction">
+      <TxModal surface="refraction" :model-value="true" />
+      <TxPopover panel-background="refraction" />
+      <TxCard background="refraction" />
+      <TxCard size="md" surface="solid">
+        <TxButton size="sm">Save</TxButton>
+        <TxEmptyState size="lg" preset="no-data" />
+        <input size="small" />
+        <CustomBox size="medium" background="refraction" />
+      </TxCard>
     </TxCard>
   </TxSurfaceProvider>
 </template>
@@ -21,7 +26,7 @@ describe('tuffex/no-deprecated-props', () => {
 export function View() {
   return (
     <TxSurfaceProvider mode="refraction">
-      <TxCard size="md" surface="solid">
+      <TxCard size="md" surface="refraction" background="refraction">
         <TxButton size="sm">OK</TxButton>
       </TxCard>
     </TxSurfaceProvider>
@@ -31,7 +36,7 @@ export function View() {
     expect(lintTsx(validTsx, 'no-deprecated-props')).toEqual([])
   })
 
-  it('flags legacy size spellings and per-component refraction/pure/flat overrides in Vue', () => {
+  it('flags legacy size spellings and deprecated pure/flat surface aliases in Vue', () => {
     const invalidVue = `
 <template>
   <div>
@@ -47,24 +52,24 @@ export function View() {
 `
     const msgs = lintVue(invalidVue, 'no-deprecated-props')
     expect(msgs.filter(m => m.messageId === 'deprecatedSize')).toHaveLength(5)
-    expect(msgs.filter(m => m.messageId === 'deprecatedRefractionOverride')).toHaveLength(2)
     expect(msgs.filter(m => m.messageId === 'deprecatedSurfaceAlias')).toHaveLength(2)
     expect(msgs.some(m => m.message.includes('"sm"'))).toBe(true)
     expect(msgs.some(m => m.message.includes('"md"'))).toBe(true)
     expect(msgs.some(m => m.message.includes('"lg"'))).toBe(true)
-    expect(msgs.some(m => m.message.includes('TxSurfaceProvider'))).toBe(true)
   })
 
-  it('flags legacy props in TSX and respects allowRefractionProp option', () => {
+  it('flags legacy size and pure/flat surface aliases in TSX while allowing refraction', () => {
     const invalidTsx = `
 export function View() {
-  return <TxCard size="large" background="refraction" />
+  return (
+    <>
+      <TxCard size="large" background="refraction" />
+      <TxCard surface="pure" />
+    </>
+  )
 }
 `
     const msgs = lintTsx(invalidTsx, 'no-deprecated-props')
-    expect(msgs.map(m => m.messageId)).toEqual(['deprecatedSize', 'deprecatedRefractionOverride'])
-
-    const allowed = lintTsx(invalidTsx, 'no-deprecated-props', [{ allowRefractionProp: true }])
-    expect(allowed.map(m => m.messageId)).toEqual(['deprecatedSize'])
+    expect(msgs.map(m => m.messageId)).toEqual(['deprecatedSize', 'deprecatedSurfaceAlias'])
   })
 })

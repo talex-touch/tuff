@@ -49,6 +49,8 @@ export interface RemoteCompanionClientOptions {
   pairing: PairingPayload
   requestTimeoutMs?: number
   reconnect?: boolean
+  deviceName?: string
+  devicePlatform?: string
   webSocketFactory?: WebSocketFactory
 }
 
@@ -56,6 +58,8 @@ export class RemoteCompanionClient {
   private readonly pairing: PairingPayload
   private readonly requestTimeoutMs: number
   private readonly reconnectEnabled: boolean
+  private readonly deviceName?: string
+  private readonly devicePlatform?: string
   private readonly webSocketFactory: WebSocketFactory
   private readonly listeners = new Map<string, Set<(event: CompanionStreamEvent) => void>>()
   private readonly pending = new Map<string, PendingRequest>()
@@ -76,6 +80,8 @@ export class RemoteCompanionClient {
     this.pairing = options.pairing
     this.requestTimeoutMs = options.requestTimeoutMs ?? 15_000
     this.reconnectEnabled = options.reconnect !== false
+    this.deviceName = options.deviceName?.trim() || undefined
+    this.devicePlatform = options.devicePlatform?.trim() || undefined
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike)
   }
 
@@ -195,7 +201,9 @@ export class RemoteCompanionClient {
           pairingCode: this.pairing.pairingCode,
           curve: this.keyPair!.curve,
           publicKeyB64: this.keyPair!.publicKeyB64,
-          sender: 'mobile'
+          sender: 'mobile',
+          ...(this.deviceName ? { deviceName: this.deviceName } : {}),
+          ...(this.devicePlatform ? { devicePlatform: this.devicePlatform } : {})
         }
         socket.send(JSON.stringify(hello))
       }

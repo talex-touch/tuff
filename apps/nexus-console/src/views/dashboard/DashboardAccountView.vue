@@ -2,7 +2,7 @@
 import type { DataTableColumn } from '@talex-touch/tuffex/data-table'
 import { TxAlert } from '@talex-touch/tuffex/alert'
 import { TxButton } from '@talex-touch/tuffex/button'
-import { TuffInput } from '@talex-touch/tuffex/input'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxModal } from '@talex-touch/tuffex/modal'
 import { TxSelect } from '@talex-touch/tuffex/select'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
@@ -382,10 +382,10 @@ onMounted(() => void loadSettings())
       <form class="console-form-stack" @submit.prevent="saveProfile">
         <div class="console-form-grid">
           <ConsoleFormField :label="t('dashboard.displayName')" for-id="acc-name">
-            <TuffInput id="acc-name" v-model="profileForm.name" />
+            <TxInput id="acc-name" v-model="profileForm.name" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('dashboard.avatarUrl')" for-id="acc-image">
-            <TuffInput id="acc-image" v-model="profileForm.image" />
+            <TxInput id="acc-image" v-model="profileForm.image" />
           </ConsoleFormField>
           <ConsoleFormField :label="t('dashboard.languageLabel')">
             <TxSelect v-model="profileForm.locale" :options="localeOptions" />
@@ -407,7 +407,7 @@ onMounted(() => void loadSettings())
       <form class="console-form-stack" @submit.prevent="submitBindEmail">
         <div class="console-form-grid">
           <ConsoleFormField :label="t('auth.emailLabel')" for-id="acc-bind-email">
-            <TuffInput
+            <TxInput
               id="acc-bind-email"
               v-model="bindEmailAddress"
               type="email"
@@ -437,7 +437,7 @@ onMounted(() => void loadSettings())
       <form class="console-form-stack" @submit.prevent="submitAdminBootstrap">
         <div class="console-form-grid">
           <ConsoleFormField :label="t('dashboard.adminBootstrapSecretLabel')" for-id="acc-bootstrap-secret">
-            <TuffInput
+            <TxInput
               id="acc-bootstrap-secret"
               v-model="bootstrapSecret"
               type="password"
@@ -586,13 +586,13 @@ onMounted(() => void loadSettings())
     >
       <div class="console-form-stack">
         <ConsoleFormField :label="t('dashboard.apiKeyName')" for-id="pat-name">
-          <TuffInput id="pat-name" v-model="keyForm.name" />
+          <TxInput id="pat-name" v-model="keyForm.name" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('dashboard.apiKeyScopes')" for-id="pat-scopes">
-          <TuffInput id="pat-scopes" v-model="keyForm.scopes" />
+          <TxInput id="pat-scopes" v-model="keyForm.scopes" />
         </ConsoleFormField>
         <ConsoleFormField :label="t('dashboard.apiKeyExpiry')" for-id="pat-expiry">
-          <TuffInput id="pat-expiry" v-model="keyForm.expiresInDays" type="number" />
+          <TxInput id="pat-expiry" v-model="keyForm.expiresInDays" type="number" />
         </ConsoleFormField>
       </div>
       <template #footer>

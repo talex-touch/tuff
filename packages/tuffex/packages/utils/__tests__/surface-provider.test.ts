@@ -56,8 +56,9 @@ const MockFxSurface = defineComponent({
 })
 
 describe('surface-provider inversion layer', () => {
-  it('defaults to solid when no TxSurfaceProvider is mounted', () => {
-    expect(TX_DEFAULT_SURFACE_MODE).toBe('solid')
+  it('defaults to refraction and degrades silently to solid when no FX renderer is registered', () => {
+    expect(TX_DEFAULT_SURFACE_MODE).toBe('refraction')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     let snapshot: ReturnType<typeof useTxSurface> | null = null
     const Probe = defineComponent({
@@ -70,9 +71,21 @@ describe('surface-provider inversion layer', () => {
     const wrapper = mount(Probe)
     expect(wrapper.attributes('data-mode')).toBe('solid')
     expect(snapshot!.mode.value).toBe('solid')
-    expect(snapshot!.requestedMode.value).toBe('solid')
-    expect(snapshot!.degraded.value).toBe(false)
+    expect(snapshot!.requestedMode.value).toBe('refraction')
+    expect(snapshot!.degraded.value).toBe(true)
     expect(snapshot!.rendererComponent.value).toBeNull()
+    // Implicit default degradation must NOT spam console warnings in non-FX hosts/tests.
+    expect(warn).not.toHaveBeenCalled()
+
+    // Registering FX renderer immediately resolves default to refraction without needing a provider.
+    registerTxSurfaceRenderer({
+      id: 'mock-fx',
+      modes: ['refraction'],
+      component: MockFxSurface,
+    })
+    expect(snapshot!.mode.value).toBe('refraction')
+    expect(snapshot!.degraded.value).toBe(false)
+    expect(snapshot!.rendererComponent.value).toBe(MockFxSurface)
   })
 
   it('degrades cleanly to solid with a deduped dev warning when refraction is requested without FX registered', () => {
@@ -98,6 +111,20 @@ describe('surface-provider inversion layer', () => {
     // Second mount with same component & mode should not spam warnings.
     mount(TxCard, { props: { background: 'refraction' } })
     expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not spam console warnings when mounting default TxCard without FX registered', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const wrapper = mount(TxCard, {
+      slots: { default: () => 'Default card' },
+    })
+
+    const surfaceEl = wrapper.find('.tx-card__surface')
+    expect(wrapper.attributes('data-surface')).toBe('solid')
+    expect(surfaceEl.attributes('data-surface-requested')).toBe('refraction')
+    expect(surfaceEl.attributes('data-surface-degraded')).toBe('true')
+    expect(warn).not.toHaveBeenCalled()
   })
 
   it('upgrades descendant TxCard, TxModal, and TxDrawer automatically under <TxSurfaceProvider mode="refraction"> when FX renderer is registered', async () => {

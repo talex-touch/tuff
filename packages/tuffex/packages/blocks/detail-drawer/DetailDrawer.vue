@@ -133,7 +133,6 @@ function handleSave() {
     <div v-else class="flex flex-col gap-5">
       <TxSection
         title="Overview"
-        surface="solid"
         padded
       >
         <template #actions>
@@ -169,7 +168,6 @@ function handleSave() {
       <TxSection
         v-if="!editing"
         title="Summary"
-        surface="solid"
         padded
       >
         <template #actions>
@@ -185,7 +183,6 @@ function handleSave() {
       <TxSection
         v-else
         title="Edit properties"
-        surface="solid"
         padded
       >
         <form class="flex flex-col gap-4" @submit.prevent="handleSave">

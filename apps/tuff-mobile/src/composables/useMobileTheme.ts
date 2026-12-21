@@ -62,7 +62,7 @@ export function applyTheme(pref: ThemePreference = preference.value): void {
     root.setAttribute('data-theme', dark ? 'dark' : 'light')
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta)
-      meta.setAttribute('content', dark ? '#0b0d11' : '#f8f9fb')
+      meta.setAttribute('content', dark ? '#0a0a0a' : '#f8f9fb')
   }
   void syncNativeStatusBar(dark)
 }

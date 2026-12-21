@@ -438,6 +438,7 @@ export function buildHeadersFile(stageRoot) {
   const updatesLink = buildHintLineForSamples(stageRoot, ['updates.html', 'en/updates.html', 'zh/updates.html'])
   const storeLink = buildHintLineForSamples(stageRoot, ['store.html', 'en/store.html', 'zh/store.html'])
   const legalLink = buildHintLineForSamples(stageRoot, ['license.html', 'en/license.html', 'zh/license.html', 'privacy.html', 'protocol.html'])
+  const pairLink = buildHintLineForSamples(stageRoot, ['pair.html'])
   const docsLink = buildHintLineForSamples(stageRoot, [
     'en/docs.html',
     'zh/docs.html',
@@ -477,6 +478,7 @@ export function buildHeadersFile(stageRoot) {
     `/protocol\n  Cache-Control: ${HTML_CACHE_CONTROL}${legalLink}`,
     `/en/protocol\n  Cache-Control: ${HTML_CACHE_CONTROL}${legalLink}`,
     `/zh/protocol\n  Cache-Control: ${HTML_CACHE_CONTROL}${legalLink}`,
+    `/pair\n  Cache-Control: ${HTML_CACHE_CONTROL}${pairLink}`,
     `/en/docs\n  Cache-Control: ${HTML_CACHE_CONTROL}${docsLink}`,
     `/en/docs/*\n  Cache-Control: ${HTML_CACHE_CONTROL}${docsLink}`,
     `/zh/docs\n  Cache-Control: ${HTML_CACHE_CONTROL}${docsLink}`,
@@ -558,6 +560,7 @@ function runHardAssertions(stageRoot) {
     'protocol.html',
     'en/protocol.html',
     'zh/protocol.html',
+    'pair.html',
     'en/docs.html',
     'zh/docs.html',
     'en/docs/guide/start.html',

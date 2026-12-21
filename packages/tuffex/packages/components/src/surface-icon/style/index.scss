@@ -207,6 +207,13 @@
     &--base {
       box-shadow: inset 0 0 0 0.75px var(--_si-rim), inset 0 1px 0 var(--_si-top), var(--_si-sh);
     }
+
+    &--refraction:not(.tx-glass-surface--lens) {
+      background-color: var(--_si-gfb);
+      -webkit-backdrop-filter: blur(14px) saturate(160%) brightness(var(--_si-gbr));
+      backdrop-filter: blur(14px) saturate(160%) brightness(var(--_si-gbr));
+      box-shadow: inset 0 0 0 0.75px var(--_si-grim), inset 0 1px 0.5px var(--_si-gtop), var(--_si-sh);
+    }
   }
 
   // Calibrated optical SVG refraction lens (`surface="refraction"`).
