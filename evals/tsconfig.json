@@ -1,0 +1,38 @@
+{
+  "extends": "../apps/core-app/tsconfig.node.json",
+  "compilerOptions": {
+    "composite": false,
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "baseUrl": "..",
+    "paths": {
+      "@/*": ["apps/core-app/src/main/*"],
+      "@core-box/*": ["packages/utils/core-box/*"],
+      "@talex-touch/utils": ["packages/utils/index.ts"],
+      "@talex-touch/utils/*": ["packages/utils/*"],
+      "@talex-touch/tuff-intelligence": ["packages/tuff-intelligence/src/index.ts"],
+      "@talex-touch/tuff-intelligence/*": ["packages/tuff-intelligence/src/*"]
+    },
+    "typeRoots": [
+      "../node_modules/@types",
+      "../apps/core-app/node_modules/@types"
+    ],
+    "types": ["node"],
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitAny": true,
+    "noImplicitThis": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "./**/*.ts",
+    "../apps/core-app/src/main/**/*.d.ts"
+  ],
+  "exclude": [
+    "./runs/**"
+  ]
+}
