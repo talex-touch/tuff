@@ -3,8 +3,8 @@ import { TxAiAssistantTurn, TxAiSandboxUI, formatTokenCount } from '@talex-touch
 import type { TxAiSpeakState, TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
 import { hasWindow } from '@talex-touch/utils/env'
 import {
-  isAllowedExternalUrl,
   SANDBOX_UI_MAX_SOURCE_CHARS,
+  type SandboxUiBridgeHandlers,
   type SandboxUiSpec
 } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type {
@@ -270,8 +270,11 @@ const resolvedSandboxUiLabels = computed(() =>
   sandboxUiLabels ? unref(sandboxUiLabels) : undefined
 )
 
+// Restrict host lightbox sources strictly to safe local raster `data:image/*` payloads.
+// Remote `http:`/`https:` URLs and `image/svg+xml` are rejected so sandboxed guest frames cannot
+// trigger host-side network requests or bypass the guest CSP (`connect-src 'none'`).
 const DATA_IMAGE_SRC_RE =
-  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|svg\+xml)(?:;charset=[a-zA-Z0-9_-]+)?(?:;base64)?,/i
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon)(?:;charset=[a-zA-Z0-9_-]+)?(?:;base64)?,/i
 
 function isAllowedSandboxImageSrc(src: string): boolean {
   if (typeof src !== 'string') return false
@@ -281,28 +284,49 @@ function isAllowedSandboxImageSrc(src: string): boolean {
     const code = trimmed.charCodeAt(i)
     if (code <= 0x1f || code === 0x7f) return false
   }
-  if (trimmed.length <= 4096 && isAllowedExternalUrl(trimmed)) return true
-  if (trimmed.length <= SANDBOX_UI_MAX_SOURCE_CHARS && DATA_IMAGE_SRC_RE.test(trimmed)) return true
-  if (trimmed.length <= 4096 && trimmed.startsWith('blob:')) return true
-  return false
+  return trimmed.length <= SANDBOX_UI_MAX_SOURCE_CHARS && DATA_IMAGE_SRC_RE.test(trimmed)
 }
 
 const expandedSandboxUi = ref<{ spec: SandboxUiSpec; title: string } | null>(null)
 const lightboxImage = ref<{ src: string; alt?: string } | null>(null)
+const expandedDialogRef = ref<HTMLElement | null>(null)
+const expandedCloseBtnRef = ref<HTMLButtonElement | null>(null)
+const lightboxDialogRef = ref<HTMLElement | null>(null)
+const lightboxCloseBtnRef = ref<HTMLButtonElement | null>(null)
+let prevExpandedFocus: HTMLElement | null = null
+let prevLightboxFocus: HTMLElement | null = null
 
-function onSandboxUiSendPrompt(text: string): void {
-  handleSandboxUiSendPrompt?.(text)
+const OVERLAY_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+
+const sandboxUiHandlers: SandboxUiBridgeHandlers = {
+  onSendPrompt: (text) => {
+    if (!handleSandboxUiSendPrompt) {
+      return Promise.reject(new Error('Host prompt handler is unavailable.'))
+    }
+    return handleSandboxUiSendPrompt(text)
+  },
+  onOpenLink: (url) => {
+    handleSandboxUiOpenLink?.(url)
+  },
+  onCopy: (text) => {
+    if (handleSandboxUiCopy) {
+      return handleSandboxUiCopy(text)
+    }
+    return navigator.clipboard.writeText(text)
+  }
 }
 
-function onSandboxUiOpenLink(url: string): void {
-  handleSandboxUiOpenLink?.(url)
-}
-
-function onSandboxUiCopy(text: string): void {
-  if (handleSandboxUiCopy) {
-    handleSandboxUiCopy(text)
-  } else {
-    void navigator.clipboard.writeText(text).catch(() => {})
+const expandedSandboxUiHandlers: SandboxUiBridgeHandlers = {
+  ...sandboxUiHandlers,
+  onFullscreen: (requested) => {
+    if (!requested) {
+      if (lightboxImage.value) {
+        closeLightboxImage()
+      } else {
+        closeExpandedSandboxUi()
+      }
+    }
   }
 }
 
@@ -335,18 +359,77 @@ function closeLightboxImage(): void {
   lightboxImage.value = null
 }
 
-function onExpandedSandboxKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
-  if (lightboxImage.value) {
+function trapOverlayFocus(event: KeyboardEvent, container: HTMLElement | null): void {
+  if (!container) return
+  const focusables = Array.from(
+    container.querySelectorAll<HTMLElement>(OVERLAY_FOCUSABLE_SELECTOR)
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+  if (focusables.length === 0) return
+  const first = focusables[0]!
+  const last = focusables[focusables.length - 1]!
+  const active = document.activeElement as HTMLElement | null
+  if (event.shiftKey) {
+    if (!active || active === first || !container.contains(active)) {
+      event.preventDefault()
+      last.focus()
+    }
+  } else if (!active || active === last || !container.contains(active)) {
     event.preventDefault()
-    closeLightboxImage()
-    return
-  }
-  if (expandedSandboxUi.value) {
-    event.preventDefault()
-    closeExpandedSandboxUi()
+    first.focus()
   }
 }
+
+function onExpandedSandboxKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    if (lightboxImage.value) {
+      event.preventDefault()
+      closeLightboxImage()
+      return
+    }
+    if (expandedSandboxUi.value) {
+      event.preventDefault()
+      closeExpandedSandboxUi()
+    }
+    return
+  }
+  if (event.key === 'Tab') {
+    if (lightboxImage.value) {
+      trapOverlayFocus(event, lightboxDialogRef.value)
+    } else if (expandedSandboxUi.value) {
+      trapOverlayFocus(event, expandedDialogRef.value)
+    }
+  }
+}
+
+watch(expandedSandboxUi, (nextVal, prevVal) => {
+  if (!hasWindow()) return
+  if (nextVal && !prevVal) {
+    prevExpandedFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    void nextTick(() => expandedCloseBtnRef.value?.focus())
+  } else if (!nextVal && prevVal) {
+    const target = prevExpandedFocus
+    prevExpandedFocus = null
+    if (target && typeof target.focus === 'function') {
+      void nextTick(() => target.focus())
+    }
+  }
+})
+
+watch(lightboxImage, (nextVal, prevVal) => {
+  if (!hasWindow()) return
+  if (nextVal && !prevVal) {
+    prevLightboxFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    void nextTick(() => lightboxCloseBtnRef.value?.focus())
+  } else if (!nextVal && prevVal) {
+    const target = prevLightboxFocus
+    prevLightboxFocus = null
+    if (target && typeof target.focus === 'function') {
+      void nextTick(() => target.focus())
+    }
+  }
+})
 
 watch(
   () => Boolean(expandedSandboxUi.value || lightboxImage.value),
@@ -574,6 +657,7 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
         :widget-props="widgetProps"
         :widget-sandbox="useWidgetSandbox"
         :sandbox-ui-runtime="useIntelligenceUiSandbox"
+        :sandbox-ui-handlers="sandboxUiHandlers"
         :sandbox-ui-labels="resolvedSandboxUiLabels"
         :submitted-forms="submittedForms"
         :form-drafts="formDrafts"
@@ -589,9 +673,6 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
         :error="message.status === 'failed' ? errorDisplay(message.error, latest) : undefined"
         @form-submit="submitForm"
         @openui-action="handleOpenUIAction"
-        @sandbox-ui-send-prompt="onSandboxUiSendPrompt"
-        @sandbox-ui-open-link="onSandboxUiOpenLink"
-        @sandbox-ui-copy="onSandboxUiCopy"
         @sandbox-ui-expand="onSandboxUiExpand"
         @sandbox-ui-ask-fix="onSandboxUiAskFix"
         @sandbox-ui-image-click="onSandboxUiImageClick"
@@ -645,12 +726,13 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
           data-testid="home-message-sandbox-ui-expanded"
           @click.self="closeExpandedSandboxUi"
         >
-          <div class="HomeMessageRow-SandboxExpandedDialog">
+          <div ref="expandedDialogRef" class="HomeMessageRow-SandboxExpandedDialog">
             <div class="HomeMessageRow-SandboxExpandedHeader">
               <span class="HomeMessageRow-SandboxExpandedTitle">
                 {{ expandedSandboxUi.title || t('home.sandboxUi.untitled') }}
               </span>
               <button
+                ref="expandedCloseBtnRef"
                 type="button"
                 class="HomeMessageRow-SandboxExpandedClose"
                 data-testid="home-message-sandbox-ui-expanded-close"
@@ -667,10 +749,8 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
                 :title="expandedSandboxUi.title"
                 mode="canvas"
                 :runtime="useIntelligenceUiSandbox"
+                :handlers="expandedSandboxUiHandlers"
                 :labels="resolvedSandboxUiLabels"
-                @send-prompt="onSandboxUiSendPrompt"
-                @open-link="onSandboxUiOpenLink"
-                @copy="onSandboxUiCopy"
                 @ask-fix="onSandboxUiAskFix"
                 @image-click="onSandboxUiImageClick"
               />
@@ -690,8 +770,9 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
           data-testid="home-message-sandbox-ui-lightbox"
           @click.self="closeLightboxImage"
         >
-          <div class="HomeMessageRow-SandboxLightboxDialog">
+          <div ref="lightboxDialogRef" class="HomeMessageRow-SandboxLightboxDialog">
             <button
+              ref="lightboxCloseBtnRef"
               type="button"
               class="HomeMessageRow-SandboxLightboxClose"
               data-testid="home-message-sandbox-ui-lightbox-close"

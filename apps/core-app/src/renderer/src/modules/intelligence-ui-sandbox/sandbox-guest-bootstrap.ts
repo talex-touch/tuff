@@ -10,6 +10,8 @@ export interface SandboxGuestBootstrapOptions {
   hasUserScript: boolean
   /** Names of top-level functions declared in `spec.jsFunctions` eligible for safe click delegation. */
   declaredClickFunctions?: readonly string[]
+  /** Retained widget state hydrated into `window.tuffUI` BEFORE user scripts execute on reload. */
+  initialState?: Record<string, unknown>
 }
 
 const PROMPT_ACTION_TIMEOUT_MS = 15000
@@ -25,6 +27,7 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     initialTheme: options.initialTheme,
     hasUserScript: options.hasUserScript,
     declaredClickFunctions: options.declaredClickFunctions ?? [],
+    initialState: options.initialState ?? {},
     promptTimeoutMs: PROMPT_ACTION_TIMEOUT_MS
   })
 
@@ -47,6 +50,15 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
   var currentTheme = CFG.initialTheme;
   var themeListeners = [];
   var stateStore = Object.create(null);
+  if (CFG.initialState && typeof CFG.initialState === 'object') {
+    var initStateKeys = Object.keys(CFG.initialState);
+    for (var si = 0; si < initStateKeys.length; si++) {
+      var initKey = initStateKeys[si];
+      if (initKey && !FORBIDDEN_KEYS[initKey]) {
+        stateStore[initKey] = CFG.initialState[initKey];
+      }
+    }
+  }
   var pendingActions = Object.create(null);
   var appliedVarKeys = Object.create(null);
   var actionSeq = 0;
@@ -463,6 +475,13 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       }
     }
   }, true);
+
+  // Forward Escape from focused guest iframe so host expanded modals/lightboxes can dismiss.
+  document.addEventListener('keydown', function (event) {
+    if (event && event.key === 'Escape' && !event.defaultPrevented) {
+      post('fullscreen', { requested: false });
+    }
+  });
 
   // Height observers.
   if (typeof ResizeObserver === 'function' && document.body) {

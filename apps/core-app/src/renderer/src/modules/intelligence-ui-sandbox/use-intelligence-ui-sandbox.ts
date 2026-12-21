@@ -230,6 +230,14 @@ export const useIntelligenceUiSandbox: SandboxUiRuntimeFactory = (
     }
   }
 
+  function haltGuestDocument(): void {
+    // Rotate nonce to invalidate any in-flight messages from the dying iframe, revoke blob URLs,
+    // and clear `srcdoc` so hidden `v-show` frames immediately stop timers, RAF loops, and animations.
+    activeNonce = generateNonce()
+    revokeBlobs()
+    srcdoc.value = ''
+  }
+
   function mountFinalSpec(spec: SandboxUiSpec): void {
     clearStreamingTimer()
     clearReadyTimer()
@@ -247,12 +255,14 @@ export const useIntelligenceUiSandbox: SandboxUiRuntimeFactory = (
       const built = createFinalSandboxDocument({
         spec,
         theme: currentTheme,
-        nonce: activeNonce
+        nonce: activeNonce,
+        initialState: { ...guestState }
       })
       revokeActiveBlobs = built.revoke
       srcdoc.value = built.srcdoc
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      haltGuestDocument()
       recordError({ message, kind: 'runtime' }, 'failed')
       return
     }
@@ -260,7 +270,7 @@ export const useIntelligenceUiSandbox: SandboxUiRuntimeFactory = (
     readyTimer = setTimeout(() => {
       readyTimer = null
       if (disposed || status.value !== 'loading') return
-      revokeBlobs()
+      haltGuestDocument()
       recordError(
         {
           message: 'Sandbox UI timed out before becoming ready.',
@@ -381,11 +391,10 @@ export const useIntelligenceUiSandbox: SandboxUiRuntimeFactory = (
 
       case 'error': {
         clearReadyTimer()
+        haltGuestDocument()
         if (message.error.kind === 'csp') {
-          revokeBlobs()
           recordError(message.error, 'blocked')
         } else {
-          revokeBlobs()
           recordError(message.error, 'failed')
         }
         break
@@ -498,10 +507,10 @@ export const useIntelligenceUiSandbox: SandboxUiRuntimeFactory = (
     }
   }
 
-  if (getCurrentInstance()) {
-    onBeforeUnmount(cleanup)
-  } else if (getCurrentScope()) {
+  if (getCurrentScope()) {
     onScopeDispose(cleanup)
+  } else if (getCurrentInstance()) {
+    onBeforeUnmount(cleanup)
   }
 
   return {

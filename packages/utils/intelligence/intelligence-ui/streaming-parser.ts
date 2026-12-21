@@ -1,6 +1,7 @@
 import type { PartialSandboxUiState, SandboxUiMode } from './types'
 import {
   SANDBOX_UI_DEFAULT_HEIGHT,
+  SANDBOX_UI_MAX_EXPANDED_HEIGHT,
   SANDBOX_UI_MAX_INLINE_HEIGHT,
   SANDBOX_UI_MAX_JS_EXPRESSIONS,
   SANDBOX_UI_MAX_PLACEHOLDERS,
@@ -34,17 +35,80 @@ const COMPLETE_BODY_RE = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i
 const PARTIAL_BODY_RE = /<body\b[^>]*>([\s\S]*)$/i
 const DOCTYPE_RE = /<!doctype\b[^>]*>/gi
 const HTML_SHELL_TAG_RE = /<\/?html\b[^>]*>/gi
-const INCOMPLETE_COMMENT_RE = /<!--(?![\s\S]*-->)[\s\S]*$/
-const INCOMPLETE_TAG_RE = /<[^>]*$/
 const INCOMPLETE_ENTITY_RE = /&[a-zA-Z0-9#]*$/
 const STYLE_CLOSE_RE = /<\/style/gi
 const SCRIPT_CLOSE_RE = /<\/script/gi
-const HTML_COMMENT_OPEN_RE = /<!--/g
-const ROOT_SELECTOR_RE = /^(?:(?:html|:root)[\s>+~]+)?(?:html|body|:root)(?:[:.[#].*)?$/i
+const ROOT_COMPOUND_RE = /^(?:html|body|:root)(?:[:.[#].*)?$/i
 
-function clampInlineHeight(value: number): number {
+function clampInitialHeightForMode(value: number, mode: SandboxUiMode): number {
   if (!Number.isFinite(value)) return SANDBOX_UI_DEFAULT_HEIGHT
-  return Math.min(SANDBOX_UI_MAX_INLINE_HEIGHT, Math.max(SANDBOX_UI_MIN_HEIGHT, Math.round(value)))
+  const maxHeight = mode === 'canvas' ? SANDBOX_UI_MAX_EXPANDED_HEIGHT : SANDBOX_UI_MAX_INLINE_HEIGHT
+  return Math.min(maxHeight, Math.max(SANDBOX_UI_MIN_HEIGHT, Math.round(value)))
+}
+
+/**
+ * Single-pass O(n) quote-aware scanner that removes a genuinely incomplete trailing HTML
+ * comment (`<!-- ...`) or incomplete trailing HTML tag (`<div ...`, `</div`, `<!...`),
+ * while leaving literal `<` comparisons (e.g. `x < y`) untouched in linear time.
+ */
+function stripIncompleteTrailingTagOrComment(html: string): string {
+  const len = html.length
+  let i = 0
+  while (i < len) {
+    const lt = html.indexOf('<', i)
+    if (lt === -1) return html
+
+    if (html.startsWith('<!--', lt)) {
+      const close = html.indexOf('-->', lt + 4)
+      if (close === -1) {
+        return html.slice(0, lt)
+      }
+      i = close + 3
+      continue
+    }
+
+    const next = html[lt + 1]
+    if (next === undefined) {
+      return html.slice(0, lt)
+    }
+
+    const nextCode = html.charCodeAt(lt + 1)
+    const isTagLikeStart =
+      (nextCode >= 65 && nextCode <= 90)
+      || (nextCode >= 97 && nextCode <= 122)
+      || next === '/'
+      || next === '!'
+      || next === '?'
+
+    if (!isTagLikeStart) {
+      i = lt + 1
+      continue
+    }
+
+    let j = lt + 2
+    let quote: string | null = null
+    let gt = -1
+    while (j < len) {
+      const ch = html[j]!
+      if (quote) {
+        if (ch === quote) quote = null
+      }
+      else if (ch === '"' || ch === '\'') {
+        quote = ch
+      }
+      else if (ch === '>') {
+        gt = j
+        break
+      }
+      j++
+    }
+
+    if (gt === -1) {
+      return html.slice(0, lt)
+    }
+    i = gt + 1
+  }
+  return html
 }
 
 function skipWs(src: string, index: number): number {
@@ -323,10 +387,7 @@ function autoCloseHtmlTags(html: string): string {
     }
 
     const isClosing = next === '/'
-    let nameStart = isClosing ? lt + 2 : lt + 1
-    while (nameStart < len && (html[nameStart] === ' ' || html[nameStart] === '\t')) {
-      nameStart++
-    }
+    const nameStart = isClosing ? lt + 2 : lt + 1
 
     let nameEnd = nameStart
     while (nameEnd < len) {
@@ -430,8 +491,7 @@ export function processPartialHtml(raw: string): string {
     }
   }
 
-  out = out.replace(INCOMPLETE_COMMENT_RE, '')
-  out = out.replace(INCOMPLETE_TAG_RE, '')
+  out = stripIncompleteTrailingTagOrComment(out)
   out = out.replace(INCOMPLETE_ENTITY_RE, '')
 
   return autoCloseHtmlTags(out)
@@ -479,6 +539,7 @@ export function parsePartialSandboxUiArgs(
   let cssSeen = false
   let jsFunctionsSeen = false
   let jsExpressionsSeen = false
+  let parsedInitialHeight: number | null = null
   const allowEofNumber = !generating
 
   while (i < len) {
@@ -541,7 +602,7 @@ export function parsePartialSandboxUiArgs(
           valueComplete = num.complete
           i = num.nextIndex
           if (num.complete && num.value !== null) {
-            state.initialHeight = clampInlineHeight(num.value)
+            parsedInitialHeight = num.value
           }
         }
         else {
@@ -683,6 +744,10 @@ export function parsePartialSandboxUiArgs(
     }
   }
 
+  if (parsedInitialHeight !== null) {
+    state.initialHeight = clampInitialHeightForMode(parsedInitialHeight, state.mode)
+  }
+
   if (objectClosed) {
     if (!cssSeen) state.cssComplete = true
     if (!jsFunctionsSeen) state.jsFunctionsComplete = true
@@ -700,81 +765,571 @@ export function escapeStyleClose(css: string): string {
   return css.replace(STYLE_CLOSE_RE, '<\\/style')
 }
 
-/** Neutralizes `</script` (case-insensitive) and `<!--` inside inline `<script>` blocks. */
+/**
+ * Neutralizes `</script` (case-insensitive) and `<!--` inside inline `<script>` blocks
+ * without corrupting valid JavaScript syntax (including Unicode regex literals like `/<!--/gu`).
+ */
 export function escapeScriptClose(js: string): string {
   if (!js) return ''
-  return js.replace(SCRIPT_CLOSE_RE, '<\\/script').replace(HTML_COMMENT_OPEN_RE, '<\\!--')
+  const scriptSafe = js.replace(SCRIPT_CLOSE_RE, '<\\/script')
+  if (!scriptSafe.includes('<!--')) return scriptSafe
+
+  const len = scriptSafe.length
+  let out = ''
+  let i = 0
+  let prevNonWs = ''
+  let prevWord = ''
+
+  const canStartRegex = (): boolean => {
+    if (!prevNonWs) return true
+    if ('([{:;,=!?&|+-*%^~<>'.includes(prevNonWs)) return true
+    return prevWord === 'return' || prevWord === 'throw' || prevWord === 'case' || prevWord === 'typeof' || prevWord === 'void' || prevWord === 'delete' || prevWord === 'in' || prevWord === 'of' || prevWord === 'new' || prevWord === 'yield' || prevWord === 'await'
+  }
+
+  while (i < len) {
+    const ch = scriptSafe[i]!
+
+    // Line comment `// ...`
+    if (ch === '/' && scriptSafe[i + 1] === '/') {
+      let end = scriptSafe.indexOf('\n', i + 2)
+      if (end === -1) end = len
+      out += scriptSafe.slice(i, end).replace(/<!--/g, '< !--')
+      i = end
+      continue
+    }
+
+    // Block comment `/* ... */`
+    if (ch === '/' && scriptSafe[i + 1] === '*') {
+      const close = scriptSafe.indexOf('*/', i + 2)
+      const end = close === -1 ? len : close + 2
+      out += scriptSafe.slice(i, end).replace(/<!--/g, '< !--')
+      i = end
+      continue
+    }
+
+    // Quoted string or template literal
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      const quote = ch
+      let j = i + 1
+      let buf = quote
+      while (j < len) {
+        const cur = scriptSafe[j]!
+        if (cur === '\\' && j + 1 < len) {
+          buf += cur + scriptSafe[j + 1]!
+          j += 2
+          continue
+        }
+        if (cur === quote) {
+          buf += cur
+          j++
+          break
+        }
+        if (scriptSafe.startsWith('<!--', j)) {
+          buf += '\\u003c!--'
+          j += 4
+          continue
+        }
+        buf += cur
+        j++
+      }
+      out += buf
+      prevNonWs = quote
+      prevWord = ''
+      i = j
+      continue
+    }
+
+    // Regex literal `/.../`
+    if (ch === '/' && canStartRegex()) {
+      let j = i + 1
+      let inClass = false
+      let buf = '/'
+      while (j < len) {
+        const cur = scriptSafe[j]!
+        if (cur === '\\' && j + 1 < len) {
+          buf += cur + scriptSafe[j + 1]!
+          j += 2
+          continue
+        }
+        if (cur === '[') {
+          inClass = true
+        }
+        else if (cur === ']') {
+          inClass = false
+        }
+        else if (cur === '/' && !inClass) {
+          buf += '/'
+          j++
+          break
+        }
+        else if (cur === '\n' || cur === '\r') {
+          buf += cur
+          j++
+          break
+        }
+        if (scriptSafe.startsWith('<!--', j)) {
+          buf += '\\u003c!--'
+          j += 4
+          continue
+        }
+        buf += cur
+        j++
+      }
+      out += buf
+      prevNonWs = '/'
+      prevWord = ''
+      i = j
+      continue
+    }
+
+    // Bare Annex-B HTML-like comment opener outside strings/regexes
+    if (scriptSafe.startsWith('<!--', i)) {
+      let end = scriptSafe.indexOf('\n', i + 4)
+      if (end === -1) end = len
+      out += `// ${  scriptSafe.slice(i + 4, end).replace(/<!--/g, '< !--')}`
+      i = end
+      continue
+    }
+
+    out += ch
+    if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+      const code = scriptSafe.charCodeAt(i)
+      const isIdent =
+        (code >= 65 && code <= 90)
+        || (code >= 97 && code <= 122)
+        || (code >= 48 && code <= 57)
+        || code === 95
+        || code === 36
+      if (isIdent) {
+        prevWord = (prevNonWs && /[a-zA-Z0-9_$]/.test(prevNonWs)) ? prevWord + ch : ch
+      }
+      else {
+        prevWord = ''
+      }
+      prevNonWs = ch
+    }
+    i++
+  }
+
+  return out
+}
+
+function stripCssComments(src: string): string {
+  let out = ''
+  let i = 0
+  const len = src.length
+  while (i < len) {
+    if (src[i] === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2)
+      if (close === -1) break
+      i = close + 2
+      continue
+    }
+    out += src[i]!
+    i++
+  }
+  return out
+}
+
+function extractRightmostCompoundSelector(selector: string): string {
+  const len = selector.length
+  let bracketDepth = 0
+  let parenDepth = 0
+  let quote: string | null = null
+  let lastCombinatorEnd = 0
+
+  for (let i = 0; i < len; i++) {
+    const ch = selector[i]!
+    if (quote) {
+      if (ch === '\\' && i + 1 < len) {
+        i++
+      }
+      else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      continue
+    }
+    if (ch === '[') {
+      bracketDepth++
+      continue
+    }
+    if (ch === ']' && bracketDepth > 0) {
+      bracketDepth--
+      continue
+    }
+    if (ch === '(') {
+      parenDepth++
+      continue
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--
+      continue
+    }
+    if (bracketDepth === 0 && parenDepth === 0) {
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '>' || ch === '+' || ch === '~') {
+        lastCombinatorEnd = i + 1
+      }
+    }
+  }
+
+  return selector.slice(lastCombinatorEnd).trim()
 }
 
 function selectorTargetsRootDocument(selectorList: string): boolean {
-  const cleaned = selectorList.replace(/\/\*[\s\S]*?\*\//g, '')
+  const cleaned = stripCssComments(selectorList)
   const selectors = cleaned.split(',')
   for (const rawSel of selectors) {
     const sel = rawSel.trim()
     if (!sel) continue
-    if (ROOT_SELECTOR_RE.test(sel)) {
+    const subject = extractRightmostCompoundSelector(sel)
+    if (subject && ROOT_COMPOUND_RE.test(subject)) {
       return true
     }
   }
   return false
 }
 
+function isCssIdentChar(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57)
+    || code === 45 // -
+    || code === 95 // _
+  )
+}
+
+function neutralizeDeclarationBlock(
+  body: string,
+  targetsRoot: boolean,
+  warningSet: Set<string>,
+): string {
+  const len = body.length
+  let out = ''
+  let i = 0
+  let currentProp = ''
+  let inValue = false
+  let parenDepth = 0
+
+  while (i < len) {
+    const ch = body[i]!
+
+    // Preserve CSS comments verbatim
+    if (ch === '/' && body[i + 1] === '*') {
+      const close = body.indexOf('*/', i + 2)
+      const end = close === -1 ? len : close + 2
+      out += body.slice(i, end)
+      i = end
+      continue
+    }
+
+    // Preserve quoted strings verbatim (never rewrite `content: "100vh"`)
+    if (ch === '"' || ch === '\'') {
+      const quote = ch
+      let j = i + 1
+      while (j < len) {
+        if (body[j] === '\\' && j + 1 < len) {
+          j += 2
+          continue
+        }
+        if (body[j] === quote) {
+          j++
+          break
+        }
+        j++
+      }
+      out += body.slice(i, j)
+      i = j
+      continue
+    }
+
+    // Preserve url(...) payloads verbatim
+    if (
+      inValue
+      && (ch === 'u' || ch === 'U')
+      && body.slice(i, i + 4).toLowerCase() === 'url('
+      && (i === 0 || !isCssIdentChar(body.charCodeAt(i - 1)))
+    ) {
+      let j = i + 4
+      let urlQuote: string | null = null
+      while (j < len) {
+        const cur = body[j]!
+        if (urlQuote) {
+          if (cur === '\\' && j + 1 < len) {
+            j += 2
+            continue
+          }
+          if (cur === urlQuote) urlQuote = null
+        }
+        else if (cur === '"' || cur === '\'') {
+          urlQuote = cur
+        }
+        else if (cur === ')') {
+          j++
+          break
+        }
+        j++
+      }
+      out += body.slice(i, j)
+      i = j
+      continue
+    }
+
+    if (ch === ';') {
+      currentProp = ''
+      inValue = false
+      parenDepth = 0
+      out += ch
+      i++
+      continue
+    }
+
+    if (ch === ':' && !inValue) {
+      inValue = true
+      parenDepth = 0
+      out += ch
+      i++
+      continue
+    }
+
+    if (inValue && ch === '(') {
+      parenDepth++
+      out += ch
+      i++
+      continue
+    }
+
+    if (inValue && ch === ')') {
+      if (parenDepth > 0) parenDepth--
+      out += ch
+      i++
+      continue
+    }
+
+    if (!inValue) {
+      if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+        currentProp += ch.toLowerCase()
+      }
+      out += ch
+      i++
+      continue
+    }
+
+    // Inside declaration value: check for numeric dimension tokens (`100vh`, `.5vh`, `0.5dvh`, `100%`)
+    const code = body.charCodeAt(i)
+    const startsNumber =
+      (code >= 48 && code <= 57)
+      || (ch === '.' && i + 1 < len && body.charCodeAt(i + 1) >= 48 && body.charCodeAt(i + 1) <= 57)
+    const prevNotIdent = i === 0 || !isCssIdentChar(body.charCodeAt(i - 1))
+
+    if (startsNumber && prevNotIdent) {
+      let numEnd = i
+      let seenDot = false
+      while (numEnd < len) {
+        const c = body.charCodeAt(numEnd)
+        if (c >= 48 && c <= 57) {
+          numEnd++
+        }
+        else if (c === 46 /* . */ && !seenDot) {
+          seenDot = true
+          numEnd++
+        }
+        else {
+          break
+        }
+      }
+      const numStr = body.slice(i, numEnd)
+      const numVal = Number.parseFloat(numStr)
+
+      // Check unit immediately after number (optional whitespace tolerated for legacy spacing)
+      let unitStart = numEnd
+      while (unitStart < len && (body[unitStart] === ' ' || body[unitStart] === '\t')) {
+        unitStart++
+      }
+
+      // Check `(d|s|l)?vh` unit
+      let vhLen = 0
+      const u0 = body[unitStart]?.toLowerCase()
+      const u1 = body[unitStart + 1]?.toLowerCase()
+      const u2 = body[unitStart + 2]?.toLowerCase()
+      if (u0 === 'v' && u1 === 'h') {
+        vhLen = 2
+      }
+      else if ((u0 === 'd' || u0 === 's' || u0 === 'l') && u1 === 'v' && u2 === 'h') {
+        vhLen = 3
+      }
+      const afterVhIndex = unitStart + vhLen
+      const afterVhNotIdent = afterVhIndex >= len || !isCssIdentChar(body.charCodeAt(afterVhIndex))
+
+      if (vhLen > 0 && afterVhNotIdent && Number.isFinite(numVal)) {
+        const isHeightProp = currentProp === 'height' || currentProp === 'min-height' || currentProp === 'max-height'
+        if (isHeightProp && parenDepth === 0 && numVal === 100) {
+          const replacement = currentProp === 'max-height' ? 'none' : 'auto'
+          warningSet.add(`Neutralized viewport-height unit (100vh/dvh/svh/lvh) to ${replacement} to prevent resize oscillation.`)
+          out += replacement
+        }
+        else {
+          warningSet.add('Neutralized viewport-height unit (vh/dvh/svh/lvh) to static pixels to prevent resize oscillation.')
+          const px = Math.max(0, Math.round((numVal / 100) * VIEWPORT_HEIGHT_FALLBACK_PX))
+          out += `${px}px`
+        }
+        i = afterVhIndex
+        continue
+      }
+
+      // Check `100%` on root `height` / `min-height`
+      if (
+        targetsRoot
+        && parenDepth === 0
+        && (currentProp === 'height' || currentProp === 'min-height')
+        && numVal === 100
+        && body[numEnd] === '%'
+      ) {
+        warningSet.add('Neutralized html/body height: 100% to auto to prevent resize oscillation.')
+        out += 'auto'
+        i = numEnd + 1
+        continue
+      }
+
+      out += numStr
+      i = numEnd
+      continue
+    }
+
+    out += ch
+    i++
+  }
+
+  return out
+}
+
 /**
- * Neutralizes viewport-height units (`vh`, `dvh`, `svh`, `lvh`) and `html`/`body`
- * `height: 100%` / `min-height: 100%` rules that cause iframe ResizeObserver shake loops.
+ * Single-pass O(n) CSS normalizer that neutralizes viewport-height units (`vh`, `dvh`, `svh`,
+ * `lvh`) and `html`/`body`/`:root` `height: 100%` / `min-height: 100%` rules that cause iframe
+ * ResizeObserver shake loops, while preserving comments, strings, URLs, and descendant rules.
  */
 export function neutralizeViewportHeightCss(css: string): { css: string; warnings: string[] } {
   if (!css) return { css: '', warnings: [] }
 
   const warningSet = new Set<string>()
-  let result = css
+  const len = css.length
+  let out = ''
+  let i = 0
+  let preludeStart = 0
 
-  // 1. Neutralize `height: 100vh` / `min-height: 100dvh` / `max-height: 100svh` etc.
-  result = result.replace(
-    /(?<![a-z0-9-])(max-height|min-height|height)\s*:\s*100(?:\.0+)?\s*(?:d|s|l)?vh\b(\s*!important)?/gi,
-    (_match, prop: string, important: string | undefined) => {
-      const replacement = prop.toLowerCase() === 'max-height' ? 'none' : 'auto'
-      warningSet.add(`Neutralized viewport-height unit (100vh/dvh/svh/lvh) to ${replacement} to prevent resize oscillation.`)
-      return `${prop}: ${replacement}${important ?? ''}`
-    },
-  )
+  while (i < len) {
+    const ch = css[i]!
 
-  // 2. Neutralize any remaining `<num>(d|s|l)?vh` values (e.g. inside calc() or partial heights)
-  result = result.replace(
-    /(\d+(?:\.\d+)?)\s*(?:d|s|l)?vh\b/gi,
-    (_match, numStr: string) => {
-      warningSet.add('Neutralized viewport-height unit (vh/dvh/svh/lvh) to static pixels to prevent resize oscillation.')
-      const num = Number.parseFloat(numStr)
-      const px = Number.isFinite(num) ? Math.max(0, Math.round((num / 100) * VIEWPORT_HEIGHT_FALLBACK_PX)) : VIEWPORT_HEIGHT_FALLBACK_PX
-      return `${px}px`
-    },
-  )
+    // Skip CSS comments in O(n)
+    if (ch === '/' && css[i + 1] === '*') {
+      const close = css.indexOf('*/', i + 2)
+      i = close === -1 ? len : close + 2
+      continue
+    }
 
-  // 3. Neutralize `height: 100%` / `min-height: 100%` on `html`, `body`, or `:root` blocks
-  result = result.replace(
-    /([^{}@;]+)\{([^{}]*)\}/g,
-    (fullMatch, selectorPart: string, bodyPart: string) => {
-      if (!selectorTargetsRootDocument(selectorPart)) {
-        return fullMatch
+    // Skip quoted strings in selector/at-rule preludes
+    if (ch === '"' || ch === '\'') {
+      const quote = ch
+      i++
+      while (i < len) {
+        if (css[i] === '\\' && i + 1 < len) {
+          i += 2
+          continue
+        }
+        if (css[i] === quote) {
+          i++
+          break
+        }
+        i++
       }
-      let touched = false
-      const nextBody = bodyPart.replace(
-        /(?<![a-z0-9-])(min-height|height)\s*:\s*100(?:\.0+)?%(\s*!important)?/gi,
-        (_decl, prop: string, important: string | undefined) => {
-          touched = true
-          return `${prop}: auto${important ?? ''}`
-        },
-      )
-      if (touched) {
-        warningSet.add('Neutralized html/body height: 100% to auto to prevent resize oscillation.')
-        return `${selectorPart}{${nextBody}}`
+      continue
+    }
+
+    if (ch === ';') {
+      out += css.slice(preludeStart, i + 1)
+      i++
+      preludeStart = i
+      continue
+    }
+
+    if (ch === '{') {
+      const prelude = css.slice(preludeStart, i)
+      const trimmedPrelude = stripCssComments(prelude).trim()
+
+      // Find matching `}` respecting nested `{}` (for `@media`, `@supports`, `@layer`, etc.),
+      // comments, and strings in linear time.
+      let depth = 1
+      let j = i + 1
+      let hasNestedBraces = false
+      while (j < len && depth > 0) {
+        const cur = css[j]!
+        if (cur === '/' && css[j + 1] === '*') {
+          const close = css.indexOf('*/', j + 2)
+          j = close === -1 ? len : close + 2
+          continue
+        }
+        if (cur === '"' || cur === '\'') {
+          const q = cur
+          j++
+          while (j < len) {
+            if (css[j] === '\\' && j + 1 < len) {
+              j += 2
+              continue
+            }
+            if (css[j] === q) {
+              j++
+              break
+            }
+            j++
+          }
+          continue
+        }
+        if (cur === '{') {
+          depth++
+          hasNestedBraces = true
+        }
+        else if (cur === '}') {
+          depth--
+          if (depth === 0) break
+        }
+        j++
       }
-      return fullMatch
-    },
-  )
+
+      if (depth !== 0) {
+        // Unclosed block: normalize trailing declarations linearly and finish
+        const targetsRoot = !trimmedPrelude.startsWith('@') && selectorTargetsRootDocument(prelude)
+        out += `${prelude}{${neutralizeDeclarationBlock(css.slice(i + 1), targetsRoot, warningSet)}`
+        return { css: out, warnings: [...warningSet] }
+      }
+
+      const inner = css.slice(i + 1, j)
+      if (hasNestedBraces || trimmedPrelude.startsWith('@media') || trimmedPrelude.startsWith('@supports') || trimmedPrelude.startsWith('@layer') || trimmedPrelude.startsWith('@container')) {
+        const nested = neutralizeViewportHeightCss(inner)
+        for (const w of nested.warnings) warningSet.add(w)
+        out += `${prelude}{${nested.css}}`
+      }
+      else {
+        const targetsRoot = !trimmedPrelude.startsWith('@') && selectorTargetsRootDocument(prelude)
+        out += `${prelude}{${neutralizeDeclarationBlock(inner, targetsRoot, warningSet)}}`
+      }
+      i = j + 1
+      preludeStart = i
+      continue
+    }
+
+    i++
+  }
+
+  if (preludeStart < len) {
+    out += css.slice(preludeStart)
+  }
 
   return {
-    css: result,
+    css: out,
     warnings: [...warningSet],
   }
 }

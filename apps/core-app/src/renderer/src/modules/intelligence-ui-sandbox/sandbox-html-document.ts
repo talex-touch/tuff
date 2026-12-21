@@ -450,7 +450,8 @@ export function rewriteSafeInlineClickHandlers(
       cursor = attrEnd
 
       if (attrName.toLowerCase() === 'onclick' && rawValue !== null) {
-        const callMatch = SIMPLE_CALL_RE.exec(rawValue.trim())
+        const decodedValue = decodeHtmlAttributeEntities(rawValue).trim()
+        const callMatch = SIMPLE_CALL_RE.exec(decodedValue)
         if (callMatch) {
           const fnName = callMatch[1]!
           if (declaredFunctions.has(fnName) && !FORBIDDEN_FN_NAMES.has(fnName)) {
@@ -483,11 +484,88 @@ const META_CSP_TAG_RE = /<meta\s+http-equiv="Content-Security-Policy"\s+content=
  * so `TdsDesignCanvas`'s `rewriteInlineScripts: true` blob scripts execute cleanly without
  * conflicting with the standalone export's `'unsafe-inline'` meta CSP.
  */
+function decodeHtmlAttributeEntities(raw: string): string {
+  if (!raw || !raw.includes('&')) return raw
+  return raw.replace(
+    /&(#x[0-9a-fA-F]+|#[0-9]+|quot|apos|amp|lt|gt);/gi,
+    (match, entity: string) => {
+      const lower = entity.toLowerCase()
+      if (lower === 'quot') return '"'
+      if (lower === 'apos') return "'"
+      if (lower === 'amp') return '&'
+      if (lower === 'lt') return '<'
+      if (lower === 'gt') return '>'
+      if (lower.startsWith('#x')) {
+        const code = Number.parseInt(lower.slice(2), 16)
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : match
+      }
+      if (lower.startsWith('#')) {
+        const code = Number.parseInt(lower.slice(1), 10)
+        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : match
+      }
+      return match
+    }
+  )
+}
+
+function buildSideCanvasClickDelegationScript(declaredFunctions: readonly string[]): string {
+  const safeList = declaredFunctions.filter((name) => name && !FORBIDDEN_FN_NAMES.has(name))
+  if (safeList.length === 0) return ''
+  return [
+    '(function () {',
+    `  var ALLOWED = ${JSON.stringify(safeList)};`,
+    '  var MAP = Object.create(null);',
+    '  for (var i = 0; i < ALLOWED.length; i++) MAP[ALLOWED[i]] = true;',
+    '  document.addEventListener("click", function (event) {',
+    '    var target = event && event.target;',
+    '    if (!target || typeof target.closest !== "function") return;',
+    '    var el = target.closest("[data-tuff-click-fn]");',
+    '    if (!el) return;',
+    '    var fnName = el.getAttribute("data-tuff-click-fn") || "";',
+    '    if (!fnName || !MAP[fnName]) return;',
+    '    var fn = window[fnName];',
+    '    if (typeof fn !== "function") return;',
+    '    var args = [];',
+    '    var rawArgs = el.getAttribute("data-tuff-click-args");',
+    '    if (rawArgs) {',
+    '      try {',
+    '        var parsed = JSON.parse(rawArgs);',
+    '        if (Array.isArray(parsed)) {',
+    '          for (var j = 0; j < parsed.length; j++) {',
+    '            var item = parsed[j];',
+    '            if (item && typeof item === "object" && item.__tuffRef === "this") args.push(el);',
+    '            else if (item && typeof item === "object" && item.__tuffRef === "event") args.push(event);',
+    '            else args.push(item);',
+    '          }',
+    '        }',
+    '      } catch (_) {}',
+    '    }',
+    '    fn.apply(el, args);',
+    '  }, true);',
+    '})();'
+  ].join('\n')
+}
+
 export function buildSideCanvasSandboxHtml(
   spec: SandboxUiSpec,
   theme: SandboxUiThemeSnapshot
 ): string {
-  const standalone = assembleStandaloneSandboxHtml(spec, theme)
+  const declaredFunctions = extractDeclaredFunctionNames(spec.jsFunctions)
+  const declaredSet = new Set(declaredFunctions)
+  const rewrittenHtml = rewriteSafeInlineClickHandlers(spec.html, declaredSet)
+  const delegationJs = buildSideCanvasClickDelegationScript(declaredFunctions)
+  const rewrittenSpec: SandboxUiSpec = {
+    ...spec,
+    html: rewrittenHtml,
+    ...(delegationJs
+      ? { jsFunctions: spec.jsFunctions ? `${spec.jsFunctions}\n\n${delegationJs}` : delegationJs }
+      : {})
+  }
+  const standalone = assembleStandaloneSandboxHtml(rewrittenSpec, theme)
   const canvasMeta = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_UI_FINAL_CSP}">`
   if (META_CSP_TAG_RE.test(standalone)) {
     return standalone.replace(META_CSP_TAG_RE, canvasMeta)
@@ -593,6 +671,7 @@ export function createFinalSandboxDocument(options: {
   spec: SandboxUiSpec
   theme: SandboxUiThemeSnapshot
   nonce: string
+  initialState?: Record<string, unknown>
 }): CreatedSandboxDocument {
   const declaredClickFunctions = extractDeclaredFunctionNames(options.spec.jsFunctions)
   const userCodeSource = buildSandboxUserCodeScript(options.spec, options.nonce)
@@ -600,7 +679,8 @@ export function createFinalSandboxDocument(options: {
     nonce: options.nonce,
     initialTheme: options.theme,
     hasUserScript: userCodeSource !== null,
-    declaredClickFunctions
+    declaredClickFunctions,
+    initialState: options.initialState
   })
 
   const bootstrapBlobUrl = URL.createObjectURL(

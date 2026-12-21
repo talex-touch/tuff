@@ -81,7 +81,7 @@ afterEach(() => {
 })
 
 describe('Home sandbox UI bridge wiring (useMessageParts + HomeMessageRow)', () => {
-  it('routes sendPrompt, safe openLink, copy, and askFix through typed host callbacks and blocks unsafe URLs', () => {
+  it('routes sendPrompt, safe openLink, copy, and askFix through typed host callbacks and blocks unsafe URLs', async () => {
     const submit = vi.fn().mockResolvedValue(undefined)
     const openExternal = vi.fn().mockResolvedValue(undefined)
     const clearDraft = vi.fn()
@@ -102,9 +102,9 @@ describe('Home sandbox UI bridge wiring (useMessageParts + HomeMessageRow)', () 
     expect(parts.sandboxUiLabels.value.askFix).toBe('让 AI 修复')
     activeLocale.value = 'en-US'
 
-    // sendPrompt trims and submits
-    parts.handleSandboxUiSendPrompt('  Compare options  ')
-    expect(clearDraft).toHaveBeenCalledTimes(1)
+    // sendPrompt trims, returns submission promise, and preserves user composer draft
+    await parts.handleSandboxUiSendPrompt('  Compare options  ')
+    expect(clearDraft).not.toHaveBeenCalled()
     expect(submit).toHaveBeenCalledWith('Compare options', undefined)
 
     // openLink allows https: and blocks javascript: / file:
@@ -188,9 +188,12 @@ describe('Home sandbox UI bridge wiring (useMessageParts + HomeMessageRow)', () 
       document.body.querySelector('[data-testid="home-message-sandbox-ui-expanded"]')
     ).toBeNull()
 
-    // Image click opens Escape-dismissible lightbox for safe URLs and rejects unsafe schemes
+    // Image click opens Escape-dismissible lightbox for safe local raster data URIs only,
+    // rejecting remote http(s) URLs (prevents host network exfiltration), SVG, and unsafe schemes.
     turn.vm.$emit('sandbox-ui-image-click', { src: 'javascript:alert(1)', alt: 'evil' })
     turn.vm.$emit('sandbox-ui-image-click', { src: 'data:text/html,<script>1</script>', alt: 'x' })
+    turn.vm.$emit('sandbox-ui-image-click', { src: 'https://evil.example/leak.png', alt: 'remote' })
+    turn.vm.$emit('sandbox-ui-image-click', { src: 'data:image/svg+xml,<svg/>', alt: 'svg' })
     await wrapper.vm.$nextTick()
     expect(
       document.body.querySelector('[data-testid="home-message-sandbox-ui-lightbox"]')

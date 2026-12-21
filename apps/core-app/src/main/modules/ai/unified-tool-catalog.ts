@@ -297,7 +297,8 @@ export const UNIFIED_GATEWAY_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
               placeholder: { type: 'string', description: 'Hint shown in the empty field' },
               default: {
                 type: 'string',
-                description: 'Pre-filled value matching the field type (string, number, or boolean)'
+                description:
+                  'Pre-filled value matching the field type (string; digits for number, "true" or "false" for checkbox)'
               }
             },
             required: ['key', 'label', 'type']

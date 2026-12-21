@@ -231,17 +231,17 @@ describe('tool gateway', () => {
       confirm: async () => ({ approved: true, remember: false })
     })
 
-    const mediumHtml = 'x'.repeat(320 * 1024)
+    const escapedMaxHtml = `<pre>${'\\'.repeat(512 * 1024 - 11)}</pre>`
     const ok = await invoke(handle, {
       tool: 'tuff_render_sandbox_ui',
-      args: { html: mediumHtml }
+      args: { html: escapedMaxHtml }
     })
     expect(ok).toMatchObject({
       status: 200,
-      json: { isError: false, output: `len:${mediumHtml.length}` }
+      json: { isError: false, output: `len:${escapedMaxHtml.length}` }
     })
 
-    const oversizedHtml = 'x'.repeat(1024 * 1024 + 1024)
+    const oversizedHtml = 'x'.repeat(1536 * 1024 + 1024)
     const rejected = await invoke(handle, {
       tool: 'tuff_render_sandbox_ui',
       args: { html: oversizedHtml }

@@ -329,8 +329,10 @@ describe('txAiSandboxUI lifecycle, security, and T3 toolbar', () => {
     expect(iframeAfter.getAttribute('sandbox')).toBe('allow-scripts')
     expect(wrapper.find('[data-testid="sandbox-streaming-banner"]').exists()).toBe(false)
 
-    // Forward bridge callbacks to component emits
-    mock.getHandlers()?.onSendPrompt?.('Explain these numbers')
+    // Forward bridge callbacks to component emits and reject sendPrompt when no host handler is wired
+    await expect(mock.getHandlers()?.onSendPrompt?.('Explain these numbers')).rejects.toThrow(
+      'Host prompt handler is unavailable.',
+    )
     mock.getHandlers()?.onOpenLink?.('https://example.com')
     mock.getHandlers()?.onCopy?.('42')
     mock.getHandlers()?.onImageClick?.({ src: 'data:image/png;base64,AAA', alt: 'Chart' })
@@ -387,9 +389,16 @@ describe('txAiSandboxUI lifecycle, security, and T3 toolbar', () => {
     expect(wrapper.find('[data-testid="sandbox-source-view"]').exists()).toBe(false)
     expect(wrapper.get('iframe').element).toBe(originalIframe)
 
-    // Export standalone HTML emits 'copy' with full CSP standalone document
+    // Export standalone HTML emits 'copy' with full CSP standalone document once clipboard succeeds
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
     await wrapper.get('[data-testid="sandbox-export"]').trigger('click')
+    await nextTick()
     const copiedEvents = wrapper.emitted('copy')
+    expect(writeText).toHaveBeenCalledTimes(1)
     expect(copiedEvents?.length).toBe(1)
     expect(copiedEvents?.[0]?.[0]).toContain('<!DOCTYPE html>')
     expect(copiedEvents?.[0]?.[0]).toContain('Content-Security-Policy')

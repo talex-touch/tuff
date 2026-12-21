@@ -3,10 +3,45 @@ import type {
   IntelligenceStreamEvent
 } from '@talex-touch/tuff-intelligence'
 import type { PiRuntimeRunEvent } from './pi-agent-runtime-protocol'
+import { SANDBOX_UI_MAX_SOURCE_CHARS } from '@talex-touch/utils/intelligence/intelligence-ui'
 
 type AgentStreamEvent = IntelligenceStreamEvent<IntelligenceAgentResult>
 
 const OBSERVATION_LIMIT = 500
+const UI_RENDER_TOOL_NAMES = new Set<string>([
+  'tuff_render_sandbox_ui',
+  'tuff_render_ui',
+  'tuff_render_widget',
+  'tuff_render_chart',
+  'tuff_render_form'
+])
+
+function sanitizeUiToolInput(
+  value: unknown,
+  depth = 0,
+  state: { nodes: number } = { nodes: 0 }
+): unknown {
+  state.nodes += 1
+  if (state.nodes > 2048 || depth > 12) return '[truncated]'
+  if (typeof value === 'string') return value.slice(0, SANDBOX_UI_MAX_SOURCE_CHARS)
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined
+  if (typeof value === 'bigint') return value.toString()
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.slice(0, 256).map((item) => sanitizeUiToolInput(item, depth + 1, state))
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    return String(value).slice(0, SANDBOX_UI_MAX_SOURCE_CHARS)
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value).slice(0, 128)) {
+    const desc = Object.getOwnPropertyDescriptor(value, key)
+    const nested = desc && 'value' in desc ? desc.value : '[unreadable]'
+    out[key.slice(0, 256)] = sanitizeUiToolInput(nested, depth + 1, state)
+  }
+  return out
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -234,7 +269,9 @@ export function createAgentRunStreamMapper(
           const callId = asText(payload.toolCallId)
           const name = asText(payload.toolName)
           if (!callId || !name) return []
-          const input = sanitize(payload.args)
+          const input = UI_RENDER_TOOL_NAMES.has(name)
+            ? sanitizeUiToolInput(payload.args)
+            : sanitize(payload.args)
           inputs.set(callId, input)
           const events: AgentStreamEvent[] = []
           if (!startedToolCallIds.has(callId)) {

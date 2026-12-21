@@ -21,6 +21,7 @@ import {
   WIDGET_RESULT_PREFIX
 } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
+import { redactOrchestrationText } from '../session-orchestration/errors'
 import { StreamSecretRedactor } from '../secret-vault/redactor'
 
 const PART_TEXT_LIMIT = 8 * 1024
@@ -95,6 +96,26 @@ function createTextRedactor(
       const redactor = new StreamSecretRedactor(secrets!)
       next = redactor.write(next) + redactor.flush()
     }
+    if (custom) {
+      next = custom(next)
+    }
+    return next
+  }
+}
+
+/**
+ * Always-on redactor for widened 512 KiB UI render payloads (`tool-input-delta`, `tool-input-end`,
+ * `tool-output-delta`, `tool-result`): runs CoreApp's inline credential detector +
+ * `StreamSecretRedactor` even when production callers omit `options.secrets`.
+ */
+function createUiTextRedactor(
+  options?: WorkspaceMessageAssemblerOptions
+): (text: string) => string {
+  const custom = options?.redactText
+  const secrets =
+    options?.secrets?.filter((secret) => typeof secret === 'string' && secret.length > 0) ?? []
+  return (text: string): string => {
+    let next = redactOrchestrationText(text, secrets).text
     if (custom) {
       next = custom(next)
     }
@@ -322,6 +343,7 @@ export class WorkspaceMessageAssembler {
   private readonly hydratedInitial: boolean
   private readonly hydratedContentLength: number
   private readonly redactText: ((text: string) => string) | null
+  private readonly redactUiText: (text: string) => string
   private newContent = ''
 
   constructor(
@@ -330,6 +352,7 @@ export class WorkspaceMessageAssembler {
     options?: WorkspaceMessageAssemblerOptions
   ) {
     this.redactText = createTextRedactor(options)
+    this.redactUiText = createUiTextRedactor(options)
     this.meta = { ...initial.meta, turnId }
     if (options?.preserveInitial) {
       delete this.meta.errorCode
@@ -613,7 +636,7 @@ export class WorkspaceMessageAssembler {
         if (tool && tool.status === 'running') {
           const combined = (tool.logs ?? '') + event.delta
           if (isUiRenderToolName(tool.name)) {
-            const safe = this.redactText ? this.redactText(combined) : combined
+            const safe = this.redactUiText(combined)
             // Keep streaming partial JSON clean up to the dedicated UI cap without injecting a
             // `[truncated]` marker that would corrupt an open HTML/CSS JSON string.
             tool.logs = sliceUtf8Bytes(safe, UI_PART_TEXT_LIMIT)
@@ -626,10 +649,11 @@ export class WorkspaceMessageAssembler {
       case 'tool-input-end': {
         const tool = this.tools.get(event.callId)
         if (tool) {
+          const isUi = isUiRenderToolName(tool.name)
           tool.input = printableToolInput(
             event.input,
-            this.redactText,
-            isUiRenderToolName(tool.name)
+            isUi ? this.redactUiText : this.redactText,
+            isUi
           )
           tool.logs = undefined
         }
@@ -643,7 +667,7 @@ export class WorkspaceMessageAssembler {
           if (!next) {
             tool.logs = undefined
           } else if (isUiRenderToolName(tool.name) || matchUiEnvelopePrefix(next) !== null) {
-            const safe = this.redactText ? this.redactText(next) : next
+            const safe = this.redactUiText(next)
             tool.logs = sliceUtf8Bytes(safe, UI_PART_TEXT_LIMIT)
           } else {
             tool.logs = boundedPartText(this.redactText ? this.redactText(next) : next)
@@ -674,10 +698,8 @@ export class WorkspaceMessageAssembler {
         const isUiPayload = !event.isError && (uiPrefix !== null || isUiRenderToolName(tool.name))
         if (isUiPayload && typeof rawOutput === 'string') {
           const safeOutput = uiPrefix
-            ? redactUiEnvelope(rawOutput, uiPrefix, this.redactText)
-            : this.redactText
-              ? this.redactText(rawOutput)
-              : rawOutput
+            ? redactUiEnvelope(rawOutput, uiPrefix, this.redactUiText)
+            : this.redactUiText(rawOutput)
           if (Buffer.byteLength(safeOutput, 'utf8') > UI_PART_TEXT_LIMIT) {
             // Never slice a UI render envelope mid-JSON; surface a clean bounded error instead.
             tool.status = 'error'

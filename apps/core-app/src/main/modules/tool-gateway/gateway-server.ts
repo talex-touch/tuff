@@ -17,10 +17,11 @@ const gatewayLog = createLogger('agent-tools')
 
 /**
  * Bodies larger than this are refused outright rather than buffered.
- * Covers a full 512 KiB `tuff_render_sandbox_ui` spec with JSON escaping
- * overhead while keeping a hard DoS ceiling on loopback invocations.
+ * Covers a worst-case JSON-escaped 512 KiB `tuff_render_sandbox_ui` spec
+ * (~1.05 MiB escaped string + JSON envelope overhead) while keeping a hard DoS
+ * ceiling on loopback invocations.
  */
-const MAX_BODY_BYTES = 1024 * 1024
+const MAX_BODY_BYTES = 1536 * 1024
 /** Upper bound on distinct conversation approval buckets kept in memory (LRU evicted). */
 const DEFAULT_MAX_CONVERSATION_APPROVAL_BUCKETS = 256
 /** Upper bound on remembered approval keys stored within a single bucket. */

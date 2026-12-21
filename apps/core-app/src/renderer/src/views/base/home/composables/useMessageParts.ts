@@ -137,14 +137,21 @@ export function useMessageParts(options: MessagePartsOptions) {
 
   /**
    * Typed host bridge callbacks for `TxAiSandboxUI` (`tuff_render_sandbox_ui`).
-   * Routes prompts through `options.submit`, external links exclusively through `options.openExternal`
-   * after strict `http:`/`https:` validation, and clipboard copies through `navigator.clipboard`.
+   * Routes prompts through `options.submit` (returning its Promise and preserving any unsent
+   * composer draft), external links exclusively through `options.openExternal` after strict
+   * `http:`/`https:` validation, and clipboard copies through `navigator.clipboard`.
    */
-  function handleSandboxUiSendPrompt(text: string): void {
+  async function handleSandboxUiSendPrompt(text: string): Promise<void> {
     const trimmed = typeof text === 'string' ? text.trim() : ''
-    if (!trimmed || trimmed.length > SANDBOX_UI_MAX_PROMPT_CHARS) return
-    options.clearDraft()
-    void options.submit(trimmed, undefined).catch(options.onSubmitError)
+    if (!trimmed || trimmed.length > SANDBOX_UI_MAX_PROMPT_CHARS) {
+      throw new Error('Prompt text must be non-empty and within the allowed length.')
+    }
+    try {
+      await options.submit(trimmed, undefined)
+    } catch (error) {
+      options.onSubmitError(error)
+      throw error
+    }
   }
 
   function handleSandboxUiOpenLink(url: string): void {
@@ -152,9 +159,9 @@ export function useMessageParts(options: MessagePartsOptions) {
     void options.openExternal(url.trim()).catch(() => {})
   }
 
-  function handleSandboxUiCopy(text: string): void {
+  async function handleSandboxUiCopy(text: string): Promise<void> {
     if (typeof text !== 'string') return
-    void navigator.clipboard.writeText(text).catch(() => {})
+    await navigator.clipboard.writeText(text)
   }
 
   function handleSandboxUiAskFix(payload: { error: string; spec: SandboxUiSpec }): void {
@@ -164,7 +171,6 @@ export function useMessageParts(options: MessagePartsOptions) {
       0,
       SANDBOX_UI_MAX_PROMPT_CHARS
     )
-    options.clearDraft()
     void options.submit(prompt, undefined).catch(options.onSubmitError)
   }
 

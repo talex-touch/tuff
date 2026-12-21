@@ -236,6 +236,7 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
           :spec="faceOf(segment.id, 'sandbox-ui')!.spec"
           :streaming="faceOf(segment.id, 'sandbox-ui')!.streaming"
           :runtime="sandboxUiRuntime"
+          :handlers="sandboxUiHandlers"
           mode="inline"
           :title="faceOf(segment.id, 'sandbox-ui')!.spec?.title ?? faceOf(segment.id, 'sandbox-ui')!.streaming?.title"
           :labels="sandboxUiLabels"

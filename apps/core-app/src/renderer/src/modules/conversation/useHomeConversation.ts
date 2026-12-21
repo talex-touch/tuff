@@ -330,6 +330,49 @@ export function useHomeConversation(
    * a transcript line would be dropped. Position is the whole test: only an opening can precede the
    * user, so a reloaded thread converts the same way without a stored marker.
    */
+  function summarizeCompletedVisualToolParts(parts: readonly AiMessagePart[] | undefined): string {
+    if (!parts || parts.length === 0) return ''
+    const summaries: string[] = []
+    for (const part of parts) {
+      if (part.type !== 'tool-call' || part.status !== 'done' || typeof part.output !== 'string') {
+        continue
+      }
+      const output = part.output
+      let kindLabel = ''
+      let rawJson = ''
+      if (output.startsWith(SANDBOX_UI_RESULT_PREFIX)) {
+        kindLabel = 'interactive UI'
+        rawJson = output.slice(SANDBOX_UI_RESULT_PREFIX.length)
+      } else if (output.startsWith(UI_RESULT_PREFIX)) {
+        kindLabel = 'UI'
+        rawJson = output.slice(UI_RESULT_PREFIX.length)
+      } else if (output.startsWith(CHART_RESULT_PREFIX)) {
+        kindLabel = 'chart'
+        rawJson = output.slice(CHART_RESULT_PREFIX.length)
+      } else if (output.startsWith(FORM_RESULT_PREFIX)) {
+        kindLabel = 'form'
+        rawJson = output.slice(FORM_RESULT_PREFIX.length)
+      } else if (output.startsWith(WIDGET_RESULT_PREFIX)) {
+        kindLabel = 'widget'
+        rawJson = output.slice(WIDGET_RESULT_PREFIX.length)
+      }
+      if (!kindLabel) continue
+      let title = ''
+      if (rawJson) {
+        try {
+          const parsed = JSON.parse(rawJson) as { title?: unknown; description?: unknown }
+          if (typeof parsed?.title === 'string' && parsed.title.trim()) {
+            title = parsed.title.trim().slice(0, 120)
+          }
+        } catch {
+          // Non-JSON payload fallback
+        }
+      }
+      summaries.push(title ? `[Rendered ${kindLabel}: ${title}]` : `[Rendered ${kindLabel}]`)
+    }
+    return summaries.join('\n')
+  }
+
   function toProviderMessages(): IntelligenceMessage[] {
     const settled = messages.value.filter((message) => message.status === 'complete')
     const firstUser = settled.findIndex((message) => message.role === 'user')
@@ -340,7 +383,11 @@ export function useHomeConversation(
       .filter(Boolean)
     const turns = settled.slice(leadCount)
     const provider = turns.map((message, index) => {
-      const base: IntelligenceMessage = { role: message.role, content: message.content }
+      const content =
+        message.content.trim() || message.role !== 'assistant'
+          ? message.content
+          : summarizeCompletedVisualToolParts(message.parts)
+      const base: IntelligenceMessage = { role: message.role, content }
       // Only the turn being answered carries its images. Re-sending the ones from earlier turns
       // would spill and re-upload them on every message that follows, for a model that has already
       // said what it saw. On a retry the failed placeholder is filtered out above, so the user

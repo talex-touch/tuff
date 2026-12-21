@@ -285,7 +285,6 @@ onBeforeUnmount(() => {
         :spec="activeSpec"
         :streaming="activeStreaming"
         :runtime="activeRuntime"
-        @expand="record('expand', { title: $event.title })"
         @ask-fix="record('ask-fix', { error: $event.error })"
         @open-link="record('open-link', $event)"
         @send-prompt="record('send-prompt', $event)"

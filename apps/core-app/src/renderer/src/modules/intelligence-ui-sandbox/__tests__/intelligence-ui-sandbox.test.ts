@@ -349,16 +349,19 @@ describe('sandbox-html-document & CSP hardening', () => {
       nonce: 'nonce-abc',
       initialTheme: makeSampleTheme('light'),
       hasUserScript: true,
-      declaredClickFunctions: ['selectTab']
+      declaredClickFunctions: ['selectTab'],
+      initialState: { count: 42 }
     })
     expect(script).toContain(JSON.stringify(SANDBOX_UI_BRIDGE_CHANNEL))
     expect(script).toContain('"nonce-abc"')
+    expect(script).toContain('"initialState":{"count":42}')
     expect(script).toContain('window.tuffUI')
     expect(script).toContain('window.Websandbox')
     expect(script).toContain('requestFullscreen')
     expect(script).toContain('securitypolicyviolation')
     expect(script).toContain('unhandledrejection')
     expect(script).toContain('imageClick')
+    expect(script).toContain("event.key === 'Escape'")
     expect(script).not.toContain('new Function(')
 
     const userCode = buildSandboxUserCodeScript(

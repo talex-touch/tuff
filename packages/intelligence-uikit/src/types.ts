@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { SandboxUiRuntimeFactory } from '@talex-touch/utils/intelligence/intelligence-ui'
+import type { SandboxUiBridgeHandlers, SandboxUiRuntimeFactory } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type { FormFieldValue } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import type { TxAiSandboxUiLabels, TxAiSandboxUiProps } from './components/intelligence-ui/types'
 
@@ -674,6 +674,8 @@ export interface TxAiAssistantTurnProps {
   resolveOpenuiImage?: (query: string) => Promise<string | null>
   /** Host runtime factory for `tuff_render_sandbox_ui` surfaces. */
   sandboxUiRuntime?: SandboxUiRuntimeFactory | null
+  /** Optional host bridge callbacks returning promises for `TxAiSandboxUI`. */
+  sandboxUiHandlers?: SandboxUiBridgeHandlers
   /** Localized wording overrides for `TxAiSandboxUI`. */
   sandboxUiLabels?: TxAiSandboxUiLabels
 }

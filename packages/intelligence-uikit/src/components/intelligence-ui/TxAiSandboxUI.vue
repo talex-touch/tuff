@@ -25,6 +25,7 @@ import {
   effectScope,
   getCurrentInstance,
   inject,
+  nextTick,
   onBeforeUnmount,
   ref,
   shallowRef,
@@ -117,10 +118,23 @@ function closeExpanded(): void {
   expanded.value = false
 }
 
+function hasVnodeListener(propKey: string): boolean {
+  const vnodeProps = instance?.vnode.props as Record<string, unknown> | null | undefined
+  if (!vnodeProps) return false
+  const listener = vnodeProps[propKey]
+  return typeof listener === 'function' || Array.isArray(listener)
+}
+
 const mergedHandlers: SandboxUiBridgeHandlers = {
   onSendPrompt: (text) => {
     emit('send-prompt', text)
-    return props.handlers?.onSendPrompt?.(text)
+    if (props.handlers?.onSendPrompt) {
+      return props.handlers.onSendPrompt(text)
+    }
+    if (hasVnodeListener('onSend-prompt') || hasVnodeListener('onSendPrompt')) {
+      return
+    }
+    return Promise.reject(new Error('Host prompt handler is unavailable.'))
   },
   onOpenLink: (url) => {
     emit('open-link', url)
@@ -148,9 +162,20 @@ const mergedHandlers: SandboxUiBridgeHandlers = {
   },
 }
 
+const expandedChildHandlers = computed<SandboxUiBridgeHandlers>(() => ({
+  ...props.handlers,
+  onFullscreen: (requested) => {
+    if (!requested) {
+      closeExpanded()
+      return
+    }
+    props.handlers?.onFullscreen?.(requested)
+  },
+}))
+
 const runtimeHandle = shallowRef<SandboxUiRuntimeHandle | null>(null)
 
-function mountRuntime(factory: SandboxUiRuntimeFactory | null | undefined, useNestedScope: boolean): void {
+function mountRuntime(factory: SandboxUiRuntimeFactory | null | undefined): void {
   if (runtimeScope) {
     runtimeScope.stop()
     runtimeScope = null
@@ -166,24 +191,19 @@ function mountRuntime(factory: SandboxUiRuntimeFactory | null | undefined, useNe
     mode: resolvedMode,
     handlers: mergedHandlers,
   }
-  if (useNestedScope) {
-    const scope = effectScope()
-    runtimeScope = scope
-    runtimeHandle.value = scope.run(() => factory(mountOptions)) ?? null
-  }
-  else {
-    // Synchronously run inside setup so host composables using `onBeforeUnmount`
-    // or `onScopeDispose` bind directly to this component's lifecycle.
-    runtimeHandle.value = factory(mountOptions)
-  }
+  // Always mount inside a dedicated replaceable EffectScope (including the initial instance)
+  // so swapping or clearing the `runtime` prop cleanly disposes listeners, observers, and watchers.
+  const scope = effectScope()
+  runtimeScope = scope
+  runtimeHandle.value = scope.run(() => factory(mountOptions)) ?? null
 }
 
-mountRuntime(props.runtime, false)
+mountRuntime(props.runtime)
 
 watch(() => props.runtime, (nextFactory, prevFactory) => {
   if (nextFactory === prevFactory) return
   hasSeenPreview.value = false
-  mountRuntime(nextFactory, true)
+  mountRuntime(nextFactory)
 })
 
 const hasRuntime = computed(() => runtimeHandle.value !== null)
@@ -520,16 +540,33 @@ function openSourceInspector(): void {
   viewMode.value = 'source'
 }
 
-function writeClipboardBestEffort(text: string): void {
+async function writeClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    void navigator.clipboard.writeText(text).catch(() => {})
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+    catch {
+      return false
+    }
   }
+  return false
 }
 
-function handleExportHtml(): void {
+async function handleExportHtml(): Promise<void> {
   const html = standaloneHtml.value
   if (!html) return
-  writeClipboardBestEffort(html)
+  let copied = await writeClipboard(html)
+  if (!copied && props.handlers?.onCopy) {
+    try {
+      await props.handlers.onCopy(html)
+      copied = true
+    }
+    catch {
+      copied = false
+    }
+  }
+  if (!copied) return
   emit('copy', html)
   exportCopied.value = true
   if (exportCopyTimer !== undefined) clearTimeout(exportCopyTimer)
@@ -538,10 +575,20 @@ function handleExportHtml(): void {
   }, COPIED_FEEDBACK_MS)
 }
 
-function handleCopyActiveSource(): void {
+async function handleCopyActiveSource(): Promise<void> {
   const content = activeSourceContent.value
   if (!content) return
-  writeClipboardBestEffort(content)
+  let copied = await writeClipboard(content)
+  if (!copied && props.handlers?.onCopy) {
+    try {
+      await props.handlers.onCopy(content)
+      copied = true
+    }
+    catch {
+      copied = false
+    }
+  }
+  if (!copied) return
   emit('copy', content)
   codeCopied.value = true
   if (codeCopyTimer !== undefined) clearTimeout(codeCopyTimer)
@@ -550,21 +597,56 @@ function handleCopyActiveSource(): void {
   }, COPIED_FEEDBACK_MS)
 }
 
-// Built-in fullscreen modal Esc key handler.
+// Built-in fullscreen modal focus management & Esc key handler.
+const modalPanelRef = ref<HTMLElement | null>(null)
+const modalCloseBtnRef = ref<HTMLButtonElement | null>(null)
+let previouslyFocusedElement: HTMLElement | null = null
+
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+
 function handleGlobalKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && expanded.value) {
+  if (!expanded.value) return
+  if (event.key === 'Escape') {
     event.preventDefault()
     expanded.value = false
+    return
+  }
+  if (event.key === 'Tab' && modalPanelRef.value) {
+    const focusables = Array.from(modalPanelRef.value.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
+      .filter(el => el.offsetParent !== null || el === document.activeElement)
+    if (focusables.length === 0) return
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    const active = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (!active || active === first || !modalPanelRef.value.contains(active)) {
+        event.preventDefault()
+        last.focus()
+      }
+    }
+    else if (!active || active === last || !modalPanelRef.value.contains(active)) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 }
 
 watch(expanded, (isOpen) => {
   if (typeof window === 'undefined') return
   if (isOpen) {
+    previouslyFocusedElement = document.activeElement instanceof HTMLElement ? document.activeElement : null
     window.addEventListener('keydown', handleGlobalKeydown)
+    void nextTick(() => {
+      modalCloseBtnRef.value?.focus()
+    })
   }
   else {
     window.removeEventListener('keydown', handleGlobalKeydown)
+    const target = previouslyFocusedElement
+    previouslyFocusedElement = null
+    if (target && typeof target.focus === 'function') {
+      void nextTick(() => target.focus())
+    }
   }
 })
 
@@ -917,10 +999,11 @@ onBeforeUnmount(() => {
           :aria-label="displayTitle"
           @click.self="closeExpanded"
         >
-          <div class="tx-ai-sandbox-ui__modal-panel">
+          <div ref="modalPanelRef" class="tx-ai-sandbox-ui__modal-panel">
             <div class="tx-ai-sandbox-ui__modal-header">
               <span class="tx-ai-sandbox-ui__modal-title">{{ displayTitle }}</span>
               <button
+                ref="modalCloseBtnRef"
                 type="button"
                 class="tx-ai-sandbox-ui__tool-btn"
                 data-testid="sandbox-fullscreen-close"
@@ -935,7 +1018,7 @@ onBeforeUnmount(() => {
               <TxAiSandboxUI
                 :spec="resolvedSpec"
                 :runtime="runtime"
-                :handlers="handlers"
+                :handlers="expandedChildHandlers"
                 mode="canvas"
                 :title="displayTitle"
                 :labels="labels"

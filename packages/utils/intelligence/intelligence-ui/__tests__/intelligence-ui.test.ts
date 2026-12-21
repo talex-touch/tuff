@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import * as utilsRoot from '../../../index'
 import { SANDBOX_UI_RESULT_PREFIX as AGENT_TOOLS_PREFIX } from '../../../transport/sdk/domains/agent-tools'
@@ -242,7 +243,7 @@ describe('CSS/JS escaping and viewport-height CSS neutralization', () => {
       '.a { content: "<\\/style><\\/style>"; }',
     )
     expect(escapeScriptClose('const x = "</SCRIPT><!-- comment";')).toBe(
-      'const x = "<\\/script><\\!-- comment";',
+      'const x = "<\\/script>\\u003c!-- comment";',
     )
   })
 
@@ -511,10 +512,56 @@ describe('assembleStandaloneSandboxHtml', () => {
     expect(html).not.toContain('min-height: 100vh')
     expect(html).toContain('<\\/style>')
     expect(html).toContain('<\\/script>')
-    expect(html).toContain('<\\!--')
+    expect(html).toContain('\\u003c!--')
     expect(html).toContain('window.tuffUI')
     expect(html).toContain('window.Websandbox')
     expect(html).toContain('function ping()')
     expect(html).toContain('ping()')
+  })
+
+  it('keeps linear performance and syntax/selector fidelity across ReDoS, CSS strings, .5vh, canvas height, and /u regexes', () => {
+    // 1. Linear-time CSS scan on 32 KiB unclosed/braceless comment (no quadratic ReDoS)
+    const startCss = Date.now()
+    const bigCss = `/*${'x'.repeat(32768)}*/`
+    const normalizedBig = neutralizeViewportHeightCss(bigCss)
+    expect(normalizedBig.css).toBe(bigCss)
+    expect(Date.now() - startCss).toBeLessThan(200)
+
+    // 2. Preserves qualified descendant selectors (`body.dark .chart`) while normalizing root (`body.dark`)
+    const descCss = neutralizeViewportHeightCss(
+      'body.dark .chart { height: 100%; } :root[data-theme="dark"] .panel { min-height: 100%; } body.dark { height: 100%; }',
+    )
+    expect(descCss.css).toContain('body.dark .chart { height: 100%; }')
+    expect(descCss.css).toContain(':root[data-theme="dark"] .panel { min-height: 100%; }')
+    expect(descCss.css).toContain('body.dark { height: auto; }')
+
+    // 3. Leading-dot `.5vh` and string/URL preservation
+    const vhCss = neutralizeViewportHeightCss(
+      '.pad { padding: .5vh; } .label::after { content: "100vh"; } .bg { background: url(https://ex.test/100vh.png); }',
+    )
+    expect(vhCss.css).toContain('padding: 3px;')
+    expect(vhCss.css).toContain('content: "100vh";')
+    expect(vhCss.css).toContain('url(https://ex.test/100vh.png)')
+
+    // 4. Linear-time partial HTML scan on repeated `x < y` text
+    const startHtml = Date.now()
+    const mathHtml = `<pre>${'x < y\n'.repeat(16384)}</pre>`
+    expect(processPartialHtml(mathHtml)).toBe(mathHtml)
+    expect(Date.now() - startHtml).toBeLessThan(200)
+
+    // 5. Canvas mode clamps initialHeight to canvas ceiling even if initialHeight precedes mode
+    const canvasParsed = parsePartialSandboxUiArgs('{"initialHeight":1200,"mode":"canvas","css":"","html":"<div>ok</div>"}', {
+      generating: false,
+    })
+    expect(canvasParsed.initialHeight).toBe(1200)
+
+    // 6. escapeScriptClose keeps `/<!--.*?-->/gu` valid JS
+    const escapedRegexJs = escapeScriptClose('function strip(s) { return s.replace(/<!--.*?-->/gu, ""); }')
+    expect(escapedRegexJs).not.toContain('<!--')
+    expect(runInNewContext(`${escapedRegexJs}; strip("a<!--x-->b");`)).toBe('ab')
+
+    // 7. Offline export openLink accepts `{ url }` object argument
+    const exported = assembleStandaloneSandboxHtml({ html: '<p>ok</p>' })
+    expect(exported).toContain('typeof input === "object" && typeof input.url === "string"')
   })
 })

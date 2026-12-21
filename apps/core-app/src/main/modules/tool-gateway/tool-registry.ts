@@ -390,7 +390,15 @@ function parseFormDefault(
   options: string[]
 ): { default?: FormFieldValue } {
   if (value === undefined || value === null) return {}
-  if (type === 'checkbox') return typeof value === 'boolean' ? { default: value } : {}
+  if (type === 'checkbox') {
+    if (typeof value === 'boolean') return { default: value }
+    if (typeof value === 'string') {
+      const normalized = value.trim().toLowerCase()
+      if (normalized === 'true') return { default: true }
+      if (normalized === 'false') return { default: false }
+    }
+    return {}
+  }
   if (type === 'number') {
     const numeric = typeof value === 'number' ? value : Number(value)
     return Number.isFinite(numeric) ? { default: numeric } : {}
