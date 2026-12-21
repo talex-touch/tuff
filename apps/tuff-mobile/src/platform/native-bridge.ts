@@ -14,18 +14,68 @@ export class NativeSecureStorageError extends Error {
   }
 }
 
+export interface NativeLiveActivityState {
+  hostName: string
+  activeWorkerCount: number
+  pendingInboxCount: number
+  phaseTag: 'idle' | 'working' | 'thinking' | 'waiting_approval' | 'completed' | 'error'
+  startedAt?: number
+}
+
+export interface NativeWidgetSnapshot {
+  hostName: string
+  connected: boolean
+  pendingInboxCount: number
+  activeWorkerCount: number
+  recentSessions: Array<{ id: string, title: string, status: string }>
+  updatedAt: number
+}
+
+export interface NativeDiscoveredLanHost {
+  hostId: string
+  hostName: string
+  lanUrl: string
+}
+
+export interface NativeSharedItem {
+  kind: 'text' | 'url' | 'file'
+  text?: string
+  url?: string
+  name?: string
+  mimeType?: string
+  dataBase64?: string
+}
+
+export interface BiometricAuthResult {
+  verified: boolean
+  method: 'faceid' | 'touchid' | 'biometric' | 'webauthn' | 'confirm_fallback' | 'cancelled'
+  verifiedAt?: number
+}
+
 interface CapacitorPluginHandle {
   impact?: (options: { style: string }) => Promise<void>
   notification?: (options: { type: string }) => Promise<void>
+  selectionChanged?: () => Promise<void>
   setStyle?: (options: { style: string }) => Promise<void>
   setBackgroundColor?: (options: { color: string }) => Promise<void>
   addListener?: (event: string, listener: (payload: Record<string, unknown>) => void) => Promise<{ remove: () => Promise<void> }> | { remove: () => void }
   getLaunchUrl?: () => Promise<{ url?: string } | null>
-  requestPermissions?: () => Promise<{ camera?: string }>
+  requestPermissions?: () => Promise<{ camera?: string, receive?: string, speechRecognition?: string }>
+  register?: () => Promise<void>
   scan?: (options?: Record<string, unknown>) => Promise<{ barcodes?: Array<{ rawValue?: string }> }>
   get?: (options: { key: string }) => Promise<{ value: string | null }>
   set?: (options: { key: string, value: string }) => Promise<void>
   remove?: (options: { key: string }) => Promise<void>
+  authenticate?: (options: { reason: string, allowDeviceCredential?: boolean }) => Promise<{ verified?: boolean, biometryType?: string }>
+  verifyIdentity?: (options: { reason: string }) => Promise<void>
+  getPhoto?: (options: Record<string, unknown>) => Promise<{ base64String?: string, format?: string }>
+  start?: (options: Record<string, unknown>) => Promise<{ matches?: string[] }>
+  stop?: () => Promise<void>
+  updateLiveActivity?: (options: Record<string, unknown>) => Promise<{ activityPushToken?: string }>
+  endLiveActivity?: () => Promise<void>
+  syncWidgetSnapshot?: (options: Record<string, unknown>) => Promise<void>
+  discoverLanHosts?: () => Promise<{ hosts?: NativeDiscoveredLanHost[] }>
+  consumePendingShareItems?: () => Promise<{ items?: NativeSharedItem[] }>
 }
 
 interface CapacitorGlobal {
@@ -95,6 +145,29 @@ export async function triggerHapticImpact(style: HapticImpactStyle = 'light', en
   }
 }
 
+export async function triggerHapticSelection(enabled = true): Promise<void> {
+  if (!enabled)
+    return
+  const haptics = getPlugin('Haptics')
+  if (haptics?.selectionChanged) {
+    try {
+      await haptics.selectionChanged()
+      return
+    }
+    catch {
+      // Fall through to light impact fallback.
+    }
+  }
+  if (hasNavigator() && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(4)
+    }
+    catch {
+      // Ignore restricted vibration calls.
+    }
+  }
+}
+
 export async function triggerHapticNotification(type: HapticNotificationType, enabled = true): Promise<void> {
   if (!enabled)
     return
@@ -121,14 +194,266 @@ export async function triggerHapticNotification(type: HapticNotificationType, en
 
 export async function syncNativeStatusBar(isDark: boolean): Promise<void> {
   const statusBar = getPlugin('StatusBar')
-  if (!statusBar)
-    return
+  if (statusBar) {
+    try {
+      await statusBar.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })
+      await statusBar.setBackgroundColor?.({ color: isDark ? '#0a0a0a' : '#f8f9fb' })
+    }
+    catch {
+      // Ignore when running outside native container.
+    }
+  }
+  // Keep native iOS/Android keyboard appearance synchronized with theme (L095).
+  const keyboard = getPlugin('Keyboard')
+  if (keyboard?.setStyle) {
+    try {
+      await keyboard.setStyle({ style: isDark ? 'DARK' : 'LIGHT' })
+    }
+    catch {
+      // Ignore when keyboard style API is unavailable.
+    }
+  }
+}
+
+/**
+ * High-risk ToolGateway & Worktree merge-back biometric confirmation gate (L085, L086).
+ * Uses native FaceID / TouchID / Android BiometricPrompt when available; fails closed on user cancel.
+ */
+export async function authenticateBiometric(
+  reason: string,
+  options: { allowWebFallbackConfirm?: boolean } = {},
+): Promise<BiometricAuthResult> {
+  const companion = getPlugin('TuffCompanion')
+  if (companion?.authenticate) {
+    try {
+      const res = await companion.authenticate({ reason, allowDeviceCredential: true })
+      if (res?.verified === true) {
+        const method =
+          res.biometryType === 'faceId'
+            ? 'faceid'
+            : res.biometryType === 'touchId'
+              ? 'touchid'
+              : 'biometric'
+        return { verified: true, method, verifiedAt: Date.now() }
+      }
+      return { verified: false, method: 'cancelled' }
+    }
+    catch {
+      return { verified: false, method: 'cancelled' }
+    }
+  }
+
+  const nativeBiometric = getPlugin('BiometricAuth') ?? getPlugin('NativeBiometric')
+  if (nativeBiometric?.authenticate) {
+    try {
+      const res = await nativeBiometric.authenticate({ reason, allowDeviceCredential: true })
+      return res?.verified !== false
+        ? { verified: true, method: 'biometric', verifiedAt: Date.now() }
+        : { verified: false, method: 'cancelled' }
+    }
+    catch {
+      return { verified: false, method: 'cancelled' }
+    }
+  }
+  if (nativeBiometric?.verifyIdentity) {
+    try {
+      await nativeBiometric.verifyIdentity({ reason })
+      return { verified: true, method: 'biometric', verifiedAt: Date.now() }
+    }
+    catch {
+      return { verified: false, method: 'cancelled' }
+    }
+  }
+
+  if (options.allowWebFallbackConfirm) {
+    return { verified: true, method: 'confirm_fallback', verifiedAt: Date.now() }
+  }
+  return { verified: false, method: 'cancelled' }
+}
+
+/**
+ * Registers for zero-knowledge APNs / FCM wake push notifications (L084).
+ */
+export async function registerNativePushNotifications(callbacks: {
+  onToken: (token: string, platform: 'ios' | 'android') => void
+  onNotificationTap?: (route: string) => void
+}): Promise<() => void> {
+  const push = getPlugin('PushNotifications')
+  if (!push?.register)
+    return () => {}
+
+  const removers: Array<() => void> = []
+  const platform = detectMobilePlatform() === 'android' ? 'android' : 'ios'
   try {
-    await statusBar.setStyle?.({ style: isDark ? 'DARK' : 'LIGHT' })
-    await statusBar.setBackgroundColor?.({ color: isDark ? '#0a0a0a' : '#f8f9fb' })
+    if (push.requestPermissions) {
+      const perm = await push.requestPermissions()
+      if (perm?.receive && perm.receive !== 'granted')
+        return () => {}
+    }
+    if (push.addListener) {
+      const regHandle = await push.addListener('registration', (payload) => {
+        const val = typeof payload.value === 'string' ? payload.value.trim() : ''
+        if (val)
+          callbacks.onToken(val, platform)
+      })
+      if (regHandle && 'remove' in regHandle)
+        removers.push(() => { void regHandle.remove() })
+
+      const tapHandle = await push.addListener('pushNotificationActionPerformed', (payload) => {
+        const data = (payload.notification as { data?: Record<string, unknown> } | undefined)?.data
+        const route = typeof data?.route === 'string' ? data.route : '/inbox'
+        callbacks.onNotificationTap?.(route)
+      })
+      if (tapHandle && 'remove' in tapHandle)
+        removers.push(() => { void tapHandle.remove() })
+    }
+    await push.register()
   }
   catch {
-    // Ignore when running outside native container.
+    // Best-effort native push registration.
+  }
+
+  return () => {
+    for (const dispose of removers)
+      dispose()
+  }
+}
+
+export async function updateNativeLiveActivity(
+  state: NativeLiveActivityState,
+): Promise<{ activityPushToken?: string }> {
+  const plugin = getPlugin('TuffCompanion')
+  if (!plugin?.updateLiveActivity)
+    return {}
+  try {
+    return await plugin.updateLiveActivity({ ...state })
+  }
+  catch {
+    return {}
+  }
+}
+
+export async function endNativeLiveActivity(): Promise<void> {
+  const plugin = getPlugin('TuffCompanion')
+  if (!plugin?.endLiveActivity)
+    return
+  try {
+    await plugin.endLiveActivity()
+  }
+  catch {
+    // Ignore teardown errors outside native container.
+  }
+}
+
+export async function syncNativeWidgetSnapshot(snapshot: NativeWidgetSnapshot): Promise<void> {
+  const plugin = getPlugin('TuffCompanion')
+  if (!plugin?.syncWidgetSnapshot)
+    return
+  try {
+    await plugin.syncWidgetSnapshot({ ...snapshot })
+  }
+  catch {
+    // Ignore outside native container.
+  }
+}
+
+export async function discoverNativeLanHosts(): Promise<NativeDiscoveredLanHost[]> {
+  const plugin = getPlugin('TuffCompanion')
+  if (!plugin?.discoverLanHosts)
+    return []
+  try {
+    const res = await plugin.discoverLanHosts()
+    return Array.isArray(res?.hosts) ? res.hosts : []
+  }
+  catch {
+    return []
+  }
+}
+
+export async function consumeNativeShareItems(): Promise<NativeSharedItem[]> {
+  const plugin = getPlugin('TuffCompanion')
+  if (!plugin?.consumePendingShareItems)
+    return []
+  try {
+    const res = await plugin.consumePendingShareItems()
+    return Array.isArray(res?.items) ? res.items : []
+  }
+  catch {
+    return []
+  }
+}
+
+export async function captureNativeCameraPhoto(): Promise<{ base64: string, mimeType: string, name: string } | null> {
+  const camera = getPlugin('Camera')
+  if (!camera?.getPhoto)
+    return null
+  try {
+    const res = await camera.getPhoto({
+      resultType: 'base64',
+      source: 'PROMPT',
+      quality: 85,
+    })
+    if (!res?.base64String)
+      return null
+    const fmt = (res.format || 'jpeg').toLowerCase()
+    return {
+      base64: res.base64String,
+      mimeType: fmt === 'png' ? 'image/png' : 'image/jpeg',
+      name: `photo-${Date.now()}.${fmt === 'png' ? 'png' : 'jpg'}`,
+    }
+  }
+  catch {
+    return null
+  }
+}
+
+export function isNativeSpeechRecognitionAvailable(): boolean {
+  const plugin = getPlugin('SpeechRecognition') ?? getPlugin('TuffCompanion')
+  return Boolean(plugin?.start)
+}
+
+export async function startNativeSpeechRecognition(
+  locale: string,
+  onPartial: (text: string) => void,
+): Promise<{ stop: () => Promise<void> } | null> {
+  const plugin = getPlugin('SpeechRecognition') ?? getPlugin('TuffCompanion')
+  if (!plugin?.start)
+    return null
+  let disposed = false
+  let listenerRemove: (() => void) | null = null
+  try {
+    if (plugin.requestPermissions) {
+      const perm = await plugin.requestPermissions()
+      if (perm?.speechRecognition && perm.speechRecognition !== 'granted')
+        return null
+    }
+    if (plugin.addListener) {
+      const handle = await plugin.addListener('partialResults', (payload) => {
+        if (disposed)
+          return
+        const matches = payload.matches
+        if (Array.isArray(matches) && typeof matches[0] === 'string')
+          onPartial(matches[0])
+      })
+      if (handle && 'remove' in handle)
+        listenerRemove = () => { void handle.remove() }
+    }
+    void plugin.start({ language: locale, partialResults: true, popup: false }).then((res) => {
+      if (!disposed && Array.isArray(res?.matches) && typeof res.matches[0] === 'string')
+        onPartial(res.matches[0])
+    }).catch(() => {})
+    return {
+      async stop() {
+        disposed = true
+        listenerRemove?.()
+        listenerRemove = null
+        await plugin.stop?.().catch(() => {})
+      },
+    }
+  }
+  catch {
+    listenerRemove?.()
+    return null
   }
 }
 
@@ -318,7 +643,8 @@ function requireNativeSecureStorage(): CapacitorPluginHandle {
  * - Native Capacitor container: strictly uses `SecureStoragePlugin` (`capacitor-secure-storage-plugin`)
  *   and FAILS CLOSED with `NATIVE_SECURE_STORAGE_UNAVAILABLE` if unavailable or failing (never falls
  *   back to plaintext `Preferences` or `localStorage`). Missing keys return `null`.
- * - Web/PWA browser mode: explicitly scoped to browser `localStorage`.
+ * - Web/PWA browser mode: explicitly scoped to browser `localStorage` for non-secret preferences;
+ *   sensitive credentials use `pwa-credential-store.ts`.
  */
 export async function secureStorageGet(key: string): Promise<string | null> {
   if (isNativeApp()) {

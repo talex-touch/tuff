@@ -5,6 +5,7 @@ import { syncNativeStatusBar } from '@/platform/native-bridge'
 export type ThemePreference = 'system' | 'light' | 'dark'
 
 const THEME_STORAGE_KEY = 'tuff-mobile-theme'
+const CONTRAST_STORAGE_KEY = 'tuff-mobile-contrast'
 
 function readInitialPreference(): ThemePreference {
   if (!hasWindow())
@@ -20,7 +21,19 @@ function readInitialPreference(): ThemePreference {
   return 'system'
 }
 
+function readInitialHighContrast(): boolean {
+  if (!hasWindow())
+    return false
+  try {
+    return window.localStorage.getItem(CONTRAST_STORAGE_KEY) === 'high'
+  }
+  catch {
+    return false
+  }
+}
+
 const preference = ref<ThemePreference>(readInitialPreference())
+const highContrast = ref<boolean>(readInitialHighContrast())
 const systemDark = ref<boolean>(readSystemDark())
 
 function readSystemDark(): boolean {
@@ -53,18 +66,26 @@ export function resolveDark(pref: ThemePreference = preference.value): boolean {
   return systemDark.value
 }
 
-export function applyTheme(pref: ThemePreference = preference.value): void {
+export function applyTheme(pref: ThemePreference = preference.value, contrast = highContrast.value): void {
   bindSystemMediaListener()
   const dark = resolveDark(pref)
   if (hasDocument()) {
     const root = document.documentElement
     root.classList.toggle('dark', dark)
     root.setAttribute('data-theme', dark ? 'dark' : 'light')
+    root.classList.toggle('contrast', contrast)
+    root.setAttribute('data-tx-contrast', contrast ? 'high' : 'normal')
     const meta = document.querySelector('meta[name="theme-color"]')
     if (meta)
       meta.setAttribute('content', dark ? '#0a0a0a' : '#f8f9fb')
   }
   void syncNativeStatusBar(dark)
+}
+
+export function applyDesktopThemeSync(mode: ThemePreference, contrast: boolean): void {
+  preference.value = mode
+  highContrast.value = contrast
+  applyTheme(mode, contrast)
 }
 
 export function useTheme() {
@@ -80,7 +101,20 @@ export function useTheme() {
         // Ignore storage errors.
       }
     }
-    applyTheme(next)
+    applyTheme(next, highContrast.value)
+  }
+
+  function setHighContrast(next: boolean): void {
+    highContrast.value = next
+    if (hasWindow()) {
+      try {
+        window.localStorage.setItem(CONTRAST_STORAGE_KEY, next ? 'high' : 'normal')
+      }
+      catch {
+        // Ignore storage errors.
+      }
+    }
+    applyTheme(preference.value, next)
   }
 
   function toggleTheme(): void {
@@ -89,8 +123,10 @@ export function useTheme() {
 
   return {
     preference,
+    highContrast,
     isDark,
     setTheme,
+    setHighContrast,
     toggleTheme,
   }
 }

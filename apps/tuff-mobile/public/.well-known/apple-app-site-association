@@ -1,0 +1,26 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": [
+          "TUFFTEAMID.com.talextouch.tuff.mobile"
+        ],
+        "components": [
+          {
+            "/": "/pair*",
+            "comment": "Tuff Mobile Companion E2EE pairing Universal Link"
+          },
+          {
+            "/": "/session/*",
+            "comment": "Open active paired companion session"
+          },
+          {
+            "/": "/inbox*",
+            "comment": "Open Human Inbox approvals"
+          }
+        ]
+      }
+    ]
+  }
+}

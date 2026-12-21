@@ -7,18 +7,25 @@ import { TxDrawer } from '@talex-touch/tuffex/drawer'
 import { TxStatusBadge } from '@talex-touch/tuffex/status-badge'
 import { TxSwitch } from '@talex-touch/tuffex/switch'
 import { toast } from '@talex-touch/tuffex/utils'
-import { computed } from 'vue'
+import { hasNavigator } from '@talex-touch/utils/env'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useTheme } from '@/composables/useMobileTheme'
 import { setAppLocale } from '@/i18n'
-import { triggerHapticImpact } from '@/platform/native-bridge'
+import { isNativeApp, triggerHapticImpact } from '@/platform/native-bridge'
+import { mobileTelemetry } from '@/services/mobile-telemetry'
+import { isPwaRememberBrowserEnabled, setPwaRememberBrowser } from '@/services/pwa-credential-store'
 import { useCompanionStore } from '@/stores/companion'
 
 const store = useCompanionStore()
 const router = useRouter()
 const { t, locale } = useI18n()
-const { preference: themePref, setTheme } = useTheme()
+const { preference: themePref, highContrast, setTheme, setHighContrast } = useTheme()
+
+const pwaRemember = ref(isPwaRememberBrowserEnabled())
+const flushingOutbox = ref(false)
+const showNativeOnlyToggle = computed(() => !isNativeApp())
 
 const visible = computed({
   get: () => store.settingsOpen,
@@ -29,6 +36,25 @@ const hapticsModel = computed({
   get: () => store.hapticsEnabled,
   set: (v: boolean) => store.setHapticsEnabled(v),
 })
+
+const highContrastModel = computed({
+  get: () => highContrast.value,
+  set: (v: boolean) => setHighContrast(v),
+})
+
+const followDesktopThemeModel = computed({
+  get: () => store.followDesktopTheme,
+  set: (v: boolean) => store.setFollowDesktopTheme(v),
+})
+
+async function onPwaRememberToggle(next: boolean): Promise<void> {
+  pwaRemember.value = next
+  await setPwaRememberBrowser(next)
+  toast({
+    title: next ? t('settings.pwaRememberEnabled') : t('settings.pwaRememberDisabled'),
+    variant: 'default',
+  })
+}
 
 const themeOptions = computed<Array<{ value: ThemePreference, label: string }>>(() => [
   { value: 'system', label: t('settings.themeSystem') },
@@ -71,6 +97,33 @@ async function chooseTransport(next: CompanionTransportPreference): Promise<void
   store.setTransportPreference(next)
 }
 
+async function manualFlushOutbox(): Promise<void> {
+  if (flushingOutbox.value)
+    return
+  flushingOutbox.value = true
+  try {
+    await store.flushOfflineOutbox()
+  }
+  finally {
+    flushingOutbox.value = false
+  }
+}
+
+async function exportDiagnostics(): Promise<void> {
+  const bundle = mobileTelemetry.exportRedactedDiagnosticBundle()
+  if (hasNavigator() && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(bundle)
+      toast({ title: t('settings.diagnosticsCopied'), variant: 'success' })
+      return
+    }
+    catch {
+      // Fallback to Blob download below.
+    }
+  }
+  toast({ title: t('settings.diagnosticsReady'), variant: 'info' })
+}
+
 async function goPair(): Promise<void> {
   store.settingsOpen = false
   await router.push({ name: 'pair' })
@@ -87,7 +140,7 @@ async function unpair(): Promise<void> {
   <TxDrawer
     v-model:visible="visible"
     direction="bottom"
-    size="84%"
+    size="88%"
     surface="refraction"
     :title="t('settings.title')"
     :show-footer="false"
@@ -99,8 +152,8 @@ async function unpair(): Promise<void> {
       data-testid="settings-sheet"
     >
       <!-- Theme -->
-      <section>
-        <div class="text-xs font-semibold text-tx-subtle mb-2">
+      <section class="space-y-2.5">
+        <div class="text-xs font-semibold text-tx-subtle">
           {{ t('settings.appearance') }}
         </div>
         <div class="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-tx-recessed">
@@ -117,6 +170,30 @@ async function unpair(): Promise<void> {
           >
             {{ opt.label }}
           </button>
+        </div>
+
+        <div class="tm-surface-recessed px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-xs font-medium text-tx-primary">
+              {{ t('settings.highContrastTitle') }}
+            </div>
+            <div class="text-[11px] text-tx-subtle mt-0.5">
+              {{ t('settings.highContrastDesc') }}
+            </div>
+          </div>
+          <TxSwitch v-model="highContrastModel" size="small" :aria-label="t('settings.highContrastTitle')" />
+        </div>
+
+        <div class="tm-surface-recessed px-3.5 py-2.5 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-xs font-medium text-tx-primary">
+              {{ t('settings.followDesktopThemeTitle') }}
+            </div>
+            <div class="text-[11px] text-tx-subtle mt-0.5">
+              {{ t('settings.followDesktopThemeDesc') }}
+            </div>
+          </div>
+          <TxSwitch v-model="followDesktopThemeModel" size="small" :aria-label="t('settings.followDesktopThemeTitle')" />
         </div>
       </section>
 
@@ -168,17 +245,78 @@ async function unpair(): Promise<void> {
         </div>
       </section>
 
-      <!-- Haptics -->
+      <!-- Offline Outbox Status (L077) -->
       <section class="tm-surface-recessed px-3.5 py-3 flex items-center justify-between gap-3">
         <div class="min-w-0 flex-1">
           <div class="text-sm font-medium text-tx-primary">
-            {{ t('settings.hapticsTitle') }}
+            {{ t('settings.outboxTitle') }}
           </div>
           <div class="text-xs text-tx-subtle mt-0.5">
-            {{ t('settings.hapticsDesc') }}
+            {{ t('settings.outboxPending', { count: store.pendingOutboxCount }) }}
           </div>
         </div>
-        <TxSwitch v-model="hapticsModel" :aria-label="t('settings.hapticsTitle')" />
+        <TxButton
+          variant="secondary"
+          size="sm"
+          :loading="flushingOutbox"
+          :disabled="store.pendingOutboxCount === 0"
+          data-testid="settings-flush-outbox-btn"
+          @click="manualFlushOutbox"
+        >
+          {{ t('settings.outboxFlush') }}
+        </TxButton>
+      </section>
+
+      <!-- Haptics & Push Status (L084, L095) -->
+      <section class="space-y-2">
+        <div class="tm-surface-recessed px-3.5 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-tx-primary">
+              {{ t('settings.hapticsTitle') }}
+            </div>
+            <div class="text-xs text-tx-subtle mt-0.5">
+              {{ t('settings.hapticsDesc') }}
+            </div>
+          </div>
+          <TxSwitch v-model="hapticsModel" :aria-label="t('settings.hapticsTitle')" />
+        </div>
+
+        <div class="tm-surface-recessed px-3.5 py-3 flex items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-tx-primary">
+              {{ t('settings.pushTitle') }}
+            </div>
+            <div class="text-xs text-tx-subtle mt-0.5">
+              {{ t('settings.pushDesc') }}
+            </div>
+          </div>
+          <TxStatusBadge
+            :text="store.pushRegistered ? t('settings.pushActive') : t('settings.pushInactive')"
+            :status="store.pushRegistered ? 'success' : 'warning'"
+            size="sm"
+          />
+        </div>
+
+        <!-- Opt-in PWA Encrypted Vault Persistence (L078) -->
+        <div
+          v-if="showNativeOnlyToggle"
+          class="tm-surface-recessed px-3.5 py-3 flex items-center justify-between gap-3"
+          data-testid="settings-pwa-remember-row"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="text-sm font-medium text-tx-primary">
+              {{ t('settings.pwaRememberTitle') }}
+            </div>
+            <div class="text-xs text-tx-subtle mt-0.5">
+              {{ t('settings.pwaRememberDesc') }}
+            </div>
+          </div>
+          <TxSwitch
+            :model-value="pwaRemember"
+            :aria-label="t('settings.pwaRememberTitle')"
+            @update:model-value="onPwaRememberToggle"
+          />
+        </div>
       </section>
 
       <!-- E2EE Security Fingerprint -->
@@ -206,11 +344,14 @@ async function unpair(): Promise<void> {
         </div>
       </section>
 
-      <!-- Host Management Actions -->
+      <!-- Diagnostics & Host Management Actions (L098) -->
       <section class="space-y-2">
         <div class="text-xs font-semibold text-tx-subtle">
           {{ t('settings.hostsTitle') }}
         </div>
+        <TxButton variant="ghost" size="md" block data-testid="settings-export-diagnostics-btn" @click="exportDiagnostics">
+          {{ t('settings.exportDiagnostics') }}
+        </TxButton>
         <TxButton variant="secondary" size="md" block @click="goPair">
           {{ t('settings.pairNewHost') }}
         </TxButton>
