@@ -284,4 +284,141 @@ describe('LiveCompanionClient real E2EE transport failover & foreground resume',
       code: 'COMPANION_RELAY_TOKEN_MISSING',
     })
   })
+
+  it('connects quickly via CF Relay under Happy Eyeballs when LAN stalls, then seamlessly auto-upgrades to direct LAN once reachable', async () => {
+    const hostKeyPair = await generateCompanionKeyPair()
+    const roomId = 'room-upgrade'
+    const pairingCode = '654321'
+    const relayToken = 'relay-mobile-upgrade-token'
+    let lanReachable = false
+    let relayClosedCount = 0
+    const statusHistory: Array<{ state: string, mode: string | null }> = []
+
+    class DualPathFakeSocket {
+      static readonly OPEN = 1
+      readyState = 0
+      onopen: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onmessage: ((e: { data: string }) => void) | null = null
+      onclose: (() => void) | null = null
+      private sessionKey: CryptoKey | null = null
+      private hostSeq = 0
+      private chain: Promise<void> = Promise.resolve()
+
+      constructor(public url: string) {
+        const isLan = url.startsWith('ws://100.77.')
+        setTimeout(() => {
+          if (isLan && !lanReachable) {
+            // Simulate blackholed LAN packet (never opens before timeout)
+            return
+          }
+          this.readyState = DualPathFakeSocket.OPEN
+          this.onopen?.()
+        }, isLan ? 8 : 10)
+      }
+
+      send(data: string): void {
+        this.chain = this.chain.then(async () => {
+          const parsed = JSON.parse(data) as Record<string, unknown>
+          if (parsed.kind === 'hello') {
+            const hello = parsed as unknown as CompanionHello
+            this.sessionKey = await deriveCompanionSessionKey(
+              hostKeyPair.privateKey,
+              hello.publicKeyB64,
+              hello.curve,
+              roomId,
+              pairingCode,
+            )
+            this.onmessage?.({
+              data: JSON.stringify({
+                kind: 'hello_ack',
+                v: 1,
+                curve: hostKeyPair.curve,
+                publicKeyB64: hostKeyPair.publicKeyB64,
+              }),
+            })
+            return
+          }
+          if (!this.sessionKey)
+            return
+          const req = await decryptCompanionFrame(this.sessionKey, parsed as unknown as CompanionEncryptedFrame)
+          const reply = async (payload: Record<string, unknown>) => {
+            this.hostSeq += 1
+            const frame = await encryptCompanionFrame(this.sessionKey!, payload, this.hostSeq, 'host')
+            this.onmessage?.({ data: JSON.stringify(frame) })
+          }
+          if (req.method === 'host.info') {
+            await reply({
+              kind: 'rpc_response',
+              id: req.id,
+              ok: true,
+              result: {
+                hostId: 'h-mesh',
+                hostName: 'WorkMac Mesh',
+                platform: 'darwin',
+                protocolVersion: 1,
+                publicKeyFingerprint: formatKeyFingerprint(hostKeyPair.publicKeyB64),
+              },
+            })
+          }
+          else if (req.method === 'sessions.subscribe') {
+            await reply({
+              kind: 'rpc_response',
+              id: req.id,
+              ok: true,
+              result: { subscribed: true, latestSeq: 10 },
+            })
+          }
+        })
+      }
+
+      close(): void {
+        if (this.url.startsWith('wss://') && this.readyState !== 3)
+          relayClosedCount += 1
+        this.readyState = 3
+      }
+    }
+
+    const client = new LiveCompanionClient({
+      payload: {
+        v: 1,
+        hostId: 'h-mesh',
+        hostName: 'WorkMac Mesh',
+        platform: 'darwin',
+        lanUrl: 'ws://100.77.28.193:43120/companion',
+        relayUrl: 'wss://tuff.tagzxia.com',
+        relayToken,
+        roomId,
+        hostPublicKeyB64: hostKeyPair.publicKeyB64,
+        pairingCode,
+        expiresAt: Date.now() + 60_000,
+      },
+      connectTimeoutMs: 4000,
+      lanRaceHeadStartMs: 40,
+      lanUpgradeInitialDelayMs: 60,
+      lanUpgradeIntervalMs: 60,
+      webSocketFactory: url => new DualPathFakeSocket(url) as unknown as WebSocket,
+    })
+
+    client.onStatusChange(s => statusHistory.push({ state: s.state, mode: s.transportMode }))
+
+    const started = Date.now()
+    const info = await client.connect()
+    const elapsed = Date.now() - started
+
+    // Connected fast via CF Relay without waiting 4000ms for stalled LAN
+    expect(info.transportMode).toBe('relay')
+    expect(elapsed).toBeLessThan(1500)
+
+    // Now LAN / P2P mesh becomes reachable -> automatic background hot-swap upgrades to LAN!
+    lanReachable = true
+    const upgraded = await client.tryUpgradeRelayToLan()
+    expect(upgraded).toBe(true)
+    expect(client.mode).toBe('lan')
+    expect(relayClosedCount).toBeGreaterThanOrEqual(1)
+    expect(statusHistory.some(s => s.state === 'connected' && s.mode === 'relay')).toBe(true)
+    expect(statusHistory.some(s => s.state === 'connected' && s.mode === 'lan')).toBe(true)
+
+    client.disconnect()
+  })
 })

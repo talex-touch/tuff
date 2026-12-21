@@ -270,12 +270,22 @@ export const useCompanionStore = create<CompanionStoreState>((set, get) => {
     cleanupClient()
     activeClient = nextClient
     unsubStatus = nextClient.onStatusChange((status) => {
-      set({
+      const prevMode = get().transportMode
+      set((state) => ({
         connectionState: status.state,
         transportMode: status.transportMode,
         latencyMs: status.latencyMs,
         lastError: status.error ?? null,
-      })
+        activeHost: state.activeHost && status.transportMode
+          ? { ...state.activeHost, transportMode: status.transportMode, latencyMs: status.latencyMs ?? state.activeHost.latencyMs }
+          : state.activeHost,
+      }))
+      if (prevMode === 'relay' && status.transportMode === 'lan' && status.state === 'connected') {
+        get().showToast(
+          t('toast.upgradedLan', { ms: status.latencyMs ?? 1 }),
+          'success',
+        )
+      }
     })
     unsubEvents = nextClient.onEvent((event) => {
       get().applyStreamEvent(event)

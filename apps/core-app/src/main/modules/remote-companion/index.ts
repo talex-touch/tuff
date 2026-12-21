@@ -106,13 +106,34 @@ function mintPairingCode(): string {
   return String(randomBytes(4).readUInt32BE(0) % 1_000_000).padStart(6, '0')
 }
 
+function scoreLanCandidate(ifaceName: string, address: string): number {
+  const name = ifaceName.toLowerCase()
+  const isPrimaryIface = /^(en0|en1|wlan|wi-fi|wifi|eth0)/.test(name)
+  const isVirtualBridge = /^(docker|br-|veth|bridge|vbox|vmnet|utun|tun|tap|lo)/.test(name)
+  let score = 0
+  if (address.startsWith('192.168.')) score += 40
+  else if (address.startsWith('10.')) score += 30
+  else if (/^172\.(1[6-9]|2\d|3[01])\./.test(address)) score += 20
+  else if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)) score += 15
+  if (isPrimaryIface) score += 25
+  if (isVirtualBridge) score -= 20
+  return score
+}
+
 function resolveLanAddress(): string {
-  for (const interfaces of Object.values(os.networkInterfaces())) {
+  const candidates: Array<{ address: string; score: number }> = []
+  for (const [ifaceName, interfaces] of Object.entries(os.networkInterfaces())) {
     for (const entry of interfaces ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal) return entry.address
+      if (entry.family === 'IPv4' && !entry.internal) {
+        candidates.push({
+          address: entry.address,
+          score: scoreLanCandidate(ifaceName, entry.address)
+        })
+      }
     }
   }
-  return '127.0.0.1'
+  candidates.sort((a, b) => b.score - a.score)
+  return candidates[0]?.address ?? '127.0.0.1'
 }
 
 function formatListenError(error: unknown): string {

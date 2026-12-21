@@ -30,6 +30,12 @@ describe('remote companion protocol', () => {
     const uri = encodePairingUri(payload)
     expect(uri.startsWith('tuff://pair?d=')).toBe(true)
     expect(parsePairingUri(uri)).toMatchObject(payload)
+
+    const meshPayload = {
+      ...payload,
+      lanUrl: 'ws://100.77.28.193:43120/companion'
+    }
+    expect(parsePairingUri(encodePairingUri(meshPayload)).lanUrl).toBe('ws://100.77.28.193:43120/companion')
   })
 
   it('derives the same session key and authenticates encrypted frames', async () => {

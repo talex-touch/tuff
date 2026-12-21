@@ -62,6 +62,12 @@ export interface LiveCompanionOptions {
   transportPreference?: CompanionTransportPreference
   connectTimeoutMs?: number
   rpcTimeoutMs?: number
+  /** Head start (ms) given to direct LAN before starting CF Relay in parallel (Happy Eyeballs). */
+  lanRaceHeadStartMs?: number
+  /** Initial delay (ms) before probing direct LAN while connected over CF Relay. Set 0 to disable background auto-upgrade. */
+  lanUpgradeInitialDelayMs?: number
+  /** Interval (ms) for background direct-LAN upgrade probes while on CF Relay. */
+  lanUpgradeIntervalMs?: number
   webSocketFactory?: (url: string) => WebSocket
 }
 
@@ -359,6 +365,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private readonly preference: CompanionTransportPreference
   private readonly connectTimeoutMs: number
   private readonly rpcTimeoutMs: number
+  private readonly lanRaceHeadStartMs: number
+  private readonly lanUpgradeInitialDelayMs: number
+  private readonly lanUpgradeIntervalMs: number
   private readonly wsFactory: (url: string) => WebSocket
 
   private ws: WebSocket | null = null
@@ -371,6 +380,8 @@ export class LiveCompanionClient implements CompanionTransportClient {
   private intentionallyClosed = false
   private reconnectAttempts = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private lanUpgradeTimer: ReturnType<typeof setTimeout> | null = null
+  private lanUpgradeInFlight = false
   private sendChain: Promise<void> = Promise.resolve()
   private recvChain: Promise<void> = Promise.resolve()
   private replayCollector: CompanionStreamEvent[] | null = null
@@ -385,6 +396,9 @@ export class LiveCompanionClient implements CompanionTransportClient {
     this.preference = options.transportPreference ?? 'auto'
     this.connectTimeoutMs = options.connectTimeoutMs ?? 4500
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? 12_000
+    this.lanRaceHeadStartMs = options.lanRaceHeadStartMs ?? 600
+    this.lanUpgradeInitialDelayMs = options.lanUpgradeInitialDelayMs ?? 4_000
+    this.lanUpgradeIntervalMs = options.lanUpgradeIntervalMs ?? 20_000
     this.wsFactory = options.webSocketFactory ?? (url => new WebSocket(url))
   }
 
@@ -399,6 +413,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
   async connect(): Promise<CompanionHostInfo> {
     this.intentionallyClosed = false
     this.clearReconnectTimer()
+    this.clearLanUpgradeTimer()
     this.emitStatus('connecting', null, null)
 
     const { endpoints, configError } = this.resolveCandidateEndpoints()
@@ -408,47 +423,49 @@ export class LiveCompanionClient implements CompanionTransportClient {
       throw err
     }
 
-    let lastError: Error | null = configError
-    for (const candidate of endpoints) {
-      try {
-        await this.openTransportSocket(candidate.url, candidate.mode)
-        this.activeTransport = candidate.mode
-        this.reconnectAttempts = 0
-        const started = performance.now()
-        const hostInfo = await this.fetchHostInfoSafe()
-        this.latencyMs = Math.max(1, Math.round(performance.now() - started))
-        hostInfo.transportMode = candidate.mode
-        hostInfo.latencyMs = this.latencyMs
+    try {
+      const established = await this.connectCandidatesHappyEyeballs(endpoints)
+      this.attachEstablishedSocket(established)
+      this.activeTransport = established.mode
+      this.reconnectAttempts = 0
 
-        // Subscribe to live stream events immediately so server pushes frames over E2EE.
-        const sub = await this.sendRawRpc<Record<string, unknown>>('sessions.subscribe', {
-          afterSeq: this.lastSeq,
-        })
-        const latestSeq = typeof sub?.latestSeq === 'number'
-          ? sub.latestSeq
-          : typeof sub?.lastSeq === 'number'
-            ? sub.lastSeq
-            : 0
-        if (latestSeq > this.lastSeq)
-          this.lastSeq = latestSeq
+      const started = performance.now()
+      const hostInfo = await this.fetchHostInfoSafe()
+      this.latencyMs = Math.max(1, Math.round(performance.now() - started))
+      hostInfo.transportMode = established.mode
+      hostInfo.latencyMs = this.latencyMs
 
-        this.emitStatus('connected', candidate.mode, this.latencyMs)
-        return hostInfo
-      }
-      catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error))
-        this.teardownSocket()
-      }
+      // Subscribe to live stream events immediately so server pushes frames over E2EE.
+      const sub = await this.sendRawRpc<Record<string, unknown>>('sessions.subscribe', {
+        afterSeq: this.lastSeq,
+      })
+      const latestSeq = typeof sub?.latestSeq === 'number'
+        ? sub.latestSeq
+        : typeof sub?.lastSeq === 'number'
+          ? sub.lastSeq
+          : 0
+      if (latestSeq > this.lastSeq)
+        this.lastSeq = latestSeq
+
+      this.emitStatus('connected', established.mode, this.latencyMs)
+      if (established.mode === 'relay')
+        this.scheduleLanUpgradeProbe(this.lanUpgradeInitialDelayMs)
+      return hostInfo
     }
-
-    const message = lastError?.message || 'Failed to connect via LAN or Relay.'
-    this.emitStatus('error', null, null, message)
-    throw new CompanionProtocolError('CONNECT_FAILED', message)
+    catch (error) {
+      this.teardownSocket()
+      const message = (error instanceof Error ? error.message : String(error))
+        || configError?.message
+        || 'Failed to connect via LAN or Relay.'
+      this.emitStatus('error', null, null, message)
+      throw new CompanionProtocolError('CONNECT_FAILED', message)
+    }
   }
 
   disconnect(): void {
     this.intentionallyClosed = true
     this.clearReconnectTimer()
+    this.clearLanUpgradeTimer()
     this.rejectAllPending(new CompanionProtocolError('DISCONNECTED', 'Companion client disconnected.'))
     this.teardownSocket()
     this.emitStatus('disconnected', null, null)
@@ -458,6 +475,10 @@ export class LiveCompanionClient implements CompanionTransportClient {
     const cursor = Math.max(0, afterSeq)
     if (!this.ws || this.ws.readyState !== WS_OPEN) {
       await this.connect()
+    }
+    else if (this.activeTransport === 'relay' && this.preference === 'auto') {
+      // Returned to foreground (e.g. switched back to Wi-Fi): opportunistically upgrade to direct LAN.
+      void this.tryUpgradeRelayToLan()
     }
 
     const collected: CompanionStreamEvent[] = []
@@ -860,40 +881,152 @@ export class LiveCompanionClient implements CompanionTransportClient {
     return { endpoints: out, configError }
   }
 
-  private async openTransportSocket(url: string, mode: 'lan' | 'relay'): Promise<void> {
+  private async connectCandidatesHappyEyeballs(
+    endpoints: Array<{ mode: 'lan' | 'relay', url: string }>,
+  ): Promise<{
+    ws: WebSocket
+    session: CompanionE2EESession
+    mode: 'lan' | 'relay'
+    handshakeLatencyMs: number
+  }> {
+    if (endpoints.length === 1) {
+      const only = endpoints[0]!
+      return this.establishEncryptedSocket(only.url, only.mode, this.connectTimeoutMs)
+    }
+
+    const lanCandidate = endpoints.find(e => e.mode === 'lan')
+    const relayCandidate = endpoints.find(e => e.mode === 'relay')
+    if (!lanCandidate || !relayCandidate) {
+      const first = endpoints[0]!
+      return this.establishEncryptedSocket(first.url, first.mode, this.connectTimeoutMs)
+    }
+
+    // Happy Eyeballs: start direct LAN first; if it fails or hasn't finished E2EE handshake
+    // within `lanRaceHeadStartMs`, start CF Relay in parallel and take the first winner.
+    return await new Promise((resolve, reject) => {
+      let winner: { ws: WebSocket, session: CompanionE2EESession, mode: 'lan' | 'relay', handshakeLatencyMs: number } | null = null
+      let relayStarted = false
+      let settledCount = 0
+      let totalLaunched = 1
+      let lastError: Error | null = null
+      let staggerTimer: ReturnType<typeof setTimeout> | null = null
+
+      const cleanupTimer = () => {
+        if (staggerTimer) {
+          clearTimeout(staggerTimer)
+          staggerTimer = null
+        }
+      }
+
+      const closeQuietly = (ws: WebSocket) => {
+        try {
+          ws.onopen = null
+          ws.onmessage = null
+          ws.onerror = null
+          ws.onclose = null
+          ws.close()
+        }
+        catch {
+          // Ignore close errors on losing race socket.
+        }
+      }
+
+      const handleSuccess = (conn: { ws: WebSocket, session: CompanionE2EESession, mode: 'lan' | 'relay', handshakeLatencyMs: number }) => {
+        if (winner) {
+          closeQuietly(conn.ws)
+          return
+        }
+        winner = conn
+        cleanupTimer()
+        resolve(conn)
+      }
+
+      const handleFailure = (error: unknown, isLan: boolean) => {
+        lastError = error instanceof Error ? error : new Error(String(error))
+        settledCount += 1
+        if (winner)
+          return
+        if (isLan && !relayStarted) {
+          cleanupTimer()
+          startRelay()
+          return
+        }
+        if (settledCount >= totalLaunched) {
+          cleanupTimer()
+          reject(lastError)
+        }
+      }
+
+      const startRelay = () => {
+        if (relayStarted || winner)
+          return
+        relayStarted = true
+        totalLaunched += 1
+        void this.establishEncryptedSocket(relayCandidate.url, 'relay', this.connectTimeoutMs)
+          .then(handleSuccess)
+          .catch(err => handleFailure(err, false))
+      }
+
+      staggerTimer = setTimeout(() => {
+        staggerTimer = null
+        startRelay()
+      }, Math.max(0, this.lanRaceHeadStartMs))
+
+      void this.establishEncryptedSocket(lanCandidate.url, 'lan', this.connectTimeoutMs)
+        .then(handleSuccess)
+        .catch(err => handleFailure(err, true))
+    })
+  }
+
+  private async establishEncryptedSocket(
+    url: string,
+    mode: 'lan' | 'relay',
+    timeoutMs: number,
+  ): Promise<{
+    ws: WebSocket
+    session: CompanionE2EESession
+    mode: 'lan' | 'relay'
+    handshakeLatencyMs: number
+  }> {
     const curve = detectCurveFromPublicKey(this.payload.hostPublicKeyB64)
     const localKeyPair = await generateE2EEKeyPair(curve)
+    const startedAt = performance.now()
 
-    this.e2eeSession = null
-    this.sendChain = Promise.resolve()
-    this.recvChain = Promise.resolve()
-
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const ws = this.wsFactory(url)
-      this.ws = ws
       let settled = false
-      let handshakeComplete = false
 
-      const finish = (error?: Error): void => {
+      const finish = (error?: Error, session?: CompanionE2EESession): void => {
         if (settled)
           return
         settled = true
         clearTimeout(timeout)
-        if (error)
-          reject(error)
-        else
-          resolve()
+        if (error || !session) {
+          try {
+            ws.onopen = null
+            ws.onmessage = null
+            ws.onerror = null
+            ws.onclose = null
+            ws.close()
+          }
+          catch {
+            // Ignore close errors.
+          }
+          reject(error ?? new CompanionProtocolError('HANDSHAKE_FAILED', 'Handshake failed.'))
+        }
+        else {
+          resolve({
+            ws,
+            session,
+            mode,
+            handshakeLatencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
+          })
+        }
       }
 
       const timeout = setTimeout(() => {
-        try {
-          ws.close()
-        }
-        catch {
-          // Ignore close error on timeout.
-        }
         finish(new CompanionProtocolError('CONNECT_TIMEOUT', `Timed out connecting to ${mode} endpoint.`))
-      }, this.connectTimeoutMs)
+      }, timeoutMs)
 
       ws.onopen = () => {
         const hello: CompanionHello = {
@@ -918,37 +1051,162 @@ export class LiveCompanionClient implements CompanionTransportClient {
       }
 
       ws.onmessage = (event) => {
-        if (!handshakeComplete) {
-          void this.handleHandshakeAck(event.data, localKeyPair)
-            .then(() => {
-              handshakeComplete = true
-              finish()
-            })
-            .catch((error) => {
-              finish(error instanceof Error ? error : new CompanionProtocolError('HANDSHAKE_FAILED', String(error)))
-            })
-          return
-        }
-        this.recvChain = this.recvChain.then(() => this.handleIncomingMessage(event.data))
+        void this.parseHandshakeAck(event.data, localKeyPair)
+          .then(session => finish(undefined, session))
+          .catch(error => finish(error instanceof Error ? error : new CompanionProtocolError('HANDSHAKE_FAILED', String(error))))
       }
 
       ws.onclose = () => {
-        if (!settled) {
-          finish(new CompanionProtocolError('SOCKET_CLOSED', `WebSocket closed during ${mode} handshake.`))
-          return
-        }
-        this.e2eeSession = null
-        this.rejectAllPending(new CompanionProtocolError('SOCKET_CLOSED', 'Connection closed.'))
-        if (!this.intentionallyClosed)
-          this.scheduleReconnect()
+        finish(new CompanionProtocolError('SOCKET_CLOSED', `WebSocket closed during ${mode} handshake.`))
       }
     })
   }
 
-  private async handleHandshakeAck(
+  private attachEstablishedSocket(conn: {
+    ws: WebSocket
+    session: CompanionE2EESession
+    mode: 'lan' | 'relay'
+  }): void {
+    const previousWs = this.ws
+    if (previousWs && previousWs !== conn.ws) {
+      try {
+        previousWs.onopen = null
+        previousWs.onmessage = null
+        previousWs.onerror = null
+        previousWs.onclose = null
+        previousWs.close()
+      }
+      catch {
+        // Ignore teardown close errors on superseded socket.
+      }
+    }
+
+    this.ws = conn.ws
+    this.e2eeSession = conn.session
+    this.sendChain = Promise.resolve()
+    this.recvChain = Promise.resolve()
+
+    conn.ws.onmessage = (event) => {
+      if (this.ws !== conn.ws)
+        return
+      this.recvChain = this.recvChain.then(() => this.handleIncomingMessage(event.data))
+    }
+
+    conn.ws.onerror = () => {
+      // Handled by onclose lifecycle.
+    }
+
+    conn.ws.onclose = () => {
+      if (this.ws !== conn.ws)
+        return
+      this.e2eeSession = null
+      this.clearLanUpgradeTimer()
+      this.rejectAllPending(new CompanionProtocolError('SOCKET_CLOSED', 'Connection closed.'))
+      if (!this.intentionallyClosed)
+        this.scheduleReconnect()
+    }
+  }
+
+  private scheduleLanUpgradeProbe(delayMs: number): void {
+    this.clearLanUpgradeTimer()
+    if (
+      this.intentionallyClosed
+      || this.preference !== 'auto'
+      || this.activeTransport !== 'relay'
+      || this.lanUpgradeInitialDelayMs <= 0
+      || !this.payload.lanUrl?.trim()
+    ) {
+      return
+    }
+    this.lanUpgradeTimer = setTimeout(() => {
+      this.lanUpgradeTimer = null
+      void this.tryUpgradeRelayToLan()
+    }, delayMs)
+  }
+
+  private clearLanUpgradeTimer(): void {
+    if (this.lanUpgradeTimer) {
+      clearTimeout(this.lanUpgradeTimer)
+      this.lanUpgradeTimer = null
+    }
+  }
+
+  /**
+   * Probes direct LAN (or P2P CGNAT mesh) while currently running over Cloudflare Relay.
+   * If direct E2EE handshake succeeds, atomically hot-swaps to LAN with zero dropped events.
+   */
+  async tryUpgradeRelayToLan(): Promise<boolean> {
+    if (
+      this.intentionallyClosed
+      || this.lanUpgradeInFlight
+      || this.preference !== 'auto'
+      || this.activeTransport !== 'relay'
+      || this.state !== 'connected'
+    ) {
+      return false
+    }
+
+    const rawLan = this.payload.lanUrl?.trim()
+    if (!rawLan)
+      return false
+
+    let lanUrl: string
+    try {
+      lanUrl = assertValidLanUrl(rawLan)
+    }
+    catch {
+      return false
+    }
+
+    this.lanUpgradeInFlight = true
+    try {
+      const probeTimeout = Math.min(2500, this.connectTimeoutMs)
+      const direct = await this.establishEncryptedSocket(lanUrl, 'lan', probeTimeout)
+      if (this.intentionallyClosed || this.activeTransport !== 'relay') {
+        try {
+          direct.ws.close()
+        }
+        catch {
+          // Ignore close errors.
+        }
+        return false
+      }
+
+      // Wait for any in-flight relay sends to drain before atomically swapping to LAN.
+      await this.sendChain.catch(() => {})
+      this.attachEstablishedSocket(direct)
+      this.activeTransport = 'lan'
+      this.latencyMs = direct.handshakeLatencyMs
+      this.clearLanUpgradeTimer()
+
+      const sub = await this.sendRawRpc<Record<string, unknown>>('sessions.subscribe', {
+        afterSeq: this.lastSeq,
+      })
+      const latestSeq = typeof sub?.latestSeq === 'number'
+        ? sub.latestSeq
+        : typeof sub?.lastSeq === 'number'
+          ? sub.lastSeq
+          : 0
+      if (latestSeq > this.lastSeq)
+        this.lastSeq = latestSeq
+
+      this.emitStatus('connected', 'lan', this.latencyMs)
+      return true
+    }
+    catch {
+      if (!this.intentionallyClosed && this.activeTransport === 'relay' && this.lanUpgradeIntervalMs > 0)
+        this.scheduleLanUpgradeProbe(this.lanUpgradeIntervalMs)
+      return false
+    }
+    finally {
+      this.lanUpgradeInFlight = false
+    }
+  }
+
+  private async parseHandshakeAck(
     rawData: unknown,
     localKeyPair: Awaited<ReturnType<typeof generateE2EEKeyPair>>,
-  ): Promise<void> {
+  ): Promise<CompanionE2EESession> {
     const text = decodeSocketData(rawData)
     let parsed: unknown
     try {
@@ -976,7 +1234,7 @@ export class LiveCompanionClient implements CompanionTransportClient {
       this.payload.roomId,
       this.payload.pairingCode,
     )
-    this.e2eeSession = new CompanionE2EESession(sharedAes, 'mobile')
+    return new CompanionE2EESession(sharedAes, 'mobile')
   }
 
   private async handleIncomingMessage(rawData: unknown): Promise<void> {

@@ -68,7 +68,7 @@
   "migrations": [
     {
       "tag": "companion-relay-v1",
-      "new_classes": ["CompanionRelayRoom"]
+      "new_sqlite_classes": ["CompanionRelayRoom"]
     }
   ],
   "vars": {

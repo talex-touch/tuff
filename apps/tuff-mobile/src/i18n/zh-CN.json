@@ -215,6 +215,7 @@
   "toast": {
     "connectedDemo": "已进入交互式实时演示",
     "connectedLive": "已通过 {mode} 加密连接到 {host}",
+    "upgradedLan": "已自动热切换至局域网直连（{ms}ms）",
     "replayedEvents": "回到前台 · 已无缝补齐 {count} 条实时事件",
     "steered": "已中途转向当前生成任务",
     "stopped": "已停止当前生成",
