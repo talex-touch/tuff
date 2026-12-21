@@ -1486,4 +1486,58 @@ describe('opening lead', () => {
       fetchSpy.mockRestore()
     }
   })
+
+  it('appends large live tool-input-delta chunks without truncation and settles prose-free sandbox UI turns cleanly', async () => {
+    const double = createSdkDouble()
+    const conversation = useHomeConversation({ sdk: double.sdk })
+
+    const turn = conversation.send('build a mortgage simulator')
+    await flush()
+    const handlers = double.emit()
+
+    handlers.onPartEvent?.(
+      { kind: 'tool-start', callId: 'sb-1', name: 'tuff_render_sandbox_ui' },
+      { type: 'part', capabilityId: 'text.chat' }
+    )
+    const bigHtmlChunk = '<div>' + 'x'.repeat(12000) + '</div>'
+    handlers.onPartEvent?.(
+      { kind: 'tool-input-delta', callId: 'sb-1', delta: '{"title":"Mortgage","html":"' },
+      { type: 'part', capabilityId: 'text.chat' }
+    )
+    handlers.onPartEvent?.(
+      { kind: 'tool-input-delta', callId: 'sb-1', delta: bigHtmlChunk },
+      { type: 'part', capabilityId: 'text.chat' }
+    )
+
+    const livePart = conversation.messages.value[1]?.parts?.[0]
+    expect(livePart?.type).toBe('tool-call')
+    if (livePart?.type === 'tool-call') {
+      expect(livePart.logs?.length).toBeGreaterThan(12000)
+      expect(livePart.logs).toContain(bigHtmlChunk)
+    }
+
+    handlers.onPartEvent?.(
+      {
+        kind: 'tool-input-end',
+        callId: 'sb-1',
+        input: { title: 'Mortgage', html: bigHtmlChunk }
+      },
+      { type: 'part', capabilityId: 'text.chat' }
+    )
+    handlers.onPartEvent?.(
+      {
+        kind: 'tool-result',
+        callId: 'sb-1',
+        name: 'tuff_render_sandbox_ui',
+        output: `tuff:sandbox-ui:${JSON.stringify({ title: 'Mortgage', html: bigHtmlChunk })}`,
+        isError: false
+      },
+      { type: 'part', capabilityId: 'text.chat' }
+    )
+    handlers.onEnd?.({ type: 'end', capabilityId: 'text.chat' })
+    await turn
+
+    expect(conversation.messages.value[1]?.status).toBe('complete')
+    expect(conversation.messages.value[1]?.error).toBeUndefined()
+  })
 })

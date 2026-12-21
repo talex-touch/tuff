@@ -34,7 +34,7 @@ describe('applyHomeConversationInjection', () => {
     injectionMocks.buildHomeInjection.mockResolvedValue('SKILLS AND RULES')
   })
 
-  it('prepends the imported skills and rules as a leading system message', async () => {
+  it('prepends the imported skills, OpenUI, and dual-track sandbox UI prompt as a leading system message', async () => {
     const payload = chatPayload()
 
     const result = await applyHomeConversationInjection(payload, homeOptions(true), false)
@@ -43,8 +43,13 @@ describe('applyHomeConversationInjection', () => {
     expect(result.messages[0]?.role).toBe('system')
     expect(systemContent).toContain('SKILLS AND RULES')
     expect(systemContent).toContain('exact opening line is ```openui')
+    expect(systemContent).toContain('tuff_render_sandbox_ui')
+    expect(systemContent).toContain('SANDBOXED UI GENERATION ORDER')
     expect(systemContent.indexOf('SKILLS AND RULES')).toBeLessThan(
       systemContent.indexOf('exact opening line is ```openui')
+    )
+    expect(systemContent.indexOf('exact opening line is ```openui')).toBeLessThan(
+      systemContent.indexOf('SANDBOXED UI GENERATION ORDER')
     )
     // The caller's payload is replaced, not mutated: a retry reuses the same object.
     expect(payload.messages).toHaveLength(1)

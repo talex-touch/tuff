@@ -9,30 +9,209 @@ import type {
   IntelligenceUsageInfo
 } from '@talex-touch/utils/types/intelligence'
 import type { StoredConversationMessage } from './conversation-store'
+import {
+  SANDBOX_UI_MAX_SOURCE_CHARS,
+  SANDBOX_UI_RESULT_PREFIX
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import { normalizeReasoningEffortDecision } from '@talex-touch/utils/intelligence/reasoning-effort'
+import {
+  CHART_RESULT_PREFIX,
+  FORM_RESULT_PREFIX,
+  UI_RESULT_PREFIX,
+  WIDGET_RESULT_PREFIX
+} from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { sanitizeToolOutputForRuntime } from '../ai/pi-agent-runtime-host'
+import { StreamSecretRedactor } from '../secret-vault/redactor'
 
 const PART_TEXT_LIMIT = 8 * 1024
+/** Dedicated persisted/streamed payload budget for UI render tools and envelopes. */
+export const UI_PART_TEXT_LIMIT = SANDBOX_UI_MAX_SOURCE_CHARS
 const TRUNCATION_NOTICE = '\n[truncated]'
+const UI_PAYLOAD_TOO_LARGE_ERROR =
+  'UI_PAYLOAD_TOO_LARGE: UI payload exceeded the persisted size budget.'
 
-function boundedPartText(value: string): string {
-  if (Buffer.byteLength(value, 'utf8') <= PART_TEXT_LIMIT) return value
-  const budget = PART_TEXT_LIMIT - Buffer.byteLength(TRUNCATION_NOTICE, 'utf8')
+const UI_RENDER_ENVELOPE_PREFIXES = [
+  SANDBOX_UI_RESULT_PREFIX,
+  UI_RESULT_PREFIX,
+  WIDGET_RESULT_PREFIX,
+  CHART_RESULT_PREFIX,
+  FORM_RESULT_PREFIX
+] as const
+
+const UI_RENDER_TOOL_NAMES = new Set<string>([
+  'tuff_render_sandbox_ui',
+  'tuff_render_ui',
+  'tuff_render_widget',
+  'tuff_render_chart',
+  'tuff_render_form'
+])
+
+const MAX_UI_SANITIZE_DEPTH = 12
+const MAX_UI_SANITIZE_NODES = 2048
+
+function isUiRenderToolName(name: string | undefined): boolean {
+  return typeof name === 'string' && UI_RENDER_TOOL_NAMES.has(name)
+}
+
+function matchUiEnvelopePrefix(value: string): string | null {
+  for (const prefix of UI_RENDER_ENVELOPE_PREFIXES) {
+    if (value.startsWith(prefix)) return prefix
+  }
+  return null
+}
+
+function sliceUtf8Bytes(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value
   let end = 0
   let bytes = 0
   while (end < value.length) {
     const point = value.codePointAt(end)!
     const width = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4
-    if (bytes + width > budget) break
+    if (bytes + width > maxBytes) break
     bytes += width
     end += point > 0xffff ? 2 : 1
   }
-  return value.slice(0, end) + TRUNCATION_NOTICE
+  return value.slice(0, end)
 }
 
-function printableToolInput(value: unknown): string {
+function boundedPartText(value: string, limit = PART_TEXT_LIMIT): string {
+  if (Buffer.byteLength(value, 'utf8') <= limit) return value
+  const budget = Math.max(0, limit - Buffer.byteLength(TRUNCATION_NOTICE, 'utf8'))
+  return sliceUtf8Bytes(value, budget) + TRUNCATION_NOTICE
+}
+
+function createTextRedactor(
+  options?: WorkspaceMessageAssemblerOptions
+): ((text: string) => string) | null {
+  const custom = options?.redactText
+  const secrets = options?.secrets?.filter(
+    (secret) => typeof secret === 'string' && secret.length > 0
+  )
+  const hasSecrets = Boolean(secrets && secrets.length > 0)
+  if (!custom && !hasSecrets) return null
+  return (text: string): string => {
+    let next = text
+    if (hasSecrets) {
+      const redactor = new StreamSecretRedactor(secrets!)
+      next = redactor.write(next) + redactor.flush()
+    }
+    if (custom) {
+      next = custom(next)
+    }
+    return next
+  }
+}
+
+function sanitizeUiStructuredValue(
+  value: unknown,
+  redact: ((text: string) => string) | null,
+  depth = 0,
+  state: { nodes: number } = { nodes: 0 }
+): unknown {
+  state.nodes += 1
+  if (state.nodes > MAX_UI_SANITIZE_NODES || depth > MAX_UI_SANITIZE_DEPTH) {
+    return '[truncated]'
+  }
+  if (typeof value === 'string') {
+    const redacted = redact ? redact(value) : value
+    return sliceUtf8Bytes(redacted, UI_PART_TEXT_LIMIT)
+  }
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined
+  if (typeof value === 'bigint') return value.toString()
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    const result: unknown[] = []
+    for (let i = 0; i < value.length && i < 256; i++) {
+      let entry: unknown
+      try {
+        entry = value[i]
+      } catch {
+        entry = '[unreadable]'
+      }
+      result.push(sanitizeUiStructuredValue(entry, redact, depth + 1, state))
+    }
+    return result
+  }
+  if (value instanceof String || value instanceof Number || value instanceof Boolean) {
+    const primitive = value.valueOf()
+    return typeof primitive === 'string' && redact ? redact(primitive) : primitive
+  }
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) {
+    const raw = value instanceof Error ? value.message || String(value) : String(value)
+    return redact ? redact(raw) : raw
+  }
+  const out: Record<string, unknown> = {}
+  let keys: string[]
+  try {
+    keys = Object.keys(value)
+  } catch {
+    return '[unreadable]'
+  }
+  for (let i = 0; i < keys.length && i < 256; i++) {
+    const key = keys[i]!
+    let nested: unknown
+    try {
+      nested = (value as Record<string, unknown>)[key]
+    } catch {
+      nested = '[unreadable]'
+    }
+    out[key.slice(0, 256)] = sanitizeUiStructuredValue(nested, redact, depth + 1, state)
+  }
+  return out
+}
+
+function redactJsonValueStrings(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value)
+  if (Array.isArray(value)) return value.map((item) => redactJsonValueStrings(item, redact))
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = redactJsonValueStrings(nested, redact)
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * Redacts a UI render envelope (`tuff:<kind>:<json>`) without corrupting its JSON syntax by
+ * redacting string leaf values inside the parsed object before re-serializing.
+ */
+function redactUiEnvelope(
+  envelope: string,
+  prefix: string,
+  redact: ((text: string) => string) | null
+): string {
+  if (!redact) return envelope
+  const body = envelope.slice(prefix.length)
+  try {
+    const parsed: unknown = JSON.parse(body)
+    return `${prefix}${JSON.stringify(redactJsonValueStrings(parsed, redact))}`
+  } catch {
+    return redact(envelope)
+  }
+}
+
+function printableToolInput(
+  value: unknown,
+  redact: ((text: string) => string) | null,
+  uiTool = false
+): string {
+  if (uiTool) {
+    const safe = sanitizeUiStructuredValue(value, redact)
+    const text = typeof safe === 'string' ? safe : (JSON.stringify(safe ?? null, null, 2) ?? 'null')
+    const byteLength = Buffer.byteLength(text, 'utf8')
+    if (byteLength <= UI_PART_TEXT_LIMIT) return text
+    return JSON.stringify({
+      truncated: true,
+      reason: 'UI payload exceeded size budget',
+      byteLength
+    })
+  }
   const safe = sanitizeToolOutputForRuntime(value)
-  return boundedPartText(typeof safe === 'string' ? safe : JSON.stringify(safe ?? null, null, 2))
+  const raw = typeof safe === 'string' ? safe : (JSON.stringify(safe ?? null, null, 2) ?? 'null')
+  return boundedPartText(redact ? redact(raw) : raw)
 }
 
 export interface WorkspaceSteerPart {
@@ -74,6 +253,10 @@ export type WorkspaceMessagePart = AiMessagePart | WorkspaceSteerPart
 
 export interface WorkspaceMessageAssemblerOptions {
   preserveInitial?: boolean
+  /** Optional runtime secrets scrubbed via `StreamSecretRedactor` before size bounding. */
+  secrets?: readonly string[]
+  /** Optional custom text redactor composed after `StreamSecretRedactor`. */
+  redactText?: (text: string) => string
 }
 
 function hydrateInitialParts(
@@ -138,6 +321,7 @@ export class WorkspaceMessageAssembler {
   private providerActivity = false
   private readonly hydratedInitial: boolean
   private readonly hydratedContentLength: number
+  private readonly redactText: ((text: string) => string) | null
   private newContent = ''
 
   constructor(
@@ -145,6 +329,7 @@ export class WorkspaceMessageAssembler {
     turnId: string,
     options?: WorkspaceMessageAssemblerOptions
   ) {
+    this.redactText = createTextRedactor(options)
     this.meta = { ...initial.meta, turnId }
     if (options?.preserveInitial) {
       delete this.meta.errorCode
@@ -425,14 +610,27 @@ export class WorkspaceMessageAssembler {
       }
       case 'tool-input-delta': {
         const tool = this.tools.get(event.callId)
-        if (tool && tool.status === 'running')
-          tool.logs = boundedPartText((tool.logs ?? '') + event.delta)
+        if (tool && tool.status === 'running') {
+          const combined = (tool.logs ?? '') + event.delta
+          if (isUiRenderToolName(tool.name)) {
+            const safe = this.redactText ? this.redactText(combined) : combined
+            // Keep streaming partial JSON clean up to the dedicated UI cap without injecting a
+            // `[truncated]` marker that would corrupt an open HTML/CSS JSON string.
+            tool.logs = sliceUtf8Bytes(safe, UI_PART_TEXT_LIMIT)
+          } else {
+            tool.logs = boundedPartText(this.redactText ? this.redactText(combined) : combined)
+          }
+        }
         return
       }
       case 'tool-input-end': {
         const tool = this.tools.get(event.callId)
         if (tool) {
-          tool.input = printableToolInput(event.input)
+          tool.input = printableToolInput(
+            event.input,
+            this.redactText,
+            isUiRenderToolName(tool.name)
+          )
           tool.logs = undefined
         }
         return
@@ -442,7 +640,14 @@ export class WorkspaceMessageAssembler {
         if (tool && (tool.status === 'running' || tool.status === 'pending')) {
           const next =
             event.output !== undefined ? event.output : `${tool.logs ?? ''}${event.delta ?? ''}`
-          tool.logs = next ? boundedPartText(next) : undefined
+          if (!next) {
+            tool.logs = undefined
+          } else if (isUiRenderToolName(tool.name) || matchUiEnvelopePrefix(next) !== null) {
+            const safe = this.redactText ? this.redactText(next) : next
+            tool.logs = sliceUtf8Bytes(safe, UI_PART_TEXT_LIMIT)
+          } else {
+            tool.logs = boundedPartText(this.redactText ? this.redactText(next) : next)
+          }
         }
         return
       }
@@ -464,10 +669,31 @@ export class WorkspaceMessageAssembler {
           tool.durationMs = Date.now() - startedAt
           this.toolStartedAt.delete(event.callId)
         }
-        const output = sanitizeToolOutputForRuntime(event.output)
-        const text = boundedPartText(
-          typeof output === 'string' ? output : JSON.stringify(output ?? null)
-        )
+        const rawOutput = event.output
+        const uiPrefix = typeof rawOutput === 'string' ? matchUiEnvelopePrefix(rawOutput) : null
+        const isUiPayload = !event.isError && (uiPrefix !== null || isUiRenderToolName(tool.name))
+        if (isUiPayload && typeof rawOutput === 'string') {
+          const safeOutput = uiPrefix
+            ? redactUiEnvelope(rawOutput, uiPrefix, this.redactText)
+            : this.redactText
+              ? this.redactText(rawOutput)
+              : rawOutput
+          if (Buffer.byteLength(safeOutput, 'utf8') > UI_PART_TEXT_LIMIT) {
+            // Never slice a UI render envelope mid-JSON; surface a clean bounded error instead.
+            tool.status = 'error'
+            tool.output = undefined
+            tool.error = UI_PAYLOAD_TOO_LARGE_ERROR
+          } else {
+            tool.output = safeOutput
+            tool.error = undefined
+          }
+          return
+        }
+        const output = sanitizeToolOutputForRuntime(rawOutput)
+        const serialized =
+          typeof output === 'string' ? output : (JSON.stringify(output ?? null) ?? 'null')
+        const redacted = this.redactText ? this.redactText(serialized) : serialized
+        const text = boundedPartText(redacted)
         if (event.isError) {
           tool.error = text
           tool.output = undefined
@@ -592,9 +818,21 @@ export class WorkspaceMessageAssembler {
       part.type === 'text'
         ? { ...part }
         : part.type === 'reasoning'
-          ? { ...part, text: boundedPartText(part.text) }
+          ? {
+              ...part,
+              text: boundedPartText(this.redactText ? this.redactText(part.text) : part.text)
+            }
           : part.type === 'tool-call' && part.logs !== undefined
-            ? { ...part, logs: printableToolInput(part.logs) }
+            ? {
+                ...part,
+                logs:
+                  isUiRenderToolName(part.name) || matchUiEnvelopePrefix(part.logs) !== null
+                    ? sliceUtf8Bytes(
+                        this.redactText ? this.redactText(part.logs) : part.logs,
+                        UI_PART_TEXT_LIMIT
+                      )
+                    : printableToolInput(part.logs, this.redactText, false)
+              }
             : { ...part }
     )
     return {

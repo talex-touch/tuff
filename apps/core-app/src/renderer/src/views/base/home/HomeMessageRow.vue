@@ -1,6 +1,12 @@
 <script lang="ts" name="HomeMessageRow" setup>
-import { TxAiAssistantTurn, formatTokenCount } from '@talex-touch/intelligence-uikit'
+import { TxAiAssistantTurn, TxAiSandboxUI, formatTokenCount } from '@talex-touch/intelligence-uikit'
 import type { TxAiSpeakState, TxAiTurnMetrics } from '@talex-touch/intelligence-uikit'
+import { hasWindow } from '@talex-touch/utils/env'
+import {
+  isAllowedExternalUrl,
+  SANDBOX_UI_MAX_SOURCE_CHARS,
+  type SandboxUiSpec
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import type {
   CodeRunPayload,
   StreamMarkdownCodePreview
@@ -11,8 +17,9 @@ import { TxMessageActions } from '@talex-touch/tuffex-ai/message-actions'
 import { TxToolCallCard } from '@talex-touch/tuffex-ai/tool-call-card'
 import { TxVoiceClip } from '@talex-touch/tuffex-ai/voice-clip'
 import type { AiToolCallPart } from '@talex-touch/tuffex-ai/ai-elements'
-import { computed, inject, nextTick, ref, unref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, unref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useIntelligenceUiSandbox } from '~/modules/intelligence-ui-sandbox'
 import { useWidgetSandbox } from '~/modules/widget-sandbox/use-widget-sandbox'
 import type { ConversationMessage } from '~/modules/conversation/useHomeConversation'
 import { isAwaitingFirstToken } from './composer/send-state'
@@ -91,6 +98,8 @@ const emit = defineEmits<{
     payload: { annotations: PassageAnnotation[]; formatted: string }
   ): void
   (event: 'annotation-remove', annotationId: string): void
+  (event: 'sandbox-ui-expand', payload: { spec: SandboxUiSpec; title: string }): void
+  (event: 'sandbox-ui-image-click', payload: { src: string; alt?: string }): void
 }>()
 
 const i18n = useI18n()
@@ -236,6 +245,10 @@ const {
   formDrafts,
   submitForm,
   handleOpenUIAction,
+  handleSandboxUiSendPrompt,
+  handleSandboxUiOpenLink,
+  handleSandboxUiCopy,
+  handleSandboxUiAskFix,
   showToolPayload,
   payloadFor,
   toolCallLabels,
@@ -245,12 +258,113 @@ const {
   chartProps,
   formProps,
   widgetProps,
+  sandboxUiLabels,
   footerLabels,
   attachPreviewProps,
   attachOpenLabel,
   thinkingVerb,
   thinkingLabel
 } = inject(homeMessageContextKey)!
+
+const resolvedSandboxUiLabels = computed(() =>
+  sandboxUiLabels ? unref(sandboxUiLabels) : undefined
+)
+
+const DATA_IMAGE_SRC_RE =
+  /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|svg\+xml)(?:;charset=[a-zA-Z0-9_-]+)?(?:;base64)?,/i
+
+function isAllowedSandboxImageSrc(src: string): boolean {
+  if (typeof src !== 'string') return false
+  const trimmed = src.trim()
+  if (!trimmed) return false
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+  if (trimmed.length <= 4096 && isAllowedExternalUrl(trimmed)) return true
+  if (trimmed.length <= SANDBOX_UI_MAX_SOURCE_CHARS && DATA_IMAGE_SRC_RE.test(trimmed)) return true
+  if (trimmed.length <= 4096 && trimmed.startsWith('blob:')) return true
+  return false
+}
+
+const expandedSandboxUi = ref<{ spec: SandboxUiSpec; title: string } | null>(null)
+const lightboxImage = ref<{ src: string; alt?: string } | null>(null)
+
+function onSandboxUiSendPrompt(text: string): void {
+  handleSandboxUiSendPrompt?.(text)
+}
+
+function onSandboxUiOpenLink(url: string): void {
+  handleSandboxUiOpenLink?.(url)
+}
+
+function onSandboxUiCopy(text: string): void {
+  if (handleSandboxUiCopy) {
+    handleSandboxUiCopy(text)
+  } else {
+    void navigator.clipboard.writeText(text).catch(() => {})
+  }
+}
+
+function onSandboxUiAskFix(payload: { error: string; spec: SandboxUiSpec }): void {
+  lightboxImage.value = null
+  expandedSandboxUi.value = null
+  handleSandboxUiAskFix?.(payload)
+}
+
+function onSandboxUiExpand(payload: { spec: SandboxUiSpec; title: string }): void {
+  expandedSandboxUi.value = payload
+  emit('sandbox-ui-expand', payload)
+}
+
+function onSandboxUiImageClick(payload: { src: string; alt?: string }): void {
+  if (!isAllowedSandboxImageSrc(payload.src)) return
+  const sanitized = {
+    src: payload.src.trim(),
+    ...(typeof payload.alt === 'string' && payload.alt.trim() ? { alt: payload.alt.trim() } : {})
+  }
+  lightboxImage.value = sanitized
+  emit('sandbox-ui-image-click', sanitized)
+}
+
+function closeExpandedSandboxUi(): void {
+  expandedSandboxUi.value = null
+}
+
+function closeLightboxImage(): void {
+  lightboxImage.value = null
+}
+
+function onExpandedSandboxKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  if (lightboxImage.value) {
+    event.preventDefault()
+    closeLightboxImage()
+    return
+  }
+  if (expandedSandboxUi.value) {
+    event.preventDefault()
+    closeExpandedSandboxUi()
+  }
+}
+
+watch(
+  () => Boolean(expandedSandboxUi.value || lightboxImage.value),
+  (hasOverlay) => {
+    if (!hasWindow()) return
+    if (hasOverlay) {
+      window.addEventListener('keydown', onExpandedSandboxKeydown)
+    } else {
+      window.removeEventListener('keydown', onExpandedSandboxKeydown)
+    }
+  }
+)
+
+onBeforeUnmount(() => {
+  if (hasWindow()) {
+    window.removeEventListener('keydown', onExpandedSandboxKeydown)
+  }
+})
 
 const codePreviewLabels = computed(() => ({
   ...unref(markdownLabels),
@@ -459,6 +573,8 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
         :form-props="formProps"
         :widget-props="widgetProps"
         :widget-sandbox="useWidgetSandbox"
+        :sandbox-ui-runtime="useIntelligenceUiSandbox"
+        :sandbox-ui-labels="resolvedSandboxUiLabels"
         :submitted-forms="submittedForms"
         :form-drafts="formDrafts"
         :show-tool-payload="showToolPayload"
@@ -473,6 +589,12 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
         :error="message.status === 'failed' ? errorDisplay(message.error, latest) : undefined"
         @form-submit="submitForm"
         @openui-action="handleOpenUIAction"
+        @sandbox-ui-send-prompt="onSandboxUiSendPrompt"
+        @sandbox-ui-open-link="onSandboxUiOpenLink"
+        @sandbox-ui-copy="onSandboxUiCopy"
+        @sandbox-ui-expand="onSandboxUiExpand"
+        @sandbox-ui-ask-fix="onSandboxUiAskFix"
+        @sandbox-ui-image-click="onSandboxUiImageClick"
         @form-change="(part, values) => formDrafts.set(part.id, values)"
         @payload="payloadFor = $event"
         @copy="copyReply"
@@ -511,6 +633,85 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
           </div>
         </template>
       </TxAiAssistantTurn>
+
+      <!-- Expanded canvas preview modal for TuffIntelligenceUI (`@sandbox-ui-expand`) -->
+      <Teleport to="body">
+        <div
+          v-if="expandedSandboxUi && TxAiSandboxUI"
+          class="HomeMessageRow-SandboxExpandedBackdrop"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="expandedSandboxUi.title || t('home.sandboxUi.untitled')"
+          data-testid="home-message-sandbox-ui-expanded"
+          @click.self="closeExpandedSandboxUi"
+        >
+          <div class="HomeMessageRow-SandboxExpandedDialog">
+            <div class="HomeMessageRow-SandboxExpandedHeader">
+              <span class="HomeMessageRow-SandboxExpandedTitle">
+                {{ expandedSandboxUi.title || t('home.sandboxUi.untitled') }}
+              </span>
+              <button
+                type="button"
+                class="HomeMessageRow-SandboxExpandedClose"
+                data-testid="home-message-sandbox-ui-expanded-close"
+                :aria-label="t('home.sandboxUi.close')"
+                :title="t('home.sandboxUi.close')"
+                @click="closeExpandedSandboxUi"
+              >
+                <span class="i-ri-close-line" aria-hidden="true" />
+              </button>
+            </div>
+            <div class="HomeMessageRow-SandboxExpandedBody">
+              <TxAiSandboxUI
+                :spec="expandedSandboxUi.spec"
+                :title="expandedSandboxUi.title"
+                mode="canvas"
+                :runtime="useIntelligenceUiSandbox"
+                :labels="resolvedSandboxUiLabels"
+                @send-prompt="onSandboxUiSendPrompt"
+                @open-link="onSandboxUiOpenLink"
+                @copy="onSandboxUiCopy"
+                @ask-fix="onSandboxUiAskFix"
+                @image-click="onSandboxUiImageClick"
+              />
+            </div>
+          </div>
+        </div>
+      </Teleport>
+
+      <!-- Image click-to-lightbox modal for TuffIntelligenceUI (`@sandbox-ui-image-click`) -->
+      <Teleport to="body">
+        <div
+          v-if="lightboxImage"
+          class="HomeMessageRow-SandboxLightboxBackdrop"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="lightboxImage.alt || t('home.sandboxUi.imagePreview')"
+          data-testid="home-message-sandbox-ui-lightbox"
+          @click.self="closeLightboxImage"
+        >
+          <div class="HomeMessageRow-SandboxLightboxDialog">
+            <button
+              type="button"
+              class="HomeMessageRow-SandboxLightboxClose"
+              data-testid="home-message-sandbox-ui-lightbox-close"
+              :aria-label="t('home.sandboxUi.close')"
+              :title="t('home.sandboxUi.close')"
+              @click="closeLightboxImage"
+            >
+              <span class="i-ri-close-line" aria-hidden="true" />
+            </button>
+            <img
+              class="HomeMessageRow-SandboxLightboxImg"
+              :src="lightboxImage.src"
+              :alt="lightboxImage.alt || t('home.sandboxUi.imagePreview')"
+            />
+            <p v-if="lightboxImage.alt" class="HomeMessageRow-SandboxLightboxCaption">
+              {{ lightboxImage.alt }}
+            </p>
+          </div>
+        </div>
+      </Teleport>
     </template>
 
     <!-- Inline annotation composer opened when the reader chooses "Comment" on a highlighted span -->
@@ -693,6 +894,151 @@ function mcpFailureOf(part: AiToolCallPart): McpToolFailurePresentation | undefi
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.HomeMessageRow-SandboxExpandedBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--shell-scrim, rgba(0, 0, 0, 0.45));
+}
+
+.HomeMessageRow-SandboxExpandedDialog {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, 94vw);
+  max-height: 90vh;
+  border-radius: var(--shell-radius-lg, 14px);
+  background: var(--shell-bg, var(--tx-bg-color, #ffffff));
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.24),
+    inset 0 0 0 1px var(--shell-border, var(--tx-border-color, #e5e5e5));
+  overflow: hidden;
+}
+
+.HomeMessageRow-SandboxExpandedHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--shell-border, var(--tx-border-color, #e5e5e5));
+  background: var(--shell-surface, var(--tx-bg-color-page, #f7f7f8));
+}
+
+.HomeMessageRow-SandboxExpandedTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-text-primary, var(--tx-text-color-primary));
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.HomeMessageRow-SandboxExpandedClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--shell-radius-sm, 6px);
+  background: transparent;
+  color: var(--shell-text-secondary, var(--tx-text-color-secondary));
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-surface-2, var(--tx-fill-color-light));
+    color: var(--shell-text-primary, var(--tx-text-color-primary));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring, var(--tx-color-primary));
+    outline-offset: 1px;
+  }
+}
+
+.HomeMessageRow-SandboxExpandedBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.HomeMessageRow-SandboxLightboxBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--shell-scrim, rgba(0, 0, 0, 0.6));
+}
+
+.HomeMessageRow-SandboxLightboxDialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 1080px);
+  max-height: 90vh;
+  padding: 16px;
+  border-radius: var(--shell-radius-lg, 14px);
+  background: var(--shell-bg, var(--tx-bg-color, #ffffff));
+  box-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.32),
+    inset 0 0 0 1px var(--shell-border, var(--tx-border-color, #e5e5e5));
+}
+
+.HomeMessageRow-SandboxLightboxClose {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--shell-radius-sm, 6px);
+  background: var(--shell-surface, var(--tx-bg-color-page, #f7f7f8));
+  color: var(--shell-text-secondary, var(--tx-text-color-secondary));
+  cursor: pointer;
+
+  &:hover {
+    background: var(--shell-surface-2, var(--tx-fill-color-light));
+    color: var(--shell-text-primary, var(--tx-text-color-primary));
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--shell-focus-ring, var(--tx-color-primary));
+    outline-offset: 1px;
+  }
+}
+
+.HomeMessageRow-SandboxLightboxImg {
+  display: block;
+  max-width: 100%;
+  max-height: calc(90vh - 84px);
+  border-radius: var(--shell-radius-md, 10px);
+  object-fit: contain;
+}
+
+.HomeMessageRow-SandboxLightboxCaption {
+  margin: 0;
+  color: var(--shell-text-secondary, var(--tx-text-color-secondary));
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
 }
 </style>
 

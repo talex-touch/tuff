@@ -3,6 +3,8 @@ import type { ConversationMessage } from './useHomeConversation'
 import {
   CHART_RESULT_PREFIX,
   FORM_RESULT_PREFIX,
+  SANDBOX_UI_RESULT_PREFIX,
+  UI_RESULT_PREFIX,
   WIDGET_RESULT_PREFIX
 } from '@talex-touch/utils/transport/sdk/domains/agent-tools'
 import { describe, expect, it } from 'vitest'
@@ -197,6 +199,25 @@ describe('buildPreviewIndex', () => {
         })
       ])
       expect(widgets).toEqual([{ id: 'w1', kind: 'sandbox', title: '计算器', messageIndex: 0 }])
+    })
+
+    it('indexes both tuff_render_ui (openui) and tuff_render_sandbox_ui (sandbox-ui) results', () => {
+      const { widgets } = index([
+        tool({
+          name: 'tuff_render_ui',
+          id: 'u1',
+          output: `${UI_RESULT_PREFIX}${JSON.stringify({ title: '指标总览', root: 'root' })}`
+        }),
+        tool({
+          name: 'tuff_render_sandbox_ui',
+          id: 's1',
+          output: `${SANDBOX_UI_RESULT_PREFIX}${JSON.stringify({ title: '物理模拟', html: '<div>ok</div>' })}`
+        })
+      ])
+      expect(widgets).toEqual([
+        { id: 'u1', kind: 'openui', title: '指标总览', messageIndex: 0 },
+        { id: 's1', kind: 'sandbox-ui', title: '物理模拟', messageIndex: 0 }
+      ])
     })
 
     it('still lists a widget whose spec will not parse', () => {

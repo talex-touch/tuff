@@ -1,5 +1,6 @@
 export * from './components/content'
 export * from './components/conversation'
 export * from './components/foundation'
+export * from './components/intelligence-ui'
 export * from './components/tool-agent'
 export * from './components/openui'

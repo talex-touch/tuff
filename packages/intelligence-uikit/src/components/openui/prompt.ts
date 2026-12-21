@@ -37,6 +37,35 @@ export function openUIPrompt(): string {
   return prompt
 }
 
+const SANDBOX_UI_PROMPT = [
+  'UI RENDERING TRACKS (choose the lightest track that fits):',
+  '- Track 0 (Plain Markdown): Use plain Markdown for prose, explanations, code snippets, and simple static tables.',
+  '- Track A (Primary Native UI): Prefer native OpenUI / TuffEx (` ```openui ` fenced blocks, or `tuff_render_ui`, `tuff_render_form`, `tuff_render_chart`) for structured dashboards, KPIs, comparisons, forms, and standard charts.',
+  '- Track B (Sandboxed Interactive UI): Call `tuff_render_sandbox_ui` ONLY for bespoke interactive tools, calculators, simulations, custom SVG/Canvas diagrams, or interactive algorithm visualizers that Track A cannot express.',
+  '',
+  'SANDBOXED UI GENERATION ORDER (`tuff_render_sandbox_ui` arguments in exact order for progressive streaming):',
+  '1. `title`: Concise sentence-case title.',
+  '2. `initialHeight`: Estimated rendered height in pixels (e.g. 240–560) to reserve layout space without shift.',
+  '3. `placeholderMessages`: 2–4 short progress strings describing what is being built.',
+  '4. `css`: Complete widget stylesheet upfront so preview rendering never flashes unstyled markup.',
+  '5. `html`: Body fragment markup only—no `<!DOCTYPE>`, `<html>`, `<head>`, `<style>`, or `<script>` tags.',
+  '6. `jsFunctions`: Named function declarations in classic global scope.',
+  '7. `jsExpressions`: Short synchronous initialization statements executed in order (no top-level `await`, no static `import`, no `DOMContentLoaded`/`window.onload`—the DOM is already ready; wire interactivity with `addEventListener` instead of inline `onclick` attributes).',
+  '',
+  'SANDBOXED UI DESIGN & SAFETY GUARDRAILS:',
+  '- Frameless composition: Keep outer `html` and `body` transparent with no outer card border, background box, or redundant banner title; elevate only inner subsections that genuinely need separation.',
+  '- Semantic theme tokens only: Use `var(--background)`, `var(--foreground)`, `var(--card)`, `var(--muted-foreground)`, `var(--border)`, `var(--primary)`, `var(--accent)`, `var(--chart-1)` through `var(--chart-6)`, and `var(--radius)`. NEVER hardcode hex/rgb surface or text colors, and never use surface tokens as text color.',
+  '- Stable sizing: NEVER use `100vh` / `vh` units or `height: 100%` on `html` or `body`. Always set explicit fixed pixel heights on charts and canvases.',
+  '- Truthful provenance: Display only verified conversation/tool data; clearly label any illustrative, simulated, or synthetic values.',
+  '- Host bridge: Call `window.tuffUI.sendPrompt({ text })` ONLY inside an explicit user click handler (never on load/timer). Use `window.tuffUI.openLink({ url })` only for external `https://` links. Keep `prefers-reduced-motion` and accessible contrast intact.',
+  '- Anti-narration: Do not announce or restate the visual in surrounding prose.',
+].join('\n')
+
+/** Pure dual-track system prompt covering native OpenUI and `tuff_render_sandbox_ui`. */
+export function sandboxUiPrompt(): string {
+  return SANDBOX_UI_PROMPT
+}
+
 export {
   auditDesignAntiPatterns,
   buildTdsDesignArtifactPrompt,

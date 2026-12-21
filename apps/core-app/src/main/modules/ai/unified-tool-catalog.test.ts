@@ -18,6 +18,11 @@ vi.mock('../tool-gateway', () => ({
   }
 }))
 
+import {
+  parseSandboxUiEnvelope,
+  SANDBOX_UI_RESULT_PREFIX
+} from '@talex-touch/utils/intelligence/intelligence-ui'
+import { MCP_HOST_TOOL_SPECS } from '../mcp-host/mcp-host-tools'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import { createToolRegistry } from '../tool-gateway/tool-registry'
 import { SecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
@@ -96,10 +101,37 @@ function createFakeGatewayRegistry(): Map<string, ToolDefinition> {
       execute: async () => ({ output: 'x'.repeat(70 * 1024), isError: false })
     },
     {
+      name: 'tuff_render_ui',
+      risk: 'read',
+      summarize: () => 'Render UI',
+      execute: async () => ({ output: 'tuff:ui:{"spec":"root = Text(\\"hi\\")"}', isError: false })
+    },
+    {
+      name: 'tuff_render_sandbox_ui',
+      risk: 'read',
+      summarize: () => 'Render sandbox UI',
+      execute: async (args) => ({
+        output: `${SANDBOX_UI_RESULT_PREFIX}${JSON.stringify({ html: String(args.html ?? '<div/>') })}`,
+        isError: false
+      })
+    },
+    {
+      name: 'tuff_render_form',
+      risk: 'read',
+      summarize: () => 'Render form',
+      execute: async () => ({ output: 'tuff:form:{"fields":[]}', isError: false })
+    },
+    {
       name: 'tuff_render_chart',
       risk: 'read',
       summarize: () => 'Render chart',
-      execute: async () => ({ output: '[TUFF_CHART]{}', isError: false })
+      execute: async () => ({ output: 'tuff:chart:{}', isError: false })
+    },
+    {
+      name: 'tuff_render_widget',
+      risk: 'read',
+      summarize: () => 'Render widget',
+      execute: async () => ({ output: 'tuff:widget:{}', isError: false })
     },
     {
       name: 'tuff_mcp_call',
@@ -158,7 +190,7 @@ describe('UnifiedToolCatalog', () => {
     expect(catalog.listSurfaceGatewayToolIds('workspace')).not.toContain('tuff_vault_list')
   })
 
-  it('filters surface-safe gateway tools, excludes UI-only & duplicate MCP tools, and gates vault tools by beta flag', () => {
+  it('exposes UI render tools ONLY on interactive surfaces (home-ui/workspace), excludes them from headless & MCP host, and gates vault tools by beta flag', async () => {
     const registry = createFakeGatewayRegistry()
     let vaultEnabled = false
     const catalog = new UnifiedToolCatalog({
@@ -167,23 +199,50 @@ describe('UnifiedToolCatalog', () => {
       isSecretVaultEnabled: () => vaultEnabled
     })
 
-    const workspaceIds = catalog.listSurfaceGatewayToolIds('workspace')
-    expect(workspaceIds).toContain('tuff_search_files')
-    expect(workspaceIds).toContain('tuff_read_file')
-    expect(workspaceIds).toContain('tuff_open_path')
-    expect(workspaceIds).toContain('tuff_list_features')
-    expect(workspaceIds).toContain('tuff_invoke_feature')
-    expect(workspaceIds).toContain('tuff_herdr_list_sessions')
-    expect(workspaceIds).toContain('tuff_herdr_exec')
-    expect(workspaceIds).not.toContain('tuff_render_chart')
-    expect(workspaceIds).not.toContain('tuff_mcp_call')
-    expect(workspaceIds).not.toContain('tuff_vault_list')
+    const interactiveUiTools = [
+      'tuff_render_sandbox_ui',
+      'tuff_render_ui',
+      'tuff_render_form',
+      'tuff_render_chart'
+    ]
+
+    for (const surface of ['workspace', 'home-ui'] as const) {
+      const ids = catalog.listSurfaceGatewayToolIds(surface)
+      expect(ids).toContain('tuff_search_files')
+      expect(ids).toContain('tuff_read_file')
+      expect(ids).toContain('tuff_open_path')
+      expect(ids).toContain('tuff_list_features')
+      expect(ids).toContain('tuff_invoke_feature')
+      expect(ids).toContain('tuff_herdr_list_sessions')
+      expect(ids).toContain('tuff_herdr_exec')
+      for (const uiTool of interactiveUiTools) {
+        expect(ids, `expected ${uiTool} on ${surface}`).toContain(uiTool)
+      }
+      // Legacy fallback widget and duplicate MCP proxy remain excluded from Pi catalog.
+      expect(ids).not.toContain('tuff_render_widget')
+      expect(ids).not.toContain('tuff_mcp_call')
+      expect(ids).not.toContain('tuff_vault_list')
+    }
 
     const headlessIds = catalog.listSurfaceGatewayToolIds('headless')
     expect(headlessIds).toContain('tuff_search_files')
     expect(headlessIds).toContain('tuff_herdr_list_sessions')
     expect(headlessIds).not.toContain('tuff_open_path')
     expect(headlessIds).not.toContain('tuff_invoke_feature')
+    for (const uiTool of [...interactiveUiTools, 'tuff_render_widget']) {
+      expect(headlessIds).not.toContain(uiTool)
+      expect(catalog.getToolSpec(uiTool, { surface: 'headless' })).toBeNull()
+      const refused = await catalog.executeBridgedTool(
+        uiTool,
+        { html: '<p>no</p>', spec: 'x', fields: [], type: 'bar', labels: ['a'], series: [] },
+        { sessionId: 'sess-headless', signal: new AbortController().signal },
+        { surface: 'headless' }
+      )
+      expect(refused).toMatchObject({ success: false, isError: true, errorCode: 'TOOL_NOT_FOUND' })
+    }
+
+    // External MCP host catalogue must NEVER advertise any tuff_render_* tool.
+    expect(MCP_HOST_TOOL_SPECS.some((spec) => spec.name.startsWith('tuff_render_'))).toBe(false)
 
     vaultEnabled = true
     expect(catalog.listSurfaceGatewayToolIds('workspace')).toContain('tuff_vault_list')
@@ -402,6 +461,10 @@ describe('UnifiedToolCatalog', () => {
         'tuff_read_file',
         'tuff_write_file',
         'tuff_open_path',
+        'tuff_render_ui',
+        'tuff_render_sandbox_ui',
+        'tuff_render_form',
+        'tuff_render_chart',
         'tuff_list_features',
         'tuff_invoke_feature',
         'tuff_skill_read',
@@ -416,7 +479,7 @@ describe('UnifiedToolCatalog', () => {
         'tuff_herdr_control_terminal'
       ])
     )
-    expect(workspaceIds).toHaveLength(16)
+    expect(workspaceIds).toHaveLength(20)
 
     const signal = new AbortController().signal
     const searchRes = await catalog.executeBridgedTool(
@@ -440,6 +503,22 @@ describe('UnifiedToolCatalog', () => {
       isError: false,
       output: expect.stringContaining('herdr-core unavailable')
     })
-    expect(requestConfirmation).toHaveBeenCalledTimes(2)
+
+    // Large (>64 KiB) validated sandbox UI envelopes must pass through without 64 KiB text truncation.
+    const largeHtml = `<main>${'a'.repeat(80 * 1024)}</main>`
+    const sandboxRes = await catalog.executeBridgedTool(
+      'tuff_render_sandbox_ui',
+      { title: 'Large Visualizer', html: largeHtml },
+      { sessionId: 'sess-real', signal },
+      { surface: 'home-ui' }
+    )
+    expect(sandboxRes.success).toBe(true)
+    if (sandboxRes.success) {
+      expect(sandboxRes.output.startsWith(SANDBOX_UI_RESULT_PREFIX)).toBe(true)
+      const parsed = parseSandboxUiEnvelope(sandboxRes.output)
+      expect(parsed?.title).toBe('Large Visualizer')
+      expect(parsed?.html).toBe(largeHtml)
+    }
+    expect(requestConfirmation).toHaveBeenCalledTimes(3)
   })
 })

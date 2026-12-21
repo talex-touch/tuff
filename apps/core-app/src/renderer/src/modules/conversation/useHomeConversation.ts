@@ -27,6 +27,13 @@ import {
 } from '@talex-touch/utils/intelligence/reasoning-effort'
 import { useIntelligenceSdk } from '@talex-touch/utils/renderer'
 import {
+  CHART_RESULT_PREFIX,
+  FORM_RESULT_PREFIX,
+  SANDBOX_UI_RESULT_PREFIX,
+  UI_RESULT_PREFIX,
+  WIDGET_RESULT_PREFIX
+} from '@talex-touch/utils/transport/sdk/domains/agent-tools'
+import {
   INTELLIGENCE_HOME_SURFACE,
   PI_CLI_PROVIDER_ID
 } from '@talex-touch/utils/types/intelligence'
@@ -581,15 +588,24 @@ export function useHomeConversation(
           reasoningStartedAt = null
           break
         }
-        case 'tool-start':
-          toolStartedAt.set(event.callId, Date.now())
-          parts.push({ type: 'tool-call', id: event.callId, name: event.name, status: 'running' })
+        case 'tool-start': {
+          const existing = findToolCall(event.callId)
+          if (!existing) {
+            toolStartedAt.set(event.callId, Date.now())
+            parts.push({ type: 'tool-call', id: event.callId, name: event.name, status: 'running' })
+          } else if (!existing.name && event.name) {
+            existing.name = event.name
+          }
           break
+        }
         case 'tool-input-delta': {
           const tool = findToolCall(event.callId)
           // Streaming argument JSON doubles as the "live" log line until the
-          // input settles.
-          if (tool) tool.logs = (tool.logs ?? '') + event.delta
+          // input settles. Append verbatim without truncation so streaming UI specs
+          // (e.g. `tuff_render_sandbox_ui`) can parse partial JSON live.
+          if (tool && event.delta) {
+            tool.logs = (tool.logs ?? '') + event.delta
+          }
           break
         }
         case 'tool-input-end': {
@@ -659,9 +675,24 @@ export function useHomeConversation(
       settle?.()
     }
 
+    const hasCompletedVisualToolPart = (): boolean =>
+      Boolean(
+        assistant.parts?.some(
+          (part) =>
+            part.type === 'tool-call' &&
+            part.status === 'done' &&
+            typeof part.output === 'string' &&
+            (part.output.startsWith(SANDBOX_UI_RESULT_PREFIX) ||
+              part.output.startsWith(UI_RESULT_PREFIX) ||
+              part.output.startsWith(CHART_RESULT_PREFIX) ||
+              part.output.startsWith(FORM_RESULT_PREFIX) ||
+              part.output.startsWith(WIDGET_RESULT_PREFIX))
+        )
+      )
+
     const complete = (): void => {
       if (settled) return
-      if (assistant.content.trim()) {
+      if (assistant.content.trim() || hasCompletedVisualToolPart()) {
         assistant.status = 'complete'
       } else {
         // A stream that ends without text leaves an empty bubble, which reads as a frozen UI.

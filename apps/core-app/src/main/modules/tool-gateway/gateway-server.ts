@@ -15,8 +15,12 @@ import { createLogger } from '../../utils/logger'
 
 const gatewayLog = createLogger('agent-tools')
 
-/** Bodies larger than this are refused outright rather than buffered. */
-const MAX_BODY_BYTES = 256 * 1024
+/**
+ * Bodies larger than this are refused outright rather than buffered.
+ * Covers a full 512 KiB `tuff_render_sandbox_ui` spec with JSON escaping
+ * overhead while keeping a hard DoS ceiling on loopback invocations.
+ */
+const MAX_BODY_BYTES = 1024 * 1024
 /** Upper bound on distinct conversation approval buckets kept in memory (LRU evicted). */
 const DEFAULT_MAX_CONVERSATION_APPROVAL_BUCKETS = 256
 /** Upper bound on remembered approval keys stored within a single bucket. */
@@ -113,15 +117,71 @@ export function constantTimeEquals(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
-async function readBody(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of request) {
-    size += (chunk as Buffer).length
-    if (size > MAX_BODY_BYTES) throw new Error('Request body too large')
-    chunks.push(chunk as Buffer)
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super('Request body too large')
+    this.name = 'RequestBodyTooLargeError'
   }
-  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const declaredLength = Number(request.headers['content-length'])
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    throw new RequestBodyTooLargeError()
+  }
+
+  return await new Promise<string>((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let settled = false
+
+    const cleanup = (): void => {
+      request.removeListener('data', onData)
+      request.removeListener('end', onEnd)
+      request.removeListener('error', onError)
+      request.removeListener('aborted', onAborted)
+    }
+
+    const onData = (chunk: Buffer | string): void => {
+      if (settled) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += buf.length
+      if (size > MAX_BODY_BYTES) {
+        settled = true
+        cleanup()
+        request.pause()
+        rejectBody(new RequestBodyTooLargeError())
+        return
+      }
+      chunks.push(buf)
+    }
+
+    const onEnd = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolveBody(Buffer.concat(chunks, size).toString('utf8'))
+    }
+
+    const onError = (error: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectBody(error)
+    }
+
+    const onAborted = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectBody(new Error('Request aborted'))
+    }
+
+    request.on('data', onData)
+    request.once('end', onEnd)
+    request.once('error', onError)
+    request.once('aborted', onAborted)
+  })
 }
 
 export const PI_TOOL_CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/
@@ -279,13 +339,14 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
     if (closing) abortClientCall()
 
     void (async () => {
+      let closeConnection = false
       const reply = (status: number, body: unknown): void => {
         if (response.destroyed || response.writableEnded) return
         const payload = JSON.stringify(body)
         response.writeHead(status, {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(payload),
-          ...(closing ? { connection: 'close' } : {})
+          ...(closing || closeConnection ? { connection: 'close' } : {})
         })
         response.end(payload)
       }
@@ -378,7 +439,10 @@ export async function startToolGateway(options: ToolGatewayOptions): Promise<Too
         if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody))
           throw new Error()
         body = parsedBody as typeof body
-      } catch {
+      } catch (error) {
+        if (error instanceof RequestBodyTooLargeError) {
+          closeConnection = true
+        }
         auditDecision('failed')
         finish(projectedFailure(projectToolErrorCode('TOOL_INPUT_INVALID')))
         return

@@ -207,6 +207,70 @@ const TOOLS: Array<Omit<ToolSpec, 'execute'>> = [
     },
   },
   {
+    name: 'tuff_render_sandbox_ui',
+    label: 'Tuff: render sandboxed interactive UI',
+    description:
+      'Render a bespoke interactive HTML/CSS/JS UI inside an isolated opaque-origin sandbox '
+      + '(calculators, simulations, interactive algorithms, custom SVG/Canvas diagrams). '
+      + 'Prefer plain Markdown for prose/tables and Track A (tuff_render_ui, tuff_render_form, '
+      + 'tuff_render_chart) for structured dashboards, KPIs, forms, and standard charts. '
+      + 'Emit arguments in exact order for progressive streaming: title -> initialHeight -> '
+      + 'placeholderMessages -> css -> html (body fragment only, no <style>/<script>) -> '
+      + 'jsFunctions -> jsExpressions. Keep outer html/body frameless/transparent, use semantic '
+      + 'CSS variables (never hardcode hex surface/text colors), never use 100vh/height:100% '
+      + 'on html/body, and do not restate the visual in prose.',
+    promptSnippet: 'Render a bespoke interactive HTML/CSS/JS UI inside an isolated sandbox',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Concise sentence-case title for the interactive surface',
+        },
+        initialHeight: {
+          type: 'number',
+          description:
+            'Estimated rendered height in pixels (e.g. 240-560) to reserve layout space before render',
+        },
+        placeholderMessages: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '2-4 short status strings cycled while the UI streams in',
+        },
+        css: {
+          type: 'string',
+          description:
+            'Complete CSS stylesheet upfront using semantic theme tokens (no <style> tags, no 100vh/height:100% on html/body)',
+        },
+        html: {
+          type: 'string',
+          description:
+            'Body fragment HTML markup only (no <!DOCTYPE>, <html>, <head>, <style>, or <script> tags)',
+        },
+        jsFunctions: {
+          type: 'string',
+          description: 'Named JavaScript function declarations executed in classic global scope',
+        },
+        jsExpressions: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Short synchronous initialization statements executed sequentially (wire interactivity with addEventListener; no top-level await or DOMContentLoaded)',
+        },
+        mode: {
+          type: 'string',
+          enum: ['inline', 'canvas'],
+          description: 'Presentation mode: inline (default) or expanded canvas pane',
+        },
+        description: {
+          type: 'string',
+          description: 'Optional short summary of what the interactive surface does',
+        },
+      },
+      required: ['html'],
+    },
+  },
+  {
     name: 'tuff_render_widget',
     label: 'Tuff: render custom widget',
     description:

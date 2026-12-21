@@ -19,6 +19,7 @@ import {
   resetCliExecutableCache,
   resolveCliExecutable
 } from './cli/cli-executable'
+import { sandboxUiPrompt } from '@talex-touch/intelligence-uikit/openui-prompt'
 import { PI_CLI_PROVIDER_ID } from '@talex-touch/utils/types/intelligence'
 import { isFailedStopReason } from './cli/cli-process-runtime'
 
@@ -466,19 +467,23 @@ const PI_CLI_BASE_SYSTEM_PROMPT =
 
 export const PI_CLI_DEFAULT_SYSTEM_PROMPT = `${PI_CLI_BASE_SYSTEM_PROMPT} You have no tools available in this conversation.`
 
+const PI_CLI_SANDBOX_UI_PROMPT = sandboxUiPrompt()
+
 export const PI_CLI_TOOLS_SYSTEM_PROMPT =
   `${PI_CLI_BASE_SYSTEM_PROMPT} ` +
   'You have Tuff desktop tools available in this conversation. ' +
   'When the user asks for an interactive UI, chart, form, or visual card, prefer Intelligence UI ' +
-  '(tuff_render_ui or tuff_render_form) instead of writing a plain text substitute. ' +
-  'Only invoke tuff_render_widget as a fallback when the user explicitly asks for raw HTML/JavaScript or when the interface ' +
-  'is an extremely complex custom canvas widget. ' +
+  '(tuff_render_ui, tuff_render_form, or tuff_render_chart) instead of writing a plain text substitute. ' +
+  'For bespoke interactive tools, calculators, simulations, or custom SVG/Canvas visualizers that ' +
+  'native Intelligence UI cannot express, use tuff_render_sandbox_ui. ' +
+  'Only invoke tuff_render_widget as a legacy fallback when explicitly required. ' +
   'Announce it first: before invoking a render tool, write one short sentence in the ' +
   "user's language saying what you are about to generate, then call the tool. " +
   'After a render tool succeeds the widget is already on screen — do not repeat its ' +
   'contents as text; at most add one short follow-up sentence. ' +
   'When following up on short continuation prompts (e.g. "goon", "继续"), strictly continue the direct topic of the preceding message (e.g. refining the sequence diagram or addressing edge cases); never arbitrarily invent a new project or dump unrequested boilerplate Vue code. ' +
-  'Do not hallucinate fictional component names: Tuff UI primitives are in @talex-touch/tuffex with Tx* prefix (TxButton, TxInput, TxCard, TxForm); never use obsolete or fake names like TButton or TCard.'
+  'Do not hallucinate fictional component names: Tuff UI primitives are in @talex-touch/tuffex with Tx* prefix (TxButton, TxInput, TxCard, TxForm); never use obsolete or fake names like TButton or TCard.' +
+  `\n\n${PI_CLI_SANDBOX_UI_PROMPT}`
 const ROLE_LABELS: Record<IntelligenceMessage['role'], string> = {
   system: 'System',
   user: 'User',
@@ -773,6 +778,96 @@ export interface PiCliEvent {
  * `partial.content[contentIndex]` returned null on every event and silently
  * dropped the whole tool lifecycle.
  */
+export interface PiCliStreamParserState {
+  /** Active streaming tool calls keyed by `assistantMessageEvent.contentIndex`. */
+  readonly toolCallsByContentIndex: Map<number, { callId: string; name: string }>
+  /** Tool calls that have already emitted `tool-start` in the current assistant message. */
+  readonly startedCallIds: Set<string>
+}
+
+export function createPiCliLineParserState(): PiCliStreamParserState {
+  return {
+    toolCallsByContentIndex: new Map(),
+    startedCallIds: new Set()
+  }
+}
+
+/**
+ * Stateful per-stream NDJSON line parser that correlates `toolcall_start` and `toolcall_delta`
+ * events via `contentIndex -> { callId, name }` while preserving `toolcall_end` fallback when
+ * earlier events omit call metadata.
+ */
+export function createPiCliStreamLineParser(): (line: string) => PiCliEvent | null {
+  const state = createPiCliLineParserState()
+  return (line: string) => parsePiCliLine(line, state)
+}
+
+function readContentIndex(record: PiJsonRecord): number | undefined {
+  const value = record.contentIndex
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined
+}
+
+function readToolCallFromBlock(block: unknown): { callId: string; name: string } | null {
+  const record = asRecord(block)
+  if (!record) return null
+  const blockType = readString(record.type)
+  if (blockType && blockType !== 'toolCall') return null
+  const callId = readString(record.id) ?? readString(record.toolCallId)
+  const name = readString(record.name) ?? readString(record.toolName)
+  if (!callId || !name) return null
+  return { callId, name }
+}
+
+function readToolCallFromContentArray(
+  content: unknown,
+  contentIndex: number | undefined
+): { callId: string; name: string } | null {
+  if (!Array.isArray(content)) return null
+  if (contentIndex !== undefined) {
+    const indexed = readToolCallFromBlock(content[contentIndex])
+    if (indexed) return indexed
+  }
+  if (content.length === 1) {
+    return readToolCallFromBlock(content[0])
+  }
+  return null
+}
+
+function readToolCallIdentity(
+  record: PiJsonRecord,
+  event: PiJsonRecord
+): { callId: string; name: string; contentIndex?: number } | null {
+  const contentIndex = readContentIndex(event)
+  const fromToolCall = readToolCallFromBlock(event.toolCall)
+  if (fromToolCall) {
+    return { ...fromToolCall, ...(contentIndex !== undefined ? { contentIndex } : {}) }
+  }
+
+  const directCallId = readString(event.id) ?? readString(event.toolCallId)
+  const directName = readString(event.name) ?? readString(event.toolName)
+  if (directCallId && directName) {
+    return {
+      callId: directCallId,
+      name: directName,
+      ...(contentIndex !== undefined ? { contentIndex } : {})
+    }
+  }
+
+  const partial = asRecord(event.partial)
+  const fromPartial = readToolCallFromContentArray(partial?.content, contentIndex)
+  if (fromPartial) {
+    return { ...fromPartial, ...(contentIndex !== undefined ? { contentIndex } : {}) }
+  }
+
+  const message = asRecord(record.message)
+  const fromMessage = readToolCallFromContentArray(message?.content, contentIndex)
+  if (fromMessage) {
+    return { ...fromMessage, ...(contentIndex !== undefined ? { contentIndex } : {}) }
+  }
+
+  return null
+}
+
 function readToolCallEnd(
   record: PiJsonRecord
 ): { id: string; name: string; args?: unknown } | null {
@@ -870,8 +965,11 @@ export function readPiSessionProtocolVersion(line: string): number | null {
  * Maps one NDJSON line onto the fields this provider forwards. Returns `null` for the many event
  * types the chat surface has no use for (`session`, `turn_start`, tool traffic, …) so the caller can
  * skip them without knowing the full `pi` event vocabulary.
+ *
+ * Passing a per-stream {@link PiCliStreamParserState} enables stateful correlation between
+ * `toolcall_start` and subsequent `toolcall_delta` lines via `contentIndex -> { callId, name }`.
  */
-export function parsePiCliLine(line: string): PiCliEvent | null {
+export function parsePiCliLine(line: string, state?: PiCliStreamParserState): PiCliEvent | null {
   const trimmed = line.trim()
   if (!trimmed) return null
 
@@ -905,13 +1003,77 @@ export function parsePiCliLine(line: string): PiCliEvent | null {
     }
     if (eventType === 'thinking_end') return { partEvent: { kind: 'reasoning-end' } }
 
-    // `toolcall_start`/`toolcall_delta` carry only a content index on the
-    // wire — nothing identifies the call until `toolcall_end` names it, so
-    // the lifecycle begins there: the card appears with its input settled and
-    // spends the execution window (end → toolResult) in its running state.
+    if (eventType === 'toolcall_start') {
+      const identity = readToolCallIdentity(record, event)
+      if (!identity) return null
+      if (state) {
+        if (identity.contentIndex !== undefined) {
+          state.toolCallsByContentIndex.set(identity.contentIndex, {
+            callId: identity.callId,
+            name: identity.name
+          })
+        }
+        if (state.startedCallIds.has(identity.callId)) return null
+        state.startedCallIds.add(identity.callId)
+      }
+      return {
+        partEvent: {
+          kind: 'tool-start',
+          callId: identity.callId,
+          name: identity.name
+        }
+      }
+    }
+
+    if (eventType === 'toolcall_delta') {
+      const delta = readString(event.delta)
+      if (!delta) return null
+      const contentIndex = readContentIndex(event)
+      const tracked =
+        contentIndex !== undefined ? state?.toolCallsByContentIndex.get(contentIndex) : undefined
+      const resolved = tracked ?? readToolCallIdentity(record, event)
+      if (!resolved) return null
+      if (state) {
+        if (contentIndex !== undefined && !tracked) {
+          state.toolCallsByContentIndex.set(contentIndex, {
+            callId: resolved.callId,
+            name: resolved.name
+          })
+        }
+        if (!state.startedCallIds.has(resolved.callId)) {
+          state.startedCallIds.add(resolved.callId)
+          return {
+            partEvents: [
+              { kind: 'tool-start', callId: resolved.callId, name: resolved.name },
+              { kind: 'tool-input-delta', callId: resolved.callId, delta }
+            ]
+          }
+        }
+      }
+      return {
+        partEvent: {
+          kind: 'tool-input-delta',
+          callId: resolved.callId,
+          delta
+        }
+      }
+    }
+
     if (eventType === 'toolcall_end') {
       const piece = readToolCallEnd(event)
       if (!piece) return null
+      const contentIndex = readContentIndex(event)
+      if (state) {
+        if (contentIndex !== undefined) {
+          state.toolCallsByContentIndex.delete(contentIndex)
+        }
+        if (state.startedCallIds.has(piece.id)) {
+          state.startedCallIds.delete(piece.id)
+          return {
+            partEvent: { kind: 'tool-input-end', callId: piece.id, input: piece.args }
+          }
+        }
+      }
       return {
         partEvents: [
           { kind: 'tool-start', callId: piece.id, name: piece.name },
@@ -964,6 +1126,10 @@ export function parsePiCliLine(line: string): PiCliEvent | null {
   if (type === 'message_start' || type === 'message_end' || type === 'turn_end') {
     const message = asRecord(record.message)
     if (!message || readString(message.role) !== 'assistant') return null
+    if (state && (type === 'message_start' || type === 'message_end')) {
+      state.toolCallsByContentIndex.clear()
+      state.startedCallIds.clear()
+    }
     const event: PiCliEvent = {}
     const provider = readString(message.provider)
     const model = readString(message.model)
@@ -997,6 +1163,10 @@ export function parsePiCliLine(line: string): PiCliEvent | null {
   // cannot be recalled. Without this signal the next attempt's answer lands on top of the one pi
   // just threw away, and the user reads the same paragraph N times.
   if (type === 'auto_retry_start') {
+    if (state) {
+      state.toolCallsByContentIndex.clear()
+      state.startedCallIds.clear()
+    }
     return {
       partEvent: { kind: 'text-reset' },
       retry: {

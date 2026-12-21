@@ -1,4 +1,5 @@
 import type { JsonSchema } from '@talex-touch/utils'
+import type { SandboxUiSpec } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type {
   FormField,
   FormFieldType,
@@ -14,6 +15,11 @@ import { constants as fsConstants } from 'node:fs'
 import { open, realpath, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  formatSandboxUiEnvelope,
+  SANDBOX_UI_MAX_SOURCE_CHARS,
+  validateSandboxUiSpec
+} from '@talex-touch/utils/intelligence/intelligence-ui'
 import {
   CHART_RESULT_PREFIX,
   FORM_RESULT_PREFIX,
@@ -423,6 +429,66 @@ export function parseWidgetSpec(args: Record<string, unknown>): WidgetSpec | str
   return title ? { title, source } : { source }
 }
 
+/**
+ * Validates and normalizes a model-authored sandboxed Intelligence UI spec.
+ * Delegates schema checks, viewport-height neutralization, height clamping, and
+ * `SANDBOX_UI_MAX_SOURCE_CHARS` enforcement to the shared protocol validator.
+ */
+export function parseSandboxUiSpec(args: Record<string, unknown>): SandboxUiSpec | string {
+  const result = validateSandboxUiSpec(args)
+  return result.ok ? result.spec : result.error
+}
+
+const SANDBOX_UI_INPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    title: {
+      type: 'string',
+      description: 'Concise sentence-case title for the interactive surface'
+    },
+    initialHeight: {
+      type: 'number',
+      description:
+        'Estimated rendered height in pixels (e.g. 240-560) to reserve layout space before render'
+    },
+    placeholderMessages: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '2-4 short status strings cycled while the UI streams in'
+    },
+    css: {
+      type: 'string',
+      description:
+        'Complete CSS stylesheet upfront using semantic theme tokens (no <style> tags, no 100vh/height:100% on html/body)'
+    },
+    html: {
+      type: 'string',
+      description:
+        'Body fragment HTML markup only (no <!DOCTYPE>, <html>, <head>, <style>, or <script> tags)'
+    },
+    jsFunctions: {
+      type: 'string',
+      description: 'Named JavaScript function declarations executed in classic global scope'
+    },
+    jsExpressions: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Short synchronous initialization statements executed sequentially (wire interactivity with addEventListener; no top-level await or DOMContentLoaded)'
+    },
+    mode: {
+      type: 'string',
+      enum: ['inline', 'canvas'],
+      description: 'Presentation mode: inline (default) or expanded canvas pane'
+    },
+    description: {
+      type: 'string',
+      description: 'Optional short summary of what the interactive surface does'
+    }
+  },
+  required: ['html']
+}
+
 export function parseFormSpec(args: Record<string, unknown>): FormSpec | string {
   const rawFields = Array.isArray(args.fields) ? args.fields : []
   if (rawFields.length === 0) return 'fields must be a non-empty array'
@@ -625,6 +691,7 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
     {
       name: 'tuff_render_ui',
       // Declarative OpenUI/Intelligence UI component tree, touches nothing on the machine.
+      surfaces: ['home-ui', 'workspace'],
       risk: 'read',
       summarize: (args) => {
         const title = readStringArg(args, 'title').trim()
@@ -632,7 +699,9 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       },
       execute: async (args) => {
         const spec = typeof args.spec === 'string' ? args.spec.trim() : ''
-        if (!spec) return toolFailure('TOOL_INPUT_INVALID')
+        if (!spec || spec.length > SANDBOX_UI_MAX_SOURCE_CHARS) {
+          return toolFailure('TOOL_INPUT_INVALID')
+        }
         const title = readStringArg(args, 'title').trim()
         return {
           output: `${UI_RESULT_PREFIX}${JSON.stringify({ title: title || undefined, spec })}`,
@@ -641,9 +710,42 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       }
     },
     {
+      name: 'tuff_render_sandbox_ui',
+      label: 'Tuff: render sandboxed interactive UI',
+      description:
+        'Render a bespoke interactive HTML/CSS/JS UI inside an isolated opaque-origin sandbox ' +
+        '(calculators, simulations, interactive algorithms, custom SVG/Canvas diagrams). ' +
+        'Emit fields in exact streaming order: title, initialHeight, placeholderMessages, css, ' +
+        'html, jsFunctions, jsExpressions.',
+      inputSchema: SANDBOX_UI_INPUT_SCHEMA,
+      // Host-only interactive UI surfaces; never headless or external MCP clients.
+      surfaces: ['home-ui', 'workspace'],
+      // Runs inside an opaque-origin sandbox with no network or host filesystem access.
+      risk: 'read',
+      summarize: (args) => {
+        const title = readStringArg(args, 'title').trim()
+        return title ? `Render sandboxed UI "${title}"` : 'Render a sandboxed interactive UI'
+      },
+      execute: async (args) => {
+        const validated = validateSandboxUiSpec(args)
+        if (!validated.ok) {
+          return {
+            output: `TOOL_INPUT_INVALID: ${validated.error}`,
+            isError: true,
+            code: 'TOOL_INPUT_INVALID'
+          }
+        }
+        return {
+          output: formatSandboxUiEnvelope(validated.spec),
+          isError: false
+        }
+      }
+    },
+    {
       name: 'tuff_render_chart',
       // No confirmation worth asking for: this only draws data the model
       // already has in the conversation, and touches nothing on the machine.
+      surfaces: ['home-ui', 'workspace'],
       risk: 'read',
       summarize: (args) => `Render a ${String(args.type ?? 'chart')} chart`,
       execute: async (args) => {
@@ -836,6 +938,7 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       name: 'tuff_render_form',
       // Reads like tuff_render_chart: putting a form on screen touches nothing
       // on the machine, and filling it in is the user's own deliberate action.
+      surfaces: ['home-ui', 'workspace'],
       risk: 'read',
       summarize: (args) => {
         const title = readStringArg(args, 'title').trim()
@@ -852,6 +955,7 @@ export function createToolRegistry(options: ToolRegistryOptions): Map<string, To
       // Still `read`: the code runs in an origin-isolated frame with no network
       // and no host capabilities, so putting one on screen touches nothing.
       // This will need revisiting the day the sandbox is granted capabilities.
+      surfaces: ['home-ui', 'workspace'],
       risk: 'read',
       summarize: (args) => {
         const title = readStringArg(args, 'title').trim()
