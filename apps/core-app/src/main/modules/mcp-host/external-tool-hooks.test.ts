@@ -104,9 +104,26 @@ describe('Integrator external tool registration hooks', () => {
     expect(denied.isError).toBe(true)
     expect(denied.output).toContain('ORCHESTRATION_UNAUTHORIZED_CALLER')
 
-    // Dispatches cleanly for authorized lead callers.
-    const allowedDispatcher = {
+    // Rejects callers missing domain opt-in even if cross-session lead tools are enabled.
+    const missingDomainDispatcher = {
       resolveToolExposureContext: () => ({ includeCrossSessionTools: true })
+    } as unknown as OrchestrationMcpDispatcher
+    const deniedDomain = await executeOrchestrationMcpTool(
+      'tuff_ui_inspect_canvas',
+      { canvasId: 'c1' },
+      CALLER_SCOPE,
+      missingDomainDispatcher,
+      new AbortController().signal
+    )
+    expect(deniedDomain.isError).toBe(true)
+    expect(deniedDomain.output).toContain('ORCHESTRATION_UNAUTHORIZED_CALLER')
+
+    // Dispatches cleanly for authorized lead callers with explicit domain opt-in.
+    const allowedDispatcher = {
+      resolveToolExposureContext: () => ({
+        includeCrossSessionTools: true,
+        includeExternalDomains: ['domain-ui']
+      })
     } as unknown as OrchestrationMcpDispatcher
     const ok = await executeOrchestrationMcpTool(
       'tuff_ui_inspect_canvas',

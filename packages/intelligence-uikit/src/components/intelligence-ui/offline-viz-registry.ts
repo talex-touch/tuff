@@ -1,5 +1,5 @@
 import type { SandboxUiLibraryId } from './schema-version'
-import { computeSha256CspHash } from './export-serializers'
+import { computeSha256CspHash } from './csp-hash'
 import { SANDBOX_UI_ALLOWED_LIBRARIES, SANDBOX_UI_MAX_LIBRARIES_PER_CARD } from './schema-version'
 
 export interface OfflineVizRuntimeEntry {

@@ -234,6 +234,11 @@ export async function startVaultBridgeServer(
             reply(404, { ok: false, errorCode: SecretVaultErrorCode.Disabled })
             return
           }
+          const rawCaller = (parsedBody as Record<string, unknown>).caller
+          if (rawCaller !== undefined && rawCaller !== 'askpass') {
+            reply(403, { ok: false, errorCode: 'ASKPASS_CALLER_FORBIDDEN' })
+            return
+          }
           const askpassReq = {
             ...(parsedBody as unknown as AskpassRequest),
             caller: 'askpass' as const

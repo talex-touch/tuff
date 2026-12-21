@@ -391,7 +391,9 @@ export const useCompanionStore = defineStore('companion', () => {
             eventType: 'push_registered',
             hostId: activeHost.value?.hostId,
           })
-        }).catch(() => {})
+        }).catch((error) => {
+          console.warn('[companion] push token registration failed', error)
+        })
       },
     })
   }

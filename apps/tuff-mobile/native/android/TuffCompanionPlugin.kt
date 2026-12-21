@@ -211,7 +211,9 @@ class TuffCompanionPlugin : Plugin() {
         Handler(Looper.getMainLooper()).postDelayed({
             try {
                 nsd.stopServiceDiscovery(listener)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                android.util.Log.d("TuffCompanion", "stopServiceDiscovery skipped: ${e.message}")
+            }
             call.resolve(JSObject().put("hosts", found))
         }, timeoutMs)
     }

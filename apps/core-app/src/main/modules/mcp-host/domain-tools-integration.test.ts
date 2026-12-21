@@ -25,6 +25,7 @@ import {
   executeOrchestrationMcpTool,
   INTELLIGENCE_UI_MCP_TOOLS,
   isOrchestrationMcpTool,
+  isOrchestrationToolAuthorizedForContext,
   ORCHESTRATION_CORE_TOOL_NAMES,
   ORCHESTRATION_DOMAIN_MCP_TOOL_SPECS,
   ORCHESTRATION_MCP_TOOL_SPECS,
@@ -35,6 +36,7 @@ import {
   TUFFER_MIKO_MCP_TOOLS,
   UPSTREAM_T3_TO_TUFF_MCP_TOOL_MAP
 } from './orchestrator-mcp-tools'
+import { wireProductionDomainToolRuntimes } from '../session-orchestration/domain-runtime-wiring'
 import type { UnifiedToolCatalogDeps } from '../ai/unified-tool-catalog'
 import {
   ALL_UNIFIED_CATALOG_TOOL_SPECS,
@@ -156,13 +158,44 @@ describe('Cross-domain MCP & UnifiedToolCatalog wiring (120-loop parity)', () =>
     expect(ALL_UNIFIED_CATALOG_TOOL_SPECS.length).toBeGreaterThanOrEqual(80)
   })
 
-  it('dispatches live domain MCP tools and fails closed when unbound', async () => {
-    const noopDispatcher = {} as unknown as OrchestrationMcpDispatcher
+  it('enforces strict domain exposure authorization on tools/call and rejects unauthorized worker callers fail-closed', async () => {
+    const gatedSamples = [
+      { name: 'tuff_pr_merge', flag: { includeDevOpsTools: true } },
+      { name: 'tuff_vault_request_secret', flag: { includeSecretVaultTools: true } },
+      { name: 'tuff_vault_http', flag: { includeSecretVaultTools: true } },
+      { name: 'tuff_tuffer_im_pause', flag: { includeTufferMikoTools: true } },
+      { name: 'tuff_preview_evaluate', flag: { includeIntelligenceUiTools: true } }
+    ] as const
+
+    for (const sample of gatedSamples) {
+      expect(isOrchestrationToolAuthorizedForContext(sample.name, {})).toBe(false)
+      expect(isOrchestrationToolAuthorizedForContext(sample.name, null)).toBe(false)
+      expect(isOrchestrationToolAuthorizedForContext(sample.name, sample.flag)).toBe(true)
+      expect(isOrchestrationToolAuthorizedForContext(sample.name, { includeAll: true })).toBe(true)
+    }
+
+    const restrictedDispatcher = {
+      resolveToolExposureContext: () => ({})
+    } as unknown as OrchestrationMcpDispatcher
+    const allowedTufferDispatcher = {
+      resolveToolExposureContext: () => ({ includeTufferMikoTools: true })
+    } as unknown as OrchestrationMcpDispatcher
+
+    const deniedUnbound = await executeOrchestrationMcpTool(
+      'tuff_tuffer_status',
+      {},
+      CALLER_SCOPE,
+      restrictedDispatcher,
+      new AbortController().signal
+    )
+    expect(deniedUnbound.isError).toBe(true)
+    expect(deniedUnbound.output).toContain('ORCHESTRATION_UNAUTHORIZED_CALLER')
+
     const unbound = await executeOrchestrationMcpTool(
       'tuff_tuffer_status',
       {},
       CALLER_SCOPE,
-      noopDispatcher,
+      allowedTufferDispatcher,
       new AbortController().signal
     )
     expect(unbound.isError).toBe(true)
@@ -179,11 +212,22 @@ describe('Cross-domain MCP & UnifiedToolCatalog wiring (120-loop parity)', () =>
     })
     disposers.push(dispose)
 
+    // Still rejected when caller context does not opt into tuffer-miko
+    const deniedBound = await executeOrchestrationMcpTool(
+      'tuff_tuffer_status',
+      { includeChannels: true },
+      CALLER_SCOPE,
+      restrictedDispatcher,
+      new AbortController().signal
+    )
+    expect(deniedBound.isError).toBe(true)
+    expect(deniedBound.output).toContain('ORCHESTRATION_UNAUTHORIZED_CALLER')
+
     const bound = await executeOrchestrationMcpTool(
       'tuff_tuffer_status',
       { includeChannels: true },
       CALLER_SCOPE,
-      noopDispatcher,
+      allowedTufferDispatcher,
       new AbortController().signal
     )
     expect(bound.isError).toBe(false)
@@ -191,6 +235,59 @@ describe('Cross-domain MCP & UnifiedToolCatalog wiring (120-loop parity)', () =>
       connected: true,
       activeChannels: ['telegram']
     })
+  })
+
+  it('wires production domain runtimes across all 4 packs and cleans up cleanly on dispose', async () => {
+    const wired = wireProductionDomainToolRuntimes()
+    disposers.push(wired.dispose)
+
+    // E02 6-core default surface remains strictly untouched after production wiring
+    expect(selectOrchestrationMcpToolSpecs()).toHaveLength(6)
+
+    const allAccessDispatcher = {
+      resolveToolExposureContext: () => ({ includeAll: true })
+    } as unknown as OrchestrationMcpDispatcher
+
+    const themeRes = await executeOrchestrationMcpTool(
+      'tuff_theme_read',
+      {},
+      CALLER_SCOPE,
+      allAccessDispatcher,
+      new AbortController().signal
+    )
+    expect(themeRes.isError).toBe(false)
+    expect(JSON.parse(themeRes.output)).toMatchObject({ ok: true })
+
+    const tufferRes = await executeOrchestrationMcpTool(
+      'tuff_tuffer_status',
+      { includeChannels: true },
+      CALLER_SCOPE,
+      allAccessDispatcher,
+      new AbortController().signal
+    )
+    expect(tufferRes.isError).toBe(false)
+    expect(JSON.parse(tufferRes.output)).toMatchObject({ connected: false, imPaused: false })
+
+    const devopsPrefsRes = await executeOrchestrationMcpTool(
+      'tuff_devops_preferences_read',
+      {},
+      CALLER_SCOPE,
+      allAccessDispatcher,
+      new AbortController().signal
+    )
+    expect(devopsPrefsRes.isError).toBe(false)
+
+    // Disposal cleanly unregisters all live dispatchers
+    wired.dispose()
+    const afterDispose = await executeOrchestrationMcpTool(
+      'tuff_tuffer_status',
+      {},
+      CALLER_SCOPE,
+      allAccessDispatcher,
+      new AbortController().signal
+    )
+    expect(afterDispose.isError).toBe(true)
+    expect(afterDispose.output).toContain('ORCHESTRATION_DISABLED')
   })
 
   it('wires domain tools and vault extensions into UnifiedToolCatalog with independent Secret Vault gating', async () => {

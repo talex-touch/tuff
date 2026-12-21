@@ -164,7 +164,9 @@ export function useVoiceInput(options: { remoteAsr?: () => RemoteAsrBridge | nul
                     if (res?.transcript && active.value)
                       transcript.value = res.transcript
                   })
-                  .catch(() => {})
+                  .catch((error) => {
+                    console.warn('[voice-input] remote ASR chunk transcription failed', error)
+                  })
               }
             }
             mr.start(remoteBridge ? 400 : 1000)
@@ -341,8 +343,11 @@ export function useVoiceInput(options: { remoteAsr?: () => RemoteAsrBridge | nul
     }
     if (engineKind.value === 'remote_asr') {
       const remoteBridge = options.remoteAsr?.() ?? null
-      if (remoteBridge && activeStreamId)
-        void remoteBridge.finish({ streamId: activeStreamId, locale: activeLocale }).catch(() => {})
+      if (remoteBridge && activeStreamId) {
+        void remoteBridge.finish({ streamId: activeStreamId, locale: activeLocale }).catch((error) => {
+          console.warn('[voice-input] remote ASR finish failed', error)
+        })
+      }
     }
     clearTimers()
 

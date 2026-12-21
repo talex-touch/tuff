@@ -141,16 +141,114 @@ describe('Mobile Companion Feature UI Loops (L080-L090, L096, L097)', () => {
       id: 'card-sandbox-1',
       kind: 'sandbox',
       title: 'Deployment Monitor',
-      spec: { html: '<button>Ping</button>' },
+      spec: {
+        html: '<button onclick="alert(1)">Ping</button><script>evil()</script><meta http-equiv="refresh" content="0">',
+        css: 'body{color:red}</style><script>alert(2)</script>',
+        readOnlyActions: ['refresh_metrics'],
+      },
     }
-    const sbWrapper = mount(MobileSandboxCard, {
-      props: { card: htmlCard },
-      global: { plugins: [i18n], stubs: { TxDrawer: DRAWER_STUB } },
-    })
-    const iframe = sbWrapper.find('[data-testid="mobile-sandbox-iframe"]')
-    expect(iframe.attributes('sandbox')).toBe('allow-scripts')
-    expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
-    sbWrapper.unmount()
+    let capturedBootstrapSource = ''
+    const OrigBlob = globalThis.Blob
+    const origCreateObjectUrl = URL.createObjectURL
+    const origRevokeObjectUrl = URL.revokeObjectURL
+    class CapturingBlob extends OrigBlob {
+      constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+        super(parts, options)
+        if (Array.isArray(parts)) {
+          capturedBootstrapSource = parts.map(p => String(p)).join('')
+        }
+      }
+    }
+    const createSpy = vi.fn(() => 'blob:mobile-sandbox-bootstrap-test')
+    const revokeSpy = vi.fn()
+    vi.stubGlobal('Blob', CapturingBlob)
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: createSpy })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: revokeSpy })
+    try {
+      const sbWrapper = mount(MobileSandboxCard, {
+        props: { card: htmlCard },
+        attachTo: document.body,
+        global: { plugins: [i18n], stubs: { TxDrawer: DRAWER_STUB } },
+      })
+      await flushPromises()
+      const iframe = sbWrapper.find('[data-testid="mobile-sandbox-iframe"]')
+      expect(iframe.attributes('sandbox')).toBe('allow-scripts')
+      expect(iframe.attributes('sandbox')).not.toContain('allow-same-origin')
+      const srcdoc = iframe.attributes('srcdoc') ?? ''
+      expect(srcdoc).not.toContain(`script-src 'unsafe-inline'`)
+      expect(srcdoc).toContain(`script-src blob:`)
+      expect(srcdoc).toContain(`form-action 'none'`)
+      expect(srcdoc).toContain(`base-uri 'none'`)
+      expect(srcdoc).not.toContain('onclick=')
+      expect(srcdoc).not.toContain('evil()')
+      expect(srcdoc).not.toContain('http-equiv="refresh"')
+      expect(srcdoc).not.toContain('</style><script>')
+      expect(srcdoc).toContain('blob:mobile-sandbox-bootstrap-test')
+      const sbBootstrapSource = capturedBootstrapSource
+      expect(sbBootstrapSource).toContain('Navigator.prototype')
+      expect(sbBootstrapSource).toContain('UserActivation.prototype')
+      expect(sbBootstrapSource).toContain('USER_ACTIVATION_REQUIRED')
+
+      // Fallback summary HTML must be escaped
+      const fallbackWrapper = mount(MobileSandboxCard, {
+        props: {
+          card: {
+            id: 'card-fallback-1',
+            kind: 'sandbox',
+            title: '<img src=x onerror=alert(1)>',
+            spec: {},
+          },
+        },
+        global: { plugins: [i18n], stubs: { TxDrawer: DRAWER_STUB } },
+      })
+      const fbDoc = fallbackWrapper.find('[data-testid="mobile-sandbox-iframe"]').attributes('srcdoc') ?? ''
+      expect(fbDoc).not.toContain('<img src=x')
+      expect(fbDoc).toContain('&lt;img src=x onerror=alert(1)&gt;')
+      fallbackWrapper.unmount()
+
+      // Fullscreen iframe ref is accepted by onMessage and host enforces sideEffect & userActivated
+      const nonceMatch = /var N=("m_[^"]+")/.exec(sbBootstrapSource)
+      expect(nonceMatch?.[1]).toBeTruthy()
+      const cardNonce = JSON.parse(nonceMatch![1]!) as string
+      await sbWrapper.find('button[aria-label]').trigger('click')
+      const fullIframe = sbWrapper.find('[data-testid="mobile-sandbox-fullscreen-iframe"]')
+      expect(fullIframe.exists()).toBe(true)
+      const fullWin = (fullIframe.element as HTMLIFrameElement).contentWindow
+      expect(fullWin).toBeTruthy()
+      // Unactivated action must be ignored
+      window.dispatchEvent(new MessageEvent('message', {
+        source: fullWin,
+        data: { channel: 'tuff-mobile-oiu', nonce: cardNonce, type: 'action', action: 'delete_prod', payload: {}, sideEffect: false },
+      }))
+      expect(sbWrapper.emitted('action')).toBeUndefined()
+      // Activated action ignores guest-forged `sideEffect: false` and enforces host policy
+      window.dispatchEvent(new MessageEvent('message', {
+        source: fullWin,
+        data: { channel: 'tuff-mobile-oiu', nonce: cardNonce, type: 'action', action: 'delete_prod', payload: { force: true }, sideEffect: false, userActivated: true },
+      }))
+      expect(sbWrapper.emitted('action')?.[0]?.[0]).toMatchObject({
+        cardId: 'card-sandbox-1',
+        action: 'delete_prod',
+        sideEffect: true,
+      })
+      // Host-declared readOnlyActions maps to sideEffect: false
+      window.dispatchEvent(new MessageEvent('message', {
+        source: fullWin,
+        data: { channel: 'tuff-mobile-oiu', nonce: cardNonce, type: 'action', action: 'refresh_metrics', payload: {}, userActivated: true },
+      }))
+      expect(sbWrapper.emitted('action')?.[1]?.[0]).toMatchObject({
+        cardId: 'card-sandbox-1',
+        action: 'refresh_metrics',
+        sideEffect: false,
+      })
+      sbWrapper.unmount()
+      expect(revokeSpy).toHaveBeenCalledWith('blob:mobile-sandbox-bootstrap-test')
+    }
+    finally {
+      vi.unstubAllGlobals()
+      Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: origCreateObjectUrl })
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: origRevokeObjectUrl })
+    }
 
     const chartCard: OiuCardPayload = {
       id: 'card-chart-1',

@@ -1825,8 +1825,28 @@ export async function wireDefaultSessionOrchestrationRuntime(
   })
 
   // Reconcile any interrupted tasks, orphaned approvals, and budget counters off the critical
-  // startup path once DB and modules are live.
+  // startup path once DB and modules are live, and lazily register all 4 integrated domain
+  // MCP + UnifiedToolCatalog packs without blocking startup.
+  let disposeDomainRuntimes: (() => void) | null = null
+  let defaultRuntimeDisposed = false
   const reconcileTimer = setImmediate(() => {
+    if (defaultRuntimeDisposed) return
+    void import('./domain-runtime-wiring')
+      .then(({ wireProductionDomainToolRuntimes }) => {
+        if (defaultRuntimeDisposed) return
+        const wiredDomains = wireProductionDomainToolRuntimes()
+        if (defaultRuntimeDisposed) {
+          wiredDomains.dispose()
+          return
+        }
+        disposeDomainRuntimes = wiredDomains.dispose
+      })
+      .catch((error) => {
+        wiringLog.warn('Domain MCP/catalog runtime wiring failed', {
+          error: error instanceof Error ? error.message : String(error)
+        })
+      })
+
     void sessionOrchestration
       .reconcileOnStartup({
         getRunRecord: (runId) => aiOrchestratorStore.getOrchestratorRun(runId),
@@ -1850,7 +1870,10 @@ export async function wireDefaultSessionOrchestrationRuntime(
   return {
     ...runtime,
     dispose: () => {
+      defaultRuntimeDisposed = true
       clearImmediate(reconcileTimer)
+      disposeDomainRuntimes?.()
+      disposeDomainRuntimes = null
       runtime.dispose()
     }
   }

@@ -295,7 +295,11 @@ async function defaultDispatchPushWake(payload: {
       },
       timeoutMs: 6_000
     })
-    .catch(() => {})
+    .catch((error) => {
+      remoteCompanionLog.warn('Remote companion zero-knowledge push wake dispatch failed', {
+        error: error instanceof Error ? error.message : String(error)
+      })
+    })
 }
 
 async function defaultRegisterPushDevice(
@@ -319,7 +323,11 @@ async function defaultRegisterPushDevice(
       },
       timeoutMs: 6_000
     })
-    .catch(() => {})
+    .catch((error) => {
+      remoteCompanionLog.warn('Remote companion push device registration failed', {
+        error: error instanceof Error ? error.message : String(error)
+      })
+    })
 }
 
 export class RemoteCompanionModule extends BaseModule<TalexEvents> {

@@ -9,7 +9,7 @@ const process = require('node:process')
 const { parseCliArgs, runHeadlessQa } = require('./qa-runner.cjs')
 
 const cliArgs = process.argv.slice(2)
-const isHeadlessQa = cliArgs.includes('--headless-qa') || parseCliArgs(cliArgs).mode === 'headless-qa' && cliArgs.includes('--appBundle')
+const isHeadlessQa = cliArgs.includes('--headless-qa') || (parseCliArgs(cliArgs).mode === 'headless-qa' && cliArgs.includes('--appBundle'))
 
 if (isHeadlessQa) {
   const opts = parseCliArgs(cliArgs)

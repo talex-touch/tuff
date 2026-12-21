@@ -168,6 +168,7 @@ export class CompanionRelayRoom {
     if (url.pathname === '/membership' && request.method === 'POST') return await this.registerMembership(request)
     if (url.pathname === '/revoke' && request.method === 'POST') return await this.revokeMembership(request)
     if (url.pathname === '/stats' && request.method === 'GET') {
+      this.hydrateHibernatedPeers()
       return Response.json({
         ok: true,
         hostConnected: this.hostPeer !== null,
@@ -256,6 +257,7 @@ export class CompanionRelayRoom {
 
   /** Cloudflare Durable Object WebSocket Hibernation hook. */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    this.hydrateHibernatedPeers()
     const peer = this.resolveHibernatedPeer(ws)
     if (!peer) {
       ws.close(1008, 'unknown peer')
@@ -266,14 +268,30 @@ export class CompanionRelayRoom {
 
   /** Cloudflare Durable Object WebSocket Hibernation close hook. */
   async webSocketClose(ws: WebSocket): Promise<void> {
+    this.hydrateHibernatedPeers()
     const peer = this.resolveHibernatedPeer(ws)
     if (peer) this.removePeer(peer)
   }
 
   /** Cloudflare Durable Object WebSocket Hibernation error hook. */
   async webSocketError(ws: WebSocket): Promise<void> {
+    this.hydrateHibernatedPeers()
     const peer = this.resolveHibernatedPeer(ws)
     if (peer) this.removePeer(peer)
+  }
+
+  /**
+   * Hydrates all live hibernated sockets tracked by DurableObjectState.getWebSockets()
+   * so forwarding, stats, and revocation never drop frames to peers that have not yet spoken
+   * since wakeup.
+   */
+  private hydrateHibernatedPeers(): void {
+    const getWebSockets = (this.state as unknown as { getWebSockets?: () => WebSocket[] })
+      ?.getWebSockets
+    if (typeof getWebSockets !== 'function') return
+    for (const sock of getWebSockets.call(this.state)) {
+      this.resolveHibernatedPeer(sock)
+    }
   }
 
   private resolveHibernatedPeer(ws: WebSocket): RoomPeer | null {
@@ -381,10 +399,19 @@ export class CompanionRelayRoom {
   }
 
   private async revokeMembership(request: Request): Promise<Response> {
+    this.hydrateHibernatedPeers()
     const body = (await request.json()) as { token?: unknown; deviceId?: unknown }
     let revoked = 0
     if (typeof body.token === 'string' && body.token) {
       if (this.tokens.delete(body.token)) revoked += 1
+      if (this.hostPeer?.token === body.token) {
+        try {
+          this.hostPeer.socket.close(1008, 'membership revoked')
+        } catch {
+          /* ignore */
+        }
+        this.hostPeer = null
+      }
       for (const [id, peer] of this.mobilePeers) {
         if (peer.token === body.token) {
           try {

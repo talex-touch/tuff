@@ -15,7 +15,7 @@ import { TxToolCallCard } from '@talex-touch/tuffex-ai/tool-call-card'
 import { TxVoiceClip } from '@talex-touch/tuffex-ai/voice-clip'
 import { TxWorkingIndicator } from '@talex-touch/tuffex-ai/working-indicator'
 import { hasNavigator } from '@talex-touch/utils/env'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import DelegationPill from '@/components/DelegationPill.vue'
@@ -215,6 +215,10 @@ function cancelLongPress(): void {
     longPressTimer = null
   }
 }
+
+onBeforeUnmount(() => {
+  cancelLongPress()
+})
 
 async function copyMessageText(msg: CompanionMessage): Promise<void> {
   if (hasNavigator() && navigator.clipboard?.writeText) {

@@ -512,7 +512,12 @@ export function attachDesktopLiveEventBridge(options: DesktopLiveEventBridgeOpti
                 }
               })
             })
-            .catch(() => {})
+            .catch((error) => {
+              options.onError?.(
+                'Failed to project worktree diff summary for companion stream',
+                error
+              )
+            })
         }
       } else if (message.status === 'error') {
         toolStatesByMessage.delete(messageId)

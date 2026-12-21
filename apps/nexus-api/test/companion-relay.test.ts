@@ -485,4 +485,93 @@ describe('POST /api/v1/companion/relay/renew & zero-knowledge push (L076, L084, 
       )
     ).rejects.toMatchObject({ statusCode: 400 })
   })
+
+  it('hydrates all hibernated sockets on wakeup before forwarding and closes live host socket on host token revocation (Pass 8)', async () => {
+    class HibernatingMockSocket {
+      readyState = 1
+      closedCode: number | null = null
+      closedReason: string | null = null
+      readonly sent: Array<string | ArrayBuffer> = []
+      private attachment: unknown = null
+
+      serializeAttachment(val: unknown): void {
+        this.attachment = val
+      }
+      deserializeAttachment(): unknown {
+        return this.attachment
+      }
+      send(data: string | ArrayBuffer): void {
+        this.sent.push(data)
+      }
+      close(code = 1000, reason = ''): void {
+        this.closedCode = code
+        this.closedReason = reason
+        this.readyState = 3
+      }
+    }
+
+    const acceptedSockets: HibernatingMockSocket[] = []
+    const hostWs = new HibernatingMockSocket()
+    const mobileWs = new HibernatingMockSocket()
+    hostWs.serializeAttachment({ peerId: 'host', role: 'host', token: 'host-hiber-token-123456' })
+    mobileWs.serializeAttachment({
+      peerId: 'dev-hiber-1',
+      role: 'mobile',
+      token: 'mobile-hiber-token-123456'
+    })
+    acceptedSockets.push(hostWs, mobileWs)
+
+    // Fresh DO instance simulating wakeup from hibernation (in-memory hostPeer & mobilePeers start empty)
+    const state = {
+      acceptWebSocket: (ws: HibernatingMockSocket) => acceptedSockets.push(ws),
+      getWebSockets: () => acceptedSockets.filter((s) => s.readyState === 1)
+    }
+    vi.stubGlobal('WebSocket', { OPEN: 1 })
+    const room = new CompanionRelayRoom(state as never, {})
+
+    // Register host membership so revokeMembership counts it as active
+    await room.fetch(
+      new Request('https://companion-relay/membership', {
+        method: 'POST',
+        body: JSON.stringify({
+          token: 'host-hiber-token-123456',
+          role: 'host',
+          expiresAt: Date.now() + 60_000
+        })
+      })
+    )
+
+    // Mobile speaks FIRST after hibernation wakeup -> host must ALSO be hydrated so frame is NOT dropped
+    await room.webSocketMessage(
+      mobileWs as unknown as WebSocket,
+      '{"v":1,"iv":"aa","ct":"bb","seq":1,"sender":"mobile"}'
+    )
+    expect(hostWs.sent).toEqual(['{"v":1,"iv":"aa","ct":"bb","seq":1,"sender":"mobile"}'])
+
+    // Stats endpoint also reflects hydrated peers
+    const statsRes = await room.fetch(new Request('https://companion-relay/stats'))
+    expect(await statsRes.json()).toMatchObject({
+      ok: true,
+      hostConnected: true,
+      mobileCount: 1
+    })
+
+    // Revoking host token must close and clear the live host WebSocket immediately
+    const revokeRes = await room.fetch(
+      new Request('https://companion-relay/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ token: 'host-hiber-token-123456' })
+      })
+    )
+    expect(await revokeRes.json()).toMatchObject({ ok: true, revoked: 1 })
+    expect(hostWs.closedCode).toBe(1008)
+    expect(hostWs.closedReason).toBe('membership revoked')
+
+    const statsAfter = await room.fetch(new Request('https://companion-relay/stats'))
+    expect(await statsAfter.json()).toMatchObject({
+      ok: true,
+      hostConnected: false,
+      mobileCount: 1
+    })
+  })
 })

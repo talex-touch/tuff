@@ -153,7 +153,7 @@ const CUSTOM_CSS_FORBIDDEN_PATTERNS: ReadonlyArray<{ label: string; pattern: Reg
  */
 function normalizeCssForInspection(rawCss: string): string {
   const withoutComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '')
-  return withoutComments.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+  const hexDecoded = withoutComments.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
     const code = Number.parseInt(hex, 16)
     if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return ''
     try {
@@ -162,6 +162,8 @@ function normalizeCssForInspection(rawCss: string): string {
       return ''
     }
   })
+  // CSS Level 3 non-hex escape sequences (e.g. `@\import`, `u\rl(https://...)`)
+  return hexDecoded.replace(/\\([^\da-fA-F\r\n])/g, '$1')
 }
 
 /**

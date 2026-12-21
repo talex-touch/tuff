@@ -43,6 +43,7 @@ type PermissionDeniedError = Error & {
 export const HOST_ONLY_CHANNEL_PREFIXES: readonly string[] = Object.freeze([
   'secret-vault:',
   'session-orchestration:',
+  'remote-companion:',
   'browser:',
   'browser-connection:',
   'launcher-widgets:',

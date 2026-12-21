@@ -166,8 +166,11 @@ export async function executeVaultHttpRequest(
   }
 
   let requestBody: string | undefined
+  let bodyHasSecret = false
   if (typeof input.body === 'string') {
-    requestBody = substitutePlaceholders(input.body, resolvedByAlias).value
+    const bodyResult = substitutePlaceholders(input.body, resolvedByAlias)
+    requestBody = bodyResult.value
+    bodyHasSecret = bodyResult.substituted
   }
 
   const timeoutMs = Math.min(
@@ -237,7 +240,24 @@ export async function executeVaultHttpRequest(
     }
 
     const nextUrl = assertSafeTargetUrl(new URL(location, currentUrl).toString())
+    const willDropBodyOnRedirect =
+      response.status === 303 ||
+      ((response.status === 301 || response.status === 302) && currentMethod === 'POST')
+
     if (nextUrl.origin !== currentUrl.origin) {
+      // Cross-origin redirect: strictly block forwarding any secret-bearing request body (e.g. 307/308)
+      if (
+        bodyHasSecret &&
+        currentBody !== undefined &&
+        !willDropBodyOnRedirect &&
+        currentMethod !== 'GET' &&
+        currentMethod !== 'HEAD'
+      ) {
+        throw new SecretVaultError(
+          SecretVaultErrorCode.InvalidInput,
+          'Cross-origin redirect blocked because request body contains substituted vault secrets'
+        )
+      }
       // Cross-origin redirect: strictly strip auth & any header that received a vault secret!
       for (const headerName of Array.from(requestHeaders.keys())) {
         const lower = headerName.toLowerCase()
@@ -247,10 +267,7 @@ export async function executeVaultHttpRequest(
         }
       }
     }
-    if (
-      response.status === 303 ||
-      ((response.status === 301 || response.status === 302) && currentMethod === 'POST')
-    ) {
+    if (willDropBodyOnRedirect) {
       currentMethod = 'GET'
       currentBody = undefined
     }

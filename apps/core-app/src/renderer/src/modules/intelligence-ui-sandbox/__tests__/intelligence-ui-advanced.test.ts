@@ -14,6 +14,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import {
   applyIncrementalHtmlPatch,
   buildDivisionBoxDetachUrl,
+  buildIncrementalStreamingShellSrcdoc,
   buildSandboxGuestBootstrapScript,
   buildSplitDiffRows,
   CoreBoxAiWidgetPinStore,
@@ -429,7 +430,8 @@ describe('L033: userActivation gate, burst tripwire, and full form inline event 
       declaredActionIds: ['refresh_status'],
       enforceUserActivation: true
     })
-    expect(script).toContain('navigator.userActivation')
+    expect(script).toContain('Navigator.prototype')
+    expect(script).toContain("'userActivation'")
     expect(script).toContain('requireUserActivation')
     expect(script).toContain('invokeAction')
     expect(script).toContain('data-tuff-input-fn')
@@ -744,5 +746,49 @@ describe('L047 + L048 + L049: Split Diff, 20-card Pool Coordinator & Incremental
       rightText: 'const b = 3',
       rightKind: 'added'
     })
+  })
+
+  it('Pass 3 security: snapshots native userActivation getters, gates tuffUI.copy, and sanitizes streaming shell initialBody', () => {
+    const bootstrap = buildSandboxGuestBootstrapScript({
+      nonce: 'nonce-sec-1',
+      initialTheme: { appearance: 'dark', reducedMotion: false, vars: {} },
+      hasUserScript: true,
+      declaredActionIds: ['run_audit'],
+      enforceUserActivation: true
+    })
+
+    // Bootstrap snapshots native Navigator.prototype.userActivation + UserActivation.prototype.isActive + Function.prototype.call
+    expect(bootstrap).toContain(
+      "Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation')"
+    )
+    expect(bootstrap).toContain(
+      "Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive')"
+    )
+    expect(bootstrap).toContain('Function.prototype.call')
+    // tuffUI.copy enforces requireUserActivation('copy')
+    expect(bootstrap).toContain("requireUserActivation('copy')")
+
+    // Streaming shell strips dangerous tags & inline handlers from initialBody before first patchHtml
+    const partialState = parsePartialSandboxUiArgs(
+      JSON.stringify({
+        title: 'Safe Stream',
+        css: '.a { color: inherit; }',
+        html: '<div>Hello</div><meta http-equiv="refresh" content="0;url=https://evil.example"><iframe src="https://evil.example"></iframe><object data="x"></object><embed src="y"><base href="https://evil.example"><form action="https://evil.example"><button onclick="steal()">Go</button></form>'
+      }),
+      { generating: true }
+    )
+    const shell = buildIncrementalStreamingShellSrcdoc(
+      partialState,
+      { appearance: 'dark', reducedMotion: false, vars: {} },
+      'blob:morph-test'
+    )
+    expect(shell).toContain('<div>Hello</div>')
+    expect(shell).not.toContain('http-equiv="refresh"')
+    expect(shell).not.toContain('<iframe')
+    expect(shell).not.toContain('<object')
+    expect(shell).not.toContain('<embed')
+    expect(shell).not.toContain('<base')
+    expect(shell).not.toContain('<form')
+    expect(shell).not.toContain('onclick=')
   })
 })

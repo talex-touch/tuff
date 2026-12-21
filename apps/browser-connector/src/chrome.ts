@@ -444,9 +444,9 @@ const SENSITIVE_QUERY_KEYS = new Set([
 const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
   /(?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic|token|digest)\s+[^\s;,]+/gi,
   /(?:set-)?cookie\s*[:=]\s*[^\r\n]+/gi,
-  /\bbearer\s+[a-z0-9._~+/-]{8,}=*/gi,
+  /\bbearer\s+[\w.~+/-]{8,}=*/gi,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[a-z0-9]{16,}\b/gi,
-  /\bsk-[a-z0-9_-]{16,}\b/gi,
+  /\bsk-[\w-]{16,}\b/gi,
 ]
 
 export function sanitizeQaUrl(rawUrl: string): { url: string, redacted: number } {
@@ -471,7 +471,7 @@ export function sanitizeQaUrl(rawUrl: string): { url: string, redacted: number }
 }
 
 export function sanitizeQaText(value: string, maxLength: number): { text: string, redacted: number } {
-  let result = value.replace(/\u0000/g, '')
+  let result = value.split('\0').join('')
   let redacted = 0
   for (const pattern of SENSITIVE_TEXT_PATTERNS) {
     result = result.replace(pattern, () => {

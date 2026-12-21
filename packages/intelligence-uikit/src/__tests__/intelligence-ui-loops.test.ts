@@ -344,6 +344,15 @@ describe('l047: TxAiToolChart semantic tokens + CSV/PNG export and TxAiToolForm 
         },
         motion: 'none',
       },
+      global: {
+        stubs: {
+          Teleport: true,
+          TxFlipOverlay: {
+            props: ['modelValue'],
+            template: '<div v-if="modelValue"><slot :close="() => {}" /></div>',
+          },
+        },
+      },
     })
     await nextTick()
 
@@ -354,6 +363,7 @@ describe('l047: TxAiToolChart semantic tokens + CSV/PNG export and TxAiToolForm 
     expect(exported).toHaveLength(1)
     expect(exported?.[0]?.[0]?.filename).toBe('sales.csv')
     expect(exported?.[0]?.[0]?.csv).toContain('Q1,100')
+    wrapper.unmount()
   })
 
   it('supports date, slider, radio, and multiselect fields in TxAiToolForm alongside original 5 types', async () => {
@@ -391,5 +401,6 @@ describe('l047: TxAiToolChart semantic tokens + CSV/PNG export and TxAiToolForm 
       channel: 'stable',
       targets: 'mac,linux',
     })
+    wrapper.unmount()
   })
 })

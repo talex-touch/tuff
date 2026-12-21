@@ -60,11 +60,32 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
     }
   }
   var activeGestureDepth = 0;
+  var nativeFnCall = Function.prototype.call;
+  var nativeNavActivationDesc = (typeof Navigator !== 'undefined' && Navigator.prototype)
+    ? Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation')
+    : null;
+  var nativeNavActivationGetter = nativeNavActivationDesc && typeof nativeNavActivationDesc.get === 'function'
+    ? nativeNavActivationDesc.get
+    : null;
+  var nativeUserActivationDesc = (typeof UserActivation !== 'undefined' && UserActivation.prototype)
+    ? Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive')
+    : null;
+  var nativeUserActivationIsActiveGetter = nativeUserActivationDesc && typeof nativeUserActivationDesc.get === 'function'
+    ? nativeUserActivationDesc.get
+    : null;
 
   function hasTransientUserActivation() {
     if (activeGestureDepth > 0) return true;
-    if (typeof navigator !== 'undefined' && navigator.userActivation) {
-      return navigator.userActivation.isActive === true;
+    try {
+      if (typeof navigator !== 'undefined' && nativeNavActivationGetter) {
+        var ua = nativeFnCall.call(nativeNavActivationGetter, navigator);
+        if (ua && nativeUserActivationIsActiveGetter) {
+          return nativeFnCall.call(nativeUserActivationIsActiveGetter, ua) === true;
+        }
+        return Boolean(ua && ua.isActive === true);
+      }
+    } catch (_) {
+      return false;
     }
     return false;
   }
@@ -424,6 +445,9 @@ export function buildSandboxGuestBootstrapScript(options: SandboxGuestBootstrapO
       return Promise.resolve({ ok: true });
     },
     copy: function (text) {
+      if (!requireUserActivation('copy')) {
+        return Promise.resolve({ ok: false, error: 'copy requires explicit user activation.' });
+      }
       var value = typeof text === 'string' ? text : String(text == null ? '' : text);
       post('copy', { text: value });
       return Promise.resolve({ ok: true });

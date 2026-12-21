@@ -373,8 +373,23 @@ export function buildSandboxDomMorphScript(nonce: string): string {
     }
   });
 
+  var initialRoot = document.getElementById('tuff-streaming-root');
+  if (initialRoot) {
+    sanitize(initialRoot);
+  }
   window.parent.postMessage({ channel: CFG.channel, nonce: CFG.nonce, type: 'streamShellReady' }, '*');
 })();`
+}
+
+function sanitizeStreamingInitialHtml(rawHtml: string): string {
+  return rawHtml
+    .replace(/<(script|iframe|object|embed|style|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<\/?(script|iframe|object|embed|meta|base|link|style|form)\b[^>]*>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\b(?:href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi,
+      ''
+    )
 }
 
 export interface CreatedIncrementalStreamingShell {
@@ -396,9 +411,7 @@ export function buildIncrementalStreamingShellSrcdoc(
   const title = escapeHtmlText(state.title?.trim() || 'Tuff Intelligence UI')
   const baseCss = escapeStyleClose(buildFramelessBaseStylesheet(theme, { streamingPreview: true }))
   const userCss = state.css ? escapeStyleClose(neutralizeViewportHeightCss(state.css).css) : ''
-  const initialBody = (state.previewHtml ?? '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<\/?script\b[^>]*>/gi, '')
+  const initialBody = sanitizeStreamingInitialHtml(state.previewHtml ?? '')
 
   return [
     '<!doctype html>',

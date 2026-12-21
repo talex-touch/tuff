@@ -1,18 +1,19 @@
 'use strict'
 
+const { Buffer } = require('node:buffer')
 const fs = require('node:fs')
 const path = require('node:path')
 const process = require('node:process')
 const zlib = require('node:zlib')
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256)
   for (let i = 0; i < 256; i += 1) {
     let c = i
     for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      c = (c & 1) !== 0 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1
     }
     table[i] = c >>> 0
   }
@@ -20,11 +21,11 @@ const CRC32_TABLE = (() => {
 })()
 
 function crc32(buffer) {
-  let c = 0xffffffff
+  let c = 0xFFFFFFFF
   for (let i = 0; i < buffer.length; i += 1) {
-    c = CRC32_TABLE[(c ^ buffer[i]) & 0xff] ^ (c >>> 8)
+    c = CRC32_TABLE[(c ^ buffer[i]) & 0xFF] ^ (c >>> 8)
   }
-  return (c ^ 0xffffffff) >>> 0
+  return (c ^ 0xFFFFFFFF) >>> 0
 }
 
 function makePngChunk(type, data) {
@@ -80,8 +81,10 @@ function paethPredictor(a, b, c) {
   const pa = Math.abs(p - a)
   const pb = Math.abs(p - b)
   const pc = Math.abs(p - c)
-  if (pa <= pb && pa <= pc) return a
-  if (pb <= pc) return b
+  if (pa <= pb && pa <= pc)
+    return a
+  if (pb <= pc)
+    return b
   return c
 }
 
@@ -118,16 +121,19 @@ function decodePngToRgba(pngBuffer) {
       throw new Error(`PNG_CRC_MISMATCH:${type}`)
     }
     if (type === 'IHDR') {
-      if (length !== 13) throw new Error('PNG_INVALID_IHDR')
+      if (length !== 13)
+        throw new Error('PNG_INVALID_IHDR')
       width = data.readUInt32BE(0)
       height = data.readUInt32BE(4)
       bitDepth = data[8]
       colorType = data[9]
       interlace = data[12]
       sawIhdr = true
-    } else if (type === 'IDAT') {
+    }
+    else if (type === 'IDAT') {
       idatChunks.push(data)
-    } else if (type === 'IEND') {
+    }
+    else if (type === 'IEND') {
       sawIend = true
       break
     }
@@ -159,11 +165,16 @@ function decodePngToRgba(pngBuffer) {
       const up = y > 0 ? unfiltered[dstRow - stride + x] : 0
       const upLeft = y > 0 && x >= bpp ? unfiltered[dstRow - stride + x - bpp] : 0
       let val = rawByte
-      if (filterType === 1) val = (rawByte + left) & 0xff
-      else if (filterType === 2) val = (rawByte + up) & 0xff
-      else if (filterType === 3) val = (rawByte + ((left + up) >> 1)) & 0xff
-      else if (filterType === 4) val = (rawByte + paethPredictor(left, up, upLeft)) & 0xff
-      else if (filterType !== 0) throw new Error(`PNG_INVALID_FILTER:${filterType}`)
+      if (filterType === 1)
+        val = (rawByte + left) & 0xFF
+      else if (filterType === 2)
+        val = (rawByte + up) & 0xFF
+      else if (filterType === 3)
+        val = (rawByte + ((left + up) >> 1)) & 0xFF
+      else if (filterType === 4)
+        val = (rawByte + paethPredictor(left, up, upLeft)) & 0xFF
+      else if (filterType !== 0)
+        throw new Error(`PNG_INVALID_FILTER:${filterType}`)
       unfiltered[dstRow + x] = val
     }
   }
@@ -171,7 +182,8 @@ function decodePngToRgba(pngBuffer) {
   const rgba = new Uint8Array(width * height * 4)
   if (colorType === 6) {
     rgba.set(unfiltered)
-  } else {
+  }
+  else {
     for (let i = 0, j = 0; i < unfiltered.length; i += 3, j += 4) {
       rgba[j] = unfiltered[i]
       rgba[j + 1] = unfiltered[i + 1]
@@ -219,27 +231,31 @@ function generateSdfRoundedCardPng(options = {}) {
         rgba[idx + 1] = 44
         rgba[idx + 2] = 56
         rgba[idx + 3] = 255
-      } else if (sdf <= 0) {
+      }
+      else if (sdf <= 0) {
         // Border ring
         rgba[idx] = 92
         rgba[idx + 1] = 164
         rgba[idx + 2] = 255
         rgba[idx + 3] = 255
-      } else if (sdf < 1.5) {
+      }
+      else if (sdf < 1.5) {
         // Smooth SDF anti-aliased edge
         const coverage = Math.max(0, Math.min(1, 1 - sdf / 1.5))
         rgba[idx] = 92
         rgba[idx + 1] = 164
         rgba[idx + 2] = 255
         rgba[idx + 3] = Math.round(coverage * 255)
-      } else if (sdf < shadowMargin - 1) {
+      }
+      else if (sdf < shadowMargin - 1) {
         // Soft drop shadow halo
         const shadowAlpha = Math.max(0, Math.min(1, 1 - sdf / (shadowMargin - 1))) * 0.35
         rgba[idx] = 0
         rgba[idx + 1] = 0
         rgba[idx + 2] = 0
         rgba[idx + 3] = Math.round(shadowAlpha * 255)
-      } else {
+      }
+      else {
         // Fully transparent outer corner / margin
         rgba[idx] = 0
         rgba[idx + 1] = 0
@@ -366,7 +382,8 @@ function comparePngBuffers(actualPng, goldenPng, options = {}) {
     const da = Math.abs(actual.rgba[idx + 3] - golden.rgba[idx + 3])
     const pixelMax = Math.max(dr, dg, db, da)
     absErrorSum += dr + dg + db + da
-    if (pixelMax > maxChannelDelta) maxChannelDelta = pixelMax
+    if (pixelMax > maxChannelDelta)
+      maxChannelDelta = pixelMax
 
     if (pixelMax > channelTolerance) {
       mismatchedPixels += 1
@@ -374,7 +391,8 @@ function comparePngBuffers(actualPng, goldenPng, options = {}) {
       diffRgba[idx + 1] = 0
       diffRgba[idx + 2] = 128
       diffRgba[idx + 3] = 255
-    } else {
+    }
+    else {
       diffRgba[idx] = Math.round(actual.rgba[idx] * 0.25)
       diffRgba[idx + 1] = Math.round(actual.rgba[idx + 1] * 0.25)
       diffRgba[idx + 2] = Math.round(actual.rgba[idx + 2] * 0.25)
@@ -433,7 +451,8 @@ function evaluateOcrRecall(expectedTokens, recognizedText, minRecall = 0.95) {
   const matchedTokens = []
   const missingTokens = []
   for (const token of normalizedExpected) {
-    if (normalizedRecognized.includes(token)) matchedTokens.push(token)
+    if (normalizedRecognized.includes(token))
+      matchedTokens.push(token)
     else missingTokens.push(token)
   }
   const recall = matchedTokens.length / normalizedExpected.length
@@ -453,8 +472,8 @@ function evaluateOcrRecall(expectedTokens, recognizedText, minRecall = 0.95) {
 
 function resolvePackagedNativePaths(appBundlePath) {
   const resolved = path.resolve(appBundlePath)
-  const resourcesRoot =
-    process.platform === 'darwin' && resolved.endsWith('.app')
+  const resourcesRoot
+    = process.platform === 'darwin' && resolved.endsWith('.app')
       ? path.join(resolved, 'Contents', 'Resources')
       : path.join(resolved, 'resources')
   const unpackedNativeDir = path.join(
@@ -543,10 +562,12 @@ async function runHeadlessQa(options = {}) {
   if (ocrAddon && typeof ocrAddon.recognize === 'function') {
     const ocrRes = await Promise.resolve(ocrAddon.recognize(composedPng))
     ocrText = typeof ocrRes === 'string' ? ocrRes : String(ocrRes?.text ?? '')
-  } else if (typeof options.ocrRecognize === 'function') {
+  }
+  else if (typeof options.ocrRecognize === 'function') {
     ocrText = await Promise.resolve(options.ocrRecognize(composedPng))
-  } else {
-    throw new Error('OCR_RECOGNIZER_REQUIRED: packaged tuff_native_ocr.node or ocrRecognize callback required')
+  }
+  else {
+    throw new TypeError('OCR_RECOGNIZER_REQUIRED: packaged tuff_native_ocr.node or ocrRecognize callback required')
   }
   const ocrRecall = evaluateOcrRecall(expectedOcrTokens, ocrText, minOcrRecall)
 
@@ -623,14 +644,22 @@ function parseCliArgs(argv) {
   }
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
-    if (token === '--headless-qa') opts.mode = 'headless-qa'
-    else if (token === '--mode' && argv[i + 1]) opts.mode = argv[++i]
-    else if (token === '--appBundle' && argv[i + 1]) opts.appBundle = argv[++i]
-    else if (token === '--golden' && argv[i + 1]) opts.goldenPath = argv[++i]
-    else if (token === '--diffOut' && argv[i + 1]) opts.diffOut = argv[++i]
-    else if (token === '--out' && argv[i + 1]) opts.out = argv[++i]
-    else if (token === '--buildSha' && argv[i + 1]) opts.buildSha = argv[++i]
-    else if (token === '--minOcrRecall' && argv[i + 1]) opts.minOcrRecall = Number(argv[++i])
+    if (token === '--headless-qa')
+      opts.mode = 'headless-qa'
+    else if (token === '--mode' && argv[i + 1])
+      opts.mode = argv[++i]
+    else if (token === '--appBundle' && argv[i + 1])
+      opts.appBundle = argv[++i]
+    else if (token === '--golden' && argv[i + 1])
+      opts.goldenPath = argv[++i]
+    else if (token === '--diffOut' && argv[i + 1])
+      opts.diffOut = argv[++i]
+    else if (token === '--out' && argv[i + 1])
+      opts.out = argv[++i]
+    else if (token === '--buildSha' && argv[i + 1])
+      opts.buildSha = argv[++i]
+    else if (token === '--minOcrRecall' && argv[i + 1])
+      opts.minOcrRecall = Number(argv[++i])
   }
   return opts
 }
@@ -640,7 +669,8 @@ if (require.main === module) {
   runHeadlessQa(opts)
     .then((report) => {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
-      if (!report.passed) process.exitCode = 1
+      if (!report.passed)
+        process.exitCode = 1
     })
     .catch((error) => {
       process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

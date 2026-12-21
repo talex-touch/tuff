@@ -441,13 +441,17 @@ export async function startNativeSpeechRecognition(
     void plugin.start({ language: locale, partialResults: true, popup: false }).then((res) => {
       if (!disposed && Array.isArray(res?.matches) && typeof res.matches[0] === 'string')
         onPartial(res.matches[0])
-    }).catch(() => {})
+    }).catch((error) => {
+      console.warn('[native-bridge] speech recognition start failed', error)
+    })
     return {
       async stop() {
         disposed = true
         listenerRemove?.()
         listenerRemove = null
-        await plugin.stop?.().catch(() => {})
+        await plugin.stop?.().catch((error) => {
+          console.warn('[native-bridge] speech recognition stop failed', error)
+        })
       },
     }
   }

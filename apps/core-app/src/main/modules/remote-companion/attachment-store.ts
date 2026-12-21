@@ -3,6 +3,9 @@ import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { Buffer } from 'node:buffer'
+import { createLogger } from '../../utils/logger'
+
+const attachmentLog = createLogger('RemoteCompanion:AttachmentStore')
 
 export const COMPANION_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 export const COMPANION_FILE_MAX_BYTES = 50 * 1024 * 1024
@@ -225,7 +228,13 @@ export class CompanionAttachmentStore {
   async dispose(): Promise<void> {
     this.pending.clear()
     for (const record of this.committed.values()) {
-      await unlink(record.filePath).catch(() => {})
+      await unlink(record.filePath).catch((error: NodeJS.ErrnoException) => {
+        if (error?.code !== 'ENOENT') {
+          attachmentLog.warn('Failed to unlink staged attachment on dispose', {
+            meta: { code: error?.code ?? 'UNKNOWN' }
+          })
+        }
+      })
     }
     this.committed.clear()
   }
@@ -243,7 +252,15 @@ export class CompanionAttachmentStore {
       if (!oldestKey) break
       const oldest = this.committed.get(oldestKey)
       this.committed.delete(oldestKey)
-      if (oldest) await unlink(oldest.filePath).catch(() => {})
+      if (oldest) {
+        await unlink(oldest.filePath).catch((error: NodeJS.ErrnoException) => {
+          if (error?.code !== 'ENOENT') {
+            attachmentLog.warn('Failed to unlink evicted staged attachment', {
+              meta: { code: error?.code ?? 'UNKNOWN' }
+            })
+          }
+        })
+      }
     }
   }
 }

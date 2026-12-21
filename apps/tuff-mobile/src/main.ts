@@ -59,6 +59,8 @@ if (import.meta.env.PROD && hasWindow() && hasNavigator() && 'serviceWorker' in 
           })
         })
       })
-      .catch(() => {})
+      .catch((error) => {
+        console.warn('[tuff-mobile] service worker registration failed', error)
+      })
   })
 }

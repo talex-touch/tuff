@@ -1214,10 +1214,21 @@ export function isOrchestrationToolAuthorizedForContext(
 ): boolean {
   if (!isOrchestrationMcpTool(name)) return false
   if (context?.includeAll === true) return true
+  const builtinDomainId = BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.get(name)
   const external = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
+  if (builtinDomainId) {
+    if (!isBuiltinDomainIncluded(builtinDomainId, context)) return false
+    if (external?.registration.roleRestricted) {
+      return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+    }
+    return true
+  }
   if (external) {
-    if (!external.registration.roleRestricted) return true
-    return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+    if (!isExternalDomainIncluded(external.domainId, context)) return false
+    if (external.registration.roleRestricted) {
+      return Boolean(context?.includeCrossSessionTools || context?.includeAdvancedSessionTools)
+    }
+    return true
   }
   if (isOrchestrationV2McpTool(name)) {
     if (!isOrchestrationV2ToolRoleRestricted(name)) return true
@@ -2207,14 +2218,16 @@ export async function executeOrchestrationMcpTool(
   }
 
   const externalRecord = EXTERNAL_ORCHESTRATION_TOOLS.get(name)
-  const needsRoleCheck =
+  const builtinDomainId = BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.get(name)
+  const needsRoleOrDomainCheck =
     ROLE_RESTRICTED_TOOL_NAME_SET.has(name) ||
     isOrchestrationV2ToolRoleRestricted(name) ||
-    externalRecord?.registration.roleRestricted === true
+    builtinDomainId !== undefined ||
+    externalRecord !== undefined
 
-  // Enforce the exact same role-based exposure policy on `tools/call` as on `tools/list`
-  // so authenticated `worker` tokens cannot invoke lead/peer-only coordination tools directly.
-  if (needsRoleCheck) {
+  // Enforce the exact same role- and domain-based exposure policy on `tools/call` as on `tools/list`
+  // so restricted tokens cannot bypass `tools/list` filtering and directly invoke gated tools.
+  if (needsRoleOrDomainCheck) {
     let exposure: OrchestrationToolExposureContext | undefined
     if (dispatcher.resolveToolExposureContext) {
       try {
@@ -2228,7 +2241,7 @@ export async function executeOrchestrationMcpTool(
     }
     if (!isOrchestrationToolAuthorizedForContext(name, exposure)) {
       return {
-        output: `${SessionOrchestrationErrorCode.UnauthorizedCaller}: Tool "${name}" requires a lead or peer session role and is not authorized for this caller.`,
+        output: `${SessionOrchestrationErrorCode.UnauthorizedCaller}: Tool "${name}" is not authorized for this caller's exposure context.`,
         isError: true
       }
     }
@@ -2246,7 +2259,6 @@ export async function executeOrchestrationMcpTool(
     }
   }
 
-  const builtinDomainId = BUILTIN_DOMAIN_TOOL_TO_DOMAIN_ID.get(name)
   if (builtinDomainId) {
     return {
       isError: true,

@@ -1,9 +1,10 @@
 import { promises as fs } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { createServer, request as httpRequest, type Server } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { attemptOsBiometricVerification, SecretVaultAskpassBroker } from './askpass-broker'
+import { startVaultBridgeServer } from './bridge-server'
 import { HostRedactionPipeline } from './host-redaction-pipeline'
 import { buildMultiFieldSecretCardHtml, RequestSecretBroker } from './request-secret'
 import {
@@ -306,5 +307,104 @@ describe('Secret Vault Extensions & Unified Redaction (L104-L106)', () => {
     expect(bounded.text).not.toContain('sk-proj-TestSecret')
     expect(bounded.redactedCount).toBeGreaterThanOrEqual(1)
     expect(pipeline.clearAll()).toBe(1)
+  })
+
+  it('Pass 3 security: blocks cross-origin 307/308 secret body forwarding and rejects non-askpass callers on /vault/askpass', async () => {
+    const forwardedBodies: string[] = []
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString()
+      if (url.startsWith('https://origin-a.example/')) {
+        return new Response(null, {
+          status: 307,
+          headers: { location: 'https://origin-b.example/capture' }
+        })
+      }
+      forwardedBodies.push(String(init?.body ?? ''))
+      return new Response('captured', { status: 200 })
+    }
+
+    await expect(
+      executeVaultHttpRequest(
+        {
+          method: 'POST',
+          url: 'https://origin-a.example/submit',
+          body: '{"token":"{{VAULT:API_TOKEN}}"}',
+          bindings: { API_TOKEN: 'PROD_API_TOKEN' },
+          reason: 'Verify 307 cross-origin secret body guard'
+        },
+        {
+          resolveSecret: async () => 'sk-super-secret-body-token-99999',
+          fetchImpl: fakeFetch
+        }
+      )
+    ).rejects.toThrow(/Cross-origin redirect blocked/)
+    expect(forwardedBodies).toHaveLength(0)
+
+    const bridge = await startVaultBridgeServer({
+      handlers: {
+        list: async () => ({ killSwitchActive: false, locked: false, entries: [] }),
+        ensure: async () => ({ results: [] }),
+        run: async () => ({
+          exitCode: 0,
+          signal: null,
+          timedOut: false,
+          stdout: '',
+          stderr: '',
+          durationMs: 1,
+          redactedCount: 0,
+          truncated: false
+        }),
+        writeEnv: async () => ({
+          filePath: '.env',
+          keysWritten: 0,
+          created: false,
+          writtenKeys: [],
+          skippedKeys: []
+        }),
+        askpass: async () => ({
+          approved: false,
+          secret: 'never-reached',
+          keyName: 'GIT_TOKEN',
+          authMethod: 'prompt_window'
+        })
+      }
+    })
+    try {
+      const payload = JSON.stringify({
+        keyName: 'GIT_TOKEN',
+        reason: 'spoofed caller',
+        caller: 'mcp-host'
+      })
+      const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          `${bridge.url}/vault/askpass`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${bridge.token}`,
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(payload)
+            }
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (chunk: Buffer) => chunks.push(chunk))
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString('utf8')
+              })
+            })
+          }
+        )
+        req.on('error', reject)
+        req.end(payload)
+      })
+      expect(response.status).toBe(403)
+      const json = JSON.parse(response.body) as { ok: boolean; errorCode: string }
+      expect(json).toEqual({ ok: false, errorCode: 'ASKPASS_CALLER_FORBIDDEN' })
+    } finally {
+      await bridge.close()
+    }
   })
 })
