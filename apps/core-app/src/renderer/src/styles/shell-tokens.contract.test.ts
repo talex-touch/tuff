@@ -339,11 +339,11 @@ describe('WCAG 2.1 AA (>= 4.5:1) contrast contracts across all four theme ramps'
   }
 })
 
-describe('TDS default solid surface, opt-in Refraction material & 36 Core Primitives integrity', () => {
-  it('pins default surface mode to solid and default refraction renderer to css in TxBaseSurface.vue', () => {
-    expect(catalog.materials.defaultSurface).toBe('solid')
+describe('TDS default Refraction surface & 36 Core Primitives integrity', () => {
+  it('pins default surface mode to refraction and default refraction renderer to css in TxBaseSurface.vue', () => {
+    expect(catalog.materials.defaultSurface).toBe('refraction')
     expect(catalog.materials.refraction.rendererDefault).toBe('css')
-    expect(baseSurfaceSource).toMatch(/mode:\s*'solid'/)
+    expect(baseSurfaceSource).toMatch(/mode:\s*'refraction'/)
     expect(baseSurfaceSource).toMatch(/refractionRenderer:\s*'css'/)
   })
 

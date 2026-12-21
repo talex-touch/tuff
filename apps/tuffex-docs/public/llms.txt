@@ -1,18 +1,18 @@
 # TuffEx
 
-> TuffEx v0.9.15 is a modular Vue 3 UI component library with semantic `--tx-*` design tokens, default `refraction` surfaces (via `@talex-touch/tuffex-fx` with graceful `solid` fallback when unregistered), and a zero-CSS Layout Kit.
+> TuffEx v0.9.15 is a modular Vue 3 UI component library with semantic `--tx-*` design tokens, default `refraction` surfaces (with automatic `solid` fallback when `@talex-touch/tuffex-fx` is unregistered), and a zero-CSS Layout Kit.
 
 ## Key Architectural Rules
 
-- Default surface is `refraction` when `@talex-touch/tuffex-fx` is registered (`registerTuffexFxSurface()`), degrading cleanly to semantic `solid` when unregistered. Override globally via `<TxSurfaceProvider mode="solid">` when needed.
+- Default surface is `refraction` (with graceful semantic `solid` fallback when `@talex-touch/tuffex-fx` is unregistered). Register the optical renderer via `registerTuffexFxSurface()` or `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.
 - Use canonical vocabularies: `TxSize` (`xs | sm | md | lg`), `TxTone` (`neutral | primary | success | warning | danger | info`), `TxVariant` (`solid | soft | outline | ghost`), `TxValidationState` (`default | error | warning | success`).
 - Use semantic UnoCSS utilities from `presetTuffex()` (`bg-tx-*`, `text-tx-*`, `border-tx-*`, `ring-tx-*`). Avoid primitive color palettes, hex literals, and `dark:` prefixes.
 - Never nest `<TxCard>` inside `<TxCard>`; group content with `<TxSection>`.
 
 ## Packages
 
-- `@talex-touch/tuffex` (core, 170 components): Base Vue 3 UI primitives and zero-CSS Layout Kit with default refraction surface inversion (graceful solid fallback) and zero heavy dependencies.
-- `@talex-touch/tuffex-fx` (fx, 55 components): Optical refraction/glass/liquid surfaces, `registerTuffexFxSurface()` / `TxSurfaceProvider` renderer, motion primitives, 3D, and device mockups.
+- `@talex-touch/tuffex` (core, 170 components): Base Vue 3 UI primitives and zero-CSS Layout Kit with default refraction surfaces (graceful solid fallback when FX is unregistered) and zero heavy dependencies.
+- `@talex-touch/tuffex-fx` (fx, 55 components): Optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.
 - `@talex-touch/tuffex-ai` (ai, 49 components): AI-native chat lists, streaming markdown/text, tool-call cards, reasoning disclosures, approval cards, and agent traces.
 - `@talex-touch/tuffex-charts` (charts, 34 components): D3-powered data visualizations and spark charts themed via --tx-* CSS custom properties.
 - `@talex-touch/tuffex-editors` (editors, 3 components): CodeMirror 6 code editor and rich markdown editor components.
