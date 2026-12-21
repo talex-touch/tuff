@@ -17,7 +17,7 @@ const DEFAULT_REGISTRY_CANDIDATES = [
 export const FALLBACK_DEPRECATIONS = {
   TxBlowDialog: {
     replacement: 'TxModal',
-    reason: 'Overlapping legacy dialog; use TxModal with default solid surface or opt-in TxSurfaceProvider.',
+    reason: 'Overlapping legacy dialog; use TxModal with default refraction surface or TxSurfaceProvider.',
   },
   TxBottomDialog: {
     replacement: 'TxDrawer',

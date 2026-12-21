@@ -666,12 +666,16 @@ export function verifyTdsTokensSync(options = {}) {
     }
   }
 
-  // Verify default solid surface pin in TxBaseSurface.vue
-  if (catalog.materials.defaultSurface !== 'solid' || !/mode:\s*'solid'/.test(baseSurfaceSource)) {
+  // Verify default refraction surface pin in tokens.json and TxBaseSurface.vue
+  if (
+    catalog.meta?.rules?.defaultSurface !== 'refraction'
+    || catalog.materials.defaultSurface !== 'refraction'
+    || !/mode:\s*'refraction'/.test(baseSurfaceSource)
+  ) {
     errors.push({
       scope: 'material-default',
       token: 'materials.defaultSurface',
-      message: 'TxBaseSurface.vue or tokens.json drifted from default surface mode "solid"',
+      message: 'TxBaseSurface.vue or tokens.json drifted from default surface mode "refraction"',
     })
   }
   if (

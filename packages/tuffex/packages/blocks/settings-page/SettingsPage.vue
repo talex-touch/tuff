@@ -144,7 +144,6 @@ function handleSave() {
       <TxSection
         title="General"
         description="Core identity shown across invoices, invitations, and audit trails."
-        surface="solid"
         padded
       >
         <TxGrid variant="2up" gap="md">
@@ -202,7 +201,6 @@ function handleSave() {
       <TxSection
         title="Notifications & compliance"
         description="Control automated activity reports and audit log retention."
-        surface="solid"
         padded
       >
         <div class="flex flex-col gap-4">

@@ -1,24 +1,37 @@
 import { resetTxSurfaceWarnings } from '@talex-touch/tuffex-core'
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent } from 'vue'
+import {
+  registerTxSurfaceRenderer,
+  resetTxSurfaceRenderers,
+} from '../../../../utils/surface-provider'
 import { TX_SECTION_DEFAULTS, TX_SECTION_VARIANTS, TxSection } from '../index'
 import txSectionSource from '../src/TxSection.vue?raw'
+
+const MockFxSurface = defineComponent({
+  name: 'MockFxSurface',
+  props: ['mode'],
+  template: '<div class="mock-fx-surface" :data-mode="mode" />',
+})
 
 describe('txSection', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
+    resetTxSurfaceRenderers()
     resetTxSurfaceWarnings()
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
 
   afterEach(() => {
+    resetTxSurfaceRenderers()
     warnSpy.mockRestore()
   })
 
-  it('defaults surface to solid and exports Kumo-style variant schema', () => {
-    expect(TX_SECTION_DEFAULTS).toEqual({ surface: 'solid', spacing: 'base' })
-    expect(Object.keys(TX_SECTION_VARIANTS.surface)).toEqual(['solid', 'elevated', 'recessed', 'plain'])
+  it('defaults surface to refraction (degrading cleanly to solid without FX registered) and exports Kumo-style variant schema', () => {
+    expect(TX_SECTION_DEFAULTS).toEqual({ surface: 'refraction', spacing: 'base' })
+    expect(Object.keys(TX_SECTION_VARIANTS.surface)).toEqual(['refraction', 'solid', 'elevated', 'recessed', 'plain'])
 
     const wrapper = mount(TxSection, {
       props: {
@@ -34,6 +47,8 @@ describe('txSection', () => {
 
     const section = wrapper.find('section.tx-section')
     expect(section.attributes('data-surface')).toBe('solid')
+    expect(section.attributes('data-surface-requested')).toBe('refraction')
+    expect(section.attributes('data-surface-degraded')).toBe('true')
     expect(section.attributes('data-padded')).toBe('true')
     expect(section.classes()).toContain('tx-section--surface-solid')
     expect(section.classes()).toContain('tx-section--padded')
@@ -47,6 +62,17 @@ describe('txSection', () => {
     expect(wrapper.find('.tx-section__body p').text()).toBe('Notification toggles')
     expect(wrapper.find('footer.tx-section__footer').text()).toBe('Saved automatically')
     expect(warnSpy).not.toHaveBeenCalled()
+
+    // When FX renderer is registered, default TxSection renders refraction automatically.
+    registerTxSurfaceRenderer({
+      id: 'mock-fx',
+      modes: ['refraction'],
+      component: MockFxSurface,
+    })
+    const upgraded = mount(TxSection, { props: { title: 'Glass Section' } })
+    expect(upgraded.find('section.tx-section').attributes('data-surface')).toBe('refraction')
+    expect(upgraded.find('section.tx-section').classes()).toContain('tx-section--surface-refraction')
+    expect(upgraded.find('.mock-fx-surface').exists()).toBe(true)
   })
 
   it('supports plain/recessed/elevated surfaces, unpadded mode, and normalizes legacy pure/refraction cleanly', () => {

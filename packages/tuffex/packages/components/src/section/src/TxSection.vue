@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { SectionProps, SectionSurface } from './types'
-import { normalizeTxSurfaceMode, TX_DEFAULT_SURFACE_MODE } from '@talex-touch/tuffex-core'
 import { computed, useId, useSlots } from 'vue'
+import { TxSurfaceLayer, useTxSurface } from '../../../../utils/surface-provider'
 import { TX_SECTION_DEFAULTS, TX_SECTION_VARIANTS } from './types'
 
 defineOptions({
@@ -12,7 +12,7 @@ const props = withDefaults(defineProps<SectionProps>(), {
   title: '',
   description: '',
   padded: true,
-  surface: TX_SECTION_DEFAULTS.surface,
+  surface: undefined,
   spacing: TX_SECTION_DEFAULTS.spacing,
   headingLevel: 2,
   divided: false,
@@ -24,10 +24,15 @@ const uid = useId()
 const headingId = computed(() => (props.title ? `tx-section-title-${uid}` : undefined))
 const headingTag = computed(() => `h${props.headingLevel}` as 'h2' | 'h3' | 'h4')
 
+const sectionSurface = useTxSurface(() => props.surface, {
+  componentName: 'TxSection',
+  fallbackMode: 'solid',
+})
+
 const resolvedSurface = computed<SectionSurface>(() => {
-  const normalized = normalizeTxSurfaceMode(props.surface, 'TxSection', TX_DEFAULT_SURFACE_MODE)
-  if (normalized in TX_SECTION_VARIANTS.surface)
-    return normalized as SectionSurface
+  const effective = sectionSurface.mode.value
+  if (effective in TX_SECTION_VARIANTS.surface)
+    return effective as SectionSurface
   return 'solid'
 })
 
@@ -50,8 +55,18 @@ const rootClasses = computed(() => [
     :class="rootClasses"
     :aria-labelledby="headingId"
     :data-surface="resolvedSurface"
+    :data-surface-requested="sectionSurface.requestedMode.value"
+    :data-surface-degraded="sectionSurface.degraded.value ? 'true' : undefined"
     :data-padded="padded ? 'true' : 'false'"
   >
+    <TxSurfaceLayer
+      v-if="sectionSurface.rendererComponent.value"
+      class="tx-section__surface"
+      component-name="TxSection"
+      preset="section"
+      :mode="props.surface"
+      aria-hidden="true"
+    />
     <header v-if="hasHeader" class="tx-section__header">
       <div class="tx-section__heading">
         <component :is="headingTag" v-if="title" :id="headingId" class="tx-section__title">
@@ -84,6 +99,8 @@ const rootClasses = computed(() => [
   --tx-section-radius: 12px;
 
   box-sizing: border-box;
+  position: relative;
+  z-index: 0;
   width: 100%;
   min-width: 0;
   display: flex;
@@ -118,6 +135,19 @@ const rootClasses = computed(() => [
 
 .tx-section--unpadded {
   padding: 0;
+}
+
+.tx-section__surface {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.tx-section--surface-refraction {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--tx-border-color-light, #e4e7ed);
 }
 
 .tx-section--surface-solid {
@@ -210,6 +240,7 @@ const rootClasses = computed(() => [
 }
 
 @media (forced-colors: active) {
+  .tx-section--surface-refraction,
   .tx-section--surface-solid,
   .tx-section--surface-elevated,
   .tx-section--surface-recessed {

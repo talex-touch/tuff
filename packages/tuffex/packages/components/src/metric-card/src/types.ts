@@ -178,7 +178,7 @@ export interface MetricCardProps {
   chart?: MetricCardChart
   /** Density tier. @default 'md' */
   size?: MetricCardSize
-  /** Surface material forwarded to `TxCard`. Inherits `<TxSurfaceProvider>` when omitted. @default 'solid' */
+  /** Surface material forwarded to `TxCard`. Inherits `<TxSurfaceProvider>` when omitted. @default 'refraction' */
   surface?: TxCardBackground
   /** Elevation shadow forwarded to `TxCard`. @default 'none' */
   shadow?: TxCardShadow

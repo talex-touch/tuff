@@ -135,11 +135,24 @@ describe('tuffEx 1.0 Cross-Framework Parity (Vue 3 vs React 19 vs Native Shadow 
     }
   })
 
-  it('enforces Solid default + chrome/content structural surface isolation across all 3 frameworks', () => {
+  it('defaults surface to refraction everywhere and preserves opt-in chrome/content isolation across all 3 frameworks', () => {
     const selectOptions = [
       { value: 'solid', label: 'Solid' },
       { value: 'refraction', label: 'Refraction' },
     ] as const
+
+    // Default (unwrapped): Card, Select popover, and Dialog panel ALL resolve to refraction
+    const vueDefaultCard = mount(VueCard, { slots: { default: () => 'Default Card' } })
+    cleanupTasks.push(() => vueDefaultCard.unmount())
+    const reactDefaultHost = mountReact(createElement(ReactCard, null, 'Default Card'))
+    const wcDefaultHost = mountWc('<tx-card>Default Card</tx-card>')
+    for (const card of [
+      vueDefaultCard.find('[data-tx-component="card"]').element,
+      reactDefaultHost.querySelector('[data-tx-component="card"]')!,
+      queryShadow(wcDefaultHost.querySelector('tx-card')!, '[data-tx-component="card"]'),
+    ]) {
+      expect(card.getAttribute('data-surface')).toBe('refraction')
+    }
 
     // Vue 3
     const VueTree = defineComponent({

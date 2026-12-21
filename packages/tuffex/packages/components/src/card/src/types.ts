@@ -66,10 +66,10 @@ export const TX_CARD_VARIANT_SPEC = defineTxVariants(
       plain: { classes: 'is-plain', description: 'Borderless plain container.' },
     },
     surface: {
-      solid: { classes: 'is-bg-solid', description: 'Default semantic solid surface with 1px inset ring.' },
+      solid: { classes: 'is-bg-solid', description: 'Semantic solid surface with 1px inset ring (also core fallback when FX is unregistered).' },
       elevated: { classes: 'is-bg-elevated', description: 'Elevated semantic surface.' },
       recessed: { classes: 'is-bg-recessed', description: 'Recessed secondary semantic surface.' },
-      refraction: { classes: 'is-bg-refraction', description: 'Opt-in optical refraction surface via @talex-touch/tuffex-fx.' },
+      refraction: { classes: 'is-bg-refraction', description: 'Default optical refraction surface via @talex-touch/tuffex-fx (degrades cleanly to solid when unregistered).' },
     },
     shadow: {
       none: { classes: 'is-shadow-none', description: 'No outer drop shadow.' },
@@ -85,7 +85,7 @@ export const TX_CARD_VARIANT_SPEC = defineTxVariants(
   },
   {
     variant: 'solid',
-    surface: 'solid',
+    surface: 'refraction',
     shadow: 'none',
     size: 'md',
   },
@@ -98,13 +98,13 @@ export interface TxCardProps {
   /** Visual container outline style. @default 'solid' */
   variant?: TxCardVariant
   /**
-   * Canonical surface mode (`'solid' | 'elevated' | 'recessed' | 'refraction'` or legacy surface mode).
-   * When omitted, inherits `<TxSurfaceProvider>` mode (defaults to `'solid'`).
+   * Canonical surface mode (`'refraction' | 'solid' | 'elevated' | 'recessed'` or legacy surface mode).
+   * When omitted, inherits `<TxSurfaceProvider>` mode (defaults to `'refraction'`, degrading cleanly to `'solid'` when FX is unregistered).
    */
   surface?: TxCardSurface | TxCardBackground
   /**
-   * @deprecated Prefer `surface` (or root `<TxSurfaceProvider mode="refraction">`).
-   * Defaults to inheriting `<TxSurfaceProvider>` (`'solid'` when no provider is mounted).
+   * @deprecated Prefer `surface` (or root `<TxSurfaceProvider>`).
+   * Defaults to inheriting `<TxSurfaceProvider>` (`'refraction'` when no provider is mounted).
    */
   background?: TxCardBackground
   /**

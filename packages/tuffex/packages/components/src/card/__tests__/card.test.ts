@@ -90,7 +90,8 @@ afterEach(() => {
 enableAutoUnmount(afterEach)
 
 describe('txCard', () => {
-  it('renders default solid surface classes, canonical md size, dimensions, and default slot', () => {
+  it('defaults to refraction (degrading cleanly to solid without FX registered), renders canonical md size, dimensions, and default slot', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const wrapper = mountCard({
       slots: {
         default: '<p>Card body</p>',
@@ -105,13 +106,33 @@ describe('txCard', () => {
       'is-md',
     ]))
     expect(wrapper.attributes('data-surface')).toBe('solid')
+    expect(wrapper.attributes('data-surface-degraded')).toBe('true')
     expect(wrapper.text()).toContain('Card body')
     expect(wrapper.attributes('style')).toContain('--tx-card-radius: 18px')
     expect(wrapper.attributes('style')).toContain('--tx-card-padding: 12px')
     expect(wrapper.findComponent(TxSurfaceLayer).attributes('data-surface')).toBe('solid')
-    expect(TX_CARD_DEFAULTS.surface).toBe('solid')
+    expect(wrapper.findComponent(TxSurfaceLayer).attributes('data-surface-requested')).toBe('refraction')
+    expect(TX_CARD_DEFAULTS.surface).toBe('refraction')
     expect(TX_CARD_DEFAULTS.size).toBe('md')
     expect(TX_CARD_VARIANTS.surface.refraction).toBeDefined()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('renders refraction by default without a provider when FX renderer is registered', () => {
+    registerMockFx()
+
+    const wrapper = mountCard({
+      slots: {
+        default: '<p>Refraction default body</p>',
+      },
+    })
+
+    expect(wrapper.classes()).toContain('is-bg-refraction')
+    expect(wrapper.attributes('data-surface')).toBe('refraction')
+    expect(wrapper.attributes('data-surface-degraded')).toBeUndefined()
+    const fx = wrapper.findComponent(MockFxSurface)
+    expect(fx.exists()).toBe(true)
+    expect(fx.props('mode')).toBe('refraction')
   })
 
   it('upgrades automatically under <TxSurfaceProvider mode="refraction"> when FX renderer is registered', () => {

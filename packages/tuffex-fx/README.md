@@ -8,9 +8,9 @@ Refraction, liquid glass, flow-light, motion, 3D shaders, visual stage effects, 
 - Never depends on sibling Layer 2 packages (`tuffex-ai`, `tuffex-charts`, `tuffex-editors`, `tuffex-terminal`).
 - Owns `gsap` and optional peer `three`.
 
-## Opt-In Refraction Surface Provider
+## Refraction Surface Provider (Default Surface)
 
-By default, `@talex-touch/tuffex` renders pure semantic `solid` surfaces with zero glass/refraction overhead. Wrap your app root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx` to opt in to refraction/glass surfaces across descendant `TxCard`, `TxDialog`, `TxModal`, and `TxDrawer` containers:
+Default surface across `@talex-touch/tuffex` is `refraction`, with automatic graceful fallback to semantic `solid` when `@talex-touch/tuffex-fx` is not registered. Register the FX surface renderer once at app entry (`registerTuffexFxSurface()`) or wrap your app root in `<TxSurfaceProvider>` from `@talex-touch/tuffex-fx` to render live optical refraction across descendant `TxCard`, `TxSection`, `TxDialog`, `TxModal`, and `TxDrawer` containers:
 
 ```vue
 <script setup lang="ts">

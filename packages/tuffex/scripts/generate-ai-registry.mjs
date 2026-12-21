@@ -46,7 +46,7 @@ export const PACKAGE_SPECS = [
     name: '@talex-touch/tuffex',
     layer: 1,
     defaultInstall: true,
-    description: 'Base Vue 3 UI primitives and zero-CSS Layout Kit with default solid surfaces and zero heavy dependencies.',
+    description: 'Base Vue 3 UI primitives and zero-CSS Layout Kit with default refraction surfaces (graceful solid fallback when FX is unregistered) and zero heavy dependencies.',
     candidateRoots: ['packages/components/src'],
   },
   {
@@ -55,7 +55,7 @@ export const PACKAGE_SPECS = [
     name: '@talex-touch/tuffex-fx',
     layer: 2,
     defaultInstall: false,
-    description: 'Opt-in optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.',
+    description: 'Optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups.',
     candidateRoots: ['src/components', 'packages/components/src', 'src'],
   },
   {
@@ -174,7 +174,7 @@ export const VOCABULARIES = {
   },
   surfaceMode: {
     typeName: 'TxSurfaceMode',
-    default: 'solid',
+    default: 'refraction',
     core: ['solid', 'elevated', 'recessed', 'plain', 'mask'],
     fx: ['refraction', 'glass', 'blur', 'acrylic', 'mica'],
     legacyMap: {
@@ -217,7 +217,7 @@ const KNOWN_CORE_TYPES = {
 }
 
 const KNOWN_CORE_DEFAULTS = {
-  TX_DEFAULT_SURFACE_MODE: "'solid'",
+  TX_DEFAULT_SURFACE_MODE: "'refraction'",
 }
 
 /**
@@ -290,7 +290,7 @@ export const CORE_RECOMMENDED_CATEGORIES = {
 export const DEPRECATED_COMPONENTS = {
   TxBlowDialog: {
     replacement: 'TxModal',
-    reason: 'Overlapping legacy dialog; use TxModal with default solid surface or opt-in TxSurfaceProvider.',
+    reason: 'Overlapping legacy dialog; use TxModal with default refraction surface or TxSurfaceProvider.',
   },
   TxBottomDialog: {
     replacement: 'TxDrawer',
@@ -489,12 +489,12 @@ const PRE_SPLIT_SLUG_TIER = {
 const CURATED_DESCRIPTIONS = {
   TxPageShell: 'Top-level page layout frame with header, nav, filters, main content, aside, and footer regions.',
   TxPageHeader: 'Consistent page title, description, breadcrumbs, tabs, and action toolbar band.',
-  TxSection: 'Semantic solid-surface content band for grouping related UI without nesting cards.',
+  TxSection: 'Semantic content band defaulting to refraction (degrades cleanly to solid when FX is unregistered) for grouping related UI without nesting cards.',
   TxField: 'Accessible form field wrapper binding label, required indicator, hint, and validation feedback.',
   TxGrid: 'Responsive CSS Grid container with zero-JS layout presets (2up, 3up, 4up, 2-1, 1-2, side-by-side).',
   TxStack: 'Vertical or horizontal flex stack with semantic spacing.',
   TxFlex: 'Flexible layout container with gap, wrap, and alignment controls.',
-  TxCard: 'Surface container defaulting to solid with a 1px inset ring; inherits refraction from TxSurfaceProvider.',
+  TxCard: 'Surface container defaulting to refraction (degrades cleanly to solid with a 1px inset ring when FX is unregistered); inherits overrides from TxSurfaceProvider.',
   TxDivider: 'Hairline separator dividing related content groups.',
   TxButton: 'Canonical action button supporting semantic variants, sizes (sm|md|lg), loading, and progress states.',
   TxIcon: 'Unified icon renderer supporting iconify classes, inline SVG, and color swatches.',
@@ -524,27 +524,27 @@ const CURATED_DESCRIPTIONS = {
   TxSidebarNav: 'Collapsible sidebar navigation tree with grouped sections.',
   TxSteps: 'Multi-step workflow progress indicator.',
   TxAlert: 'Inline feedback banner for info, success, warning, and danger notices.',
-  TxModal: 'Teleported modal dialog defaulting to solid surface with focus trap and guarded close.',
-  TxDrawer: 'Slide-over side/bottom panel defaulting to solid surface with header, body, and footer slots.',
+  TxModal: 'Teleported modal dialog defaulting to refraction surface (solid fallback when FX is unregistered) with focus trap and guarded close.',
+  TxDrawer: 'Slide-over side/bottom panel defaulting to refraction surface (solid fallback when FX is unregistered) with header, body, and footer slots.',
   TxPopover: 'Anchored floating content panel with click/hover trigger and focus management.',
   TxTooltip: 'Accessible hover/focus text hint anchored to a trigger control.',
   TxToastHost: 'Global notification toast viewport host.',
   TxEmptyState: 'Unified empty, no-data, search-empty, error, offline, permission, loading, and guide state component.',
   TxSkeleton: 'Layout-mirroring loading placeholder skeleton.',
   TxSpinner: 'Compact inline loading spinner.',
-  TxSurfaceProvider: 'Vue provide/inject surface mode provider. Default is solid; wrap root with mode="refraction" from @talex-touch/tuffex-fx.',
+  TxSurfaceProvider: 'Vue provide/inject surface mode provider. Default is refraction (graceful solid fallback without FX); wrap root with TxSurfaceProvider from @talex-touch/tuffex-fx or override with mode="solid".',
 }
 
 /**
  * Hand-verified concise usage examples for key core & provider components.
  */
 const CURATED_EXAMPLES = {
-  TxPageShell: `<script setup lang="ts">\nimport { TxPageHeader, TxPageShell, TxSection } from '@talex-touch/tuffex'\n</script>\n\n<template>\n  <TxPageShell padded>\n    <template #header>\n      <TxPageHeader title="Projects" description="Manage active deployments." />\n    </template>\n    <TxSection title="Overview" surface="solid" padded>\n      Main content\n    </TxSection>\n  </TxPageShell>\n</template>`,
+  TxPageShell: `<script setup lang="ts">\nimport { TxPageHeader, TxPageShell, TxSection } from '@talex-touch/tuffex'\n</script>\n\n<template>\n  <TxPageShell padded>\n    <template #header>\n      <TxPageHeader title="Projects" description="Manage active deployments." />\n    </template>\n    <TxSection title="Overview" padded>\n      Main content\n    </TxSection>\n  </TxPageShell>\n</template>`,
   TxPageHeader: `<TxPageHeader title="API Keys" description="Create and rotate access tokens." spacing="base">\n  <template #actions>\n    <TxButton variant="primary" size="sm">Create key</TxButton>\n  </template>\n</TxPageHeader>`,
-  TxSection: `<TxSection title="General" description="Workspace profile settings." surface="solid" padded>\n  <template #actions>\n    <TxButton variant="secondary" size="sm">Edit</TxButton>\n  </template>\n  Section content\n</TxSection>`,
+  TxSection: `<TxSection title="General" description="Workspace profile settings." padded>\n  <template #actions>\n    <TxButton variant="secondary" size="sm">Edit</TxButton>\n  </template>\n  Section content\n</TxSection>`,
   TxField: `<TxField label="Display name" for-id="display-name" required hint="Visible to teammates.">\n  <TxInput id="display-name" v-model="name" placeholder="Acme Studio" />\n</TxField>`,
   TxGrid: `<TxGrid variant="2up" gap="md">\n  <TxSection title="Left" padded>Column 1</TxSection>\n  <TxSection title="Right" padded>Column 2</TxSection>\n</TxGrid>`,
-  TxCard: `<TxCard shadow="none" size="md">\n  <template #header>Summary</template>\n  Default solid surface card with 1px inset ring.\n</TxCard>`,
+  TxCard: `<TxCard shadow="none" size="md">\n  <template #header>Summary</template>\n  Default refraction surface card (gracefully degrades to solid when FX is unregistered).\n</TxCard>`,
   TxButton: `<div class="flex items-center gap-2">\n  <TxButton variant="primary" size="sm">Save</TxButton>\n  <TxButton variant="secondary" size="sm">Cancel</TxButton>\n  <TxButton variant="danger" size="sm">Delete</TxButton>\n</div>`,
   TxInput: `<TxInput v-model="query" placeholder="Search items..." clearable />`,
   TxSelect: `<TxSelect v-model="status" :options="[{ label: 'Active', value: 'active' }, { label: 'Archived', value: 'archived' }]" />`,
@@ -552,7 +552,7 @@ const CURATED_EXAMPLES = {
   TxModal: `<TxModal v-model="open" title="Confirm action" width="440px">\n  Are you sure you want to continue?\n</TxModal>`,
   TxDrawer: `<TxDrawer v-model:visible="open" title="Details" size="480px" direction="right" show-footer>\n  Drawer body\n</TxDrawer>`,
   TxEmptyState: `<TxEmptyState preset="no-data" title="No records yet" description="Create your first entry to get started." size="md" />`,
-  TxSurfaceProvider: `<script setup lang="ts">\nimport { TxCard } from '@talex-touch/tuffex'\nimport { TxSurfaceProvider } from '@talex-touch/tuffex-fx'\n</script>\n\n<template>\n  <TxSurfaceProvider mode="refraction">\n    <TxCard>Opt-in refraction surface inherited from provider</TxCard>\n  </TxSurfaceProvider>\n</template>`,
+  TxSurfaceProvider: `<script setup lang="ts">\nimport { TxCard } from '@talex-touch/tuffex'\nimport { TxSurfaceProvider } from '@talex-touch/tuffex-fx'\n</script>\n\n<template>\n  <TxSurfaceProvider mode="refraction">\n    <TxCard>Default refraction surface with registered FX renderer</TxCard>\n  </TxSurfaceProvider>\n</template>`,
 }
 
 // ---------------------------------------------------------------------------
@@ -1662,7 +1662,7 @@ function discoverSurfaceProviderEntry(isPostSplit) {
     ? '@talex-touch/tuffex-fx'
     : found.pkg
 
-  const defaultMode = found.tier === 'fx' ? "'refraction'" : "'solid'"
+  const defaultMode = "'refraction'"
   const props = parsed.props.length > 0
     ? parsed.props
     : [
@@ -1682,7 +1682,7 @@ function discoverSurfaceProviderEntry(isPostSplit) {
     recommended: true,
     deprecated: false,
     sourcePath: relative(repoRoot, found.path).replace(/\\/g, '/'),
-    description: 'Opt-in Vue provide/inject surface mode provider. Default surface is solid; wrap root in <TxSurfaceProvider mode="refraction"> to enable refraction.',
+    description: 'Vue provide/inject surface mode provider. Default surface is refraction (auto-degrades cleanly to solid when FX is unregistered); wrap root in <TxSurfaceProvider> from @talex-touch/tuffex-fx to register the optical renderer or pass mode="solid" to override.',
     aliases: ['SurfaceProvider', 'surface-provider'],
     props,
     slots: ['default'],
@@ -1814,7 +1814,7 @@ export function buildRegistry() {
     schemaVersion: 2,
     library: tuffexPkg.name,
     version: tuffexPkg.version,
-    defaultSurface: 'solid',
+    defaultSurface: 'refraction',
     layoutMode: isPostSplit ? 'post-split' : 'pre-split',
     summary: {
       totalComponents: components.length,
@@ -1857,12 +1857,12 @@ export function renderRegistryMarkdown(registry) {
   const lines = [
     '# TuffEx AI Component Registry (Core Quick Reference)',
     '',
-    `> Library: \`${registry.library}\` v${registry.version} | Default Surface: \`solid\` | Core Recommended: ${coreRecommended.length} | Total Indexed: ${registry.summary.totalComponents}`,
+    `> Library: \`${registry.library}\` v${registry.version} | Default Surface: \`refraction\` | Core Recommended: ${coreRecommended.length} | Total Indexed: ${registry.summary.totalComponents}`,
     '',
     '## Core Rules',
     '',
-    '- **Default surface is `solid`**: pure semantic `--tx-*` surface + 1px inset ring (zero `backdrop-filter`/SVG cost).',
-    '- **Opt-in refraction**: wrap the app root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx` instead of passing `background="refraction"` per component.',
+    '- **Default surface is `refraction`**: all surface containers default to `refraction` and degrade cleanly to semantic `solid` (`fallbackMode: \'solid\'`) when `@talex-touch/tuffex-fx` is not registered.',
+    '- **Live optical refraction**: call `registerTuffexFxSurface()` or wrap the app root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`; pass `surface="solid"` or `<TxSurfaceProvider mode="solid">` when an opaque surface is required.',
     '- **Canonical vocabularies**:',
     `  - \`TxSize\`: \`${registry.vocabularies.size.canonical.join(' | ')}\` (never \`small | medium | large | default | xlarge\`)`,
     `  - \`TxTone\`: \`${registry.vocabularies.tone.canonical.join(' | ')}\``,
@@ -1927,11 +1927,11 @@ export function renderLlmsTxt(registry) {
   const lines = [
     '# TuffEx',
     '',
-    `> TuffEx v${registry.version} is a modular Vue 3 UI component library with semantic \`--tx-*\` design tokens, default \`solid\` surfaces, opt-in optical refraction via \`@talex-touch/tuffex-fx\`, and a zero-CSS Layout Kit.`,
+    `> TuffEx v${registry.version} is a modular Vue 3 UI component library with semantic \`--tx-*\` design tokens, default \`refraction\` surfaces (with automatic \`solid\` fallback when \`@talex-touch/tuffex-fx\` is unregistered), and a zero-CSS Layout Kit.`,
     '',
     '## Key Architectural Rules',
     '',
-    '- Default surface is `solid` (semantic surface + 1px inset ring). Opt into refraction globally via `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.',
+    '- Default surface is `refraction` (with graceful semantic `solid` fallback when `@talex-touch/tuffex-fx` is unregistered). Register the optical renderer via `registerTuffexFxSurface()` or `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`.',
     '- Use canonical vocabularies: `TxSize` (`xs | sm | md | lg`), `TxTone` (`neutral | primary | success | warning | danger | info`), `TxVariant` (`solid | soft | outline | ghost`), `TxValidationState` (`default | error | warning | success`).',
     '- Use semantic UnoCSS utilities from `presetTuffex()` (`bg-tx-*`, `text-tx-*`, `border-tx-*`, `ring-tx-*`). Avoid primitive color palettes, hex literals, and `dark:` prefixes.',
     '- Never nest `<TxCard>` inside `<TxCard>`; group content with `<TxSection>`.',

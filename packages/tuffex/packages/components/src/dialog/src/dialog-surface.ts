@@ -4,8 +4,9 @@ import { computed } from 'vue'
 import { useTxSurface } from '../../../../utils/surface-provider'
 
 /**
- * The material every dialog lays under its panel: defaults to `'solid'` and
- * automatically upgrades when wrapped in `<TxSurfaceProvider mode="refraction">`.
+ * The material every dialog lays under its panel: defaults to `'refraction'`
+ * (degrading cleanly to `'solid'` when no FX renderer is registered) and
+ * inherits overrides from `<TxSurfaceProvider>`.
  */
 export function useDialogSurface(props: Readonly<DialogSurfaceProps>) {
   const surface = useTxSurface(() => props.surface, {

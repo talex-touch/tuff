@@ -55,9 +55,17 @@ import {
 } from '../index.js'
 
 describe('@talex-touch/tuffex-v1-machines', () => {
-  it('defaults surface to solid and enforces chrome/content structural isolation', () => {
-    expect(resolveSurface(undefined, 'content', undefined)).toBe('solid')
-    expect(resolveSurface(undefined, 'chrome', undefined, 'elevated')).toBe('elevated')
+  it('defaults surface to refraction everywhere and supports opt-in chrome/content isolation or solid mode', () => {
+    expect(resolveSurface(undefined, 'content', undefined)).toBe('refraction')
+    expect(resolveSurface(undefined, 'chrome', undefined, 'elevated')).toBe('refraction')
+    expect(connectCard({}).resolvedSurface).toBe('refraction')
+    expect(connectSelect({ open: true, highlightedIndex: 0, options: [] }).resolvedSurface).toBe('refraction')
+    expect(connectDialog({ open: true }).resolvedSurface).toBe('refraction')
+
+    // Explicit mode="solid" restores fallback surfaces
+    const solidProvider = { mode: 'solid', scope: 'all' } as const
+    expect(resolveSurface(undefined, 'content', solidProvider)).toBe('solid')
+    expect(resolveSurface(undefined, 'chrome', solidProvider, 'elevated')).toBe('elevated')
 
     // Provider with scope="chrome" upgrades ONLY chrome (Dialog/Select), never content (Card)
     const provider = { mode: 'refraction', scope: 'chrome' } as const
@@ -236,7 +244,7 @@ describe('@talex-touch/tuffex-v1-machines', () => {
   })
 
   it('validates TuffEx 1.0 markup with zero-dependency AI guardrail rules', () => {
-    const clean = validateTuffexV1Markup('<TxPage><TxCard surface="solid"><TxButton tone="primary" size="md">Save</TxButton></TxCard></TxPage>')
+    const clean = validateTuffexV1Markup('<TxPage><TxCard surface="refraction"><TxButton tone="primary" size="md">Save</TxButton></TxCard></TxPage>')
     expect(clean.valid).toBe(true)
     expect(clean.diagnostics).toEqual([])
 
@@ -245,8 +253,14 @@ describe('@talex-touch/tuffex-v1-machines', () => {
     expect(dirty.diagnostics.map(d => d.rule)).toEqual([
       'no-style-block',
       'no-hardcoded-hex',
-      'chrome-only-refraction',
       'invalid-enum-value',
     ])
+
+    // Opt-in strict scope="chrome" audit still detects refraction on content components
+    const strictIso = validateTuffexV1Markup('<TxCard surface="refraction" />', [], {
+      enforceChromeOnlyRefraction: true,
+    })
+    expect(strictIso.valid).toBe(true)
+    expect(strictIso.diagnostics.map(d => d.rule)).toEqual(['chrome-only-refraction'])
   })
 })

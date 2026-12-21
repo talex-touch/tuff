@@ -14,7 +14,7 @@ Clean-slate multi-framework incubation workspace for **TuffEx 1.0**, built on th
 | **L1-Vue** | `@talex-touch/tuffex-v1-vue` | MIT | `machines` | Ultra-thin Vue 3.5+ shell (64 components) with SSR-safe `provide/inject` context (`TxSurfaceProvider`, `TxField`). |
 | **L1-React** | `@talex-touch/tuffex-v1-react` | MIT | `machines` | Ultra-thin pure React 18/19 shell (64 components) with **zero `@vue/reactivity`** and native React Context. |
 | **L1-WC** | `@talex-touch/tuffex-v1-wc` | MIT | `machines`, `tokens`, `styles` | Pure Custom Elements v1 (64 elements) with real open Shadow DOM, singleton `adoptedStyleSheets`, CSS `::part()`, and `ElementInternals` form association (**zero Vue/React runtime**). |
-| **L2-FX** | `@talex-touch/tuffex-v1-fx` | MIT | `machines`, `vue` | Opt-in refraction surface renderer (`TxV1SurfaceProvider` via L1 inversion registry), `TxV1BorderBeam`, and `TxV1GlassPanel` respecting `chrome` vs `content` surface isolation. |
+| **L2-FX** | `@talex-touch/tuffex-v1-fx` | MIT | `machines`, `vue` | Optical refraction surface renderer (`TxV1SurfaceProvider` via L1 inversion registry), `TxV1BorderBeam`, and `TxV1GlassPanel` supporting default `refraction` (`scope="all"`) and opt-in `scope="chrome"` isolation. |
 | **L2-AI** | `@talex-touch/tuffex-v1-ai` | MIT | `machines`, `vue` | AI conversation & agent primitives: `TxV1ChatMessage`, `TxV1ToolCallCard`, `TxV1ThinkingBlock`, `TxV1AiComposer`. |
 | **L2-Charts** | `@talex-touch/tuffex-v1-charts` | MIT | `machines`, `vue` | Zero-heavy-dependency pure SVG data visualization primitives: `TxV1SparkChart`, `TxV1BarChart`. |
 | **L2-Editors** | `@talex-touch/tuffex-v1-editors` | MIT | `machines`, `vue` | Zero-`v-html` tokenized `TxV1CodeBlock` and AST-sanitized XSS-safe `TxV1MarkdownPreview`. |
@@ -23,7 +23,7 @@ Clean-slate multi-framework incubation workspace for **TuffEx 1.0**, built on th
 
 ## Core Invariants
 
-1. **Default Solid + Structural Surface Isolation**: Content containers (`TxCard`, `TxStatCard`) default to opaque `solid` and stay opaque even under `<TxSurfaceProvider mode="refraction" scope="chrome">`; only floating chrome (`TxSelect`, `TxDialog`, `TxDrawer`, `TxPopover`, `TxTooltip`, `TxCombobox`, `TxDatePicker`, `TxCommandPalette`, `TxMenu`, `TxContextMenu`, `TxHoverCard`, `TxToast`) adopts `refraction`.
+1. **Default Refraction Everywhere + Optional Chrome Isolation**: `DEFAULT_SURFACE_CONFIG` defaults to `{ mode: 'refraction', scope: 'all' }` so both floating chrome (`TxSelect`, `TxDialog`, `TxDrawer`, `TxPopover`, `TxTooltip`, `TxCombobox`, `TxDatePicker`, `TxCommandPalette`, `TxMenu`, `TxContextMenu`, `TxHoverCard`, `TxToast`) and content containers (`TxCard`, `TxStatCard`) default to `refraction`. Hosts that want opaque content containers can opt into `<TxSurfaceProvider mode="refraction" scope="chrome">` or `<TxSurfaceProvider mode="solid">` (or override per component with `surface="solid"`).
 2. **Zero CSS-in-JS Runtime Coupling**: Built `.js` outputs never import `.css` files, keeping Node ESM, SSR, Vitest, and edge workers crash-free.
 3. **Pure MIT & Zero Cross-Runtime Bloat**: React never pulls `@vue/reactivity`; Web Components never pull Vue or React.
 4. **Complete 64-Component Core Suite (100% Vue 3 / React 19 / Shadow DOM WC Parity)**:

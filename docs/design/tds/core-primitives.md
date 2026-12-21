@@ -134,7 +134,7 @@ Tuff 的 AIUI 渲染层（`packages/intelligence-uikit/src/components/openui/def
 ```text
 [TDS Core Contract]
 1. Tokens only: use --shell-* (CoreApp shell) or --tx-* (TuffEx). Never emit raw hex/rgba in component or page styles; no custom page override CSS.
-2. Default surface: every surface container (TxBaseSurface, TxCard, TxModal, TxDrawer, TxPopover, TxSelect, TxDropdownMenu) MUST use `refraction`. Switching to flat/plain/mask/blur/glass/acrylic/mica requires explicit user confirmation.
+2. Default surface: every surface container (TxBaseSurface, TxCard, TxSection, TxModal, TxDrawer, TxPopover, TxSelect, TxDropdownMenu) MUST default to `refraction` (gracefully degrading to `solid` when `@talex-touch/tuffex-fx` is unregistered). Switching to solid/flat/plain/mask/blur/glass/acrylic/mica requires explicit user confirmation.
 3. Core 36 subset first:
    - Layout/Surface: TxBaseSurface, TxCard, TxFlex, TxGrid, TxDivider
    - Display/Data: TxText, TxIcon, TxAvatar, TxStatusBadge, TxTag, TxDataTable, TxStatCard

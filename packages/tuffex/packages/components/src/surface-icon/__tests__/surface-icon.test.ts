@@ -168,7 +168,11 @@ describe('txSurfaceIcon', () => {
     expect(none.find('.tx-surface-icon__surface--none').exists()).toBe(true)
     expect(none.classes()).toContain('tx-surface-icon--touch')
 
-    const solid = mount(TxSurfaceIcon, { props: { name: 'star' } })
+    const defaultRefraction = mount(TxSurfaceIcon, { props: { name: 'star' } })
+    expect(defaultRefraction.find('.tx-surface-icon__surface--refraction').exists()).toBe(true)
+    expect(defaultRefraction.classes()).toContain('tx-surface-icon--touch')
+
+    const solid = mount(TxSurfaceIcon, { props: { name: 'star', surface: 'solid' } })
     expect(solid.find('.tx-surface-icon__surface--solid').exists()).toBe(true)
     expect(solid.classes()).toContain('tx-surface-icon--touch')
 

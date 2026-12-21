@@ -8,7 +8,7 @@ export const TX_V1_SURFACE_PROVIDER_META = defineTxVerticalComponentMeta({
   category: 'fx',
   surfaceRole: 'chrome',
   parts: ['root'],
-  description: 'Registers the L2 optical refraction renderer with L1 and scopes chrome-only refraction context.',
+  description: 'Registers the L2 optical refraction renderer with L1 and provides refraction surface context (default scope="all", optional scope="chrome" isolation).',
   since: '1.0.0-alpha.0',
 })
 
@@ -23,7 +23,7 @@ export const TX_V1_BORDER_BEAM_META = defineTxVerticalComponentMeta({
   propEnums: {
     variant: ['aurora', 'tone'],
   },
-  description: 'Token-driven perimeter highlight frame that keeps its content surface solid under chrome refraction.',
+  description: 'Token-driven perimeter highlight frame defaulting to refraction (stays solid when opted into scope="chrome" isolation).',
   since: '1.0.0-alpha.0',
 })
 
@@ -39,7 +39,7 @@ export const TX_V1_GLASS_PANEL_META = defineTxVerticalComponentMeta({
     role: ['chrome', 'content'],
     blur: ['sm', 'md', 'lg'],
   },
-  description: 'Optical refraction glass panel enforcing chrome-vs-content isolation with solid degradation when FX is unregistered.',
+  description: 'Optical refraction glass panel supporting both default refraction and opt-in chrome-vs-content isolation with solid degradation when FX is unregistered.',
   since: '1.0.0-alpha.0',
 })
 
@@ -55,7 +55,7 @@ export const TX_V1_FX_PACKAGE_META = defineTxVerticalPackageMeta({
   layer: 2,
   version: '1.0.0-alpha.0',
   license: 'MIT',
-  description: 'Opt-in optical refraction surface provider, border beam, and glass panel primitives.',
+  description: 'Optical refraction surface provider, border beam, and glass panel primitives.',
   dependencies: [
     '@talex-touch/tuffex-v1-machines',
     '@talex-touch/tuffex-v1-vue',

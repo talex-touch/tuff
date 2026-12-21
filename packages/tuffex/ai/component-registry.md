@@ -1,11 +1,11 @@
 # TuffEx AI Component Registry (Core Quick Reference)
 
-> Library: `@talex-touch/tuffex` v0.9.15 | Default Surface: `solid` | Core Recommended: 45 | Total Indexed: 312
+> Library: `@talex-touch/tuffex` v0.9.15 | Default Surface: `refraction` | Core Recommended: 45 | Total Indexed: 312
 
 ## Core Rules
 
-- **Default surface is `solid`**: pure semantic `--tx-*` surface + 1px inset ring (zero `backdrop-filter`/SVG cost).
-- **Opt-in refraction**: wrap the app root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx` instead of passing `background="refraction"` per component.
+- **Default surface is `refraction`**: all surface containers default to `refraction` and degrade cleanly to semantic `solid` (`fallbackMode: 'solid'`) when `@talex-touch/tuffex-fx` is not registered.
+- **Live optical refraction**: call `registerTuffexFxSurface()` or wrap the app root in `<TxSurfaceProvider mode="refraction">` from `@talex-touch/tuffex-fx`; pass `surface="solid"` or `<TxSurfaceProvider mode="solid">` when an opaque surface is required.
 - **Canonical vocabularies**:
   - `TxSize`: `xs | sm | md | lg` (never `small | medium | large | default | xlarge`)
   - `TxTone`: `neutral | primary | success | warning | danger | info`
@@ -19,8 +19,8 @@
 
 | Package | Tier | Layer | Components | Purpose |
 | --- | --- | --- | --- | --- |
-| `@talex-touch/tuffex` | `core` | L1 | 170 | Base Vue 3 UI primitives and zero-CSS Layout Kit with default solid surfaces and zero heavy dependencies. |
-| `@talex-touch/tuffex-fx` | `fx` | L2 | 55 | Opt-in optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups. |
+| `@talex-touch/tuffex` | `core` | L1 | 170 | Base Vue 3 UI primitives and zero-CSS Layout Kit with default refraction surfaces (graceful solid fallback when FX is unregistered) and zero heavy dependencies. |
+| `@talex-touch/tuffex-fx` | `fx` | L2 | 55 | Optical refraction/glass/liquid surfaces, TxSurfaceProvider refraction renderer, motion primitives, 3D, and device mockups. |
 | `@talex-touch/tuffex-ai` | `ai` | L2 | 49 | AI-native chat lists, streaming markdown/text, tool-call cards, reasoning disclosures, approval cards, and agent traces. |
 | `@talex-touch/tuffex-charts` | `charts` | L2 | 34 | D3-powered data visualizations and spark charts themed via --tx-* CSS custom properties. |
 | `@talex-touch/tuffex-editors` | `editors` | L2 | 3 | CodeMirror 6 code editor and rich markdown editor components. |
@@ -37,7 +37,7 @@
 | `TxGrid` | `variant` (2up\|3up\|4up\|2-1\|…), `cols`, `rows`, `gap`, `minItemWidth`, `justify` (start\|end\|center\|stretch) | `default` |
 | `TxPageHeader` | `title`, `description`, `spacing` (compact\|base\|relaxed), `headingLevel`, `bordered`, `breadcrumbsLabel` | `default`, `actions`, `breadcrumbs`, `tabs` |
 | `TxPageShell` | `title`, `description`, `maxWidth`, `padding` (none\|sm\|md\|lg), `padded`, `navLabel` | `default`, `actions`, `aside`, `filters`, `footer` |
-| `TxSection` | `title`, `description`, `padded`, `surface` (solid\|elevated\|recessed\|plain\|…), `spacing` (compact\|base\|relaxed), `headingLevel` | `default`, `actions`, `footer` |
+| `TxSection` | `title`, `description`, `padded`, `surface` (refraction\|solid\|elevated\|recessed\|…), `spacing` (compact\|base\|relaxed), `headingLevel` | `default`, `actions`, `footer` |
 | `TxStack` | `direction` (horizontal\|vertical), `gap`, `align`, `justify`, `wrap`, `inline` | `default` |
 
 ### Surfaces & Structure
@@ -124,7 +124,7 @@
 | `TModal` | `TxModal` | Legacy unprefixed modal alias; use TxModal. |
 | `TuffProgress` | `TxProgressBar` | Legacy minimal progress component superseded by TxProgressBar. |
 | `TxBlankSlate` | `TxEmptyState` | Thin preset wrapper superseded by <TxEmptyState preset="empty" />. |
-| `TxBlowDialog` | `TxModal` | Overlapping legacy dialog; use TxModal with default solid surface or opt-in TxSurfaceProvider. |
+| `TxBlowDialog` | `TxModal` | Overlapping legacy dialog; use TxModal with default refraction surface or TxSurfaceProvider. |
 | `TxBottomDialog` | `TxDrawer` | Overlapping legacy bottom dialog; use TxDrawer (direction="bottom") or TxModal. |
 | `TxEmpty` | `TxEmptyState` | Legacy empty placeholder superseded by <TxEmptyState preset="empty" />. |
 | `TxErrorState` | `TxEmptyState` | Thin preset wrapper superseded by <TxEmptyState preset="error" />. |
