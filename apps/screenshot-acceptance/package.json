@@ -10,6 +10,6 @@
     "qa:headless": "node qa-runner.cjs --headless-qa"
   },
   "devDependencies": {
-    "electron": "^43.8.13"
+    "electron": "^45.8.1"
   }
 }
