@@ -5,34 +5,85 @@ import type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationCreateThreadsRequest,
+  OrchestrationCreateThreadsResult,
+  OrchestrationEnvironmentLinkRequest,
+  OrchestrationEnvironmentLinkResult,
+  OrchestrationEnvironmentLinksRequest,
+  OrchestrationEnvironmentLinksResult,
+  OrchestrationEnvironmentPreferencesUpdateRequest,
+  OrchestrationEnvironmentReadRequest,
+  OrchestrationEnvironmentRecord,
+  OrchestrationEnvironmentUnlinkRequest,
+  OrchestrationEnvironmentUnlinkResult,
   OrchestrationExtendBudgetRequest,
   OrchestrationExtendBudgetResult,
   OrchestrationGetCapabilitiesRequest,
   OrchestrationGetWorktreeDiffRequest,
   OrchestrationGetWorktreeDiffResult,
   OrchestrationInboxUpdatedPayload,
+  OrchestrationInterruptSessionRequest,
+  OrchestrationInterruptSessionResult,
   OrchestrationListBoardRequest,
   OrchestrationListBoardResult,
   OrchestrationListInboxRequest,
   OrchestrationListInboxResult,
   OrchestrationListSessionsRequest,
   OrchestrationListSessionsResult,
+  OrchestrationOrganizeSessionRequest,
+  OrchestrationOrganizeSessionResult,
+  OrchestrationPendingRequestInput,
+  OrchestrationPendingRequestResult,
+  OrchestrationProjectCloneRequest,
+  OrchestrationProjectConfigRecord,
+  OrchestrationProjectCreateRequest,
+  OrchestrationProjectDeleteRequest,
+  OrchestrationProjectDeleteResult,
+  OrchestrationProjectReadRequest,
+  OrchestrationProjectUpdateRequest,
+  OrchestrationQueueRequest,
+  OrchestrationQueueResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
+  OrchestrationReclaimFromTerminalRequest,
+  OrchestrationReclaimFromTerminalResult,
   OrchestrationResolvePermissionApprovalRequest,
   OrchestrationResolvePermissionApprovalResult,
+  OrchestrationScheduleDeleteRequest,
+  OrchestrationScheduleDeleteResult,
+  OrchestrationScheduleListRequest,
+  OrchestrationScheduleListResult,
+  OrchestrationScheduleRunNowRequest,
+  OrchestrationScheduleRunNowResult,
+  OrchestrationScheduleUpsertRequest,
+  OrchestrationScheduleUpsertResult,
+  OrchestrationSendAttachmentsRequest,
+  OrchestrationSendAttachmentsResult,
   OrchestrationSendSessionRequest,
   OrchestrationSendSessionResult,
+  OrchestrationSendToUserRequest,
+  OrchestrationSendToUserResult,
   OrchestrationSessionUpdatedPayload,
   OrchestrationSpawnSessionRequest,
   OrchestrationSpawnSessionResult,
+  OrchestrationStopWorkflowRequest,
+  OrchestrationStopWorkflowResult,
   OrchestrationTaskUpdatedPayload,
   OrchestrationTransferSessionRequest,
   OrchestrationTransferSessionResult,
   OrchestrationUpdateBoardRequest,
   OrchestrationUpdateBoardResult,
+  OrchestrationUpdateSessionRequest,
+  OrchestrationUpdateSessionResult,
+  OrchestrationUserMessagePayload,
   OrchestrationWithdrawInboxQuestionRequest,
   OrchestrationWithdrawInboxQuestionResult,
+  OrchestrationWorktreeListRequest,
+  OrchestrationWorktreeListResult,
+  OrchestrationWorktreeMergeRequest,
+  OrchestrationWorktreeMergeResult,
+  OrchestrationWorktreeStatusRequest,
+  OrchestrationWorktreeStatusResult,
 } from '../../../types/session-orchestration'
 import type { ITuffTransport } from '../../types'
 import { defineEvent } from '../../event/builder'
@@ -42,6 +93,7 @@ export type {
   OrchestrationAnswerInboxQuestionResult,
   OrchestrationArtifactKind,
   OrchestrationArtifactMeta,
+  OrchestrationAttachmentRef,
   OrchestrationBoardClaimConflict,
   OrchestrationBoardItem,
   OrchestrationBoardStatus,
@@ -50,8 +102,26 @@ export type {
   OrchestrationCancelTaskRequest,
   OrchestrationCancelTaskResult,
   OrchestrationCapabilitiesSnapshot,
+  OrchestrationConfigureSessionRequest,
+  OrchestrationConfigureSessionResult,
+  OrchestrationContextTransferRecord,
+  OrchestrationCreateThreadsItem,
+  OrchestrationCreateThreadsRequest,
+  OrchestrationCreateThreadsResult,
   OrchestrationDelegateTaskRequest,
   OrchestrationDelegateTaskResult,
+  OrchestrationEnvironmentAccess,
+  OrchestrationEnvironmentLinkRequest,
+  OrchestrationEnvironmentLinkResult,
+  OrchestrationEnvironmentLinksRequest,
+  OrchestrationEnvironmentLinksResult,
+  OrchestrationEnvironmentPreferences,
+  OrchestrationEnvironmentPreferencesUpdateRequest,
+  OrchestrationEnvironmentReadRequest,
+  OrchestrationEnvironmentRecord,
+  OrchestrationEnvironmentStatus,
+  OrchestrationEnvironmentUnlinkRequest,
+  OrchestrationEnvironmentUnlinkResult,
   OrchestrationExecutorCapability,
   OrchestrationExtendBudgetRequest,
   OrchestrationExtendBudgetResult,
@@ -67,54 +137,136 @@ export type {
   OrchestrationInboxQuestionPayload,
   OrchestrationInboxStatus,
   OrchestrationInboxUpdatedPayload,
+  OrchestrationInteractionMode,
+  OrchestrationInterruptSessionRequest,
+  OrchestrationInterruptSessionResult,
   OrchestrationListBoardRequest,
   OrchestrationListBoardResult,
   OrchestrationListInboxRequest,
   OrchestrationListInboxResult,
+  OrchestrationListProjectsResult,
   OrchestrationListSessionsRequest,
   OrchestrationListSessionsResult,
+  OrchestrationMultiRepoDiffEntry,
+  OrchestrationMultiRepoWorktreeDiffResult,
+  OrchestrationOrganizeAction,
+  OrchestrationOrganizeSessionRequest,
+  OrchestrationOrganizeSessionResult,
+  OrchestrationOutputContractRecord,
   OrchestrationOutputValidationIssue,
+  OrchestrationPendingRequestAction,
+  OrchestrationPendingRequestInput,
+  OrchestrationPendingRequestResult,
+  OrchestrationProjectCloneRequest,
+  OrchestrationProjectConfigRecord,
+  OrchestrationProjectCreateRequest,
+  OrchestrationProjectDefaultEnvMode,
+  OrchestrationProjectDeleteRequest,
+  OrchestrationProjectDeleteResult,
+  OrchestrationProjectModelSelection,
+  OrchestrationProjectReadRequest,
+  OrchestrationProjectScript,
+  OrchestrationProjectSummary,
+  OrchestrationProjectUpdateRequest,
   OrchestrationPutArtifactRequest,
   OrchestrationPutArtifactResult,
+  OrchestrationQueueAction,
+  OrchestrationQueueItemView,
+  OrchestrationQueueRequest,
+  OrchestrationQueueResult,
   OrchestrationReadArtifactRequest,
   OrchestrationReadArtifactResult,
   OrchestrationReadSessionRequest,
   OrchestrationReadSessionResult,
+  OrchestrationReclaimFromTerminalRequest,
+  OrchestrationReclaimFromTerminalResult,
   OrchestrationResolvePermissionApprovalRequest,
   OrchestrationResolvePermissionApprovalResult,
+  OrchestrationResultRunSummary,
+  OrchestrationRunGroupBudgetRecord,
   OrchestrationScheduleCreateRequest,
   OrchestrationScheduleCreateResult,
+  OrchestrationScheduleDeleteRequest,
+  OrchestrationScheduleDeleteResult,
+  OrchestrationScheduleListRequest,
+  OrchestrationScheduleListResult,
+  OrchestrationScheduleRecord,
+  OrchestrationScheduleRunNowRequest,
+  OrchestrationScheduleRunNowResult,
+  OrchestrationScheduleSpec,
+  OrchestrationScheduleType,
+  OrchestrationScheduleUpsertRequest,
+  OrchestrationScheduleUpsertResult,
+  OrchestrationSearchSessionsRequest,
+  OrchestrationSearchSessionsResult,
+  OrchestrationSendAttachmentsRequest,
+  OrchestrationSendAttachmentsResult,
   OrchestrationSendMode,
   OrchestrationSendSessionRequest,
   OrchestrationSendSessionResult,
+  OrchestrationSendToUserRequest,
+  OrchestrationSendToUserResult,
   OrchestrationSessionRole,
   OrchestrationSessionState,
   OrchestrationSessionSummary,
   OrchestrationSessionUpdatedPayload,
+  OrchestrationSessionWorktreeRecord,
   OrchestrationSpawnSessionRequest,
   OrchestrationSpawnSessionResult,
+  OrchestrationStopWorkflowRequest,
+  OrchestrationStopWorkflowResult,
   OrchestrationSubmitOutputRequest,
   OrchestrationSubmitOutputResult,
   OrchestrationTaskRecord,
+  OrchestrationTaskRecoveryPolicy,
+  OrchestrationTaskRole,
   OrchestrationTaskStatus,
   OrchestrationTaskStatusRequest,
   OrchestrationTaskStatusResult,
   OrchestrationTaskUpdatedPayload,
+  OrchestrationTaskWorkState,
+  OrchestrationTokenUsageDelta,
   OrchestrationTransferAction,
   OrchestrationTransferSessionRequest,
   OrchestrationTransferSessionResult,
+  OrchestrationTransferSourcePoint,
   OrchestrationUpdateBoardRequest,
   OrchestrationUpdateBoardResult,
+  OrchestrationUpdateSessionAction,
+  OrchestrationUpdateSessionRequest,
+  OrchestrationUpdateSessionResult,
   OrchestrationUpstreamTaskResult,
+  OrchestrationUserMessagePayload,
+  OrchestrationVerificationPolicy,
+  OrchestrationVerifierDefect,
+  OrchestrationVerifierVerdict,
+  OrchestrationWaitSessionRequest,
+  OrchestrationWaitSessionResult,
+  OrchestrationWebhookDedupeConfig,
+  OrchestrationWebhookDeliveryResult,
+  OrchestrationWebhookFilter,
+  OrchestrationWebhookSignatureConfig,
   OrchestrationWithdrawInboxQuestionRequest,
   OrchestrationWithdrawInboxQuestionResult,
   OrchestrationWorkerAskRequest,
   OrchestrationWorkerAskResult,
+  OrchestrationWorkspaceStrategy,
   OrchestrationWorktreeChangedFile,
   OrchestrationWorktreeDiffSummary,
   OrchestrationWorktreeHandoffRequest,
   OrchestrationWorktreeHandoffResult,
+  OrchestrationWorktreeListEntry,
+  OrchestrationWorktreeListRequest,
+  OrchestrationWorktreeListResult,
+  OrchestrationWorktreeMergeConflictFile,
+  OrchestrationWorktreeMergeRequest,
+  OrchestrationWorktreeMergeResult,
+  OrchestrationWorktreeMergeStrategy,
+  OrchestrationWorktreeRevertRequest,
+  OrchestrationWorktreeRevertResult,
   OrchestrationWorktreeSpec,
+  OrchestrationWorktreeStatusRequest,
+  OrchestrationWorktreeStatusResult,
   SessionOrchestrationErrorCodeValue,
   SessionPermissionLevel,
 } from '../../../types/session-orchestration'
@@ -123,6 +275,7 @@ export {
   clampPermissionCeiling,
   comparePermissionLevel,
   DEFAULT_ORCHESTRATION_BUDGET_POLICY,
+  DEFAULT_ORCHESTRATION_COST_LIMITS,
   isPermissionWithinCeiling,
   isSessionPermissionLevel,
   isTerminalOrchestrationTaskStatus,
@@ -130,16 +283,28 @@ export {
   ORCHESTRATION_ARTIFACT_KINDS,
   ORCHESTRATION_BOARD_STATUSES,
   ORCHESTRATION_BUDGET_HARD_LIMITS,
+  ORCHESTRATION_ENVIRONMENT_ACCESS_LEVELS,
+  ORCHESTRATION_ENVIRONMENT_STATUSES,
   ORCHESTRATION_GUIDE_RESOURCE_URI,
   ORCHESTRATION_INBOX_KINDS,
   ORCHESTRATION_INBOX_STATUSES,
+  ORCHESTRATION_INTERACTION_MODES,
+  ORCHESTRATION_ORGANIZE_ACTIONS,
+  ORCHESTRATION_PENDING_REQUEST_ACTIONS,
   ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_QUEUE_ACTIONS,
   ORCHESTRATION_RESOURCE_LIMITS,
+  ORCHESTRATION_SCHEDULE_TYPES,
   ORCHESTRATION_SEND_MODES,
   ORCHESTRATION_SESSION_ROLES,
   ORCHESTRATION_SESSION_STATES,
+  ORCHESTRATION_TASK_RECOVERY_POLICIES,
+  ORCHESTRATION_TASK_ROLES,
   ORCHESTRATION_TASK_STATUSES,
+  ORCHESTRATION_TASK_WORK_STATES,
   ORCHESTRATION_TRANSFER_ACTIONS,
+  ORCHESTRATION_UPDATE_SESSION_ACTIONS,
+  ORCHESTRATION_WORKTREE_MERGE_STRATEGIES,
   SESSION_PERMISSION_LEVELS,
   SessionOrchestrationErrorCode,
 } from '../../../types/session-orchestration'
@@ -325,5 +490,252 @@ export function createSessionOrchestrationSdk(
       transport.on(SessionOrchestrationEvents.push.inboxUpdated, listener),
     onBoardUpdated: listener =>
       transport.on(SessionOrchestrationEvents.push.boardUpdated, listener),
+  }
+}
+
+/**
+ * Extended v2 Host-only Session Orchestration events (L001–L026).
+ * Kept distinct from the 15 v1 core events on {@link SessionOrchestrationEvents}
+ * so v1 acceptance contracts stay strictly invariant while exposing full T3 parity controls.
+ */
+export const SessionOrchestrationV2Events = {
+  queue: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('queue')
+    .define<OrchestrationQueueRequest, OrchestrationQueueResult>(),
+  createThreads: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('create-threads')
+    .define<OrchestrationCreateThreadsRequest, OrchestrationCreateThreadsResult>(),
+  interruptSession: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('interrupt-session')
+    .define<OrchestrationInterruptSessionRequest, OrchestrationInterruptSessionResult>(),
+  stopWorkflow: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('stop-workflow')
+    .define<OrchestrationStopWorkflowRequest, OrchestrationStopWorkflowResult>(),
+  organizeSession: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('organize-session')
+    .define<OrchestrationOrganizeSessionRequest, OrchestrationOrganizeSessionResult>(),
+  updateSession: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('update-session')
+    .define<OrchestrationUpdateSessionRequest, OrchestrationUpdateSessionResult>(),
+  sendAttachments: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('send-attachments')
+    .define<OrchestrationSendAttachmentsRequest, OrchestrationSendAttachmentsResult>(),
+  worktreeStatus: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('worktree-status')
+    .define<OrchestrationWorktreeStatusRequest | void, OrchestrationWorktreeStatusResult>(),
+  worktreeList: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('worktree-list')
+    .define<OrchestrationWorktreeListRequest | void, OrchestrationWorktreeListResult>(),
+  worktreeMerge: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('worktree-merge')
+    .define<OrchestrationWorktreeMergeRequest, OrchestrationWorktreeMergeResult>(),
+  reclaimFromTerminal: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('reclaim-from-terminal')
+    .define<OrchestrationReclaimFromTerminalRequest, OrchestrationReclaimFromTerminalResult>(),
+  listSchedules: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('list-schedules')
+    .define<OrchestrationScheduleListRequest | void, OrchestrationScheduleListResult>(),
+  upsertSchedule: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('upsert-schedule')
+    .define<OrchestrationScheduleUpsertRequest, OrchestrationScheduleUpsertResult>(),
+  deleteSchedule: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('delete-schedule')
+    .define<OrchestrationScheduleDeleteRequest, OrchestrationScheduleDeleteResult>(),
+  runScheduleNow: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('run-schedule-now')
+    .define<OrchestrationScheduleRunNowRequest, OrchestrationScheduleRunNowResult>(),
+  sendToUser: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('send-to-user')
+    .define<OrchestrationSendToUserRequest, OrchestrationSendToUserResult>(),
+  pendingRequest: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('pending-request')
+    .define<OrchestrationPendingRequestInput, OrchestrationPendingRequestResult>(),
+  readProject: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('read-project')
+    .define<OrchestrationProjectReadRequest, OrchestrationProjectConfigRecord>(),
+  createProject: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('create-project')
+    .define<OrchestrationProjectCreateRequest, OrchestrationProjectConfigRecord>(),
+  cloneProject: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('clone-project')
+    .define<OrchestrationProjectCloneRequest, OrchestrationProjectConfigRecord>(),
+  updateProject: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('update-project')
+    .define<OrchestrationProjectUpdateRequest, OrchestrationProjectConfigRecord>(),
+  deleteProject: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('delete-project')
+    .define<OrchestrationProjectDeleteRequest, OrchestrationProjectDeleteResult>(),
+  readEnvironment: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('read-environment')
+    .define<OrchestrationEnvironmentReadRequest | void, OrchestrationEnvironmentRecord>(),
+  listEnvironments: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('list-environments')
+    .define<OrchestrationEnvironmentLinksRequest | void, OrchestrationEnvironmentLinksResult>(),
+  linkEnvironment: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('link-environment')
+    .define<OrchestrationEnvironmentLinkRequest, OrchestrationEnvironmentLinkResult>(),
+  unlinkEnvironment: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('unlink-environment')
+    .define<OrchestrationEnvironmentUnlinkRequest, OrchestrationEnvironmentUnlinkResult>(),
+  updateEnvironmentPreferences: defineEvent('session-orchestration-v2')
+    .module('api')
+    .event('update-environment-preferences')
+    .define<OrchestrationEnvironmentPreferencesUpdateRequest, OrchestrationEnvironmentRecord>(),
+  push: {
+    userMessage: defineEvent('session-orchestration-v2')
+      .module('push')
+      .event('user-message')
+      .define<OrchestrationUserMessagePayload, void>(),
+  },
+} as const
+
+export interface SessionOrchestrationV2Sdk {
+  queue: (request: OrchestrationQueueRequest) => Promise<OrchestrationQueueResult>
+  createThreads: (
+    request: OrchestrationCreateThreadsRequest,
+  ) => Promise<OrchestrationCreateThreadsResult>
+  interruptSession: (
+    request: OrchestrationInterruptSessionRequest,
+  ) => Promise<OrchestrationInterruptSessionResult>
+  stopWorkflow: (
+    request: OrchestrationStopWorkflowRequest,
+  ) => Promise<OrchestrationStopWorkflowResult>
+  organizeSession: (
+    request: OrchestrationOrganizeSessionRequest,
+  ) => Promise<OrchestrationOrganizeSessionResult>
+  updateSession: (
+    request: OrchestrationUpdateSessionRequest,
+  ) => Promise<OrchestrationUpdateSessionResult>
+  sendAttachments: (
+    request: OrchestrationSendAttachmentsRequest,
+  ) => Promise<OrchestrationSendAttachmentsResult>
+  worktreeStatus: (
+    request?: OrchestrationWorktreeStatusRequest,
+  ) => Promise<OrchestrationWorktreeStatusResult>
+  worktreeList: (
+    request?: OrchestrationWorktreeListRequest,
+  ) => Promise<OrchestrationWorktreeListResult>
+  worktreeMerge: (
+    request: OrchestrationWorktreeMergeRequest,
+  ) => Promise<OrchestrationWorktreeMergeResult>
+  reclaimFromTerminal: (
+    request: OrchestrationReclaimFromTerminalRequest,
+  ) => Promise<OrchestrationReclaimFromTerminalResult>
+  listSchedules: (
+    request?: OrchestrationScheduleListRequest,
+  ) => Promise<OrchestrationScheduleListResult>
+  upsertSchedule: (
+    request: OrchestrationScheduleUpsertRequest,
+  ) => Promise<OrchestrationScheduleUpsertResult>
+  deleteSchedule: (
+    request: OrchestrationScheduleDeleteRequest,
+  ) => Promise<OrchestrationScheduleDeleteResult>
+  runScheduleNow: (
+    request: OrchestrationScheduleRunNowRequest,
+  ) => Promise<OrchestrationScheduleRunNowResult>
+  sendToUser: (request: OrchestrationSendToUserRequest) => Promise<OrchestrationSendToUserResult>
+  pendingRequest: (
+    request: OrchestrationPendingRequestInput,
+  ) => Promise<OrchestrationPendingRequestResult>
+  readProject: (
+    request: OrchestrationProjectReadRequest,
+  ) => Promise<OrchestrationProjectConfigRecord>
+  createProject: (
+    request: OrchestrationProjectCreateRequest,
+  ) => Promise<OrchestrationProjectConfigRecord>
+  cloneProject: (
+    request: OrchestrationProjectCloneRequest,
+  ) => Promise<OrchestrationProjectConfigRecord>
+  updateProject: (
+    request: OrchestrationProjectUpdateRequest,
+  ) => Promise<OrchestrationProjectConfigRecord>
+  deleteProject: (
+    request: OrchestrationProjectDeleteRequest,
+  ) => Promise<OrchestrationProjectDeleteResult>
+  readEnvironment: (
+    request?: OrchestrationEnvironmentReadRequest,
+  ) => Promise<OrchestrationEnvironmentRecord>
+  listEnvironments: (
+    request?: OrchestrationEnvironmentLinksRequest,
+  ) => Promise<OrchestrationEnvironmentLinksResult>
+  linkEnvironment: (
+    request: OrchestrationEnvironmentLinkRequest,
+  ) => Promise<OrchestrationEnvironmentLinkResult>
+  unlinkEnvironment: (
+    request: OrchestrationEnvironmentUnlinkRequest,
+  ) => Promise<OrchestrationEnvironmentUnlinkResult>
+  updateEnvironmentPreferences: (
+    request: OrchestrationEnvironmentPreferencesUpdateRequest,
+  ) => Promise<OrchestrationEnvironmentRecord>
+  onUserMessage: (listener: (payload: OrchestrationUserMessagePayload) => void) => () => void
+}
+
+export function createSessionOrchestrationV2Sdk(
+  transport: Pick<ITuffTransport, 'send' | 'on'>,
+): SessionOrchestrationV2Sdk {
+  return {
+    queue: request => transport.send(SessionOrchestrationV2Events.queue, request),
+    createThreads: request => transport.send(SessionOrchestrationV2Events.createThreads, request),
+    interruptSession: request =>
+      transport.send(SessionOrchestrationV2Events.interruptSession, request),
+    stopWorkflow: request => transport.send(SessionOrchestrationV2Events.stopWorkflow, request),
+    organizeSession: request =>
+      transport.send(SessionOrchestrationV2Events.organizeSession, request),
+    updateSession: request => transport.send(SessionOrchestrationV2Events.updateSession, request),
+    sendAttachments: request =>
+      transport.send(SessionOrchestrationV2Events.sendAttachments, request),
+    worktreeStatus: request => transport.send(SessionOrchestrationV2Events.worktreeStatus, request),
+    worktreeList: request => transport.send(SessionOrchestrationV2Events.worktreeList, request),
+    worktreeMerge: request => transport.send(SessionOrchestrationV2Events.worktreeMerge, request),
+    reclaimFromTerminal: request =>
+      transport.send(SessionOrchestrationV2Events.reclaimFromTerminal, request),
+    listSchedules: request => transport.send(SessionOrchestrationV2Events.listSchedules, request),
+    upsertSchedule: request => transport.send(SessionOrchestrationV2Events.upsertSchedule, request),
+    deleteSchedule: request => transport.send(SessionOrchestrationV2Events.deleteSchedule, request),
+    runScheduleNow: request => transport.send(SessionOrchestrationV2Events.runScheduleNow, request),
+    sendToUser: request => transport.send(SessionOrchestrationV2Events.sendToUser, request),
+    pendingRequest: request => transport.send(SessionOrchestrationV2Events.pendingRequest, request),
+    readProject: request => transport.send(SessionOrchestrationV2Events.readProject, request),
+    createProject: request => transport.send(SessionOrchestrationV2Events.createProject, request),
+    cloneProject: request => transport.send(SessionOrchestrationV2Events.cloneProject, request),
+    updateProject: request => transport.send(SessionOrchestrationV2Events.updateProject, request),
+    deleteProject: request => transport.send(SessionOrchestrationV2Events.deleteProject, request),
+    readEnvironment: request =>
+      transport.send(SessionOrchestrationV2Events.readEnvironment, request),
+    listEnvironments: request =>
+      transport.send(SessionOrchestrationV2Events.listEnvironments, request),
+    linkEnvironment: request =>
+      transport.send(SessionOrchestrationV2Events.linkEnvironment, request),
+    unlinkEnvironment: request =>
+      transport.send(SessionOrchestrationV2Events.unlinkEnvironment, request),
+    updateEnvironmentPreferences: request =>
+      transport.send(SessionOrchestrationV2Events.updateEnvironmentPreferences, request),
+    onUserMessage: listener => transport.on(SessionOrchestrationV2Events.push.userMessage, listener),
   }
 }

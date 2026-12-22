@@ -14,10 +14,30 @@ import { StorageList } from '@talex-touch/utils/common/storage/constants'
 import { isBetaFeatureEnabled } from '../../../shared/beta-features'
 import { createLogger } from '../../utils/logger'
 import { isSecretVaultError, SecretVaultErrorCode } from '../secret-vault/types'
+import {
+  SECRET_CATALOG_TOOLS,
+  createSecretExtensionDispatcher,
+  type SecretExtensionDispatcherDeps
+} from '../secret-vault/secret-mcp-tools'
 import { toolGatewayModule } from '../tool-gateway'
 import { ToolConfirmationUnavailableError } from '../tool-gateway/gateway-server'
 import { isRememberable, truncateForModel } from '../tool-gateway/tool-registry'
 import { toolRegistry, validateToolInputAgainstSchema } from './agents/tool-registry'
+import {
+  DEVOPS_CATALOG_TOOLS,
+  createDevOpsToolDispatcher,
+  type DevOpsToolDispatcherDeps
+} from './devops/devops-mcp-tools'
+import {
+  INTELLIGENCE_UI_CATALOG_TOOLS,
+  createIntelligenceUiToolDispatcher,
+  type IntelligenceUiToolDispatcherDeps
+} from './intelligence-ui/preview-mcp-tools'
+import {
+  TUFFER_MIKO_CATALOG_TOOLS,
+  createTufferMikoMcpDispatcher,
+  type TufferMikoToolRuntimeHandlers
+} from './tuffer-miko/miko-mcp-tools'
 import {
   describeToolFailure,
   formatStableToolError,
@@ -719,6 +739,240 @@ const SPEC_BY_NAME = new Map<string, UnifiedGatewayToolSpec>(
   UNIFIED_GATEWAY_TOOL_SPECS.map((spec) => [spec.name, spec])
 )
 
+/**
+ * External domain tool entry registered cleanly by parallel domains (e.g. Intelligence UI,
+ * Tuffer/Miko, Platform/DevOps) so `@integrator` can wire them with a 1-line import without
+ * editing core catalog arrays directly.
+ */
+export interface DomainToolEntry {
+  readonly spec: UnifiedGatewayToolSpec
+  readonly definition: ToolDefinition
+}
+
+const DOMAIN_TOOL_ENTRIES = new Map<string, { domainId: string; entry: DomainToolEntry }>()
+
+/**
+ * Registers domain-provided bridged tools into {@link UnifiedToolCatalog}.
+ * Rejects empty domain IDs, vault-owned spoofing, or collisions with built-in gateway tools.
+ */
+export function registerDomainToolEntries(
+  domainId: string,
+  entries: readonly DomainToolEntry[]
+): () => void {
+  const normalizedDomain = domainId.trim()
+  if (!normalizedDomain) {
+    throw new Error('UnifiedToolCatalog: domainId must be a non-empty string')
+  }
+  for (const entry of entries) {
+    const name = entry.spec.name.trim()
+    if (!name || name !== entry.definition.name) {
+      throw new Error(
+        `UnifiedToolCatalog: domain tool spec name "${entry.spec.name}" must match definition name "${entry.definition.name}"`
+      )
+    }
+    if (entry.spec.vaultOwned) {
+      throw new Error(
+        `UnifiedToolCatalog: external domain "${normalizedDomain}" cannot register vaultOwned tool "${name}"`
+      )
+    }
+    if (SPEC_BY_NAME.has(name)) {
+      throw new Error(`UnifiedToolCatalog: tool "${name}" collides with a built-in gateway tool`)
+    }
+    const existing = DOMAIN_TOOL_ENTRIES.get(name)
+    if (existing && existing.domainId !== normalizedDomain) {
+      throw new Error(
+        `UnifiedToolCatalog: tool "${name}" is already registered by domain "${existing.domainId}"`
+      )
+    }
+  }
+  for (const entry of entries) {
+    DOMAIN_TOOL_ENTRIES.set(entry.spec.name, { domainId: normalizedDomain, entry })
+  }
+  return () => {
+    for (const entry of entries) {
+      const current = DOMAIN_TOOL_ENTRIES.get(entry.spec.name)
+      if (current?.domainId === normalizedDomain) {
+        DOMAIN_TOOL_ENTRIES.delete(entry.spec.name)
+      }
+    }
+  }
+}
+
+export function unregisterDomainToolEntries(domainId: string): void {
+  const normalizedDomain = domainId.trim()
+  for (const [name, record] of DOMAIN_TOOL_ENTRIES.entries()) {
+    if (record.domainId === normalizedDomain) {
+      DOMAIN_TOOL_ENTRIES.delete(name)
+    }
+  }
+}
+
+export const DOMAIN_CATALOG_TOOL_SPECS = Object.freeze({
+  'intelligence-ui': INTELLIGENCE_UI_CATALOG_TOOLS,
+  'tuffer-miko': TUFFER_MIKO_CATALOG_TOOLS,
+  devops: DEVOPS_CATALOG_TOOLS,
+  'secret-vault': SECRET_CATALOG_TOOLS
+})
+
+export const ALL_UNIFIED_CATALOG_TOOL_SPECS: readonly UnifiedGatewayToolSpec[] = [
+  ...UNIFIED_GATEWAY_TOOL_SPECS,
+  ...INTELLIGENCE_UI_CATALOG_TOOLS,
+  ...TUFFER_MIKO_CATALOG_TOOLS,
+  ...DEVOPS_CATALOG_TOOLS,
+  ...SECRET_CATALOG_TOOLS
+]
+
+const ALLOWED_SECRET_VAULT_EXTENSION_NAMES = new Set(SECRET_CATALOG_TOOLS.map((spec) => spec.name))
+
+export interface SecretVaultExtensionToolEntry {
+  readonly spec: UnifiedGatewayToolSpec
+  readonly execute: (
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ) => Promise<{ output: string; isError: boolean }>
+}
+
+const SECRET_VAULT_EXTENSION_ENTRIES = new Map<string, SecretVaultExtensionToolEntry>()
+
+/**
+ * Registers host-owned Secret Vault extension tools (`tuff_vault_request_secret`, `tuff_vault_http`)
+ * strictly behind Secret Vault's independent beta flag and zero-plaintext gate (never routed
+ * through `toolGatewayModule.requestConfirmation`).
+ */
+export function registerSecretVaultExtensionTools(
+  entries: readonly SecretVaultExtensionToolEntry[]
+): () => void {
+  for (const entry of entries) {
+    const name = entry.spec.name.trim()
+    if (!ALLOWED_SECRET_VAULT_EXTENSION_NAMES.has(name) || entry.spec.vaultOwned !== true) {
+      throw new Error(
+        `UnifiedToolCatalog: "${entry.spec.name}" is not an authorized vaultOwned extension tool`
+      )
+    }
+  }
+  for (const entry of entries) {
+    SECRET_VAULT_EXTENSION_ENTRIES.set(entry.spec.name, entry)
+  }
+  return () => {
+    for (const entry of entries) {
+      if (SECRET_VAULT_EXTENSION_ENTRIES.get(entry.spec.name) === entry) {
+        SECRET_VAULT_EXTENSION_ENTRIES.delete(entry.spec.name)
+      }
+    }
+  }
+}
+
+export interface BuiltinDomainCatalogDeps {
+  readonly intelligenceUi?: IntelligenceUiToolDispatcherDeps
+  readonly tufferMiko?: TufferMikoToolRuntimeHandlers
+  readonly devops?: DevOpsToolDispatcherDeps
+  readonly secretVault?: SecretExtensionDispatcherDeps
+}
+
+/**
+ * Wires all 4 integrated domain tool packs (`intelligence-ui`, `tuffer-miko`, `devops`,
+ * `secret-vault`) into {@link UnifiedToolCatalog} while keeping non-vault tools behind
+ * `toolGateway` confirmation and vault extensions strictly behind Secret Vault's independent gate.
+ */
+export function registerBuiltinDomainCatalogTools(deps: BuiltinDomainCatalogDeps): () => void {
+  const disposers: Array<() => void> = []
+  try {
+    if (deps.intelligenceUi) {
+      const dispatcher = createIntelligenceUiToolDispatcher(deps.intelligenceUi)
+      disposers.push(
+        registerDomainToolEntries(
+          'intelligence-ui',
+          INTELLIGENCE_UI_CATALOG_TOOLS.map((spec) => ({
+            spec,
+            definition: {
+              name: spec.name,
+              label: spec.label,
+              description: spec.description,
+              inputSchema: spec.inputSchema,
+              risk: spec.risk,
+              summarize: () => spec.label,
+              execute: async (args) => await dispatcher.dispatch(spec.name, args)
+            }
+          }))
+        )
+      )
+    }
+    if (deps.tufferMiko) {
+      const dispatcher = createTufferMikoMcpDispatcher(deps.tufferMiko)
+      disposers.push(
+        registerDomainToolEntries(
+          'tuffer-miko',
+          TUFFER_MIKO_CATALOG_TOOLS.map((spec) => ({
+            spec,
+            definition: {
+              name: spec.name,
+              label: spec.label,
+              description: spec.description,
+              inputSchema: spec.inputSchema,
+              risk: spec.risk,
+              summarize: () => spec.label,
+              execute: async (args) => await dispatcher.dispatch(spec.name, args)
+            }
+          }))
+        )
+      )
+    }
+    if (deps.devops) {
+      const dispatcher = createDevOpsToolDispatcher(deps.devops)
+      disposers.push(
+        registerDomainToolEntries(
+          'devops',
+          DEVOPS_CATALOG_TOOLS.map((spec) => ({
+            spec,
+            definition: {
+              name: spec.name,
+              label: spec.label,
+              description: spec.description,
+              inputSchema: spec.inputSchema,
+              risk: spec.risk,
+              summarize: () => spec.label,
+              execute: async (args) => await dispatcher.dispatch(spec.name, args)
+            }
+          }))
+        )
+      )
+    }
+    if (deps.secretVault) {
+      const dispatcher = createSecretExtensionDispatcher(deps.secretVault)
+      disposers.push(
+        registerSecretVaultExtensionTools(
+          SECRET_CATALOG_TOOLS.map((spec) => ({
+            spec,
+            execute: async (args, signal) => await dispatcher.dispatch(spec.name, args, signal)
+          }))
+        )
+      )
+    }
+  } catch (error) {
+    for (const dispose of disposers.reverse()) {
+      dispose()
+    }
+    throw error
+  }
+  return () => {
+    for (const dispose of disposers.reverse()) {
+      dispose()
+    }
+  }
+}
+
+export function listRegisteredDomainToolEntries(): readonly DomainToolEntry[] {
+  return Array.from(DOMAIN_TOOL_ENTRIES.values(), (record) => record.entry)
+}
+
+function resolveGatewaySpec(toolId: string): UnifiedGatewayToolSpec | undefined {
+  return (
+    SPEC_BY_NAME.get(toolId) ??
+    SECRET_VAULT_EXTENSION_ENTRIES.get(toolId)?.spec ??
+    DOMAIN_TOOL_ENTRIES.get(toolId)?.entry.spec
+  )
+}
+
 export function stableStringifyToolArgs(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableStringifyToolArgs).join(',')}]`
   if (value && typeof value === 'object') {
@@ -846,11 +1100,17 @@ export class UnifiedToolCatalog {
   }
 
   isBridgedGatewayTool(toolId: string): boolean {
-    return SPEC_BY_NAME.has(toolId)
+    return (
+      SPEC_BY_NAME.has(toolId) ||
+      SECRET_VAULT_EXTENSION_ENTRIES.has(toolId) ||
+      DOMAIN_TOOL_ENTRIES.has(toolId)
+    )
   }
 
   isVaultTool(toolId: string): boolean {
-    return SPEC_BY_NAME.get(toolId)?.vaultOwned === true
+    return (
+      SPEC_BY_NAME.get(toolId)?.vaultOwned === true || SECRET_VAULT_EXTENSION_ENTRIES.has(toolId)
+    )
   }
 
   listSurfaceGatewayToolIds(surface: UnifiedToolSurface = 'workspace'): string[] {
@@ -865,6 +1125,18 @@ export class UnifiedToolCatalog {
       }
       if (gatewayRegistry.has(spec.name)) {
         ids.push(spec.name)
+      }
+    }
+    if (vaultEnabled) {
+      for (const entry of SECRET_VAULT_EXTENSION_ENTRIES.values()) {
+        if (entry.spec.surfaces.includes(surface)) {
+          ids.push(entry.spec.name)
+        }
+      }
+    }
+    for (const { entry } of DOMAIN_TOOL_ENTRIES.values()) {
+      if (entry.spec.surfaces.includes(surface)) {
+        ids.push(entry.spec.name)
       }
     }
     return ids
@@ -886,7 +1158,7 @@ export class UnifiedToolCatalog {
       }
     }
 
-    const spec = SPEC_BY_NAME.get(toolId)
+    const spec = resolveGatewaySpec(toolId)
     if (!spec) return null
     const surface = options.surface ?? 'workspace'
     if (!spec.surfaces.includes(surface)) return null
@@ -900,6 +1172,18 @@ export class UnifiedToolCatalog {
         description: spec.description,
         inputSchema: spec.inputSchema,
         risk: spec.risk
+      }
+    }
+
+    const domainEntry = DOMAIN_TOOL_ENTRIES.get(toolId)?.entry
+    if (domainEntry) {
+      return {
+        source: 'tool-gateway',
+        id: domainEntry.spec.name,
+        name: domainEntry.definition.label ?? domainEntry.spec.label,
+        description: domainEntry.definition.description ?? domainEntry.spec.description,
+        inputSchema: domainEntry.definition.inputSchema ?? domainEntry.spec.inputSchema,
+        risk: domainEntry.definition.risk
       }
     }
 
@@ -929,8 +1213,8 @@ export class UnifiedToolCatalog {
       if (seen.has(toolId)) continue
       seen.add(toolId)
 
-      const spec = SPEC_BY_NAME.get(toolId)
-      if (spec && !spec.vaultOwned && !gatewayRegistry) {
+      const spec = resolveGatewaySpec(toolId)
+      if (spec && !spec.vaultOwned && !DOMAIN_TOOL_ENTRIES.has(toolId) && !gatewayRegistry) {
         gatewayRegistry = this.createGatewayRegistry()
       }
 
@@ -1027,7 +1311,7 @@ export class UnifiedToolCatalog {
       return stableFailure('TOOL_EXECUTION_ABORTED')
     }
 
-    const spec = SPEC_BY_NAME.get(toolId)
+    const spec = resolveGatewaySpec(toolId)
     const surface = options.surface ?? 'workspace'
     if (!spec || !spec.surfaces.includes(surface)) {
       return stableFailure('TOOL_NOT_FOUND')
@@ -1052,7 +1336,9 @@ export class UnifiedToolCatalog {
       return await this.executeVaultTool(spec.name, args, context)
     }
 
-    const definition = this.createGatewayRegistry().get(spec.name)
+    const definition =
+      DOMAIN_TOOL_ENTRIES.get(spec.name)?.entry.definition ??
+      this.createGatewayRegistry().get(spec.name)
     if (!definition) {
       return stableFailure('TOOL_NOT_FOUND')
     }
@@ -1210,6 +1496,23 @@ export class UnifiedToolCatalog {
           success: true,
           isError: false,
           output: this.truncate(JSON.stringify(output, null, 2))
+        }
+      }
+      const vaultExtension = SECRET_VAULT_EXTENSION_ENTRIES.get(toolName)
+      if (vaultExtension) {
+        const result = await vaultExtension.execute(args, context.signal)
+        if (result.isError) {
+          return {
+            success: false,
+            isError: true,
+            errorCode: 'TOOL_EXECUTION_FAILED',
+            error: this.truncate(result.output)
+          }
+        }
+        return {
+          success: true,
+          isError: false,
+          output: this.truncate(result.output)
         }
       }
       return stableFailure('TOOL_NOT_FOUND')

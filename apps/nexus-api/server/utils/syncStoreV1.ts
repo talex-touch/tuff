@@ -22,29 +22,69 @@ const SYNC_BLOB_UPLOAD_SESSIONS_TABLE = 'sync_blob_upload_sessions_v1'
 const SYNC_BLOB_UPLOAD_REFS_TABLE = 'sync_blob_upload_refs_v1'
 const SYNC_SESSIONS_TABLE = 'sync_sessions_v1'
 
-const DEFAULT_QUOTAS = {
-  storage_limit_bytes: 1024 * 1024 * 1024,
-  object_limit: 50000,
-  item_limit: 5 * 1024 * 1024,
+export interface SyncQuotaLimits {
+  storage_limit_bytes: number
+  object_limit: number
+  item_limit: number
+  device_limit: number
+}
+
+const DEFAULT_QUOTAS: SyncQuotaLimits = {
+  storage_limit_bytes: 1 * 1024 * 1024,
+  object_limit: 50_000,
+  item_limit: 1 * 1024 * 1024,
   device_limit: 3,
 }
 
-const PLAN_STORAGE_LIMITS_BYTES: Record<SubscriptionPlan, number> = {
-  FREE: 1 * 1024 * 1024,
-  PRO: 100 * 1024 * 1024,
-  PLUS: 1024 * 1024 * 1024,
-  TEAM: 5 * 1024 * 1024 * 1024,
-  ENTERPRISE: 20 * 1024 * 1024 * 1024,
+/**
+ * Per-plan Cloud Sync quota matrix across all 5 `SubscriptionPlan` tiers.
+ * Strictly monotonically increasing along `FREE < PLUS < PRO < TEAM < ENTERPRISE`.
+ */
+export const PLAN_SYNC_QUOTA_LIMITS: Record<SubscriptionPlan, SyncQuotaLimits> = {
+  FREE: {
+    storage_limit_bytes: 1 * 1024 * 1024, // 1 MiB
+    object_limit: 50_000,
+    item_limit: 1 * 1024 * 1024, // 1 MiB
+    device_limit: 3,
+  },
+  PLUS: {
+    storage_limit_bytes: 512 * 1024 * 1024, // 512 MiB
+    object_limit: 100_000,
+    item_limit: 5 * 1024 * 1024, // 5 MiB
+    device_limit: 5,
+  },
+  PRO: {
+    storage_limit_bytes: 2 * 1024 * 1024 * 1024, // 2 GiB
+    object_limit: 250_000,
+    item_limit: 10 * 1024 * 1024, // 10 MiB
+    device_limit: 10,
+  },
+  TEAM: {
+    storage_limit_bytes: 10 * 1024 * 1024 * 1024, // 10 GiB
+    object_limit: 1_000_000,
+    item_limit: 25 * 1024 * 1024, // 25 MiB
+    device_limit: 25,
+  },
+  ENTERPRISE: {
+    storage_limit_bytes: 50 * 1024 * 1024 * 1024, // 50 GiB
+    object_limit: 5_000_000,
+    item_limit: 50 * 1024 * 1024, // 50 MiB
+    device_limit: 100,
+  },
 }
 
-function resolveQuotaLimits(plan: SubscriptionPlan) {
-  const storageLimitBytes = PLAN_STORAGE_LIMITS_BYTES[plan] ?? DEFAULT_QUOTAS.storage_limit_bytes
+export function resolveSyncQuotaLimits(plan: SubscriptionPlan): SyncQuotaLimits {
+  const configured = PLAN_SYNC_QUOTA_LIMITS[plan] ?? DEFAULT_QUOTAS
   return {
-    storage_limit_bytes: storageLimitBytes,
-    object_limit: DEFAULT_QUOTAS.object_limit,
-    item_limit: Math.min(DEFAULT_QUOTAS.item_limit, storageLimitBytes),
-    device_limit: DEFAULT_QUOTAS.device_limit,
+    storage_limit_bytes: configured.storage_limit_bytes,
+    object_limit: configured.object_limit,
+    item_limit: Math.min(configured.item_limit, configured.storage_limit_bytes),
+    device_limit: configured.device_limit,
   }
+}
+
+function resolveQuotaLimits(plan: SubscriptionPlan): SyncQuotaLimits {
+  return resolveSyncQuotaLimits(plan)
 }
 
 const SYNC_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7

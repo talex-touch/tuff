@@ -1222,6 +1222,57 @@ export class ConversationWorkspaceService {
             return true
           })
         )
+      },
+      moveBefore: async (id, beforeId) => {
+        const db = this.db()
+        return scheduleDbWrite('conversation.workspace.move-before', () =>
+          db.transaction(async (tx) => {
+            const rows = await tx
+              .select()
+              .from(conversationQueuedInputs)
+              .where(eq(conversationQueuedInputs.conversationId, conversationId))
+              .orderBy(asc(conversationQueuedInputs.position))
+            const fromIndex = rows.findIndex((row) => row.id === id)
+            if (fromIndex === -1) return false
+            if (beforeId !== null && beforeId !== id && !rows.some((row) => row.id === beforeId)) {
+              return false
+            }
+            const reordered = [...rows]
+            const [moved] = reordered.splice(fromIndex, 1)
+            if (!moved) return false
+            if (beforeId === null) {
+              reordered.push(moved)
+            } else if (beforeId === id) {
+              reordered.splice(fromIndex, 0, moved)
+            } else {
+              const targetIdx = reordered.findIndex((row) => row.id === beforeId)
+              if (targetIdx === -1) {
+                reordered.push(moved)
+              } else {
+                reordered.splice(targetIdx, 0, moved)
+              }
+            }
+            for (let idx = 0; idx < reordered.length; idx += 1) {
+              const row = reordered[idx]!
+              if (row.position !== idx) {
+                await tx
+                  .update(conversationQueuedInputs)
+                  .set({ position: idx })
+                  .where(
+                    and(
+                      eq(conversationQueuedInputs.conversationId, conversationId),
+                      eq(conversationQueuedInputs.id, row.id)
+                    )
+                  )
+              }
+            }
+            await tx
+              .update(conversationWorkspaces)
+              .set({ revision: sql`${conversationWorkspaces.revision} + 1`, updatedAt: Date.now() })
+              .where(eq(conversationWorkspaces.conversationId, conversationId))
+            return true
+          })
+        )
       }
     }
     const queue = new TurnQueue(store, MAX_PENDING)
@@ -2187,6 +2238,68 @@ export class ConversationWorkspaceService {
       return this.changed(conversationId)
     })
   }
+
+  async listQueuedDetailed(conversationId: string): Promise<
+    Array<{
+      id: string
+      text: string
+      priority: number | null
+      createdAt: number
+      position: number
+    }>
+  > {
+    return this.serial(conversationId, async () => {
+      const queue = await this.queue(conversationId)
+      return queue.list(conversationId).map((record, index) => ({
+        id: record.id,
+        text: record.content,
+        priority: record.priority ?? null,
+        createdAt: record.createdAt,
+        position: index
+      }))
+    })
+  }
+
+  async moveQueuedBefore(
+    conversationId: string,
+    queueId: string,
+    beforeId: string | null
+  ): Promise<ConversationWorkspaceState> {
+    return this.serial(conversationId, async () => {
+      const queue = await this.queue(conversationId)
+      if (!queue.find(queueId)) {
+        throw new Error('QUEUE_ITEM_ALREADY_DISPATCHED')
+      }
+      const moved = await queue.moveBefore(conversationId, queueId, beforeId)
+      if (!moved) {
+        throw new Error('WORKSPACE_INPUT_INVALID')
+      }
+      return this.changed(conversationId)
+    })
+  }
+
+  /**
+   * Atomically claims and removes a queued item for immediate live steering.
+   * Fails closed with `QUEUE_ITEM_ALREADY_DISPATCHED` if the item was already dequeued.
+   */
+  async consumeQueuedForSteer(
+    conversationId: string,
+    queueId: string
+  ): Promise<{ id: string; text: string; state: ConversationWorkspaceState }> {
+    return this.serial(conversationId, async () => {
+      const queue = await this.queue(conversationId)
+      const record = queue.find(queueId)
+      if (!record || record.sessionId !== conversationId) {
+        throw new Error('QUEUE_ITEM_ALREADY_DISPATCHED')
+      }
+      const removed = await queue.remove(conversationId, queueId)
+      if (!removed) {
+        throw new Error('QUEUE_ITEM_ALREADY_DISPATCHED')
+      }
+      const state = await this.changed(conversationId)
+      return { id: removed.id, text: removed.content, state }
+    })
+  }
   async promoteQueued(
     conversationId: string,
     queueId: string
@@ -2424,13 +2537,16 @@ export class ConversationWorkspaceService {
     return Promise.all(refs.map((ref) => this.attachments.toModel(byId.get(ref.id)!)))
   }
 
-  async fork(raw: WorkspaceForkRequest): Promise<ConversationWorkspaceState> {
+  async fork(
+    raw: WorkspaceForkRequest & { allowPortableFallback?: boolean }
+  ): Promise<ConversationWorkspaceState> {
     const request = z
       .object({
         conversationId: idSchema,
         messageId: idSchema.optional(),
         mode: z.enum(['chat', 'agent']).optional(),
-        profileId: idSchema.optional()
+        profileId: idSchema.optional(),
+        allowPortableFallback: z.boolean().optional()
       })
       .strict()
       .parse(raw)
@@ -2440,18 +2556,32 @@ export class ConversationWorkspaceService {
       if (!source || !state) throw new Error('WORKSPACE_NOT_FOUND')
       if (state.activeTurnId) throw new Error('WORKSPACE_FORK_BUSY')
       let prefix = source.messages
+      let anchorMessage: StoredConversationMessage | undefined
       if (request.messageId) {
         const index = prefix.findIndex((message) => message.id === request.messageId)
         const anchor = prefix[index]
         if (!anchor || anchor.role !== 'assistant' || anchor.status !== 'complete')
           throw new Error('WORKSPACE_FORK_ANCHOR_INVALID')
+        anchorMessage = anchor
         prefix = prefix.slice(0, index + 1)
       }
       if (prefix.some((message) => message.status === 'streaming'))
         throw new Error('WORKSPACE_FORK_ANCHOR_INVALID')
       const pointer = await getLocalAiCliSessionForConversation(source.id)
       const isPiNativePointer = pointer?.provider === 'pi'
-      if (isPiNativePointer && request.messageId) throw new Error('WORKSPACE_FORK_NATIVE_UNSAFE')
+      const rawNativeAnchor =
+        anchorMessage?.meta && typeof anchorMessage.meta.nativeEntryId === 'string'
+          ? anchorMessage.meta.nativeEntryId.trim()
+          : ''
+      const nativeAnchor = rawNativeAnchor || undefined
+      let usePortableWatermarkFallback = false
+      if (isPiNativePointer && request.messageId && !nativeAnchor) {
+        if (request.allowPortableFallback) {
+          usePortableWatermarkFallback = true
+        } else {
+          throw new Error('WORKSPACE_FORK_NATIVE_UNSAFE')
+        }
+      }
       const childId = randomUUID()
       const cloned = cloneMessagesForFork(prefix, randomUUID)
       const settings: ConversationWorkspaceSettings = {
@@ -2504,12 +2634,21 @@ export class ConversationWorkspaceService {
       try {
         for (const asset of sourceAssets)
           copiedAssets.push(await this.attachments.clone(asset, childId))
-        if (isPiNativePointer && pointer && !childExternalKind) {
+        if (isPiNativePointer && pointer && !childExternalKind && !usePortableWatermarkFallback) {
           const root = source.projectId
             ? (await getProject(source.projectId))?.rootPath
             : await resolveConversationWorkspaceRoot(source.id)
           if (!root) throw new Error('WORKSPACE_PROJECT_UNAVAILABLE')
-          native = await preparePiNativeFork(pointer, await realpath(root))
+          try {
+            native = await preparePiNativeFork(pointer, await realpath(root), nativeAnchor)
+          } catch (nativeError) {
+            if (request.allowPortableFallback && request.messageId) {
+              usePortableWatermarkFallback = true
+              native = undefined
+            } else {
+              throw nativeError
+            }
+          }
         }
         const assetMap = new Map(
           sourceAssets.map((asset, index) => [asset.id, copiedAssets[index]!.id])

@@ -14,6 +14,11 @@ import TxAiMarkdown from '../content/TxAiMarkdown.vue'
 import { OPENUI_CONTEXT, OPENUI_FORM } from './context'
 import OpenUIChart from './OpenUIChart.vue'
 import OpenUIImage from './OpenUIImage.vue'
+import {
+  renderTuffexCatalogPrimitive,
+  TUFFEX_CATALOG_COMPONENT_SET,
+  type TuffexCatalogComponentName,
+} from './tuffex-catalog-bindings'
 import '@talex-touch/tuffex/button/style.css'
 import '@talex-touch/tuffex/input/style.css'
 import '@talex-touch/tuffex/select/style.css'
@@ -35,6 +40,7 @@ const FORM_FIELD_TYPES = new Set([
   'Slider',
   'Checkbox',
   'RadioGroup',
+  'DateInput',
 ])
 
 const CONTAINER_TYPES = new Set(['Col', 'Row', 'Box', 'Grid', 'Card', 'Carousel', 'Form'])
@@ -320,6 +326,22 @@ export default defineComponent({
 
       if (name === 'Chart')
         return h(OpenUIChart, { spec: p })
+
+      if (TUFFEX_CATALOG_COMPONENT_SET.has(name)) {
+        const disabled = ctx.streaming.value || !!p.disabled
+        const label = String(p.label ?? p.title ?? ctx.labels.value[name] ?? name)
+        return renderTuffexCatalogPrimitive(name as TuffexCatalogComponentName, p, {
+          ctx,
+          disabled,
+          label,
+          form,
+          fieldUid,
+          localState: local,
+          renderChild,
+          resolveColor: color,
+          resolveIcon: icon,
+        })
+      }
 
       if (name === 'Table') {
         const columns = Array.isArray(p.columns) ? p.columns : []

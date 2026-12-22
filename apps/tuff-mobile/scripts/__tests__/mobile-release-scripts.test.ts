@@ -12,12 +12,14 @@ import {
 } from '../asc-testflight-distribute.mjs'
 import {
   auditReleaseSecrets,
+  verifyCapacitorPluginLock,
   verifyMobileDistBundle,
 } from '../mobile-release-preflight.mjs'
 import {
   patchAndroidBuildGradle,
   patchAndroidManifestXml,
   patchIosInfoPlistXml,
+  resolvePinnedCapacitorPackages,
 } from '../prepare-native.mjs'
 import {
   applyMobileVersion,
@@ -125,9 +127,14 @@ describe('prepare-native overlays', () => {
 </manifest>`
     const patchedManifest = patchAndroidManifestXml(manifest)
     expect(patchedManifest).toContain('android.permission.CAMERA')
+    expect(patchedManifest).toContain('android.permission.POST_NOTIFICATIONS')
+    expect(patchedManifest).toContain('android.permission.USE_BIOMETRIC')
+    expect(patchedManifest).toContain('android.permission.FOREGROUND_SERVICE')
     expect(patchedManifest).toContain('android:networkSecurityConfig="@xml/network_security_config"')
     expect(patchedManifest).toContain('android:allowBackup="false"')
     expect(patchedManifest).toContain('android:scheme="tuff" android:host="pair"')
+    expect(patchedManifest).toContain('android:scheme="tuff" android:host="action"')
+    expect(patchedManifest).toContain('android.intent.action.SEND')
     expect(patchedManifest).toContain('android:host="tuff.tagzxia.com"')
     expect(patchAndroidManifestXml(patchedManifest)).toBe(patchedManifest)
 
@@ -192,16 +199,19 @@ describe('asc-testflight-distribute', () => {
 })
 
 describe('mobile-release-preflight', () => {
-  it('validates clean PWA dist and rejects leaked desktop-heavy markers', () => {
+  it('validates clean PWA dist including Universal Links and pinned Capacitor plugin lock (L098)', () => {
     const dist = makeTempDir('tuff-dist-')
     mkdirSync(join(dist, '_mobile'), { recursive: true })
     mkdirSync(join(dist, 'icons'), { recursive: true })
+    mkdirSync(join(dist, '.well-known'), { recursive: true })
     for (const rel of [
       'index.html',
       'manifest.webmanifest',
       'sw.js',
       '_headers',
       '_redirects',
+      '.well-known/apple-app-site-association',
+      '.well-known/assetlinks.json',
       'icons/icon-192.svg',
       'icons/icon-512.svg',
       'icons/apple-touch-icon.svg',
@@ -210,6 +220,12 @@ describe('mobile-release-preflight', () => {
     }
     writeFileSync(join(dist, '_mobile/app.js'), 'console.log("clean mobile bundle")')
     expect(verifyMobileDistBundle(dist).ok).toBe(true)
+
+    const lockCheck = verifyCapacitorPluginLock()
+    expect(lockCheck.ok).toBe(true)
+    const iosPkgs = resolvePinnedCapacitorPackages('ios')
+    expect(iosPkgs.some(p => p.startsWith('@capacitor/ios@7.'))).toBe(true)
+    expect(iosPkgs.some(p => p.startsWith('@capacitor/push-notifications@7.'))).toBe(true)
 
     writeFileSync(join(dist, '_mobile/bad.js'), 'new THREE.WebGLRenderer()')
     const check = verifyMobileDistBundle(dist)

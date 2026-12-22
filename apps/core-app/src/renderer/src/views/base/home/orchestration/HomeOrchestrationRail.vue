@@ -3,6 +3,7 @@ import type { StatusTone } from '@talex-touch/tuffex/status-badge'
 import type {
   OrchestrationBoardItem,
   OrchestrationBoardStatus,
+  OrchestrationOrganizeAction,
   OrchestrationReadArtifactResult,
   OrchestrationSessionRole,
   OrchestrationSessionState,
@@ -62,6 +63,12 @@ const emit = defineEmits<{
   (event: 'handoff-terminal', session: OrchestrationSessionSummary): void
   (event: 'cancel-task', payload: { taskId: string; sessionId: string }): void
   (event: 'merge-back', payload: { sourceSessionId: string; targetSessionId?: string }): void
+  (event: 'interrupt-session', sessionId: string): void
+  (
+    event: 'organize-session',
+    payload: { sessionId: string; action: OrchestrationOrganizeAction }
+  ): void
+  (event: 'worktree-merge', sessionId: string): void
   (
     event: 'update-board',
     payload: {
@@ -492,6 +499,26 @@ function formatByteSize(bytes: number): string {
                 variant="outline"
                 color="var(--tx-color-primary)"
                 :label="session.executorKind || session.executorProfileId"
+              />
+              <TxTag
+                v-if="session.interactionMode === 'plan'"
+                size="sm"
+                variant="plain"
+                color="var(--tx-color-warning)"
+                :label="t('home.orchestration.badges.planMode')"
+              />
+              <TxTag
+                v-if="session.pinned"
+                size="sm"
+                variant="plain"
+                :label="t('home.orchestration.badges.pinned')"
+              />
+              <TxTag
+                v-if="session.settled"
+                size="sm"
+                variant="plain"
+                color="var(--tx-color-success)"
+                :label="t('home.orchestration.badges.settled')"
               />
               <HomeWorktreeBadge
                 v-if="session.worktreeBranch || session.worktreePath"

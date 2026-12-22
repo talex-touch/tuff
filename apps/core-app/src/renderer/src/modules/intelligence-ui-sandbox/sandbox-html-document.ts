@@ -1,8 +1,10 @@
+import type { SandboxUiDeclaredAction, SandboxUiLibraryId } from '@talex-touch/intelligence-uikit'
 import type {
   PartialSandboxUiState,
   SandboxUiSpec,
   SandboxUiThemeSnapshot
 } from '@talex-touch/utils/intelligence/intelligence-ui'
+import { createOfflineVizBlobUrls, revokeOfflineVizBlobUrls } from '@talex-touch/intelligence-uikit'
 import {
   assembleStandaloneSandboxHtml,
   escapeStyleClose,
@@ -267,19 +269,31 @@ function isTagNameChar(ch: string): boolean {
   )
 }
 
+const SAFE_INLINE_EVENT_ATTRS: Record<string, { fnAttr: string; argsAttr: string }> = {
+  onclick: { fnAttr: 'data-tuff-click-fn', argsAttr: 'data-tuff-click-args' },
+  oninput: { fnAttr: 'data-tuff-input-fn', argsAttr: 'data-tuff-input-args' },
+  onchange: { fnAttr: 'data-tuff-change-fn', argsAttr: 'data-tuff-change-args' },
+  onsubmit: { fnAttr: 'data-tuff-submit-fn', argsAttr: 'data-tuff-submit-args' }
+}
+
 /**
- * Tag- and attribute-aware HTML scanner that rewrites ONLY genuine `onclick="declaredFn(literalArgs)"`
- * attributes on element start tags into `data-tuff-click-fn` / `data-tuff-click-args`.
+ * Tag- and attribute-aware HTML scanner that rewrites ONLY genuine declarative inline event
+ * attributes (`onclick`, `oninput`, `onchange`, `onsubmit`) invoking declared `jsFunctions`
+ * into safe `data-tuff-*-fn` / `data-tuff-*-args` delegation attributes.
  *
  * Preserves HTML comments, raw-text elements (`style`, `textarea`, `title`, `script`, `xmp`),
  * text nodes (e.g. `<code>onclick="run()"</code>`), and other quoted attribute values verbatim so
  * attribute breakout and text corruption are impossible.
  */
-export function rewriteSafeInlineClickHandlers(
+export function rewriteSafeInlineEventHandlers(
   html: string,
   declaredFunctions: ReadonlySet<string>
 ): string {
-  if (!html || declaredFunctions.size === 0 || !/\bonclick\s*=/i.test(html)) {
+  if (
+    !html ||
+    declaredFunctions.size === 0 ||
+    !/\bon(?:click|input|change|submit)\s*=/i.test(html)
+  ) {
     return html
   }
 
@@ -449,7 +463,8 @@ export function rewriteSafeInlineClickHandlers(
       const rawAttrSlice = html.slice(attrStart, attrEnd)
       cursor = attrEnd
 
-      if (attrName.toLowerCase() === 'onclick' && rawValue !== null) {
+      const mappedEvent = SAFE_INLINE_EVENT_ATTRS[attrName.toLowerCase()]
+      if (mappedEvent && rawValue !== null) {
         const decodedValue = decodeHtmlAttributeEntities(rawValue).trim()
         const callMatch = SIMPLE_CALL_RE.exec(decodedValue)
         if (callMatch) {
@@ -459,7 +474,7 @@ export function rewriteSafeInlineClickHandlers(
             if (parsedArgs !== null) {
               const encodedArgs = escapeHtmlAttribute(JSON.stringify(parsedArgs))
               const sep = leadingWs || ' '
-              tagOut += `${sep}data-tuff-click-fn="${escapeHtmlAttribute(fnName)}" data-tuff-click-args="${encodedArgs}"`
+              tagOut += `${sep}${mappedEvent.fnAttr}="${escapeHtmlAttribute(fnName)}" ${mappedEvent.argsAttr}="${encodedArgs}"`
               continue
             }
           }
@@ -475,6 +490,9 @@ export function rewriteSafeInlineClickHandlers(
 
   return out
 }
+
+/** Backward-compatible alias preserving `rewriteSafeInlineClickHandlers` export. */
+export const rewriteSafeInlineClickHandlers = rewriteSafeInlineEventHandlers
 
 const META_CSP_TAG_RE = /<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*">/i
 
@@ -542,7 +560,7 @@ function buildSideCanvasClickDelegationScript(declaredFunctions: readonly string
     '            else args.push(item);',
     '          }',
     '        }',
-    '      } catch (_) {}',
+    '      } catch (parseErr) { void parseErr; }',
     '    }',
     '    fn.apply(el, args);',
     '  }, true);',
@@ -613,9 +631,13 @@ export function buildFinalSandboxSrcdoc(
   spec: SandboxUiSpec,
   theme: SandboxUiThemeSnapshot,
   bootstrapBlobUrl: string,
-  userCodeBlobUrl?: string | null
+  userCodeBlobUrl?: string | null,
+  libraryBlobUrls?: readonly string[]
 ): string {
   const safeBootstrapUrl = assertSafeBlobScriptUrl(bootstrapBlobUrl, 'bootstrapBlobUrl')
+  const safeLibraryUrls = (libraryBlobUrls ?? []).map((url, idx) =>
+    assertSafeBlobScriptUrl(url, `libraryBlobUrls[${idx}]`)
+  )
   const safeUserCodeUrl = userCodeBlobUrl
     ? assertSafeBlobScriptUrl(userCodeBlobUrl, 'userCodeBlobUrl')
     : null
@@ -625,13 +647,14 @@ export function buildFinalSandboxSrcdoc(
   const userCss = spec.css ? escapeStyleClose(neutralizeViewportHeightCss(spec.css).css) : ''
 
   const declaredFns = new Set(extractDeclaredFunctionNames(spec.jsFunctions))
-  const sanitizedBody = rewriteSafeInlineClickHandlers(
+  const sanitizedBody = rewriteSafeInlineEventHandlers(
     stripScriptTags(extractBodyFragment(spec.html)),
     declaredFns
   )
 
   const scriptTags = [
     `  <script src="${escapeHtmlAttribute(safeBootstrapUrl)}"></script>`,
+    ...safeLibraryUrls.map((url) => `  <script src="${escapeHtmlAttribute(url)}"></script>`),
     ...(safeUserCodeUrl
       ? [`  <script src="${escapeHtmlAttribute(safeUserCodeUrl)}"></script>`]
       : [])
@@ -659,27 +682,38 @@ export function buildFinalSandboxSrcdoc(
 export interface CreatedSandboxDocument {
   srcdoc: string
   bootstrapBlobUrl: string
+  libraryBlobUrls: string[]
   userCodeBlobUrl: string | null
   revoke: () => void
 }
 
 /**
- * Creates host-owned `blob:` script URLs for the guest bootstrapper and optional user code,
- * builds the CSP-hardened `srcdoc`, and returns an idempotent `revoke()` disposer.
+ * Creates host-owned `blob:` script URLs for the guest bootstrapper, optional allowlisted
+ * offline visualization libraries (L030), and optional user code, builds the CSP-hardened
+ * `srcdoc`, and returns an idempotent `revoke()` disposer.
  */
 export function createFinalSandboxDocument(options: {
-  spec: SandboxUiSpec
+  spec: SandboxUiSpec & {
+    libraries?: readonly SandboxUiLibraryId[]
+    actions?: readonly SandboxUiDeclaredAction[]
+  }
   theme: SandboxUiThemeSnapshot
   nonce: string
   initialState?: Record<string, unknown>
+  libraries?: readonly SandboxUiLibraryId[]
+  enforceUserActivation?: boolean
 }): CreatedSandboxDocument {
   const declaredClickFunctions = extractDeclaredFunctionNames(options.spec.jsFunctions)
+  const declaredActionIds = (options.spec.actions ?? []).map((act) => act.id)
+  const requestedLibraries = options.libraries ?? options.spec.libraries
   const userCodeSource = buildSandboxUserCodeScript(options.spec, options.nonce)
   const bootstrapSource = buildSandboxGuestBootstrapScript({
     nonce: options.nonce,
     initialTheme: options.theme,
     hasUserScript: userCodeSource !== null,
     declaredClickFunctions,
+    declaredActionIds,
+    enforceUserActivation: options.enforceUserActivation,
     initialState: options.initialState
   })
 
@@ -687,8 +721,17 @@ export function createFinalSandboxDocument(options: {
     new Blob([bootstrapSource], { type: 'text/javascript' })
   )
 
+  let libraryBlobUrls: string[] = []
   let userCodeBlobUrl: string | null = null
   try {
+    if (requestedLibraries && requestedLibraries.length > 0) {
+      const createdLibs = createOfflineVizBlobUrls(requestedLibraries)
+      if (!createdLibs.ok) {
+        throw new Error(createdLibs.error)
+      }
+      libraryBlobUrls = createdLibs.handles.map((handle) => handle.blobUrl)
+    }
+
     if (userCodeSource !== null) {
       userCodeBlobUrl = URL.createObjectURL(new Blob([userCodeSource], { type: 'text/javascript' }))
     }
@@ -697,7 +740,8 @@ export function createFinalSandboxDocument(options: {
       options.spec,
       options.theme,
       bootstrapBlobUrl,
-      userCodeBlobUrl
+      userCodeBlobUrl,
+      libraryBlobUrls
     )
 
     let revoked = false
@@ -706,14 +750,17 @@ export function createFinalSandboxDocument(options: {
       revoked = true
       try {
         URL.revokeObjectURL(bootstrapBlobUrl)
-      } catch {
-        // Ignore already-revoked blob URL during teardown.
+      } catch (revokeErr) {
+        void revokeErr
+      }
+      if (libraryBlobUrls.length > 0) {
+        revokeOfflineVizBlobUrls(libraryBlobUrls)
       }
       if (userCodeBlobUrl) {
         try {
           URL.revokeObjectURL(userCodeBlobUrl)
-        } catch {
-          // Ignore already-revoked blob URL during teardown.
+        } catch (revokeErr) {
+          void revokeErr
         }
       }
     }
@@ -721,20 +768,24 @@ export function createFinalSandboxDocument(options: {
     return {
       srcdoc,
       bootstrapBlobUrl,
+      libraryBlobUrls,
       userCodeBlobUrl,
       revoke
     }
   } catch (error) {
     try {
       URL.revokeObjectURL(bootstrapBlobUrl)
-    } catch {
-      // ignore cleanup error
+    } catch (cleanupErr) {
+      void cleanupErr
+    }
+    if (libraryBlobUrls.length > 0) {
+      revokeOfflineVizBlobUrls(libraryBlobUrls)
     }
     if (userCodeBlobUrl) {
       try {
         URL.revokeObjectURL(userCodeBlobUrl)
-      } catch {
-        // ignore cleanup error
+      } catch (cleanupErr) {
+        void cleanupErr
       }
     }
     throw error

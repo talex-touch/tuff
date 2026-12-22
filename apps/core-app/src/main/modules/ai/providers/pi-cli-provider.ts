@@ -366,7 +366,8 @@ export class PiCliProvider extends IntelligenceProvider {
    */
   constructor(
     config: IntelligenceProviderConfig,
-    private readonly localCliEnabled: () => boolean
+    private readonly localCliEnabled: () => boolean,
+    private readonly runtimeOptions?: { enforceUnifiedCliRuntimeHost?: boolean }
   ) {
     super(config)
   }
@@ -392,11 +393,17 @@ export class PiCliProvider extends IntelligenceProvider {
   ): AsyncGenerator<IntelligenceStreamChunk> {
     const external = thirdPartyCliOf(this.config)
     if (external && !hasAuthorizedSchedulerProfile(external, options)) {
-      if (!external.configReuseCli) {
+      const extendedConfigCli: ThirdPartyCli | undefined =
+        !external.configReuseCli &&
+        (external.cli === 'gemini' || external.cli === 'opencode') &&
+        options.metadata?.allowExtendedCliConfigReuse === true
+          ? external.cli
+          : external.configReuseCli
+      if (!extendedConfigCli) {
         throw new Error(`${external.codePrefix}_CONFIG_PROVIDER_UNAVAILABLE`)
       }
       const { resolveCliConfigEndpoint } = await import('./cli-config-provider')
-      const endpoint = resolveCliConfigEndpoint(external.configReuseCli, this.resolveModel(options))
+      const endpoint = resolveCliConfigEndpoint(extendedConfigCli, this.resolveModel(options))
       if (!endpoint) throw new Error(`${external.codePrefix}_CONFIG_PROVIDER_UNAVAILABLE`)
       const endpointPayload = endpoint.provider.supportsNativeTools
         ? payload
@@ -432,6 +439,11 @@ export class PiCliProvider extends IntelligenceProvider {
     if (external?.acpOnly) {
       throw new Error(
         `${external.codePrefix}_ACP_RUNTIME_REQUIRED: '${external.cli}' executes via CliAgentRuntimeHost (ACP), not single-shot CLI chat`
+      )
+    }
+    if (external && this.runtimeOptions?.enforceUnifiedCliRuntimeHost === true) {
+      throw new Error(
+        `${external.codePrefix}_CLI_RUNTIME_HOST_REQUIRED: '${external.cli}' executes via unified CliAgentRuntimeHost (L011), not legacy single-shot spawn`
       )
     }
     const rawSignal = (options as PiCliRuntimeOptions).signal

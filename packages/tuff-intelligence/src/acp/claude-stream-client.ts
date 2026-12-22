@@ -207,13 +207,19 @@ export interface ClaudeStreamClientOptions {
   onPermission?: CliPermissionHandler
   mcpConfigPath?: string | null
   initialSessionId?: string
+  /** Whether the underlying Claude CLI stream-json build accepts mid-turn steer frames (defaults true, auto-downgrades on protocol rejection). */
+  supportsSteering?: boolean
 }
 
 export class ClaudeStreamSession implements CliRuntimeSession {
   readonly protocol = 'claude-stream-json' as const
-  readonly supportsSteering = false
+  readonly supportsSubagentStop = true
   private _sessionId: string
   private turnInFlight = false
+
+  get supportsSteering(): boolean {
+    return this.client.isSteeringSupported()
+  }
 
   get sessionId(): string {
     return this._sessionId || this.client.getSessionId()
@@ -531,6 +537,33 @@ export class ClaudeStreamSession implements CliRuntimeSession {
     await this.client.sendInterrupt()
   }
 
+  /**
+   * Injects a live mid-turn steering message over Claude stream-json stdin (L012).
+   * Honestly rejects with `CLAUDE_STEERING_UNSUPPORTED` when the connected CLI has downgraded steering.
+   */
+  async steer(content: string | AcpPromptContent[]): Promise<void> {
+    if (this.client.isClosed()) {
+      throw new Error('Claude stream client is closed')
+    }
+    if (!this.supportsSteering) {
+      throw new Error('CLAUDE_STEERING_UNSUPPORTED: Connected Claude CLI does not support mid-turn steering')
+    }
+    if (!this.turnInFlight) {
+      throw new Error('Claude stream session has no active turn to steer')
+    }
+    const blocks = formatClaudeUserBlocks(content)
+    const outcome = await this.client.sendSteerMessage(this.sessionId, blocks)
+    if (!outcome.accepted) {
+      throw new Error(outcome.reason || 'CLAUDE_STEERING_UNSUPPORTED')
+    }
+  }
+
+  async stopWorkflow(subagentId: string): Promise<boolean> {
+    if (this.client.isClosed())
+      return false
+    return this.client.sendStopSubagent(subagentId)
+  }
+
   async close(): Promise<void> {
     if (this.turnInFlight && !this.client.isClosed()) {
       await this.cancel().catch(() => undefined)
@@ -554,6 +587,7 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
   private mcpConfigPath: string | null = null
   private mcpCleanupPromise: Promise<void> | null = null
   private sessionId = ''
+  private steeringSupported = true
   private closed = false
   private closePromise: Promise<void> | null = null
   private readonly label = 'Claude stream'
@@ -573,7 +607,18 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
     if (options.initialSessionId) {
       this.sessionId = options.initialSessionId
     }
+    if (typeof options.supportsSteering === 'boolean') {
+      this.steeringSupported = options.supportsSteering
+    }
     this.setupProcess()
+  }
+
+  isSteeringSupported(): boolean {
+    return this.steeringSupported && !this.closed
+  }
+
+  downgradeSteeringSupport(): void {
+    this.steeringSupported = false
   }
 
   isClosed(): boolean {
@@ -836,6 +881,19 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
       if (version) {
         this.agentInfo = { name: 'claude', version }
       }
+      const caps = asRecord(msg.capabilities)
+      if (caps && caps.steering === false) {
+        this.steeringSupported = false
+      }
+    }
+
+    if (type === 'control_response') {
+      const resp = asRecord(msg.response)
+      const subtype = readNonEmptyString(resp?.subtype, msg.subtype)
+      const errText = readNonEmptyString(resp?.error, msg.error)?.toLowerCase() ?? ''
+      if (subtype === 'error' && errText.includes('steer') && errText.includes('unsupported')) {
+        this.steeringSupported = false
+      }
     }
 
     if (type === 'control_request') {
@@ -882,6 +940,36 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
     )
   }
 
+  async sendSteerMessage(
+    sessionId: string,
+    blocks: Array<Record<string, unknown>>,
+  ): Promise<{ accepted: boolean; reason?: string }> {
+    if (this.closed) {
+      return { accepted: false, reason: `${this.label} client is closed` }
+    }
+    if (!this.steeringSupported) {
+      return {
+        accepted: false,
+        reason: 'CLAUDE_STEERING_UNSUPPORTED: Claude stream-json steering disabled for this CLI version',
+      }
+    }
+    await writeJsonLine(
+      this.childProcess,
+      {
+        type: 'user',
+        session_id: sessionId || this.sessionId || '',
+        message: {
+          role: 'user',
+          content: blocks,
+        },
+        parent_tool_use_id: null,
+        steer: true,
+      },
+      this.label,
+    )
+    return { accepted: true }
+  }
+
   async sendInterrupt(): Promise<void> {
     if (this.closed)
       return
@@ -895,6 +983,26 @@ export class ClaudeStreamClient extends EventEmitter implements CliRuntimeClient
       },
       this.label,
     )
+  }
+
+  /**
+   * Targets a specific Claude internal subagent/workflow without interrupting the parent session.
+   */
+  async sendStopSubagent(subagentId: string): Promise<boolean> {
+    const normalized = subagentId.trim()
+    if (!normalized || this.closed)
+      return false
+    const requestId = `tuff_ctrl_${this.nextControlRequestId++}`
+    await writeJsonLine(
+      this.childProcess,
+      {
+        type: 'control_request',
+        request_id: requestId,
+        request: { subtype: 'stop_subagent', subagent_id: normalized },
+      },
+      this.label,
+    )
+    return true
   }
 
   async createSession(options: CliRuntimeSessionOptions): Promise<ClaudeStreamSession> {

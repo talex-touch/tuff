@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "capacitorMajor": 7,
+  "common": {
+    "@capacitor/core": "7.2.0",
+    "@capacitor/cli": "7.2.0",
+    "@capacitor/app": "7.0.1",
+    "@capacitor/haptics": "7.0.1",
+    "@capacitor/keyboard": "7.0.1",
+    "@capacitor/status-bar": "7.0.1",
+    "@capacitor/push-notifications": "7.0.1",
+    "@capacitor/camera": "7.0.1",
+    "@capacitor-mlkit/barcode-scanning": "7.2.0",
+    "@capacitor-community/speech-recognition": "7.0.1",
+    "@aparajita/capacitor-biometric-auth": "9.1.1",
+    "capacitor-secure-storage-plugin": "0.12.0"
+  },
+  "platforms": {
+    "ios": {
+      "@capacitor/ios": "7.2.0"
+    },
+    "android": {
+      "@capacitor/android": "7.2.0"
+    }
+  }
+}

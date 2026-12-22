@@ -90,6 +90,8 @@ export interface A2AServerOptions {
   rpcPath?: string
   /** Required non-empty Bearer token for `POST <rpcPath>`. */
   token: string
+  /** Optional dynamic token getter enabling live rotation/revocation without restarting the socket. */
+  getToken?: () => string
   /** Static Agent Card or dynamic factory invoked with the bound address. */
   agentCard: A2AAgentCard | ((ctx: A2AServerCardContext) => A2AAgentCard)
   /** Task executor invoked for new tasks and `input-required` continuations. */
@@ -535,6 +537,11 @@ export function startA2AServer(options: A2AServerOptions): Promise<A2AServerHand
     }
   }
 
+  const resolveExpectedToken = (): string => {
+    const candidate = options.getToken ? options.getToken() : options.token
+    return typeof candidate === 'string' ? candidate : ''
+  }
+
   const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const pathname = (request.url ?? '').split('?')[0] ?? ''
 
@@ -547,7 +554,7 @@ export function startA2AServer(options: A2AServerOptions): Promise<A2AServerHand
         )
         return
       }
-      if (requireAuthForAgentCard && !verifyBearerAuth(request.headers.authorization, options.token)) {
+      if (requireAuthForAgentCard && !verifyBearerAuth(request.headers.authorization, resolveExpectedToken())) {
         writeJson(
           response,
           401,
@@ -587,7 +594,7 @@ export function startA2AServer(options: A2AServerOptions): Promise<A2AServerHand
       return
     }
 
-    if (!verifyBearerAuth(request.headers.authorization, options.token)) {
+    if (!verifyBearerAuth(request.headers.authorization, resolveExpectedToken())) {
       writeJson(
         response,
         401,

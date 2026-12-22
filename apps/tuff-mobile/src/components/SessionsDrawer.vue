@@ -2,8 +2,9 @@
 import type { CompanionSession, PairedHostRecord } from '@/protocol/types'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxDrawer } from '@talex-touch/tuffex/drawer'
+import { TxInput } from '@talex-touch/tuffex/input'
 import { TxTag } from '@talex-touch/tuffex/tag'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useTheme } from '@/composables/useMobileTheme'
@@ -15,10 +16,40 @@ const router = useRouter()
 const { t } = useI18n()
 const { isDark, toggleTheme } = useTheme()
 
+const collapsedParents = ref<Record<string, boolean>>({})
+
 const visible = computed({
   get: () => store.drawerOpen,
   set: (v: boolean) => { store.drawerOpen = v },
 })
+
+const filteredLeads = computed(() =>
+  store.filteredSessions.filter(s => s.role === 'lead'),
+)
+
+const filteredWorkers = computed(() =>
+  store.filteredSessions.filter(s => s.role === 'worker'),
+)
+
+const filteredRecent = computed(() =>
+  store.filteredSessions.filter(s => s.role === 'recent'),
+)
+
+function childWorkersFor(parentId: string): CompanionSession[] {
+  return filteredWorkers.value.filter(w => w.parentSessionId === parentId)
+}
+
+const standaloneWorkers = computed(() => {
+  const leadIds = new Set(filteredLeads.value.map(l => l.id))
+  return filteredWorkers.value.filter(w => !w.parentSessionId || !leadIds.has(w.parentSessionId))
+})
+
+function toggleParentFold(parentId: string): void {
+  collapsedParents.value = {
+    ...collapsedParents.value,
+    [parentId]: !collapsedParents.value[parentId],
+  }
+}
 
 function statusDotStyle(status: CompanionSession['status']): Record<string, string> {
   if (status === 'streaming' || status === 'running')
@@ -59,19 +90,8 @@ async function switchHost(host: PairedHostRecord): Promise<void> {
   await triggerHapticImpact('light', store.hapticsEnabled)
   store.drawerOpen = false
   try {
-    const sid = await store.connectLive({
-      v: 1,
-      hostId: host.hostId,
-      hostName: host.hostName,
-      platform: host.platform,
-      lanUrl: host.lanUrl,
-      relayUrl: host.relayUrl,
-      relayToken: host.relayToken,
-      roomId: host.roomId,
-      hostPublicKeyB64: host.hostPublicKeyB64,
-      pairingCode: host.pairingCode,
-      expiresAt: Date.now() + 3_600_000,
-    })
+    // Persistent ECDSA-P256 device identity reconnect + Bonjour LAN discovery (L075).
+    const sid = await store.reconnectPairedHost(host)
     await router.push({ name: 'session', params: { id: sid } })
   }
   catch {
@@ -156,61 +176,155 @@ async function openPair(): Promise<void> {
         </div>
       </div>
 
-      <!-- Grouped Session Lists -->
+      <!-- Search & Project / Worktree Filter (L083) -->
+      <div class="px-3 pt-2.5 pb-2 border-b border-tx-subtle space-y-2">
+        <TxInput
+          v-model="store.searchQuery"
+          :placeholder="t('drawer.searchPlaceholder')"
+          clearable
+          data-testid="drawer-search-input"
+        />
+        <div v-if="store.projects.length > 0" class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            class="shrink-0 min-h-[32px] px-2.5 rounded-full border-0 text-[11px] font-medium cursor-pointer"
+            :class="!store.selectedProjectId ? 'bg-tx-base ring-tx-strong text-tx-primary' : 'bg-tx-recessed text-tx-subtle'"
+            @click="store.selectedProjectId = ''"
+          >
+            {{ t('drawer.allProjects') }}
+          </button>
+          <button
+            v-for="proj in store.projects"
+            :key="proj.id"
+            type="button"
+            class="shrink-0 min-h-[32px] px-2.5 rounded-full border-0 text-[11px] font-medium cursor-pointer truncate max-w-[140px]"
+            :class="store.selectedProjectId === proj.id ? 'bg-tx-base ring-tx-strong text-tx-primary' : 'bg-tx-recessed text-tx-subtle'"
+            @click="store.selectedProjectId = proj.id"
+          >
+            {{ proj.name }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Grouped Session Lists + Parent->Child DAG Tree (L080) -->
       <div class="flex-1 overflow-y-auto px-3 py-3 space-y-5">
-        <!-- Lead Tuffer -->
-        <section v-if="store.leadSessions.length > 0">
+        <!-- Lead Tuffer & Nested Workers -->
+        <section v-if="filteredLeads.length > 0">
           <div class="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-tx-subtle">
             {{ t('drawer.groupLead') }}
           </div>
           <div class="space-y-1">
-            <button
-              v-for="session in store.leadSessions"
-              :key="session.id"
-              type="button"
-              class="w-full min-h-[48px] px-3 py-2 rounded-xl border-0 text-left flex items-center justify-between gap-2 cursor-pointer tm-pressable"
-              :class="session.id === store.activeSessionId
-                ? 'bg-tx-base ring-tx-strong text-tx-primary'
-                : 'bg-transparent text-tx-regular tm-hover-surface'"
-              :data-testid="`drawer-session-${session.id}`"
-              @click="openSession(session.id)"
-            >
-              <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                <span
-                  class="w-2 h-2 rounded-full shrink-0"
-                  :class="{ 'tm-dot-pulse': isStatusPulsing(session.status) }"
-                  :style="statusDotStyle(session.status)"
-                  aria-hidden="true"
-                />
-                <div class="min-w-0 flex-1">
-                  <div class="text-sm font-medium text-tx-primary truncate">
-                    {{ session.title }}
+            <div v-for="session in filteredLeads" :key="session.id" class="space-y-1">
+              <div class="flex items-center gap-1">
+                <button
+                  v-if="childWorkersFor(session.id).length > 0"
+                  type="button"
+                  class="w-7 h-7 rounded-lg bg-transparent border-0 text-tx-subtle flex items-center justify-center cursor-pointer shrink-0"
+                  :aria-label="t('drawer.toggleChildren')"
+                  @click="toggleParentFold(session.id)"
+                >
+                  <span :class="collapsedParents[session.id] ? 'i-carbon-chevron-right' : 'i-carbon-chevron-down'" class="text-xs" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="flex-1 min-w-0 min-h-[48px] px-3 py-2 rounded-xl border-0 text-left flex items-center justify-between gap-2 cursor-pointer tm-pressable"
+                  :class="session.id === store.activeSessionId
+                    ? 'bg-tx-base ring-tx-strong text-tx-primary'
+                    : 'bg-transparent text-tx-regular tm-hover-surface'"
+                  :data-testid="`drawer-session-${session.id}`"
+                  @click="openSession(session.id)"
+                >
+                  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="{ 'tm-dot-pulse': isStatusPulsing(session.status) }"
+                      :style="statusDotStyle(session.status)"
+                      aria-hidden="true"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="text-sm font-medium text-tx-primary truncate">
+                        {{ session.title }}
+                      </div>
+                      <div class="text-xs text-tx-subtle truncate">
+                        {{ session.executor }} · {{ statusLabel(session.status) }}
+                      </div>
+                    </div>
                   </div>
-                  <div class="text-xs text-tx-subtle truncate">
-                    {{ session.executor }} · {{ statusLabel(session.status) }}
-                  </div>
-                </div>
+                  <TxTag
+                    v-if="session.pendingInboxCount && session.pendingInboxCount > 0"
+                    :label="String(session.pendingInboxCount)"
+                    color="var(--tx-color-warning)"
+                    variant="soft"
+                    size="sm"
+                    pill
+                  />
+                </button>
               </div>
-              <TxTag
-                v-if="session.pendingInboxCount && session.pendingInboxCount > 0"
-                :label="String(session.pendingInboxCount)"
-                color="var(--tx-color-warning)"
-                variant="soft"
-                size="sm"
-                pill
-              />
-            </button>
+
+              <!-- Nested Child Worker Branches (DAG indentation) -->
+              <div
+                v-if="childWorkersFor(session.id).length > 0 && !collapsedParents[session.id]"
+                class="pl-5 ml-3 border-l border-tx-subtle space-y-1"
+                :data-testid="`drawer-dag-children-${session.id}`"
+              >
+                <button
+                  v-for="child in childWorkersFor(session.id)"
+                  :key="child.id"
+                  type="button"
+                  class="w-full min-h-[48px] px-2.5 py-2 rounded-xl border-0 text-left flex items-center justify-between gap-2 cursor-pointer tm-pressable"
+                  :class="child.id === store.activeSessionId
+                    ? 'bg-tx-base ring-tx-strong text-tx-primary'
+                    : 'bg-transparent text-tx-regular tm-hover-surface'"
+                  :data-testid="`drawer-session-${child.id}`"
+                  @click="openSession(child.id)"
+                >
+                  <div class="flex items-start gap-2 min-w-0 flex-1">
+                    <span
+                      class="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                      :class="{ 'tm-dot-pulse': isStatusPulsing(child.status) }"
+                      :style="statusDotStyle(child.status)"
+                      aria-hidden="true"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="text-xs font-medium text-tx-primary truncate">
+                        {{ child.title }}
+                      </div>
+                      <div class="mt-0.5 flex items-center gap-1.5 min-w-0">
+                        <span class="text-[11px] text-tx-subtle shrink-0">{{ child.executor }}</span>
+                        <span
+                          v-if="child.branch"
+                          class="px-1.5 py-0.5 rounded bg-tx-recessed text-[10px] font-mono text-tx-subtle truncate"
+                        >
+                          {{ child.branch }}
+                        </span>
+                      </div>
+                      <div v-if="child.blockedReason" class="text-[10.5px] text-tx-warning truncate mt-0.5">
+                        {{ child.blockedReason }}
+                      </div>
+                    </div>
+                  </div>
+                  <TxTag
+                    v-if="child.pendingInboxCount && child.pendingInboxCount > 0"
+                    :label="String(child.pendingInboxCount)"
+                    color="var(--tx-color-warning)"
+                    variant="soft"
+                    size="sm"
+                    pill
+                  />
+                </button>
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- Active Workers -->
-        <section v-if="store.workerSessions.length > 0">
+        <!-- Standalone Active Workers -->
+        <section v-if="standaloneWorkers.length > 0">
           <div class="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-tx-subtle">
             {{ t('drawer.groupWorkers') }}
           </div>
           <div class="space-y-1">
             <button
-              v-for="session in store.workerSessions"
+              v-for="session in standaloneWorkers"
               :key="session.id"
               type="button"
               class="w-full min-h-[52px] px-3 py-2 rounded-xl border-0 text-left flex items-center justify-between gap-2 cursor-pointer tm-pressable"
@@ -240,6 +354,9 @@ async function openPair(): Promise<void> {
                       {{ session.branch }}
                     </span>
                   </div>
+                  <div v-if="session.blockedReason" class="text-[10.5px] text-tx-warning truncate mt-0.5">
+                    {{ session.blockedReason }}
+                  </div>
                 </div>
               </div>
               <TxTag
@@ -255,13 +372,13 @@ async function openPair(): Promise<void> {
         </section>
 
         <!-- Recent Sessions -->
-        <section v-if="store.recentSessions.length > 0">
+        <section v-if="filteredRecent.length > 0">
           <div class="px-2 mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-tx-subtle">
             {{ t('drawer.groupRecent') }}
           </div>
           <div class="space-y-1">
             <button
-              v-for="session in store.recentSessions"
+              v-for="session in filteredRecent"
               :key="session.id"
               type="button"
               class="w-full min-h-[44px] px-3 py-2 rounded-xl border-0 text-left flex items-center gap-2.5 cursor-pointer tm-pressable"

@@ -72,13 +72,18 @@ import {
   type VaultWriteEnvOutput
 } from './types'
 
+export * from './askpass-broker'
 export * from './blind-runner'
 export * from './bridge-server'
 export * from './crypto-store'
 export * from './env-file-writer'
+export * from './host-redaction-pipeline'
 export * from './prompt-window'
 export * from './repository'
+export * from './request-secret'
+export * from './secret-mcp-tools'
 export * from './types'
+export * from './vault-http-proxy'
 
 const vaultLog = createLogger('secret-vault')
 export const SECRET_VAULT_SETTINGS_KEY = 'secret-vault-settings.json'

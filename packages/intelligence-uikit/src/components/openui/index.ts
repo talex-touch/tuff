@@ -1,7 +1,12 @@
 export { default as TxAiOpenUI } from './TxAiOpenUI.vue'
 export { OPENUI_FENCE_LANG, splitOpenUIFences } from './fences'
 export type { OpenUIFenceSegment } from './fences'
-export type { OpenUIAction } from './context'
+export type { OpenUIAction, OpenUIParseDiagnostic } from './context'
+export {
+  parseSimpleMermaidGraph,
+  TUFFEX_CATALOG_COMPONENT_NAMES,
+} from './tuffex-catalog-bindings'
+export type { TuffexCatalogComponentName } from './tuffex-catalog-bindings'
 export { openUIPrompt } from './prompt'
 export {
   auditDesignAntiPatterns,

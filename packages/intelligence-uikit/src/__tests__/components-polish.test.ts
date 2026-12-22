@@ -170,6 +170,7 @@ describe('uikit leaf polish, accessibility & design-rule contracts', () => {
     })
     expect((wrapper.findAll('tbody input')[0].element as HTMLInputElement).value).toBe('Q2')
     expect(wrapper.findAll('.tx-ai-tool-chart-Chip')[1].classes()).not.toContain('is-off')
+    wrapper.unmount()
   })
 
   it('marks TxAiToolWidget aria-busy while loading and renders skeleton placeholder', () => {

@@ -87,6 +87,52 @@ export interface ConnectedDevice {
   lastSeenAt?: string | null
   createdAt?: string | null
   ip?: string | null
+  lastSyncedAt?: string | null
+  lastPushAt?: string | null
+  lastPullAt?: string | null
+  syncCursor?: number | null
+  syncStatus?: 'healthy' | 'stale' | 'error' | 'evicted' | 'never' | string | null
+  syncErrorCode?: string | null
+  quotaUsedBytes?: number | null
+  quotaLimitBytes?: number | null
+  quotaSharePercent?: number | null
+  evictionReason?: string | null
+}
+
+export interface AdminAuditItem {
+  id: string
+  adminUserId: string
+  adminName: string | null
+  adminEmail: string | null
+  action: string
+  targetType: string | null
+  targetId: string | null
+  targetLabel: string | null
+  metadata: Record<string, unknown> | null
+  ip: string | null
+  userAgent: string | null
+  createdAt: string
+}
+
+export interface AdminAuditsListResponse {
+  audits: AdminAuditItem[]
+  pagination: PaginationMeta
+}
+
+export interface AdminAuditHashChainedEntry extends AdminAuditItem {
+  chainIndex: number
+  prevHash: string
+  entryHash: string
+}
+
+export interface AdminAuditExportJsonResponse {
+  schema: string
+  algorithm: 'SHA-256'
+  genesisHash: string
+  headHash: string
+  exportedAt: string
+  total: number
+  entries: AdminAuditHashChainedEntry[]
 }
 
 export interface PluginVersionItem {

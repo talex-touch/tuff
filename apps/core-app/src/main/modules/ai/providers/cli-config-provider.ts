@@ -14,11 +14,13 @@ import {
 } from './langchain-openai-compatible-provider'
 import { codexDir, ompAgentDir } from './pi-model-catalog'
 
-export type ThirdPartyCli = 'codex' | 'claude' | 'omp'
+export type ThirdPartyCli = 'codex' | 'claude' | 'omp' | 'gemini' | 'opencode'
 
 export const CODEX_CONFIG_PROVIDER_ID = 'codex-config'
 export const CLAUDE_CONFIG_PROVIDER_ID = 'claude-config'
 export const OMP_CONFIG_PROVIDER_ID = 'omp-config'
+export const GEMINI_CONFIG_PROVIDER_ID = 'gemini-config'
+export const OPENCODE_CONFIG_PROVIDER_ID = 'opencode-config'
 
 /** A model endpoint read from a CLI's own config, callable without starting that CLI. */
 export interface ReusedEndpoint {
@@ -127,6 +129,39 @@ export function resolveCliConfigEndpoint(
     setBoundedCache(reusedEndpointCache, endpointKey, resolved)
     return resolved
   }
+  if (cli === 'gemini') {
+    const filePath = join(geminiConfigDir(), 'settings.json')
+    const stamp = statFileStamp(filePath)
+    const envKey = process.env.GEMINI_API_KEY?.trim() || ''
+    const endpointKey = `gemini:${filePath}:${stamp}:${envKey ? 'env' : 'noenv'}:${requestedModel}`
+    if (reusedEndpointCache.has(endpointKey)) {
+      return reusedEndpointCache.get(endpointKey) ?? null
+    }
+    const config = buildGeminiEndpointConfig(readFileCached(filePath, stamp), requestedModel)
+    const resolved = config
+      ? { providerId: config.id, modelId: requestedModel, provider: endpointProvider(config) }
+      : null
+    setBoundedCache(reusedEndpointCache, endpointKey, resolved)
+    return resolved
+  }
+  if (cli === 'opencode') {
+    const filePath = join(opencodeConfigDir(), 'opencode.json')
+    const stamp = statFileStamp(filePath)
+    const endpointKey = `opencode:${filePath}:${stamp}:${requestedModel}`
+    if (reusedEndpointCache.has(endpointKey)) {
+      return reusedEndpointCache.get(endpointKey) ?? null
+    }
+    const found = buildOpencodeEndpoint(readFileCached(filePath, stamp), requestedModel)
+    const resolved = found
+      ? {
+          providerId: found.config.id,
+          modelId: found.modelId,
+          provider: endpointProvider(found.config)
+        }
+      : null
+    setBoundedCache(reusedEndpointCache, endpointKey, resolved)
+    return resolved
+  }
   const { stamp, config: ompModelConfig } = readOmpModelConfigCached()
   const endpointKey = `omp:${stamp}:${requestedModel}`
   if (reusedEndpointCache.has(endpointKey)) {
@@ -147,6 +182,96 @@ export function resolveCliConfigEndpoint(
 
 function claudeConfigDir(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+}
+
+function geminiConfigDir(): string {
+  return process.env.GEMINI_CONFIG_DIR || join(homedir(), '.gemini')
+}
+
+function opencodeConfigDir(): string {
+  return process.env.OPENCODE_CONFIG_DIR || join(homedir(), '.config', 'opencode')
+}
+
+const DEFAULT_GEMINI_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
+
+function buildGeminiEndpointConfig(
+  content: string | null,
+  model: string
+): IntelligenceProviderConfig | null {
+  const parsed = content ? parseConfig(content, '.json') : null
+  const envRecord =
+    parsed?.env && typeof parsed.env === 'object' ? (parsed.env as Record<string, unknown>) : {}
+  const apiKeyCandidate =
+    (typeof envRecord.GEMINI_API_KEY === 'string' && envRecord.GEMINI_API_KEY.trim()) ||
+    (typeof parsed?.apiKey === 'string' && parsed.apiKey.trim()) ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    ''
+  const baseUrlCandidate =
+    (typeof envRecord.GEMINI_BASE_URL === 'string' && envRecord.GEMINI_BASE_URL.trim()) ||
+    (typeof parsed?.baseUrl === 'string' && parsed.baseUrl.trim()) ||
+    DEFAULT_GEMINI_OPENAI_BASE_URL
+  if (!apiKeyCandidate) return null
+  return {
+    id: GEMINI_CONFIG_PROVIDER_ID,
+    type: IntelligenceProviderType.CUSTOM,
+    name: 'Gemini CLI config',
+    enabled: true,
+    priority: 5,
+    apiKey: apiKeyCandidate,
+    baseUrl: baseUrlCandidate,
+    models: [{ id: model }],
+    defaultModel: model,
+    timeout: 120000,
+    capabilities: ['text.chat']
+  }
+}
+
+function buildOpencodeEndpoint(
+  content: string | null,
+  requestedModel: string
+): { config: IntelligenceProviderConfig; modelId: string } | null {
+  const parsed = content ? parseConfig(content, '.json') : null
+  const providerMap =
+    parsed?.provider && typeof parsed.provider === 'object'
+      ? (parsed.provider as Record<string, unknown>)
+      : null
+  if (!providerMap) return null
+  const slash = requestedModel.indexOf('/')
+  const providerKey = slash > 0 ? requestedModel.slice(0, slash) : Object.keys(providerMap)[0]
+  const modelId = slash > 0 ? requestedModel.slice(slash + 1) : requestedModel
+  if (!providerKey || !modelId) return null
+  const entry = providerMap[providerKey]
+  if (!entry || typeof entry !== 'object') return null
+  const entryRec = entry as Record<string, unknown>
+  const opts =
+    entryRec.options && typeof entryRec.options === 'object'
+      ? (entryRec.options as Record<string, unknown>)
+      : entryRec
+  const baseUrl =
+    (typeof opts.baseURL === 'string' && opts.baseURL.trim()) ||
+    (typeof opts.baseUrl === 'string' && opts.baseUrl.trim()) ||
+    ''
+  if (!baseUrl) return null
+  const apiKey =
+    typeof opts.apiKey === 'string' && opts.apiKey.trim() ? opts.apiKey.trim() : undefined
+  const npm = typeof entryRec.npm === 'string' ? entryRec.npm : ''
+  const isAnthropic = npm.includes('anthropic') || providerKey.toLowerCase().includes('anthropic')
+  return {
+    modelId,
+    config: {
+      id: OPENCODE_CONFIG_PROVIDER_ID,
+      type: isAnthropic ? IntelligenceProviderType.ANTHROPIC : IntelligenceProviderType.CUSTOM,
+      name: `OpenCode ${providerKey}`,
+      enabled: true,
+      priority: 5,
+      apiKey,
+      baseUrl,
+      models: [{ id: modelId }],
+      defaultModel: modelId,
+      timeout: 120000,
+      capabilities: ['text.chat']
+    }
+  }
 }
 
 function readFileCached(path: string, stamp: string): string | null {

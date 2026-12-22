@@ -46,10 +46,29 @@ import {
   subscribeMainConfig
 } from '../storage'
 import {
+  setConflictArchiveRootPath,
+  syncConflictArchive,
+  type SyncConflictRecord,
+  type SyncConflictResolutionStrategy,
+  type SyncConflictResolveResult
+} from './conflict-archive'
+import {
+  assertSyncPayloadLocalOnlySafe,
+  SYNC_ALLOWED_STORAGE_KEYS,
+  SYNC_LOCAL_ONLY_VIOLATION_CODE
+} from './local-only-guard'
+import {
   encryptSyncPayload,
   getSyncPayloadKeyRegistration,
+  getSyncPayloadKeyringStatus,
   markSyncPayloadKeyRegistered,
-  setSyncPayloadCryptoRootPath
+  reencryptSnapshotsBatchWithActiveKey,
+  reencryptSnapshotWithActiveKey,
+  revokeCompromisedKeyId,
+  rotateSyncPayloadKey,
+  setSyncPayloadCryptoRootPath,
+  type SyncPayloadKeyRevocationResult,
+  type SyncPayloadKeyRotationResult
 } from './sync-payload-crypto'
 import {
   buildBlobSyncItem,
@@ -82,14 +101,54 @@ const STARTUP_PULL_TIMEOUT_MS = 8_000
 const NORMAL_PULL_TIMEOUT_MS = 20_000
 const RETRY_BACKOFF_MS = [5_000, 30_000, 120_000, 300_000, 600_000] as const
 
-const SYNC_STORAGE_KEYS = [
-  StorageList.APP_SETTING,
-  StorageList.OPENERS,
-  StorageList.IntelligenceConfig,
-  StorageList.STORE_SOURCES,
-  'intelligence/prompt-library',
-  'division-box/preferences'
-]
+const SYNC_STORAGE_KEYS = [...SYNC_ALLOWED_STORAGE_KEYS]
+
+const MAX_EVICTION_HISTORY = 20
+
+export interface SyncEvictionNotice {
+  devices: EvictedDeviceInfo[]
+  detectedAt: string
+  selfEvicted: boolean
+  currentDeviceId: string | null
+}
+
+export type SyncGovernanceEvent =
+  | { type: 'devices-evicted'; notice: SyncEvictionNotice }
+  | { type: 'conflicts-detected'; conflicts: SyncConflictRecord[]; detectedAt: string }
+  | { type: 'conflict-updated'; conflict: SyncConflictRecord }
+  | { type: 'conflict-resolved'; result: SyncConflictResolveResult }
+  | { type: 'key-rotated'; rotation: SyncPayloadKeyRotationResult }
+  | { type: 'key-revoked'; revocation: SyncPayloadKeyRevocationResult }
+
+export type SyncGovernanceEventListener = (event: SyncGovernanceEvent) => void
+
+const governanceListeners = new Set<SyncGovernanceEventListener>()
+const evictedDeviceHistory: SyncEvictionNotice[] = []
+
+function emitSyncGovernanceEvent(event: SyncGovernanceEvent): void {
+  for (const listener of governanceListeners) {
+    try {
+      listener(event)
+    } catch (error) {
+      syncLog.warn('Sync governance listener threw an error', { error, meta: { type: event.type } })
+    }
+  }
+}
+
+export function subscribeSyncGovernanceEvents(listener: SyncGovernanceEventListener): () => void {
+  governanceListeners.add(listener)
+  return () => {
+    governanceListeners.delete(listener)
+  }
+}
+
+export function getEvictedDevicesState(): SyncEvictionNotice[] {
+  return cloneValue(evictedDeviceHistory)
+}
+
+export function clearEvictedDevicesState(): void {
+  evictedDeviceHistory.length = 0
+}
 
 type SyncPreferenceState = typeof appSettingOriginData.sync
 
@@ -162,6 +221,36 @@ export const __syncMigrationTestHooks = {
   ): Promise<number> {
     if (!isSyncTestEnvironment()) return 0
     return await applyPulledStorageItems(items, client)
+  },
+  async collectStorageSnapshotsForTest(
+    qualifiedNames?: Iterable<string>
+  ): Promise<StorageSyncSnapshot[]> {
+    if (!isSyncTestEnvironment()) return []
+    return await collectStorageSnapshots(qualifiedNames)
+  },
+  handleDevicesEvictedForTest(
+    devices: EvictedDeviceInfo[],
+    currentDeviceId: string | null = null
+  ): SyncEvictionNotice | null {
+    if (!isSyncTestEnvironment()) return null
+    return recordDevicesEvicted(devices, currentDeviceId)
+  },
+  archivePushConflictsForTest(
+    conflicts: Array<{
+      item_id: string
+      server_updated_at: string
+      server_device_id: string | null
+    }>,
+    localPayloads: Map<string, { qualifiedName: string; payload: unknown }>
+  ): SyncConflictRecord[] {
+    if (!isSyncTestEnvironment()) return []
+    return archivePushConflicts(conflicts, localPayloads)
+  },
+  resetGovernanceStateForTest(): void {
+    if (!isSyncTestEnvironment()) return
+    syncConflictArchive.clear()
+    evictedDeviceHistory.length = 0
+    governanceListeners.clear()
   }
 }
 
@@ -432,7 +521,7 @@ function resolveSdk(): CloudSyncSDK {
         ? response.evicted_devices.filter(Boolean)
         : []
       if (evicted.length > 0) {
-        logDeviceEvicted(evicted)
+        void handleDevicesEvicted(evicted, response.device_id ?? null)
       }
     }
   })
@@ -471,10 +560,13 @@ async function ensureSyncPayloadKeyRegistered(client: CloudSyncSDK): Promise<voi
   }
 }
 
-function logDeviceEvicted(devices: EvictedDeviceInfo[]): void {
+function recordDevicesEvicted(
+  devices: EvictedDeviceInfo[],
+  currentDeviceId: string | null
+): SyncEvictionNotice | null {
   const count = devices.length
   if (!Number.isFinite(count) || count <= 0) {
-    return
+    return null
   }
   const labels = devices
     .map((device) => {
@@ -483,7 +575,259 @@ function logDeviceEvicted(devices: EvictedDeviceInfo[]): void {
       return name || platform || 'unknown'
     })
     .filter((label) => label)
-  syncLog.warn('Sync evicted device(s)', { meta: { count, devices: labels } })
+  const selfEvicted = Boolean(
+    currentDeviceId && devices.some((device) => device.device_id === currentDeviceId)
+  )
+  const notice: SyncEvictionNotice = {
+    devices: cloneValue(devices),
+    detectedAt: nowIso(),
+    selfEvicted,
+    currentDeviceId
+  }
+
+  evictedDeviceHistory.unshift(notice)
+  if (evictedDeviceHistory.length > MAX_EVICTION_HISTORY) {
+    evictedDeviceHistory.length = MAX_EVICTION_HISTORY
+  }
+
+  syncLog.warn('Sync evicted device(s)', {
+    meta: { count, devices: labels, selfEvicted }
+  })
+
+  emitSyncGovernanceEvent({ type: 'devices-evicted', notice: cloneValue(notice) })
+
+  if (selfEvicted) {
+    markSyncError({
+      code: 'DEVICE_EVICTED',
+      message: resolveSyncPublicMessage('device'),
+      blockedReason: 'device',
+      status: 'paused'
+    })
+  }
+
+  return notice
+}
+
+async function handleDevicesEvicted(
+  devices: EvictedDeviceInfo[],
+  handshakeDeviceId: string | null
+): Promise<SyncEvictionNotice | null> {
+  const currentDeviceId = handshakeDeviceId ?? (await resolveDeviceId().catch(() => null))
+  return recordDevicesEvicted(devices, currentDeviceId)
+}
+
+function archivePushConflicts(
+  conflicts: Array<{ item_id: string; server_updated_at: string; server_device_id: string | null }>,
+  localPayloads: Map<string, { qualifiedName: string; payload: unknown }>
+): SyncConflictRecord[] {
+  const recorded: SyncConflictRecord[] = []
+  const detectedAt = nowIso()
+
+  for (const conflict of conflicts) {
+    const localEntry = localPayloads.get(conflict.item_id)
+    const qualifiedName =
+      localEntry?.qualifiedName ??
+      (conflict.item_id.startsWith(STORAGE_ITEM_PREFIX)
+        ? conflict.item_id.slice(STORAGE_ITEM_PREFIX.length)
+        : conflict.item_id)
+    let localSnapshot: unknown = localEntry?.payload
+    if (localSnapshot === undefined && isSyncStorageKey(qualifiedName)) {
+      const current = getMainStorageConfig(qualifiedName)
+      localSnapshot =
+        qualifiedName === StorageList.APP_SETTING && current && typeof current === 'object'
+          ? syncableAppSettings(current)
+          : current
+    }
+    const record = syncConflictArchive.recordConflict({
+      itemId: conflict.item_id,
+      qualifiedName,
+      localSnapshot: localSnapshot ?? null,
+      remoteSnapshot: null,
+      serverUpdatedAt: conflict.server_updated_at,
+      serverDeviceId: conflict.server_device_id ?? null,
+      detectedAt
+    })
+    recorded.push(record)
+  }
+
+  if (recorded.length > 0) {
+    emitSyncGovernanceEvent({
+      type: 'conflicts-detected',
+      conflicts: cloneValue(recorded),
+      detectedAt
+    })
+  }
+
+  return recorded
+}
+
+export function listSyncConflicts(options?: { includeResolved?: boolean }): SyncConflictRecord[] {
+  return syncConflictArchive.listConflicts(options)
+}
+
+export async function resolveSyncConflict(
+  id: string,
+  strategy: SyncConflictResolutionStrategy,
+  mergedPayload?: unknown
+): Promise<SyncConflictResolveResult> {
+  const resolution = syncConflictArchive.resolveConflict(id, strategy, mergedPayload)
+  const { qualifiedName, resolvedPayload } = resolution
+
+  if (isSyncStorageKey(qualifiedName)) {
+    if (resolvedPayload && typeof resolvedPayload === 'object' && !Array.isArray(resolvedPayload)) {
+      assertSyncPayloadLocalOnlySafe({
+        qualifiedName,
+        payload: resolvedPayload,
+        allowedStorageKeys: SYNC_STORAGE_KEYS
+      })
+      const toSave =
+        qualifiedName === StorageList.APP_SETTING
+          ? restoreLocalAppSettings(
+              resolvedPayload as Record<string, unknown>,
+              getMainConfig(StorageList.APP_SETTING) as unknown as Record<string, unknown>
+            )
+          : (resolvedPayload as Record<string, unknown>)
+
+      remoteApplyInFlight.add(qualifiedName)
+      try {
+        const saved = saveConfig(qualifiedName, toSave, false, true, undefined, undefined)
+        if (!saved.success) {
+          throw Object.assign(new Error('Storage write failed during conflict resolution'), {
+            code: 'SYNC_APPLY_FAILED'
+          })
+        }
+      } finally {
+        remoteApplyInFlight.delete(qualifiedName)
+      }
+
+      if (strategy === 'accept_remote') {
+        lastSyncedSnapshots.set(qualifiedName, cloneValue(toSave))
+        dirtyStorages.delete(qualifiedName)
+        pendingBlobStorages.delete(qualifiedName)
+        setQueueDepthByBuffers()
+      } else {
+        dirtyStorages.add(qualifiedName)
+        storageMutationVersion.set(
+          qualifiedName,
+          (storageMutationVersion.get(qualifiedName) ?? 0) + 1
+        )
+        setQueueDepthByBuffers()
+        if (started) {
+          scheduleDebouncedPush()
+        }
+      }
+    }
+  } else if (isPluginStorageQualifiedName(qualifiedName)) {
+    const local = getPluginStorageContent(qualifiedName)
+    if (local && resolvedPayload && typeof resolvedPayload === 'object') {
+      assertSyncPayloadLocalOnlySafe({
+        qualifiedName,
+        payload: resolvedPayload,
+        allowedStorageKeys: SYNC_STORAGE_KEYS
+      })
+      remoteApplyInFlight.add(qualifiedName)
+      try {
+        const result = local.plugin.savePluginFile(local.fileName, resolvedPayload, {
+          broadcast: false
+        })
+        if (!result.success) {
+          throw Object.assign(new Error(result.error || 'Plugin storage write failed'), {
+            code: 'SYNC_APPLY_FAILED'
+          })
+        }
+      } finally {
+        remoteApplyInFlight.delete(qualifiedName)
+      }
+
+      if (strategy === 'accept_remote') {
+        dirtyStorages.delete(qualifiedName)
+        pendingBlobStorages.delete(qualifiedName)
+        setQueueDepthByBuffers()
+      } else {
+        dirtyStorages.add(qualifiedName)
+        setQueueDepthByBuffers()
+        if (started) {
+          scheduleDebouncedPush()
+        }
+      }
+    }
+  } else if (isConversationQualifiedName(qualifiedName)) {
+    const conversationId = parseConversationQualifiedName(qualifiedName)
+    if (conversationId && resolvedPayload && typeof resolvedPayload === 'object') {
+      const normalized = normalizeConversationSyncSnapshot(resolvedPayload)
+      if (normalized) {
+        remoteApplyInFlight.add(qualifiedName)
+        try {
+          await applyConversationSyncSnapshot(normalized)
+        } finally {
+          remoteApplyInFlight.delete(qualifiedName)
+        }
+      }
+      if (strategy === 'accept_remote') {
+        dirtyStorages.delete(qualifiedName)
+        pendingBlobStorages.delete(qualifiedName)
+        setQueueDepthByBuffers()
+      } else {
+        dirtyStorages.add(qualifiedName)
+        setQueueDepthByBuffers()
+        if (started) {
+          scheduleDebouncedPush()
+        }
+      }
+    }
+  }
+
+  emitSyncGovernanceEvent({ type: 'conflict-resolved', result: cloneValue(resolution) })
+  return resolution
+}
+
+export async function rotateSyncEncryptionKey(options?: {
+  reencryptNow?: boolean
+}): Promise<SyncPayloadKeyRotationResult> {
+  const rotation = await rotateSyncPayloadKey()
+
+  if (started && (await canRunSync())) {
+    const client = resolveSdk()
+    const registration = await getSyncPayloadKeyRegistration()
+    if (registration) {
+      await client.rotateKey({
+        key_type: registration.keyType,
+        encrypted_key: registration.encryptedKey
+      })
+      await markSyncPayloadKeyRegistered(registration.keyId)
+    }
+  }
+
+  for (const key of SYNC_STORAGE_KEYS) {
+    dirtyStorages.add(key)
+  }
+  dirtyStorages.add(PLUGIN_SYNC_ALL_SCOPE)
+  dirtyStorages.add(CONVERSATION_SYNC_ALL_SCOPE)
+  setQueueDepthByBuffers()
+
+  emitSyncGovernanceEvent({ type: 'key-rotated', rotation: cloneValue(rotation) })
+
+  if (options?.reencryptNow && started) {
+    await performPush('manual', true)
+  } else if (started) {
+    scheduleDebouncedPush()
+  }
+
+  return rotation
+}
+
+export async function revokeSyncEncryptionKey(
+  oldKid: string
+): Promise<SyncPayloadKeyRevocationResult> {
+  const revocation = await revokeCompromisedKeyId(oldKid)
+  emitSyncGovernanceEvent({ type: 'key-revoked', revocation: cloneValue(revocation) })
+  return revocation
+}
+
+export {
+  getSyncPayloadKeyringStatus,
+  reencryptSnapshotsBatchWithActiveKey,
+  reencryptSnapshotWithActiveKey
 }
 
 function markB64MigrationPayloadForRepush(qualifiedName: string): void {
@@ -781,6 +1125,11 @@ async function collectStorageSnapshots(
     if (!raw || typeof raw !== 'object') continue
 
     const syncPayload = qualifiedName === StorageList.APP_SETTING ? syncableAppSettings(raw) : raw
+    assertSyncPayloadLocalOnlySafe({
+      qualifiedName,
+      payload: syncPayload,
+      allowedStorageKeys: SYNC_STORAGE_KEYS
+    })
     const rawText = JSON.stringify(syncPayload)
     const encrypted = await encryptSyncPayload(rawText)
     snapshots.push({
@@ -800,6 +1149,11 @@ async function collectStorageSnapshots(
       const qualifiedName = item.qualifiedName.trim()
       if (!qualifiedName || !isPluginStorageQualifiedName(qualifiedName)) continue
       const content = item.content && typeof item.content === 'object' ? item.content : {}
+      assertSyncPayloadLocalOnlySafe({
+        qualifiedName,
+        payload: content,
+        allowedStorageKeys: SYNC_STORAGE_KEYS
+      })
       const rawText = JSON.stringify(content)
       const encrypted = await encryptSyncPayload(rawText)
       snapshots.push({
@@ -825,7 +1179,13 @@ async function collectStorageSnapshots(
     const snapshot = await getConversation(conversationId)
     if (!snapshot || snapshot.projectId !== null) continue
     const qualifiedName = buildConversationQualifiedName(conversationId)
-    const rawText = JSON.stringify(toConversationSyncSnapshot(snapshot))
+    const conversationPayload = toConversationSyncSnapshot(snapshot)
+    assertSyncPayloadLocalOnlySafe({
+      qualifiedName,
+      payload: conversationPayload,
+      allowedStorageKeys: SYNC_STORAGE_KEYS
+    })
+    const rawText = JSON.stringify(conversationPayload)
     const encrypted = await encryptSyncPayload(rawText)
     snapshots.push({
       qualifiedName,
@@ -1103,6 +1463,17 @@ async function applyPulledStorageItems(
         const localUpdatedAt = Math.max(local?.updatedAt ?? 0, localState?.dirtyAt ?? 0)
 
         if (item.deleted_at) {
+          if (syncConflictArchive.hasUnresolvedConflict(item.item_id)) {
+            const updatedConflict = syncConflictArchive.updateRemoteSnapshot(
+              item.item_id,
+              { __deleted: true, deletedAt: item.deleted_at },
+              { serverUpdatedAt: item.updated_at, serverDeviceId: item.device_id }
+            )
+            if (updatedConflict) {
+              emitSyncGovernanceEvent({ type: 'conflict-updated', conflict: updatedConflict })
+            }
+            continue
+          }
           const remoteDeletedAt = Date.parse(item.deleted_at)
           if (
             (dirtyStorages.has(qualifiedName) || pendingBlobStorages.has(qualifiedName)) &&
@@ -1131,6 +1502,16 @@ async function applyPulledStorageItems(
           syncLog.warn('Rejected invalid remote conversation snapshot', {
             meta: { qualifiedName }
           })
+          continue
+        }
+        if (syncConflictArchive.hasUnresolvedConflict(item.item_id)) {
+          const updatedConflict = syncConflictArchive.updateRemoteSnapshot(item.item_id, remote, {
+            serverUpdatedAt: item.updated_at,
+            serverDeviceId: item.device_id
+          })
+          if (updatedConflict) {
+            emitSyncGovernanceEvent({ type: 'conflict-updated', conflict: updatedConflict })
+          }
           continue
         }
         if (
@@ -1165,6 +1546,30 @@ async function applyPulledStorageItems(
       if (pendingBlobStorages.has(qualifiedName)) {
         continue
       }
+      if (syncConflictArchive.hasUnresolvedConflict(item.item_id)) {
+        let remotePluginSnapshot: unknown = item.deleted_at
+          ? { __deleted: true, deletedAt: item.deleted_at }
+          : null
+        if (!item.deleted_at) {
+          const conflictPayload = await resolveEncryptedPayloadText(item, client)
+          if (conflictPayload) {
+            try {
+              remotePluginSnapshot = JSON.parse(conflictPayload.rawText)
+            } catch {
+              remotePluginSnapshot = conflictPayload.rawText
+            }
+          }
+        }
+        const updatedConflict = syncConflictArchive.updateRemoteSnapshot(
+          item.item_id,
+          remotePluginSnapshot,
+          { serverUpdatedAt: item.updated_at, serverDeviceId: item.device_id }
+        )
+        if (updatedConflict) {
+          emitSyncGovernanceEvent({ type: 'conflict-updated', conflict: updatedConflict })
+        }
+        continue
+      }
       if (item.deleted_at) {
         if (await applyPluginStorageDeletion(qualifiedName)) appliedCount += 1
         continue
@@ -1196,6 +1601,19 @@ async function applyPulledStorageItems(
 
     try {
       const parsed = JSON.parse(payload.rawText) as Record<string, unknown>
+      if (syncConflictArchive.hasUnresolvedConflict(item.item_id)) {
+        const remoteComparable =
+          qualifiedName === StorageList.APP_SETTING ? syncableAppSettings(parsed) : parsed
+        const updatedConflict = syncConflictArchive.updateRemoteSnapshot(
+          item.item_id,
+          remoteComparable,
+          { serverUpdatedAt: item.updated_at, serverDeviceId: item.device_id }
+        )
+        if (updatedConflict) {
+          emitSyncGovernanceEvent({ type: 'conflict-updated', conflict: updatedConflict })
+        }
+        continue
+      }
       const remoteData =
         qualifiedName === StorageList.APP_SETTING
           ? restoreLocalAppSettings(
@@ -1503,7 +1921,7 @@ function resolveBlockedReasonFromCode(code: string): SyncBlockedReason {
   if (code.startsWith('QUOTA_')) {
     return 'quota'
   }
-  if (code === 'DEVICE_NOT_AUTHORIZED') {
+  if (code === 'DEVICE_NOT_AUTHORIZED' || code === 'DEVICE_EVICTED') {
     return 'device'
   }
   if (code === 'SYNC_INVALID_TOKEN' || code === 'SYNC_TOKEN_EXPIRED' || code === 'AUTH_MISSING') {
@@ -1587,7 +2005,9 @@ function scheduleRetry(stage: 'pull' | 'push', failCount: number): void {
 function reportSyncError(stage: 'pull' | 'push', error: unknown): void {
   const info = resolveErrorInfo(error)
   const blockedReason = info.blockedReason
-  const dataRisk = /(APPLY|CORRUPT|DECRYPT|INTEGRITY)/.test(info.code)
+  const dataRisk =
+    info.code === SYNC_LOCAL_ONLY_VIOLATION_CODE ||
+    /(APPLY|CORRUPT|DECRYPT|INTEGRITY|LOCAL_ONLY_VIOLATION)/.test(info.code)
   const retryable =
     !blockedReason &&
     !dataRisk &&
@@ -1754,9 +2174,21 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       const currentPluginQualifiedNames = new Set<string>()
       const processedPluginHashes = new Map<string, string>()
       const processedConversationDirtyAt = new Map<string, number>()
+      const pushedLocalPayloads = new Map<string, { qualifiedName: string; payload: unknown }>()
       let lastAllocatedOpSeq = Math.max(0, Math.floor(getSyncPreferenceState().opSeq || 0))
 
       for (const snapshot of snapshots) {
+        try {
+          pushedLocalPayloads.set(snapshot.itemId, {
+            qualifiedName: snapshot.qualifiedName,
+            payload: JSON.parse(snapshot.rawText)
+          })
+        } catch {
+          pushedLocalPayloads.set(snapshot.itemId, {
+            qualifiedName: snapshot.qualifiedName,
+            payload: snapshot.rawText
+          })
+        }
         if (isPluginStorageQualifiedName(snapshot.qualifiedName)) {
           currentPluginQualifiedNames.add(snapshot.qualifiedName)
         }
@@ -1989,6 +2421,7 @@ async function performPush(reason: AutoPushReason, forceAll = false): Promise<bo
       }
 
       if (result.conflicts.length > 0) {
+        archivePushConflicts(result.conflicts, pushedLocalPayloads)
         markSyncConflict(result.conflicts.length)
         void performPull('after-conflict')
       }
@@ -2153,6 +2586,7 @@ export class SyncModule extends BaseModule<TalexEvents> {
       throw new Error('[SyncModule] App root path unavailable')
     }
     setSyncPayloadCryptoRootPath(rootPath)
+    setConflictArchiveRootPath(rootPath)
 
     const channel = runtime.channel
     if (!channel) {

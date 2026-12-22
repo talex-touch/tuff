@@ -22,16 +22,21 @@ import type { ConversationMessage } from '~/modules/conversation/useHomeConversa
 import type { TdsLintIssue, TdsLintReport } from '~/modules/tds-lint'
 import type { TdsThemePack } from '~/modules/tds-theme'
 import type { InMemoryCanvasSession } from './canvas-session-cache'
+import { TxAiSandboxUI } from '@talex-touch/intelligence-uikit'
 import { TxPopover } from '@talex-touch/tuffex/popover'
-import { isElectronRenderer } from '@talex-touch/utils/env'
+import { hasNavigator, isElectronRenderer } from '@talex-touch/utils/env'
 import {
   parseSandboxUiEnvelope,
-  SANDBOX_UI_RESULT_PREFIX
+  SANDBOX_UI_RESULT_PREFIX,
+  type SandboxUiBridgeHandlers,
+  type SandboxUiSpec
 } from '@talex-touch/utils/intelligence/intelligence-ui'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   buildSideCanvasSandboxHtml,
-  captureHostThemeSnapshot
+  captureHostThemeSnapshot,
+  createIntelligenceUiSandboxFactory,
+  sharedSandboxStateStore
 } from '~/modules/intelligence-ui-sandbox'
 import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
@@ -100,6 +105,13 @@ const props = withDefaults(
     agentBusy?: boolean
     updatingArtboardIds?: string[]
     autoFlushDeferredNotes?: boolean
+    /** Optional live sandbox card docked directly from HomeMessageRow (L035). */
+    dockedSandboxUi?: {
+      spec: SandboxUiSpec
+      title: string
+      messageId?: string
+      toolCallId?: string
+    } | null
   }>(),
   {
     workspaceRoot: '',
@@ -107,7 +119,8 @@ const props = withDefaults(
     aiActionsEnabled: true,
     agentBusy: false,
     updatingArtboardIds: () => [],
-    autoFlushDeferredNotes: false
+    autoFlushDeferredNotes: false,
+    dockedSandboxUi: null
   }
 )
 
@@ -246,6 +259,120 @@ function extractClosedFencesFromText(
     }
     open = null
   }
+}
+
+interface LiveSandboxCanvasEntry {
+  frameId: string
+  messageId: string
+  toolCallId: string
+  title: string
+  spec: SandboxUiSpec
+}
+
+const liveSandboxEntries = computed<Map<string, LiveSandboxCanvasEntry>>(() => {
+  const entries = new Map<string, LiveSandboxCanvasEntry>()
+  for (const message of props.messages) {
+    if (message.role !== 'assistant' || message.status === 'streaming') continue
+    for (const part of message.parts ?? []) {
+      if (
+        part.type !== 'tool-call' ||
+        part.status !== 'done' ||
+        typeof part.output !== 'string' ||
+        !part.output.startsWith(SANDBOX_UI_RESULT_PREFIX)
+      ) {
+        continue
+      }
+      const spec = parseSandboxUiEnvelope(part.output)
+      if (!spec) continue
+      const frameId = `${message.id}:sandbox-ui:${part.id}`
+      entries.set(frameId, {
+        frameId,
+        messageId: message.id,
+        toolCallId: part.id,
+        title: spec.title?.trim() || 'Interactive view',
+        spec
+      })
+    }
+  }
+  if (props.dockedSandboxUi?.spec) {
+    const msgId = props.dockedSandboxUi.messageId ?? 'docked'
+    const callId = props.dockedSandboxUi.toolCallId ?? 'docked-card'
+    const frameId = `${msgId}:sandbox-ui:${callId}`
+    entries.set(frameId, {
+      frameId,
+      messageId: msgId,
+      toolCallId: callId,
+      title: props.dockedSandboxUi.title || props.dockedSandboxUi.spec.title || 'Interactive view',
+      spec: props.dockedSandboxUi.spec
+    })
+  }
+  return entries
+})
+
+const liveSandboxModeOpen = ref(false)
+
+const activeLiveSandboxEntry = computed<LiveSandboxCanvasEntry | null>(() => {
+  if (props.dockedSandboxUi?.spec) {
+    const msgId = props.dockedSandboxUi.messageId ?? 'docked'
+    const callId = props.dockedSandboxUi.toolCallId ?? 'docked-card'
+    return liveSandboxEntries.value.get(`${msgId}:sandbox-ui:${callId}`) ?? null
+  }
+  if (selectedFrameId.value && liveSandboxEntries.value.has(selectedFrameId.value)) {
+    return liveSandboxEntries.value.get(selectedFrameId.value) ?? null
+  }
+  return null
+})
+
+watch(
+  () => props.dockedSandboxUi,
+  (nextDocked) => {
+    if (nextDocked?.spec) {
+      liveSandboxModeOpen.value = true
+    }
+  },
+  { immediate: true }
+)
+
+const liveSandboxRuntime = computed(() => {
+  const entry = activeLiveSandboxEntry.value
+  if (!entry) return null
+  return createIntelligenceUiSandboxFactory({
+    streamingMode: 'incremental',
+    stateScope: {
+      conversationId: props.conversationId ?? 'default',
+      messageId: entry.messageId,
+      toolCallId: entry.toolCallId
+    },
+    stateStore: sharedSandboxStateStore
+  })
+})
+
+const liveSandboxHandlers = computed<SandboxUiBridgeHandlers>(() => {
+  const entry = activeLiveSandboxEntry.value
+  return {
+    onSendPrompt: async (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+      emit('ai-action', {
+        mode: 'send',
+        filePath: entry
+          ? `message:${entry.messageId}`
+          : `canvas://${props.conversationId ?? 'default'}`,
+        displayPath: entry?.title ?? 'Interactive Canvas',
+        selectedText: '',
+        prompt: trimmed
+      })
+    },
+    onCopy: async (text: string) => {
+      if (hasNavigator() && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      }
+    }
+  }
+})
+
+function toggleLiveSandboxMode(): void {
+  liveSandboxModeOpen.value = !liveSandboxModeOpen.value
 }
 
 function collectConversationFrames(messages: ConversationMessage[]): ExtractedFenceFrame[] {
@@ -1843,7 +1970,45 @@ defineExpose({
       </span>
     </div>
 
-    <div class="HomeSideCanvasPane-Stage">
+    <div
+      v-if="activeLiveSandboxEntry"
+      class="HomeSideCanvasPane-LiveBar"
+      data-testid="canvas-live-sandbox-bar"
+    >
+      <span class="HomeSideCanvasPane-LiveBadge">
+        <span class="i-ri-sparkling-2-line" aria-hidden="true" />
+        <span>{{ activeLiveSandboxEntry.title }}</span>
+      </span>
+      <button
+        type="button"
+        class="HomeSideCanvasPane-StatusBannerAction"
+        data-testid="canvas-toggle-live-sandbox"
+        :aria-pressed="liveSandboxModeOpen"
+        @click="toggleLiveSandboxMode"
+      >
+        {{
+          liveSandboxModeOpen
+            ? t('home.sidePanel.canvasViewArtboards', 'Artboard canvas')
+            : t('home.sidePanel.canvasLiveInteractive', 'Live interactive view')
+        }}
+      </button>
+    </div>
+
+    <div
+      v-if="liveSandboxModeOpen && activeLiveSandboxEntry && liveSandboxRuntime"
+      class="HomeSideCanvasPane-LiveStage"
+      data-testid="canvas-live-sandbox-stage"
+    >
+      <TxAiSandboxUI
+        :spec="activeLiveSandboxEntry.spec"
+        :title="activeLiveSandboxEntry.title"
+        mode="canvas"
+        :runtime="liveSandboxRuntime"
+        :handlers="liveSandboxHandlers"
+      />
+    </div>
+
+    <div v-show="!liveSandboxModeOpen || !activeLiveSandboxEntry" class="HomeSideCanvasPane-Stage">
       <TdsDesignCanvas
         :key="canvasSessionKey"
         :frames="frames"
@@ -2753,5 +2918,35 @@ defineExpose({
 
 .HomeSideCanvasPane-ThemeApplyBtn {
   flex: none;
+}
+
+.HomeSideCanvasPane-LiveBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--shell-border);
+  background: var(--shell-surface);
+  font-size: var(--shell-fs-caption);
+}
+
+.HomeSideCanvasPane-LiveBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--shell-text-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.HomeSideCanvasPane-LiveStage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
 }
 </style>

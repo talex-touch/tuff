@@ -36,6 +36,15 @@ export interface TxAiSandboxUiLabels {
   viewRendered?: string
   exportHtml?: string
   copiedHtml?: string
+  dockCanvas?: string
+  detachWindow?: string
+  pinCorebox?: string
+  exportPng?: string
+  exportPdf?: string
+  statusSuspended?: string
+  suspendedTitle?: string
+  suspendedMessage?: string
+  resumeView?: string
   /** Source viewer tab labels and copy action. */
   tabHtml?: string
   tabCss?: string
@@ -62,6 +71,7 @@ export interface TxAiSandboxUiProps {
   mode?: SandboxUiMode
   title?: string
   loading?: boolean
+  suspended?: boolean
   labels?: TxAiSandboxUiLabels
 }
 
@@ -88,6 +98,15 @@ export const DEFAULT_SANDBOX_UI_LABELS: Required<TxAiSandboxUiLabels> = {
   viewRendered: 'View rendered',
   exportHtml: 'Export HTML',
   copiedHtml: 'Copied HTML',
+  dockCanvas: 'Open in canvas',
+  detachWindow: 'Detach window',
+  pinCorebox: 'Pin to CoreBox',
+  exportPng: 'Export PNG',
+  exportPdf: 'Export PDF',
+  statusSuspended: 'Suspended',
+  suspendedTitle: 'Interactive view paused offscreen',
+  suspendedMessage: 'Paused to conserve memory while offscreen. Your interactive state is preserved.',
+  resumeView: 'Resume interactive view',
   tabHtml: 'HTML',
   tabCss: 'CSS',
   tabJs: 'JS',

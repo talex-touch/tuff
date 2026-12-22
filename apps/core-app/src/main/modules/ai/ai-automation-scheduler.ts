@@ -33,8 +33,36 @@ interface CoalescedAutomationTrigger {
 }
 
 const schedulerLog = createLogger('Intelligence').child('AiAutomationScheduler')
-const CRON_POLL_INTERVAL_MS = 30_000
 const MAX_AUTOMATION_RECOVERY_ATTEMPTS = 1
+const MAX_SINGLE_TIMER_DELAY_MS = 2_147_483_647
+const MAX_CRON_SEARCH_MINUTES = 366 * 24 * 60
+
+interface ScheduledAutomationEntry {
+  definition: AiAutomationDefinition
+  nextFireAt: number
+}
+
+export type SystemResumeMissedPolicy = 'skip' | 'coalesce_once'
+
+export interface AiAutomationApprovalBridge {
+  onPendingApproval?: (input: {
+    definition: AiAutomationDefinition
+    run: AiAutomationRunRecord
+  }) => void | Promise<void>
+}
+
+export function computeNextCronFireMs(expression: string, fromMs: number): number | null {
+  if (!isValidCronExpression(expression)) return null
+  // Start checking at the next whole minute strictly after `fromMs`.
+  const startMinuteMs = Math.floor(fromMs / 60_000) * 60_000 + 60_000
+  for (let step = 0; step < MAX_CRON_SEARCH_MINUTES; step += 1) {
+    const candidateMs = startMinuteMs + step * 60_000
+    if (cronMatches(expression, new Date(candidateMs))) {
+      return candidateMs
+    }
+  }
+  return null
+}
 
 function readAutomationRecoveryAttempts(run: AiAutomationRunRecord): number {
   const payload =
@@ -181,18 +209,34 @@ function validateDefinition(definition: AiAutomationDefinition): void {
 export class AiAutomationScheduler {
   private executor: AiAutomationExecutor | null = null
   private autoResumeReader: (() => boolean) | null = null
+  private approvalBridge: AiAutomationApprovalBridge | null = null
   private initialized = false
   private readonly triggerCleanup = new Map<string, () => void>()
+  private readonly scheduledFires = new Map<string, ScheduledAutomationEntry>()
+  private nextFireTimer: ReturnType<typeof setTimeout> | null = null
   private readonly activeRuns = new Map<string, ActiveAutomationRun>()
   private readonly missedTriggers = new Map<string, CoalescedAutomationTrigger>()
   private readonly lastCronMinute = new Map<string, string>()
 
-  constructor(options?: { isAutoResumeEnabled?: () => boolean }) {
+  constructor(options?: {
+    isAutoResumeEnabled?: () => boolean
+    approvalBridge?: AiAutomationApprovalBridge
+  }) {
     this.autoResumeReader = options?.isAutoResumeEnabled ?? null
+    this.approvalBridge = options?.approvalBridge ?? null
   }
 
   setExecutor(executor: AiAutomationExecutor): void {
     this.executor = executor
+  }
+
+  setApprovalBridge(bridge: AiAutomationApprovalBridge | null): void {
+    this.approvalBridge = bridge
+  }
+
+  /** Returns active timed-trigger timer count (strictly <= 1 across all N cron/interval jobs, L018). */
+  getActiveTimerCount(): number {
+    return this.nextFireTimer !== null ? 1 : 0
   }
 
   setAutoResumeReader(reader: (() => boolean) | null): void {
@@ -216,10 +260,63 @@ export class AiAutomationScheduler {
 
   stopTriggers(): void {
     this.initialized = false
+    if (this.nextFireTimer !== null) {
+      clearTimeout(this.nextFireTimer)
+      this.nextFireTimer = null
+    }
+    this.scheduledFires.clear()
     for (const cleanup of this.triggerCleanup.values()) cleanup()
     this.triggerCleanup.clear()
     this.lastCronMinute.clear()
     this.missedTriggers.clear()
+  }
+
+  /**
+   * Handles OS sleep/resume (`powerMonitor.on('resume')`) without busy polling (L018):
+   * detects timed automations whose `nextFireAt <= now`, either skips or coalesces once
+   * (honoring `maxDeliveryAgeMs`), advances their `nextFireAt`, and re-arms the single timer.
+   */
+  async handleSystemResume(
+    policy: SystemResumeMissedPolicy = 'coalesce_once',
+    maxDeliveryAgeMs = 24 * 60 * 60 * 1000
+  ): Promise<{ triggeredIds: string[]; skippedIds: string[] }> {
+    const now = Date.now()
+    const triggeredIds: string[] = []
+    const skippedIds: string[] = []
+
+    for (const [id, entry] of this.scheduledFires.entries()) {
+      if (entry.nextFireAt > now) continue
+      const overdueMs = now - entry.nextFireAt
+      const trigger = entry.definition.trigger
+      const nextFireAt =
+        trigger.type === 'interval'
+          ? now + trigger.intervalMs
+          : trigger.type === 'cron'
+            ? computeNextCronFireMs(trigger.expression, now)
+            : null
+      if (nextFireAt === null) {
+        this.scheduledFires.delete(id)
+      } else {
+        entry.nextFireAt = nextFireAt
+      }
+
+      if (policy === 'skip' || overdueMs > maxDeliveryAgeMs) {
+        skippedIds.push(id)
+        continue
+      }
+
+      triggeredIds.push(id)
+      const triggerType = trigger.type === 'cron' ? 'cron' : 'interval'
+      await this.enqueue(
+        entry.definition,
+        triggerType,
+        entry.definition.approvalMode === 'preauthorized',
+        { resumedFromSleep: true, overdueMs }
+      ).catch((error) => schedulerLog.error(`Resume automation ${id} failed`, { error }))
+    }
+
+    this.rearmSingleNextFireTimer()
+    return { triggeredIds, skippedIds }
   }
 
   async stop(): Promise<void> {
@@ -303,32 +400,25 @@ export class AiAutomationScheduler {
       return
     }
     if (trigger.type === 'interval') {
-      const timer = setInterval(() => {
-        void this.enqueue(
-          definition,
-          'interval',
-          definition.approvalMode === 'preauthorized'
-        ).catch((error) =>
-          schedulerLog.error(`Interval automation ${definition.id} failed`, { error })
-        )
-      }, trigger.intervalMs)
-      timer.unref?.()
-      this.triggerCleanup.set(definition.id, () => clearInterval(timer))
+      const nextFireAt = Date.now() + trigger.intervalMs
+      this.scheduledFires.set(definition.id, { definition, nextFireAt })
+      this.rearmSingleNextFireTimer()
+      this.triggerCleanup.set(definition.id, () => {
+        this.scheduledFires.delete(definition.id)
+        this.rearmSingleNextFireTimer()
+      })
       return
     }
     if (trigger.type === 'cron') {
-      const timer = setInterval(() => {
-        const now = new Date()
-        const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`
-        if (this.lastCronMinute.get(definition.id) === minuteKey) return
-        if (!cronMatches(trigger.expression, now)) return
-        this.lastCronMinute.set(definition.id, minuteKey)
-        void this.enqueue(definition, 'cron', definition.approvalMode === 'preauthorized').catch(
-          (error) => schedulerLog.error(`Cron automation ${definition.id} failed`, { error })
-        )
-      }, CRON_POLL_INTERVAL_MS)
-      timer.unref?.()
-      this.triggerCleanup.set(definition.id, () => clearInterval(timer))
+      const nextFireAt = computeNextCronFireMs(trigger.expression, Date.now())
+      if (nextFireAt !== null) {
+        this.scheduledFires.set(definition.id, { definition, nextFireAt })
+        this.rearmSingleNextFireTimer()
+        this.triggerCleanup.set(definition.id, () => {
+          this.scheduledFires.delete(definition.id)
+          this.rearmSingleNextFireTimer()
+        })
+      }
       return
     }
 
@@ -365,10 +455,70 @@ export class AiAutomationScheduler {
     })
   }
 
+  private rearmSingleNextFireTimer(): void {
+    if (this.nextFireTimer !== null) {
+      clearTimeout(this.nextFireTimer)
+      this.nextFireTimer = null
+    }
+    if (!this.initialized || this.scheduledFires.size === 0) return
+
+    let earliest: number | null = null
+    for (const entry of this.scheduledFires.values()) {
+      if (earliest === null || entry.nextFireAt < earliest) {
+        earliest = entry.nextFireAt
+      }
+    }
+    if (earliest === null) return
+
+    const delayMs = Math.min(MAX_SINGLE_TIMER_DELAY_MS, Math.max(0, earliest - Date.now()))
+    const handle = setTimeout(() => {
+      this.nextFireTimer = null
+      this.fireDueScheduledAutomations()
+    }, delayMs)
+    handle.unref?.()
+    this.nextFireTimer = handle
+  }
+
+  private fireDueScheduledAutomations(): void {
+    if (!this.initialized) return
+    const now = Date.now()
+    const nowDate = new Date(now)
+    const minuteKey = `${nowDate.getFullYear()}-${nowDate.getMonth()}-${nowDate.getDate()}-${nowDate.getHours()}-${nowDate.getMinutes()}`
+
+    for (const [id, entry] of Array.from(this.scheduledFires.entries())) {
+      if (entry.nextFireAt > now) continue
+      const def = entry.definition
+      const trigger = def.trigger
+      if (trigger.type === 'interval') {
+        entry.nextFireAt = now + trigger.intervalMs
+        void this.enqueue(def, 'interval', def.approvalMode === 'preauthorized').catch((error) =>
+          schedulerLog.error(`Interval automation ${def.id} failed`, { error })
+        )
+      } else if (trigger.type === 'cron') {
+        const nextFire = computeNextCronFireMs(trigger.expression, now)
+        if (nextFire === null) {
+          this.scheduledFires.delete(id)
+        } else {
+          entry.nextFireAt = nextFire
+        }
+        if (this.lastCronMinute.get(def.id) !== minuteKey) {
+          this.lastCronMinute.set(def.id, minuteKey)
+          void this.enqueue(def, 'cron', def.approvalMode === 'preauthorized').catch((error) =>
+            schedulerLog.error(`Cron automation ${def.id} failed`, { error })
+          )
+        }
+      }
+    }
+
+    this.rearmSingleNextFireTimer()
+  }
+
   private uninstallTrigger(automationId: string): void {
     this.triggerCleanup.get(automationId)?.()
     this.triggerCleanup.delete(automationId)
+    this.scheduledFires.delete(automationId)
     this.lastCronMinute.delete(automationId)
+    this.rearmSingleNextFireTimer()
   }
 
   private async enqueue(
@@ -435,7 +585,13 @@ export class AiAutomationScheduler {
       updatedAt: now
     }
     await aiOrchestratorStore.createAutomationRun(run)
-    if (!requiresApproval) this.executeExisting(definition, run)
+    if (requiresApproval) {
+      void Promise.resolve(this.approvalBridge?.onPendingApproval?.({ definition, run })).catch(
+        () => undefined
+      )
+    } else {
+      this.executeExisting(definition, run)
+    }
     return run
   }
 

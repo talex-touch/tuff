@@ -1,10 +1,15 @@
-import type { D1Database, KVNamespace, R2Bucket } from '@cloudflare/workers-types'
+import type { D1Database, DurableObjectNamespace, KVNamespace, R2Bucket } from '@cloudflare/workers-types'
 
 declare global {
   interface TuffCloudflareBindings {
     DB?: D1Database
     R2?: R2Bucket
     TUFF_INTELLIGENCE_RUNTIME?: KVNamespace
+    AI_PROVIDER_QUOTA_DO?: DurableObjectNamespace
+    AI_PROVIDER_QUOTA_FAIL_CLOSED?: string
+    ADMIN_AUDIT_ALERT_WEBHOOK_URL?: string
+    ADMIN_AUDIT_ALERT_WEBHOOK_SECRET?: string
+    ADMIN_AUDIT_ALERT_TIMEOUT_MS?: string
     ASSETS?: R2Bucket | { fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> }
     IMAGES?: R2Bucket
     PACKAGES?: R2Bucket

@@ -112,9 +112,22 @@ export function patchIosInfoPlistXml(plistXml, overlay) {
   return out
 }
 
+export function resolvePinnedCapacitorPackages(platform = 'all', mobileRoot = MOBILE_ROOT) {
+  const lockPath = join(mobileRoot, 'native/capacitor-plugins.lock.json')
+  const lock = JSON.parse(readFileSync(lockPath, 'utf8'))
+  const entries = { ...(lock.common ?? {}) }
+  if (platform === 'ios' || platform === 'all') {
+    Object.assign(entries, lock.platforms?.ios ?? {})
+  }
+  if (platform === 'android' || platform === 'all') {
+    Object.assign(entries, lock.platforms?.android ?? {})
+  }
+  return Object.entries(entries).map(([name, version]) => `${name}@${version}`)
+}
+
 /**
  * Idempotently patch AndroidManifest.xml with Tuff companion permissions,
- * networkSecurityConfig, and `tuff://pair` + `https://tuff.tagzxia.com/pair` deep links.
+ * networkSecurityConfig, Share-Sheet intake, and `tuff://pair` + `tuff://action` + `https://tuff.tagzxia.com/pair` deep links.
  */
 export function patchAndroidManifestXml(manifestXml) {
   let out = manifestXml
@@ -123,6 +136,9 @@ export function patchAndroidManifestXml(manifestXml) {
     'android.permission.ACCESS_NETWORK_STATE',
     'android.permission.CAMERA',
     'android.permission.RECORD_AUDIO',
+    'android.permission.POST_NOTIFICATIONS',
+    'android.permission.USE_BIOMETRIC',
+    'android.permission.FOREGROUND_SERVICE',
   ]
   for (const perm of requiredPermissions) {
     if (!out.includes(perm)) {
@@ -151,12 +167,25 @@ export function patchAndroidManifestXml(manifestXml) {
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="tuff" android:host="pair" />
+                <data android:scheme="tuff" android:host="action" />
+                <data android:scheme="tuff" android:host="session" />
             </intent-filter>
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="tuff.tagzxia.com" android:pathPrefix="/pair" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
             </intent-filter>`
     out = out.replace(/(<\/intent-filter>)/, `$1${deepLinkFilter}`)
   }
@@ -231,14 +260,41 @@ function applyNativeOverlays(mobileRoot, platform) {
       writeFileSync(plistPath, next, 'utf8')
       generateIosAppIcon(mobileRoot)
     }
+    const iosBridgeTargetDir = join(mobileRoot, 'ios/App/App/TuffCompanion')
+    const iosSources = [
+      'TuffCompanionPlugin.swift',
+      'TuffLiveActivityWidget.swift',
+      'TuffAppIntents.swift',
+      'TuffShareExtension.swift',
+    ]
+    if (existsSync(join(mobileRoot, 'ios/App/App'))) {
+      mkdirSync(iosBridgeTargetDir, { recursive: true })
+      for (const file of iosSources) {
+        const src = join(mobileRoot, 'native/ios', file)
+        if (existsSync(src))
+          copyFileSync(src, join(iosBridgeTargetDir, file))
+      }
+    }
   }
 
   if (platform === 'android' || platform === 'all') {
     const xmlDir = join(mobileRoot, 'android/app/src/main/res/xml')
     const netCfgSrc = join(mobileRoot, 'native/android/network_security_config.xml')
-    if (existsSync(join(mobileRoot, 'android/app/src/main')) && existsSync(netCfgSrc)) {
+    const shortcutsSrc = join(mobileRoot, 'native/android/shortcuts.xml')
+    if (existsSync(join(mobileRoot, 'android/app/src/main'))) {
       mkdirSync(xmlDir, { recursive: true })
-      copyFileSync(netCfgSrc, join(xmlDir, 'network_security_config.xml'))
+      if (existsSync(netCfgSrc))
+        copyFileSync(netCfgSrc, join(xmlDir, 'network_security_config.xml'))
+      if (existsSync(shortcutsSrc))
+        copyFileSync(shortcutsSrc, join(xmlDir, 'shortcuts.xml'))
+
+      const ktTargetDir = join(mobileRoot, 'android/app/src/main/java/com/talextouch/tuff/mobile')
+      mkdirSync(ktTargetDir, { recursive: true })
+      for (const file of ['TuffCompanionPlugin.kt', 'TuffCompanionWidget.kt']) {
+        const src = join(mobileRoot, 'native/android', file)
+        if (existsSync(src))
+          copyFileSync(src, join(ktTargetDir, file))
+      }
     }
     const manifestPath = join(mobileRoot, 'android/app/src/main/AndroidManifest.xml')
     if (existsSync(manifestPath)) {

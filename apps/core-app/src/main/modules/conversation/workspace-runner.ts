@@ -526,6 +526,7 @@ export interface WorkspaceOrchestratedTurnRequest {
   metadata?: Record<string, unknown>
   dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
   taskId?: string | null
+  attachments?: IntelligenceMessageAttachment[]
   beforeExecute?: () => Promise<boolean>
   onStarted?: (info: { runId: string; turnId: string }) => void
   onSettled?: (settlement: WorkspaceOrchestratedTurnSettlement) => void | Promise<void>
@@ -968,6 +969,9 @@ export class ConversationWorkspaceRunner {
       text: request.prompt,
       settings,
       ...(request.mode === 'steer' ? { deliveryMode: 'steer' } : {}),
+      ...(request.attachments && request.attachments.length > 0
+        ? { attachments: request.attachments }
+        : {}),
       ...(!existing
         ? {
             create: {
@@ -1164,6 +1168,74 @@ export class ConversationWorkspaceRunner {
     const state = await this.service.updateQueued(request)
     await this.syncActiveRunSteers(request.conversationId)
     return state
+  }
+
+  async listQueued(conversationId: string): Promise<
+    Array<{
+      id: string
+      text: string
+      priority: number | null
+      createdAt: number
+      position: number
+    }>
+  > {
+    return this.service.listQueuedDetailed(conversationId)
+  }
+
+  async readQueued(
+    conversationId: string,
+    queueId: string
+  ): Promise<{
+    id: string
+    text: string
+    priority: number | null
+    createdAt: number
+    position: number
+  } | null> {
+    const items = await this.service.listQueuedDetailed(conversationId)
+    return items.find((item) => item.id === queueId) ?? null
+  }
+
+  async moveQueuedBefore(
+    conversationId: string,
+    queueId: string,
+    beforeId: string | null
+  ): Promise<ConversationWorkspaceState> {
+    const state = await this.service.moveQueuedBefore(conversationId, queueId, beforeId)
+    await this.syncActiveRunSteers(conversationId)
+    return state
+  }
+
+  /**
+   * Atomically removes `queueId` from the session queue and injects its text as a live steer
+   * into the active run. Fails closed when the run is not active or the queued item was already dispatched.
+   */
+  async promoteQueuedToSteer(
+    conversationId: string,
+    queueId: string,
+    targetRunId?: string
+  ): Promise<{ runId: string; queueId: string; state: ConversationWorkspaceState }> {
+    const activeRunId = this.getActiveRunId(conversationId)
+    if (!activeRunId) {
+      throw new Error('QUEUE_STEER_NO_ACTIVE_RUN')
+    }
+    if (targetRunId && targetRunId.trim() && targetRunId.trim() !== activeRunId) {
+      throw new Error('QUEUE_STEER_RUN_MISMATCH')
+    }
+    const consumed = await this.service.consumeQueuedForSteer(conversationId, queueId)
+    const steered = aiCliOrchestrator.appendRunSteer(activeRunId, {
+      id: consumed.id,
+      text: consumed.text,
+      createdAt: Date.now()
+    })
+    if (!steered) {
+      throw new Error('QUEUE_STEER_UNSUPPORTED')
+    }
+    return {
+      runId: activeRunId,
+      queueId: consumed.id,
+      state: consumed.state
+    }
   }
 
   private async kick(conversationId: string): Promise<string | undefined> {

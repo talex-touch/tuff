@@ -66,13 +66,23 @@ export const openUIComponentDefinitions = [
   component('Icon', { name: z.string(), size: s(), color: s() }, 'Lucide icon by kebab-case or PascalCase name, e.g. map-pin or MapPin.'),
   component('Table', { columns: z.array(z.string()), rows: z.array(z.array(z.any())) }, 'Accessible table; cells can be components.'),
   component('Chart', { type: z.enum(['bar', 'line', 'area', 'pie']), data: z.array(z.record(z.string(), z.any())), x: z.string(), series: z.array(z.string()), format: s(), currency: s(), stacked: b(), height: n() }, 'ECharts chart of named series by x; format number, currency or percent.'),
+  component('MetricCard', { label: z.string(), value: z.union([z.string(), z.number()]), delta: s(), trend: s(), prefix: s(), suffix: s(), caption: s(), color: s(), spark: z.array(z.number()).optional() }, 'KPI metric card with trend.'),
+  component('SparkChart', { values: z.array(z.number()), type: s(), label: s(), color: s(), height: n(), showMinMax: b() }, 'Mini trend sparkline.'),
+  component('ExtendedChart', { type: z.enum(['bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'radar', 'funnel', 'gauge', 'heatmap']), data: z.array(z.record(z.string(), z.any())), x: z.string(), series: z.array(z.string()), format: s(), currency: s(), stacked: b(), height: n() }, 'Multi-type ECharts view.'),
+  component('MermaidDiagram', { definition: z.string(), title: s(), caption: s() }, 'Offline flowchart/sequence diagram.'),
+  component('ChoiceCard', { title: z.string(), description: s(), badge: s(), selected: b(), pros: z.array(z.string()).optional(), cons: z.array(z.string()).optional(), action: action().optional(), disabled: b() }, 'Decision option card.'),
+  component('TaskList', { items: z.array(z.any()) }, 'Status task rows.'),
+  component('CodeViewer', { code: z.string(), language: s(), filename: s(), showLineNumbers: b() }, 'Read-only code block with copy.'),
+  component('DateInput', { value: binding(z.string()), label: s(), min: s(), max: s(), disabled: b() }, 'ISO date input.'),
+  component('Tabs', { items: z.array(z.any()), value: binding(z.string()).optional(), defaultTab: s(), label: s(), children: children.optional() }, 'Tabbed panels.'),
+  component('Accordion', { items: z.array(z.any()), multiple: b() }, 'Collapsible sections.'),
 ]
 
 export const openUIComponentGroups = [
-  { name: 'Layout', components: ['Col', 'Row', 'Box', 'Grid', 'Card', 'Carousel', 'Divider', 'Spacer'] },
-  { name: 'Text', components: ['Title', 'Text', 'Caption', 'Label', 'Badge', 'Link', 'List', 'ListItem', 'Markdown', 'Quote', 'Code'] },
-  { name: 'Inputs', components: ['Button', 'IconButton', 'Input', 'TextArea', 'Select', 'SegmentedControl', 'Slider', 'Checkbox', 'RadioGroup', 'Form'] },
-  { name: 'Media and data', components: ['Image', 'SearchImage', 'Icon', 'Table', 'Chart'] },
+  { name: 'Layout', components: ['Col', 'Row', 'Box', 'Grid', 'Card', 'Carousel', 'Divider', 'Spacer', 'Tabs', 'Accordion'] },
+  { name: 'Text', components: ['Title', 'Text', 'Caption', 'Label', 'Badge', 'Link', 'List', 'ListItem', 'Markdown', 'Quote', 'Code', 'CodeViewer', 'TaskList'] },
+  { name: 'Inputs', components: ['Button', 'IconButton', 'Input', 'TextArea', 'Select', 'SegmentedControl', 'Slider', 'Checkbox', 'RadioGroup', 'DateInput', 'ChoiceCard', 'Form'] },
+  { name: 'Media and data', components: ['Image', 'SearchImage', 'Icon', 'Table', 'Chart', 'MetricCard', 'SparkChart', 'ExtendedChart', 'MermaidDiagram'] },
 ]
 
 const copy = defineAction({ name: 'CopyToClipboard', description: 'Host copies text to clipboard.', params: z.object({ text: z.string() }) })

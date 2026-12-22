@@ -388,7 +388,7 @@ rl.on('line', () => {
 
       expect(session.sessionId).toBe('claude-sess-77')
       expect(session.nativeSessionId).toBe('claude-sess-77')
-      expect(session.supportsSteering).toBe(false)
+      expect(session.supportsSteering).toBe(true)
       expect(client.agentInfo).toEqual({ name: 'claude', version: '2.1.330' })
       expect(protocolErrors).toEqual(['non-json log line'])
 

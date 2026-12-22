@@ -1,15 +1,26 @@
+import type { CompanionDeviceIdentityKeyPair } from '@talex-touch/utils/remote-companion'
 import type { E2EEFrame } from '@/protocol/types'
 import {
   CompanionReplayGuard,
   decryptCompanionFrame,
   deriveCompanionSessionKey,
   encryptCompanionFrame,
+  exportDeviceIdentityKeyPair,
+  formatKeyFingerprint,
+  generateAuthNonce,
+  generateDeviceIdentityKeyPair,
+  importDeviceIdentityKeyPair,
   isCompanionEncryptedFrame,
+  signDeviceChallenge,
 } from '@talex-touch/utils/remote-companion'
 import { base64UrlToBytes, bytesToBase64Url } from '@/protocol/pairing'
 import { CompanionProtocolError } from '@/protocol/types'
+import { credentialStorageGet, credentialStorageSet } from './pwa-credential-store'
 
 export type E2EECurve = 'X25519' | 'P-256'
+
+const DEVICE_IDENTITY_STORAGE_KEY = 'tuff-mobile-device-identity-v1'
+let cachedDeviceIdentity: CompanionDeviceIdentityKeyPair | null = null
 
 export interface E2EEKeyPairExport {
   curve: E2EECurve
@@ -23,6 +34,45 @@ function getSubtle(): SubtleCrypto {
     throw new CompanionProtocolError('WEBCRYPTO_UNAVAILABLE', 'Web Crypto subtle API is unavailable in this environment.')
   return subtle
 }
+
+/**
+ * Loads or generates the mobile device's persistent ECDSA-P256 identity keypair (L075).
+ * Stored via hardware-backed `SecureStoragePlugin` on native or non-extractable wrapped vault on PWA.
+ */
+export async function getOrCreateDeviceIdentity(): Promise<CompanionDeviceIdentityKeyPair> {
+  if (cachedDeviceIdentity)
+    return cachedDeviceIdentity
+  try {
+    const raw = await credentialStorageGet(DEVICE_IDENTITY_STORAGE_KEY)
+    if (raw) {
+      cachedDeviceIdentity = await importDeviceIdentityKeyPair(raw, true)
+      return cachedDeviceIdentity
+    }
+  }
+  catch {
+    // Regenerate cleanly if persisted envelope is corrupted.
+  }
+  const fresh = await generateDeviceIdentityKeyPair(true)
+  cachedDeviceIdentity = fresh
+  try {
+    await credentialStorageSet(DEVICE_IDENTITY_STORAGE_KEY, await exportDeviceIdentityKeyPair(fresh))
+  }
+  catch {
+    // Allow ephemeral operation if storage is restricted in unit tests.
+  }
+  return fresh
+}
+
+export function resetCachedDeviceIdentity(): void {
+  cachedDeviceIdentity = null
+}
+
+export function formatIdentityKeyFingerprint(publicKeyB64: string): string {
+  return formatKeyFingerprint(publicKeyB64)
+}
+
+export { generateAuthNonce, signDeviceChallenge }
+export type { CompanionDeviceIdentityKeyPair }
 
 /**
  * Generates an ephemeral keypair using X25519 when supported by the runtime,
@@ -66,7 +116,6 @@ export async function generateE2EEKeyPair(preferredCurve?: E2EECurve): Promise<E
 
 export function detectCurveFromPublicKey(publicKeyB64: string): E2EECurve {
   const raw = base64UrlToBytes(publicKeyB64)
-  // Raw X25519 public key is 32 bytes; uncompressed P-256 point is 65 bytes (0x04 || x || y).
   if (raw.byteLength === 32)
     return 'X25519'
   if (raw.byteLength === 65 && raw[0] === 0x04)
@@ -74,12 +123,6 @@ export function detectCurveFromPublicKey(publicKeyB64: string): E2EECurve {
   throw new CompanionProtocolError('INVALID_PUBLIC_KEY', `Unrecognized public key length: ${raw.byteLength} bytes.`)
 }
 
-/**
- * Derives the shared AES-256-GCM session key via the canonical
- * `@talex-touch/utils/remote-companion` X25519/P-256 + HKDF-SHA256 derivation:
- * salt = SHA-256("tuff:remote-companion:v1:<roomId>:<pairingCode>"),
- * info = "remote-companion-frame-key".
- */
 export async function deriveSharedAesKey(
   localKeyPair: E2EEKeyPairExport,
   peerPublicKeyB64: string,
@@ -95,11 +138,6 @@ export async function deriveSharedAesKey(
   )
 }
 
-/**
- * Stateful E2EE framing session delegating directly to `@talex-touch/utils/remote-companion`
- * AES-256-GCM framing (AAD `{"v":1,"seq":...,"sender":...}`) with strict monotonic anti-replay
- * and reflection defense.
- */
 export class CompanionE2EESession {
   private readonly key: CryptoKey
   private readonly role: 'host' | 'mobile'

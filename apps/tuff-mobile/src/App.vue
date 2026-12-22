@@ -6,10 +6,13 @@ import { TxSurfaceProvider } from '@talex-touch/tuffex-fx/surface-provider'
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import MobilePreviewSheet from '@/components/MobilePreviewSheet.vue'
+import ModelConfigSheet from '@/components/ModelConfigSheet.vue'
 import NewSessionSheet from '@/components/NewSessionSheet.vue'
 import QuickCaptureSheet from '@/components/QuickCaptureSheet.vue'
 import SessionsDrawer from '@/components/SessionsDrawer.vue'
 import SettingsSheet from '@/components/SettingsSheet.vue'
+import TufferPulseSheet from '@/components/TufferPulseSheet.vue'
 import { useMobileViewport } from '@/composables/useMobileViewport'
 import { subscribeNativeAppUrlOpen, triggerHapticImpact } from '@/platform/native-bridge'
 import { extractPairingUriFromUrl } from '@/protocol/pairing'
@@ -72,6 +75,34 @@ async function handleTabChange(next: TabBarValue): Promise<void> {
 let disposeAppUrlOpen: (() => void) | null = null
 
 async function handleNativeDeepLink(rawUrl: string): Promise<void> {
+  // Support Siri Shortcuts / App Intents / Home Widget deep links (L094).
+  const normalized = rawUrl.trim()
+  if (normalized.startsWith('tuff://action/capture')) {
+    store.quickCaptureOpen = true
+    return
+  }
+  if (normalized.startsWith('tuff://action/inbox')) {
+    await router.push({ name: 'inbox' })
+    return
+  }
+  if (normalized.startsWith('tuff://action/pulse')) {
+    store.pulseSheetOpen = true
+    return
+  }
+  if (normalized.startsWith('tuff://action/voice')) {
+    const sid = store.activeSessionId || store.leadSessions[0]?.id || store.sessions[0]?.id
+    await router.push({ name: 'session', params: { id: sid || undefined }, query: { voice: '1' } })
+    return
+  }
+  if (normalized.startsWith('tuff://session/')) {
+    const targetSession = normalized.slice('tuff://session/'.length).split(/[?#]/)[0]
+    if (targetSession) {
+      await store.selectSession(targetSession)
+      await router.push({ name: 'session', params: { id: targetSession } })
+      return
+    }
+  }
+
   const extracted = extractPairingUriFromUrl(rawUrl)
   if (!extracted)
     return
@@ -142,6 +173,9 @@ onBeforeUnmount(() => {
       <QuickCaptureSheet />
       <SettingsSheet />
       <NewSessionSheet />
+      <ModelConfigSheet />
+      <MobilePreviewSheet />
+      <TufferPulseSheet />
     </div>
   </TxSurfaceProvider>
 </template>

@@ -24,6 +24,14 @@ const afterPack = require('./after-pack.js') as ((context: {
     context: { appOutDir: string; electronPlatformName: string },
     options?: { strict?: boolean }
   ) => void
+  verifyPackagedVisualAndOcrRuntime: (
+    context: { appOutDir: string; electronPlatformName: string },
+    options?: {
+      strict?: boolean
+      verifyLoadable?: boolean
+      loadAddon?: (addonPath: string) => unknown
+    }
+  ) => { ok: boolean; screenshotPath: string | null; ocrPath: string | null; failures: string[] }
   verifyPackagedOfficialPluginSeeds: (context: {
     appOutDir: string
     packager: { projectDir: string }
@@ -33,6 +41,7 @@ const {
   verifyPackagedEverythingNative,
   verifyPackagedFdBinary,
   verifyPackagedNativeAddons,
+  verifyPackagedVisualAndOcrRuntime,
   verifyPackagedOfficialPluginSeeds
 } = afterPack
 const { OFFICIAL_PLUGIN_BUILD_TARGETS } = require('../lib/touch-translation-runtime-sync.js') as {
@@ -429,6 +438,76 @@ describe('verifyPackagedNativeAddons', () => {
       ).toThrow(/tuff-native-update/)
     }
   )
+})
+
+describe('verifyPackagedVisualAndOcrRuntime (L116 CI release gate)', () => {
+  it('passes in strict CI release mode when tuff_native_screenshot.node and executable tuff-native-ocr are present and loadable', async () => {
+    const { appOutDir } = await createPackagedNativeAddonFixture([
+      'tuff_native_screenshot.node',
+      'tuff-native-ocr'
+    ])
+
+    const result = verifyPackagedVisualAndOcrRuntime(
+      { appOutDir, electronPlatformName: 'darwin' },
+      {
+        strict: true,
+        verifyLoadable: true,
+        loadAddon: () => ({ handshake: () => ({ ok: true }) })
+      }
+    )
+    expect(result.ok).toBe(true)
+    expect(result.failures).toEqual([])
+  })
+
+  it('rejects missing screenshot addon, missing OCR binary, or dlopen load failure in strict mode', async () => {
+    const { appOutDir } = await createPackagedNativeAddonFixture(['tuff_native_screenshot.node'])
+    expect(() =>
+      verifyPackagedVisualAndOcrRuntime(
+        { appOutDir, electronPlatformName: 'linux' },
+        { strict: true }
+      )
+    ).toThrow(/missing tuff-native-ocr/)
+
+    const winFixture = await createPackagedNativeAddonFixture(['tuff-native-ocr.exe'])
+    expect(() =>
+      verifyPackagedVisualAndOcrRuntime(
+        { appOutDir: winFixture.appOutDir, electronPlatformName: 'win32' },
+        { strict: true }
+      )
+    ).toThrow(/missing tuff_native_screenshot\.node/)
+
+    const unloadableFixture = await createPackagedNativeAddonFixture([
+      'tuff_native_screenshot.node',
+      'tuff-native-ocr'
+    ])
+    expect(() =>
+      verifyPackagedVisualAndOcrRuntime(
+        { appOutDir: unloadableFixture.appOutDir, electronPlatformName: 'darwin' },
+        {
+          strict: true,
+          verifyLoadable: true,
+          loadAddon: () => {
+            throw new Error('ERR_DLOPEN_FAILED')
+          }
+        }
+      )
+    ).toThrow(/unloadable tuff_native_screenshot\.node: ERR_DLOPEN_FAILED/)
+  })
+
+  it('warns without failing in local dev mode (strict: false) when visual/OCR artifacts are absent', async () => {
+    const { appOutDir } = await createPackagedNativeAddonFixture(['tuff_native_audio.node'])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const result = verifyPackagedVisualAndOcrRuntime(
+        { appOutDir, electronPlatformName: 'darwin' },
+        { strict: false }
+      )
+      expect(result.ok).toBe(false)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('tuff_native_screenshot.node'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })
 
 type PackagedFdFixture = {

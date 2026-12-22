@@ -11,9 +11,9 @@ import type {
   SandboxUiThemeSnapshot,
 } from '@talex-touch/utils/intelligence/intelligence-ui'
 import type { EffectScope } from 'vue'
+import type { SandboxUiExportArtifact, SandboxUiExportFormat } from './export-serializers'
 import type { TxAiSandboxUiProps } from './types'
 import {
-  assembleStandaloneSandboxHtml,
   SANDBOX_UI_DEFAULT_HEIGHT,
   SANDBOX_UI_MAX_EXPANDED_HEIGHT,
   SANDBOX_UI_MAX_INLINE_HEIGHT,
@@ -31,6 +31,11 @@ import {
   shallowRef,
   watch,
 } from 'vue'
+import {
+  buildExportArtifactPayload,
+  buildHardenedStandaloneHtml,
+  captureLiveHostThemeSnapshot,
+} from './export-serializers'
 import { DEFAULT_SANDBOX_UI_LABELS, SANDBOX_UI_EXTERNAL_EXPAND_KEY } from './types'
 
 defineOptions({ name: 'TxAiSandboxUI' })
@@ -43,11 +48,17 @@ const props = withDefaults(defineProps<TxAiSandboxUiProps>(), {
   mode: 'inline',
   title: undefined,
   loading: false,
+  suspended: false,
   labels: () => ({}),
 })
 
 const emit = defineEmits<{
   'expand': [payload: { spec: SandboxUiSpec; title: string }]
+  'dock-canvas': [payload: { spec: SandboxUiSpec; title: string }]
+  'detach': [payload: { spec: SandboxUiSpec; title: string }]
+  'pin-corebox': [payload: { spec: SandboxUiSpec; title: string }]
+  'export-artifact': [artifact: SandboxUiExportArtifact]
+  'wake': []
   'ask-fix': [payload: { error: string; spec: SandboxUiSpec }]
   'open-link': [url: string]
   'send-prompt': [text: string]
@@ -97,12 +108,51 @@ const displayTitle = computed(() => {
   return resolvedLabels.value.untitled
 })
 
+function hasBoundListener(propKey: string): boolean {
+  const vnodeProps = instance?.vnode.props
+  return Boolean(vnodeProps && (typeof vnodeProps[propKey] === 'function' || Array.isArray(vnodeProps[propKey])))
+}
+
+const canDockCanvas = computed(() => resolvedMode.value === 'inline' && Boolean(resolvedSpec.value) && hasBoundListener('onDockCanvas'))
+const canDetach = computed(() => Boolean(resolvedSpec.value) && hasBoundListener('onDetach'))
+const canPinCorebox = computed(() => Boolean(resolvedSpec.value) && hasBoundListener('onPinCorebox'))
+const canExportBinary = computed(() => Boolean(resolvedSpec.value) && hasBoundListener('onExportArtifact'))
+
+function handleDockCanvas(): void {
+  const targetSpec = resolvedSpec.value
+  if (!targetSpec) return
+  emit('dock-canvas', { spec: targetSpec, title: displayTitle.value })
+}
+
+function handleDetach(): void {
+  const targetSpec = resolvedSpec.value
+  if (!targetSpec) return
+  emit('detach', { spec: targetSpec, title: displayTitle.value })
+}
+
+function handlePinCorebox(): void {
+  const targetSpec = resolvedSpec.value
+  if (!targetSpec) return
+  emit('pin-corebox', { spec: targetSpec, title: displayTitle.value })
+}
+
+function handleExportFormat(format: SandboxUiExportFormat): void {
+  const targetSpec = resolvedSpec.value
+  if (!targetSpec) return
+  const artifact = buildExportArtifactPayload({
+    format,
+    spec: targetSpec,
+    theme: readHostThemeSnapshot(),
+    title: displayTitle.value,
+  })
+  emit('export-artifact', artifact)
+}
+
 function shouldOpenBuiltinFullscreen(): boolean {
   if (injectedExternalExpand !== null) {
     return !injectedExternalExpand.value
   }
-  const vnodeProps = instance?.vnode.props
-  return !(vnodeProps && (typeof vnodeProps.onExpand === 'function' || Array.isArray(vnodeProps.onExpand)))
+  return !hasBoundListener('onExpand')
 }
 
 function handleExpand(): void {
@@ -235,6 +285,15 @@ const isPlaceholderPhase = computed(() => {
   return false
 })
 
+const isSuspended = computed(() => Boolean(props.suspended) && !isErrorStatus.value && !isPlaceholderPhase.value)
+
+function handleWake(): void {
+  emit('wake')
+  if (runtimeHandle.value) {
+    runtimeHandle.value.reload()
+  }
+}
+
 const isStreamingPreviewPhase = computed(() => {
   if (isErrorStatus.value || !hasRuntime.value) return false
   if (effectiveStatus.value === 'streaming') return true
@@ -252,7 +311,7 @@ const isNoRuntimeFallback = computed(() => {
 })
 
 const showIframe = computed(() => {
-  if (!hasRuntime.value || isErrorStatus.value || isPlaceholderPhase.value) return false
+  if (isSuspended.value || !hasRuntime.value || isErrorStatus.value || isPlaceholderPhase.value) return false
   if (!srcdoc.value) return false
   return (
     effectiveStatus.value === 'streaming'
@@ -344,6 +403,9 @@ const currentPlaceholderMessage = computed(() => {
 
 // Status chip metadata (semantic tone + visible text label — never color alone).
 const statusChip = computed<{ label: string; tone: 'info' | 'neutral' | 'warning' | 'danger' }>(() => {
+  if (isSuspended.value) {
+    return { label: resolvedLabels.value.statusSuspended, tone: 'neutral' }
+  }
   if (isNoRuntimeFallback.value) {
     return { label: resolvedLabels.value.statusBlocked, tone: 'warning' }
   }
@@ -384,6 +446,10 @@ const diagnosticMessage = computed(() => {
   return ''
 })
 
+function formatRuntimeErrorPrefix(kind?: string): string {
+  return kind ? ['[', kind, '] '].join('') : ''
+}
+
 function handleAskFix(): void {
   const targetSpec = resolvedSpec.value
   if (!targetSpec) return
@@ -393,7 +459,7 @@ function handleAskFix(): void {
       .slice(0, 4)
       .map((err) => {
         const loc = err.line !== undefined ? ` (line ${err.line}${err.column !== undefined ? `:${err.column}` : ''})` : ''
-        return `${err.kind ? `[${err.kind}] ` : ''}${err.message}${loc}`
+        return `${formatRuntimeErrorPrefix(err.kind)}${err.message}${loc}`
       }),
   ].filter(Boolean)
   const uniqueDetails = [...new Set(details)]
@@ -464,21 +530,9 @@ function handleReload(): void {
   runtimeHandle.value.reload()
 }
 
-// Source view + Standalone HTML export
+// Source view + Standalone HTML export (live host CSS tokens + SHA-256 CSP, zero unsafe-inline)
 function readHostThemeSnapshot(): SandboxUiThemeSnapshot {
-  if (typeof document === 'undefined') {
-    return { appearance: 'light', reducedMotion: false, vars: {} }
-  }
-  const root = document.documentElement
-  const isDark = root.classList.contains('dark') || root.dataset.theme === 'dark'
-  const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    : false
-  return {
-    appearance: isDark ? 'dark' : 'light',
-    reducedMotion,
-    vars: {},
-  }
+  return captureLiveHostThemeSnapshot()
 }
 
 const sourceHtml = computed(() => resolvedSpec.value?.html ?? resolvedStreaming.value?.html ?? '')
@@ -496,7 +550,7 @@ const sourceJs = computed(() => {
 
 const standaloneHtml = computed(() => {
   if (!resolvedSpec.value) return ''
-  return assembleStandaloneSandboxHtml(resolvedSpec.value, readHostThemeSnapshot())
+  return buildHardenedStandaloneHtml(resolvedSpec.value, readHostThemeSnapshot()).html
 })
 
 const hasAnySource = computed(() =>
@@ -546,13 +600,17 @@ async function writeClipboard(text: string): Promise<boolean> {
 async function handleExportHtml(): Promise<void> {
   const html = standaloneHtml.value
   if (!html) return
+  if (resolvedSpec.value) {
+    handleExportFormat('html')
+  }
   let copied = await writeClipboard(html)
   if (!copied && props.handlers?.onCopy) {
     try {
       await props.handlers.onCopy(html)
       copied = true
     }
-    catch {
+    catch (error) {
+      void error
       copied = false
     }
   }
@@ -776,6 +834,71 @@ onBeforeUnmount(() => {
         </button>
 
         <button
+          v-if="canExportBinary"
+          type="button"
+          class="tx-ai-sandbox-ui__tool-btn"
+          data-testid="sandbox-export-png"
+          :aria-label="resolvedLabels.exportPng"
+          :title="resolvedLabels.exportPng"
+          @click="handleExportFormat('png')"
+        >
+          <span class="i-ri-image-2-line tx-ai-sandbox-ui__btn-icon" aria-hidden="true" />
+          <span class="tx-ai-sandbox-ui__btn-label">{{ resolvedLabels.exportPng }}</span>
+        </button>
+
+        <button
+          v-if="canExportBinary"
+          type="button"
+          class="tx-ai-sandbox-ui__tool-btn"
+          data-testid="sandbox-export-pdf"
+          :aria-label="resolvedLabels.exportPdf"
+          :title="resolvedLabels.exportPdf"
+          @click="handleExportFormat('pdf')"
+        >
+          <span class="i-ri-file-pdf-2-line tx-ai-sandbox-ui__btn-icon" aria-hidden="true" />
+          <span class="tx-ai-sandbox-ui__btn-label">{{ resolvedLabels.exportPdf }}</span>
+        </button>
+
+        <button
+          v-if="canDockCanvas"
+          type="button"
+          class="tx-ai-sandbox-ui__tool-btn"
+          data-testid="sandbox-dock-canvas"
+          :aria-label="resolvedLabels.dockCanvas"
+          :title="resolvedLabels.dockCanvas"
+          @click="handleDockCanvas"
+        >
+          <span class="i-ri-layout-right-2-line tx-ai-sandbox-ui__btn-icon" aria-hidden="true" />
+          <span class="tx-ai-sandbox-ui__btn-label">{{ resolvedLabels.dockCanvas }}</span>
+        </button>
+
+        <button
+          v-if="canDetach"
+          type="button"
+          class="tx-ai-sandbox-ui__tool-btn"
+          data-testid="sandbox-detach"
+          :aria-label="resolvedLabels.detachWindow"
+          :title="resolvedLabels.detachWindow"
+          @click="handleDetach"
+        >
+          <span class="i-ri-picture-in-picture-exit-line tx-ai-sandbox-ui__btn-icon" aria-hidden="true" />
+          <span class="tx-ai-sandbox-ui__btn-label">{{ resolvedLabels.detachWindow }}</span>
+        </button>
+
+        <button
+          v-if="canPinCorebox"
+          type="button"
+          class="tx-ai-sandbox-ui__tool-btn"
+          data-testid="sandbox-pin-corebox"
+          :aria-label="resolvedLabels.pinCorebox"
+          :title="resolvedLabels.pinCorebox"
+          @click="handlePinCorebox"
+        >
+          <span class="i-ri-pushpin-line tx-ai-sandbox-ui__btn-icon" aria-hidden="true" />
+          <span class="tx-ai-sandbox-ui__btn-label">{{ resolvedLabels.pinCorebox }}</span>
+        </button>
+
+        <button
           v-if="resolvedMode === 'inline' && resolvedSpec"
           type="button"
           class="tx-ai-sandbox-ui__tool-btn"
@@ -826,7 +949,7 @@ onBeforeUnmount(() => {
         </p>
         <ul v-if="runtimeErrors.length > 1" class="tx-ai-sandbox-ui__error-list">
           <li v-for="(err, idx) in runtimeErrors.slice(0, 5)" :key="idx">
-            {{ err.kind ? `[${err.kind}] ` : '' }}{{ err.message }}
+            {{ formatRuntimeErrorPrefix(err.kind) }}{{ err.message }}
           </li>
         </ul>
         <div class="tx-ai-sandbox-ui__alert-actions">
@@ -856,6 +979,32 @@ onBeforeUnmount(() => {
             @click="openSourceInspector"
           >
             {{ resolvedLabels.inspectSource }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Offscreen idle suspension snapshot preserving exact cached height (L048) -->
+      <div
+        v-else-if="isSuspended"
+        class="tx-ai-sandbox-ui__fallback"
+        data-testid="sandbox-suspended"
+        role="status"
+        :style="{ minHeight: `${frameHeight}px` }"
+      >
+        <p class="tx-ai-sandbox-ui__fallback-title">
+          {{ resolvedLabels.suspendedTitle }}
+        </p>
+        <p class="tx-ai-sandbox-ui__fallback-detail">
+          {{ resolvedLabels.suspendedMessage }}
+        </p>
+        <div class="tx-ai-sandbox-ui__alert-actions">
+          <button
+            type="button"
+            class="tx-ai-sandbox-ui__action-btn is-primary"
+            data-testid="sandbox-wake"
+            @click="handleWake"
+          >
+            {{ resolvedLabels.resumeView }}
           </button>
         </div>
       </div>

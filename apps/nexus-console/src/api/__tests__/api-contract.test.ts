@@ -134,7 +134,6 @@ describe('API client contract & deleted-route guard', () => {
       'admin/emergency',
       'admin/governance',
       'admin/risk',
-      'admin/audits',
       'admin/analytics/docs',
       'admin/release-evidence',
       'admin/oob',
@@ -260,6 +259,8 @@ describe('API client contract & deleted-route guard', () => {
       expiresAt: '2030-01-01T00:00:00.000Z',
     })
     await consoleApi.revokePluginScanWaiver('waiver-1')
+    await consoleApi.listAdminAudits({ page: 1, limit: 20, action: 'user.role.update' })
+    await consoleApi.exportAdminAudits({ format: 'json', action: 'user.role.update' })
 
     const calls = fetchMock.mock.calls.map(([url, init]) => `${(init as RequestInit)?.method ?? 'GET'} ${String(url)}`)
     expect(calls).toEqual([
@@ -268,6 +269,8 @@ describe('API client contract & deleted-route guard', () => {
       'GET /api/admin/plugin-scan-waivers',
       'POST /api/admin/plugin-scan-waivers',
       'DELETE /api/admin/plugin-scan-waivers/waiver-1',
+      'GET /api/admin/audits?page=1&limit=20&action=user.role.update',
+      'GET /api/admin/audits/export?format=json&action=user.role.update',
     ])
   })
 })

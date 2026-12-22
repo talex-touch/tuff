@@ -3,7 +3,8 @@ import type { SessionExecutor } from '@/protocol/types'
 import { TxButton } from '@talex-touch/tuffex/button'
 import { TxDrawer } from '@talex-touch/tuffex/drawer'
 import { TxInput } from '@talex-touch/tuffex/input'
-import { computed, ref } from 'vue'
+import { TxSwitch } from '@talex-touch/tuffex/switch'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useCompanionStore } from '@/stores/companion'
@@ -17,20 +18,63 @@ const visible = computed({
   set: (v: boolean) => { store.newSessionOpen = v },
 })
 
-const EXECUTORS: SessionExecutor[] = ['Pi · Lead', 'Claude Code', 'Codex']
-const executor = ref<SessionExecutor>('Claude Code')
+const executorOptions = computed(() => {
+  if (store.capabilities.length > 0) {
+    return store.capabilities.map(cap => ({
+      profileId: cap.profileId,
+      label: cap.label as SessionExecutor,
+      available: cap.available,
+      models: cap.models,
+      defaultModel: cap.defaultModel,
+    }))
+  }
+  return [
+    { profileId: 'default-pi', label: 'Pi · Lead' as SessionExecutor, available: true, models: [], defaultModel: undefined },
+    { profileId: 'profile:cli:claude', label: 'Claude Code' as SessionExecutor, available: true, models: [], defaultModel: undefined },
+    { profileId: 'profile:cli:codex', label: 'Codex' as SessionExecutor, available: true, models: [], defaultModel: undefined },
+  ]
+})
+
+const selectedProfileId = ref('default-pi')
+const selectedModel = ref('')
+const selectedProjectId = ref('')
+const isolatedWorktree = ref(false)
 const title = ref('')
 const branch = ref('')
 const prompt = ref('')
 const creating = ref(false)
+
+const currentExec = computed(() =>
+  executorOptions.value.find(e => e.profileId === selectedProfileId.value) ?? executorOptions.value[0],
+)
+
+watch(visible, (open) => {
+  if (!open)
+    return
+  void store.refreshCapabilities()
+  void store.refreshProjects()
+  if (!selectedProjectId.value && store.projects[0])
+    selectedProjectId.value = store.projects[0].id
+})
+
+function pickExecutor(profileId: string): void {
+  selectedProfileId.value = profileId
+  const exec = executorOptions.value.find(e => e.profileId === profileId)
+  selectedModel.value = exec?.defaultModel || exec?.models[0]?.id || ''
+}
 
 async function submit(): Promise<void> {
   if (creating.value)
     return
   creating.value = true
   try {
+    const exec = currentExec.value
     const created = await store.createSession({
-      executor: executor.value,
+      executor: (exec?.label ?? 'Pi · Lead') as SessionExecutor,
+      executorProfileId: exec?.profileId,
+      model: selectedModel.value || undefined,
+      projectId: selectedProjectId.value || undefined,
+      workspaceStrategy: isolatedWorktree.value ? 'new_worktree' : 'reuse',
       title: title.value.trim() || undefined,
       branch: branch.value.trim() || undefined,
       prompt: prompt.value.trim() || undefined,
@@ -38,6 +82,7 @@ async function submit(): Promise<void> {
     title.value = ''
     branch.value = ''
     prompt.value = ''
+    isolatedWorktree.value = false
     store.newSessionOpen = false
     if (created)
       await router.push({ name: 'session', params: { id: created.id } })
@@ -52,7 +97,7 @@ async function submit(): Promise<void> {
   <TxDrawer
     v-model:visible="visible"
     direction="bottom"
-    size="72%"
+    size="80%"
     surface="refraction"
     :title="t('newSession.title')"
     :show-footer="false"
@@ -68,18 +113,52 @@ async function submit(): Promise<void> {
         </div>
         <div class="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-tx-recessed">
           <button
-            v-for="item in EXECUTORS"
-            :key="item"
+            v-for="item in executorOptions"
+            :key="item.profileId"
             type="button"
+            :disabled="!item.available"
             class="min-h-[44px] rounded-xl text-xs font-medium border-0 cursor-pointer tm-pressable"
-            :class="executor === item
-              ? 'bg-tx-base text-tx-primary ring-tx-line font-semibold'
-              : 'bg-transparent text-tx-subtle'"
-            @click="executor = item"
+            :class="[
+              !item.available ? 'opacity-45 cursor-not-allowed' : '',
+              selectedProfileId === item.profileId
+                ? 'bg-tx-base text-tx-primary ring-tx-line font-semibold'
+                : 'bg-transparent text-tx-subtle',
+            ]"
+            @click="pickExecutor(item.profileId)"
           >
-            {{ item }}
+            {{ item.label }}
           </button>
         </div>
+      </div>
+
+      <div v-if="store.projects.length > 0">
+        <div class="text-xs font-semibold text-tx-subtle mb-1.5">
+          {{ t('newSession.projectLabel') }}
+        </div>
+        <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          <button
+            v-for="proj in store.projects"
+            :key="proj.id"
+            type="button"
+            class="shrink-0 min-h-[38px] px-3 rounded-xl border-0 text-xs font-medium cursor-pointer"
+            :class="selectedProjectId === proj.id ? 'bg-tx-base ring-tx-strong text-tx-primary' : 'bg-tx-recessed text-tx-subtle'"
+            @click="selectedProjectId = proj.id"
+          >
+            {{ proj.name }}
+          </button>
+        </div>
+      </div>
+
+      <div class="tm-surface-recessed px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="text-xs font-semibold text-tx-primary">
+            {{ t('newSession.worktreeLabel') }}
+          </div>
+          <div class="text-[11px] text-tx-subtle">
+            {{ t('newSession.worktreeHint') }}
+          </div>
+        </div>
+        <TxSwitch v-model="isolatedWorktree" size="small" :aria-label="t('newSession.worktreeLabel')" />
       </div>
 
       <div>

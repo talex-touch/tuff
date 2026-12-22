@@ -261,19 +261,11 @@ jobs:
             echo "should_upload=$should_upload"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install Capacitor iOS container packages
+      - name: Install pinned Capacitor iOS container packages
         working-directory: apps/tuff-mobile
         run: |
-          npm install --no-save --no-audit --no-fund \
-            @capacitor/core@7 \
-            @capacitor/cli@7 \
-            @capacitor/ios@7 \
-            @capacitor/app@7 \
-            @capacitor/haptics@7 \
-            @capacitor/keyboard@7 \
-            @capacitor/status-bar@7 \
-            @capacitor-mlkit/barcode-scanning@7 \
-            capacitor-secure-storage-plugin@0.12.0
+          IFS=' ' read -r -a PKGS <<< "$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.ios}).map(([k,v]) => k+'@'+v).join(' '))")"
+          npm install --no-save --no-audit --no-fund "${PKGS[@]}"
 
       - name: Prepare Capacitor iOS project, privacy overlays, icons, and versions
         env:
@@ -482,19 +474,11 @@ jobs:
           name: tuff-mobile-dist
           path: apps/tuff-mobile/dist
 
-      - name: Install Capacitor Android container packages
+      - name: Install pinned Capacitor Android container packages
         working-directory: apps/tuff-mobile
         run: |
-          npm install --no-save --no-audit --no-fund \
-            @capacitor/core@7 \
-            @capacitor/cli@7 \
-            @capacitor/android@7 \
-            @capacitor/app@7 \
-            @capacitor/haptics@7 \
-            @capacitor/keyboard@7 \
-            @capacitor/status-bar@7 \
-            @capacitor-mlkit/barcode-scanning@7 \
-            capacitor-secure-storage-plugin@0.12.0
+          IFS=' ' read -r -a PKGS <<< "$(node -e "const l = require('./native/capacitor-plugins.lock.json'); console.log(Object.entries({...l.common, ...l.platforms.android}).map(([k,v]) => k+'@'+v).join(' '))")"
+          npm install --no-save --no-audit --no-fund "${PKGS[@]}"
 
       - name: Prepare Capacitor Android project, deep links, security config, and versions
         env:
@@ -540,6 +524,28 @@ jobs:
       - name: Clean up Android keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/tuff-android-release.jks"
+
+      - name: Check Google Play upload readiness
+        id: play_check
+        env:
+          ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+          IS_DRY_RUN: ${{ needs.preflight_and_web.outputs.is_dry_run }}
+        run: |
+          can_upload="false"
+          if [ "$IS_DRY_RUN" != "true" ] && [ -n "${ANDROID_PLAY_SERVICE_ACCOUNT_JSON:-}" ]; then
+            can_upload="true"
+          fi
+          echo "can_upload_play=$can_upload" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed AAB to Google Play Internal Track when configured
+        if: ${{ steps.play_check.outputs.can_upload_play == 'true' }}
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.talextouch.tuff.mobile
+          releaseFiles: dist-android-release/*.aab
+          track: internal
+          status: completed
 
       - name: Upload Android release artifacts
         uses: actions/upload-artifact@v7

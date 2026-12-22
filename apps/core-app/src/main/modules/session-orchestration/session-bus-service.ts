@@ -2,6 +2,9 @@ import type { IntelligenceInvokeOptions } from '@talex-touch/tuff-intelligence'
 import type { AiRuntimeProviderId } from '@talex-touch/utils/types/ai-orchestrator'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
+import { mkdir, realpath } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 import {
   clampPermissionCeiling,
   comparePermissionLevel,
@@ -11,48 +14,82 @@ import {
   ORCHESTRATION_RESOURCE_LIMITS,
   SESSION_PERMISSION_LEVELS,
   SessionOrchestrationErrorCode,
+  type OrchestrationAttachmentRef,
+  type OrchestrationBoardItem,
   type OrchestrationConfigureSessionRequest,
   type OrchestrationConfigureSessionResult,
   type OrchestrationBoardUpdatedPayload,
   type OrchestrationCapabilitiesSnapshot,
+  type OrchestrationCreateThreadsRequest,
+  type OrchestrationCreateThreadsResult,
   type OrchestrationExecutorCapability,
   type OrchestrationGetCapabilitiesRequest,
   type OrchestrationGetWorktreeDiffRequest,
   type OrchestrationGetWorktreeDiffResult,
+  type OrchestrationInterruptSessionRequest,
+  type OrchestrationInterruptSessionResult,
   type OrchestrationListBoardRequest,
   type OrchestrationListBoardResult,
   type OrchestrationListSessionsRequest,
   type OrchestrationListSessionsResult,
   type OrchestrationListProjectsResult,
+  type OrchestrationMultiRepoWorktreeDiffResult,
+  type OrchestrationOrganizeSessionRequest,
+  type OrchestrationOrganizeSessionResult,
+  type OrchestrationProjectConfigRecord,
+  type OrchestrationProjectScript,
+  type OrchestrationQueueItemView,
+  type OrchestrationQueueRequest,
+  type OrchestrationQueueResult,
   type OrchestrationReadSessionRequest,
   type OrchestrationReadSessionResult,
+  type OrchestrationReclaimFromTerminalRequest,
+  type OrchestrationReclaimFromTerminalResult,
   type OrchestrationSearchSessionsResult,
   type OrchestrationSearchSessionsRequest,
   type OrchestrationScheduleCreateRequest,
   type OrchestrationScheduleCreateResult,
+  type OrchestrationSendAttachmentsRequest,
+  type OrchestrationSendAttachmentsResult,
   type OrchestrationSendMode,
   type OrchestrationSendSessionRequest,
   type OrchestrationSendSessionResult,
+  type OrchestrationSendToUserRequest,
+  type OrchestrationSendToUserResult,
   type OrchestrationSessionRole,
   type OrchestrationSessionState,
   type OrchestrationSessionSummary,
   type OrchestrationSessionUpdatedPayload,
   type OrchestrationSpawnSessionRequest,
   type OrchestrationSpawnSessionResult,
+  type OrchestrationStopWorkflowRequest,
+  type OrchestrationStopWorkflowResult,
   type OrchestrationSubmitOutputRequest,
   type OrchestrationSubmitOutputResult,
   type OrchestrationTransferSessionRequest,
   type OrchestrationTransferSessionResult,
+  type OrchestrationUpdateSessionRequest,
+  type OrchestrationUpdateSessionResult,
+  type OrchestrationUserMessagePayload,
   type OrchestrationWaitSessionRequest,
   type OrchestrationWaitSessionResult,
   type OrchestrationUpdateBoardRequest,
   type OrchestrationUpdateBoardResult,
   type OrchestrationUpstreamTaskResult,
+  type OrchestrationWorkspaceStrategy,
   type OrchestrationWorktreeChangedFile,
   type OrchestrationWorktreeDiffSummary,
   type OrchestrationWorktreeHandoffRequest,
   type OrchestrationWorktreeHandoffResult,
+  type OrchestrationWorktreeListRequest,
+  type OrchestrationWorktreeListResult,
+  type OrchestrationWorktreeMergeRequest,
+  type OrchestrationWorktreeMergeResult,
+  type OrchestrationWorktreeRevertRequest,
+  type OrchestrationWorktreeRevertResult,
   type OrchestrationWorktreeSpec,
+  type OrchestrationWorktreeStatusRequest,
+  type OrchestrationWorktreeStatusResult,
   type SessionPermissionLevel
 } from '@talex-touch/utils/types/session-orchestration'
 import {
@@ -62,7 +99,13 @@ import {
   resolveCliRuntimeProviderForProfile
 } from '../ai/cli-runtime/driver-resolver'
 import { markSchedulerProfileAuthority } from '../ai/intelligence-invoke-purpose'
-import { gitWorktreeManager, isGitWorktreeError } from '../ai/worktree'
+import {
+  type GitWorktreeManager,
+  gitWorktreeManager,
+  isGitWorktreeError,
+  type MergeWorktreeBackResult,
+  type RunWorktreeSetupResult
+} from '../ai/worktree'
 import type { OrchestrationBudgetGuard } from './budget-guard'
 import {
   redactOrchestrationText,
@@ -75,6 +118,7 @@ import {
   type OrchestrationClock
 } from './errors'
 import type { HumanInboxService } from './human-inbox-service'
+import { MultiRepoWorktreeCoordinator, resolveTargetMultiRepoList } from './multi-repo-worktree'
 import { ORCHESTRATION_GUIDE_SUMMARY } from './orchestration-skill-doc'
 import type {
   SessionOrchestrationStore,
@@ -106,6 +150,10 @@ export interface SessionDispatchRequest {
   upstreamTasks?: OrchestrationUpstreamTaskResult[]
   outputSchema?: Record<string, unknown> | null
   freshContext?: boolean
+  attachments?: OrchestrationAttachmentRef[]
+  interactionMode?: 'default' | 'plan'
+  providerOptions?: Record<string, unknown>
+  providerInstanceId?: string | null
   hopDepth: number
   /** Discriminates normal sends vs reactive wakeup / human answer continuations. */
   dispatchKind?: 'initial' | 'send' | 'task' | 'continuation_wakeup' | 'human_answer'
@@ -122,6 +170,7 @@ export interface SessionWorktreeAcquisition {
   worktreeId: string
   worktreePath: string
   branch: string
+  startedFromOrigin?: boolean
 }
 
 export interface SessionScheduleRecord {
@@ -156,7 +205,52 @@ export interface SessionExecutionAdapter {
     repoRoot: string
     baseRef?: string
     slug?: string
+    startFromOrigin?: boolean
+    failIfOriginUnavailable?: boolean
   }) => Promise<SessionWorktreeAcquisition>
+  attachExistingWorktree?: (options: {
+    sessionId: string
+    runId?: string
+    repoRoot: string
+    worktreePath: string
+  }) => Promise<SessionWorktreeAcquisition>
+  inspectWorktreeStatus?: (worktreeId: string) => Promise<{
+    worktreeId: string
+    worktreePath: string
+    branch: string | null
+    projectRoot: string | null
+    dirty: boolean
+    ahead: number
+    behind: number
+  } | null>
+  listWorktreesAndBranches?: (
+    repoRoot: string,
+    options?: {
+      query?: string
+      refKind?: 'all' | 'local' | 'remote'
+      includeMatchingRemoteRefs?: boolean
+      cursor?: string
+      limit?: number
+      ownerByWorktreeId?: ReadonlyMap<string, string>
+    }
+  ) => Promise<OrchestrationWorktreeListResult>
+  runWorktreeSetupScripts?: (
+    worktreePath: string,
+    scripts: readonly OrchestrationProjectScript[]
+  ) => Promise<RunWorktreeSetupResult>
+  mergeWorktreeBack?: (options: {
+    worktreeId: string
+    targetBranch?: string
+    strategy: 'ff-only' | 'squash' | 'merge' | 'cherry-pick'
+    dryRun?: boolean
+    cleanupWorktree?: boolean
+  }) => Promise<MergeWorktreeBackResult>
+  revertWorktreeMerge?: (
+    repoRoot: string,
+    preMergeHead: string
+  ) => Promise<OrchestrationWorktreeRevertResult>
+  getProjectConfig?: (projectId: string) => Promise<OrchestrationProjectConfigRecord | null>
+  getDefaultStartFromOrigin?: (environmentId?: string) => Promise<boolean>
   releaseWorktreeIfClean?: (worktreeId: string) => Promise<{ removed: boolean; dirty: boolean }>
   getWorktreeInfo?: (
     worktreeId: string
@@ -177,11 +271,53 @@ export interface SessionExecutionAdapter {
   createSchedule?: (
     request: OrchestrationScheduleCreateRequest
   ) => Promise<OrchestrationScheduleCreateResult>
+  listQueuedInputs?: (sessionId: string) => Promise<
+    Array<{
+      id: string
+      text: string
+      priority: number | null
+      createdAt: number
+      position: number
+    }>
+  >
+  editQueuedInput?: (sessionId: string, queuedRunId: string, text: string) => Promise<boolean>
+  cancelQueuedInput?: (sessionId: string, queuedRunId: string) => Promise<boolean>
+  reorderQueuedInput?: (
+    sessionId: string,
+    queuedRunId: string,
+    beforeRunId: string | null
+  ) => Promise<boolean>
+  promoteQueuedToSteer?: (
+    sessionId: string,
+    queuedRunId: string,
+    targetRunId?: string
+  ) => Promise<{ runId: string; queueId: string }>
+  interruptSession?: (sessionId: string, runId: string, reason?: string) => Promise<boolean>
+  stopWorkflow?: (sessionId: string, subagentId: string) => Promise<boolean>
+  configureLiveSession?: (options: {
+    sessionId: string
+    interactionMode?: 'default' | 'plan'
+    providerOptions?: Record<string, unknown>
+    providerInstanceId?: string | null
+    permissionCeiling: SessionPermissionLevel
+  }) => Promise<void>
+  reclaimFromTerminal?: (options: { sessionId: string; kind: string; force?: boolean }) => Promise<{
+    reclaimed: boolean
+    importedMessages: number
+    syncedThroughMessageSeq: number | null
+  }>
+  generateTitle?: (sessionId: string, seedMessages: readonly string[]) => Promise<string | null>
+  cloneAttachmentsToSession?: (
+    targetSessionId: string,
+    attachments: readonly OrchestrationAttachmentRef[]
+  ) => Promise<OrchestrationAttachmentRef[]>
+  supportsImageAttachments?: (executorProfileId: string) => boolean
 }
 
 export interface SessionBusHooks {
   onSessionUpdated?: (payload: OrchestrationSessionUpdatedPayload) => void
   onBoardUpdated?: (payload: OrchestrationBoardUpdatedPayload) => void
+  onUserMessage?: (payload: OrchestrationUserMessagePayload) => void
 }
 
 export interface SessionBusServiceOptions {
@@ -203,7 +339,28 @@ export interface SessionBusServiceOptions {
   hooks?: SessionBusHooks
   /** Optional upper bound on scoped candidates inspected per `searchSessions` call (default 2000). */
   maxSearchCandidateScan?: number
+  /** Optional managed base directory for `scratch: true` workspaces. */
+  scratchBaseDir?: string
+  /** Optional GitWorktreeManager instance override (defaults to singleton `gitWorktreeManager`). */
+  worktreeManager?: GitWorktreeManager
 }
+
+const MAX_QUEUE_READ_CHARS = 16_000
+const MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024
+const MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'text/plain',
+  'text/markdown',
+  'application/json',
+  'application/pdf',
+  'text/csv',
+  'application/octet-stream'
+])
 
 const VALID_SEND_MODES: ReadonlySet<string> = new Set(['auto', 'queue', 'steer', 'restart'])
 const MAX_IDEMPOTENCY_CACHE_ENTRIES = 1024
@@ -296,11 +453,34 @@ export function createUnwiredSessionExecutionAdapter(
 export function createDefaultSessionExecutionAdapter(
   store: SessionOrchestrationStore
 ): SessionExecutionAdapter {
+  const queueStore = new Map<
+    string,
+    Array<{ id: string; text: string; priority: number | null; createdAt: number }>
+  >()
+  const activeRuns = new Map<string, string>()
+
   return {
     async listExecutors(environmentId = 'local') {
       return buildBuiltinExecutorDescriptors(environmentId)
     },
     async dispatchSession(request) {
+      if (request.mode === 'queue') {
+        const queueId = `queue_${randomUUID()}`
+        const list = queueStore.get(request.sessionId) ?? []
+        list.push({
+          id: queueId,
+          text: request.prompt,
+          priority: null,
+          createdAt: Date.now()
+        })
+        queueStore.set(request.sessionId, list)
+        return {
+          accepted: true,
+          mode: 'queue',
+          runId: activeRuns.get(request.sessionId) ?? null,
+          queueId
+        }
+      }
       await store.appendConversationMessage(request.sessionId, {
         role: 'user',
         content: request.prompt,
@@ -309,19 +489,108 @@ export function createDefaultSessionExecutionAdapter(
           orchestrationDispatchKind: request.dispatchKind ?? 'send',
           executorProfileId: request.executorProfileId,
           runGroupId: request.runGroupId,
-          ...(request.taskId ? { taskId: request.taskId } : {})
+          ...(request.taskId ? { taskId: request.taskId } : {}),
+          ...(request.attachments?.length ? { attachments: request.attachments } : {})
         }
       })
-      const runId = `run_${randomUUID()}`
+      const runId = request.runId?.trim() || `run_${randomUUID()}`
+      activeRuns.set(request.sessionId, runId)
       return {
         accepted: true,
         mode: request.mode,
         runId,
-        queueId: request.mode === 'queue' ? `queue_${randomUUID()}` : null
+        queueId: null
       }
     },
-    async cancelRun() {
+    async cancelRun(runId) {
+      for (const [sid, active] of activeRuns.entries()) {
+        if (active === runId) activeRuns.delete(sid)
+      }
       return true
+    },
+    async interruptSession(sessionId, runId) {
+      const current = activeRuns.get(sessionId)
+      if (current && current !== runId) return false
+      activeRuns.delete(sessionId)
+      return true
+    },
+    async hasQueuedSessionInput(sessionId) {
+      return (queueStore.get(sessionId)?.length ?? 0) > 0
+    },
+    async listQueuedInputs(sessionId) {
+      return (queueStore.get(sessionId) ?? []).map((item, position) => ({
+        ...item,
+        position
+      }))
+    },
+    async editQueuedInput(sessionId, queuedRunId, text) {
+      const list = queueStore.get(sessionId)
+      const item = list?.find((entry) => entry.id === queuedRunId)
+      if (!item) return false
+      item.text = text
+      return true
+    },
+    async cancelQueuedInput(sessionId, queuedRunId) {
+      const list = queueStore.get(sessionId)
+      if (!list) return false
+      const idx = list.findIndex((entry) => entry.id === queuedRunId)
+      if (idx === -1) return false
+      list.splice(idx, 1)
+      return true
+    },
+    async reorderQueuedInput(sessionId, queuedRunId, beforeRunId) {
+      const list = queueStore.get(sessionId)
+      if (!list) return false
+      const fromIdx = list.findIndex((entry) => entry.id === queuedRunId)
+      if (fromIdx === -1) return false
+      if (beforeRunId === queuedRunId) return true
+      if (beforeRunId !== null && !list.some((entry) => entry.id === beforeRunId)) return false
+      const [moved] = list.splice(fromIdx, 1)
+      if (!moved) return false
+      if (beforeRunId === null) {
+        list.push(moved)
+      } else {
+        const targetIdx = list.findIndex((entry) => entry.id === beforeRunId)
+        list.splice(targetIdx === -1 ? list.length : targetIdx, 0, moved)
+      }
+      return true
+    },
+    async promoteQueuedToSteer(sessionId, queuedRunId, targetRunId) {
+      const activeRunId = activeRuns.get(sessionId)
+      if (!activeRunId) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Session '${sessionId}' has no active run to steer`
+        )
+      }
+      if (targetRunId && targetRunId !== activeRunId) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `targetRunId '${targetRunId}' does not match active run '${activeRunId}'`
+        )
+      }
+      const list = queueStore.get(sessionId)
+      const idx = list?.findIndex((entry) => entry.id === queuedRunId) ?? -1
+      if (!list || idx === -1) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' is no longer pending in queue`
+        )
+      }
+      const [item] = list.splice(idx, 1)
+      await store.appendConversationMessage(sessionId, {
+        role: 'user',
+        content: item!.text,
+        status: 'complete',
+        meta: { orchestrationSteerFromQueueId: queuedRunId, runId: activeRunId }
+      })
+      return { runId: activeRunId, queueId: queuedRunId }
+    },
+    supportsImageAttachments(executorProfileId) {
+      return (
+        executorProfileId === DEFAULT_PI_EXECUTOR_PROFILE_ID ||
+        executorProfileId === 'profile:cli:claude'
+      )
     },
     async acquireWorktree(options) {
       try {
@@ -330,12 +599,21 @@ export function createDefaultSessionExecutionAdapter(
           conversationId: options.sessionId,
           repoRoot: options.repoRoot,
           ...(options.baseRef ? { baseRef: options.baseRef } : {}),
-          ...(options.slug ? { branchPrefix: `tuff/${options.slug}` } : {})
+          ...(options.slug ? { branchPrefix: `tuff/${options.slug}` } : {}),
+          ...(options.startFromOrigin !== undefined
+            ? { startFromOrigin: options.startFromOrigin }
+            : {}),
+          ...(options.failIfOriginUnavailable !== undefined
+            ? { failIfOriginUnavailable: options.failIfOriginUnavailable }
+            : {})
         })
         return {
           worktreeId: lease.worktreeId,
           worktreePath: lease.worktreePath,
-          branch: lease.branchName ?? lease.baseRef
+          branch: lease.branchName ?? lease.baseRef,
+          ...(lease.startedFromOrigin !== undefined
+            ? { startedFromOrigin: lease.startedFromOrigin }
+            : {})
         }
       } catch (error) {
         const message = isGitWorktreeError(error)
@@ -345,6 +623,58 @@ export function createDefaultSessionExecutionAdapter(
             : String(error)
         throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
       }
+    },
+    async attachExistingWorktree(options) {
+      try {
+        const lease = await gitWorktreeManager.attachExistingWorktree({
+          runId: options.runId ?? `orch_${randomUUID()}`,
+          conversationId: options.sessionId,
+          repoRoot: options.repoRoot,
+          worktreePath: options.worktreePath
+        })
+        return {
+          worktreeId: lease.worktreeId,
+          worktreePath: lease.worktreePath,
+          branch: lease.branchName ?? lease.baseRef,
+          startedFromOrigin: false
+        }
+      } catch (error) {
+        const message = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, message)
+      }
+    },
+    async inspectWorktreeStatus(worktreeId) {
+      try {
+        const lease = gitWorktreeManager.getLease(worktreeId)
+        const status = await gitWorktreeManager.inspectWorktree(worktreeId)
+        return {
+          worktreeId: status.worktreeId,
+          worktreePath: status.worktreePath,
+          branch: status.branchName,
+          projectRoot: lease?.repoRoot ?? null,
+          dirty: status.dirty,
+          ahead: status.ahead,
+          behind: status.behind
+        }
+      } catch {
+        return null
+      }
+    },
+    async listWorktreesAndBranches(repoRoot, options) {
+      return await gitWorktreeManager.listWorkspaceBranchesAndWorktrees(repoRoot, options)
+    },
+    async runWorktreeSetupScripts(worktreePath, scripts) {
+      return await gitWorktreeManager.runWorktreeSetupScripts(worktreePath, scripts)
+    },
+    async mergeWorktreeBack(options) {
+      return await gitWorktreeManager.mergeWorktreeBack(options)
+    },
+    async revertWorktreeMerge(repoRoot, preMergeHead) {
+      return await gitWorktreeManager.revertWorktreeMerge(repoRoot, preMergeHead)
     },
     async releaseWorktreeIfClean(worktreeId) {
       try {
@@ -427,6 +757,66 @@ export function validateExplicitExecutorProfile(
  * Enforces strict monotonic permission ceiling (`read-only < review < workspace-write < full`).
  * Fail-closed with `PERMISSION_ESCALATION_FORBIDDEN` whenever `requested > callerCeiling`.
  */
+const PRIVILEGED_PROVIDER_OPTION_KEYS = new Set([
+  'dangerouslyskippermissions',
+  'dangerously_skip_permissions',
+  'skippermissions',
+  'bypasspermissions',
+  'unsafe',
+  'sandboxmode',
+  'sandbox_mode',
+  'approvalpolicy',
+  'approval_policy',
+  'permissionmode',
+  'permission_mode'
+])
+
+/**
+ * Prevents `providerOptions` from bypassing a session's monotonic `permissionCeiling` (L012).
+ */
+export function assertProviderOptionsWithinCeiling(
+  providerOptions: Record<string, unknown>,
+  permissionCeiling: SessionPermissionLevel
+): void {
+  for (const [rawKey, value] of Object.entries(providerOptions)) {
+    const key = rawKey.trim().toLowerCase()
+    if (!PRIVILEGED_PROVIDER_OPTION_KEYS.has(key)) continue
+    if (permissionCeiling === 'full') continue
+    if (
+      key.includes('dangerously') ||
+      key.includes('skip') ||
+      key.includes('bypass') ||
+      key === 'unsafe'
+    ) {
+      if (value === true || String(value).toLowerCase() === 'true') {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+          `providerOptions.${rawKey} cannot bypass permissionCeiling '${permissionCeiling}'`
+        )
+      }
+    }
+    if (key.includes('permission') || key.includes('sandbox') || key.includes('approval')) {
+      const normalized = String(value ?? '')
+        .trim()
+        .toLowerCase()
+      if (
+        normalized === 'full' ||
+        normalized === 'danger-full-access' ||
+        normalized === 'never' ||
+        normalized === 'bypass' ||
+        normalized === 'dontask' ||
+        (normalized === 'workspace-write' &&
+          comparePermissionLevel('workspace-write', permissionCeiling) > 0)
+      ) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+          `providerOptions.${rawKey}='${String(value)}' exceeds permissionCeiling '${permissionCeiling}'`
+        )
+      }
+    }
+  }
+}
+
 export function assertMonotonicPermissionCeiling(
   requested: SessionPermissionLevel,
   callerCeiling: SessionPermissionLevel,
@@ -519,19 +909,56 @@ function validateAndComputeNextCronRun(cron: string, fromMs: number): number | n
   return null
 }
 
-function parseWorktreeSpec(spec: OrchestrationWorktreeSpec | undefined): {
-  enabled: boolean
+interface ResolvedWorkspaceStrategy {
+  type: 'root' | 'existing_worktree' | 'worktree'
   baseRef?: string
   slug?: string
-} {
-  if (!spec) return { enabled: false }
-  if (spec === true) return { enabled: true }
+  worktreePath?: string
+  startFromOrigin?: boolean
+  runSetupScript: boolean
+  repositories?: string[]
+}
+
+function resolveWorkspaceStrategy(
+  spec: OrchestrationWorktreeSpec | undefined,
+  strategy: OrchestrationWorkspaceStrategy | undefined
+): ResolvedWorkspaceStrategy {
+  if (strategy) {
+    return {
+      type: strategy.type,
+      ...(strategy.baseRef?.trim() ? { baseRef: strategy.baseRef.trim() } : {}),
+      ...(strategy.branch?.trim() ? { slug: strategy.branch.trim() } : {}),
+      ...(strategy.worktreePath?.trim() ? { worktreePath: strategy.worktreePath.trim() } : {}),
+      ...(strategy.startFromOrigin !== undefined
+        ? { startFromOrigin: strategy.startFromOrigin }
+        : {}),
+      runSetupScript: strategy.runSetupScript !== false,
+      ...(Array.isArray(strategy.repositories) && strategy.repositories.length > 0
+        ? { repositories: strategy.repositories }
+        : {})
+    }
+  }
+  if (!spec) {
+    return { type: 'root', runSetupScript: true }
+  }
+  if (spec === true) {
+    return { type: 'worktree', runSetupScript: true }
+  }
+  const type = spec.type ?? 'worktree'
   return {
-    enabled: true,
+    type,
     ...(typeof spec.baseRef === 'string' && spec.baseRef.trim()
       ? { baseRef: spec.baseRef.trim() }
       : {}),
-    ...(typeof spec.slug === 'string' && spec.slug.trim() ? { slug: spec.slug.trim() } : {})
+    ...(typeof spec.slug === 'string' && spec.slug.trim() ? { slug: spec.slug.trim() } : {}),
+    ...(typeof spec.worktreePath === 'string' && spec.worktreePath.trim()
+      ? { worktreePath: spec.worktreePath.trim() }
+      : {}),
+    ...(spec.startFromOrigin !== undefined ? { startFromOrigin: spec.startFromOrigin } : {}),
+    runSetupScript: spec.runSetupScript !== false,
+    ...(Array.isArray(spec.repositories) && spec.repositories.length > 0
+      ? { repositories: spec.repositories }
+      : {})
   }
 }
 
@@ -615,7 +1042,11 @@ export class SessionBusService {
   private hooks: SessionBusHooks
 
   private readonly spawnIdempotency = new Map<string, OrchestrationSpawnSessionResult>()
+  private readonly batchCreateIdempotency = new Map<string, OrchestrationCreateThreadsResult>()
+  private readonly interruptIdempotency = new Map<string, OrchestrationInterruptSessionResult>()
   private readonly sendIdempotency = new Map<string, OrchestrationSendSessionResult>()
+  private readonly scratchBaseDir: string
+  private readonly multiRepoCoordinator: MultiRepoWorktreeCoordinator
   private readonly pendingOutputSchemas = new Map<string, PendingOutputExpectation>()
   private readonly acceptedOutputByRunId = new Map<string, { sessionId: string; output: unknown }>()
   private readonly latestSessionOutput = new Map<
@@ -635,6 +1066,7 @@ export class SessionBusService {
     { address?: string; mode?: string; handedOffAt: number }
   >()
   private readonly waiters = new Set<() => void>()
+  private hasParkedWakeupsProbe?: (sessionId: string) => boolean
   private handoffRevision = 0
 
   private getSummaryRevision(): number {
@@ -659,6 +1091,13 @@ export class SessionBusService {
       options.maxSearchCandidateScan > 0
         ? Math.floor(options.maxSearchCandidateScan)
         : DEFAULT_MAX_SEARCH_CANDIDATE_SCAN
+    this.scratchBaseDir =
+      options.scratchBaseDir?.trim() || path.join(os.tmpdir(), 'tuff-scratch-workspaces')
+    this.multiRepoCoordinator = new MultiRepoWorktreeCoordinator({
+      store: this.store,
+      worktreeManager: options.worktreeManager ?? gitWorktreeManager,
+      getSecrets: () => this.getSecrets()
+    })
   }
 
   setAdapter(adapter: SessionExecutionAdapter): void {
@@ -679,6 +1118,47 @@ export class SessionBusService {
 
   setEnabledProvider(provider: () => boolean): void {
     this.isEnabledFn = provider
+  }
+
+  setHasParkedWakeupsProbe(probe: ((sessionId: string) => boolean) | undefined): void {
+    this.hasParkedWakeupsProbe = probe
+  }
+
+  notifyWaiters(): void {
+    for (const wake of this.waiters) wake()
+  }
+
+  /**
+   * Recursively counts non-terminal descendant tasks spawned by `rootSessionId` or any of its
+   * child sessions (`Lead -> Mid -> Leaf`) for `waitSession({ untilDelegatedWorkSettled: true })` (L019).
+   */
+  async countPendingDescendantTasks(rootSessionId: string): Promise<number> {
+    const visited = new Set<string>([rootSessionId])
+    const queue: string[] = [rootSessionId]
+    let pendingCount = 0
+
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      const children = await this.store.listTasks({
+        parentSessionId: current,
+        limit: 200
+      })
+      for (const task of children) {
+        if (
+          task.status !== 'completed' &&
+          task.status !== 'failed' &&
+          task.status !== 'cancelled'
+        ) {
+          pendingCount += 1
+        }
+        if (task.childSessionId && !visited.has(task.childSessionId)) {
+          visited.add(task.childSessionId)
+          queue.push(task.childSessionId)
+        }
+      }
+    }
+
+    return pendingCount
   }
 
   getSessionCwd(sessionId: string): string | null {
@@ -765,14 +1245,79 @@ export class SessionBusService {
     taskId: string | null = null,
     runId: string | null = null
   ): void {
+    const normalizedRunId = runId?.trim() || null
     this.latestSessionOutput.delete(sessionId)
     this.pendingOutputSchemas.set(sessionId, {
       schema,
       taskId,
-      runId: runId?.trim() || null,
+      runId: normalizedRunId,
       submittedOutput: null,
       accepted: false
     })
+    // L024: Durably persist output contract in SQLite so retries & waitSession survive restarts.
+    void this.store
+      .upsertOutputContract({
+        sessionId,
+        runId: normalizedRunId,
+        taskId,
+        schema,
+        accepted: false
+      })
+      .catch(() => undefined)
+  }
+
+  /**
+   * L024: Awaits SQLite durability for an expected output schema contract.
+   */
+  async registerExpectedOutputSchemaDurable(
+    sessionId: string,
+    schema: Record<string, unknown>,
+    taskId: string | null = null,
+    runId: string | null = null
+  ): Promise<void> {
+    const normalizedRunId = runId?.trim() || null
+    this.latestSessionOutput.delete(sessionId)
+    this.pendingOutputSchemas.set(sessionId, {
+      schema,
+      taskId,
+      runId: normalizedRunId,
+      submittedOutput: null,
+      accepted: false
+    })
+    await this.store.upsertOutputContract({
+      sessionId,
+      runId: normalizedRunId,
+      taskId,
+      schema,
+      accepted: false
+    })
+  }
+
+  /**
+   * L024: Hydrates accepted submitted output from SQLite `orchestration_output_contracts`
+   * when the in-memory hot cache misses (e.g. after cold process restart).
+   */
+  async getSubmittedOutputForSessionDurable(
+    sessionId: string,
+    runId?: string | null
+  ): Promise<{ accepted: boolean; output: unknown | null } | null> {
+    const cached = this.getSubmittedOutputForSession(sessionId, runId)
+    if (cached?.accepted) return cached
+    const contract = await this.store.getLatestOutputContract(sessionId, runId).catch(() => null)
+    if (!contract || !contract.accepted) return cached
+    if (runId?.trim() && contract.runId !== runId.trim()) return cached
+    this.latestSessionOutput.set(sessionId, {
+      runId: contract.runId,
+      output: contract.submitted
+    })
+    if (contract.runId) {
+      this.rememberRunOwner(contract.runId, sessionId)
+      rememberBounded(this.acceptedOutputByRunId, contract.runId, {
+        sessionId,
+        output: contract.submitted
+      })
+    }
+    return { accepted: true, output: contract.submitted }
   }
 
   clearExpectedOutputSchema(sessionId: string): void {
@@ -881,6 +1426,10 @@ export class SessionBusService {
       projectedState = 'completed'
     }
 
+    const nowMs = this.clock.now()
+    const effectiveSnoozedUntil =
+      record.snoozedUntil !== null && record.snoozedUntil > nowMs ? record.snoozedUntil : null
+
     return {
       sessionId: record.sessionId,
       title: record.title,
@@ -901,6 +1450,15 @@ export class SessionBusService {
       activeRunId: record.activeRunId,
       pendingInboxCount,
       summaryRevision,
+      pinned: record.pinned,
+      settled: record.settled,
+      archived: record.archived,
+      unread: record.unread,
+      snoozedUntil: effectiveSnoozedUntil,
+      pendingSettleOnTurnEnd: record.pendingSettleOnTurnEnd,
+      interactionMode: record.interactionMode,
+      providerOptions: record.providerOptions,
+      providerInstanceId: record.providerInstanceId,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt
     }
@@ -1131,8 +1689,62 @@ export class SessionBusService {
       )
     }
     const environmentId = callerEnv || requestedEnv || 'local'
-    const executors = await this.adapter.listExecutors(environmentId)
-    return {
+    const rawExecutors = await this.adapter.listExecutors(environmentId)
+    const searchNeedle = request?.search?.trim().toLocaleLowerCase() ?? ''
+    const includeFullCatalog = request?.includeFullCatalog === true
+    const secrets = this.getSecrets()
+
+    const defaultOptionsSchema: Record<
+      string,
+      { type: string; enum?: string[]; description?: string }
+    > = {
+      interactionMode: {
+        type: 'string',
+        enum: ['default', 'plan'],
+        description: 'Execution interaction mode (plan enforces read-only planning)'
+      },
+      reasoningEffort: {
+        type: 'string',
+        enum: ['auto', 'low', 'medium', 'high', 'max'],
+        description: 'Reasoning effort level'
+      }
+    }
+
+    const enriched: SessionExecutorDescriptor[] = rawExecutors.map((exec) => ({
+      ...exec,
+      label: redactOrchestrationText(exec.label, secrets).text,
+      providerInstanceId: exec.providerInstanceId ?? 'default',
+      optionsSchema: exec.optionsSchema ?? defaultOptionsSchema,
+      models: exec.models.map((m) => redactOrchestrationText(m, secrets).text)
+    }))
+
+    const filtered = searchNeedle
+      ? enriched.filter((exec) => {
+          const haystacks = [
+            exec.profileId,
+            exec.label,
+            exec.executorKind,
+            exec.providerInstanceId ?? '',
+            ...exec.models,
+            ...Object.keys(exec.optionsSchema ?? {})
+          ]
+          return haystacks.some((field) => field.toLocaleLowerCase().includes(searchNeedle))
+        })
+      : enriched
+
+    // Compact mode (L013): strictly bound serialized snapshot <= 8 KiB when includeFullCatalog !== true.
+    let executors = filtered.map((exec) =>
+      includeFullCatalog
+        ? exec
+        : {
+            ...exec,
+            models: exec.models.slice(0, 6)
+          }
+    )
+
+    const buildSnapshot = (
+      list: SessionExecutorDescriptor[]
+    ): OrchestrationCapabilitiesSnapshot => ({
       protocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
       guideResourceUri: ORCHESTRATION_GUIDE_RESOURCE_URI,
       guideSummary: ORCHESTRATION_GUIDE_SUMMARY,
@@ -1141,9 +1753,23 @@ export class SessionBusService {
       defaultLeadExecutorProfileId: this.getDefaultLeadExecutorProfileIdFn(),
       callerPermissionCeiling: caller.permissionCeiling,
       budgetPolicy: this.budgetGuard.getPolicy(caller.runGroupId),
-      executors,
+      executors: list,
       generatedAt: this.clock.now()
+    })
+
+    let snapshot = buildSnapshot(executors)
+    if (!includeFullCatalog && Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > 8192) {
+      executors = executors.map((exec) => ({
+        ...exec,
+        models: exec.models.slice(0, 2),
+        optionsSchema: undefined
+      }))
+      snapshot = {
+        ...buildSnapshot(executors),
+        guideSummary: sliceBoundedUtf16(ORCHESTRATION_GUIDE_SUMMARY, 0, 512, 512).content
+      }
     }
+    return snapshot
   }
 
   async spawnSession(
@@ -1238,33 +1864,133 @@ export class SessionBusService {
     let worktreeId: string | null = null
     let worktreePath: string | null = null
     let worktreeBranch: string | null = null
+    let scratchDir: string | null = null
 
-    const worktreeSpec = parseWorktreeSpec(request.worktree)
-    if (worktreeSpec.enabled) {
-      if (!this.adapter.acquireWorktree) {
+    const resolvedStrategy = resolveWorkspaceStrategy(request.worktree, request.workspaceStrategy)
+    const requestsWorktree =
+      resolvedStrategy.type === 'worktree' || resolvedStrategy.type === 'existing_worktree'
+    if (request.scratch === true) {
+      if (request.projectId || requestsWorktree) {
         throw new SessionOrchestrationError(
-          SessionOrchestrationErrorCode.WorktreeError,
-          'Worktree acquisition is not supported by the active execution adapter'
+          SessionOrchestrationErrorCode.ScratchWorkspaceConflict,
+          'scratch: true is mutually exclusive with projectId and worktree isolation'
         )
       }
-      const repoRoot = request.cwd?.trim()
-      if (!repoRoot) {
+      scratchDir = await this.allocateScratchDirectory(sessionId)
+    }
+
+    let startedFromOrigin: boolean | undefined
+    let setupArtifactId: string | null = null
+    let multiRepoPromptSuffix = ''
+
+    const projectConfig = request.projectId
+      ? ((await this.adapter.getProjectConfig?.(request.projectId)) ?? null)
+      : null
+
+    if (resolvedStrategy.type === 'existing_worktree') {
+      if (!this.adapter.attachExistingWorktree) {
         throw new SessionOrchestrationError(
           SessionOrchestrationErrorCode.WorktreeError,
-          'cwd (git repository root) is required when requesting a worktree'
+          'Attaching an existing worktree is not supported by the active execution adapter'
         )
       }
-      const acquired = await this.adapter.acquireWorktree({
-        sessionId,
-        ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
-        repoRoot,
-        baseRef: worktreeSpec.baseRef,
-        slug: worktreeSpec.slug
-      })
-      worktreeId = acquired.worktreeId
-      worktreePath = acquired.worktreePath
-      worktreeBranch = acquired.branch
+      const repoRoot = request.cwd?.trim() || projectConfig?.rootPath
+      const existingWtPath = resolvedStrategy.worktreePath?.trim()
+      if (!repoRoot || !existingWtPath) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.WorktreeError,
+          'cwd/project root and workspaceStrategy.worktreePath are required for existing_worktree'
+        )
+      }
+      let attached: SessionWorktreeAcquisition
+      try {
+        attached = await this.adapter.attachExistingWorktree({
+          sessionId,
+          ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
+          repoRoot,
+          worktreePath: existingWtPath
+        })
+      } catch (error) {
+        if (error instanceof SessionOrchestrationError) throw error
+        const msg = isGitWorktreeError(error)
+          ? `${error.code}: ${error.message}`
+          : error instanceof Error
+            ? error.message
+            : String(error)
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.WorktreeError, msg)
+      }
+      worktreeId = attached.worktreeId
+      worktreePath = attached.worktreePath
+      worktreeBranch = attached.branch
+      startedFromOrigin = false
       this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+    } else if (resolvedStrategy.type === 'worktree') {
+      const effectiveStartFromOrigin =
+        resolvedStrategy.startFromOrigin ??
+        (await this.adapter.getDefaultStartFromOrigin?.(environmentId)) ??
+        false
+      const explicitRepos = resolvedStrategy.repositories
+      const trackedFolders = projectConfig?.trackedFolders ?? []
+      const multiRepoTargets =
+        explicitRepos && explicitRepos.length > 0
+          ? resolveTargetMultiRepoList(trackedFolders, explicitRepos)
+          : trackedFolders.length > 1
+            ? resolveTargetMultiRepoList(trackedFolders)
+            : []
+
+      if (multiRepoTargets.length > 1) {
+        const multi = await this.multiRepoCoordinator.acquireMultiRepoWorktrees({
+          sessionId,
+          runId: preallocatedRunId ?? `orch_${randomUUID()}`,
+          repositories: multiRepoTargets,
+          baseRef: resolvedStrategy.baseRef,
+          slug: resolvedStrategy.slug,
+          startFromOrigin: effectiveStartFromOrigin
+        })
+        worktreeId = multi.primary.worktreeId
+        worktreePath = multi.primary.worktreePath
+        worktreeBranch = multi.primary.branch
+        multiRepoPromptSuffix = multi.promptMappingSection
+        for (const rec of multi.records) {
+          this.worktreeMetaCache.set(rec.worktreeId, { branch: rec.branch, path: rec.worktreePath })
+        }
+      } else {
+        if (!this.adapter.acquireWorktree) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'Worktree acquisition is not supported by the active execution adapter'
+          )
+        }
+        const repoRoot = multiRepoTargets[0] || request.cwd?.trim() || projectConfig?.rootPath
+        if (!repoRoot) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'cwd (git repository root) is required when requesting a worktree'
+          )
+        }
+        const acquired = await this.adapter.acquireWorktree({
+          sessionId,
+          ...(preallocatedRunId ? { runId: preallocatedRunId } : {}),
+          repoRoot,
+          baseRef: resolvedStrategy.baseRef,
+          slug: resolvedStrategy.slug,
+          ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
+        })
+        worktreeId = acquired.worktreeId
+        worktreePath = acquired.worktreePath
+        worktreeBranch = acquired.branch
+        startedFromOrigin = acquired.startedFromOrigin
+        this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+
+        if (resolvedStrategy.runSetupScript) {
+          setupArtifactId = await this.runAndVerifyWorktreeSetupScripts({
+            sessionId,
+            worktreeId,
+            worktreePath,
+            projectConfig
+          })
+        }
+      }
     }
 
     const role: OrchestrationSessionRole =
@@ -1273,7 +1999,7 @@ export class SessionBusService {
     const stored = await this.store.ensureSessionRecord({
       sessionId,
       title: request.title?.trim() || 'Orchestrated Session',
-      projectId: request.projectId ?? null,
+      projectId: request.scratch ? null : (request.projectId ?? null),
       role,
       parentSessionId,
       rootRunGroupId: runGroupId,
@@ -1283,16 +2009,40 @@ export class SessionBusService {
       permissionCeiling: effectiveCeiling,
       worktreeId,
       environmentId,
-      state: 'idle'
+      state: 'idle',
+      ...(request.interactionMode ? { interactionMode: request.interactionMode } : {}),
+      ...(request.providerOptions ? { providerOptions: request.providerOptions } : {}),
+      ...(request.providerInstanceId !== undefined
+        ? { providerInstanceId: request.providerInstanceId }
+        : {})
     })
 
-    const resolvedSessionCwd = worktreePath ?? request.cwd?.trim() ?? null
+    const resolvedSessionCwd = scratchDir ?? worktreePath ?? request.cwd?.trim() ?? null
     if (resolvedSessionCwd) {
       this.sessionCwdCache.set(sessionId, resolvedSessionCwd)
     }
 
+    let preparedAttachments: {
+      attachments: OrchestrationAttachmentRef[]
+      textSuffix: string
+    } | null = null
+    if (request.attachments && request.attachments.length > 0) {
+      preparedAttachments = await this.validateAndPrepareAttachments(
+        sessionId,
+        resolved.profileId,
+        request.attachments
+      )
+    }
+
     let activeRunId: string | null = null
-    if (initialPrompt) {
+    if (initialPrompt || preparedAttachments) {
+      const promptWithAttachments = [
+        initialPrompt ?? '',
+        multiRepoPromptSuffix,
+        preparedAttachments?.textSuffix ?? ''
+      ]
+        .filter((part) => part.length > 0)
+        .join('\n\n')
       const invokeOptions = markSchedulerProfileAuthority(
         {
           metadata: {
@@ -1310,12 +2060,18 @@ export class SessionBusService {
         executorProfileId: resolved.profileId,
         invokeOptions,
         model: request.model?.trim() || null,
-        prompt: initialPrompt,
+        prompt: promptWithAttachments || 'Attached files for inspection.',
         mode: 'auto',
         permissionCeiling: effectiveCeiling,
-        cwd: worktreePath ?? request.cwd?.trim() ?? null,
+        cwd: resolvedSessionCwd,
         worktreeId,
         worktreePath,
+        ...(preparedAttachments?.attachments.length
+          ? { attachments: preparedAttachments.attachments }
+          : {}),
+        ...(request.interactionMode ? { interactionMode: request.interactionMode } : {}),
+        ...(request.providerOptions ? { providerOptions: request.providerOptions } : {}),
+        ...(request.providerInstanceId ? { providerInstanceId: request.providerInstanceId } : {}),
         hopDepth: nextHopDepth,
         dispatchKind: 'initial'
       })
@@ -1336,6 +2092,9 @@ export class SessionBusService {
       session: summary,
       worktreePath,
       worktreeBranch,
+      ...(startedFromOrigin !== undefined ? { startedFromOrigin } : {}),
+      ...(setupArtifactId !== null ? { setupArtifactId } : {}),
+      ...(scratchDir ? { scratchDir } : {}),
       deduplicated: false
     }
 
@@ -1406,8 +2165,27 @@ export class SessionBusService {
       if (!childSessionId) {
         childSessionId = `sess_${randomUUID()}`
       }
-      const worktreeSpec = parseWorktreeSpec(params.worktree)
-      if (worktreeSpec.enabled && this.adapter.acquireWorktree) {
+      const taskStrategy = resolveWorkspaceStrategy(params.worktree, undefined)
+      if (taskStrategy.type === 'existing_worktree' && this.adapter.attachExistingWorktree) {
+        const repoRoot = params.cwd?.trim()
+        const existingWtPath = taskStrategy.worktreePath?.trim()
+        if (!repoRoot || !existingWtPath) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeError,
+            'cwd and worktreePath are required for existing_worktree task strategy'
+          )
+        }
+        const attached = await this.adapter.attachExistingWorktree({
+          sessionId: childSessionId,
+          runId: effectiveRunId,
+          repoRoot,
+          worktreePath: existingWtPath
+        })
+        worktreeId = attached.worktreeId
+        worktreePath = attached.worktreePath
+        worktreeBranch = attached.branch
+        this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+      } else if (taskStrategy.type === 'worktree' && this.adapter.acquireWorktree) {
         const repoRoot = params.cwd?.trim()
         if (!repoRoot) {
           throw new SessionOrchestrationError(
@@ -1415,18 +2193,32 @@ export class SessionBusService {
             'cwd (git repository root) is required when delegating a task with worktree isolation'
           )
         }
+        const effectiveStartFromOrigin =
+          taskStrategy.startFromOrigin ??
+          (await this.adapter.getDefaultStartFromOrigin?.(environmentId)) ??
+          false
         const acquired = await this.adapter.acquireWorktree({
           sessionId: childSessionId,
           runId: effectiveRunId,
           repoRoot,
-          baseRef: worktreeSpec.baseRef,
-          slug: worktreeSpec.slug ?? `task-${params.taskId.slice(-8)}`
+          baseRef: taskStrategy.baseRef,
+          slug: taskStrategy.slug ?? `task-${params.taskId.slice(-8)}`,
+          ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
         })
         worktreeId = acquired.worktreeId
         newlyAcquiredWorktreeId = acquired.worktreeId
         worktreePath = acquired.worktreePath
         worktreeBranch = acquired.branch
         this.worktreeMetaCache.set(worktreeId, { branch: worktreeBranch, path: worktreePath })
+        if (taskStrategy.runSetupScript && params.projectId) {
+          const projectConfig = (await this.adapter.getProjectConfig?.(params.projectId)) ?? null
+          await this.runAndVerifyWorktreeSetupScripts({
+            sessionId: childSessionId,
+            worktreeId,
+            worktreePath,
+            projectConfig
+          })
+        }
       }
 
       // If the task claim was cancelled/superseded while worktree setup ran, clean up the
@@ -1754,7 +2546,10 @@ export class SessionBusService {
       parentSessionId: scopedRequest.parentSessionId ?? null,
       status: requestedStatus ?? null,
       role: scopedRequest.role ?? null,
-      environmentId: scopedRequest.environmentId ?? null
+      environmentId: scopedRequest.environmentId ?? null,
+      settled: scopedRequest.settled ?? null,
+      snoozed: scopedRequest.snoozed ?? null,
+      includeArchived: scopedRequest.includeArchived === true
     })
 
     // Stable continuation cursor: snapshot cursors (`sl1:<id>:<idx>`) freeze the page order
@@ -2553,7 +3348,8 @@ export class SessionBusService {
       throwIfAborted()
       if (
         request.untilOutput &&
-        this.getSubmittedOutputForSession(sessionId, explicitRunId)?.accepted
+        (await awaitWithAbort(this.getSubmittedOutputForSessionDurable(sessionId, explicitRunId)))
+          ?.accepted
       ) {
         return false
       }
@@ -2588,7 +3384,13 @@ export class SessionBusService {
       const liveRunId = latest?.activeRunId ?? null
       if (liveRunId && this.adapter.isRunActive?.(liveRunId, sessionId)) return true
       if (await isQueued()) return true
-      return Boolean(latest?.state === 'working')
+      if (latest?.state === 'working') return true
+      if (request.untilDelegatedWorkSettled === true) {
+        const pendingDescendants = await awaitWithAbort(this.countPendingDescendantTasks(sessionId))
+        if (pendingDescendants > 0) return true
+        if (this.hasParkedWakeupsProbe?.(sessionId)) return true
+      }
+      return false
     }
 
     throwIfAborted()
@@ -2623,7 +3425,9 @@ export class SessionBusService {
     const latestSummary = await awaitWithAbort(this.buildSessionSummary(latest))
     const effectiveState = latestSummary.state
     const waitingHuman = effectiveState === 'waiting_human'
-    const output = this.getSubmittedOutputForSession(sessionId, explicitRunId)
+    const output = await awaitWithAbort(
+      this.getSubmittedOutputForSessionDurable(sessionId, explicitRunId)
+    )
     const settled = !waitingHuman && (!active || Boolean(request.untilOutput && output?.accepted))
     const reportedRunId = explicitRunId ?? latest.activeRunId ?? observedRunId
     const adapterSummary = this.adapter.getLatestAssistantSummary
@@ -2650,6 +3454,14 @@ export class SessionBusService {
     const structuredOutput = output?.accepted
       ? redactOrchestrationValue(output.output, this.getSecrets()).value
       : null
+    const delegatedPendingCount =
+      request.untilDelegatedWorkSettled === true
+        ? await awaitWithAbort(this.countPendingDescendantTasks(sessionId))
+        : undefined
+    const childTasksForResult = await awaitWithAbort(
+      this.store.listTasks({ childSessionId: sessionId, limit: 1 })
+    )
+    const latestChildTask = childTasksForResult[0] ?? null
     throwIfAborted()
     return {
       settled,
@@ -2657,6 +3469,16 @@ export class SessionBusService {
       runId: reportedRunId,
       latestAssistantSummary,
       structuredOutput,
+      resultRun: {
+        runId: reportedRunId,
+        sessionId,
+        state: effectiveState,
+        summary: latestAssistantSummary,
+        structuredOutput,
+        artifactIds: latestChildTask ? [...latestChildTask.artifactIds] : [],
+        completedAt: latestChildTask?.completedAt ?? (settled ? latest.updatedAt : null)
+      },
+      ...(delegatedPendingCount !== undefined ? { delegatedPendingCount } : {}),
       next: waitingHuman
         ? 'Waiting for human or parent guidance. Resume after answering the pending inbox item.'
         : settled
@@ -2684,10 +3506,40 @@ export class SessionBusService {
       )
     }
     this.assertSessionAccessible(session, caller, `session '${sessionId}' configure`)
+
+    // L012 security invariant: providerOptions MUST NEVER escalate beyond session.permissionCeiling.
+    if (request.providerOptions !== undefined) {
+      if (
+        !request.providerOptions ||
+        typeof request.providerOptions !== 'object' ||
+        Array.isArray(request.providerOptions)
+      ) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'providerOptions must be a plain object'
+        )
+      }
+      assertProviderOptionsWithinCeiling(request.providerOptions, session.permissionCeiling)
+    }
+
+    if (
+      request.interactionMode !== undefined &&
+      request.interactionMode !== 'default' &&
+      request.interactionMode !== 'plan'
+    ) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Invalid interactionMode '${String(request.interactionMode)}'`
+      )
+    }
+
     const hasUpdates =
       request.executorProfileId !== undefined ||
       request.model !== undefined ||
-      request.reasoningEffort !== undefined
+      request.reasoningEffort !== undefined ||
+      request.interactionMode !== undefined ||
+      request.providerOptions !== undefined ||
+      request.providerInstanceId !== undefined
     if (!hasUpdates) {
       const summary = await this.buildSessionSummaryForExactRecord(session)
       return {
@@ -2695,6 +3547,9 @@ export class SessionBusService {
         executorProfileId: session.executorProfileId,
         model: session.model,
         reasoningEffort: session.reasoningEffort,
+        interactionMode: session.interactionMode,
+        providerOptions: session.providerOptions,
+        providerInstanceId: session.providerInstanceId,
         permissionCeiling: session.permissionCeiling
       }
     }
@@ -2713,6 +3568,15 @@ export class SessionBusService {
     if (request.reasoningEffort !== undefined) {
       patch.reasoningEffort = request.reasoningEffort
     }
+    if (request.interactionMode !== undefined) {
+      patch.interactionMode = request.interactionMode
+    }
+    if (request.providerOptions !== undefined) {
+      patch.providerOptions = { ...request.providerOptions }
+    }
+    if (request.providerInstanceId !== undefined) {
+      patch.providerInstanceId = request.providerInstanceId?.trim() || null
+    }
     const updated = await this.store.updateSessionMetadata(sessionId, patch)
     if (!updated) {
       throw new SessionOrchestrationError(
@@ -2720,6 +3584,22 @@ export class SessionBusService {
         `Session '${sessionId}' not found`
       )
     }
+
+    if (
+      this.adapter.configureLiveSession &&
+      (request.interactionMode !== undefined ||
+        request.providerOptions !== undefined ||
+        request.providerInstanceId !== undefined)
+    ) {
+      await this.adapter.configureLiveSession({
+        sessionId,
+        interactionMode: updated.interactionMode,
+        providerOptions: updated.providerOptions,
+        providerInstanceId: updated.providerInstanceId,
+        permissionCeiling: updated.permissionCeiling
+      })
+    }
+
     const summary = await this.buildSessionSummaryForExactRecord(updated)
     this.emitSessionUpdated(summary, 'updated')
     return {
@@ -2727,7 +3607,63 @@ export class SessionBusService {
       executorProfileId: updated.executorProfileId,
       model: updated.model,
       reasoningEffort: updated.reasoningEffort,
+      interactionMode: updated.interactionMode,
+      providerOptions: updated.providerOptions,
+      providerInstanceId: updated.providerInstanceId,
       permissionCeiling: updated.permissionCeiling
+    }
+  }
+
+  /**
+   * L014: Reclaims a previously terminal-handed-off session back to the Tuff orchestration
+   * control plane, syncing incremental terminal transcript entries & advancing watermarks.
+   */
+  async reclaimFromTerminal(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationReclaimFromTerminalRequest
+  ): Promise<OrchestrationReclaimFromTerminalResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for reclaimFromTerminal'
+      )
+    }
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}' reclaim`)
+
+    let importedMessages = 0
+    let syncedThroughMessageSeq: number | null = null
+    if (this.adapter.reclaimFromTerminal) {
+      const reclaimed = await this.adapter.reclaimFromTerminal({
+        sessionId,
+        kind: session.executorKind,
+        force: request.force === true
+      })
+      importedMessages = reclaimed.importedMessages
+      syncedThroughMessageSeq = reclaimed.syncedThroughMessageSeq
+    }
+
+    await this.clearSessionHandedOff(sessionId)
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      state: 'idle',
+      activeRunId: null
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+    }
+    return {
+      sessionId,
+      reclaimed: true,
+      importedMessages,
+      syncedThroughMessageSeq,
+      state: 'idle'
     }
   }
 
@@ -2858,11 +3794,31 @@ export class SessionBusService {
         statuses: ['dispatched', 'waiting_human'],
         limit: 1
       })
-      this.registerExpectedOutputSchema(
+      await this.registerExpectedOutputSchemaDurable(
         target.sessionId,
         request.outputSchema,
         activeTasks[0]?.id ?? null
       )
+    } else if (
+      effectiveMode !== 'steer' &&
+      effectiveMode !== 'queue' &&
+      (target.state !== 'working' || requestedMode === 'restart')
+    ) {
+      // Isolate successor runs that do not declare an outputSchema from stale predecessor output
+      // BEFORE dispatching so we never introduce an async DB gap between `dispatchSession` and
+      // `updateSessionMetadata({ state: 'working' })` or race with the successor run's own output.
+      this.clearExpectedOutputSchema(target.sessionId)
+      this.latestSessionOutput.delete(target.sessionId)
+      await this.store
+        .upsertOutputContract({
+          sessionId: target.sessionId,
+          runId: null,
+          taskId: null,
+          schema: {},
+          submitted: null,
+          accepted: false
+        })
+        .catch(() => undefined)
     }
 
     const worktreeMeta = await this.resolveWorktreeMeta(target.worktreeId)
@@ -2877,13 +3833,25 @@ export class SessionBusService {
       resolved.profileId
     )
 
+    const preparedAttachments =
+      request.attachments && request.attachments.length > 0
+        ? await this.validateAndPrepareAttachments(
+            target.sessionId,
+            resolved.profileId,
+            request.attachments
+          )
+        : null
+    const finalPrompt = [message, preparedAttachments?.textSuffix ?? '']
+      .filter((part) => part.length > 0)
+      .join('\n\n')
+
     const dispatch = await this.adapter.dispatchSession({
       sessionId: target.sessionId,
       runGroupId,
       executorProfileId: resolved.profileId,
       invokeOptions,
       model: target.model,
-      prompt: message,
+      prompt: finalPrompt,
       mode: effectiveMode,
       permissionCeiling: target.permissionCeiling,
       cwd:
@@ -2895,6 +3863,12 @@ export class SessionBusService {
       worktreePath: worktreeMeta?.path ?? null,
       outputSchema: request.outputSchema ?? null,
       freshContext: request.freshContext === true,
+      ...(preparedAttachments?.attachments.length
+        ? { attachments: preparedAttachments.attachments }
+        : {}),
+      interactionMode: target.interactionMode,
+      providerOptions: target.providerOptions,
+      providerInstanceId: target.providerInstanceId,
       hopDepth: caller.hopDepth,
       dispatchKind: 'send'
     })
@@ -2939,9 +3913,10 @@ export class SessionBusService {
   }
 
   /**
-   * Validates structured JSON output against the active session/task `outputSchema`.
-   * Returns `{ accepted: false, validationErrors }` with exact field paths on mismatch so the
-   * model can retry without erroneously marking the task completed.
+   * L024: Validates structured JSON output (object OR JSON string <= 200,000 chars) against the
+   * durable SQLite `orchestration_output_contracts` / task `outputSchema`.
+   * Returns `{ accepted: false, validationErrors }` with exact JSON Pointer paths on mismatch
+   * WITHOUT destroying the active contract so retry works across turns and cold restarts.
    */
   async submitOutput(
     caller: OrchestrationCallerContext,
@@ -2958,6 +3933,20 @@ export class SessionBusService {
     const pending = this.pendingOutputSchemas.get(sessionId)
     let schema = pending?.schema ?? null
     let taskId = pending?.taskId ?? null
+    let contractId: string | undefined
+    let contractRunId: string | null = pending?.runId ?? null
+
+    if (!schema) {
+      const durable = await this.store
+        .getLatestOutputContract(sessionId, caller.runId?.trim() || null)
+        .catch(() => null)
+      if (durable?.schema && Object.keys(durable.schema).length > 0) {
+        schema = durable.schema
+        taskId = durable.taskId ?? taskId
+        contractId = durable.id
+        contractRunId = durable.runId ?? contractRunId
+      }
+    }
 
     if (!schema) {
       const tasks = await this.store.listTasks({
@@ -2979,7 +3968,36 @@ export class SessionBusService {
       )
     }
 
-    const validationErrors = validateJsonSchema(schema, request.json)
+    // L024: Accept either a parsed JS value or a serialized JSON string (<= 200,000 chars).
+    let parsedValue: unknown = request.json
+    if (typeof request.json === 'string') {
+      if (request.json.length > 200_000) {
+        return {
+          accepted: false,
+          validationErrors: [
+            {
+              path: '$',
+              message: `Structured output JSON string exceeds 200,000 character limit (received ${request.json.length})`
+            }
+          ]
+        }
+      }
+      try {
+        parsedValue = JSON.parse(request.json)
+      } catch (error) {
+        return {
+          accepted: false,
+          validationErrors: [
+            {
+              path: '$',
+              message: `Invalid JSON string: ${error instanceof Error ? error.message : String(error)}`
+            }
+          ]
+        }
+      }
+    }
+
+    const validationErrors = validateJsonSchema(schema, parsedValue)
     if (validationErrors.length > 0) {
       return {
         accepted: false,
@@ -2987,24 +4005,35 @@ export class SessionBusService {
       }
     }
 
-    // Persist task output BEFORE publishing in-memory acceptance or waking waiters so a
-    // persistence failure never leaks unpersisted output to `waitSession({ untilOutput: true })`.
-    if (taskId) {
-      await this.store.updateTask(taskId, {
-        structuredOutput: request.json
-      })
-    }
-
     const currentPending = this.pendingOutputSchemas.get(sessionId)
     const effectiveRunId =
       caller.runId?.trim() ||
       currentPending?.runId ||
-      pending?.runId ||
+      contractRunId ||
       (await this.store.getSessionRecord(sessionId))?.activeRunId ||
       null
 
+    // Persist task output FIRST, then mark durable output contract `accepted: true` BEFORE
+    // publishing in-memory acceptance or waking waiters so a task persistence failure NEVER leaks
+    // unpersisted output to `waitSession({ untilOutput: true })` (Cluster B Thread 19 invariant).
+    if (taskId) {
+      await this.store.updateTask(taskId, {
+        structuredOutput: parsedValue
+      })
+    }
+
+    await this.store.upsertOutputContract({
+      ...(contractId ? { id: contractId } : {}),
+      sessionId,
+      runId: effectiveRunId,
+      taskId,
+      schema,
+      submitted: parsedValue,
+      accepted: true
+    })
+
     if (currentPending) {
-      currentPending.submittedOutput = request.json
+      currentPending.submittedOutput = parsedValue
       currentPending.accepted = true
       if (effectiveRunId) currentPending.runId = effectiveRunId
     } else {
@@ -3012,20 +4041,20 @@ export class SessionBusService {
         schema,
         taskId,
         runId: effectiveRunId,
-        submittedOutput: request.json,
+        submittedOutput: parsedValue,
         accepted: true
       })
     }
 
     this.latestSessionOutput.set(sessionId, {
       runId: effectiveRunId,
-      output: request.json
+      output: parsedValue
     })
     if (effectiveRunId) {
       this.rememberRunOwner(effectiveRunId, sessionId)
       rememberBounded(this.acceptedOutputByRunId, effectiveRunId, {
         sessionId,
-        output: request.json
+        output: parsedValue
       })
     }
 
@@ -3034,11 +4063,82 @@ export class SessionBusService {
     return { accepted: true }
   }
 
+  /**
+   * L023: Delivers a verbatim, redacted mid-turn progress message directly to the Host UI user
+   * without ending the active turn or altering session state.
+   */
+  async sendToUser(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSendToUserRequest
+  ): Promise<OrchestrationSendToUserResult> {
+    const sessionId = caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.UnauthorizedCaller,
+        'sendToUser requires an authenticated caller sessionId'
+      )
+    }
+
+    const rawMessage = typeof request.message === 'string' ? request.message.trim() : ''
+    if (!rawMessage) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sendToUser message must be non-empty'
+      )
+    }
+    if (rawMessage.length > 4_000) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `sendToUser message exceeds 4,000 character limit (received ${rawMessage.length})`
+      )
+    }
+
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+
+    const scrub = redactOrchestrationText(rawMessage, this.getSecrets())
+    const deliveredAt = this.clock.now()
+    const appended = await this.store.appendConversationMessage(sessionId, {
+      role: 'assistant',
+      content: scrub.text,
+      status: 'complete',
+      meta: {
+        orchestrationVerbatimUserMessage: true,
+        deliveredAt
+      }
+    })
+
+    try {
+      this.hooks.onUserMessage?.({
+        sessionId,
+        messageId: appended.id,
+        message: scrub.text,
+        deliveredAt
+      })
+    } catch {
+      // Broadcast errors must not derail the active turn.
+    }
+
+    return {
+      sessionId,
+      messageId: appended.id,
+      deliveredAt,
+      redacted: scrub.redacted
+    }
+  }
+
   async transferSession(
     caller: OrchestrationCallerContext,
     request: OrchestrationTransferSessionRequest
   ): Promise<OrchestrationTransferSessionResult> {
-    const sourceSessionId = request.sourceSessionId?.trim()
+    const sourceSessionId =
+      request.sourceSessionId?.trim() ||
+      (request.action === 'status' ? caller.sessionId?.trim() : '')
     if (!sourceSessionId) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.InvalidInput,
@@ -3056,7 +4156,28 @@ export class SessionBusService {
 
     this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
 
+    if (request.action === 'status') {
+      const transfers = await this.store.listContextTransfers(source.sessionId, 50)
+      return {
+        action: 'status',
+        sourceSessionId: source.sessionId,
+        targetSessionId: source.sessionId,
+        transfers
+      }
+    }
+
     if (request.action === 'fork') {
+      let resolvedCheckpointSeq: number | undefined = request.checkpointSeq
+      if (request.sourcePoint) {
+        const anchor = await this.store.resolveTransferAnchorSeq(
+          source.sessionId,
+          request.sourcePoint
+        )
+        if (anchor.checkpointSeq !== null) {
+          resolvedCheckpointSeq = anchor.checkpointSeq
+        }
+      }
+
       const newSessionId = `sess_${randomUUID()}`
       const effectiveCeiling = clampPermissionCeiling(
         source.permissionCeiling,
@@ -3065,7 +4186,7 @@ export class SessionBusService {
 
       const created = await this.store.ensureSessionRecord({
         sessionId: newSessionId,
-        title: `${source.title} (Fork)`,
+        title: request.title?.trim() || `${source.title} (Fork)`,
         projectId: source.projectId,
         role: source.role === 'lead' ? 'peer' : source.role,
         parentSessionId: source.sessionId,
@@ -3076,14 +4197,28 @@ export class SessionBusService {
         permissionCeiling: effectiveCeiling,
         worktreeId: null,
         environmentId: source.environmentId,
-        state: 'idle'
+        state: 'idle',
+        interactionMode: source.interactionMode,
+        providerOptions: source.providerOptions,
+        providerInstanceId: source.providerInstanceId
       })
 
       const transferredMessageCount = await this.store.copyConversationMessagesForFork(
         source.sessionId,
         newSessionId,
-        request.checkpointSeq
+        resolvedCheckpointSeq
       )
+
+      const transferRecord = await this.store.recordContextTransfer({
+        action: 'fork',
+        sourceSessionId: source.sessionId,
+        targetSessionId: newSessionId,
+        sourcePoint: request.sourcePoint ?? null,
+        checkpointSeq: resolvedCheckpointSeq ?? null,
+        status: 'completed',
+        summary: request.summary ?? null,
+        artifactIds: request.artifactIds ?? []
+      })
 
       this.emitSessionUpdated(await this.buildSessionSummary(created), 'created')
 
@@ -3091,7 +4226,10 @@ export class SessionBusService {
         action: 'fork',
         sourceSessionId: source.sessionId,
         targetSessionId: newSessionId,
-        transferredMessageCount
+        transferId: transferRecord.id,
+        transferredMessageCount,
+        resolvedCheckpointSeq: resolvedCheckpointSeq ?? null,
+        forkMode: 'portable_watermark'
       }
     }
 
@@ -3201,6 +4339,17 @@ export class SessionBusService {
         }
       })
 
+      const transferRecord = await this.store.recordContextTransfer({
+        action: 'merge_back',
+        sourceSessionId: source.sessionId,
+        targetSessionId: target.sessionId,
+        sourcePoint: request.sourcePoint ?? null,
+        checkpointSeq: null,
+        status: 'completed',
+        summary: summaryText,
+        artifactIds
+      })
+
       const refreshedTarget = (await this.store.getSessionRecord(target.sessionId)) ?? target
       this.emitSessionUpdated(await this.buildSessionSummary(refreshedTarget), 'updated')
 
@@ -3208,6 +4357,7 @@ export class SessionBusService {
         action: 'merge_back',
         sourceSessionId: source.sessionId,
         targetSessionId: target.sessionId,
+        transferId: transferRecord.id,
         transferredMessageCount: 1,
         summary: summaryText,
         artifactIds,
@@ -3274,6 +4424,397 @@ export class SessionBusService {
     }
   }
 
+  private async runAndVerifyWorktreeSetupScripts(params: {
+    sessionId: string
+    worktreeId: string
+    worktreePath: string
+    projectConfig: OrchestrationProjectConfigRecord | null
+  }): Promise<string | null> {
+    const setupScripts = (params.projectConfig?.scripts ?? []).filter(
+      (script) => script.runOnWorktreeCreate === true && script.command.trim().length > 0
+    )
+    if (setupScripts.length === 0 || !this.adapter.runWorktreeSetupScripts) {
+      return null
+    }
+
+    const setupResult = await this.adapter.runWorktreeSetupScripts(
+      params.worktreePath,
+      setupScripts
+    )
+    const redactedLog = redactOrchestrationText(setupResult.log, this.getSecrets()).text
+    let artifactId: string | null = null
+    if (this.storeArtifactFn && redactedLog.trim().length > 0) {
+      const stored = await this.storeArtifactFn({
+        sessionId: params.sessionId,
+        kind: 'log',
+        title: setupResult.ok
+          ? `Worktree setup log (${params.worktreeId})`
+          : `Worktree setup failed (${setupResult.failedScriptId ?? 'unknown'})`,
+        content: redactedLog
+      })
+      artifactId = stored?.artifact?.id ?? null
+    }
+
+    if (!setupResult.ok) {
+      // Roll back the clean newly created worktree on setup failure to prevent zombie directories.
+      this.worktreeMetaCache.delete(params.worktreeId)
+      await this.adapter.releaseWorktreeIfClean?.(params.worktreeId).catch(() => undefined)
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        `WORKTREE_SETUP_FAILED: Setup script '${setupResult.failedScriptId ?? 'unknown'}' exited with code ${setupResult.exitCode ?? 'timeout'}`,
+        {
+          failedScriptId: setupResult.failedScriptId,
+          exitCode: setupResult.exitCode,
+          setupArtifactId: artifactId
+        }
+      )
+    }
+
+    return artifactId
+  }
+
+  /**
+   * L007: Introspects whether a session is attached to an isolated Git worktree, its branch,
+   * dirty/ahead/behind state, and environment default `startFromOrigin`.
+   */
+  async worktreeStatus(
+    caller: OrchestrationCallerContext,
+    request?: OrchestrationWorktreeStatusRequest
+  ): Promise<OrchestrationWorktreeStatusResult> {
+    const sessionId = request?.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for worktreeStatus'
+      )
+    }
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
+
+    const defaultStartFromOrigin =
+      (await this.adapter.getDefaultStartFromOrigin?.(session.environmentId)) ?? false
+    const multiRepoRecords = await this.store.listSessionWorktrees(sessionId)
+
+    if (!session.worktreeId) {
+      const projectConfig = session.projectId
+        ? ((await this.adapter.getProjectConfig?.(session.projectId)) ?? null)
+        : null
+      return {
+        sessionId,
+        attached: false,
+        worktreeId: null,
+        worktreePath: null,
+        branch: null,
+        projectRoot: projectConfig?.rootPath ?? this.sessionCwdCache.get(sessionId) ?? null,
+        dirty: false,
+        ahead: 0,
+        behind: 0,
+        defaultStartFromOrigin,
+        multiRepoCount: multiRepoRecords.length
+      }
+    }
+
+    const inspected = await this.adapter.inspectWorktreeStatus?.(session.worktreeId)
+    const fallbackMeta = await this.resolveWorktreeMeta(session.worktreeId)
+    const secrets = this.getSecrets()
+    return {
+      sessionId,
+      attached: true,
+      worktreeId: session.worktreeId,
+      worktreePath: inspected?.worktreePath ?? fallbackMeta?.path ?? null,
+      branch:
+        inspected?.branch || fallbackMeta?.branch
+          ? redactOrchestrationText(inspected?.branch ?? fallbackMeta?.branch ?? '', secrets).text
+          : null,
+      projectRoot: inspected?.projectRoot ?? null,
+      dirty: inspected?.dirty ?? false,
+      ahead: inspected?.ahead ?? 0,
+      behind: inspected?.behind ?? 0,
+      defaultStartFromOrigin,
+      multiRepoCount: multiRepoRecords.length
+    }
+  }
+
+  /**
+   * L007: Lists repository Git worktrees (excluding detached) and local/remote branches with
+   * pagination, query/refKind filtering, and active session ownership projection.
+   */
+  async worktreeList(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeListRequest = {}
+  ): Promise<OrchestrationWorktreeListResult> {
+    if (!this.adapter.listWorktreesAndBranches) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree listing is not configured on the execution adapter'
+      )
+    }
+
+    let repoRoot: string | null = null
+    if (request.projectId?.trim()) {
+      const proj = await this.adapter.getProjectConfig?.(request.projectId.trim())
+      if (proj?.rootPath) repoRoot = proj.rootPath
+    }
+    if (!repoRoot) {
+      const targetSessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+      if (targetSessionId) {
+        const session = await this.store.getSessionRecord(targetSessionId)
+        if (!session) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.SessionNotFound,
+            `Session '${targetSessionId}' not found`
+          )
+        }
+        this.assertSessionAccessible(session, caller, `session '${targetSessionId}'`)
+        if (session.worktreeId) {
+          const status = await this.adapter.inspectWorktreeStatus?.(session.worktreeId)
+          if (status?.projectRoot) repoRoot = status.projectRoot
+        }
+        if (!repoRoot && session.projectId) {
+          const proj = await this.adapter.getProjectConfig?.(session.projectId)
+          if (proj?.rootPath) repoRoot = proj.rootPath
+        }
+        if (!repoRoot) {
+          repoRoot = this.sessionCwdCache.get(targetSessionId) ?? null
+        }
+      }
+    }
+
+    if (!repoRoot) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Unable to resolve a repository root for worktreeList; pass projectId or a sessionId with a workspace'
+      )
+    }
+
+    const activeSessions = await this.store.listSessionRecords({
+      includeSubagents: true,
+      unbounded: true
+    })
+    const ownerByWorktreeId = new Map<string, string>()
+    for (const s of activeSessions) {
+      if (s.worktreeId && this.canAccessSession(s, caller)) {
+        ownerByWorktreeId.set(s.worktreeId, s.sessionId)
+      }
+    }
+
+    return await this.adapter.listWorktreesAndBranches(repoRoot, {
+      ...(request.query ? { query: request.query } : {}),
+      ...(request.refKind ? { refKind: request.refKind } : {}),
+      ...(request.includeMatchingRemoteRefs !== undefined
+        ? { includeMatchingRemoteRefs: request.includeMatchingRemoteRefs }
+        : {}),
+      ...(request.cursor ? { cursor: request.cursor } : {}),
+      ...(request.limit !== undefined ? { limit: request.limit } : {}),
+      ownerByWorktreeId
+    })
+  }
+
+  /**
+   * L009: Preflights (`dryRun: true`) or merges a child session's isolated worktree back into
+   * the target branch with structured conflict artifact capture, optional conflict-resolution
+   * task spawning, and audit transfer logging.
+   */
+  async mergeWorktree(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeMergeRequest
+  ): Promise<OrchestrationWorktreeMergeResult> {
+    if (comparePermissionLevel(caller.permissionCeiling, 'workspace-write') < 0) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+        `mergeWorktree requires at least 'workspace-write' permission (caller ceiling: '${caller.permissionCeiling}')`
+      )
+    }
+    const sourceSessionId = request.sourceSessionId?.trim()
+    if (!sourceSessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sourceSessionId is required for mergeWorktree'
+      )
+    }
+    const source = await this.store.getSessionRecord(sourceSessionId)
+    if (!source) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Source session '${sourceSessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(source, caller, `source session '${sourceSessionId}'`)
+
+    if (!source.worktreeId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        `Session '${sourceSessionId}' does not have an attached worktree to merge`
+      )
+    }
+    if (!this.adapter.mergeWorktreeBack) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree merge-back is not configured on the execution adapter'
+      )
+    }
+
+    let outcome: MergeWorktreeBackResult
+    try {
+      outcome = await this.adapter.mergeWorktreeBack({
+        worktreeId: source.worktreeId,
+        ...(request.targetBranch?.trim() ? { targetBranch: request.targetBranch.trim() } : {}),
+        strategy: request.strategy,
+        dryRun: request.dryRun === true,
+        cleanupWorktree: request.cleanupWorktree === true
+      })
+    } catch (error) {
+      if (isGitWorktreeError(error)) {
+        if (error.code === 'WORKTREE_TARGET_DIRTY') {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeTargetDirty,
+            error.message,
+            { changedFiles: error.changedFiles }
+          )
+        }
+        if (error.code === 'WORKTREE_MERGE_CONFLICT') {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.WorktreeMergeConflict,
+            error.message
+          )
+        }
+      }
+      throw error
+    }
+
+    let conflictArtifactId: string | null = null
+    if (outcome.hasConflicts && outcome.conflictReport && this.storeArtifactFn) {
+      const redactedReport = redactOrchestrationText(outcome.conflictReport, this.getSecrets()).text
+      const stored = await this.storeArtifactFn({
+        sessionId: source.sessionId,
+        kind: 'diff',
+        title: `Merge conflict report (${outcome.sourceBranch} -> ${outcome.targetBranch})`,
+        content: redactedReport
+      })
+      conflictArtifactId = stored?.artifact?.id ?? null
+    }
+
+    let conflictTaskId: string | null = null
+    if (outcome.hasConflicts && request.spawnConflictTask === true && !request.dryRun) {
+      const conflictPrompt = [
+        `Resolve merge conflicts merging branch '${outcome.sourceBranch}' into '${outcome.targetBranch}'.`,
+        `Conflicting files: ${outcome.conflicts.map((c) => `${c.path} (${c.reason})`).join(', ')}.`,
+        ...(conflictArtifactId ? [`Conflict diagnostic artifact: ${conflictArtifactId}`] : [])
+      ].join('\n')
+      const spawned = await this.spawnSession(caller, {
+        title: `Resolve conflicts: ${outcome.sourceBranch} -> ${outcome.targetBranch}`,
+        executorProfileId: source.executorProfileId,
+        model: source.model ?? undefined,
+        cwd: outcome.repoRoot,
+        projectId: source.projectId,
+        role: 'worker',
+        parentSessionId: source.parentSessionId ?? caller.sessionId ?? source.sessionId,
+        rootRunGroupId: source.rootRunGroupId,
+        permissionMode: clampPermissionCeiling('workspace-write', caller.permissionCeiling),
+        environmentId: source.environmentId,
+        initialPrompt: conflictPrompt
+      })
+      conflictTaskId = spawned.sessionId
+    }
+
+    if (outcome.merged) {
+      if (outcome.cleanedUpWorktree) {
+        this.worktreeMetaCache.delete(source.worktreeId)
+        const updated = await this.store.updateSessionMetadata(source.sessionId, {
+          worktreeId: null
+        })
+        if (updated) {
+          this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+        }
+      }
+      await this.store.recordContextTransfer({
+        action: 'merge_back',
+        sourceSessionId: source.sessionId,
+        targetSessionId: source.parentSessionId ?? source.sessionId,
+        status: 'completed',
+        summary: `Merged ${outcome.sourceBranch} into ${outcome.targetBranch} (${outcome.strategy}) @ ${outcome.mergeCommit ?? 'HEAD'}`,
+        artifactIds: conflictArtifactId ? [conflictArtifactId] : []
+      })
+    }
+
+    return {
+      sourceSessionId: source.sessionId,
+      targetBranch: outcome.targetBranch,
+      strategy: outcome.strategy,
+      dryRun: outcome.dryRun,
+      ok: outcome.ok,
+      merged: outcome.merged,
+      hasConflicts: outcome.hasConflicts,
+      conflicts: outcome.conflicts,
+      conflictArtifactId,
+      conflictTaskId,
+      preMergeHead: outcome.preMergeHead,
+      mergeCommit: outcome.mergeCommit,
+      cleanedUpWorktree: outcome.cleanedUpWorktree
+    }
+  }
+
+  /**
+   * L009: Atomically reverts a repository to `preMergeHead` after a worktree merge.
+   */
+  async revertWorktreeMerge(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationWorktreeRevertRequest
+  ): Promise<OrchestrationWorktreeRevertResult> {
+    if (comparePermissionLevel(caller.permissionCeiling, 'workspace-write') < 0) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.PermissionEscalationForbidden,
+        `revertWorktreeMerge requires at least 'workspace-write' permission`
+      )
+    }
+    if (!this.adapter.revertWorktreeMerge) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeError,
+        'Worktree merge revert is not configured on the execution adapter'
+      )
+    }
+    return await this.adapter.revertWorktreeMerge(request.projectRoot, request.preMergeHead)
+  }
+
+  /**
+   * L010: Returns aggregated diffs across all worktrees bound to a multi-repo session.
+   */
+  async getMultiRepoWorktreeDiff(
+    caller: OrchestrationCallerContext,
+    sessionId: string,
+    options?: { maxBytesPerRepo?: number }
+  ): Promise<OrchestrationMultiRepoWorktreeDiffResult> {
+    const session = await this.store.getSessionRecord(sessionId)
+    if (!session) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
+    return await this.multiRepoCoordinator.getAggregatedDiff(sessionId, options)
+  }
+
+  /**
+   * L010: Releases all clean worktrees bound to a session while independently preserving dirty ones.
+   */
+  async releaseSessionWorktrees(
+    sessionId: string,
+    options?: { force?: boolean }
+  ): Promise<{ released: string[]; preservedDirty: string[]; failed: string[] }> {
+    const multi = await this.multiRepoCoordinator.releaseSessionWorktrees(sessionId, options)
+    for (const id of multi.released) {
+      this.worktreeMetaCache.delete(id)
+    }
+    return multi
+  }
+
   async worktreeHandoff(
     caller: OrchestrationCallerContext,
     request: OrchestrationWorktreeHandoffRequest & { sessionId?: string; repoRoot?: string }
@@ -3307,6 +4848,14 @@ export class SessionBusService {
 
     this.assertSessionAccessible(session, caller, `session '${sessionId}'`)
 
+    // L007 fail-closed guard: prevent duplicate worktree handoff on an already-isolated session.
+    if (session.worktreeId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorktreeAlreadyAttached,
+        `Session '${sessionId}' is already attached to worktree '${session.worktreeId}'. Release it or spawn a child session instead of nesting worktree handoffs.`
+      )
+    }
+
     if (!this.adapter.acquireWorktree) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.WorktreeError,
@@ -3314,9 +4863,11 @@ export class SessionBusService {
       )
     }
 
-    const existingWorktreeMeta = await this.resolveWorktreeMeta(session.worktreeId)
+    const projectConfig = session.projectId
+      ? ((await this.adapter.getProjectConfig?.(session.projectId)) ?? null)
+      : null
     const repoRoot =
-      request.repoRoot?.trim() || existingWorktreeMeta?.path || this.sessionCwdCache.get(sessionId)
+      request.repoRoot?.trim() || projectConfig?.rootPath || this.sessionCwdCache.get(sessionId)
     if (!repoRoot) {
       throw new SessionOrchestrationError(
         SessionOrchestrationErrorCode.WorktreeError,
@@ -3324,16 +4875,33 @@ export class SessionBusService {
       )
     }
 
+    const effectiveStartFromOrigin =
+      request.startFromOrigin ??
+      (await this.adapter.getDefaultStartFromOrigin?.(session.environmentId)) ??
+      false
+
     const acquired = await this.adapter.acquireWorktree({
       sessionId,
       repoRoot,
       baseRef: request.baseRef?.trim() || undefined,
-      slug
+      slug,
+      ...(effectiveStartFromOrigin ? { startFromOrigin: true } : {})
     })
     this.worktreeMetaCache.set(acquired.worktreeId, {
       branch: acquired.branch,
       path: acquired.worktreePath
     })
+
+    let setupArtifactId: string | null = null
+    if (request.runSetupScript !== false) {
+      setupArtifactId = await this.runAndVerifyWorktreeSetupScripts({
+        sessionId,
+        worktreeId: acquired.worktreeId,
+        worktreePath: acquired.worktreePath,
+        projectConfig
+      })
+    }
+
     this.sessionCwdCache.set(sessionId, acquired.worktreePath)
 
     const updated = await this.store.updateSessionMetadata(sessionId, {
@@ -3382,7 +4950,11 @@ export class SessionBusService {
       sessionId,
       worktreeId: acquired.worktreeId,
       worktreePath: acquired.worktreePath,
-      branch: acquired.branch
+      branch: acquired.branch,
+      ...(acquired.startedFromOrigin !== undefined
+        ? { startedFromOrigin: acquired.startedFromOrigin }
+        : {}),
+      ...(setupArtifactId !== null ? { setupArtifactId } : {})
     }
   }
 
@@ -3486,8 +5058,1032 @@ export class SessionBusService {
         reason = 'released'
       }
       this.emitBoardUpdated(result.item, reason)
+      await this.triggerPeerBoardWakeups(caller, result.item).catch(() => undefined)
     }
 
     return result
+  }
+
+  /**
+   * L020: Peer-to-peer reactive board wakeup when a card names unblocked session IDs or
+   * `@sess_...` mentions in its summary, strictly guarded by `pingPongGuard` and `auto_turns` budget.
+   */
+  private async triggerPeerBoardWakeups(
+    caller: OrchestrationCallerContext,
+    item: OrchestrationBoardItem
+  ): Promise<void> {
+    const candidateIds = new Set<string>()
+    for (const rawId of item.unblocks) {
+      const trimmed = rawId.trim()
+      if (trimmed) candidateIds.add(trimmed)
+    }
+    const mentionRegex = /@(sess_[a-zA-Z0-9_-]+)/g
+    let match: RegExpExecArray | null = mentionRegex.exec(item.summary)
+    while (match) {
+      if (match[1]) candidateIds.add(match[1])
+      match = mentionRegex.exec(item.summary)
+    }
+    if (candidateIds.size === 0) return
+
+    const senderSessionId = item.ownerSessionId ?? caller.sessionId ?? null
+    const senderRecord = senderSessionId ? await this.store.getSessionRecord(senderSessionId) : null
+    const senderEnv = senderRecord?.environmentId ?? caller.environmentId ?? 'local'
+    const hasProgress = item.status === 'completed' || item.artifactIds.length > 0
+
+    for (const peerSessionId of candidateIds) {
+      if (senderSessionId && peerSessionId === senderSessionId) continue
+      const peer = await this.store.getSessionRecord(peerSessionId)
+      if (!peer) continue
+      if (peer.environmentId !== senderEnv) continue
+
+      const runGroupId =
+        peer.rootRunGroupId ?? senderRecord?.rootRunGroupId ?? caller.runGroupId ?? item.scopeId
+      if (
+        senderRecord?.rootRunGroupId &&
+        peer.rootRunGroupId &&
+        senderRecord.rootRunGroupId !== peer.rootRunGroupId &&
+        peer.sessionId !== senderRecord.parentSessionId &&
+        peer.parentSessionId !== senderRecord.sessionId
+      ) {
+        continue
+      }
+
+      if (senderSessionId) {
+        const pingCheck = this.budgetGuard.checkAndRecordSessionExchange({
+          runGroupId,
+          fromSessionId: senderSessionId,
+          toSessionId: peer.sessionId,
+          hasProgress
+        })
+        if (!pingCheck.allowed) {
+          await this.humanInbox.createBudgetEscalation({
+            sessionId: senderSessionId,
+            payload: {
+              runGroupId,
+              reason: 'ping_pong',
+              currentCount: pingCheck.currentCount,
+              limit: pingCheck.limit,
+              summary: pingCheck.message ?? 'Peer board wakeup ping-pong loop detected'
+            }
+          })
+          continue
+        }
+      }
+
+      const turnCheck = this.budgetGuard.consumeAutoTurn(runGroupId, {
+        sessionId: peer.sessionId,
+        summary: `Peer board wakeup for '${peer.sessionId}' on card '${item.key}'`
+      })
+      if (!turnCheck.allowed) {
+        await this.humanInbox.createBudgetEscalation({
+          sessionId: peer.sessionId,
+          payload: {
+            runGroupId,
+            reason: turnCheck.reason ?? 'auto_turns',
+            currentCount: turnCheck.currentCount,
+            limit: turnCheck.limit,
+            summary: turnCheck.message ?? 'Automated turn budget exceeded on peer board wakeup'
+          }
+        })
+        continue
+      }
+
+      const redactedSummary = redactOrchestrationText(item.summary, this.getSecrets()).text
+      const wakeupPrompt = [
+        '[Orchestration Peer Board Update]',
+        JSON.stringify(
+          {
+            scopeId: item.scopeId,
+            key: item.key,
+            status: item.status,
+            ownerSessionId: item.ownerSessionId,
+            summary: redactedSummary,
+            artifactIds: item.artifactIds
+          },
+          null,
+          2
+        )
+      ].join('\n')
+
+      await this.dispatchControlPlaneContinuation({
+        targetSessionId: peer.sessionId,
+        runGroupId,
+        prompt: wakeupPrompt,
+        dispatchKind: 'continuation_wakeup'
+      })
+    }
+  }
+
+  // ===========================================================================
+  // Batch 2 Control-Plane Operations (L001–L006)
+  // ===========================================================================
+
+  private async allocateScratchDirectory(sessionId: string): Promise<string> {
+    const safeSegment = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')
+    if (!safeSegment || safeSegment === '.' || safeSegment === '..') {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Invalid scratch session identifier'
+      )
+    }
+    await mkdir(this.scratchBaseDir, { recursive: true, mode: 0o700 })
+    const canonicalBase = await realpath(this.scratchBaseDir)
+    const targetDir = path.join(canonicalBase, safeSegment)
+    const rel = path.relative(canonicalBase, targetDir)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Scratch workspace path escapes managed scratch root'
+      )
+    }
+    await mkdir(targetDir, { recursive: true, mode: 0o700 })
+    const canonicalTarget = await realpath(targetDir)
+    const canonicalRel = path.relative(canonicalBase, canonicalTarget)
+    if (!canonicalRel || canonicalRel.startsWith('..') || path.isAbsolute(canonicalRel)) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'Scratch workspace symlink escape rejected'
+      )
+    }
+    return canonicalTarget
+  }
+
+  private async validateAndPrepareAttachments(
+    targetSessionId: string,
+    executorProfileId: string,
+    attachments: readonly OrchestrationAttachmentRef[]
+  ): Promise<{
+    attachments: OrchestrationAttachmentRef[]
+    textSuffix: string
+    degradedToTextRefs: boolean
+  }> {
+    if (!Array.isArray(attachments) || attachments.length < 1 || attachments.length > 8) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.AttachmentInvalid,
+        'attachments must contain between 1 and 8 registered references'
+      )
+    }
+
+    const verified: Array<
+      OrchestrationAttachmentRef & { resolvedSize: number; resolvedMime: string }
+    > = []
+    for (const raw of attachments) {
+      const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+      if (!id || id.includes('/') || id.includes('\\') || id.includes('..')) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.AttachmentInvalid,
+          `Attachment id '${String(raw.id)}' is invalid; raw file paths are forbidden`
+        )
+      }
+      if (raw.source === 'conversation_attachment') {
+        const record = await this.store.getConversationAttachment(id)
+        if (!record) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Conversation attachment '${id}' does not exist`
+          )
+        }
+        const mime = record.mimeType
+        if (!ALLOWED_ATTACHMENT_MIMES.has(mime)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment MIME type '${mime}' is not allowed`
+          )
+        }
+        const cap = ALLOWED_IMAGE_MIMES.has(mime)
+          ? MAX_ATTACHMENT_IMAGE_BYTES
+          : MAX_ATTACHMENT_FILE_BYTES
+        if (record.size > cap) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment '${id}' exceeds ${cap} byte size limit`
+          )
+        }
+        verified.push({
+          id: record.id,
+          source: 'conversation_attachment',
+          name: raw.name ?? record.name ?? undefined,
+          mimeType: mime,
+          ...(raw.pastedText ? { pastedText: true } : {}),
+          resolvedSize: record.size,
+          resolvedMime: mime
+        })
+      } else if (raw.source === 'orchestration_artifact') {
+        const artifact = await this.store.getArtifact(id)
+        if (!artifact) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Orchestration artifact '${id}' does not exist`
+          )
+        }
+        const inferredMime =
+          raw.mimeType && ALLOWED_ATTACHMENT_MIMES.has(raw.mimeType)
+            ? raw.mimeType
+            : artifact.kind === 'json'
+              ? 'application/json'
+              : artifact.kind === 'markdown'
+                ? 'text/markdown'
+                : 'text/plain'
+        if (raw.mimeType && !ALLOWED_ATTACHMENT_MIMES.has(raw.mimeType)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Attachment MIME type '${raw.mimeType}' is not allowed`
+          )
+        }
+        if (artifact.byteSize > MAX_ATTACHMENT_FILE_BYTES) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.AttachmentInvalid,
+            `Artifact '${id}' exceeds ${MAX_ATTACHMENT_FILE_BYTES} byte size limit`
+          )
+        }
+        verified.push({
+          id: artifact.id,
+          source: 'orchestration_artifact',
+          name: raw.name ?? artifact.title,
+          mimeType: inferredMime,
+          ...(raw.pastedText ? { pastedText: true } : {}),
+          resolvedSize: artifact.byteSize,
+          resolvedMime: inferredMime
+        })
+      } else {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.AttachmentInvalid,
+          `Unsupported attachment source '${String(raw.source)}'`
+        )
+      }
+    }
+
+    const cleanRefs: OrchestrationAttachmentRef[] = verified.map(
+      ({ resolvedSize: _s, resolvedMime: _m, ...ref }) => ref
+    )
+    const clonedRefs = this.adapter.cloneAttachmentsToSession
+      ? await this.adapter.cloneAttachmentsToSession(targetSessionId, cleanRefs)
+      : cleanRefs
+
+    const supportsImages = this.adapter.supportsImageAttachments
+      ? this.adapter.supportsImageAttachments(executorProfileId)
+      : executorProfileId === DEFAULT_PI_EXECUTOR_PROFILE_ID
+    const hasImages = verified.some((item) => ALLOWED_IMAGE_MIMES.has(item.resolvedMime))
+    const degradedToTextRefs = hasImages && !supportsImages
+
+    const refLines = clonedRefs.map((ref) => {
+      const label = ref.name ? `${ref.name} ` : ''
+      const pasteTag = ref.pastedText ? ', pasted-text' : ''
+      return `- [Attachment ${ref.source}:${ref.id}] ${label}(${ref.mimeType ?? 'application/octet-stream'}${pasteTag})`
+    })
+    const textSuffix =
+      degradedToTextRefs || clonedRefs.some((ref) => ref.source === 'orchestration_artifact')
+        ? `Attached references:\n${refLines.join('\n')}`
+        : ''
+
+    return {
+      attachments: clonedRefs,
+      textSuffix,
+      degradedToTextRefs
+    }
+  }
+
+  /**
+   * L001: Inspect, edit, cancel, reorder (`beforeRunId`), or atomically promote queued inputs
+   * into a live steering message on the target session.
+   */
+  async queueSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationQueueRequest
+  ): Promise<OrchestrationQueueResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for queue operations'
+      )
+    }
+
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' queue`)
+
+    const listAll = async (): Promise<
+      Array<{
+        id: string
+        text: string
+        priority: number | null
+        createdAt: number
+        position: number
+      }>
+    > => {
+      if (!this.adapter.listQueuedInputs) return []
+      return await this.adapter.listQueuedInputs(sessionId)
+    }
+
+    if (request.action === 'list') {
+      const all = await listAll()
+      const offset = request.cursor && /^\d+$/.test(request.cursor) ? Number(request.cursor) : 0
+      const limit =
+        typeof request.limit === 'number' && Number.isInteger(request.limit)
+          ? Math.max(1, Math.min(100, request.limit))
+          : 50
+      const page = all.slice(offset, offset + limit)
+      const items: OrchestrationQueueItemView[] = page.map((item) => {
+        const redacted = redactOrchestrationText(item.text, this.getSecrets()).text
+        return {
+          id: item.id,
+          sessionId,
+          position: item.position,
+          priority: item.priority,
+          textPreview: redacted.slice(0, 240),
+          createdAt: item.createdAt
+        }
+      })
+      return {
+        sessionId,
+        action: 'list',
+        items,
+        nextCursor: offset + page.length < all.length ? String(offset + page.length) : null
+      }
+    }
+
+    const queuedRunId = request.queuedRunId?.trim()
+    if (!queuedRunId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `queuedRunId is required for queue action '${request.action}'`
+      )
+    }
+
+    if (request.action === 'read') {
+      const all = await listAll()
+      const found = all.find((item) => item.id === queuedRunId)
+      if (!found) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' was not found or has already been dispatched`
+        )
+      }
+      const redacted = redactOrchestrationText(found.text, this.getSecrets()).text
+      const truncated = redacted.length > MAX_QUEUE_READ_CHARS
+      const boundedText = truncated ? redacted.slice(0, MAX_QUEUE_READ_CHARS) : redacted
+      return {
+        sessionId,
+        action: 'read',
+        item: {
+          id: found.id,
+          sessionId,
+          position: found.position,
+          priority: found.priority,
+          textPreview: boundedText.slice(0, 240),
+          text: boundedText,
+          truncated,
+          createdAt: found.createdAt
+        }
+      }
+    }
+
+    if (request.action === 'edit') {
+      const nextText = typeof request.text === 'string' ? request.text.trim() : ''
+      if (!nextText) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Non-empty text is required for queue edit'
+        )
+      }
+      if (!this.adapter.editQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue editing is not supported by the active execution adapter'
+        )
+      }
+      const updated = await this.adapter.editQueuedInput(sessionId, queuedRunId, nextText)
+      if (!updated) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      const refreshed = (await listAll()).find((item) => item.id === queuedRunId)
+      const redacted = redactOrchestrationText(refreshed?.text ?? nextText, this.getSecrets()).text
+      return {
+        sessionId,
+        action: 'edit',
+        item: {
+          id: queuedRunId,
+          sessionId,
+          position: refreshed?.position ?? 0,
+          priority: refreshed?.priority ?? null,
+          textPreview: redacted.slice(0, 240),
+          text: redacted.slice(0, MAX_QUEUE_READ_CHARS),
+          createdAt: refreshed?.createdAt ?? this.clock.now()
+        }
+      }
+    }
+
+    if (request.action === 'cancel') {
+      if (!this.adapter.cancelQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue cancellation is not supported by the active execution adapter'
+        )
+      }
+      const removed = await this.adapter.cancelQueuedInput(sessionId, queuedRunId)
+      if (!removed) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      return {
+        sessionId,
+        action: 'cancel',
+        cancelled: true
+      }
+    }
+
+    if (request.action === 'reorder') {
+      if (request.beforeRunId === undefined) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'beforeRunId (string or null) is required for queue reorder'
+        )
+      }
+      if (!this.adapter.reorderQueuedInput) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'Queue reordering is not supported by the active execution adapter'
+        )
+      }
+      const current = await listAll()
+      if (!current.some((item) => item.id === queuedRunId)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+          `Queued item '${queuedRunId}' has already been dispatched`
+        )
+      }
+      const moved = await this.adapter.reorderQueuedInput(
+        sessionId,
+        queuedRunId,
+        request.beforeRunId
+      )
+      if (!moved) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Unable to reorder '${queuedRunId}' before '${String(request.beforeRunId)}'`
+        )
+      }
+      const updatedList = await listAll()
+      return {
+        sessionId,
+        action: 'reorder',
+        items: updatedList.map((item) => ({
+          id: item.id,
+          sessionId,
+          position: item.position,
+          priority: item.priority,
+          textPreview: redactOrchestrationText(item.text, this.getSecrets()).text.slice(0, 240),
+          createdAt: item.createdAt
+        }))
+      }
+    }
+
+    if (request.action === 'promote_to_steer') {
+      const resolved = await this.resolveExplicitExecutor(
+        target.executorProfileId,
+        target.environmentId
+      )
+      if (resolved.descriptor?.supportsSteer !== true) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Executor '${resolved.profileId}' does not support live mid-turn steering`
+        )
+      }
+      if (!this.adapter.promoteQueuedToSteer) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'promote_to_steer is not supported by the active execution adapter'
+        )
+      }
+      try {
+        const promoted = await this.adapter.promoteQueuedToSteer(
+          sessionId,
+          queuedRunId,
+          request.targetRunId
+        )
+        return {
+          sessionId,
+          action: 'promote_to_steer',
+          promotedToRunId: promoted.runId
+        }
+      } catch (error) {
+        if (error instanceof SessionOrchestrationError) throw error
+        const msg = error instanceof Error ? error.message : String(error)
+        if (msg.includes('QUEUE_ITEM_ALREADY_DISPATCHED')) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.QueueItemAlreadyDispatched,
+            `Queued item '${queuedRunId}' has already been dispatched`
+          )
+        }
+        throw new SessionOrchestrationError(SessionOrchestrationErrorCode.InvalidInput, msg)
+      }
+    }
+
+    throw new SessionOrchestrationError(
+      SessionOrchestrationErrorCode.InvalidInput,
+      `Unsupported queue action '${String(request.action)}'`
+    )
+  }
+
+  /**
+   * L002: Atomically pre-validate and batch-spawn 1–20 managed sessions with batch idempotency.
+   */
+  async createThreads(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationCreateThreadsRequest
+  ): Promise<OrchestrationCreateThreadsResult> {
+    if (
+      !Array.isArray(request.threads) ||
+      request.threads.length < 1 ||
+      request.threads.length > 20
+    ) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'createThreads requires between 1 and 20 thread specifications'
+      )
+    }
+
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.batchCreateIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) {
+        return { ...cached, deduplicated: true }
+      }
+    }
+
+    const callerEnv = this.resolveCallerEnvironmentId(caller)
+    const callerRecord = caller.sessionId
+      ? await this.store.getSessionRecord(caller.sessionId)
+      : null
+    const inheritedCwd = caller.sessionId ? this.sessionCwdCache.get(caller.sessionId) : undefined
+    const runGroupId = caller.runGroupId ?? callerRecord?.rootRunGroupId ?? `rg_${randomUUID()}`
+
+    if (caller.kind === 'session') {
+      const nextHopDepth = caller.hopDepth + 1
+      const hopCheck = this.budgetGuard.checkHopDepth(runGroupId, nextHopDepth, {
+        sessionId: caller.sessionId
+      })
+      if (!hopCheck.allowed) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.HopDepthExceeded,
+          hopCheck.message ?? 'Delegation hop depth exceeded'
+        )
+      }
+      if (caller.sessionId) {
+        const activeChildren = await this.store.countTasksByParentAndStatus(caller.sessionId, [
+          'dispatched'
+        ])
+        const policy = this.budgetGuard.getPolicy(runGroupId)
+        if (activeChildren + request.threads.length > policy.maxConcurrentChildren) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.ConcurrentChildrenExceeded,
+            `Batch of ${request.threads.length} threads exceeds maxConcurrentChildren (${policy.maxConcurrentChildren}, active=${activeChildren})`
+          )
+        }
+      }
+    }
+
+    for (let idx = 0; idx < request.threads.length; idx += 1) {
+      const item = request.threads[idx]!
+      if (!item.title || !item.title.trim()) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `threads[${idx}].title must be non-empty`
+        )
+      }
+      const itemEnv = item.environmentId?.trim() || callerEnv || 'local'
+      if (callerEnv && itemEnv !== callerEnv) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.UnauthorizedCaller,
+          `threads[${idx}] cannot target environment '${itemEnv}' from '${callerEnv}'`
+        )
+      }
+      await this.resolveExplicitExecutor(item.executorProfileId, itemEnv)
+      if (item.permissionMode !== undefined) {
+        if (!isSessionPermissionLevel(item.permissionMode)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            `threads[${idx}] has invalid permissionMode '${String(item.permissionMode)}'`
+          )
+        }
+        assertMonotonicPermissionCeiling(
+          item.permissionMode,
+          caller.permissionCeiling,
+          `threads[${idx}]`
+        )
+      }
+      const wt = resolveWorkspaceStrategy(item.worktree, item.workspaceStrategy)
+      const wantsWt = wt.type === 'worktree' || wt.type === 'existing_worktree'
+      if (item.scratch === true && (item.projectId || wantsWt)) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.ScratchWorkspaceConflict,
+          `threads[${idx}] cannot combine scratch: true with projectId or worktree`
+        )
+      }
+    }
+
+    const sessions: OrchestrationSpawnSessionResult[] = []
+    for (const item of request.threads) {
+      const spawned = await this.spawnSession(caller, {
+        title: item.title,
+        executorProfileId: item.executorProfileId,
+        ...(item.model ? { model: item.model } : {}),
+        ...(item.scratch
+          ? { scratch: true }
+          : {
+              projectId:
+                item.projectId !== undefined ? item.projectId : (callerRecord?.projectId ?? null),
+              ...((item.cwd ?? inheritedCwd) ? { cwd: item.cwd ?? inheritedCwd } : {})
+            }),
+        ...(item.role ? { role: item.role } : {}),
+        ...(item.worktree !== undefined ? { worktree: item.worktree } : {}),
+        ...(item.workspaceStrategy ? { workspaceStrategy: item.workspaceStrategy } : {}),
+        ...(item.interactionMode ? { interactionMode: item.interactionMode } : {}),
+        ...(item.providerOptions ? { providerOptions: item.providerOptions } : {}),
+        ...(item.providerInstanceId ? { providerInstanceId: item.providerInstanceId } : {}),
+        ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
+        ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
+        ...(item.environmentId ? { environmentId: item.environmentId } : {})
+      })
+      sessions.push(spawned)
+    }
+
+    const result: OrchestrationCreateThreadsResult = {
+      sessions,
+      deduplicated: false
+    }
+    if (clientRequestId) {
+      rememberBounded(this.batchCreateIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+    return result
+  }
+
+  /**
+   * L003: Idempotently interrupt an active run without destroying the session or evicting warm pools.
+   */
+  async interruptSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationInterruptSessionRequest
+  ): Promise<OrchestrationInterruptSessionResult> {
+    const callerKey = caller.sessionId ?? caller.kind
+    const clientRequestId = request.clientRequestId?.trim()
+    if (clientRequestId) {
+      const cached = this.interruptIdempotency.get(`${callerKey}\0${clientRequestId}`)
+      if (cached) return cached
+    }
+
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for interruptSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' interrupt`)
+
+    const activeRunId = target.activeRunId
+    const isWorking = target.state === 'working' && Boolean(activeRunId)
+    const requestedRunId = request.runId?.trim()
+    if (!isWorking || (requestedRunId && activeRunId !== requestedRunId)) {
+      const noOp: OrchestrationInterruptSessionResult = {
+        sessionId,
+        interrupted: false,
+        runId: activeRunId ?? null,
+        state: target.state,
+        warmPoolPreserved: true
+      }
+      if (clientRequestId) {
+        rememberBounded(this.interruptIdempotency, `${callerKey}\0${clientRequestId}`, noOp)
+      }
+      return noOp
+    }
+
+    const interrupted = this.adapter.interruptSession
+      ? await this.adapter.interruptSession(sessionId, activeRunId!, request.reason)
+      : this.adapter.cancelRun
+        ? await this.adapter.cancelRun(activeRunId!, request.reason ?? 'interrupted')
+        : false
+
+    if (interrupted) {
+      const updated = await this.store.updateSessionMetadata(sessionId, {
+        state: 'idle',
+        activeRunId: null
+      })
+      if (updated) {
+        this.emitSessionUpdated(await this.buildSessionSummary(updated), 'state_changed')
+      }
+    }
+
+    const result: OrchestrationInterruptSessionResult = {
+      sessionId,
+      interrupted,
+      runId: activeRunId ?? null,
+      state: interrupted ? 'idle' : target.state,
+      warmPoolPreserved: true
+    }
+    if (clientRequestId) {
+      rememberBounded(this.interruptIdempotency, `${callerKey}\0${clientRequestId}`, result)
+    }
+    return result
+  }
+
+  /**
+   * L003: Stop a specific external CLI sub-workflow without interrupting the parent session.
+   */
+  async stopWorkflow(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationStopWorkflowRequest
+  ): Promise<OrchestrationStopWorkflowResult> {
+    const sessionId = request.sessionId?.trim()
+    const subagentId = request.subagentId?.trim()
+    if (!sessionId || !subagentId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId and subagentId are required for stopWorkflow'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' workflow stop`)
+
+    if (!this.adapter.stopWorkflow) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorkflowStopUnsupported,
+        `Executor '${target.executorProfileId}' does not support targeted subagent workflow cancellation`
+      )
+    }
+    const stopped = await this.adapter.stopWorkflow(sessionId, subagentId)
+    if (!stopped) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.WorkflowStopUnsupported,
+        `Executor '${target.executorProfileId}' could not stop subagent '${subagentId}' independently`
+      )
+    }
+    return {
+      sessionId,
+      subagentId,
+      stopped: true,
+      parentSessionInterrupted: false
+    }
+  }
+
+  /**
+   * L004: 9-action session organization state machine (0-Hz lazy snooze expiry & deferred settle).
+   */
+  async organizeSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationOrganizeSessionRequest
+  ): Promise<OrchestrationOrganizeSessionResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for organizeSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' organize`)
+
+    const now = this.clock.now()
+    const patch: UpdateOrchestrationSessionPatch = {}
+
+    switch (request.action) {
+      case 'pin':
+        patch.pinned = true
+        break
+      case 'unpin':
+        patch.pinned = false
+        break
+      case 'snooze': {
+        if (typeof request.snoozedUntil !== 'number' || !Number.isFinite(request.snoozedUntil)) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'snooze requires a valid future snoozedUntil epoch timestamp'
+          )
+        }
+        if (request.snoozedUntil <= now) {
+          throw new SessionOrchestrationError(
+            SessionOrchestrationErrorCode.InvalidInput,
+            'snoozedUntil must be in the future'
+          )
+        }
+        patch.snoozedUntil = Math.floor(request.snoozedUntil)
+        break
+      }
+      case 'unsnooze':
+        patch.snoozedUntil = null
+        break
+      case 'settle': {
+        const hasQueued = Boolean(await this.adapter.hasQueuedSessionInput?.(sessionId))
+        if (target.state === 'working' || hasQueued) {
+          patch.pendingSettleOnTurnEnd = true
+          patch.settled = false
+        } else {
+          patch.settled = true
+          patch.pendingSettleOnTurnEnd = false
+        }
+        break
+      }
+      case 'unsettle':
+        patch.settled = false
+        patch.pendingSettleOnTurnEnd = false
+        break
+      case 'archive':
+        patch.archived = true
+        break
+      case 'unarchive':
+        patch.archived = false
+        break
+      case 'mark_unread':
+        patch.unread = true
+        break
+      default:
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          `Unsupported organize action '${String(request.action)}'`
+        )
+    }
+
+    const updated = (await this.store.updateSessionMetadata(sessionId, patch)) ?? target
+    this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+
+    return {
+      sessionId: updated.sessionId,
+      action: request.action,
+      pinned: updated.pinned,
+      settled: updated.settled,
+      archived: updated.archived,
+      unread: updated.unread,
+      snoozedUntil:
+        updated.snoozedUntil !== null && updated.snoozedUntil > now ? updated.snoozedUntil : null,
+      pendingSettleOnTurnEnd: updated.pendingSettleOnTurnEnd
+    }
+  }
+
+  /**
+   * L004: Finalizes deferred `settle` on turn completion.
+   * Keeps session active if the turn failed or queued follow-ups remain.
+   */
+  async finalizeTurnOrganization(
+    sessionId: string,
+    outcome: { failed: boolean; hasQueuedInput?: boolean }
+  ): Promise<void> {
+    const record = await this.store.getSessionRecord(sessionId)
+    if (!record || !record.pendingSettleOnTurnEnd) return
+    const queued =
+      outcome.hasQueuedInput ?? Boolean(await this.adapter.hasQueuedSessionInput?.(sessionId))
+    const shouldSettle = !outcome.failed && !queued
+    const updated = await this.store.updateSessionMetadata(sessionId, {
+      settled: shouldSettle,
+      pendingSettleOnTurnEnd: false
+    })
+    if (updated) {
+      this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+    }
+  }
+
+  /**
+   * L004: Rename session or regenerate its title from initial conversation context.
+   */
+  async updateSession(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationUpdateSessionRequest
+  ): Promise<OrchestrationUpdateSessionResult> {
+    const sessionId = request.sessionId?.trim() || caller.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for updateSession'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' update`)
+
+    let nextTitle: string
+    if (request.action === 'rename') {
+      const candidate = typeof request.title === 'string' ? request.title.trim() : ''
+      if (!candidate || candidate.length > 200) {
+        throw new SessionOrchestrationError(
+          SessionOrchestrationErrorCode.InvalidInput,
+          'rename requires a non-empty title (<= 200 characters)'
+        )
+      }
+      nextTitle = redactOrchestrationText(candidate, this.getSecrets()).text
+    } else if (request.action === 'regenerate_title') {
+      const messages = await this.store.listConversationMessages(sessionId, { limitRecent: 6 })
+      const seeds = messages
+        .filter((msg) => msg.content.trim().length > 0)
+        .map((msg) => redactOrchestrationText(msg.content.trim(), this.getSecrets()).text)
+      const generated = this.adapter.generateTitle
+        ? await this.adapter.generateTitle(sessionId, seeds)
+        : null
+      if (generated && generated.trim()) {
+        nextTitle = generated.trim().slice(0, 120)
+      } else {
+        const firstUser = messages.find((msg) => msg.role === 'user' && msg.content.trim())
+        const rawFallback = firstUser?.content.trim() || target.title || 'Session'
+        const singleLine = redactOrchestrationText(rawFallback, this.getSecrets())
+          .text.replace(/\s+/g, ' ')
+          .trim()
+        nextTitle = singleLine.length > 72 ? `${singleLine.slice(0, 69)}...` : singleLine
+      }
+    } else {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        `Unsupported updateSession action '${String(request.action)}'`
+      )
+    }
+
+    const updated =
+      (await this.store.updateSessionMetadata(sessionId, { title: nextTitle })) ?? target
+    this.emitSessionUpdated(await this.buildSessionSummary(updated), 'updated')
+
+    return {
+      sessionId,
+      action: request.action,
+      title: updated.title
+    }
+  }
+
+  /**
+   * L006: Forward 1–8 verified image/file attachments or orchestration artifacts across sessions.
+   */
+  async sendAttachments(
+    caller: OrchestrationCallerContext,
+    request: OrchestrationSendAttachmentsRequest
+  ): Promise<OrchestrationSendAttachmentsResult> {
+    const sessionId = request.sessionId?.trim()
+    if (!sessionId) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.InvalidInput,
+        'sessionId is required for sendAttachments'
+      )
+    }
+    const target = await this.store.getSessionRecord(sessionId)
+    if (!target) {
+      throw new SessionOrchestrationError(
+        SessionOrchestrationErrorCode.SessionNotFound,
+        `Session '${sessionId}' not found`
+      )
+    }
+    this.assertSessionAccessible(target, caller, `session '${sessionId}' sendAttachments`)
+
+    const prepared = await this.validateAndPrepareAttachments(
+      target.sessionId,
+      target.executorProfileId,
+      request.attachments
+    )
+    const messageBody = request.message?.trim() || 'Forwarded attachments for review.'
+    const sendResult = await this.sendSession(caller, {
+      sessionId: target.sessionId,
+      message: messageBody,
+      mode: request.mode ?? 'auto',
+      attachments: prepared.attachments,
+      ...(request.clientRequestId ? { clientRequestId: request.clientRequestId } : {})
+    })
+    return {
+      sessionId: target.sessionId,
+      accepted: sendResult.accepted,
+      attachmentCount: prepared.attachments.length,
+      runId: sendResult.runId ?? null,
+      queueId: sendResult.queueId ?? null,
+      degradedToTextRefs: prepared.degradedToTextRefs
+    }
   }
 }

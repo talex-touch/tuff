@@ -204,4 +204,59 @@ export class TurnQueue {
     queue[index] = neighbour
     return true
   }
+
+  /**
+   * Reposition one queued entry directly before `beforeId` (or to the end when `beforeId === null`).
+   * Returns `false` if `id` is not queued or `beforeId` does not exist in the same session queue.
+   */
+  async moveBefore(sessionId: string, id: string, beforeId: string | null): Promise<boolean> {
+    const queue = this.bySession.get(sessionId)
+    if (!queue)
+      return false
+    const fromIndex = queue.findIndex(record => record.id === id)
+    if (fromIndex === -1)
+      return false
+    if (beforeId === id)
+      return true
+    if (beforeId !== null && !queue.some(record => record.id === beforeId))
+      return false
+    if (this.store.moveBefore && !(await this.store.moveBefore(id, beforeId)))
+      return false
+    const [item] = queue.splice(fromIndex, 1)
+    if (!item)
+      return false
+    if (beforeId === null) {
+      queue.push(item)
+    }
+    else {
+      const targetIndex = queue.findIndex(record => record.id === beforeId)
+      if (targetIndex === -1) {
+        queue.push(item)
+      }
+      else {
+        queue.splice(targetIndex, 0, item)
+      }
+    }
+    return true
+  }
+
+  /**
+   * Update an existing queued entry in-place in the in-memory mirror.
+   * Returns `undefined` when the entry is no longer queued (e.g. already dispatched).
+   */
+  edit(
+    sessionId: string,
+    id: string,
+    updater: (record: QueuedTurnRecord) => QueuedTurnRecord,
+  ): QueuedTurnRecord | undefined {
+    const queue = this.bySession.get(sessionId)
+    if (!queue)
+      return undefined
+    const index = queue.findIndex(record => record.id === id)
+    if (index === -1)
+      return undefined
+    const updated = updater(queue[index]!)
+    queue[index] = updated
+    return updated
+  }
 }

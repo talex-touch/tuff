@@ -1152,4 +1152,207 @@ describe('browser connection boundary regressions', () => {
     ])
     await harness.manager.dispose()
   })
+
+  it('enforces explicit ephemeral per-tab QA snapshot grants, TTL <= 60s, sanitization, and size cap', async () => {
+    let clock = 10_000
+    const manager = new BrowserConnectionManager({
+      installation: {
+        installed: false,
+        extensionId: BROWSER_EXTENSION_ID,
+        extensionDirectory: null,
+        supported: true
+      },
+      persist: async () => {},
+      notify: () => {},
+      now: () => clock
+    })
+    const harness: Harness = {
+      manager,
+      published: [],
+      persisted: [],
+      setPersistenceFailure: () => {}
+    }
+    const profile = profileKey('qa-snapshot-profile')
+    const connected = await pairAndConnect(harness, profile, {
+      bookmarks: [bookmark('root', null, null, 0, false)],
+      tabs: [tab(10, 'https://app.example.com/dashboard'), tab(11, 'https://other.example.com/')]
+    })
+
+    // Reject TTL > 60s
+    await expect(manager.grantQaSnapshot(profile.id, 10, { ttlMs: 60_001 })).rejects.toThrow(
+      'BROWSER_QA_GRANT_TTL_INVALID'
+    )
+
+    // Reject unknown tab
+    await expect(manager.grantQaSnapshot(profile.id, 999)).rejects.toThrow('BROWSER_TAB_NOT_FOUND')
+
+    // Reject ungranted request
+    await expect(manager.requestTabQaSnapshot(profile.id, 10, 'missing-grant')).rejects.toThrow(
+      'BROWSER_QA_GRANT_REQUIRED'
+    )
+
+    // Reject expired grant (> 60s)
+    const expiringGrant = await manager.grantQaSnapshot(profile.id, 10, { ttlMs: 5_000 })
+    clock += 5_001
+    await expect(
+      manager.requestTabQaSnapshot(profile.id, 10, expiringGrant.grantId)
+    ).rejects.toThrow('BROWSER_QA_GRANT_EXPIRED')
+
+    // Reject wrong tabId bound to grant
+    const grant = await manager.grantQaSnapshot(profile.id, 10, {
+      ttlMs: 30_000,
+      confirmedBy: 'host-user'
+    })
+    await expect(manager.requestTabQaSnapshot(profile.id, 11, grant.grantId)).rejects.toThrow(
+      'BROWSER_QA_GRANT_TAB_MISMATCH'
+    )
+
+    // Execute valid granted request and verify host-side sanitization
+    const pending = manager.requestTabQaSnapshot(profile.id, 10, grant.grantId)
+    await Promise.resolve()
+    const sent = [...connected.messages]
+      .reverse()
+      .find(
+        (msg) =>
+          typeof msg === 'object' &&
+          msg !== null &&
+          (msg as { type?: string }).type === 'qa-snapshot'
+      ) as Record<string, unknown>
+    expect(sent).toBeDefined()
+    expect(sent.protocolVersion).toBe(2)
+    expect(sent.tabId).toBe(10)
+    expect(sent.grantId).toBe(grant.grantId)
+    expect(sent.maxBytes).toBe(256 * 1024)
+
+    await connected.session.receive({
+      type: 'qa-snapshot-result',
+      protocolVersion: 2,
+      requestId: sent.requestId,
+      grantId: grant.grantId,
+      tabId: 10,
+      ok: true,
+      snapshot: {
+        protocolVersion: 2,
+        tabId: 10,
+        capturedAt: clock,
+        url: 'https://app.example.com/dashboard?token=leak123&ok=1',
+        title: 'Dashboard',
+        cookies: 'sid=secret',
+        viewport: { width: 1280, height: 800, devicePixelRatio: 2 },
+        consoleEntries: [
+          {
+            level: 'error',
+            message: 'Failed request Authorization: Bearer raw_secret_jwt_token',
+            timestamp: clock
+          }
+        ],
+        networkFailures: [
+          {
+            url: 'https://api.example.com/me?password=pw123',
+            method: 'GET',
+            status: 500,
+            headers: { Authorization: 'Bearer nope' },
+            timestamp: clock
+          }
+        ],
+        domSummary: [
+          { tag: 'input', inputType: 'password', label: 'Account password' },
+          { tag: 'h1', text: 'Overview' }
+        ],
+        redactedFieldCount: 0,
+        truncated: false
+      }
+    })
+
+    const result = await pending
+    expect(result.profileId).toBe(profile.id)
+    expect(result.url).toBe('https://app.example.com/dashboard?token=%5BREDACTED%5D&ok=1')
+    expect(result.consoleEntries[0].message).not.toContain('raw_secret_jwt_token')
+    expect(result.networkFailures[0].url).not.toContain('pw123')
+    expect('headers' in result.networkFailures[0]).toBe(false)
+    expect('cookies' in result).toBe(false)
+    expect(result.domSummary).toEqual([{ tag: 'h1', text: 'Overview' }])
+    expect(result.redactedFieldCount).toBeGreaterThanOrEqual(5)
+
+    // Single-use grant cannot be replayed
+    await expect(manager.requestTabQaSnapshot(profile.id, 10, grant.grantId)).rejects.toThrow(
+      'BROWSER_QA_GRANT_REQUIRED'
+    )
+
+    // Reject incognito payload and >256 KiB payload
+    const incognitoGrant = await manager.grantQaSnapshot(profile.id, 10, { ttlMs: 30_000 })
+    const incPending = manager.requestTabQaSnapshot(profile.id, 10, incognitoGrant.grantId)
+    await Promise.resolve()
+    const incReq = [...connected.messages]
+      .reverse()
+      .find(
+        (msg) =>
+          typeof msg === 'object' &&
+          msg !== null &&
+          (msg as { grantId?: string }).grantId === incognitoGrant.grantId
+      ) as Record<string, unknown>
+    await connected.session.receive({
+      type: 'qa-snapshot-result',
+      protocolVersion: 2,
+      requestId: incReq.requestId,
+      grantId: incognitoGrant.grantId,
+      tabId: 10,
+      ok: true,
+      snapshot: {
+        protocolVersion: 2,
+        tabId: 10,
+        incognito: true,
+        capturedAt: clock,
+        url: 'https://app.example.com/',
+        title: 'Private',
+        viewport: { width: 100, height: 100, devicePixelRatio: 1 },
+        consoleEntries: [],
+        networkFailures: [],
+        domSummary: [],
+        redactedFieldCount: 0,
+        truncated: false
+      }
+    })
+    await expect(incPending).rejects.toThrow('BROWSER_QA_INCOGNITO_DENIED')
+
+    const bigGrant = await manager.grantQaSnapshot(profile.id, 10, { ttlMs: 30_000 })
+    const bigPending = manager.requestTabQaSnapshot(profile.id, 10, bigGrant.grantId)
+    await Promise.resolve()
+    const bigReq = [...connected.messages]
+      .reverse()
+      .find(
+        (msg) =>
+          typeof msg === 'object' &&
+          msg !== null &&
+          (msg as { grantId?: string }).grantId === bigGrant.grantId
+      ) as Record<string, unknown>
+    await connected.session.receive({
+      type: 'qa-snapshot-result',
+      protocolVersion: 2,
+      requestId: bigReq.requestId,
+      grantId: bigGrant.grantId,
+      tabId: 10,
+      ok: true,
+      snapshot: {
+        protocolVersion: 2,
+        tabId: 10,
+        capturedAt: clock,
+        url: 'https://app.example.com/',
+        title: 'Big',
+        viewport: { width: 100, height: 100, devicePixelRatio: 1 },
+        consoleEntries: Array.from({ length: 400 }, (_, i) => ({
+          level: 'error',
+          message: `${i}:${'x'.repeat(900)}`,
+          timestamp: clock
+        })),
+        networkFailures: [],
+        domSummary: [],
+        redactedFieldCount: 0,
+        truncated: false
+      }
+    })
+    await expect(bigPending).rejects.toThrow('BROWSER_QA_SNAPSHOT_TOO_LARGE')
+
+    await manager.dispose()
+  })
 })

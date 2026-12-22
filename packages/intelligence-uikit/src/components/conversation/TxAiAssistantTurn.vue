@@ -23,7 +23,8 @@ import TxAiWorkingPanel from './TxAiWorkingPanel.vue'
 import TxAiErrorBlock from './TxAiErrorBlock.vue'
 import TxAiOpenUI from '../openui/TxAiOpenUI.vue'
 import { splitOpenUIFences } from '../openui/fences'
-import type { OpenUIAction } from '../openui'
+import type { OpenUIAction, OpenUIParseDiagnostic } from '../openui'
+import type { SandboxUiExportArtifact } from '../intelligence-ui'
 
 defineOptions({ name: 'TxAiAssistantTurn' })
 const props = withDefaults(defineProps<TxAiAssistantTurnProps>(), {
@@ -53,10 +54,15 @@ const emit = defineEmits<{
   'retry': []
   'error-action': []
   'openui-action': [event: OpenUIAction]
+  'openui-ask-fix': [payload: { error: string; content: string; diagnostics: OpenUIParseDiagnostic[] }]
   'sandbox-ui-send-prompt': [text: string]
   'sandbox-ui-open-link': [url: string]
   'sandbox-ui-copy': [text: string]
   'sandbox-ui-expand': [payload: { spec: SandboxUiSpec; title: string }]
+  'sandbox-ui-dock-canvas': [payload: { spec: SandboxUiSpec; title: string }]
+  'sandbox-ui-detach': [payload: { spec: SandboxUiSpec; title: string }]
+  'sandbox-ui-pin-corebox': [payload: { spec: SandboxUiSpec; title: string }]
+  'sandbox-ui-export-artifact': [artifact: SandboxUiExportArtifact]
   'sandbox-ui-ask-fix': [payload: { error: string; spec: SandboxUiSpec }]
   'sandbox-ui-image-click': [payload: { src: string; alt?: string }]
 }>()
@@ -167,6 +173,7 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
             :labels="openuiLabels"
             :resolve-image="resolveOpenuiImage"
             @action="emit('openui-action', $event)"
+            @ask-fix="emit('openui-ask-fix', $event)"
           />
         </template>
       </div>
@@ -225,10 +232,11 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
           <TxAiOpenUI
             class="tx-ai-turn__openui"
             :content="faceOf(segment.id, 'openui')!.spec"
-            :streaming="false"
+            :streaming="Boolean(faceOf(segment.id, 'openui')!.streaming)"
             :labels="openuiLabels"
             :resolve-image="resolveOpenuiImage"
             @action="emit('openui-action', $event)"
+            @ask-fix="emit('openui-ask-fix', $event)"
           />
         </div>
         <TxAiSandboxUI
@@ -244,6 +252,10 @@ const textParts = computed(() => new Map(renderedSegments.value.flatMap(segment 
           @open-link="emit('sandbox-ui-open-link', $event)"
           @copy="emit('sandbox-ui-copy', $event)"
           @expand="emit('sandbox-ui-expand', $event)"
+          @dock-canvas="emit('sandbox-ui-dock-canvas', $event)"
+          @detach="emit('sandbox-ui-detach', $event)"
+          @pin-corebox="emit('sandbox-ui-pin-corebox', $event)"
+          @export-artifact="emit('sandbox-ui-export-artifact', $event)"
           @ask-fix="emit('sandbox-ui-ask-fix', $event)"
           @image-click="emit('sandbox-ui-image-click', $event)"
         />

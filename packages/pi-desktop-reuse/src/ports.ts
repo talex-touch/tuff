@@ -23,4 +23,5 @@ export interface QueueStore {
   remove: (id: string) => Promise<boolean>
   prioritize?: (id: string) => Promise<void>
   reorder?: (id: string, direction: QueueReorderDirection) => Promise<boolean>
+  moveBefore?: (id: string, beforeId: string | null) => Promise<boolean>
 }
