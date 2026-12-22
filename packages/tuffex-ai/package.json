@@ -98,7 +98,7 @@
     "jsdom": "^26.1.0",
     "katex": "~0.18.10",
     "mermaid": "catalog:",
-    "sass": "^1.101.0",
+    "sass": "^1.109.0",
     "shiki": "^4.4.2",
     "typescript": "^5.9.3",
     "vite": "^7.3.6",

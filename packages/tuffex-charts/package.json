@@ -95,7 +95,7 @@
     "@vue/test-utils": "^2.4.11",
     "echarts": "catalog:",
     "jsdom": "^26.1.0",
-    "sass": "^1.101.0",
+    "sass": "^1.109.0",
     "typescript": "^5.9.3",
     "vite": "^7.3.6",
     "vite-plugin-dts": "^4.5.4",
