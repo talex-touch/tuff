@@ -621,7 +621,7 @@ jobs:
 
       - name: Attach mobile assets to matching GitHub Release tag
         if: ${{ needs.preflight_and_web.outputs.release_tag != '' && needs.preflight_and_web.outputs.is_dry_run != 'true' && (github.event_name == 'push' || github.event.inputs.attach_github_release != 'false') }}
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.preflight_and_web.outputs.release_tag }}
           prerelease: ${{ needs.preflight_and_web.outputs.channel == 'beta' }}
