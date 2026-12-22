@@ -365,9 +365,13 @@ describe('storage (AC-C1)', () => {
     // … and absent from the synced `IntelligenceConfig` shape.
     for (const key of USAGE_LIMIT_KEYS) expect(DEFAULT_GLOBAL_CONFIG).not.toHaveProperty(key)
     expect(DEFAULT_GLOBAL_CONFIG).not.toHaveProperty('usageLimits')
-    // Sync pushes the storage entries in `SYNC_STORAGE_KEYS`; no database table is one of them.
+    // Sync pushes the storage entries in `SYNC_STORAGE_KEYS` (sourced from `SYNC_ALLOWED_STORAGE_KEYS`); no database table is one of them.
     const syncSource = await readFile(resolve(testDir, '../../sync/index.ts'), 'utf8')
-    const syncKeys = /const SYNC_STORAGE_KEYS = \[([^\]]*)\]/.exec(syncSource)?.[1]
+    const guardSource = await readFile(resolve(testDir, '../../sync/local-only-guard.ts'), 'utf8')
+    expect(syncSource).toContain('const SYNC_STORAGE_KEYS = [...SYNC_ALLOWED_STORAGE_KEYS]')
+    const syncKeys = /export const SYNC_ALLOWED_STORAGE_KEYS[^=]*=\s*\[([^\]]*)\]/.exec(
+      guardSource
+    )?.[1]
     expect(syncKeys).toContain('StorageList.IntelligenceConfig')
     expect(syncKeys).not.toMatch(/quota|usage|limit/i)
   })

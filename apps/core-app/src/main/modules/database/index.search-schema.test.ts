@@ -540,6 +540,31 @@ describe('initSearchDatabase size cap', () => {
         (entry) => entry.tag === '0055_search_keyword_postings'
       )
       // Every later journal row must be undone too, or the migrator skips 0055 on reopen.
+      await client.execute('DROP TABLE orchestration_environments')
+      await client.execute('DROP TABLE orchestration_run_group_budgets')
+      await client.execute('DROP TABLE orchestration_output_contracts')
+      await client.execute('DROP TABLE orchestration_webhook_deliveries')
+      await client.execute('DROP TABLE orchestration_schedules')
+      await client.execute('DROP TABLE orchestration_session_worktrees')
+      await client.execute('DROP TABLE orchestration_context_transfers')
+      await client.execute('ALTER TABLE projects DROP COLUMN icon_json')
+      await client.execute('ALTER TABLE projects DROP COLUMN auto_pull')
+      await client.execute('ALTER TABLE projects DROP COLUMN default_model_selection_json')
+      await client.execute('ALTER TABLE projects DROP COLUMN default_thread_env_mode')
+      await client.execute('ALTER TABLE projects DROP COLUMN tracked_folders_json')
+      await client.execute('ALTER TABLE projects DROP COLUMN scripts_json')
+      await client.execute('DROP INDEX idx_conversation_workspaces_organize')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN provider_instance_id')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN provider_options_json')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN interaction_mode')
+      await client.execute(
+        'ALTER TABLE conversation_workspaces DROP COLUMN pending_settle_on_turn_end'
+      )
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN snoozed_until')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN unread')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN archived')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN settled')
+      await client.execute('ALTER TABLE conversation_workspaces DROP COLUMN pinned')
       await client.execute('DROP TABLE catalog_app_prior_packs')
       await client.execute('DROP TABLE ai_orchestrator_run_messages')
       await client.execute('DROP TABLE tds_canvas_sessions')
@@ -600,7 +625,7 @@ describe('initSearchDatabase size cap', () => {
       // The tightest cap the upgrade passes leaves no free page. There the writer must still
       // start: one that cannot fails every write, the deletes that could free a page included,
       // and as setup let the index through, nothing would rebuild it.
-      const maxHeadroom = 64
+      const maxHeadroom = 128
       for (let headroom = 0; headroom <= maxHeadroom; headroom += 1) {
         const caseDir = join(dir, `headroom-${headroom}`)
         await mkdir(caseDir)

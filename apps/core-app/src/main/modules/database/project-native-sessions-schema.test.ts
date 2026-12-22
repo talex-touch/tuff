@@ -177,12 +177,18 @@ describe('folder projects / native session schema', () => {
       )
     ).toEqual({
       archived: { type: 'integer', notnull: 1, dflt: '0' },
+      auto_pull: { type: 'integer', notnull: 1, dflt: '0' },
       created_at: { type: 'integer', notnull: 1, dflt: null },
+      default_model_selection_json: { type: 'text', notnull: 0, dflt: null },
+      default_thread_env_mode: { type: 'text', notnull: 1, dflt: "'local'" },
+      icon_json: { type: 'text', notnull: 0, dflt: null },
       id: { type: 'text', notnull: 1, dflt: null },
       last_opened_at: { type: 'integer', notnull: 1, dflt: null },
       name: { type: 'text', notnull: 1, dflt: null },
       pinned: { type: 'integer', notnull: 1, dflt: '0' },
       root_path: { type: 'text', notnull: 1, dflt: null },
+      scripts_json: { type: 'text', notnull: 1, dflt: "'[]'" },
+      tracked_folders_json: { type: 'text', notnull: 1, dflt: "'[]'" },
       updated_at: { type: 'integer', notnull: 1, dflt: null }
     })
     expect(projectColumns.filter((column) => column.pk > 0).map((column) => column.name)).toEqual([

@@ -35,7 +35,8 @@ vi.mock('../nexus/runtime-base', () => ({
 }))
 
 vi.mock('../../utils/perf-context', () => ({
-  enterPerfContext: () => () => undefined
+  enterPerfContext: () => () => undefined,
+  getRecentPerfEventLoopLag: () => null
 }))
 
 vi.mock('../../utils/logger', () => ({

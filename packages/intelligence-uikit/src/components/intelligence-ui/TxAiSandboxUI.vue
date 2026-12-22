@@ -446,6 +446,10 @@ const diagnosticMessage = computed(() => {
   return ''
 })
 
+function formatRuntimeErrorPrefix(kind?: string): string {
+  return kind ? ['[', kind, '] '].join('') : ''
+}
+
 function handleAskFix(): void {
   const targetSpec = resolvedSpec.value
   if (!targetSpec) return
@@ -455,7 +459,7 @@ function handleAskFix(): void {
       .slice(0, 4)
       .map((err) => {
         const loc = err.line !== undefined ? ` (line ${err.line}${err.column !== undefined ? `:${err.column}` : ''})` : ''
-        return `${err.kind ? `[${err.kind}] ` : ''}${err.message}${loc}`
+        return `${formatRuntimeErrorPrefix(err.kind)}${err.message}${loc}`
       }),
   ].filter(Boolean)
   const uniqueDetails = [...new Set(details)]
@@ -945,7 +949,7 @@ onBeforeUnmount(() => {
         </p>
         <ul v-if="runtimeErrors.length > 1" class="tx-ai-sandbox-ui__error-list">
           <li v-for="(err, idx) in runtimeErrors.slice(0, 5)" :key="idx">
-            {{ err.kind ? `[${err.kind}] ` : '' }}{{ err.message }}
+            {{ formatRuntimeErrorPrefix(err.kind) }}{{ err.message }}
           </li>
         </ul>
         <div class="tx-ai-sandbox-ui__alert-actions">

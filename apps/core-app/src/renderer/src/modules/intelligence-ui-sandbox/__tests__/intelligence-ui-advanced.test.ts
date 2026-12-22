@@ -307,7 +307,7 @@ describe('L031: Persistent widget state across virtualization/reloads & multi-tu
 
     // Verify 32 KiB and 64-key caps & prototype key rejection
     const oversized: Record<string, unknown> = {
-      __proto__: 'bad',
+      ['__proto__']: 'bad',
       huge: 'x'.repeat(SANDBOX_STATE_MAX_BYTES + 100)
     }
     for (let i = 0; i < SANDBOX_STATE_MAX_KEYS + 10; i += 1) {
@@ -315,6 +315,7 @@ describe('L031: Persistent widget state across virtualization/reloads & multi-tu
     }
     const res = reloadedStore.replace('bounds-test', oversized)
     expect(Object.keys(res.state).length).toBeLessThanOrEqual(SANDBOX_STATE_MAX_KEYS)
+    expect(Object.prototype.hasOwnProperty.call(res.state, '__proto__')).toBe(false)
     expect(res.droppedKeys).toContain('huge')
     expect(formatSandboxStateContextSummary('Plan', { apiToken: 'secret', rate: 5 })).not.toContain(
       'secret'
