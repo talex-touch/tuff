@@ -89,7 +89,7 @@ jobs:
       # upstream clippy releases cannot silently redden master under `-D warnings` (#1794). Keep
       # this version aligned with build-and-release.yml and windows-everything-production.yml.
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: '1.100.0'
           components: rustfmt, clippy
